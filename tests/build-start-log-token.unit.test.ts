@@ -79,7 +79,7 @@ describe('build start direct log token', () => {
   function configureAdmin(opts: { prefetchRow?: Record<string, unknown> | null, prefetchError?: Error, updateRows?: Array<Record<string, unknown>> } = {}) {
     const updates: Array<{ text: string, params: unknown[] }> = []
     mockAdminQuery.mockImplementation(async (text: string, params: unknown[]) => {
-      if (text.trimStart().startsWith('SELECT')) {
+      if (/^select\b/i.test(text.trimStart())) {
         if (opts.prefetchError)
           throw opts.prefetchError
         const row = opts.prefetchRow === undefined ? failedRow : opts.prefetchRow

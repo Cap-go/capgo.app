@@ -11,13 +11,15 @@ import type { PgClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { setRequestApikeyHeader } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { getAppOwnerOrg } from '../../utils/shared_queries/lookups.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { updateOrCreateChannel } from '../../utils/supabase.ts'
 import { isInternalVersionName, isValidAppId } from '../../utils/utils.ts'
 import {
-  getAppOwnerOrg,
   listActiveVersionByIdAndOrg,
   listActiveVersionByNameAndOrg,
-  listExistingChannelForUpsert,
 } from '../app_queries.generated.ts'
 import { assertCanPromoteChannelInTransaction, setChannelInTransaction } from '../bundle/set_channel.ts'
 
@@ -419,10 +421,11 @@ async function upsertChannel(
   apikey: Database['public']['Tables']['apikeys']['Row'],
   knownChannel?: ExistingChannel,
 ): Promise<Response> {
-  const existingChannel = knownChannel ?? await listExistingChannelForUpsert.run(pg, {
-    appId: body.app_id,
-    name: body.channel,
-  }).then(row => row
+  const existingChannel = knownChannel ?? await channelsRef.extend(
+    where`${channelsRef.$app_id} = ${body.app_id}`,
+    where`${channelsRef.$name} = ${body.channel}`,
+    limit(2),
+  ).run(pg).then(atMostOne).then(row => row
     ? {
         id: Number(row.id),
         version: row.version !== null ? Number(row.version) : null,
@@ -468,7 +471,8 @@ async function upsertChannel(
   if (isPublicizing && !(await checkPermission(c, 'app.update_settings', { appId: body.app_id }))) {
     throw simpleError('cannot_access_app', 'Making a channel public (the default channel) requires the app.update_settings permission on this app', { app_id: body.app_id, channel: body.channel, required_permission: 'app.update_settings' })
   }
-  const org = await getAppOwnerOrg.run(pg, { appId: body.app_id }).catch(() => null)
+  const ownerOrg = await getAppOwnerOrg(pg, body.app_id).catch(() => null)
+  const org = ownerOrg ? { owner_org: ownerOrg } : null
   if (!org) {
     throw simpleError('invalid_app_id', 'You can\'t access this app', { app_id: body.app_id })
   }

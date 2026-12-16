@@ -1,6 +1,8 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { MonthlyCreateStatsBatchRow, WeeklyInstallStatsBatchRow, WeeklyInstallStatsInput } from '../utils/cron_email_stats.ts'
+import { plansNamed } from '../utils/billing_rows.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
 import type { DeployReportState } from '../utils/deploy_report.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
@@ -18,18 +20,18 @@ import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { prepareEmailToOrgMembers, sendEmailToOrgMembers } from '../utils/org_email_notifications.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { findBestPlan } from '../utils/plans.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
+import { appsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { readStatsVersion } from '../utils/stats.ts'
 import { getCurrentPlanNameOrg, getOrgExtraMau } from '../utils/supabase.ts'
 import {
   consumeDeployReportClaim,
   countMonthlyAppVersions,
   countMonthlyDeployHistory,
-  findAppOwnerOrgForEmail,
-  findPlanLimitsByName,
   getCycleInfoOrg,
   getOrgBillingPeriodMetrics,
   getOrgCreditsUsedInPeriod,
-  getOrgIdAndName,
   getWeeklyInstallStats,
   listMonthlyCreateStatsBatch,
   listWeeklyInstallStatsBatch,
@@ -44,7 +46,7 @@ async function getOrgIdForApp(c: Context, appId: string, pg?: PgClient): Promise
   let appData: { owner_org: string | null } | null = null
   let appError: unknown = null
   try {
-    const row = await findAppOwnerOrgForEmail.run(client, { appId })
+    const row = atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(2)).run(client))
     if (row)
       appData = row
     else
@@ -515,7 +517,7 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   let org: { id: string, name: string } | null = null
   let orgError: unknown = null
   try {
-    const row = await getOrgIdAndName.run(pg, { orgId })
+    const [row] = await orgBillingById(orgId).run(pg)
     if (row)
       org = row
     else
@@ -644,7 +646,9 @@ async function sendBillingPeriodStats(c: Context, pg: PgClient, orgId: string, c
   const currentPlanName = await getCurrentPlanNameOrg(c, orgId)
 
   // Get current plan limits
-  const currentPlanRows = await findPlanLimitsByName.run(pg, { planName: currentPlanName }).catch((error: unknown) => {
+  const currentPlanRows = await Promise.resolve()
+    .then(() => plansNamed(currentPlanName).run(pg))
+    .catch((error: unknown) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get current plan limits', error, metadata: { orgId, currentPlanName } })
     return []
   })

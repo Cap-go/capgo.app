@@ -1,10 +1,6 @@
 import type { Context } from 'hono'
 import type { getPgExecutor } from './pg.ts'
 import { parseCronExpression } from 'cron-schedule'
-import { trackBentoEvent } from './bento.ts'
-import { CacheHelper } from './cache.ts'
-import { cloudlog } from './logging.ts'
-import { closeClient, getPgExecutor as createPgSession, getPgClient, logPgError } from './pg.ts'
 import {
   deleteNotificationClaim as deleteNotificationClaimQuery,
   getNotification as getNotificationQuery,
@@ -12,7 +8,11 @@ import {
   rollbackInsertedNotificationClaim,
   rollbackUpdatedNotificationClaim,
   updateNotificationClaim,
-} from './queries.generated.ts'
+} from '../plugin_runtime/notification_queries.generated.ts'
+import { trackBentoEvent } from './bento.ts'
+import { CacheHelper } from './cache.ts'
+import { cloudlog } from './logging.ts'
+import { closeClient, getPgExecutor as createPgSession, getPgClient, logPgError } from './pg.ts'
 import { logSkippedSupabaseWrite, shouldQueuePluginNotifications, shouldSkipSupabaseNotificationWrites } from './supabase_write_guard.ts'
 import { backgroundTask } from './utils.ts'
 

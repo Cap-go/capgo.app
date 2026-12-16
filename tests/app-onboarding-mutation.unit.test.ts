@@ -66,7 +66,7 @@ beforeEach(() => {
       return { rows: [] }
     }
     if (query.sql.includes('FROM public.apps'))
-      return { rows: query.sql.includes('WHERE app_id =') ? rows.filter(row => row.app_id === query.params[0]) : rows }
+      return { rows: query.sql.includes('WHERE app_id =') || query.sql.includes('reylo_query."app_id" =') ? rows.filter(row => row.app_id === query.params[0]) : rows }
     return { rows: [] }
   })
   mocks.permission.mockImplementation(async () => {

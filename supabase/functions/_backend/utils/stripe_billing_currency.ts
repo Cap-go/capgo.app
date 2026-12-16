@@ -1,6 +1,6 @@
 import { currencyScheduleCancelAt, updateCurrencyDiscountSchedule } from './billing_currency_discounts.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
-import { getBillingCurrencyEligibility, listPlanPriceIds } from './billing_queries.generated.ts'
+import { getBillingCurrencyEligibility } from './billing_queries.generated.ts'
 import { getPlanPriceId } from './stripe_billing.ts'
 import { CURRENCY_TRANSITION_KEY, CURRENCY_TRANSITION_END_KEY, previewCurrencyTransition } from './billing_currency_transition.ts'
 import type { Context } from 'hono'
@@ -9,11 +9,12 @@ import type { InAppBillingContext } from './stripe_in_app.ts'
 import { BILLING_CURRENCY_KEY, liveSubscriptions } from './billing_currency.ts'
 import { simpleError } from './hono.ts'
 import { authPrincipal, withRlsContext } from './pg_rls.ts'
+import { plansFull } from './shared_queries/billing.generated.ts'
 import { syncSubscriptionData } from './stripe.ts'
 import { syncBillingProfile } from './stripe_billing_profile_sync.ts'
 
 async function availableCurrencies(c: Context, ctx: InAppBillingContext) {
-  const plans = await withRlsContext(c, authPrincipal(c), client => listPlanPriceIds.run(client))
+  const plans = await withRlsContext(c, authPrincipal(c), client => plansFull.run(client))
   const ids = [...new Set(plans.flatMap(plan => ['month', 'year'].flatMap((interval) => {
     const stored = ctx.billingAccount === 'us' ? (interval === 'year' ? plan.price_y_id_us : plan.price_m_id_us) : (interval === 'year' ? plan.price_y_id : plan.price_m_id)
     return stored ? [getPlanPriceId(plan, ctx.billingAccount, interval)] : []

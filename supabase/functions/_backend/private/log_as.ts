@@ -10,9 +10,9 @@ import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import { checkIsPlatformAdmin } from '../utils/queries.generated.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import {
-  checkIsPlatformAdmin,
   findAuthUserEmailByEmail,
   findOrgOwnerSuperAdmin,
   upsertPlatformImpersonationSession,

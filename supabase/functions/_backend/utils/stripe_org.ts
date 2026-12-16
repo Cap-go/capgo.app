@@ -2,18 +2,18 @@ import type { Context } from 'hono'
 import type { BillingAccount } from './stripe.ts'
 import type { Database } from './supabase.types.ts'
 import {
-  deleteStripeInfoByCustomer,
-  getOrgCustomerId,
   getOrgWithCreatorCountry,
   insertStripeInfo,
   linkOrgCustomerCas,
 } from './billing_queries.generated.ts'
 import { resolveNewOrgTrialEnd } from './direct_offer.ts'
+import { findOrgBillingRow } from './billing_rows.ts'
 import { gotrueAdmin } from './gotrue_admin.ts'
 import type { PgQueryClient } from './pg.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { createCustomer, getPlanProductId, normalizeBillingAccount, planProductIdOrFilter } from './stripe.ts'
+import { deleteStripeInfoByCustomerId } from './shared_queries/billing.generated.ts'
 import { queryPlanByProductId } from './stripe_billing.ts'
 import { getDefaultPlan, getStripeCustomer } from './supabase.ts'
 
@@ -106,7 +106,7 @@ async function linkOrgCustomer(c: Context, orgId: string, observedCustomerId: st
 
 async function deleteStripeInfo(c: Context, customerId: string) {
   try {
-    await adminQuery(c, client => deleteStripeInfoByCustomer.run(client, { customerId }))
+    await adminQuery(c, client => deleteStripeInfoByCustomerId.run(client, { customerId }))
     return null
   }
   catch (error) {
@@ -280,7 +280,7 @@ async function finalizePendingStripeCustomerInternal(
 
   const trialPlanName = await createStripeCustomer(c, org)
 
-  const updatedOrg = await adminQuery(c, client => getOrgCustomerId.run(client, { orgId: org.id }))
+  const updatedOrg = await adminQuery(c, client => findOrgBillingRow(client, org.id))
     .catch(() => null)
 
   const linkedCustomerId = updatedOrg?.customer_id ?? null

@@ -7,10 +7,11 @@ import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
+import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
+import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
+import { orgBillingById } from '../../../utils/shared_queries/lookups.ts'
 import {
-  findUserIdByEmail,
-  getOrgCreatedBy,
   getOrgRoleByName,
   getUserOrgRoleBinding,
 } from '../../queries.generated.ts'
@@ -53,14 +54,14 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
     const pgSession = getPgExecutor(pgClient)
 
     // single(): a missing or ambiguous email is not found.
-    const targetUsers = await findUserIdByEmail.run(pgSession, { email: body.email })
+    const targetUsers = await usersRef.extend(where`${usersRef.$email} = ${body.email}`, limit(2)).run(pgSession)
     if (targetUsers.length !== 1)
       throw quickError(404, 'user_not_found', 'User not found')
     targetUserId = targetUsers[0].id
     if (targetUserId === auth.userId)
       throw simpleError('cannot_change_own_role', 'You cannot change your own role')
 
-    const org = await getOrgCreatedBy.run(pgSession, { orgId: body.orgId })
+    const [org] = await orgBillingById(body.orgId).run(pgSession)
     if (!org)
       throw quickError(404, 'organization_not_found', 'Organization not found', { orgId: body.orgId })
     if (org.created_by === targetUserId)

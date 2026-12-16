@@ -17,10 +17,10 @@ import { CapgoPgQueryLogger } from './pg_query_logger.ts'
 import { getClientDbRegionSB } from './geolocation.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { isFreshPgClientRetryError, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
+import { getAppOwner } from './queries.generated.ts'
 import {
   deleteChannelDevice,
   getAppBlockProviderInfraRequests,
-  getAppOwner,
   getAppVersion,
   getAppVersionByDeleted,
   getAppVersionsWithPlan,
@@ -38,9 +38,9 @@ import {
   listChannelsByPublic,
   listCompatibleChannels,
   listMainChannels,
-  selectOne as selectOneQuery,
   upsertChannelDevice,
-} from './queries.generated.ts'
+} from '../plugin_runtime/queries.generated.ts'
+import { selectOne as selectOneQuery } from './shared_queries/ops.generated.ts'
 import { resolveRolloutDecision } from './rollout.ts'
 import { shouldRequireReadReplica, shouldSkipDirectHyperdriveFallback } from './supabase_write_guard.ts'
 import { completeVersionManifest } from './version_manifest_sql.ts'

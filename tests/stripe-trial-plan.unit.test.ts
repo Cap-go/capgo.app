@@ -28,6 +28,10 @@ const USER_ID = '00000000-0000-4000-8000-000000000002'
 const CREATOR_ID = '00000000-0000-4000-8000-000000000003'
 const ATTEMPT_COMMITTED = '00000000-0000-4000-8000-000000000010'
 const ATTEMPT_LOST = '00000000-0000-4000-8000-000000000011'
+// `.extend()` lookups on the shared bases (utils/shared_queries) wrap the base in `reylo_query`.
+const STRIPE_INFO_LOOKUP = 'FROM public.stripe_info\n) reylo_query'
+const ORG_LOOKUP = 'FROM public.orgs\n) reylo_query'
+const PLANS_BY_NAMES = 'FROM public.plans\n) reylo_query where (reylo_query."name" = ANY('
 const ATTEMPT_ACCEPTED = '00000000-0000-4000-8000-000000000012'
 const ATTEMPT_NEW = '00000000-0000-4000-8000-000000000013'
 
@@ -164,7 +168,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
         terminal_max_session_minutes: r.terminal_max_session_minutes ?? 0,
       }))
     }
-    if (text.includes('SELECT name, price_m, stripe_id') && text.includes('FROM public.plans')) {
+    if (text.includes(PLANS_BY_NAMES)) {
       return rows.map(r => ({
         name: r.name ?? 'Maker',
         price_m: r.price_m ?? 39,
@@ -176,9 +180,6 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
         price_y_id_us: r.price_y_id_us ?? null,
         regional_price_ids: r.regional_price_ids ?? null,
       }))
-    }
-    if (text.includes('SELECT regional_price_ids FROM public.plans')) {
-      return rows.map(r => ({ regional_price_ids: r.regional_price_ids ?? null }))
     }
     if (text.includes('SELECT 1 AS found')) {
       return rows.map(() => ({ found: 1 }))
@@ -195,7 +196,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
         wake_sync_trial_plan_schedule: r.wake_sync_trial_plan_schedule ?? null,
       }))
     }
-    if (text.includes('SELECT trial_at FROM public.stripe_info')) {
+    if (text.includes(STRIPE_INFO_LOOKUP)) {
       return rows.map(r => ({ trial_at: r.trial_at ?? null }))
     }
     return rows
@@ -548,7 +549,7 @@ describe('schedulable trial plans', () => {
   it('charges the trial a regional price only in its region\'s currency, or USD where Stripe lacks it', async () => {
     const plans = [{ regional_price_ids: { p50: { price_m_id: 'price_solo_m_p50' }, p70: { price_m_id: 'price_solo_m_p70' } } }]
     adminRows.override = (text) => {
-      expect(text).toContain('FROM public.plans WHERE name = ANY')
+      expect(text).toContain(PLANS_BY_NAMES)
       return plans.map(row => ({ row }))
     }
     const tierFor = (country: string, currency: string | null) => {
@@ -738,7 +739,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     vi.useFakeTimers()
     vi.setSystemTime(fixedNow)
     adminRows.override = (text: string) => {
-      if (text.includes('SELECT trial_at FROM public.stripe_info'))
+      if (text.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       return []
     }
@@ -847,11 +848,11 @@ describe('sync pending trial plan schedule with trial end', () => {
     const activation = { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' }, purgeAfter: undefined as unknown }
     const deleted = vi.fn()
     adminRows.override = (sql, params) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation, active_product: `prod_${currentPlan.toLowerCase()}` }]
-      if (sql.includes('SELECT management_email'))
+      if (sql.includes(ORG_LOOKUP))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('FROM public.plans'))
         return [{ row: { name: currentPlan } }]
@@ -904,7 +905,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     const activation = { orgId: ORG_ID, scheduleId: 'old_schedule', summary: { planName: 'Maker' }, purgeAfter: undefined as unknown }
     const deleted = vi.fn()
     adminRows.override = (sql, params) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation, active_product: 'prod_maker' }]
@@ -941,13 +942,13 @@ describe('sync pending trial plan schedule with trial end', () => {
       return pending.promise
     })
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo' } } }]
       if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
-      if (sql.includes('SELECT management_email'))
+      if (sql.includes(ORG_LOOKUP))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
@@ -973,7 +974,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     let cursor = ''
     const acknowledged = vi.fn()
     adminRows.override = (sql, params) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { purgedThrough: cursor, orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
@@ -983,7 +984,7 @@ describe('sync pending trial plan schedule with trial end', () => {
         cursor = String(params?.[0])
       if (sql.includes('jsonb_set'))
         return [{ customer_id: 'cus_1' }]
-      if (sql.includes('SELECT management_email'))
+      if (sql.includes(ORG_LOOKUP))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('SET activation = (activation -'))
         acknowledged()
@@ -1020,7 +1021,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     adminRows.override = (sql) => {
       if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
@@ -1047,11 +1048,11 @@ describe('sync pending trial plan schedule with trial end', () => {
     adminRows.override = (sql) => {
       if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', userId: USER_ID, summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
-      if (sql.includes('SELECT management_email'))
+      if (sql.includes(ORG_LOOKUP))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('FROM public.users'))
         return [{ email: 'admin@example.com' }]
@@ -1092,11 +1093,11 @@ describe('sync pending trial plan schedule with trial end', () => {
     let checkpoints = 0
     let releases = 0
     adminRows.override = (sql, params) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', userId: USER_ID, summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
-      if (sql.includes('SELECT management_email'))
+      if (sql.includes(ORG_LOOKUP))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('FROM public.users'))
         return [{ email: 'admin@example.com' }]
@@ -1149,11 +1150,11 @@ describe('sync pending trial plan schedule with trial end', () => {
     let claimed = false
     let claimAttempts = 0
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: ORG_ID, scheduleId: 'sub_sched_trial', summary: { planName: 'Solo', amount: 1400, currency: 'eur' } } }]
-      if (sql.includes('SELECT management_email'))
+      if (sql.includes(ORG_LOOKUP))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('jsonb_set')) {
         if (++claimAttempts === 1)
@@ -1184,13 +1185,13 @@ describe('sync pending trial plan schedule with trial end', () => {
     adminRows.override = (sql) => {
       if (sql.includes('FROM public.apps'))
         return [{ app_id: 'com.example.demo' }]
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: { orgId: ORG_ID, scheduleId: 'old_schedule', summary: { planName: 'Maker' } }, active_product: 'prod_solo' }]
       if (sql.includes('FROM public.plans'))
         return [{ row: { name: 'Solo' } }]
-      if (sql.includes('SELECT management_email'))
+      if (sql.includes(ORG_LOOKUP))
         return [{ management_email: 'org@example.com' }]
       if (sql.includes('SET activation = (activation -'))
         acknowledged()
@@ -1216,7 +1217,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     const activation = { orgId: ORG_ID, scheduleId: schedule.id, purgeAfter: fixedNow, summary: { planName: 'Solo' } }
     const cleaned = vi.fn()
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation }]
@@ -1244,13 +1245,13 @@ describe('sync pending trial plan schedule with trial end', () => {
     const stripe = { subscriptionSchedules: { list, cancel } } as unknown as Stripe
     stripeClientMock.stripe = stripe
     adminRows.override = (text: string) => {
-      if (text.includes('SELECT trial_at FROM public.stripe_info'))
+      if (text.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: null } }]
       return []
     }
     expect(await syncPendingTrialPlanScheduleWithTrialAt(context, stripe, 'cus_1')).toBe('canceled')
     adminRows.override = (text: string) => {
-      if (text.includes('SELECT trial_at FROM public.stripe_info'))
+      if (text.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: '2020-01-01T00:00:00.000Z' } }]
       return []
     }
@@ -1265,7 +1266,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     valid.metadata!.trial_activation_id = ATTEMPT_COMMITTED
     const { stripe, cancel } = fakeStripe([abandoned, valid])
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT attempt_id, committed'))
         return [{ attempt_id: ATTEMPT_LOST, committed: false }, { attempt_id: ATTEMPT_COMMITTED, committed: true }]
@@ -1527,7 +1528,7 @@ describe('sync pending trial plan schedule with trial end', () => {
     const list = vi.fn().mockResolvedValueOnce({ data: separate ? [orphan, renewal] : [orphan] }).mockResolvedValue({ data: [renewal] })
     const stripe = { subscriptionSchedules: { list, cancel, update } } as unknown as Stripe
     adminRows.override = (sql) => {
-      if (sql.includes('SELECT trial_at FROM public.stripe_info'))
+      if (sql.includes(STRIPE_INFO_LOOKUP))
         return [{ row: { trial_at: newTrialAt } }]
       if (sql.includes('SELECT r.activation'))
         return [{ activation: null, attempt_id: ATTEMPT_LOST }]

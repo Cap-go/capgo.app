@@ -60,7 +60,7 @@ describe('paid release recommendations', () => {
     expect(run).toHaveBeenCalledTimes(1)
   })
   it('rejects occupied names including deleted versions', async () => {
-    mocks.query.mockImplementation(async (sql: string) => ({ rows: sql.startsWith('SELECT 1') ? [{ ok: 1 }] : [] }))
+    mocks.query.mockImplementation(async (sql: string) => ({ rows: sql.includes('FROM public.app_versions') && sql.includes('reylo_query') ? [{ id: 1, name: '1.2.4' }] : [] }))
     await expect(recommendRelease(context(vi.fn().mockResolvedValue(result)), input, key)).rejects.toMatchObject({ status: 502 })
     expect(mocks.query.mock.calls.at(-1)?.[0]).toContain('failures = failures + 1')
   })

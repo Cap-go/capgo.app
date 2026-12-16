@@ -1,13 +1,19 @@
+import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
 import { sValidator } from '@hono/standard-validator'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { version } from '../utils/version.ts'
-import { listAssignableRoles, listAssignableRolesByScope } from './auth_queries.generated.ts'
+import { assignableRoles, assignableRolesByScope } from './identity_queries.ts'
 import { invalidScopeTypeHook, roleScopeParamSchema } from './rbac_validation.ts'
 
 export const app = createHono('', version)
+
+/** The role columns the API exposes (the shared base also holds `created_at` and `created_by`). */
+function toPublicRole({ id, name, scope_type, description, priority_rank, is_assignable }: rolesFull.Row) {
+  return { id, name, scope_type, description, priority_rank, is_assignable }
+}
 
 app.use('*', useCors)
 app.use('*', middlewareAuth)
@@ -25,7 +31,7 @@ app.get('/', async (c) => {
     const pgSession = getPgExecutor(pgClient)
 
     // Récupérer tous les rôles assignables
-    const roles = await listAssignableRoles.run(pgSession)
+    const roles = (await assignableRoles().run(pgSession)).map(toPublicRole)
 
     return c.json(roles)
   }
@@ -54,7 +60,7 @@ app.get('/:scope_type', sValidator('param', roleScopeParamSchema, invalidScopeTy
     const pgSession = getPgExecutor(pgClient)
 
     // Récupérer les rôles pour ce scope
-    const roles = await listAssignableRolesByScope.run(pgSession, { scopeType })
+    const roles = (await assignableRolesByScope(scopeType).run(pgSession)).map(toPublicRole)
 
     return c.json(roles)
   }

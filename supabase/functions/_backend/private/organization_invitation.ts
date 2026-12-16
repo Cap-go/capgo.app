@@ -9,13 +9,13 @@ import { cloudlogErr } from '../utils/logging.ts'
 import { captureOrganizationInvitationPosthogEvent } from '../utils/organization_invitation_posthog.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
+import { findUserByEmail } from '../utils/shared_queries/lookups.ts'
 import { createSignedImageUrl } from '../utils/storage.ts'
 import {
   findTmpUserIdentityByMagicString,
-  findUserIdByEmail,
   getInviteByMagicLookup,
-  getOrgCreatedBy,
 } from './auth_queries.generated.ts'
+import { orgById } from './identity_queries.ts'
 
 const magicLookupSchema = z.object({
   magic_invite_string: z.string().min(1).max(512),
@@ -104,8 +104,8 @@ async function magicLookup(c: Context<MiddlewareKeyVariables>, pg: PgClient, mag
     { data: existingUser, error: existingUserError },
     { data: invitationOrganization, error: invitationOrganizationError },
   ] = await Promise.all([
-    settle(findUserIdByEmail.run(pg, { email: invitationIdentity.email })),
-    settle(getOrgCreatedBy.run(pg, { orgId: invitationIdentity.org_id })),
+    settle(findUserByEmail(pg, invitationIdentity.email)),
+    settle(orgById(invitationIdentity.org_id).run(pg).then(rows => rows[0] ?? null)),
   ])
 
   if (invitationOrganizationError) {

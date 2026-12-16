@@ -4,7 +4,8 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { createSignedLinkToken, signedLinkSecret, verifySignedLinkToken } from '../../utils/signed_link.ts'
 import { getEnv } from '../../utils/utils.ts'
-import { getBuildForInstallLink, getBuildInstallPageMeta, getBuildOwnerOrgByJob } from '../queries.generated.ts'
+import { getBuildForInstallLink, getBuildInstallPageMeta } from '../queries.generated.ts'
+import { latestBuildRequestByJobAndApp } from './build_request_lookups.ts'
 import { loadStoredBuildCredentials, requireAppPermission, withAdminPg } from './credentials.ts'
 import { pickSavedOutput, type SavedBuildOutput } from './outputs.ts'
 import { escapeXml, formatPhoneTimestamp, formatTimeRemaining, phonePageResponse, resolveAppIconUrl, servePhoneAppIcon, type PhonePageDetail } from './phone_page.ts'
@@ -212,7 +213,7 @@ async function loadInstallPageMeta(c: Context, appId: string, jobId: string): Pr
 
 async function loadBuildOwnerOrg(c: Context, appId: string, jobId: string): Promise<string | null> {
   try {
-    const row = await withAdminPg(c, pg => getBuildOwnerOrgByJob.run(pg, { appId, jobId }))
+    const [row] = await withAdminPg(c, pg => latestBuildRequestByJobAndApp(appId, jobId).run(pg))
     return row?.owner_org ?? null
   }
   catch {

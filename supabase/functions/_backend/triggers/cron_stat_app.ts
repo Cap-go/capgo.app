@@ -8,14 +8,14 @@ import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError, isRetryablePostgrestResult, isRetryablePostgrestStatus, retryWithBackoff } from '../utils/retry.ts'
 import { readStatsBandwidth, readStatsMau, readStatsVersion } from '../utils/stats.ts'
 import { usesZoneBandwidth } from '../utils/zoneBandwidth.ts'
 import {
   findAppOwnershipForStats,
   getCycleInfoOrg,
-  listAppVersionsByIds,
-  listAppVersionsByNames,
   markAppStatsRefreshed,
   readOrgBillingCycleBefore,
   readStorageHourlyRefreshedAt,
@@ -923,11 +923,17 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
     // a real bundle name of this app (bundles can be named "123").
     const [{ data: versions }, { data: numericNamedVersions }] = await Promise.all([
       runSupabaseResultWithRetry<VersionNameRow[]>(c, 'resolve_version_names', async () => ({
-        data: (await listAppVersionsByIds.run(pg, { appId, versionIds: versionNamesToResolve })).map(row => ({ id: Number(row.id), name: row.name })),
+        data: (await appVersionsRef.extend(
+          where`${appVersionsRef.$app_id} = ${appId}`,
+          where`${appVersionsRef.$id} = ANY(${versionNamesToResolve})`,
+        ).run(pg)).map(row => ({ id: Number(row.id), name: row.name })),
         error: null,
       })),
       runSupabaseResultWithRetry<VersionNameRow[]>(c, 'resolve_numeric_version_names', async () => ({
-        data: (await listAppVersionsByNames.run(pg, { appId, versionNames: versionNamesToResolve.map(String) })).map(row => ({ id: Number(row.id), name: row.name })),
+        data: (await appVersionsRef.extend(
+          where`${appVersionsRef.$app_id} = ${appId}`,
+          where`${appVersionsRef.$name} = ANY(${versionNamesToResolve.map(String)})`,
+        ).run(pg)).map(row => ({ id: Number(row.id), name: row.name })),
         error: null,
       })),
     ])

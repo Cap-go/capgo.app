@@ -27,7 +27,9 @@ import {
   computeNativeBuildEffectiveQueuePriority,
   nativeBuildQueueTierFromPriority,
 } from '../../utils/native_build_queue_priority.ts'
-import { getAppBuildTimeoutSettings, getBuildRequestForStatus, updateBuildRequestStatusCas } from '../queries.generated.ts'
+import { updateBuildRequestStatusCas } from '../queries.generated.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
+import { buildRequestsByJob } from './build_request_lookups.ts'
 import { pickSavedOutput } from './outputs.ts'
 
 export interface BuildStatusParams {
@@ -141,7 +143,7 @@ export async function getBuildStatus(
   >
   let buildRequest: StatusBuildRow | null
   try {
-    const rows = await withRlsContext(c, principal, client => getBuildRequestForStatus.run(client, { jobId: job_id }))
+    const rows = await withRlsContext(c, principal, client => buildRequestsByJob(job_id).run(client))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')
@@ -171,10 +173,10 @@ export async function getBuildStatus(
   let appSettings: AppTimeoutRow | null = null
   let appSettingsError: string | undefined
   try {
-    const row = await withRlsContext(c, principal, client => getAppBuildTimeoutSettings.run(client, { appId: buildRequest.app_id }))
+    const [row] = await withRlsContext(c, principal, client => appByAppId(buildRequest.app_id).run(client))
     // single(): zero or several rows was an error under PostgREST
     if (row)
-      appSettings = { ...row, build_timeout_seconds: Number(row.build_timeout_seconds) }
+      appSettings = { build_timeout_seconds: Number(row.build_timeout_seconds), build_timeout_updated_at: row.build_timeout_updated_at }
     else
       appSettingsError = 'JSON object requested, multiple (or no) rows returned'
   }

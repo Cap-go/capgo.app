@@ -1,3 +1,4 @@
+import type { ssoProvidersRef } from '../../utils/shared_queries/identity.generated.ts'
 import { z } from 'zod'
 import { verifyDnsTxtRecord } from '../../utils/dns-verification.ts'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
@@ -8,10 +9,8 @@ import { requireEnterprisePlan } from '../../utils/plan-gating.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { version } from '../../utils/version.ts'
-import {
-  getSsoProviderForDnsVerification,
-  markSsoProviderDnsVerified,
-} from '../auth_queries.generated.ts'
+import { markSsoProviderDnsVerified } from '../auth_queries.generated.ts'
+import { ssoProviderById } from '../identity_queries.ts'
 
 const bodySchema = z.object({
   provider_id: z.uuid(),
@@ -37,11 +36,11 @@ app.post('/', middlewareAuth, async (c) => {
   const { provider_id } = validation.data
   const requestId = c.get('requestId')
 
-  let provider: getSsoProviderForDnsVerification.Row | null = null
+  let provider: ssoProvidersRef.Row | null = null
   let providerError: unknown = null
   const providerClient = await getPgClient(c)
   try {
-    provider = await getSsoProviderForDnsVerification.run(providerClient, { providerId: provider_id })
+    provider = (await ssoProviderById(provider_id).run(providerClient))[0] ?? null
   }
   catch (error) {
     providerError = error

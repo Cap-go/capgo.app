@@ -21,12 +21,11 @@ import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { recordBuildTime } from '../utils/supabase.ts'
+import { limit, orderBy, where } from '../utils/reylo_clauses.ts'
+import { buildRequestsRef } from '../utils/shared_queries/ops.generated.ts'
+import { appsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { getEnv } from '../utils/utils.ts'
-import {
-  listAppBuildTimeouts,
-  listStaleBuildRequests,
-  updateBuildRequestIfStatus as updateBuildRequestIfStatusQuery,
-} from './queries.generated.ts'
+import { updateBuildRequestIfStatus as updateBuildRequestIfStatusQuery } from './queries.generated.ts'
 
 interface BuilderStatusResponse {
   job: {
@@ -138,11 +137,12 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
 
   let staleBuilds: StaleBuild[]
   try {
-    staleBuilds = await listStaleBuildRequests.run(pg, {
-      terminalStatuses: [...TERMINAL_BUILD_STATUSES],
-      staleCutoff: new Date(Date.now() - STALE_THRESHOLD_MINUTES * 60 * 1000).toISOString(),
-      batchLimit: BATCH_LIMIT,
-    })
+    staleBuilds = await buildRequestsRef.extend(
+      where`${buildRequestsRef.$status} <> ALL(${[...TERMINAL_BUILD_STATUSES]})`,
+      where`${buildRequestsRef.$updated_at} < ${new Date(Date.now() - STALE_THRESHOLD_MINUTES * 60 * 1000).toISOString()}`,
+      orderBy`${buildRequestsRef.$updated_at} ASC`,
+      limit(BATCH_LIMIT),
+    ).run(pg)
   }
   catch (queryError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to query stale build_requests', error: queryError instanceof Error ? queryError.message : String(queryError) })
@@ -192,7 +192,7 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
     const appIds = [...new Set(builderBuilds.map(build => build.app_id))]
     let appTimeoutRows: { app_id: string, build_timeout_seconds: bigint, build_timeout_updated_at: string }[]
     try {
-      appTimeoutRows = await listAppBuildTimeouts.run(pg, { appIds })
+      appTimeoutRows = await appsRef.extend(where`${appsRef.$app_id} = ANY(${appIds})`).run(pg)
     }
     catch (appTimeoutError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to query app build timeouts', error: appTimeoutError instanceof Error ? appTimeoutError.message : String(appTimeoutError) })

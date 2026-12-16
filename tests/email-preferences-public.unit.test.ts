@@ -76,8 +76,36 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
         throw error
       return { rows: data ? [data as Record<string, unknown>] : [] }
     }
-    if (/^SELECT .*\s+FROM public\.users\s+WHERE email ILIKE \$1/s.test(text))
-      return run(usersMaybeSingleMock())
+    // The lookup now narrows the shared `usersRef` base, whose rows decode positionally by column.
+    if (/FROM public\.users\s+\) reylo_query where \(reylo_query\."email" ILIKE \$1\)/s.test(text)) {
+      const { data, error } = await usersMaybeSingleMock()
+      if (error)
+        throw error
+      const user = data as Record<string, unknown> | null
+      return {
+        rows: user
+          ? [{
+              id: user.id,
+              email: user.email,
+              first_name: null,
+              last_name: null,
+              image_url: null,
+              country: null,
+              created_at: '2026-01-01T00:00:00.000Z',
+              updated_at: '2026-01-01T00:00:00.000Z',
+              enable_notifications: user.enable_notifications,
+              opt_for_newsletters: user.opt_for_newsletters,
+              email_preferences: user.email_preferences,
+              ban_time: null,
+              created_via_invite: false,
+              format_locale: null,
+              discord_username: null,
+              github_username: null,
+              github_id: null,
+            }]
+          : [],
+      }
+    }
     if (/^UPDATE public\.users/s.test(text)) {
       usersUpdateEqMock({
         email_preferences: typeof values[0] === 'string' ? JSON.parse(values[0]) : values[0],

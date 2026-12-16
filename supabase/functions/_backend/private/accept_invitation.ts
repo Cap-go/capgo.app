@@ -12,6 +12,7 @@ import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { getRequestCountry } from '../utils/request_country.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
+import { findUserByEmail, userById } from '../utils/shared_queries/lookups.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
@@ -20,12 +21,10 @@ import {
   deleteRoleBindingsForUser,
   deleteUserById,
   findTmpUserByMagicString,
-  findUserIdByEmail,
-  findUserIdById,
-  getOrgPasswordPolicyConfig,
   insertInvitedUser,
   insertInvitedUserLegacy,
 } from './auth_queries.generated.ts'
+import { orgById } from './identity_queries.ts'
 
 interface AcceptInvitation {
   password: string
@@ -136,7 +135,7 @@ async function ensurePublicUserRowExists(
 ) {
   let existingRow: { id: string } | null
   try {
-    existingRow = await findUserIdById.run(pg, { userId })
+    existingRow = (await userById(userId).run(pg))[0] ?? null
   }
   catch (existingError) {
     return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing user row', { error: (existingError as Error).message })
@@ -296,7 +295,7 @@ app.post('/', async (c) => {
 
     let existingUser: { id: string } | null
     try {
-      existingUser = await findUserIdByEmail.run(pg, { email: invitation.email })
+      existingUser = await findUserByEmail(pg, invitation.email)
     }
     catch (existingUserError) {
       return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing account', { error: (existingUserError as Error).message })
@@ -310,7 +309,7 @@ app.post('/', async (c) => {
     // Get the org's password policy
     let org: { password_policy_config: unknown } | null
     try {
-      org = await getOrgPasswordPolicyConfig.run(pg, { orgId: invitation.org_id })
+      org = (await orgById(invitation.org_id).run(pg))[0] ?? null
     }
     catch (orgError) {
       return quickError(500, 'failed_to_accept_invitation', 'Failed to get org password policy', { error: (orgError as Error).message })

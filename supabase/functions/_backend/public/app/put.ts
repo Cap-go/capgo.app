@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { JsonInput } from 'reylo'
+import type { JsonInput, PostgresClient } from 'reylo'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
@@ -22,15 +22,15 @@ import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, applyRlsContext, authPrincipal, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { trackPosthogEvent } from '../../utils/posthog.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsFull, appsOnboarding, channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { MAX_BUILD_TIMEOUT_SECONDS, MIN_BUILD_TIMEOUT_SECONDS, normalizeBuildTimeoutSeconds } from '../../utils/build_timeout.ts'
 import { isBundleIncompatibleAlert } from '../../utils/bundle_compatibility_recovery.ts'
 import { backgroundTask, isValidAppId } from '../../utils/utils.ts'
 import {
   completePendingAppOnboarding,
-  findChannelIdsByAppAndName,
-  getAppByAppId,
-  getAppForUpdate,
   getCurrentRlsSessionSettings,
   getOrgForOnboardingCompletion,
   mergeAppOnboardingSetup,
@@ -82,7 +82,7 @@ function validateDeviceDataCollectionPatch(patch: unknown): Record<string, boole
 
 type AppRow = Database['public']['Tables']['apps']['Row']
 
-function normalizeAppRow(row: getAppByAppId.Row): AppRow {
+function normalizeAppRow(row: appsFull.Row): AppRow {
   return {
     ...row,
     retention: Number(row.retention),
@@ -91,6 +91,10 @@ function normalizeAppRow(row: getAppByAppId.Row): AppRow {
     build_timeout_seconds: Number(row.build_timeout_seconds),
     rollout_channel_count: Number(row.rollout_channel_count),
   } as unknown as AppRow
+}
+
+async function getAppByAppId(client: PostgresClient, appId: string) {
+  return atMostOne(await appsFull.extend(where`${appsFull.$app_id} = ${appId}`).run(client))
 }
 
 async function updateAppSettings(client: PgQueryClient, appId: string, settings: AppSettings): Promise<{ data: AppRow | undefined, error: unknown }> {
@@ -206,7 +210,7 @@ export async function persistAppOnboarding(
       if (!patch) {
         const refreshed = app
           ? null
-          : await getAppByAppId.run(tx, { appId })
+          : await getAppByAppId(tx, appId)
         app ??= refreshed ? normalizeAppRow(refreshed) : undefined
         return app ? { app, completed, historyChanges: [] } : undefined
       }
@@ -232,7 +236,7 @@ export async function persistAppOnboarding(
       const row = normalizeAppRow(updatedRow)
       const completeResult = await tryCompletePendingOnboarding.run(tx, { appId })
       completed ||= completeResult.completed === true
-      const refreshed = await getAppByAppId.run(tx, { appId })
+      const refreshed = await getAppByAppId(tx, appId)
       return {
         app: refreshed ? normalizeAppRow(refreshed) : row,
         completed,
@@ -334,9 +338,18 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   let previousApp: PreviousApp | null = null
   let previousAppError: unknown = null
   try {
-    const row = await withRlsContext(c, previousAppPrincipal, client =>
-      getAppForUpdate.run(client, { appId }))
-    previousApp = row as PreviousApp | null
+    const row = await withRlsContext(c, previousAppPrincipal, async client =>
+      atMostOne(await appsOnboarding.extend(where`${appsOnboarding.$app_id} = ${appId}`).run(client)))
+    previousApp = row
+      ? {
+          need_onboarding: row.need_onboarding,
+          owner_org: row.owner_org,
+          name: row.name,
+          app_id: row.app_id,
+          onboarding: row.onboarding,
+          device_data_collection: row.device_data_collection,
+        } as PreviousApp
+      : null
   }
   catch (error) {
     previousAppError = error
@@ -411,8 +424,11 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   if (normalizedDefaultUploadChannel !== undefined) {
     let uploadChannel: { id: bigint } | null = null
     try {
-      uploadChannel = await withRlsContext(c, callerPrincipal, client =>
-        findChannelIdsByAppAndName.run(client, { appId, name: normalizedDefaultUploadChannel }))
+      uploadChannel = await withRlsContext(c, callerPrincipal, async client => atMostOne(await channelsRef.extend(
+        where`${channelsRef.$app_id} = ${appId}`,
+        where`${channelsRef.$name} = ${normalizedDefaultUploadChannel}`,
+        limit(2),
+      ).run(client)))
     }
     catch (error) {
       throw quickError(500, 'cannot_load_channel', 'Cannot verify default_upload_channel', { app_id: appId, channel: normalizedDefaultUploadChannel }, error)

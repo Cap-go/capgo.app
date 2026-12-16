@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
-import { getAffonsoUser as getAffonsoUserQuery } from './billing_queries.generated.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { closeClient, getPgClient } from './pg.ts'
+import { userById } from './shared_queries/lookups.ts'
 import { backgroundTask, getEnv } from './utils.ts'
 
 // Affonso affiliate signups are recorded server-side, not by Affonso's browser pixel.
@@ -47,7 +47,8 @@ export async function postBearerJson(url: string, apiKey: string, body: Record<s
 async function getAffonsoUser(c: Context, userId: string): Promise<AffonsoUser | null> {
   const pg = await getPgClient(c)
   try {
-    return await getAffonsoUserQuery.run(pg, { userId })
+    const [user] = await userById(userId).run(pg)
+    return user ?? null
   }
   finally {
     closeClient(c, pg)

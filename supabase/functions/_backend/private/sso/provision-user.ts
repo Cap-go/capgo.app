@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
+import type { ssoProvidersRef, usersRef } from '../../utils/shared_queries/identity.generated.ts'
 import type { SsoAccess } from './role-mapping.ts'
 import { gotrueAdmin } from '../../utils/gotrue_admin.ts'
 import { createHono, quickError, useCors } from '../../utils/hono.ts'
@@ -8,6 +9,7 @@ import { middlewareAuth } from '../../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getRequestCountry } from '../../utils/request_country.ts'
+import { userById } from '../../utils/shared_queries/lookups.ts'
 import { version } from '../../utils/version.ts'
 import {
   acquireSsoAdvisoryXactLock,
@@ -20,11 +22,7 @@ import {
   deleteUserGroupMembershipsInSet,
   deleteUserOrgGroupMemberships,
   deleteUserOrgScopeRoleBindings,
-  findActiveSsoProviderByDomain,
   findCanonicalAuthUserIdByEmail as findCanonicalAuthUserIdByEmailQuery,
-  findOrgRoleIdByName,
-  findPublicUserIdAndEmail,
-  findUserOrgScopeRoleBinding,
   getUserOrgRoleName,
   insertOrgUserMembership,
   insertOrgUserMembershipOnConflictNothing,
@@ -42,6 +40,7 @@ import {
   updatePublicUserEmail,
   upsertSsoPublicUser,
 } from '../auth_queries.generated.ts'
+import { activeSsoProvidersByDomain, orgRoleByName, userOrgScopeRoleBinding } from '../identity_queries.ts'
 import { mappedAttributes, parseStoredRoleMapping, readAttributeValues, resolveSsoAccess } from './role-mapping.ts'
 
 // Transactions go through withPgTransaction (one checked-out connection);
@@ -274,9 +273,9 @@ async function ensurePublicUserRowExists(
   requestId: string,
   user: PublicUserSeed,
 ): Promise<void> {
-  let existingUser: findPublicUserIdAndEmail.Row | null
+  let existingUser: usersRef.Row | null
   try {
-    existingUser = await findPublicUserIdAndEmail.run(pgPool, { userId: user.id })
+    existingUser = (await userById(user.id).run(pgPool))[0] ?? null
   }
   catch (existingUserError) {
     cloudlogErr({ requestId, message: 'Failed to check public.users row during SSO provisioning', userId: user.id, error: existingUserError })
@@ -349,7 +348,7 @@ async function ensureOrgMembershipInTransaction(
   fallbackRole: OrgRoleName = 'org_member',
 ): Promise<EnsureOrgMembershipResult> {
   const ensureOrgRoleBinding = async (roleName: string, mode: 'replace' | 'repair' = 'replace') => {
-    const roleResult = await findOrgRoleIdByName.run(pgClient, { roleName })
+    const [roleResult] = await orgRoleByName(roleName).run(pgClient)
     const roleId = roleResult?.id
     if (!roleId) {
       cloudlogErr({ requestId, message: 'Failed to resolve SSO org RBAC role', userId, orgId, roleName })
@@ -357,7 +356,7 @@ async function ensureOrgMembershipInTransaction(
     }
 
     if (mode === 'repair') {
-      const existingBinding = await findUserOrgScopeRoleBinding.run(pgClient, { userId, orgId })
+      const [existingBinding] = await userOrgScopeRoleBinding(userId, orgId).run(pgClient)
 
       if (existingBinding)
         return
@@ -640,10 +639,10 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
       }
 
       // Step 1: Resolve the SSO provider org so we can ensure the original user is a member
-      let mergeProvider: findActiveSsoProviderByDomain.Row | null = null
+      let mergeProvider: ssoProvidersRef.Row | null = null
       let mergeProviderError: unknown = null
       try {
-        mergeProvider = await findActiveSsoProviderByDomain.run(await getSharedPgClient(), { domain: userDomain })
+        mergeProvider = (await activeSsoProvidersByDomain(userDomain).run(await getSharedPgClient()))[0] ?? null
       }
       catch (error) {
         mergeProviderError = error
@@ -714,10 +713,10 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
     }
 
     // Resolve the provider from the user's email domain server-side
-    let provider: findActiveSsoProviderByDomain.Row | null = null
+    let provider: ssoProvidersRef.Row | null = null
     let providerError: unknown = null
     try {
-      provider = await findActiveSsoProviderByDomain.run(await getSharedPgClient(), { domain: userDomain })
+      provider = (await activeSsoProvidersByDomain(userDomain).run(await getSharedPgClient()))[0] ?? null
     }
     catch (error) {
       providerError = error

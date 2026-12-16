@@ -9,12 +9,12 @@ import {
   insertVersionFiles,
   lockDeltaGcShared,
   lockVersionForManifestPersist,
-  lockVersionManifestAdvisory,
   queueUnsizedDeltaFiles,
   updateAppVersionManifestCount,
   updateAppVersionManifestCountAndClearManifest,
   upsertDeltaFiles,
 } from './queries.generated.ts'
+import { advisoryXactLockById } from './shared_queries/ops.generated.ts'
 
 export interface ManifestPersistEntry {
   file_name?: string | null
@@ -145,7 +145,7 @@ export async function persistVersionManifestEntries(
       // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks.
       // upload_in_progress mirrors delta_app_has_upload_in_progress (GC's view).
       const version = await lockVersionForManifestPersist.run(tx, { versionId: record.id })
-      await lockVersionManifestAdvisory.run(tx, { versionId: record.id })
+      await advisoryXactLockById.run(tx, { lockId: record.id })
       // An upload may have passed its route check before deletion started.
       // Serialize with cleanup and recheck before inserting any references.
       if (!version || version.deleted || version.deleted_at)

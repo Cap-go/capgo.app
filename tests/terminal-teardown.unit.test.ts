@@ -26,7 +26,7 @@ interface MockTerminalConn {
   isPooled: false
   end: () => Promise<void>
   query: (sql: string, params?: unknown[], options?: PgQueryOptions) => Promise<unknown>
-  pipelinedTransaction: (options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>[]) => Promise<unknown[]>
+  transaction: (options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>) => Promise<unknown>
 }
 
 vi.mock('drizzle-orm/postgres/client', () => ({
@@ -39,10 +39,10 @@ vi.mock('drizzle-orm/postgres/client', () => ({
         pgQueries.calls.push({ sql, params })
         return encodeMockQueryResult({ rows: pgQueries.rows as Record<string, unknown>[] }, options)
       },
-      async pipelinedTransaction(options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>[]) {
+      async transaction(options: { readOnly?: boolean } | undefined, issue: (tx: MockTerminalConn) => Promise<unknown>) {
         pgQueries.calls.push({ sql: options?.readOnly === false ? 'BEGIN READ WRITE' : 'BEGIN', params: [], txOptions: options })
         try {
-          const results = await Promise.all(issue(conn))
+          const results = await issue(conn)
           pgQueries.calls.push({ sql: 'COMMIT', params: [] })
           return results
         }
@@ -224,6 +224,28 @@ describe('terminal write RPCs reach the database, not the Hyperdrive cache', () 
     await expectWrappedInTransaction('terminal_session_finish', () => apikey.finalizeTerminalSession(hyperdrive, 'k', 'client_end'))
   })
 
+  it('waits for the local timeout before issuing the write and commits only after it resolves', async () => {
+    const { queryInWriteTransaction } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
+    const events: string[] = []
+    const tx = {
+      async query(sql: string) {
+        events.push(sql)
+        await Promise.resolve()
+        events.push('resolved')
+        return { rows: [{ value: 1 }] }
+      },
+    }
+    const client = {
+      async transaction(_options: unknown, run: (conn: typeof tx) => Promise<unknown>) {
+        const result = await run(tx)
+        events.push('commit')
+        return result
+      },
+    }
+    await expect(queryInWriteTransaction(client as never, 'SELECT 1', [])).resolves.toEqual({ rows: [{ value: 1 }] })
+    expect(events).toEqual(['SET LOCAL statement_timeout = 10000', 'resolved', 'SELECT 1', 'resolved', 'commit'])
+  })
+
   it('rolls back and rethrows when the write fails', async () => {
     const { queryInWriteTransaction } = await import('../cloudflare_workers/terminal/lib/apikey.ts')
     const sqls: string[] = []
@@ -236,10 +258,10 @@ describe('terminal write RPCs reach the database, not the Hyperdrive cache', () 
       },
     }
     const client = {
-      pipelinedTransaction: async (options: { readOnly?: boolean } | undefined, issue: (conn: typeof tx) => Promise<unknown>[]) => {
+      transaction: async (options: { readOnly?: boolean } | undefined, issue: (conn: typeof tx) => Promise<unknown>) => {
         sqls.push(options?.readOnly === false ? 'BEGIN READ WRITE' : 'BEGIN')
         try {
-          const results = await Promise.all(issue(tx))
+          const results = await issue(tx)
           sqls.push('COMMIT')
           return results
         }
@@ -249,7 +271,14 @@ describe('terminal write RPCs reach the database, not the Hyperdrive cache', () 
         }
       },
     }
-    await expect(queryInWriteTransaction(client as never, 'SELECT 1', [])).rejects.toThrow('db down')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(queryInWriteTransaction(client as never, 'SELECT 1', [])).rejects.toThrow('db down')
+      expect(JSON.parse(log.mock.calls[0]![0])).toEqual({ event: 'terminal_transaction_failed', phase: 'write', elapsed_ms: expect.any(Number) })
+    }
+    finally {
+      log.mockRestore()
+    }
     expect(sqls).toEqual(['BEGIN READ WRITE', 'SET LOCAL statement_timeout = 10000', 'SELECT 1', 'ROLLBACK'])
   })
 })
