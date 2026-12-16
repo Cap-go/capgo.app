@@ -221,9 +221,20 @@ function getRoleDisplayName(roleName: string): string {
 
 const systemApiKeyOrgReaderRole = 'apikey_org_reader'
 
-// Get bindings for a specific key
+const bindingsByPrincipal = computed(() => {
+  const groups = new Map<string, RoleBindingRow[]>()
+  for (const binding of allBindings.value) {
+    const group = groups.get(binding.principal_id)
+    if (group)
+      group.push(binding)
+    else
+      groups.set(binding.principal_id, [binding])
+  }
+  return groups
+})
+
 function getBindingsForKey(key: Database['public']['Tables']['apikeys']['Row']): RoleBindingRow[] {
-  return allBindings.value.filter(b => b.principal_id === key.rbac_id)
+  return bindingsByPrincipal.value.get(key.rbac_id) ?? []
 }
 
 // Older app-only keys can retain apikey_org_reader for compatibility; show

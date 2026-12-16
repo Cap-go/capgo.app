@@ -87,6 +87,14 @@ vi.mock('~/services/console', async (importOriginal) => {
         const data = table === 'role_bindings'
           ? [
               {
+                id: 'binding-a-other-org',
+                principal_id: 'rbac-org-a',
+                scope_type: 'org',
+                org_id: 'org-b',
+                app_id: null,
+                roles: { name: 'org_member' },
+              },
+              {
                 id: 'binding-a',
                 principal_id: 'rbac-org-a',
                 scope_type: 'org',
@@ -269,6 +277,10 @@ describe('api key hidden-scope notice', () => {
   it('clears the active ApiKeys page scope, resets pagination, and preserves search', async () => {
     const DataTableStub = defineComponent({
       props: {
+        elementList: {
+          type: Array as () => { id: number }[],
+          required: true,
+        },
         currentPage: {
           type: Number,
           default: 1,
@@ -286,6 +298,7 @@ describe('api key hidden-scope notice', () => {
       setup(props, { emit, slots }) {
         return () => h('section', {
           'data-test': 'api-key-data-table',
+          'data-visible-ids': props.elementList.map(row => row.id).join(','),
           'data-active-scope-count': Object.values(props.filters).filter(Boolean).length,
           'data-current-page': props.currentPage,
           'data-search': props.search,
@@ -315,6 +328,8 @@ describe('api key hidden-scope notice', () => {
     })
 
     const table = container.querySelector('[data-test="api-key-data-table"]')
+    // The current organization matches the second binding of key 1 only.
+    expect(table?.getAttribute('data-visible-ids')).toBe('1')
     const setSearch = container.querySelector('[data-test="set-search"]') as HTMLButtonElement
     const setPage = container.querySelector('[data-test="set-page"]') as HTMLButtonElement
 
@@ -331,6 +346,7 @@ describe('api key hidden-scope notice', () => {
     await nextTick()
 
     expect(table?.getAttribute('data-active-scope-count')).toBe('0')
+    expect(table?.getAttribute('data-visible-ids')).toBe('1,2')
     expect(table?.getAttribute('data-current-page')).toBe('1')
     expect(table?.getAttribute('data-search')).toBe('organization')
     expect(container.querySelector('[role="status"]')).toBeNull()
