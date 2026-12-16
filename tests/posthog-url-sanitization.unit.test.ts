@@ -171,8 +171,10 @@ describe('postHog URL sanitization', () => {
       properties: { $snapshot_data: [{ type: 4, data: { href } }] },
     }) as { properties: { $snapshot_data: Array<{ data: { href: string } }> } }
     expect(viaBeforeSend.properties.$snapshot_data[0].data.href).not.toContain('must-not-leak')
-    expect(sanitizePostHogInvitationEvent(viaBeforeSend).properties.$snapshot_data[0].data.href)
-      .not.toContain('must-not-leak')
+    const twiceSanitized = sanitizePostHogInvitationEvent(viaBeforeSend) as {
+      properties: { $snapshot_data: Array<{ data: { href: string } }> }
+    }
+    expect(twiceSanitized.properties.$snapshot_data[0].data.href).not.toContain('must-not-leak')
   })
 
   it.concurrent('documents auth routes that carry tokens in query or hash only', () => {
