@@ -1122,6 +1122,61 @@ await t('generated android build zip keeps single-level settings.gradle paths (r
   }
 })
 
+await t('generated android build zip preserves apply from prefixes in native plugin android build scripts', async () => {
+  const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-native-plugin-apply-'))
+  const zipPath = join(testRoot, 'build.zip')
+
+  try {
+    writeFile(
+      join(testRoot, 'package.json'),
+      JSON.stringify({
+        dependencies: {
+          '@capacitor/core': '^8.0.0',
+          '@capacitor/android': '^8.0.0',
+          'example-plugin': '^1.0.0',
+        },
+      }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'capacitor.config.json'),
+      JSON.stringify({ android: { path: 'android' }, appId: 'com.example.app', appName: 'Example', webDir: 'www' }, null, 2),
+    )
+    writeFile(
+      join(testRoot, 'android', 'capacitor.settings.gradle'),
+      [
+        'include \':capacitor-android\'',
+        'include \':example-plugin\'',
+        'project(\':capacitor-android\').projectDir = new File(\'../node_modules/@capacitor/android/capacitor\')',
+        'project(\':example-plugin\').projectDir = new File(\'../node_modules/example-plugin/android\')',
+        '',
+      ].join('\n'),
+    )
+    writeFile(join(testRoot, 'www', 'index.html'), '<!doctype html><html></html>')
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'android', 'package.json'), JSON.stringify({ name: '@capacitor/android', version: '8.0.0' }))
+    writeFile(join(testRoot, 'node_modules', '@capacitor', 'android', 'capacitor', 'build.gradle'), 'apply plugin: \'com.android.library\'\n')
+    writeFile(join(testRoot, 'node_modules', 'example-plugin', 'package.json'), JSON.stringify({ name: 'example-plugin', version: '1.0.0' }))
+    writeFile(
+      join(testRoot, 'node_modules', 'example-plugin', 'android', 'build.gradle'),
+      'apply from: "../../../node_modules/example-plugin/android/helper.gradle"\n',
+    )
+    writeFile(join(testRoot, 'node_modules', 'example-plugin', 'android', 'helper.gradle'), '// helper\n')
+
+    await zipDirectory(testRoot, zipPath, 'android', { android: { path: 'android' } })
+
+    const zip = new AdmZip(zipPath)
+    const pluginBuild = zip.readAsText('node_modules/example-plugin/android/build.gradle')
+    assert.equal(
+      pluginBuild,
+      'apply from: "../../../node_modules/example-plugin/android/helper.gradle"\n',
+      'native plugin android build.gradle must keep its own subproject-relative apply from prefix',
+    )
+    assert.ok(zip.getEntries().some(entry => entry.entryName === 'node_modules/example-plugin/android/helper.gradle'), 'missing helper.gradle in zip')
+  }
+  finally {
+    rmSync(testRoot, { recursive: true, force: true })
+  }
+})
+
 await t('generated android build zip preserves apply from prefixes in packaged Cordova gradle extensions', async () => {
   const testRoot = mkdtempSync(join(tmpdir(), 'capgo-build-zip-cordova-nested-apply-'))
   const zipPath = join(testRoot, 'build.zip')

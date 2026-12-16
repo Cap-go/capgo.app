@@ -84,6 +84,11 @@ function androidGradleApplyFromRelativePrefix(entryName: string, platformDir: st
     return '../'.repeat(Math.max(1, depth))
   }
   if (normalizedEntry.startsWith('node_modules/')) {
+    const entryDirParts = entryDir.split('/').filter(Boolean)
+    const leafDir = entryDirParts[entryDirParts.length - 1] ?? ''
+    if (leafDir === 'android' || leafDir === 'capacitor') {
+      return '../'.repeat(Math.max(1, entryDirParts.length))
+    }
     const cordovaSubprojectDir = `${normalizedPlatformDir}/capacitor-cordova-android-plugins`
     const depth = cordovaSubprojectDir.split('/').filter(Boolean).length
     return '../'.repeat(Math.max(1, depth))
