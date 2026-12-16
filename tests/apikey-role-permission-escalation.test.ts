@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   BASE_URL,
+  createDirectApiKeyWithBindings,
   executeSQL,
   getAuthHeadersForCredentials,
   getSupabaseClient,
@@ -439,6 +440,47 @@ describe('apikey role binding permission escalation guard', () => {
       const allowed = await patchBinding(row.binding_id, 'org_admin')
       expect(allowed.status).toBe(200)
       expect(await bindingRoleName(row.binding_id)).toBe('org_admin')
+    })
+
+    it('checks an API key caller of PUT /organization/members against the key bindings', async () => {
+      // An org_admin key passes the rank check for org_billing_admin (90 >= 80) but
+      // does not hold org.update_billing, so the containment check must refuse it.
+      const key = await createDirectApiKeyWithBindings({
+        userId: orgAdminUserId,
+        key: randomUUID(),
+        name: `members-put-key-${TEST_ID}`,
+        orgId: ORG_ID,
+        roleName: 'org_admin',
+      })
+      if (!key?.key || typeof key.id !== 'number')
+        throw new Error('Failed to seed API key')
+      const keyHeaders = { 'Content-Type': 'application/json', 'capgkey': key.key }
+      const [row] = await executeSQL<{ binding_id: string }>(
+        `SELECT id AS binding_id FROM public.role_bindings
+         WHERE principal_type = public.rbac_principal_user() AND principal_id = $1 AND org_id = $2 AND scope_type = public.rbac_scope_org()`,
+        [memberUserId, ORG_ID],
+      )
+      try {
+        const denied = await fetch(`${BASE_URL}/organization/members`, {
+          method: 'PUT',
+          headers: keyHeaders,
+          body: JSON.stringify({ orgId: ORG_ID, email: MEMBER_EMAIL, role: 'org_billing_admin' }),
+        })
+        expect(denied.status).toBe(403)
+        await expect(denied.json()).resolves.toMatchObject({ error: 'cannot_assign_role_permissions' })
+        expect(await bindingRoleName(row.binding_id)).not.toBe('org_billing_admin')
+
+        const allowed = await fetch(`${BASE_URL}/organization/members`, {
+          method: 'PUT',
+          headers: keyHeaders,
+          body: JSON.stringify({ orgId: ORG_ID, email: MEMBER_EMAIL, role: 'org_member' }),
+        })
+        expect(allowed.status).toBe(200)
+        expect(await bindingRoleName(row.binding_id)).toBe('org_member')
+      }
+      finally {
+        await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+      }
     })
 })
 })
