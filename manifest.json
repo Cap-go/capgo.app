@@ -13,17 +13,12 @@
     },
     "api": {
       "success": {
-        "tag": "capgo-31.1.23",
-        "sha": "26a23054101e10cddadc6c0e832debac1be4747a",
-        "runId": "49914575531",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-31.1.25",
         "sha": "bf28d441b0338bc9128ee4fece419b39f54be822",
         "runId": "49921600251",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "files": {
       "success": {
