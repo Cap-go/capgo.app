@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type Stripe from 'stripe'
 import { stripeAmountToMajorUnits } from '../../shared/stripe-amount.ts'
 import { AFFONSO_API_URL, postBearerJson } from './affonso.ts'
+import { datafastApiUrl } from './datafast.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { getStripe } from './stripe.ts'
 import { getStripeCustomerId } from './stripe_event.ts'
@@ -10,7 +11,6 @@ import { getEnv } from './utils.ts'
 // Affonso and DataFast connect natively to one Stripe account only (EE).
 // US account payments are pushed to their server-side APIs instead.
 
-const DATAFAST_API_URL = 'https://datafa.st/api/v1/payments'
 const MAX_CHECKOUT_SESSIONS_SCANNED = 20
 const AFFONSO_CONVERSION_METADATA_KEY = 'affonso_conversion_id'
 
@@ -127,7 +127,7 @@ async function trackDatafastSale(c: Context, charge: Stripe.Charge, visitorId: s
   const apiKey = getEnv(c, 'DATAFAST_API_KEY')
   if (!apiKey)
     return
-  await postBearerJson(DATAFAST_API_URL, apiKey, buildDatafastPayment(charge, visitorId))
+  await postBearerJson(datafastApiUrl('payments', apiKey), apiKey, buildDatafastPayment(charge, visitorId))
   cloudlog({ requestId: c.get('requestId'), message: 'DataFast US payment tracked', chargeId: charge.id })
 }
 
@@ -190,7 +190,7 @@ export async function trackUsChargeRefunded(c: Context, charge: Stripe.Charge) {
         : Promise.resolve(),
       datafastKey
         ? runTracker(c, 'DataFast', charge.id, async () => {
-            await postBearerJson(DATAFAST_API_URL, datafastKey, buildDatafastRefund(charge, refund))
+            await postBearerJson(datafastApiUrl('payments', datafastKey), datafastKey, buildDatafastRefund(charge, refund))
           })
         : Promise.resolve(),
     ])
