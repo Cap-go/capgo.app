@@ -1,4 +1,5 @@
 import type { PgClient } from './pg.ts'
+import { hasProvisionedCardTrial as hasProvisionedCardTrialQuery } from './billing_queries.generated.ts'
 import { DIRECT_OFFER_BENTO_TAG } from './direct_offer.ts'
 
 // Trial org that saved a card: its onboarding plan starts when the trial ends.
@@ -84,11 +85,6 @@ export function applyDirectOfferBentoTags(
 // this creator's organizations has activated, only billing owns trial tags.
 // A canceled automatic renewal can still have an active trial.
 export async function hasProvisionedCardTrial(pg: PgClient, userId: string) {
-  const result = await pg.query(
-    `SELECT 1 FROM public.orgs o
-     JOIN public.trial_activation_receipts r ON r.customer_id = o.customer_id AND r.committed
-     WHERE o.created_by = $1 LIMIT 1`,
-    [userId],
-  )
-  return result.rows.length > 0
+  const row = await hasProvisionedCardTrialQuery.run(pg, { userId })
+  return row !== null
 }

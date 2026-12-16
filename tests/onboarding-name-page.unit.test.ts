@@ -337,8 +337,19 @@ describe('required About you', () => {
     expect(JSON.stringify(mocks.capture.mock.calls)).not.toMatch(/Alice|Smith|Example Company/)
   })
 
-  it('uses fast mode, 2-step header, and hides the dev environment grid on phones heading to mobile onboarding', async () => {
+  it('skips the standalone name screen on phones and redirects straight to /onboarding/app', async () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    main.user.onboarding = { ...main.user.onboarding, profile_draft: { first_name: 'Draft', last_name: '' } }
+    const container = await mount(false)
+    await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalledWith('/onboarding/app'))
+    expect(container.querySelector('form')).toBeNull()
+    expect(mocks.dialog.openDialog).not.toHaveBeenCalled()
+    expect(mocks.capture).not.toHaveBeenCalled()
+  })
+
+  it('uses fast mode, 2-step header, and hides the dev environment grid when editing on phones heading to mobile onboarding', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    mocks.route.query = { edit: '1' }
     mocks.valid = true
     mocks.fastProfileMode = true
     const container = await mount(false)
@@ -374,8 +385,9 @@ describe('required About you', () => {
     expect(completedCall?.[1]).toMatchObject({ development_environment: 'skipped' })
   })
 
-  it('keeps the 4-step header and dev environment grid on phones that opted into standard setup', async () => {
+  it('keeps the 4-step header and dev environment grid when editing on phones that opted into standard setup', async () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    mocks.route.query = { edit: '1' }
     main.user.onboarding = { ...main.user.onboarding, mobile_path: 'this_phone', mobile_path_completed_at: '2026-12-13T18:00:00Z' }
     const container = await mount(false)
     expect(mocks.receivedFastMode).toBe(true)

@@ -1,4 +1,4 @@
-import type { Client } from 'pg'
+import type { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { appendFileSync } from 'node:fs'
 import { S3Client } from '@bradenmacdonald/s3-lite-client'
 import { getCanonicalAppVersionR2Path } from '../supabase/functions/_backend/utils/app_version_r2_path.ts'
@@ -277,6 +277,12 @@ export async function repairPage(db: Client, app: string, after: number, until: 
   }
 }
 
+export async function configureRepairSession(db: Client) {
+  await db.query("SET timezone='UTC'")
+  await db.query("SET statement_timeout='15s'")
+  await db.query("SET lock_timeout='2s'")
+}
+
 if (import.meta.main) {
   const [app, from, to, report, flag, maintenance, ...extra] = process.argv.slice(2)
   let cursor = Number(from)
@@ -285,7 +291,7 @@ if (import.meta.main) {
     throw new Error('Usage: repair_bundle_sizes.ts APP AFTER_ID THROUGH_ID REPORT.jsonl [--apply [--refreshes-paused]]')
   const db = await connectScriptDb(getDatabaseUrl(process.env))
   try {
-    await db.query("SET timezone='UTC'; SET statement_timeout='15s'; SET lock_timeout='2s'")
+    await configureRepairSession(db)
     let head: Head | undefined
     do {
       const result = await repairPage(db, app, cursor, until, flag === '--apply', key => (head ??= storageHead())(key), maintenance === '--refreshes-paused')

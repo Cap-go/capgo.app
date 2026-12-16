@@ -1,17 +1,19 @@
-import { sql } from 'drizzle-orm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000123'
 
 const {
   closeClientMock,
   cloudlogMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
   logPgErrorMock,
   trackBentoEventMock,
 } = vi.hoisted(() => ({
   closeClientMock: vi.fn(),
   cloudlogMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
   logPgErrorMock: vi.fn(),
   trackBentoEventMock: vi.fn(),
@@ -31,7 +33,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
   return {
     ...actual,
     closeClient: closeClientMock,
-    getDrizzleClient: getDrizzleClientMock,
+    getPgExecutor: getPgExecutorMock,
     getPgClient: getPgClientMock,
     logPgError: logPgErrorMock,
   }
@@ -44,63 +46,39 @@ function createContext() {
 }
 
 function createWriteClient(options?: { deleteError?: Error }) {
-  const returningMock = vi.fn().mockResolvedValue([{}])
-  const onConflictDoNothingMock = vi.fn(() => ({ returning: returningMock }))
-  const valuesMock = vi.fn(() => ({ onConflictDoNothing: onConflictDoNothingMock }))
-  const insertMock = vi.fn(() => ({ values: valuesMock }))
-  const whereMock = options?.deleteError
-    ? vi.fn().mockRejectedValue(options.deleteError)
-    : vi.fn().mockResolvedValue(undefined)
-  const deleteMock = vi.fn(() => ({ where: whereMock }))
-
-  return {
-    client: {
-      insert: insertMock,
-      delete: deleteMock,
-    } as any,
-    deleteMock,
-    whereMock,
-  }
+  const deleteMock = vi.fn()
+  const whereMock = vi.fn()
+  const insertMock = vi.fn().mockResolvedValue([{ ok: 1 }])
+  const updateMock = vi.fn()
+  const updateSetMock = vi.fn()
+  const client = mockPgExecutor(async (sql: string, params?: readonly unknown[]) => {
+    const paramList = params ? [...params] : []
+    if (sql.includes('INSERT INTO public.notifications')) {
+      expect(sql).toContain('ON CONFLICT (owner_org, event, uniq_id) DO NOTHING')
+      return { rows: await insertMock(paramList) }
+    }
+    if (sql.includes('DELETE FROM public.notifications')) {
+      deleteMock()
+      expect(sql).toContain('owner_org = $3')
+      whereMock(paramList)
+      if (options?.deleteError)
+        throw options.deleteError
+      return { rows: [] }
+    }
+    if (!sql.includes('UPDATE public.notifications'))
+      throw new Error(`Unexpected query: ${sql}`)
+    updateMock()
+    updateSetMock(paramList.slice(0, 2))
+    return { rows: [{ ok: 1 }] }
+  }) as any
+  return { client, insertMock, deleteMock, whereMock, deleteWhereMock: whereMock, updateMock, updateSetMock }
 }
+
 function createReadClient(notification: { last_send_at: Date, total_send: number } | null) {
-  const limitMock = vi.fn(async () => notification ? [{ ...notification, last_send_at_exact: notification.last_send_at.toISOString() }] : [])
-  const whereMock = vi.fn(() => ({ limit: limitMock }))
-  const fromMock = vi.fn(() => ({ where: whereMock }))
-  const selectMock = vi.fn(() => ({ from: fromMock }))
-
   return {
-    client: {
-      select: selectMock,
-    } as any,
-    limitMock,
-  }
-}
-
-function createSendWriteClient() {
-  const insertReturningMock = vi.fn().mockResolvedValue([{}])
-  const onConflictDoNothingMock = vi.fn(() => ({ returning: insertReturningMock }))
-  const valuesMock = vi.fn(() => ({ onConflictDoNothing: onConflictDoNothingMock }))
-  const insertMock = vi.fn(() => ({ values: valuesMock }))
-
-  const deleteWhereMock = vi.fn().mockResolvedValue(undefined)
-  const deleteMock = vi.fn(() => ({ where: deleteWhereMock }))
-
-  const updateReturningMock = vi.fn().mockResolvedValue([{}])
-  const updateWhereMock = vi.fn(() => ({ returning: updateReturningMock }))
-  const updateSetMock = vi.fn(() => ({ where: updateWhereMock }))
-  const updateMock = vi.fn(() => ({ set: updateSetMock }))
-
-  return {
-    client: {
-      delete: deleteMock,
-      insert: insertMock,
-      update: updateMock,
-    } as any,
-    deleteMock,
-    deleteWhereMock,
-    insertMock,
-    updateMock,
-    updateSetMock,
+    client: mockPgExecutor(async () => ({
+      rows: notification ? [{ ...notification, last_send_at_exact: notification.last_send_at.toISOString() }] : [],
+    })) as any,
   }
 }
 
@@ -119,8 +97,8 @@ describe.sequential('sendNotifOrgOnce', () => {
     const sent = await sendNotifOrgOnce(
       createContext(),
       'user:need_onboarding',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:recipient',
       'billing@example.com',
       {} as any,
@@ -139,16 +117,14 @@ describe.sequential('sendNotifOrgOnce', () => {
 
   it('records a delivery marker only after Bento accepts the send when asked to', async () => {
     trackBentoEventMock.mockResolvedValue(true)
-    const { client } = createWriteClient()
-    const valuesMock = vi.fn(() => ({ onConflictDoNothing: () => ({ returning: vi.fn().mockResolvedValue([{}]) }) }))
-    client.insert = vi.fn(() => ({ values: valuesMock }))
+    const { client, insertMock: valuesMock } = createWriteClient()
 
     const { sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
     const send = (options?: { recordDelivery?: boolean }) => sendNotifOrgOnce(
       createContext(),
       'org:apps_will_be_deleted',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'retention:app_deletion_warning:2026-01-01T00:00:00Z:recipient',
       'billing@example.com',
       {} as any,
@@ -162,9 +138,9 @@ describe.sequential('sendNotifOrgOnce', () => {
     valuesMock.mockClear()
     await expect(send({ recordDelivery: true })).resolves.toEqual({ sent: true, cleanupFailed: false })
     expect(valuesMock).toHaveBeenCalledTimes(2)
-    expect(valuesMock).toHaveBeenLastCalledWith(expect.objectContaining({
-      uniq_id: 'retention:app_deletion_warning:2026-01-01T00:00:00Z:recipient:delivered',
-    }))
+    expect(valuesMock).toHaveBeenLastCalledWith(expect.arrayContaining([
+      'retention:app_deletion_warning:2026-01-01T00:00:00Z:recipient:delivered',
+    ]))
 
     valuesMock.mockClear()
     trackBentoEventMock.mockResolvedValue(false)
@@ -174,18 +150,17 @@ describe.sequential('sendNotifOrgOnce', () => {
 
   it('still reports a sent email when the delivery marker write fails', async () => {
     trackBentoEventMock.mockResolvedValue(true)
-    const { client, deleteMock } = createWriteClient()
-    const claimReturning = vi.fn()
-      .mockResolvedValueOnce([{}])
+    const { client, deleteMock, insertMock } = createWriteClient()
+    insertMock
+      .mockResolvedValueOnce([{ ok: 1 }])
       .mockRejectedValueOnce(new Error('marker write failed'))
-    client.insert = vi.fn(() => ({ values: () => ({ onConflictDoNothing: () => ({ returning: claimReturning }) }) }))
 
     const { sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
     const sent = await sendNotifOrgOnce(
       createContext(),
       'org:apps_will_be_deleted',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'retention:app_deletion_warning:2026-01-01T00:00:00Z:recipient',
       'billing@example.com',
       {} as any,
@@ -207,8 +182,8 @@ describe.sequential('sendNotifOrgOnce', () => {
     const sent = await sendNotifOrgOnce(
       createContext(),
       'user:need_onboarding',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:recipient',
       'billing@example.com',
       {} as any,
@@ -233,10 +208,10 @@ describe.sequential('sendNotifOrg', () => {
   it('deletes the first-send claim when Bento returns false', async () => {
     trackBentoEventMock.mockResolvedValue(false)
     const readClient = createReadClient(null)
-    const writeClient = createSendWriteClient()
+    const writeClient = createWriteClient()
     const pgClient = { id: 'pg-client' }
     getPgClientMock.mockReturnValue(pgClient)
-    getDrizzleClientMock.mockReturnValue(writeClient.client)
+    getPgExecutorMock.mockReturnValue(writeClient.client)
     closeClientMock.mockResolvedValue(undefined)
 
     const { sendNotifOrg } = await import('../supabase/functions/_backend/utils/notifications.ts')
@@ -244,8 +219,8 @@ describe.sequential('sendNotifOrg', () => {
     const sent = await sendNotifOrg(
       createContext(),
       'org:missing_payment',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:billing',
       '0 0 * * *',
       'billing@example.com',
@@ -264,10 +239,10 @@ describe.sequential('sendNotifOrg', () => {
     trackBentoEventMock.mockResolvedValue(false)
     const previousLastSendAt = new Date('2026-01-01T00:00:00.000Z')
     const readClient = createReadClient({ last_send_at: previousLastSendAt, total_send: 3 })
-    const writeClient = createSendWriteClient()
+    const writeClient = createWriteClient()
     const pgClient = { id: 'pg-client' }
     getPgClientMock.mockReturnValue(pgClient)
-    getDrizzleClientMock.mockReturnValue(writeClient.client)
+    getPgExecutorMock.mockReturnValue(writeClient.client)
     closeClientMock.mockResolvedValue(undefined)
 
     const { sendNotifOrg } = await import('../supabase/functions/_backend/utils/notifications.ts')
@@ -275,8 +250,8 @@ describe.sequential('sendNotifOrg', () => {
     const sent = await sendNotifOrg(
       createContext(),
       'org:missing_payment',
-      { org_id: 'org-123' },
-      'org-123',
+      { org_id: ORG_ID },
+      ORG_ID,
       'org-123:billing',
       '0 0 * * *',
       'billing@example.com',
@@ -285,10 +260,7 @@ describe.sequential('sendNotifOrg', () => {
 
     expect(sent).toBe(false)
     expect(writeClient.updateMock).toHaveBeenCalledTimes(2)
-    expect(writeClient.updateSetMock).toHaveBeenNthCalledWith(2, {
-      last_send_at: sql`${previousLastSendAt.toISOString()}::timestamptz`,
-      total_send: 3,
-    })
+    expect(writeClient.updateSetMock).toHaveBeenNthCalledWith(2, [previousLastSendAt.toISOString(), 3])
     expect(writeClient.deleteMock).not.toHaveBeenCalled()
     expect(closeClientMock).toHaveBeenCalledWith(expect.anything(), pgClient)
   })

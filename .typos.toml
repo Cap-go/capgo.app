@@ -32,6 +32,7 @@ extend-exclude = [
   # Generated files
   "*.gen.ts",
   "*.generated.ts",
+  "*.generated.js",
   "src/typed-router.d.ts",
   "src/components.d.ts",
   "supabase/tests/00-supabase_test_helpers.sql",

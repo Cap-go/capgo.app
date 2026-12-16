@@ -35,11 +35,12 @@ describe('push-release-migrations out-of-order allowlist', () => {
     }
   })
 
-  it('passes DATABASE_URL to every supabase db push', () => {
+  it('passes the target database URL to every supabase db push, and pushes DATABASE_URL', () => {
     const script = readFileSync(new URL('../scripts/push-release-migrations.sh', import.meta.url), 'utf8')
     const pushes = script.match(/supabase db push[^\n)]*/g) ?? []
     expect(pushes).toHaveLength(3)
     for (const push of pushes)
-      expect(push).toContain('--remote="$DATABASE_URL"')
+      expect(push).toContain('--remote="$db_url"')
+    expect(script).toContain('push_migrations "$DATABASE_URL"')
   })
 })

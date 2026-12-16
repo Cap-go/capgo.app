@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(async () => true),
@@ -28,7 +29,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: mocks.pgQuery })),
+  getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
   closeClient: mocks.closeClient,
   checkoutPgClient: mocks.checkoutPgClient,
   releasePgClient: mocks.releasePgClient,
@@ -114,7 +115,7 @@ beforeEach(() => {
   mocks.checkPermission.mockResolvedValue(true)
   mocks.closeClient.mockResolvedValue(undefined)
   mocks.pgQuery.mockResolvedValue({ rows: [] })
-  mocks.checkoutPgClient.mockResolvedValue({ query: mocks.pgQuery })
+  mocks.checkoutPgClient.mockResolvedValue(mockPgClient(mocks.pgQuery))
 })
 
 describe('product rules round 8 backend guards', () => {
@@ -158,7 +159,7 @@ describe('product rules round 8 backend guards', () => {
     // Lookup succeeds, but concurrent delete removes 0 rows -> 404 instead of vacuous 200
     mocks.withRlsContext
       .mockResolvedValueOnce([{ id: 42, rbac_id: null }])
-      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce(false)
     const delRaceRes = await apikeyDeleteApp.request('/42', { method: 'DELETE' })
     expect(delRaceRes.status).toBe(404)
   })
@@ -170,7 +171,7 @@ describe('product rules round 8 backend guards', () => {
       .rejects.toMatchObject({ status: 400, cause: { error: 'invalid_org_id' } })
     expect(mocks.checkPermission).not.toHaveBeenCalled()
 
-    mocks.withRlsContext.mockResolvedValueOnce([{ id: ORG_UUID }])
+    mocks.withRlsContext.mockResolvedValueOnce({ id: ORG_UUID })
     const okRes = await deleteOrg(makeContext() as any, { orgId: `  ${ORG_UUID}  ` }, { key: 'k' } as any)
     expect(okRes.status).toBe(200)
     expect(mocks.checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.delete', { orgId: ORG_UUID })

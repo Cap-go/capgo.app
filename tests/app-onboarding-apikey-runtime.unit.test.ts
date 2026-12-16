@@ -65,6 +65,10 @@ const runtimeMocks = vi.hoisted(() => {
     },
     findUsablePlainApiKey: vi.fn(async (): Promise<string | null> => 'runtime-api-key'),
     invokeCapgoApi: vi.fn(async () => ({ data: { id: 'org-preorg-created' }, error: null })),
+    replaceUserOnboardingWithRetry: vi.fn(async (_id: string, current: unknown, build: (c: unknown) => unknown) => ({
+      status: 'persisted',
+      onboarding: typeof build === 'function' ? build(current) : current,
+    })),
     persistence: {
       abort: vi.fn(),
       persist: vi.fn(async (..._args: unknown[]) => 'persisted' as const),
@@ -211,6 +215,10 @@ vi.mock('~/utils/onboardingAppCreateHelpers', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/utils/onboardingAppCreateHelpers')>()
   return { ...actual, createOnboardingAppWithFallbackIds: runtimeMocks.createApp }
 })
+vi.mock('~/services/userOnboardingWriteQueue', () => ({
+  replaceUserOnboardingWithRetry: runtimeMocks.replaceUserOnboardingWithRetry,
+  serializeUserOnboardingWrite: (_id: string, write: () => unknown) => write(),
+}))
 vi.mock('~/utils/onboardingProgressPersistence', () => ({
   createOnboardingProgressPersistence: () => {
     let aborted = false
@@ -1494,6 +1502,69 @@ describe('app onboarding API key runtime loading', () => {
     }
     finally {
       consoleError.mockRestore()
+    }
+  })
+
+  it('blocks pre-org organization creation when profile_skipped_name_gate persistence fails on phones', async () => {
+    const previousUser = runtimeMocks.main.user
+    const previousOrg = runtimeMocks.organizationStore.currentOrganization
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    runtimeMocks.main.user = {
+      id: runtimeMocks.main.auth.id,
+      first_name: '',
+      last_name: '',
+      onboarding: {},
+    }
+    ;(runtimeMocks.organizationStore as { currentOrganization: { gid: string, name: string } | null }).currentOrganization = null
+    runtimeMocks.organizationStore.organizations = []
+    runtimeMocks.replaceUserOnboardingWithRetry.mockImplementation(async (_id, current, build) => {
+      const next = typeof build === 'function' ? build(current) : current
+      if (next && typeof next === 'object' && (next as Record<string, unknown>).profile_skipped_name_gate === true)
+        return { status: 'error', onboarding: next }
+      return { status: 'persisted', onboarding: next }
+    })
+
+    try {
+      const { container } = await mountFlow({}, { onboarding: true, preOrg: true })
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-intent-ota"]')).not.toBeNull())
+      await click(container, '[data-test="onboarding-intent-ota"]')
+      await click(container, '[data-test="app-onboarding-continue-intent"]')
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
+      const nameInput = element<HTMLInputElement>(container, '[data-test="app-onboarding-name"]')
+      nameInput.value = 'Acme'
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.textContent).toContain('app-onboarding-icon-step-title'))
+      await click(container, '[data-test="app-onboarding-continue"]')
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-org-name"]')).not.toBeNull())
+      const orgInput = element<HTMLInputElement>(container, '[data-test="onboarding-org-name"]')
+      orgInput.value = 'Acme Org'
+      orgInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      element<HTMLInputElement>(container, '[data-test="onboarding-estimated-users-option"] input')
+        .dispatchEvent(new Event('change', { bubbles: true }))
+      await nextTick()
+      runtimeMocks.invokeCapgoApi.mockClear()
+      await click(container, '[data-test="onboarding-create-org"]')
+      await vi.waitFor(() => expect(runtimeMocks.toast.error).toHaveBeenCalled())
+      expect(runtimeMocks.invokeCapgoApi).not.toHaveBeenCalledWith('organization', expect.objectContaining({ method: 'POST' }))
+    }
+    finally {
+      runtimeMocks.main.user = previousUser
+      runtimeMocks.organizationStore.currentOrganization = previousOrg
+      vi.unstubAllGlobals()
     }
   })
 })

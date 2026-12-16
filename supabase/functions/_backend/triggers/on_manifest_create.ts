@@ -11,11 +11,10 @@ import { getManifestStorageCandidateKeys } from '../utils/manifest_encoding.ts'
 import * as manifestSizeBudget from '../utils/manifest_size_lookup_budget.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
-import { queryJson } from '../utils/pg_rls.ts'
 import { isRetryablePostgrestResult, retryWithBackoff } from '../utils/retry.ts'
 import { isManifestStorageObjectDefinitelyMissing, s3 } from '../utils/s3.ts'
 import { getEnv } from '../utils/utils.ts'
-import { deltaFileS3PathSql, deltaSessionJoinSql } from '../utils/version_manifest_sql.ts'
+import { getDeltaFileSizeAndPath, updateDeltaFileSize as updateDeltaFileSizeQuery } from './queries.generated.ts'
 
 const SIZE_RETRY_ATTEMPTS = 4
 const SIZE_RETRY_DELAY_MS = 500
@@ -398,15 +397,14 @@ export async function updateDeltaFileSizesBatch(
   try {
     let rowsById: Map<string, SelectedDeltaFileRow>
     try {
-      const selectedRows = await queryJson<SelectedDeltaFileRow>(
-        pg,
-        `SELECT delta_file.id, delta_file.file_size, ${deltaFileS3PathSql('delta_file', 'delta_session')} AS s3_path
-         FROM public.delta_files AS delta_file
-         ${deltaSessionJoinSql('delta_file', 'delta_session')}
-         WHERE delta_file.id = ANY($1::bigint[])`,
-        [[...uniqueIdsByKey.values()]],
-      )
-      rowsById = new Map(selectedRows.map(row => [String(row.id), row]))
+      const selectedRows = await getDeltaFileSizeAndPath.run(pg, {
+        ids: [...uniqueIdsByKey.values()],
+      })
+      rowsById = new Map(selectedRows.map(row => [String(row.id), {
+        id: Number(row.id),
+        file_size: Number(row.file_size),
+        s3_path: row.s3_path,
+      }]))
     }
     catch (currentError) {
       for (const entry of validItems) {
@@ -527,21 +525,10 @@ export async function updateDeltaFileSizesBatch(
         await runManifestUpdateWithRetry(c, async () => {
           // Lock target rows in entry_key order (matching persistDeltaStorageRows)
           // before updating so concurrent manifest publishes cannot form a 40P01 lock cycle.
-          await pg.query(
-            `WITH locked AS MATERIALIZED (
-               SELECT id
-               FROM public.delta_files
-               WHERE id = ANY($1::bigint[]) AND file_size = 0
-               ORDER BY entry_key
-               FOR NO KEY UPDATE
-             )
-             UPDATE public.delta_files AS df
-             SET file_size = v.file_size
-             FROM unnest($1::bigint[], $2::bigint[]) AS v(id, file_size)
-             INNER JOIN locked ON locked.id = v.id
-             WHERE df.id = v.id AND df.file_size = 0`,
-            [updateIds, updateSizes],
-          )
+          await updateDeltaFileSizeQuery.run(pg, {
+            ids: updateIds,
+            sizes: updateSizes,
+          })
           return { error: null }
         })
         for (const entry of pendingDbUpdates) {

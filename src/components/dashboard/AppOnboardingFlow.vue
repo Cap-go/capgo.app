@@ -75,6 +75,7 @@ import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { useBeforeUnloadWarning } from '~/utils/beforeUnloadWarning'
 import { hasDualOnboardingChecklists } from '~/utils/dualOnboardingChecklists'
 import { decodeImageDataUrlToFile } from '~/utils/imageDataUrl'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import {
   hasNewChannelTreatment,
   hasWebNativeDevelopmentEnvironmentTreatment,
@@ -95,7 +96,8 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, filterInitialProfileProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import {
   captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
@@ -297,7 +299,8 @@ const skippedPublishAppQuestion = ref(false)
 const billingAccount = ref<'ee' | 'us' | undefined>()
 const selectedIntent = ref<OnboardingIntent | null>(null)
 const initialProfileOnboarding = computed(() => props.preOrg && !props.newOrganization && !props.setupAppId)
-const canReturnToProfile = computed(() => initialProfileOnboarding.value && canEditInitialOnboardingName(main.user, organizationStore.hasOrganizations))
+const includesInitialNameStep = computed(() => showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() }))
+const canReturnToProfile = computed(() => initialProfileOnboarding.value && includesInitialNameStep.value && canEditInitialOnboardingName(main.user, organizationStore.hasOrganizations))
 const intentStepLabel = computed(() => t('unified-onboarding-step-intent'))
 function onboardingAnalyticsVersion() {
   return props.preOrg && !props.newOrganization
@@ -688,7 +691,8 @@ const appOnboardingSteps = computed<Array<{ id: OnboardingFlowStep, label: strin
 })
 const stepperStepId = computed(() => flowStep.value === 'publish_app_question' ? 'intent' : flowStep.value)
 const onboardingProgressSteps = computed<Array<{ id: OnboardingProgressStepId, label: string }>>(() => initialProfileOnboarding.value
-  ? initialProfileOnboardingProgressSteps(onboardingForABTests.value).map(step => ({ id: step.id, label: t(step.labelKey) }))
+  ? filterInitialProfileProgressSteps(onboardingForABTests.value, isCurrentBrowserPhone())
+      .map(step => ({ id: step.id, label: t(step.labelKey) }))
   : appOnboardingSteps.value)
 const currentProgressStepId = computed<OnboardingProgressStepId>(() => stepperStepId.value)
 // Shared with AI onboarding so both paths offer the same plan tiers.
@@ -2279,6 +2283,10 @@ async function createOrganizationAndApp() {
 
   isSubmitting.value = true
   try {
+    if ((await ensureProfileSkippedNameGateRecorded()) === 'failed') {
+      toast.error(t('cannot-create-org'))
+      return
+    }
     const { data, error } = await invokeCapgoApi('organization', {
       method: 'POST',
       body: {
@@ -3236,7 +3244,7 @@ async function leaveUnavailableSetupApp() {
 let nameRedirectPending = false
 const nameRedirectFailed = ref(false)
 async function redirectToRequiredInitialName(retry = false): Promise<boolean> {
-  if (!props.preOrg || props.newOrganization || !needsInitialOnboardingName(main.user, organizationStore.hasOrganizations)) {
+  if (!props.preOrg || props.newOrganization || !needsInitialOnboardingName(main.user, organizationStore.hasOrganizations, { isPhone: isCurrentBrowserPhone() })) {
     // This mount yielded progress ownership before navigation failed. Rehydrate
     // from the server if names were saved elsewhere rather than revive its stale writer.
     if (retry && nameRedirectFailed.value)
@@ -3270,6 +3278,10 @@ async function redirectToRequiredInitialName(retry = false): Promise<boolean> {
   return true
 }
 
+async function ensureProfileSkippedNameGateRecorded() {
+  return recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, !includesInitialNameStep.value)
+}
+
 function trackDashboardExplored() {
   if (!progressTracker) {
     pendingDashboardExplored = true
@@ -3290,6 +3302,7 @@ onMounted(async () => {
       void refreshOnboardingABTests()
       if (await redirectToRequiredInitialName())
         return
+      await ensureProfileSkippedNameGateRecorded()
       if (resumeAppId.value) {
         await organizationStore.awaitInitialLoad()
         await waitForOnboardingABTests()
@@ -3776,9 +3789,14 @@ defineExpose({
                         <p class="break-words">
                           {{ t('app-id-conflict-owner', { organization: accessibleApp.organization }) }}
                         </p>
-                        <button type="button" class="d-btn d-btn-primary d-btn-sm" data-test="open-existing-app" @click="router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`)">
+                        <a
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(accessibleApp.appId)}`)"
+                          class="d-btn d-btn-primary d-btn-sm"
+                          data-test="open-existing-app"
+                          @click="handleNavigationClick($event, () => accessibleApp && router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`))"
+                        >
                           {{ t('app-id-conflict-open') }}
-                        </button>
+                        </a>
                         <p v-if="accessibleApp.transfer === 'denied'">
                           {{ t('app-id-conflict-permission') }}
                         </p>

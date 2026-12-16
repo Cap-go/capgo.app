@@ -1,4 +1,4 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { lockPurgeQueueTests, unlockPurgeQueueTests } from './purge-queue-test-lock.ts'

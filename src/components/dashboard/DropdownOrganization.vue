@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Organization } from '~/stores/organization'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { storeToRefs } from 'pinia'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -19,6 +20,9 @@ import { resolveImagePath } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
+import { isCurrentBrowserPhone } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 
 type OrganizationInvitationTarget = Pick<Organization, 'gid' | 'name' | 'role' | 'is_invite'>
 
@@ -81,7 +85,7 @@ const { isOpen: menuOpen, menuStyle, close: closeMenu, toggle: toggleMenu, onMen
   panelRef: menuPanel,
   searchRef: searchInput,
   showSearch: () => showOrganizationSearch.value,
-  activeItemSelector: 'button[aria-current="true"]',
+  activeItemSelector: '[role="menuitem"][aria-current="true"]',
   onOpen: () => {
     organizationSearch.value = ''
   },
@@ -142,6 +146,10 @@ async function handleOrganizationInvitation(org: OrganizationInvitationTarget) {
         role: 'primary',
         id: 'confirm-button',
         handler: async () => {
+          if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+            toast.error(t('alert-unknown-error'))
+            return
+          }
           const { data, error } = await capgo.rpc('accept_invitation_to_org', {
             org_id: org.gid,
           })
@@ -318,6 +326,10 @@ async function createNewOrg() {
   // Same first-run flow as a user without an organization: goal, app,
   // organization, then Getting started for the new app.
   await router.push({ path: '/onboarding/app', query: { new_org: '1' } })
+}
+
+function resolveHref(to: NavigationTarget): string {
+  return resolveRouterHref(router, to)
 }
 
 async function openOrganizationSettings(org: Organization, e: MouseEvent) {
@@ -523,12 +535,12 @@ watch(
       </div>
 
       <div class="shrink-0 space-y-0.5 border-t border-slate-200 p-1.5 dark:border-slate-700">
-        <button
-          type="button"
+        <a
+          :href="resolveHref('/organizations')"
           role="menuitem"
           data-test="org-switcher-all"
           class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
-          @click="openAllOrganizations"
+          @click="handleNavigationClick($event, openAllOrganizations)"
         >
           <span class="flex min-w-0 items-center gap-2">
             <IconLayoutGrid class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
@@ -537,18 +549,18 @@ watch(
           <span class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200/90 text-[10px] font-medium tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300">
             {{ organizationStore.organizations.length }}
           </span>
-        </button>
-        <button
+        </a>
+        <a
           v-if="canCreateOrganizationInContext"
-          type="button"
+          :href="resolveHref({ path: '/onboarding/app', query: { new_org: '1' } })"
           role="menuitem"
           data-test="org-switcher-add"
           class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-start gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
-          @click="createNewOrg"
+          @click="handleNavigationClick($event, createNewOrg)"
         >
           <IconPlus class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
           <span class="truncate">{{ t('add-organization') }}</span>
-        </button>
+        </a>
       </div>
     </div>
   </Teleport>

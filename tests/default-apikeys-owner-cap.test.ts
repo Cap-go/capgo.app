@@ -1,11 +1,9 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 /**
  * Default API keys provisioned by createApiKey() must never hold more rights
  * than their owner in any organization or app.
  */
-import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { CREATE_DEFAULT_API_KEYS_SQL } from '../supabase/functions/_backend/utils/default_apikeys.ts'
 import { ORG_ID, ORG_ID_2, POSTGRES_URL, USER_ID, USER_ID_2 } from './test-utils'
@@ -13,10 +11,6 @@ import { ORG_ID, ORG_ID_2, POSTGRES_URL, USER_ID, USER_ID_2 } from './test-utils
 // Seed: ORG_ID owns com.demo.app; USER_ID_2 is org_super_admin of ORG_ID_2
 // and only org_member of ORG_ID.
 const MEMBER_ORG_APP_ID = 'com.demo.app'
-const REMEDIATION_MIGRATION_SQL = readFileSync(
-  new URL('../supabase/migrations/20261026013031_cap_default_apikey_bindings_at_owner_rights.sql', import.meta.url),
-  'utf8',
-)
 
 interface KeyBinding {
   name: string
@@ -196,78 +190,5 @@ describe('default API keys are capped at the owner rights', () => {
       { name: 'default app uploader', scope_type: 'org', expires_at: null },
       { name: 'default org admin', scope_type: 'org', expires_at: null },
     ])
-  })
-
-  it('remediates existing default-key bindings that exceed the owner rights', async () => {
-    await provisionDefaultKeys(USER_ID_2)
-    // Recreate the bindings earlier provisioning produced in an org where the
-    // owner is only org_member.
-    await query(`
-      DELETE FROM public.role_bindings rb
-      USING public.apikeys
-      WHERE rb.principal_type = public.rbac_principal_apikey()
-        AND rb.principal_id = apikeys.rbac_id
-        AND apikeys.user_id = $1::uuid
-        AND NOT (apikeys.id = ANY($3::bigint[]))
-        AND rb.org_id = $2::uuid
-    `, [USER_ID_2, ORG_ID, preexistingKeyIds])
-    await query(`
-      INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
-      SELECT public.rbac_principal_apikey(), apikeys.rbac_id, roles.id, roles.scope_type, $2::uuid,
-        CASE WHEN roles.scope_type = public.rbac_scope_app() THEN (SELECT apps.id FROM public.apps WHERE apps.app_id = $4::varchar) END,
-        $1::uuid,
-        CASE WHEN roles.scope_type = public.rbac_scope_app() THEN 'Default API key RBAC app binding' ELSE 'Default API key RBAC org binding' END,
-        true
-      FROM public.apikeys
-      JOIN public.roles ON roles.name = CASE apikeys.name
-        WHEN 'default org admin' THEN 'org_admin'
-        WHEN 'default app uploader' THEN 'app_uploader'
-        ELSE 'app_reader'
-      END
-      WHERE apikeys.user_id = $1::uuid
-        AND NOT (apikeys.id = ANY($3::bigint[]))
-    `, [USER_ID_2, ORG_ID, preexistingKeyIds, MEMBER_ORG_APP_ID])
-    // A renamed key is still identified through its binding reason.
-    await query(`UPDATE public.apikeys SET name = 'renamed admin key' WHERE user_id = $1::uuid AND name = 'default org admin' AND NOT (id = ANY($2::bigint[]))`, [USER_ID_2, preexistingKeyIds])
-    expect(await keyHasPermission(USER_ID_2, 'renamed admin key', 'org.update_user_roles', ORG_ID)).toBe(true)
-
-    await query(REMEDIATION_MIGRATION_SQL)
-
-    expect(await keyBindings(USER_ID_2, ORG_ID)).toEqual([
-      { name: 'renamed admin key', role_name: 'org_member', scope_type: 'org', org_id: ORG_ID, app_id: null },
-    ])
-    expect(await keyHasPermission(USER_ID_2, 'renamed admin key', 'org.update_user_roles', ORG_ID)).toBe(false)
-    expect(await keyHasPermission(USER_ID_2, 'renamed admin key', 'org.read', ORG_ID)).toBe(true)
-    // Bindings within the owner's rights are untouched.
-    expect(await keyBindings(USER_ID_2, ORG_ID_2)).toContainEqual({ name: 'default app uploader', role_name: 'org_member', scope_type: 'org', org_id: ORG_ID_2, app_id: null })
-  })
-
-  it('remediation does not fail when the org now requires API-key expiration', async () => {
-    // Test-owned org (rolled back with the transaction) so shared seed orgs are
-    // never modified.
-    const policyOrgId = randomUUID()
-    await query('INSERT INTO public.orgs(id, created_by, name, management_email) VALUES ($1, $2, $3, $4)', [policyOrgId, USER_ID, 'Default key policy test', `default-key-policy-${policyOrgId}@example.com`])
-    await query('DELETE FROM public.role_bindings WHERE org_id = $1::uuid AND principal_id = $2::uuid', [policyOrgId, USER_ID_2])
-    await bindUser(USER_ID_2, 'org_member', policyOrgId)
-
-    await provisionDefaultKeys(USER_ID_2)
-    await query(`
-      UPDATE public.role_bindings rb
-      SET role_id = (SELECT id FROM public.roles WHERE name = 'org_admin')
-      FROM public.apikeys
-      WHERE rb.principal_type = public.rbac_principal_apikey()
-        AND rb.principal_id = apikeys.rbac_id
-        AND apikeys.user_id = $1::uuid
-        AND apikeys.name = 'default org admin'
-        AND NOT (apikeys.id = ANY($3::bigint[]))
-        AND rb.org_id = $2::uuid
-    `, [USER_ID_2, policyOrgId, preexistingKeyIds])
-    expect(await keyHasPermission(USER_ID_2, 'default org admin', 'org.update_user_roles', policyOrgId)).toBe(true)
-    await query('UPDATE public.orgs SET require_apikey_expiration = true WHERE id = $1::uuid', [policyOrgId])
-
-    await query(REMEDIATION_MIGRATION_SQL)
-
-    expect(await keyHasPermission(USER_ID_2, 'default org admin', 'org.update_user_roles', policyOrgId)).toBe(false)
-    expect((await keyBindings(USER_ID_2, policyOrgId)).filter(binding => binding.name === 'default org admin')).toEqual([])
   })
 })

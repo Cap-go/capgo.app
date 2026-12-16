@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const queryMock = vi.fn()
 const closeClientMock = vi.fn()
-const getPgClientMock = vi.fn(async () => ({ query: queryMock }))
+const getPgClientMock = vi.fn(async () => mockPgClient(queryMock))
 
 vi.mock('hono/adapter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('hono/adapter')>()
@@ -57,7 +58,7 @@ describe('file_read_cache deleted lookup', () => {
   it('closes the pg client after the lookup finishes', async () => {
     const { isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
     const context = createContext()
-    const client = { query: queryMock }
+    const client = mockPgClient(queryMock)
 
     getPgClientMock.mockResolvedValueOnce(client)
 
@@ -140,7 +141,7 @@ describe('file_read_cache deleted lookup', () => {
       const { fileReadCacheTestUtils, isAttachmentVersionDeleted } = await import('../supabase/functions/_backend/files/file_read_cache.ts')
       const context = createContext()
       const fileId = 'orgs/test-org/apps/test-app/bundle.zip'
-      const lateClient = { query: queryMock }
+      const lateClient = mockPgClient(queryMock)
       let resolveClient: (client: typeof lateClient) => void = () => {}
 
       getPgClientMock.mockImplementation(() => new Promise((resolve) => {
@@ -157,7 +158,7 @@ describe('file_read_cache deleted lookup', () => {
     }
     finally {
       vi.useRealTimers()
-      getPgClientMock.mockImplementation(async () => ({ query: queryMock }))
+      getPgClientMock.mockImplementation(async () => mockPgClient(queryMock))
     }
   })
 

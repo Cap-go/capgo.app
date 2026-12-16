@@ -8,12 +8,16 @@ import IconShieldCheck from '~/icons/shield-check.svg?component'
 import IconXCircle from '~/icons/x-circle.svg?component'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const organizationStore = useOrganizationStore()
 const hideExternalPurchaseFlows = isNativeAppStoreContext()
+const plansHref = resolveRouterHref(router, '/settings/organization/plans')
+const changePasswordHref = resolveRouterHref(router, '/settings/account/change-password')
+const accountSetup2faHref = resolveRouterHref(router, '/settings/account?setup2fa=true')
 
 // Password policy takes priority over subscription
 const needsPasswordUpdate = computed(() => {
@@ -75,13 +79,13 @@ async function copyOrgId() {
           <p>{{ t('password-update-org-access') }}</p>
         </div>
         <div class="flex flex-wrap gap-3 mt-6">
-          <button
-            type="button"
+          <a
+            :href="changePasswordHref"
             class="d-btn d-btn-warning"
-            @click="goToChangePassword"
+            @click="handleNavigationClick($event, goToChangePassword)"
           >
             {{ t('update-password-now') }}
-          </button>
+          </a>
           <button
             v-if="showCopyOrgId"
             type="button"
@@ -109,13 +113,13 @@ async function copyOrgId() {
           <p>{{ t('2fa-setup-org-access') }}</p>
         </div>
         <div class="flex flex-wrap gap-3 mt-6">
-          <button
-            type="button"
+          <a
+            :href="accountSetup2faHref"
             class="d-btn d-btn-warning"
-            @click="goToAccountSettings"
+            @click="handleNavigationClick($event, goToAccountSettings)"
           >
             {{ t('setup-2fa-now') }}
-          </button>
+          </a>
           <button
             v-if="showCopyOrgId"
             type="button"
@@ -143,13 +147,13 @@ async function copyOrgId() {
           <p>{{ t(hideExternalPurchaseFlows ? 'plan-failed-native-description' : 'plan-failed-description') }}</p>
         </div>
         <div v-if="!hideExternalPurchaseFlows" class="mt-6">
-          <button
-            type="button"
+          <a
+            :href="plansHref"
             class="d-btn d-btn-error"
-            @click="goToPlans"
+            @click="handleNavigationClick($event, goToPlans)"
           >
             {{ t('plan-upgrade-v2') }}
-          </button>
+          </a>
         </div>
       </div>
     </div>

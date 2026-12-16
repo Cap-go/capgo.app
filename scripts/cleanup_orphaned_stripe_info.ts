@@ -9,7 +9,7 @@
  * Apply deletions:
  *   bun run stripe:cleanup-orphaned-stripe-info --apply
  */
-import type pg from 'pg'
+import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type Stripe from 'stripe'
 import process from 'node:process'
 import {

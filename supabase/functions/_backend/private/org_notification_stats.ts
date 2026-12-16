@@ -1,4 +1,3 @@
-import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
@@ -6,9 +5,10 @@ import {
   MAX_ORG_NOTIFICATION_STATS_APPS,
   readNotificationStatsCF,
 } from '../utils/nativeNotifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
+import { getOrgNotificationOverview } from './queries.generated.ts'
 
 interface OrgNotificationStatsBody {
   org_id?: string
@@ -22,26 +22,9 @@ async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0],
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c, true)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<{
-      campaigns?: number
-      configured_providers?: number
-      app_ids?: string[] | null
-    }>(sql`
-      SELECT
-        (SELECT COUNT(*)::int FROM public.notification_campaigns WHERE owner_org = ${orgId}) AS campaigns,
-        (SELECT COUNT(*)::int FROM public.notification_provider_configs WHERE owner_org = ${orgId} AND status = 'configured') AS configured_providers,
-        COALESCE(
-          (
-            SELECT array_agg(app_id ORDER BY app_id)
-            FROM public.apps
-            WHERE owner_org = ${orgId}
-          ),
-          '{}'::text[]
-        ) AS app_ids
-    `)
-    const row = result.rows[0] ?? {}
-    const appIds = Array.isArray(row.app_ids) ? row.app_ids.filter(Boolean) : []
+    const pgDb = getPgExecutor(pgClient)
+    const row = await getOrgNotificationOverview.run(pgDb, { orgId })
+    const appIds = Array.isArray(row.app_ids) ? row.app_ids.filter((id): id is string => !!id) : []
     return {
       apps: appIds.length,
       campaigns: Number(row.campaigns ?? 0),

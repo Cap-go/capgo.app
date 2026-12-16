@@ -37,7 +37,7 @@ async function prepareSecurityUpdatesObserveTab(page: Page, viewport: { width: n
     await legacyMobileSubNavTrigger.click()
     await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
   }
-  const securityTab = page.getByRole('menuitem', { name: /security updates/i }).or(page.getByRole('button', { name: /security updates/i })).first()
+  const securityTab = page.getByRole('menuitem', { name: /security updates/i }).or(page.getByRole('link', { name: /security updates/i })).or(page.getByRole('button', { name: /security updates/i })).first()
   if (await securityTab.isVisible().catch(() => false)) {
     await securityTab.scrollIntoViewIfNeeded()
     await securityTab.click()
@@ -730,7 +730,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.reload()
       const introduction = page.locator('[data-test="builder-introduction"]')
       await introduction.waitFor({ state: 'visible' })
-      const credentialsTab = page.getByRole('button', { name: 'Credentials', exact: true }).first()
+      const credentialsTab = page.getByRole('link', { name: 'Credentials', exact: true }).or(page.getByRole('button', { name: 'Credentials', exact: true })).first()
       const legacySigningSummary = page.locator('summary').filter({ hasText: 'Build signing credentials' })
       await credentialsTab.or(legacySigningSummary).waitFor({ state: 'visible' })
       if (await credentialsTab.isVisible()) {
@@ -1411,7 +1411,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await routeConsoleQuery(page, 'get_org_apps_with_last_upload', route => route.fulfill(consoleQueryJson([])))
       await page.reload()
-      await page.getByRole('button', { name: 'Start onboarding' }).waitFor({ state: 'visible' })
+      await page.getByRole('link', { name: 'Start onboarding' }).or(page.getByRole('button', { name: 'Start onboarding' })).first().waitFor({ state: 'visible' })
     },
   },
   {
@@ -1727,7 +1727,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await mockNativeObserveStats(page)
       await page.goto('/app/com.demo.app/observe/native')
       // Base renders "Action breakdown" as a heading, head as a detail tab.
-      await page.getByRole('heading', { name: 'Action breakdown' }).or(page.getByRole('button', { name: 'Action breakdown', exact: true })).first().waitFor()
+      await page.getByRole('heading', { name: 'Action breakdown' }).or(page.getByRole('link', { name: 'Action breakdown', exact: true })).or(page.getByRole('button', { name: 'Action breakdown', exact: true })).first().waitFor()
     },
   },
   {
@@ -1738,7 +1738,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await mockNativeObserveStats(page)
       await page.goto('/app/com.demo.app/observe/native')
       const heading = page.getByRole('heading', { name: 'Action breakdown' })
-      const tab = page.getByRole('button', { name: 'Action breakdown', exact: true })
+      const tab = page.getByRole('link', { name: 'Action breakdown', exact: true }).or(page.getByRole('button', { name: 'Action breakdown', exact: true })).first()
       await heading.or(tab).first().waitFor()
       // Head shows one detail table at a time behind third-level tabs; base stacks them.
       if (await tab.isVisible())

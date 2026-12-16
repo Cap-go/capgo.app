@@ -24,6 +24,7 @@ import { useAppAlertsStore } from '~/stores/appAlerts'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   appId: string
@@ -333,16 +334,25 @@ columns.value = [
       const className = canRead
         ? 'w-full text-left hover:underline'
         : 'w-full text-left text-gray-400 dark:text-gray-500 cursor-not-allowed'
-      return h('button', {
-        type: 'button',
-        class: className,
-        disabled: !canRead,
-        title,
-        onClick: () => {
-          if (canRead)
-            openOne(elem)
-        },
-      }, [
+      const to = `/app/${props.appId}/channel/${elem.id}`
+      const tag = canRead ? 'a' : 'button'
+      const attrs = canRead
+        ? {
+            href: resolveRouterHref(router, to),
+            class: `block ${className}`,
+            title,
+            onClick: (event: MouseEvent) => {
+              event.stopPropagation()
+              handleNavigationClick(event, () => openOne(elem))
+            },
+          }
+        : {
+            type: 'button',
+            class: className,
+            disabled: true,
+            title,
+          }
+      return h(tag, attrs, [
         elem.name,
         // Download default = where new devices land; upload default = where CLI uploads go.
         elem.public
@@ -385,6 +395,7 @@ columns.value = [
       const percent = `${formatNumberValue((elem.rollout_percentage_bps ?? 0) / 100, { maximumFractionDigits: 2 })}%`
       return t('channel-version-with-rollout', { fallback: stable, target, percent })
     },
+    to: (elem: Element) => servedBundlePath(elem),
     onClick: (elem: Element) => openOneVersion(elem),
   },
   {
@@ -410,6 +421,7 @@ columns.value = [
         title: (elem: Element) => (canReadChannel.value[elem.id]
           ? t('settings')
           : t('channel-permission-read-required')),
+        to: (elem: Element) => (canReadChannel.value[elem.id] ? `/app/${props.appId}/channel/${elem.id}` : null),
         onClick: (elem: Element) => openOne(elem),
       },
       {
@@ -533,14 +545,19 @@ onBeforeUnmount(() => {
   stopWatchingAgentChannel()
 })
 
-async function openOneVersion(one: Element) {
+function servedBundlePath(one: Element): string | null {
   const servingRollout = !!one.rollout_enabled
     && one.rollout_version != null
     && !one.rollout_paused_at
     && (one.rollout_percentage_bps ?? 0) > 0
   const servedId = servingRollout ? one.rollout_version_info?.id : one.version?.id
-  if (servedId)
-    router.push(`/app/${props.appId}/bundle/${servedId}`)
+  return servedId ? `/app/${props.appId}/bundle/${servedId}` : null
+}
+
+async function openOneVersion(one: Element) {
+  const path = servedBundlePath(one)
+  if (path)
+    router.push(path)
 }
 
 async function openOne(one: Element) {

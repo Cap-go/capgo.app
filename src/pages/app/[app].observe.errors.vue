@@ -27,6 +27,7 @@ import { formatLocalDateShort, formatLocalDateTime } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, updaterFailureCategory, updaterFailureHelpKey, updaterInsightActions } from '~/services/statsActions'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface LogInsightSummary {
   total: number
@@ -231,8 +232,13 @@ function failureHelp(action: string) {
   return key ? t(key) : ''
 }
 
+const nativeLocation = computed(() => ({
+  path: `/app/${appRouteSegment.value}/observe/native`,
+  query: { days: String(selectedDays.value) },
+}))
+
 function openNative() {
-  router.push({ path: `/app/${appRouteSegment.value}/observe/native`, query: { days: String(selectedDays.value) } })
+  router.push(nativeLocation.value)
 }
 
 function formatCount(value: number | null | undefined) {
@@ -437,12 +443,20 @@ function logQuery(action?: string) {
   }
 }
 
+function logsLocation(action?: string) {
+  return { path: `/app/${appRouteSegment.value}/observe/logs`, query: logQuery(action) }
+}
+
 function openLogs(action?: string) {
-  router.push({ path: `/app/${appRouteSegment.value}/observe/logs`, query: logQuery(action) })
+  router.push(logsLocation(action))
+}
+
+function deviceLogsLocation(device: LogInsightDevice) {
+  return { path: `/app/${appRouteSegment.value}/device/${device.device_id}/logs`, query: logQuery(device.action) }
 }
 
 function openDeviceLogs(device: LogInsightDevice) {
-  router.push({ path: `/app/${appRouteSegment.value}/device/${device.device_id}/logs`, query: logQuery(device.action) })
+  router.push(deviceLogsLocation(device))
 }
 
 watchEffect(async () => {
@@ -503,14 +517,14 @@ watch(() => [
               </select>
             </div>
             <PeriodDaySelector v-model="selectedDays" />
-            <button
-              type="button"
+            <a
+              :href="resolveRouterHref(router, logsLocation(topAction?.action))"
               class="d-btn d-btn-ghost [--size:2.75rem] h-11 min-h-11 gap-2 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white shrink-0"
-              @click="openLogs(topAction?.action)"
+              @click="handleNavigationClick($event, () => openLogs(topAction?.action))"
             >
               <IconExternalLink class="w-4 h-4" />
               {{ topAction ? t('view-action-logs') : t('view-logs') }}
-            </button>
+            </a>
           </template>
         </PageHeader>
 
@@ -609,27 +623,27 @@ watch(() => [
                       </ul>
                       <p class="mt-3 text-xs text-slate-600 dark:text-slate-400">
                         {{ t('updater-failures-note-native') }}
-                        <button
-                          type="button"
+                        <a
+                          :href="resolveRouterHref(router, nativeLocation)"
                           class="ml-1 underline text-sky-700 underline-offset-2 hover:text-sky-800 dark:text-sky-300 dark:hover:text-sky-200"
                           data-testid="observe-updater-open-native"
-                          @click="openNative"
+                          @click="handleNavigationClick($event, openNative)"
                         >
                           {{ t('updater-failures-note-native-link') }}
-                        </button>
+                        </a>
                       </p>
                     </div>
                   </InfoPopover>
                 </template>
               </PageHeader>
               <div class="space-y-3">
-                <button
+                <a
                   v-for="action in visibleActions"
                   :key="action.action"
-                  type="button"
-                  class="w-full text-left group"
+                  :href="resolveRouterHref(router, logsLocation(action.action))"
+                  class="block w-full text-left group"
                   :title="[failureHelp(action.action), `${t('version-count')}: ${formatCount(action.version_count)}`, `${t('last-seen')}: ${formatLastSeen(action.last_seen)}`].filter(Boolean).join('\n')"
-                  @click="openLogs(action.action)"
+                  @click="handleNavigationClick($event, () => openLogs(action.action))"
                 >
                   <div class="flex items-center justify-between gap-3 text-sm">
                     <span class="flex items-center min-w-0 gap-2">
@@ -646,7 +660,7 @@ watch(() => [
                   <div class="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
                     <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="failureBarClass[updaterFailureCategory(action.action)]" :style="`width: ${Math.max(4, (action.total / totalErrors) * 100)}%`" />
                   </div>
-                </button>
+                </a>
               </div>
               <button
                 v-if="insights.actions.length > PREVIEW_ROWS"
@@ -729,12 +743,12 @@ watch(() => [
             <section class="p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
               <PageHeader size="section" :title="t('top-error-devices')" class="mb-4" />
               <div class="space-y-2">
-                <button
+                <a
                   v-for="device in visibleDevices"
                   :key="`${device.action}-${device.device_id}`"
-                  type="button"
+                  :href="resolveRouterHref(router, deviceLogsLocation(device))"
                   class="flex items-center justify-between w-full gap-3 px-3 py-2 text-left border rounded-md border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-700/40"
-                  @click="openDeviceLogs(device)"
+                  @click="handleNavigationClick($event, () => openDeviceLogs(device))"
                 >
                   <div class="min-w-0">
                     <div class="text-sm font-medium truncate text-slate-900 dark:text-white">
@@ -747,7 +761,7 @@ watch(() => [
                   <div class="text-sm font-semibold text-slate-700 dark:text-slate-200 shrink-0">
                     {{ formatCount(device.total) }}
                   </div>
-                </button>
+                </a>
               </div>
               <button
                 v-if="insights.devices.length > PREVIEW_ROWS"

@@ -19,9 +19,20 @@ import { isActiveBuilderChecklistSetup } from '../utils/builder_onboarding_check
 import { BUILDER_STEP_IDS, isOpenOnboardingStepStatus } from '../utils/onboardingMissedSteps.ts'
 import { appIdSchema } from '../utils/privateAnalyticsValidation.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { authPrincipal, queryJson, queryJsonOne, withRlsContext, withRlsTransaction } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext, withRlsTransaction } from '../utils/pg_rls.ts'
+import { appByAppId, channelByName } from '../utils/shared_queries/lookups.ts'
 import { checkPermission } from '../utils/rbac.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appsOnboarding, appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { readDevices, readStats } from '../utils/stats.ts'
+import {
+  checkAppChannelOnboardingProof,
+  checkAppHasDefaultProductionChannel,
+  checkAppHasManifestOrExternalBundle,
+  checkAppHasMetaBundle,
+  getOnboardingBillingSummary,
+} from './queries.generated.ts'
 
 const bodySchema = z.object({ appId: appIdSchema, N: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), initial: z.boolean().optional(), includeBilling: z.boolean().optional() })
 const skipStepBodySchema = z.object({
@@ -43,13 +54,7 @@ async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPri
     // Use the caller's RLS context and the existing org/customer foreign key.
     // No Stripe call or credit-ledger aggregation is needed for CLI notices.
     // Own connection: this runs concurrently with the progress checks.
-    const data = await withRlsContext(c, principal, client => queryJsonOne<{ created_by: string | null, created_at: string | null, has_usage_credits: boolean | null, stripe_info: { provisioned_at: string | null, status: string | null, trial_at: string | null, paid_at: string | null, canceled_at: string | null, subscription_id: string | null } | null }>(
-      client,
-      `SELECT o.created_at, o.has_usage_credits, o.created_by,
-        (SELECT pg_catalog.to_json(s) FROM (SELECT si.created_at AS provisioned_at, si.status, si.trial_at, si.paid_at, si.canceled_at, si.subscription_id FROM public.stripe_info si WHERE si.customer_id = o.customer_id) s) AS stripe_info
-      FROM public.orgs o WHERE o.id = $1`,
-      [orgId],
-    ))
+    const data = await withRlsContext(c, principal, client => getOnboardingBillingSummary.run(client, { orgId }))
     if (!data?.stripe_info)
       return { status: 'unavailable' }
     const row = { ...data.stripe_info, created_at: data.created_at, created_by: data.created_by }
@@ -76,10 +81,6 @@ async function readBilling(c: Context<MiddlewareKeyVariables>, principal: RlsPri
   }
 }
 
-async function hasRow(db: CallerDb, text: string, values: unknown[]) {
-  return withRlsTransaction(db.pg, db.principal, async client => (await client.query(text, values)).rows.length > 0)
-}
-
 // Default channels (orgs.default_channels_enabled) give apps a `production`
 // channel at creation, so there only a channel serving a bundle proves the step;
 // the dashboard marks it done when the user picks a channel. Apps created before
@@ -88,17 +89,8 @@ async function hasRow(db: CallerDb, text: string, values: unknown[]) {
 async function observeChannel(db: CallerDb, appId: string): Promise<{ observed: boolean | undefined, defaultChannels: boolean }> {
   // Read outside RLS: per-channel read denials must not flip the app's rule.
   // The route already authorized app.read, and this only exposes a boolean.
-  const preset = (await db.pg.query<{ preset: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM public.channels d JOIN public.orgs o ON o.id = d.owner_org
-      WHERE d.app_id = $1 AND d.name = 'production' AND o.default_channels_enabled) AS preset`,
-    [appId],
-  )).rows[0]?.preset === true
-  const row = await withRlsTransaction(db.pg, db.principal, async client => (await client.query<{ proof: boolean }>(
-    `SELECT (NOT $2::boolean OR ch.version IS NOT NULL) AS proof
-    FROM public.channels ch
-    WHERE ch.app_id = $1 ORDER BY 1 DESC LIMIT 1`,
-    [appId, preset],
-  )).rows[0])
+  const preset = (await checkAppHasDefaultProductionChannel.run(db.pg, { appId })).preset === true
+  const row = await withRlsTransaction(db.pg, db.principal, client => checkAppChannelOnboardingProof.run(client, { appId, preset }))
   if (!row)
     return { observed: false, defaultChannels: false }
   return { observed: row.proof === false ? undefined : true, defaultChannels: preset }
@@ -107,11 +99,9 @@ async function observeChannel(db: CallerDb, appId: string): Promise<{ observed: 
 async function hasPublishedBundle(db: CallerDb, appId: string) {
   // A version/r2_path can exist before its upload. Require final manifest,
   // a registered external bundle, or positive archive metadata instead.
-  const published = `SELECT v.id FROM public.app_versions v
-    WHERE v.app_id = $1 AND v.deleted = false AND NOT (v.name IN ('builtin', 'unknown')) AND v.storage_provider <> 'revert_to_builtin'`
-  if (await hasRow(db, `${published} AND (v.manifest_count > 0 OR v.external_url <> '') LIMIT 1`, [appId]))
+  if (await withRlsTransaction(db.pg, db.principal, async client => (await checkAppHasManifestOrExternalBundle.run(client, { appId })) !== null))
     return true
-  return hasRow(db, `${published} AND EXISTS (SELECT 1 FROM public.app_versions_meta m WHERE m.id = v.id AND m.size > 0) LIMIT 1`, [appId])
+  return withRlsTransaction(db.pg, db.principal, async client => (await checkAppHasMetaBundle.run(client, { appId })) !== null)
 }
 
 async function hasAppliedBundle(c: Context<MiddlewareKeyVariables>, db: CallerDb, appId: string, createdAt: string | null) {
@@ -119,7 +109,12 @@ async function hasAppliedBundle(c: Context<MiddlewareKeyVariables>, db: CallerDb
   const names = [...new Set(logs.filter(log => log.action === 'set' && log.device_id && log.version_name && !['builtin', 'unknown'].includes(log.version_name)).map(log => log.version_name!))]
   if (!names.length)
     return false
-  return hasRow(db, `SELECT id FROM public.app_versions WHERE app_id = $1 AND name = ANY($2::text[]) AND storage_provider <> 'revert_to_builtin' LIMIT 1`, [appId, names])
+  return withRlsTransaction(db.pg, db.principal, async client => (await appVersionsRef.extend(
+    where`${appVersionsRef.$app_id} = ${appId}`,
+    where`${appVersionsRef.$name} = ANY(${names})`,
+    where`${appVersionsRef.$storage_provider} <> ${'revert_to_builtin'}`,
+    limit(1),
+  ).run(client)).length > 0)
 }
 
 // Evidence is gathered outside the lock; merge only the observed milestones into
@@ -202,9 +197,9 @@ function skipStepPatch(currentValue: unknown, current: AppOnboardingState, step:
 async function canWriteOnboarding(c: Context<MiddlewareKeyVariables>, appId: string) {
   if (await checkPermission(c, 'app.update_settings', { appId }))
     return true
-  let data: { owner_org: string } | undefined
+  let data: { owner_org: string } | null = null
   try {
-    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), async client => (await client.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).rows[0])
+    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), client => appByAppId(appId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   return !!data && checkPermission(c, 'org.create_app', { orgId: data.owner_org })
@@ -231,16 +226,15 @@ app.post('/', middlewareAuth({ preferApiKey: true }), async (c) => {
 
 async function readProgress(c: Context<MiddlewareKeyVariables>, db: CallerDb, appId: string, N: number, initial: boolean | undefined, includeBilling: boolean | undefined) {
   // Always load this exact app, on every N, even when no extra check is due.
-  let rows: { onboarding: unknown, created_at: string | null, owner_org: string }[] = []
+  let row: { onboarding: unknown, created_at: string | null, owner_org: string } | null = null
   try {
-    rows = await withRlsTransaction(db.pg, db.principal, client => queryJson<{ onboarding: unknown, created_at: string | null, owner_org: string }>(
-      client,
-      'SELECT onboarding, created_at, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2',
-      [appId],
-    ))
+    const app = await withRlsTransaction(db.pg, db.principal, async client => atMostOne(await appsOnboarding.extend(
+      where`${appsOnboarding.$app_id} = ${appId}`,
+      limit(2),
+    ).run(client)))
+    row = app ? { onboarding: app.onboarding, created_at: app.created_at, owner_org: app.owner_org } : null
   }
   catch {}
-  const row = rows.length === 1 ? rows[0] : null
   if (!row)
     throw quickError(404, 'app_not_found', 'App not found')
   // Start optional billing immediately; it shares neither the observations nor
@@ -333,7 +327,8 @@ app.post('/select_channel', middlewareAuth({ preferApiKey: true }), async (c) =>
   const pg = await getPgClient(c)
   let exists = false
   try {
-    exists = await hasRow({ pg, principal: authPrincipal(c, c.get('auth')!) }, 'SELECT id FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 1', [appId, channel])
+    exists = await withRlsTransaction(pg, authPrincipal(c, c.get('auth')!), async client =>
+      (await channelByName(appId, channel).run(client)).length > 0)
   }
   finally {
     closeClient(c, pg)

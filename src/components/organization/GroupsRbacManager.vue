@@ -125,6 +125,7 @@ const dynamicColumns = computed<TableColumn[]>(() => {
         {
           icon: IconWrench,
           title: t('manage'),
+          to: (group: GroupRow) => `/settings/organization/groups/${group.id}`,
           onClick: (group: GroupRow) => router.push(`/settings/organization/groups/${group.id}`),
         },
         {
@@ -367,6 +368,7 @@ async function reload() {
           v-model:current-page="currentPage"
           v-model:search="search"
           :show-add="props.canManage"
+          add-to="/settings/organization/groups/new"
           :total="filteredGroups.length"
           :element-list="filteredGroups"
           :search-placeholder="t('search-groups')"

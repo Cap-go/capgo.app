@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const pgMocks = vi.hoisted(() => ({
   getPgClient: vi.fn(),
   closeClient: vi.fn(async () => undefined),
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   logPgError: vi.fn(),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: pgMocks.getPgClient,
   closeClient: pgMocks.closeClient,
-  getDrizzleClient: pgMocks.getDrizzleClient,
+  getPgExecutor: pgMocks.getPgExecutor,
   logPgError: pgMocks.logPgError,
 }))
 
@@ -120,7 +121,7 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
     pgMocks.getPgClient.mockReset()
     pgMocks.closeClient.mockReset()
     pgMocks.closeClient.mockResolvedValue(undefined)
-    pgMocks.getDrizzleClient.mockReset()
+    pgMocks.getPgExecutor.mockReset()
     pgMocks.logPgError.mockReset()
   })
 
@@ -138,18 +139,16 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
   describe('files/preview.ts', () => {
     it('reuses a single PG client on cold requests and hits Cache API for auth and bundle info on warm requests', async () => {
       const queries: string[] = []
-      const fakePg = {
-        query: vi.fn(async (sqlText: string) => {
-          queries.push(sqlText)
-          if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
-            return { rows: [{ row: { app_id: 'com.example.app', allow_preview: true } }] }
-          if (sqlText.includes('FROM public.app_versions'))
-            return { rows: [{ row: { id: 42, session_key: null, manifest_count: 1 } }] }
-          if (sqlText.includes('FROM public.version_manifest'))
-            return { rows: [{ row: { s3_path: 'bundles/42/index.html', file_name: 'index.html' } }] }
-          return { rows: [] }
-        }),
-      }
+      const fakePg = mockPgClient(vi.fn(async (sqlText: string) => {
+        queries.push(sqlText)
+        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id = $1'))
+          return { rows: [{ app_id: 'com.example.app', allow_preview: true }] }
+        if (sqlText.includes('FROM public.app_versions'))
+          return { rows: [{ id: 42, session_key: null, manifest_count: 1 }] }
+        if (sqlText.includes('FROM public.version_manifest'))
+          return { rows: [{ s3_path: 'bundles/42/index.html', file_name: 'index.html' }] }
+        return { rows: [] }
+      }))
       pgMocks.getPgClient.mockResolvedValue(fakePg)
 
       const bucket = createFakeR2Bucket({ 'bundles/42/index.html': '<h1>preview</h1>' })
@@ -197,7 +196,8 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
 
     async function expectCachedRejection(
       hostname: string,
-      fakePg: { query: ReturnType<typeof vi.fn> },
+      fakePg: ReturnType<typeof mockPgClient>,
+      querySpy: ReturnType<typeof vi.fn>,
       expectedMessage: string,
     ) {
       pgMocks.getPgClient.mockResolvedValue(fakePg)
@@ -208,54 +208,51 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
 
       pgMocks.getPgClient.mockClear()
       pgMocks.closeClient.mockClear()
-      fakePg.query.mockClear()
+      querySpy.mockClear()
 
       await expect(handlePreviewRequest(makePreviewContext({ hostname }))).rejects.toMatchObject({ message: expectedMessage })
       expect(pgMocks.getPgClient).not.toHaveBeenCalled()
       expect(pgMocks.closeClient).not.toHaveBeenCalled()
-      expect(fakePg.query).not.toHaveBeenCalled()
+      expect(querySpy).not.toHaveBeenCalled()
     }
 
     it('caches disabled preview auth with a short 5s TTL and skips Postgres on warm hits', async () => {
-      const fakePg = {
-        query: vi.fn(async (sqlText: string) => {
-          if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
-            return { rows: [{ row: { app_id: 'com.example.locked', allow_preview: false } }] }
-          return { rows: [] }
-        }),
-      }
+      const querySpy = vi.fn(async (sqlText: string) => {
+        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id = $1'))
+          return { rows: [{ app_id: 'com.example.locked', allow_preview: false }] }
+        return { rows: [] }
+      })
+      const fakePg = mockPgClient(querySpy)
       const lockedHost = new URL(generatePreviewUrl('com.example.locked', 99)!).hostname
-      await expectCachedRejection(lockedHost, fakePg, 'Preview is disabled for this app')
+      await expectCachedRejection(lockedHost, fakePg, querySpy, 'Preview is disabled for this app')
       const authEntry = [...mem.store.entries()].find(([url]) => url.includes('/.preview-auth'))?.[1]
       expect(authEntry?.headers.get('cache-control')).toContain('s-maxage=5')
     })
 
     it('caches encrypted bundle rejections and does not cache transient missing-manifest states', async () => {
-      const encPg = {
-        query: vi.fn(async (sqlText: string) => {
-          if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
-            return { rows: [{ row: { app_id: 'com.example.enc', allow_preview: true } }] }
-          if (sqlText.includes('FROM public.app_versions'))
-            return { rows: [{ row: { id: 88, session_key: 'iv:enc-key', manifest_count: 1 } }] }
-          return { rows: [] }
-        }),
-      }
+      const encQuerySpy = vi.fn(async (sqlText: string) => {
+        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id = $1'))
+          return { rows: [{ app_id: 'com.example.enc', allow_preview: true }] }
+        if (sqlText.includes('FROM public.app_versions'))
+          return { rows: [{ id: 88, session_key: 'iv:enc-key', manifest_count: 1 }] }
+        return { rows: [] }
+      })
+      const encPg = mockPgClient(encQuerySpy)
       const encHost = new URL(generatePreviewUrl('com.example.enc', 88)!).hostname
       await expectCachedRejection(
         encHost,
         encPg,
+        encQuerySpy,
         'Encrypted bundles cannot be previewed. Upload an unencrypted bundle to use Capgo preview.',
       )
 
-      const pendingPg = {
-        query: vi.fn(async (sqlText: string) => {
-          if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
-            return { rows: [{ row: { app_id: 'com.example.pending', allow_preview: true } }] }
-          if (sqlText.includes('FROM public.app_versions'))
-            return { rows: [{ row: { id: 91, session_key: null, manifest_count: 0 } }] }
-          return { rows: [] }
-        }),
-      }
+      const pendingPg = mockPgClient(vi.fn(async (sqlText: string) => {
+        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id = $1'))
+          return { rows: [{ app_id: 'com.example.pending', allow_preview: true }] }
+        if (sqlText.includes('FROM public.app_versions'))
+          return { rows: [{ id: 91, session_key: null, manifest_count: 0 }] }
+        return { rows: [] }
+      }))
       pgMocks.getPgClient.mockResolvedValue(pendingPg)
       const pendingHost = new URL(generatePreviewUrl('com.example.pending', 91)!).hostname
       await expect(handlePreviewRequest(makePreviewContext({ hostname: pendingHost }))).rejects.toMatchObject({
@@ -267,22 +264,20 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
 
     it('reuses a single PG client across 5 sequential queries on cold channel preview with case-insensitive app fallback', async () => {
       const queries: string[] = []
-      const fakePg = {
-        query: vi.fn(async (sqlText: string) => {
-          queries.push(sqlText)
-          if (sqlText.includes('FROM public.apps WHERE app_id = $1'))
-            return { rows: [] }
-          if (sqlText.includes('FROM public.apps WHERE app_id ILIKE $1'))
-            return { rows: [{ row: { app_id: 'com.Example.App', allow_preview: true } }] }
-          if (sqlText.includes('FROM public.channels'))
-            return { rows: [{ row: { version: 77 } }] }
-          if (sqlText.includes('FROM public.app_versions'))
-            return { rows: [{ row: { id: 77, session_key: null, manifest_count: 1 } }] }
-          if (sqlText.includes('FROM public.version_manifest'))
-            return { rows: [{ row: { s3_path: 'bundles/77/index.html', file_name: 'index.html' } }] }
+      const fakePg = mockPgClient(vi.fn(async (sqlText: string) => {
+        queries.push(sqlText)
+        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id = $1'))
           return { rows: [] }
-        }),
-      }
+        if (sqlText.includes('FROM public.apps') && sqlText.includes('WHERE app_id ILIKE $1'))
+          return { rows: [{ app_id: 'com.Example.App', allow_preview: true }] }
+        if (sqlText.includes('FROM public.channels'))
+          return { rows: [{ version: 77 }] }
+        if (sqlText.includes('FROM public.app_versions'))
+          return { rows: [{ id: 77, session_key: null, manifest_count: 1 }] }
+        if (sqlText.includes('FROM public.version_manifest'))
+          return { rows: [{ s3_path: 'bundles/77/index.html', file_name: 'index.html' }] }
+        return { rows: [] }
+      }))
       pgMocks.getPgClient.mockResolvedValue(fakePg)
 
       const bucket = createFakeR2Bucket({ 'bundles/77/index.html': '<h1>channel</h1>' })
@@ -340,60 +335,58 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
       vi.setSystemTime(new Date('2026-10-07T12:00:00.000Z'))
       try {
         const recentDate = new Date()
-        const selectMock = vi.fn(() => ({
-          from: () => ({
-            where: () => ({
-              limit: () => Promise.resolve([{
-                last_send_at: recentDate,
-                last_send_at_exact: recentDate.toISOString(),
-                total_send: 1,
-              }]),
-            }),
-          }),
+        const queryMock = vi.fn(async () => ({
+          rows: [{
+            last_send_at: recentDate.toISOString(),
+            last_send_at_exact: recentDate.toISOString(),
+            total_send: 1,
+          }],
         }))
-        const drizzleClient = { select: selectMock } as any
-        pgMocks.getPgClient.mockResolvedValue({ query: vi.fn() })
-        pgMocks.getDrizzleClient.mockReturnValue({})
+        const pgDb = mockPgExecutor(queryMock) as any
+        const writeClient = mockPgClient(vi.fn(async () => ({ rows: [] })))
+        pgMocks.getPgClient.mockResolvedValue(writeClient)
+        pgMocks.getPgExecutor.mockReturnValue(mockPgExecutor(vi.fn(async () => ({ rows: [] }))))
 
         const c = makeUtilContext('https://api.capgo.app/stats')
+        const orgId = '00000000-0000-4000-8000-000000000001'
 
         // Cold call: misses cache, queries DB, sees notification already sent this week, writes cache.
         const coldResult = await sendNotifOrgCached(
           c,
           'org:usage_limit',
           { app_id: 'com.example.app' },
-          'org-1',
+          orgId,
           'uniq-1',
           '0 0 * * 1',
           'owner@example.com',
-          drizzleClient,
+          pgDb,
         )
         await flushBackgroundTasks()
 
         expect(coldResult).toBe(false)
-        expect(selectMock).toHaveBeenCalledTimes(1)
+        expect(queryMock).toHaveBeenCalledTimes(1)
         expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
         expect(mem.stats.puts).toBe(1)
         const cachedNotifRes = [...mem.store.values()][0]
         expect(cachedNotifRes?.headers.get('cache-control')).toContain('s-maxage=3600')
 
-        // Warm call: hits Cache API and skips both drizzleClient and getPgClient.
-        selectMock.mockClear()
+        // Warm call: hits Cache API and skips both pgDb and getPgClient.
+        queryMock.mockClear()
         pgMocks.getPgClient.mockClear()
 
         const warmResult = await sendNotifOrgCached(
           c,
           'org:usage_limit',
           { app_id: 'com.example.app' },
-          'org-1',
+          orgId,
           'uniq-1',
           '0 0 * * 1',
           'owner@example.com',
-          drizzleClient,
+          pgDb,
         )
 
         expect(warmResult).toBe(false)
-        expect(selectMock).not.toHaveBeenCalled()
+        expect(queryMock).not.toHaveBeenCalled()
         expect(pgMocks.getPgClient).not.toHaveBeenCalled()
         expect(mem.stats.matches).toBe(2)
       }
@@ -409,43 +402,37 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
       vi.setSystemTime(new Date('2026-10-07T12:00:00.000Z'))
       try {
         const recentDate = new Date()
-        let selectCallCount = 0
-        const selectMock = vi.fn(() => {
-          selectCallCount++
-          const callIndex = selectCallCount
-          return {
-            from: () => ({
-              innerJoin: () => ({
-                where: () => Promise.resolve([]),
-              }),
-              where: () => ({
-                limit: () => {
-                  // 1st query: orgs table (management_email + email_preferences)
-                  if (callIndex === 1) {
-                    return Promise.resolve([{
-                      management_email: 'owner@example.com',
-                      email_preferences: {},
-                    }])
-                  }
-                  // 4th query: notifications table (recent send => throttled)
-                  return Promise.resolve([{
-                    last_send_at: recentDate,
-                    last_send_at_exact: recentDate.toISOString(),
-                    total_send: 1,
-                  }])
-                },
-              }),
-            }),
+        let queryCallCount = 0
+        const queryMock = vi.fn(async (sqlText: string) => {
+          queryCallCount++
+          if (sqlText.includes('FROM public.orgs')) {
+            return {
+              rows: [{
+                management_email: 'owner@example.com',
+                email_preferences: {},
+              }],
+            }
           }
+          if (sqlText.includes('FROM public.notifications')) {
+            return {
+              rows: [{
+                last_send_at: recentDate.toISOString(),
+                last_send_at_exact: recentDate.toISOString(),
+                total_send: 1,
+              }],
+            }
+          }
+          return { rows: [] }
         })
-        const drizzleClient = { select: selectMock } as any
-        pgMocks.getPgClient.mockResolvedValue({ query: vi.fn() })
-        pgMocks.getDrizzleClient.mockReturnValue({})
+        const pgDb = mockPgExecutor(queryMock) as any
+        pgMocks.getPgClient.mockResolvedValue(mockPgClient(vi.fn(async () => ({ rows: [] }))))
+        pgMocks.getPgExecutor.mockReturnValue(mockPgExecutor(vi.fn(async () => ({ rows: [] }))))
 
         vi.stubEnv('BENTO_PUBLISHABLE_KEY', 'pub-test')
         vi.stubEnv('BENTO_SECRET_KEY', 'sec-test')
         vi.stubEnv('BENTO_SITE_UUID', 'site-test')
         const c = makeUtilContext('https://api.capgo.app/stats')
+        const orgId = '00000000-0000-4000-8000-000000000002'
 
         // Cold call: resolves org + audience + notification state, writes cache.
         const coldResult = await sendNotifToOrgMembersCached(
@@ -453,22 +440,22 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
           'org:usage_limit',
           'usage_limit',
           { app_id: 'com.example.app' },
-          'org-2',
+          orgId,
           'uniq-2',
           '0 0 * * 1',
-          drizzleClient,
+          pgDb,
         )
         await flushBackgroundTasks()
 
         expect(coldResult).toBe(false)
-        expect(selectMock).toHaveBeenCalledTimes(4)
+        expect(queryCallCount).toBe(4)
         expect(pgMocks.getPgClient).toHaveBeenCalledTimes(1)
         expect(mem.stats.puts).toBe(1)
         const cachedOrgNotifRes = [...mem.store.values()][0]
         expect(cachedOrgNotifRes?.headers.get('cache-control')).toContain('s-maxage=3600')
 
         // Warm call: hits Cache API and skips all 4 DB queries + getPgClient.
-        selectMock.mockClear()
+        queryMock.mockClear()
         pgMocks.getPgClient.mockClear()
 
         const warmResult = await sendNotifToOrgMembersCached(
@@ -476,14 +463,14 @@ describe('CacheHelper async resolution and preview PG client reuse', () => {
           'org:usage_limit',
           'usage_limit',
           { app_id: 'com.example.app' },
-          'org-2',
+          orgId,
           'uniq-2',
           '0 0 * * 1',
-          drizzleClient,
+          pgDb,
         )
 
         expect(warmResult).toBe(false)
-        expect(selectMock).not.toHaveBeenCalled()
+        expect(queryMock).not.toHaveBeenCalled()
         expect(pgMocks.getPgClient).not.toHaveBeenCalled()
         expect(mem.stats.matches).toBe(2)
       }

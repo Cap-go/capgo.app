@@ -16,7 +16,7 @@ import { BRES, parseBody, simpleError200, simpleRateLimit } from '../utils/hono.
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifOrgCached } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersCached } from '../utils/org_email_notifications.ts'
-import { closeClient, createLazyPgClient, deleteChannelDevicePg, getAppOwnerPostgres, getChannelByIdPg, getChannelByNamePg, getChannelDeviceOverridePg, getChannelsPg, getCompatibleChannelsPg, getDatabaseURL, getDrizzleClient, getLazyPgQueryCount, getMainChannelsPg, getPgClient, logPgError, queryAppOwnerPostgres, refreshReplicationLag, setReplicationLagHeader, upsertChannelDevicePg } from '../utils/pg.ts'
+import { closeClient, createLazyPgClient, deleteChannelDevicePg, getAppOwnerPostgres, getChannelByIdPg, getChannelByNamePg, getChannelDeviceOverridePg, getChannelsPg, getCompatibleChannelsPg, getDatabaseURL, getPgExecutor, getLazyPgQueryCount, getMainChannelsPg, getPgClient, logPgError, queryAppOwnerPostgres, refreshReplicationLag, setReplicationLagHeader, upsertChannelDevicePg } from '../utils/pg.ts'
 import { convertQueryToBody, makeDevice, parsePluginBody } from '../utils/plugin_parser.ts'
 import { sendStatsAndDevice } from '../utils/plugin_stats.ts'
 import { channelSelfGetRequestSchema, channelSelfRequestSchema, isDevicePlatform } from '../utils/plugin_validation.ts'
@@ -42,7 +42,7 @@ const LEGACY_PLUGIN_UPGRADE_CRON = '0 0 * * *'
 
 function notifyLegacyPluginSetChannel(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   orgId: string,
   appId: string,
   channel: string,
@@ -62,7 +62,7 @@ function notifyLegacyPluginSetChannel(
     orgId,
     'legacy-plugin-upgrade',
     LEGACY_PLUGIN_UPGRADE_CRON,
-    drizzleClient,
+    pgDb,
   ))
 }
 
@@ -138,7 +138,7 @@ async function assertChannelSelfCachedStatus(
 
 async function assertChannelSelfAppOwnerPlanValid(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   appOwner: AppOwnerResult,
   appId: string,
   device: ReturnType<typeof makeDevice>,
@@ -170,7 +170,7 @@ async function assertChannelSelfAppOwnerPlanValid(
       appId,
       '0 0 * * 1',
       appOwner.orgs.management_email,
-      drizzleClient,
+      pgDb,
     )) // Weekly on Monday
 
     return { response: onPremiseAppResponse(c) }
@@ -197,14 +197,14 @@ async function getChannelSelfOverrideForDevice(
   c: Context<MiddlewareKeyVariables>,
   appId: string,
   deviceId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<ChannelSelfOverrideResult> {
   if (isChannelSelfStoreEnabled(c)) {
     const storedOverride = await getChannelSelfOverride(c, appId, deviceId)
     if (!storedOverride)
       return null
 
-    const channel = await getChannelByIdPg(c, appId, storedOverride.channel_id.id, drizzleClient)
+    const channel = await getChannelByIdPg(c, appId, storedOverride.channel_id.id, pgDb)
     if (!channel)
       return null
 
@@ -219,14 +219,14 @@ async function getChannelSelfOverrideForDevice(
     }
   }
 
-  return getChannelDeviceOverridePg(c, appId, deviceId, drizzleClient)
+  return getChannelDeviceOverridePg(c, appId, deviceId, pgDb)
 }
 
 async function deleteChannelSelfOverrideForDevice(
   c: Context<MiddlewareKeyVariables>,
   appId: string,
   deviceId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ) {
   if (isChannelSelfStoreEnabled(c))
     return deleteChannelSelfOverride(c, appId, deviceId)
@@ -236,7 +236,7 @@ async function deleteChannelSelfOverrideForDevice(
     return false
   }
 
-  return deleteChannelDevicePg(c, appId, deviceId, drizzleClient)
+  return deleteChannelDevicePg(c, appId, deviceId, pgDb)
 }
 
 async function upsertChannelSelfOverrideForDevice(
@@ -244,7 +244,7 @@ async function upsertChannelSelfOverrideForDevice(
   appId: string,
   deviceId: string,
   channel: NonNullable<Awaited<ReturnType<typeof getChannelByNamePg>>>,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ) {
   if (isChannelSelfStoreEnabled(c)) {
     return setChannelSelfOverride(c, appId, deviceId, {
@@ -266,12 +266,12 @@ async function upsertChannelSelfOverrideForDevice(
     channel_id: channel.id,
     app_id: appId,
     owner_org: channel.owner_org,
-  }, drizzleClient)
+  }, pgDb)
 }
 
 async function prepareChannelSelfDeviceRequest(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   body: DeviceLink,
   operationLabel: string,
   cachedAppStatus: AppStatusResult,
@@ -285,24 +285,24 @@ async function prepareChannelSelfDeviceRequest(
   }
 
   const appOwner = edgeCache
-    ? (await getAppOwnerWithEdgeCache(c, app_id, drizzleClient, PLAN_MAU_ACTIONS)).value
-    : await getAppOwnerPostgres(c, app_id, drizzleClient as ReturnType<typeof getDrizzleClient>, PLAN_MAU_ACTIONS)
+    ? (await getAppOwnerWithEdgeCache(c, app_id, pgDb, PLAN_MAU_ACTIONS)).value
+    : await getAppOwnerPostgres(c, app_id, pgDb as ReturnType<typeof getPgExecutor>, PLAN_MAU_ACTIONS)
   const device = makeDevice(body, appOwner?.allow_device_custom_id)
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
 
-  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, operationLabel, blockProviderInfraRequests, device_id, cachedAppStatus)
+  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, pgDb, appOwner, app_id, device, operationLabel, blockProviderInfraRequests, device_id, cachedAppStatus)
   if ('response' in ownerRes) {
     return { response: ownerRes.response }
   }
 
   return { appOwner: ownerRes.appOwner, device }
 }
-async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
+async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
   const { app_id, device_id, channel } = body
   cloudlog({ requestId: c.get('requestId'), message: 'post channel self body', app_id, device_id, channel })
 
-  const requestContext = await prepareChannelSelfDeviceRequest(c, drizzleClient, body, 'POST', cachedAppStatus, edgeCache)
+  const requestContext = await prepareChannelSelfDeviceRequest(c, pgDb, body, 'POST', cachedAppStatus, edgeCache)
   if ('response' in requestContext) {
     return requestContext.response
   }
@@ -310,7 +310,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
 
   const isNewVersion = isChannelSelfLocalChannelStorageVersion(c, body, 'POST')
   // Only old versions use server-side channel_self storage.
-  const dataChannelOverride = isNewVersion ? null : await getChannelSelfOverrideForDevice(c, app_id, device_id, drizzleClient)
+  const dataChannelOverride = isNewVersion ? null : await getChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
 
   if (!channel) {
     return simpleError200(c, 'cannot_override', 'Missing channel')
@@ -330,15 +330,15 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
       validatedAppOwner.owner_org,
       `${app_id}`,
       '0 0 * * 0', // Weekly on Sunday at midnight
-      drizzleClient,
+      pgDb,
     ))
     return simpleError200(c, 'cannot_override', 'Cannot change device override current channel don\'t allow it')
   }
   // if channel set channel_override to it
   // get channel by name - Read operation can use v2 flag
   const dataChannel = edgeCache
-    ? await getChannelByNameWithEdgeCache(c, app_id, channel, drizzleClient)
-    : await getChannelByNamePg(c, app_id, channel, drizzleClient as ReturnType<typeof getDrizzleClient>)
+    ? await getChannelByNameWithEdgeCache(c, app_id, channel, pgDb)
+    : await getChannelByNamePg(c, app_id, channel, pgDb as ReturnType<typeof getPgExecutor>)
 
   if (!dataChannel) {
     return simpleError200(c, 'channel_not_found', `Cannot find channel`, { channel, app_id })
@@ -357,7 +357,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
       validatedAppOwner.owner_org,
       `${app_id}`,
       '0 0 * * 0', // Weekly on Sunday at midnight
-      drizzleClient,
+      pgDb,
     ))
     if (dataChannel.public) {
       return simpleError200(
@@ -382,7 +382,7 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
 
   // Old behavior (< v7.34.0): persist the override server-side.
   // Get the main channel - Read operation can use v2 flag
-  const mainChannel = await getMainChannelsPg(c, app_id, drizzleClient as ReturnType<typeof getDrizzleClient>)
+  const mainChannel = await getMainChannelsPg(c, app_id, pgDb as ReturnType<typeof getPgExecutor>)
 
   // We DO NOT return if there is no main channel as it's not a critical error
   // We will just set the override as the user requested
@@ -400,14 +400,14 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   if (mainChannelName && mainChannelName === channel) {
     // Write operation - use the PG client created by the route handler
 
-    const success = await deleteChannelSelfOverrideForDevice(c, app_id, device_id, drizzleClient)
+    const success = await deleteChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
     if (!success) {
       return simpleError200(c, 'override_not_allowed', `Cannot remove channel override`)
     }
 
     cloudlog({ requestId: c.get('requestId'), message: 'main channel set, removing override' })
     await sendStatsAndDevice(c, device, [{ action: 'setChannel' }])
-    notifyLegacyPluginSetChannel(c, drizzleClient, validatedAppOwner.owner_org, app_id, channel, body.plugin_version)
+    notifyLegacyPluginSetChannel(c, pgDb, validatedAppOwner.owner_org, app_id, channel, body.plugin_version)
     return c.json(BRES)
   }
   // if dataChannelOverride is same from dataChannel and exist then do nothing
@@ -422,26 +422,26 @@ async function post(c: Context, drizzleClient: ReturnType<typeof getDrizzleClien
   // Write operations - use the PG client created by the route handler
 
   if (dataChannelOverride) {
-    const success = await deleteChannelSelfOverrideForDevice(c, app_id, device_id, drizzleClient)
+    const success = await deleteChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
     if (!success) {
       return simpleError200(c, 'override_not_allowed', `Cannot remove channel override`)
     }
   }
-  const success = await upsertChannelSelfOverrideForDevice(c, app_id, device_id, dataChannel, drizzleClient)
+  const success = await upsertChannelSelfOverrideForDevice(c, app_id, device_id, dataChannel, pgDb)
   if (!success) {
     return simpleError200(c, 'override_not_allowed', `Cannot do channel override`)
   }
 
   await sendStatsAndDevice(c, device, [{ action: 'setChannel' }])
-  notifyLegacyPluginSetChannel(c, drizzleClient, validatedAppOwner.owner_org, app_id, channel, body.plugin_version)
+  notifyLegacyPluginSetChannel(c, pgDb, validatedAppOwner.owner_org, app_id, channel, body.plugin_version)
   return c.json(BRES)
 }
 
-async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
+async function put(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
   const { app_id, defaultChannel, device_id } = body
   cloudlog({ requestId: c.get('requestId'), message: 'put channel self body', app_id, device_id, channel: body.channel, defaultChannel })
 
-  const requestContext = await prepareChannelSelfDeviceRequest(c, drizzleClient, body, 'PUT', cachedAppStatus, edgeCache)
+  const requestContext = await prepareChannelSelfDeviceRequest(c, pgDb, body, 'PUT', cachedAppStatus, edgeCache)
   if ('response' in requestContext) {
     return requestContext.response
   }
@@ -480,9 +480,9 @@ async function put(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient
 
   // Old behavior (< v7.34.0): query server-side override storage.
   // Read operations can use v2 flag
-  const dataChannel = await getChannelsPg(c, app_id, defaultChannel ? { defaultChannel } : { public: true }, drizzleClient as ReturnType<typeof getDrizzleClient>)
+  const dataChannel = await getChannelsPg(c, app_id, defaultChannel ? { defaultChannel } : { public: true }, pgDb as ReturnType<typeof getPgExecutor>)
 
-  const dataChannelOverride = await getChannelSelfOverrideForDevice(c, app_id, device_id, drizzleClient)
+  const dataChannelOverride = await getChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
   if (dataChannelOverride?.channel_id) {
     await sendStatsAndDevice(c, device, [{ action: 'getChannel' }])
     return c.json({
@@ -527,8 +527,8 @@ export async function recordSnippetChannelSelf(c: Context, body: DeviceLink) {
   const lazyClient = stateDatabase ? stateDatabase.lazy : createLazyPgClient(c, true)
   try {
     const owner = stateDatabase
-      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.drizzle, PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS), lookupFailed: false }
-      : await getAppOwnerWithEdgeCache(c, body.app_id, getDrizzleClient(lazyClient.client, { logger: false }), PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS)
+      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.pgSession, PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS), lookupFailed: false }
+      : await getAppOwnerWithEdgeCache(c, body.app_id, getPgExecutor(lazyClient.client, { logger: false }), PLAN_MAU_ACTIONS, REPLAY_OWNER_PG_OPTIONS)
     // Deleted or no longer a cloud app: nothing to attribute the answer to.
     if (!owner.value) {
       if (owner.lookupFailed)
@@ -544,7 +544,7 @@ export async function recordSnippetChannelSelf(c: Context, body: DeviceLink) {
   }
 }
 
-async function deleteOverride(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
+async function deleteOverride(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
   const {
     app_id,
     device_id,
@@ -552,7 +552,7 @@ async function deleteOverride(c: Context, drizzleClient: ReturnType<typeof getDr
   } = body
   cloudlog({ requestId: c.get('requestId'), message: 'delete channel self body', app_id, device_id, version_build })
 
-  const requestContext = await prepareChannelSelfDeviceRequest(c, drizzleClient, body, 'DELETE', cachedAppStatus, edgeCache)
+  const requestContext = await prepareChannelSelfDeviceRequest(c, pgDb, body, 'DELETE', cachedAppStatus, edgeCache)
   if ('response' in requestContext) {
     return requestContext.response
   }
@@ -561,7 +561,7 @@ async function deleteOverride(c: Context, drizzleClient: ReturnType<typeof getDr
   const isNewVersion = isChannelSelfLocalChannelStorageVersion(c, body, 'DELETE')
 
   // For vX.34.0+: do not read or write server-side channel_self storage.
-  const dataChannelOverride = isNewVersion ? null : await getChannelSelfOverrideForDevice(c, app_id, device_id, drizzleClient)
+  const dataChannelOverride = isNewVersion ? null : await getChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
 
   if (isNewVersion) {
     await sendStatsAndDevice(c, device, [{ action: 'setChannel' }])
@@ -587,14 +587,14 @@ async function deleteOverride(c: Context, drizzleClient: ReturnType<typeof getDr
       validatedAppOwner.owner_org,
       `${app_id}`,
       '0 0 * * 0', // Weekly on Sunday at midnight
-      drizzleClient,
+      pgDb,
     ))
     return simpleError200(c, 'cannot_override', 'Cannot change device override current channel don\'t allow it')
   }
 
   // Write operation - use the PG client created by the route handler
 
-  const success = await deleteChannelSelfOverrideForDevice(c, app_id, device_id, drizzleClient)
+  const success = await deleteChannelSelfOverrideForDevice(c, app_id, device_id, pgDb)
   if (!success) {
     return simpleError200(c, 'override_not_allowed', `Cannot delete channel override`)
   }
@@ -614,9 +614,9 @@ async function deleteOverride(c: Context, drizzleClient: ReturnType<typeof getDr
  * missing" and answers a publicly cached on_premise_app 429, so a failed read
  * must surface as a retryable 503 instead.
  */
-async function getListAppOwnerPg(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>) {
+async function getListAppOwnerPg(c: Context, appId: string, pgDb: ReturnType<typeof getPgExecutor>) {
   try {
-    return await queryAppOwnerPostgres(c, appId, drizzleClient, PLAN_MAU_ACTIONS)
+    return await queryAppOwnerPostgres(c, appId, pgDb, PLAN_MAU_ACTIONS)
   }
   catch (e: unknown) {
     logPgError(c, 'getListAppOwnerPg', e)
@@ -624,7 +624,7 @@ async function getListAppOwnerPg(c: Context, appId: string, drizzleClient: Retur
   }
 }
 
-async function listCompatibleChannels(c: Context, drizzleClient: ReturnType<typeof getDrizzleClient>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
+async function listCompatibleChannels(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: DeviceLink, cachedAppStatus: AppStatusResult, edgeCache = false): Promise<Response> {
   const { app_id, platform, is_emulator, is_prod } = body
   c.set('deviceDataCollection', parseDeviceDataCollection(cachedAppStatus.device_data_collection))
   const cachedLimit = await assertChannelSelfCachedStatus(c, cachedAppStatus, app_id, makeDevice(body, cachedAppStatus.allow_device_custom_id), 'list')
@@ -636,8 +636,8 @@ async function listCompatibleChannels(c: Context, drizzleClient: ReturnType<type
   // owner row already carries owner_org and plan_valid, so a separate
   // apps-by-id read would fetch the same row (and run the plan check) twice.
   const appOwner = edgeCache
-    ? (await getAppOwnerWithEdgeCache(c, app_id, drizzleClient, PLAN_MAU_ACTIONS)).value
-    : await getListAppOwnerPg(c, app_id, drizzleClient as ReturnType<typeof getDrizzleClient>)
+    ? (await getAppOwnerWithEdgeCache(c, app_id, pgDb, PLAN_MAU_ACTIONS)).value
+    : await getListAppOwnerPg(c, app_id, pgDb as ReturnType<typeof getPgExecutor>)
 
   if (!appOwner) {
     // App doesn't exist in database - normalize response to avoid oracle
@@ -647,15 +647,15 @@ async function listCompatibleChannels(c: Context, drizzleClient: ReturnType<type
   c.set('deviceDataCollection', parseDeviceDataCollection(appOwner?.device_data_collection ?? cachedAppStatus.device_data_collection))
   const blockProviderInfraRequests = appOwner?.block_provider_infra_requests ?? cachedAppStatus.block_provider_infra_requests
 
-  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, drizzleClient, appOwner, app_id, device, 'GET', blockProviderInfraRequests, undefined, cachedAppStatus)
+  const ownerRes = await assertChannelSelfAppOwnerPlanValid(c, pgDb, appOwner, app_id, device, 'GET', blockProviderInfraRequests, undefined, cachedAppStatus)
   if ('response' in ownerRes) {
     return ownerRes.response
   }
 
   // Channels compatible with platform/device/build AND (public OR allow_device_self_set)
   const channels = edgeCache
-    ? await getCompatibleChannelsWithEdgeCache(c, app_id, platform as 'ios' | 'android' | 'electron', is_emulator!, is_prod!, drizzleClient)
-    : await getCompatibleChannelsPg(c, app_id, platform as 'ios' | 'android' | 'electron', is_emulator!, is_prod!, drizzleClient as ReturnType<typeof getDrizzleClient>)
+    ? await getCompatibleChannelsWithEdgeCache(c, app_id, platform as 'ios' | 'android' | 'electron', is_emulator!, is_prod!, pgDb)
+    : await getCompatibleChannelsPg(c, app_id, platform as 'ios' | 'android' | 'electron', is_emulator!, is_prod!, pgDb as ReturnType<typeof getPgExecutor>)
 
   if (!channels || channels.length === 0) {
     return c.json([])
@@ -712,13 +712,13 @@ async function parseChannelSelfPluginRequest(
 async function runChannelSelfWithPgClient(
   c: Context,
   pgClient: PluginPgClient,
-  run: (drizzleClient: ReturnType<typeof getDrizzleClient>) => Promise<Response>,
+  run: (pgDb: ReturnType<typeof getPgExecutor>) => Promise<Response>,
   record: () => Promise<void>,
 ) {
   await setReplicationLagHeader(c, pgClient)
 
   try {
-    return await run(getDrizzleClient(pgClient as any, { logger: false }))
+    return await run(getPgExecutor(pgClient as any, { logger: false }))
   }
   finally {
     await closeClient(c, pgClient)
@@ -735,7 +735,7 @@ async function runChannelSelfWithPgClient(
  */
 async function runChannelSelfWithLazyPgClient(
   c: Context,
-  run: (drizzleClient: ReturnType<typeof getDrizzleClient>) => Promise<Response>,
+  run: (pgDb: ReturnType<typeof getPgExecutor>) => Promise<Response>,
   record: () => Promise<void>,
 ) {
   const lazyClient = createLazyPgClient(c, true)
@@ -750,7 +750,7 @@ async function runChannelSelfWithLazyPgClient(
     }
     // Memory-only lag header: a cache hit must not trigger a background probe.
     await setReplicationLagHeader(c, lazyClient.client, { probeOnMiss: false })
-    const response = await run(getDrizzleClient(lazyClient.client, { logger: false }))
+    const response = await run(getPgExecutor(lazyClient.client, { logger: false }))
     const dbQueries = getLazyPgQueryCount(c)
     if (lazyClient.isConnected()) {
       // Probe lag only on requests that already use the database, then close.
@@ -782,13 +782,13 @@ async function runChannelSelfWithLazyPgClient(
 async function runChannelSelfWithPluginState(
   c: Context,
   pluginState: NonNullable<Awaited<ReturnType<typeof startPluginStateRequest>>>,
-  run: (drizzleClient: ReturnType<typeof getDrizzleClient>) => Promise<Response>,
+  run: (pgDb: ReturnType<typeof getPgExecutor>) => Promise<Response>,
   record: () => Promise<void>,
 ) {
-  const { drizzle, lazy } = createPluginStateDatabase(c, pluginState)
+  const { pgSession, lazy } = createPluginStateDatabase(c, pluginState)
   let fallback = false
   try {
-    const response = await run(drizzle)
+    const response = await run(pgSession)
     markPluginStateResponse(response, lazy.isConnected() ? 'kv-escaped' : 'kv')
     return response
   }
@@ -812,7 +812,7 @@ async function runChannelSelfDeviceOperation(
   bodyParsed: DeviceLink,
   operation: ChannelSelfDeviceOperation,
   operationLabel: string,
-  run: (drizzleClient: ReturnType<typeof getDrizzleClient>, edgeCache: boolean) => Promise<Response>,
+  run: (pgDb: ReturnType<typeof getPgExecutor>, edgeCache: boolean) => Promise<Response>,
   channel?: string,
 ) {
   const rateLimitStatus = await isChannelSelfRateLimited(c, bodyParsed.app_id, bodyParsed.device_id, operation, channel)
@@ -838,19 +838,19 @@ async function runChannelSelfDeviceOperation(
   // The KV plugin state and the edge cache only serve read-replica requests; the primary fallback is unchanged.
   const pluginState = canUseReadReplica ? await startPluginStateRequest(c, bodyParsed.app_id, bodyParsed.device_id) : null
   if (pluginState) {
-    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, drizzleClient => run(drizzleClient, false), record)
+    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, pgDb => run(pgDb, false), record)
     if (stateResponse)
       return stateResponse
   }
   if (canUseReadReplica && shouldUseUpdatesEdgeCache(c, bodyParsed.app_id, bodyParsed.device_id))
-    return await runChannelSelfWithLazyPgClient(c, drizzleClient => run(drizzleClient, true), record)
+    return await runChannelSelfWithLazyPgClient(c, pgDb => run(pgDb, true), record)
 
   const pgClient = await getPgClient(c, canUseReadReplica)
 
   return await runChannelSelfWithPgClient(
     c,
     pgClient,
-    drizzleClient => run(drizzleClient, false),
+    pgDb => run(pgDb, false),
     record,
   )
 }
@@ -880,7 +880,7 @@ app.post('/', async (c) => {
     bodyParsed,
     'set',
     'POST',
-    (drizzleClient, edgeCache) => post(c, drizzleClient, bodyParsed, appStatus, edgeCache),
+    (pgDb, edgeCache) => post(c, pgDb, bodyParsed, appStatus, edgeCache),
     bodyParsed.channel,
   )
 })
@@ -903,7 +903,7 @@ app.put('/', async (c) => {
     bodyParsed,
     'get',
     'PUT',
-    (drizzleClient, edgeCache) => put(c, drizzleClient, bodyParsed, appStatus, edgeCache),
+    (pgDb, edgeCache) => put(c, pgDb, bodyParsed, appStatus, edgeCache),
   )
 })
 
@@ -922,7 +922,7 @@ app.delete('/', async (c) => {
     bodyParsed,
     'delete',
     'DELETE',
-    (drizzleClient, edgeCache) => deleteOverride(c, drizzleClient, bodyParsed, appStatus, edgeCache),
+    (pgDb, edgeCache) => deleteOverride(c, pgDb, bodyParsed, appStatus, edgeCache),
   )
 })
 
@@ -954,21 +954,21 @@ app.get('/', async (c) => {
 
   const pluginState = await startPluginStateRequest(c, bodyParsed.app_id, bodyRaw.device_id ?? '')
   if (pluginState) {
-    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, drizzleClient => listCompatibleChannels(c, drizzleClient, bodyParsed, appStatus), record)
+    const stateResponse = await runChannelSelfWithPluginState(c, pluginState, pgDb => listCompatibleChannels(c, pgDb, bodyParsed, appStatus), record)
     if (stateResponse)
       return stateResponse
   }
 
   // Without a device id there is no per-device bucket: keep the live path.
   if (bodyRaw.device_id && shouldUseUpdatesEdgeCache(c, bodyParsed.app_id, bodyRaw.device_id))
-    return await runChannelSelfWithLazyPgClient(c, drizzleClient => listCompatibleChannels(c, drizzleClient, bodyParsed, appStatus, true), record)
+    return await runChannelSelfWithLazyPgClient(c, pgDb => listCompatibleChannels(c, pgDb, bodyParsed, appStatus, true), record)
 
   const pgClient = await getPgClient(c, true)
 
   return await runChannelSelfWithPgClient(
     c,
     pgClient,
-    drizzleClient => listCompatibleChannels(c, drizzleClient, bodyParsed, appStatus),
+    pgDb => listCompatibleChannels(c, pgDb, bodyParsed, appStatus),
     record,
   )
 })

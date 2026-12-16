@@ -1,13 +1,14 @@
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { commandSimulator, isSimulatorTimeoutError, SIMULATOR_STOPPED_MESSAGE } from '../supabase/functions/_backend/public/build/simulator.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   mockEnsureBuildPermission,
   mockExpireSimulatorSessions,
   mockGetBuildOwnerOrg,
   mockPostEmulator,
-  mockQueryRead,
+  mockWithSimulatorRead,
   mockRememberDeviceStop,
   mockSimulatorConfig,
 } = vi.hoisted(() => ({
@@ -15,7 +16,7 @@ const {
   mockExpireSimulatorSessions: vi.fn(),
   mockGetBuildOwnerOrg: vi.fn(),
   mockPostEmulator: vi.fn(),
-  mockQueryRead: vi.fn(),
+  mockWithSimulatorRead: vi.fn(),
   mockRememberDeviceStop: vi.fn(),
   mockSimulatorConfig: vi.fn(),
 }))
@@ -36,7 +37,7 @@ vi.mock('../supabase/functions/_backend/public/build/simulator_host.ts', async (
   return {
     ...actual,
     postEmulator: mockPostEmulator,
-    queryRead: mockQueryRead,
+    withSimulatorRead: mockWithSimulatorRead,
     rememberDeviceStop: mockRememberDeviceStop,
     simulatorConfig: mockSimulatorConfig,
   }
@@ -72,18 +73,20 @@ describe('commandSimulator upstream timeout and network handling', () => {
     mockEnsureBuildPermission.mockResolvedValue(undefined)
     mockGetBuildOwnerOrg.mockResolvedValue(orgId)
     mockSimulatorConfig.mockReturnValue({ accessKey: 'test-access-key', origin: 'https://sim.example.test' })
-    mockQueryRead.mockResolvedValue([{
-      id: sessionId,
-      app_id: appId,
-      platform: 'ios',
-      status: 'in-progress',
-      url: sessionUrl,
-      emulator_id: sessionId,
-      started_at: '2026-12-04T12:00:00.000Z',
-      device_stopped_at: null,
-      requested_by: userId,
-      max_duration_minutes: 40,
-    }])
+    mockWithSimulatorRead.mockImplementation(async (_c: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async () => ({
+      rows: [{
+        id: sessionId,
+        app_id: appId,
+        platform: 'ios',
+        status: 'in-progress',
+        url: sessionUrl,
+        emulator_id: sessionId,
+        started_at: '2026-12-04T12:00:00.000Z',
+        device_stopped_at: null,
+        requested_by: userId,
+        max_duration_minutes: 40,
+      }],
+    }))))
   })
 
   afterEach(() => {

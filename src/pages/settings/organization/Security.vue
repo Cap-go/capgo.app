@@ -20,6 +20,7 @@ import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface MemberWithMfaStatus {
   uid: string
@@ -1110,13 +1111,13 @@ onMounted(async () => {
                     </span>
                   </div>
                   <div v-if="impactedMembers.length > 0" class="flex items-center gap-2">
-                    <button
-                      type="button"
+                    <a
+                      :href="resolveRouterHref(router, '/settings/organization/members')"
                       class="d-btn d-btn-xs d-btn-outline"
-                      @click="goToMembersPage()"
+                      @click="handleNavigationClick($event, () => goToMembersPage())"
                     >
                       {{ t('view-members') }}
-                    </button>
+                    </a>
                     <button
                       type="button"
                       class="d-btn d-btn-xs d-btn-outline"
@@ -1306,13 +1307,13 @@ onMounted(async () => {
                       </span>
                     </div>
                     <div v-if="nonCompliantPasswordMembers.length > 0" class="flex items-center gap-2">
-                      <button
-                        type="button"
+                      <a
+                        :href="resolveRouterHref(router, '/settings/organization/members')"
                         class="d-btn d-btn-xs d-btn-outline"
-                        @click="goToMembersPage()"
+                        @click="handleNavigationClick($event, () => goToMembersPage())"
                       >
                         {{ t('view-members') }}
-                      </button>
+                      </a>
                       <button
                         type="button"
                         class="d-btn d-btn-xs d-btn-outline"
@@ -1441,13 +1442,13 @@ onMounted(async () => {
                   {{ t('sso-enterprise-upgrade-description') }}
                 </p>
               </div>
-              <button
-                type="button"
+              <a
+                :href="resolveRouterHref(router, '/settings/organization/plans')"
                 class="d-btn d-btn-primary d-btn-sm shrink-0"
-                @click="router.push('/settings/organization/plans')"
+                @click="handleNavigationClick($event, () => router.push('/settings/organization/plans'))"
               >
                 {{ t('sso-upgrade-to-enterprise') }}
-              </button>
+              </a>
             </div>
           </section>
         </template>
@@ -1471,13 +1472,13 @@ onMounted(async () => {
           </li>
         </ul>
         <div class="flex items-center gap-2">
-          <button
-            type="button"
+          <a
+            :href="resolveRouterHref(router, '/settings/organization/members')"
             class="d-btn d-btn-xs d-btn-outline"
-            @click="goToMembersPage(true)"
+            @click="handleNavigationClick($event, () => goToMembersPage(true))"
           >
             {{ t('view-members') }}
-          </button>
+          </a>
           <button
             type="button"
             class="d-btn d-btn-xs d-btn-outline"
@@ -1506,13 +1507,13 @@ onMounted(async () => {
             </div>
           </li>
         </ul>
-        <button
-          type="button"
+        <a
+          :href="resolveRouterHref(router, '/settings/organization/members')"
           class="d-btn d-btn-xs d-btn-outline mt-4"
-          @click="goToMembersPage(true)"
+          @click="handleNavigationClick($event, () => goToMembersPage(true))"
         >
           {{ t('view-members') }}
-        </button>
+        </a>
         <p class="mt-3 text-sm text-red-600 dark:text-red-400">
           {{ t('users-must-change-password') }}
         </p>

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '11111111-1111-4111-8111-111111111111'
@@ -19,11 +20,6 @@ const mocks = vi.hoisted(() => ({
     listObjectsGrouped: vi.fn(),
     makeRequest: vi.fn(),
     statObject: vi.fn(),
-  },
-  supabaseStorage: {
-    download: vi.fn(),
-    list: vi.fn(),
-    remove: vi.fn(),
   },
 }))
 
@@ -52,8 +48,6 @@ const TEST_ENV: Record<string, string> = {
   S3_BUCKET: 'capgo',
   S3_ACCESS_KEY_ID: 'test-access-key',
   S3_SECRET_ACCESS_KEY: 'test-secret-key',
-  SUPABASE_URL: 'https://sb.example',
-  SUPABASE_SERVICE_ROLE_KEY: 'service-key',
 }
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
@@ -70,14 +64,12 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 
 // mocks.app keeps the supabase-js `{ data, error }` shape of the apps lookup.
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({
-    query: async (text: string) => {
-      expect(text).toContain('FROM public.apps')
-      const { data, error } = mocks.app as { data: unknown, error: unknown }
-      if (error)
-        throw error
-      return { rows: data ? [data] : [] }
-    },
+  getPgClient: async () => mockPgClient(async (text: string) => {
+    expect(text).toContain('FROM public.apps')
+    const { data, error } = mocks.app as { data: unknown, error: unknown }
+    if (error)
+      throw error
+    return { rows: data ? [data as Record<string, unknown>] : [] }
   }),
   closeClient: () => {},
 }))
@@ -497,119 +489,6 @@ describe('image tokens', () => {
 
     vi.setSystemTime(Date.now() + 120_000)
     await expect(storage.verifyImageToken(context(), short.token)).resolves.toBeNull()
-  })
-})
-
-describe('legacy Supabase image import', () => {
-  const ICON = `org/${ORG_ID}/com.app/icon`
-  const STORAGE = 'https://sb.example/storage/v1'
-  const notFound = () => Object.assign(new Error('missing'), { statusCode: 404 })
-  const r2Puts = () => fetchMock.mock.calls.filter(([url]) => url === 'https://r2.example/put')
-
-  function legacyEntry(updatedAt: string) {
-    mocks.supabaseStorage.list.mockResolvedValue(Response.json([{ id: 'obj-1', name: 'icon', updated_at: updatedAt }]))
-  }
-
-  beforeEach(() => {
-    // Routes the Storage REST calls to the handlers; anything else is the R2 PUT.
-    fetchMock.mockImplementation(async (url: string, init: RequestInit = {}) => {
-      if (url === `${STORAGE}/object/list/images`)
-        return mocks.supabaseStorage.list(init)
-      if (url === `${STORAGE}/object/authenticated/images/${ICON}`)
-        return mocks.supabaseStorage.download(init)
-      if (url === `${STORAGE}/object/images`)
-        return mocks.supabaseStorage.remove(init)
-      return new Response(null, { status: 200 })
-    })
-    mocks.supabaseStorage.download.mockImplementation(async () => new Response(new Uint8Array([9, 9]), { headers: { 'content-type': 'image/png' } }))
-    mocks.supabaseStorage.remove.mockImplementation(async () => Response.json([]))
-  })
-
-  it('moves a fresh legacy upload into R2 and removes the Supabase copy', async () => {
-    legacyEntry('2026-10-26T12:00:00Z')
-    mocks.client.statObject.mockRejectedValue(notFound())
-
-    await expect(storage.importLegacySupabaseImage(context(), ICON)).resolves.toBe(true)
-    const listInit = mocks.supabaseStorage.list.mock.calls[0]![0] as RequestInit
-    expect(listInit.method).toBe('POST')
-    expect(listInit.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer service-key', apikey: 'service-key' }))
-    expect(JSON.parse(listInit.body as string)).toEqual({
-      limit: 100,
-      offset: 0,
-      sortBy: { column: 'name', order: 'asc' },
-      search: 'icon',
-      prefix: `org/${ORG_ID}/com.app`,
-    })
-    expect(mocks.supabaseStorage.download).toHaveBeenCalledWith(expect.objectContaining({
-      headers: expect.objectContaining({ Authorization: 'Bearer service-key' }),
-    }))
-    expect(mocks.client.getPresignedUrl).toHaveBeenCalledWith('PUT', `images/${ICON}`, expect.anything())
-    expect(fetchMock).toHaveBeenCalledWith('https://r2.example/put', expect.objectContaining({
-      body: new Uint8Array([9, 9]),
-      headers: expect.objectContaining({ 'Content-Type': 'image/png' }),
-    }))
-    const removeInit = mocks.supabaseStorage.remove.mock.calls[0]![0] as RequestInit
-    expect(removeInit.method).toBe('DELETE')
-    expect(JSON.parse(removeInit.body as string)).toEqual({ prefixes: [ICON] })
-  })
-
-  it('overwrites R2 when an old CLI re-uploaded the icon after it', async () => {
-    legacyEntry('2026-10-26T12:00:00Z')
-    mocks.client.statObject.mockResolvedValue({ lastModified: new Date('2026-10-26T11:00:00Z') })
-
-    await expect(storage.importLegacySupabaseImage(context(), ICON)).resolves.toBe(true)
-    expect(r2Puts()).toHaveLength(1)
-  })
-
-  it('drops a stale migration leftover instead of overwriting a newer R2 upload', async () => {
-    legacyEntry('2026-10-01T00:00:00Z')
-    mocks.client.statObject.mockResolvedValue({ lastModified: new Date('2026-10-26T12:00:00Z') })
-
-    await expect(storage.importLegacySupabaseImage(context(), ICON)).resolves.toBe(false)
-    expect(mocks.supabaseStorage.download).not.toHaveBeenCalled()
-    expect(r2Puts()).toHaveLength(0)
-    expect(mocks.supabaseStorage.remove).toHaveBeenCalledOnce()
-  })
-
-  it('does nothing when Supabase has no such object', async () => {
-    mocks.supabaseStorage.list.mockResolvedValue(Response.json([{ id: null, name: 'icon' }]))
-    await expect(storage.importLegacySupabaseImage(context(), ICON)).resolves.toBe(false)
-    expect(mocks.supabaseStorage.download).not.toHaveBeenCalled()
-    expect(mocks.supabaseStorage.remove).not.toHaveBeenCalled()
-    expect(r2Puts()).toHaveLength(0)
-  })
-
-  it.each([
-    ['an error status', () => mocks.supabaseStorage.list.mockResolvedValue(new Response('boom', { status: 500 }))],
-    ['a network error', () => mocks.supabaseStorage.list.mockRejectedValue(new TypeError('fetch failed'))],
-  ])('logs and skips the import when the lookup fails with %s', async (_label, fail) => {
-    fail()
-    await expect(storage.importLegacySupabaseImage(context(), ICON)).resolves.toBe(false)
-    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'Cannot look up legacy Supabase image', path: ICON }))
-    expect(mocks.supabaseStorage.download).not.toHaveBeenCalled()
-    expect(mocks.supabaseStorage.remove).not.toHaveBeenCalled()
-  })
-
-  it('keeps the Supabase copy when the download fails', async () => {
-    legacyEntry('2026-10-26T12:00:00Z')
-    mocks.client.statObject.mockRejectedValue(notFound())
-    // Storage answers a missing object with 400 "Object not found".
-    mocks.supabaseStorage.download.mockImplementation(async () => Response.json({ error: 'not_found' }, { status: 400 }))
-
-    await expect(storage.importLegacySupabaseImage(context(), ICON)).resolves.toBe(false)
-    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'Cannot download legacy Supabase image', path: ICON }))
-    expect(r2Puts()).toHaveLength(0)
-    expect(mocks.supabaseStorage.remove).not.toHaveBeenCalled()
-  })
-
-  it('still reports the import when removing the Supabase copy fails', async () => {
-    legacyEntry('2026-10-26T12:00:00Z')
-    mocks.client.statObject.mockRejectedValue(notFound())
-    mocks.supabaseStorage.remove.mockImplementation(async () => new Response('denied', { status: 403 }))
-
-    await expect(storage.importLegacySupabaseImage(context(), ICON)).resolves.toBe(true)
-    expect(r2Puts()).toHaveLength(1)
-    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'Could not remove the legacy Supabase image', path: ICON }))
   })
 })
 

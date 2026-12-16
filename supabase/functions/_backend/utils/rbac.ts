@@ -17,13 +17,20 @@
  */
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { sql } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isTransientPgError } from './pg_errors.ts'
+import {
+  checkCallerMissingRolePermission,
+  checkCanCallerAssignOrgRole,
+  checkPermissionDirect,
+  checkPermissionInMemberOrgs as checkPermissionInMemberOrgsQuery,
+  checkPermissionsBatch as checkPermissionsBatchQuery,
+  listDeniedChannelIdsForPermission,
+} from './queries.generated.ts'
 
 // =============================================================================
 // Types
@@ -178,7 +185,7 @@ function isDatabaseUnavailableError(error: unknown): boolean {
 
 interface DirectPermissionCheckInput {
   c: Context<MiddlewareKeyVariables>
-  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+  pgDb: Pick<ReturnType<typeof getPgExecutor>, 'query'>
   logPrefix: 'checkPermission' | 'checkPermissionPg'
   isRbacOnlyApikey: boolean
   permission: Permission
@@ -192,7 +199,7 @@ interface DirectPermissionCheckInput {
 
 async function runDirectPermissionCheck({
   c,
-  drizzleClient,
+  pgDb,
   logPrefix,
   isRbacOnlyApikey,
   permission,
@@ -206,17 +213,15 @@ async function runDirectPermissionCheck({
   if (isRbacOnlyApikey && !apikeyString)
     return false
 
-  const result = await drizzleClient.execute<{ allowed?: boolean }>(
-    sql`SELECT public.rbac_check_permission_direct(
-      ${permission},
-      ${userId}::uuid,
-      ${orgId}::uuid,
-      ${appId},
-      ${channelId}::bigint,
-      ${apikeyString}
-    ) AS allowed`,
-  )
-  const allowed = result.rows[0]?.allowed === true
+  const result = await checkPermissionDirect.run(pgDb, {
+    permission,
+    userId,
+    orgId,
+    appId,
+    channelId,
+    apikey: apikeyString,
+  })
+  const allowed = result.allowed === true
   cloudlog({
     requestId: c.get('requestId'),
     message: isRbacOnlyApikey ? `${logPrefix}: rbac-only apikey result` : `${logPrefix}: result`,
@@ -288,11 +293,11 @@ export async function checkPermission(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
+    const pgDb = getPgExecutor(pgClient)
 
     return await runDirectPermissionCheck({
       c,
-      drizzleClient,
+      pgDb,
       logPrefix: 'checkPermission',
       isRbacOnlyApikey: auth.authType === 'apikey' && Boolean(apikey?.rbac_id),
       permission,
@@ -330,7 +335,7 @@ export interface PermissionCheck {
 export const MAX_PERMISSION_CHECKS_PER_QUERY = 500
 
 /**
- * Batch variant of checkPermissionPg on an existing Drizzle client: evaluates
+ * Batch variant of checkPermissionPg on an existing pg executor: evaluates
  * every check with public.rbac_check_permissions, which runs
  * rbac_check_permission_direct per entry with the same principal arguments
  * checkPermissionPg passes. Results are returned in input order.
@@ -341,7 +346,7 @@ export const MAX_PERMISSION_CHECKS_PER_QUERY = 500
 export async function checkPermissionsBatchPg(
   c: Context<MiddlewareKeyVariables>,
   checks: PermissionCheck[],
-  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
+  pgDb: Pick<ReturnType<typeof getPgExecutor>, 'query'>,
   userId: string,
   apikeyString?: string | null,
 ): Promise<boolean[]> {
@@ -374,11 +379,9 @@ export async function checkPermissionsBatchPg(
         channel_id: scope.channelId ?? null,
         apikey: apikeyString ?? null,
       }))
-      const result = await drizzleClient.execute<{ idx: number | string, allowed: boolean | null }>( // NOSONAR: sequential chunks share one pg.Client connection
-        sql`SELECT idx, allowed FROM public.rbac_check_permissions(${JSON.stringify(payload)}::jsonb)`,
-      )
+      const rows = await checkPermissionsBatchQuery.run(pgDb, { payload }) // NOSONAR: sequential chunks share one pg.Client connection
       const allowedByIdx = new Map<number, boolean>()
-      for (const row of result.rows)
+      for (const row of rows)
         allowedByIdx.set(Number(row.idx), row.allowed === true)
       chunk.forEach((_check, idx) => results.push(allowedByIdx.get(idx) ?? false))
     }
@@ -425,7 +428,7 @@ export async function checkPermissionsBatch(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    return await checkPermissionsBatchPg(c, checks, getDrizzleClient(pgClient), auth.userId, apikeyString)
+    return await checkPermissionsBatchPg(c, checks, getPgExecutor(pgClient), auth.userId, apikeyString)
   }
   catch (e) {
     const first = checks[0]
@@ -457,22 +460,13 @@ export async function checkPermissionInMemberOrgs(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute<{ allowed?: boolean }>(
-      sql`SELECT EXISTS (
-        SELECT 1
-        FROM public.org_users ou
-        WHERE ou.user_id = ${memberUserId}::uuid
-          AND public.rbac_check_permission_direct(
-            ${permission},
-            ${auth.userId}::uuid,
-            ou.org_id,
-            NULL::character varying,
-            NULL::bigint,
-            ${apikeyString}
-          )
-      ) AS allowed`,
-    )
-    return result.rows[0]?.allowed === true
+    const result = await checkPermissionInMemberOrgsQuery.run(getPgExecutor(pgClient), {
+      memberUserId,
+      permission,
+      callerUserId: auth.userId,
+      apikey: apikeyString,
+    })
+    return result.allowed === true
   }
   catch (e) {
     return handlePermissionCheckError(c, permission, scope, e, 'checkPermissionInMemberOrgs', apikeyString)
@@ -515,48 +509,14 @@ export async function getDeniedChannelIdsForPermission(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<{ id: number | string }>(
-      sql`SELECT ch.id
-        FROM (
-          SELECT
-            a.app_id,
-            public.rbac_check_permission_direct(
-              ${permission},
-              ${userId}::uuid,
-              a.owner_org,
-              a.app_id,
-              NULL::bigint,
-              ${apikeyString}
-            ) AS allowed
-          FROM public.apps a
-          WHERE a.app_id = ${appId}
-          OFFSET 0
-        ) AS app_level
-        INNER JOIN public.channels ch ON ch.app_id = app_level.app_id
-        WHERE CASE
-          WHEN EXISTS (
-            SELECT 1
-            FROM public.channel_permission_overrides o
-            WHERE o.channel_id = ch.id
-              AND o.permission_key = ${permission}
-          ) OR EXISTS (
-            SELECT 1
-            FROM public.role_bindings rb
-            WHERE rb.scope_type = public.rbac_scope_channel()
-              AND rb.channel_id = ch.rbac_id
-          ) THEN NOT public.rbac_check_permission_direct(
-            ${permission},
-            ${userId}::uuid,
-            ch.owner_org,
-            ch.app_id,
-            ch.id,
-            ${apikeyString}
-          )
-          ELSE NOT app_level.allowed
-        END`,
-    )
-    return new Set((result.rows as Array<{ id: number | string }>).map(row => Number(row.id)))
+    const pgDb = getPgExecutor(pgClient)
+    const rows = await listDeniedChannelIdsForPermission.run(pgDb, {
+      permission,
+      userId,
+      appId,
+      apikey: apikeyString,
+    })
+    return new Set(rows.map(row => Number(row.id)))
   }
   catch (e) {
     handlePermissionCheckError(c, permission, { appId }, e, 'checkPermission', apikeyString)
@@ -619,13 +579,13 @@ export async function checkAnyPermission(
 }
 
 /**
- * Check permission using an existing Drizzle client.
+ * Check permission using an existing pg executor.
  * Use this when you already have a connection open and want to avoid opening a new one.
  *
  * @param c - Hono context with auth info
  * @param permission - The RBAC permission to check
  * @param scope - Scope identifiers
- * @param drizzleClient - An existing Drizzle client
+ * @param pgDb - An existing pg executor
  * @param userId - User ID to check (required, as it may come from API key lookup)
  * @param apikeyString - Optional API key string for additional validation
  */
@@ -633,7 +593,7 @@ export async function checkPermissionPg(
   c: Context<MiddlewareKeyVariables>,
   permission: Permission,
   scope: PermissionScope,
-  drizzleClient: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>,
+  pgDb: Pick<ReturnType<typeof getPgExecutor>, 'query'>,
   userId: string,
   apikeyString?: string | null,
 ): Promise<boolean> {
@@ -661,7 +621,7 @@ export async function checkPermissionPg(
   try {
     return await runDirectPermissionCheck({
       c,
-      drizzleClient,
+      pgDb,
       logPrefix: 'checkPermissionPg',
       isRbacOnlyApikey: auth?.authType === 'apikey' && Boolean(auth.apikey?.rbac_id),
       permission,
@@ -680,7 +640,7 @@ export async function checkPermissionPg(
 
 /**
  * checkPermissionPg on a fresh pool connection, with one jittered retry on transient failures.
- * Use on hot upload paths; do not use inside an open transaction drizzle client.
+ * Use on hot upload paths; do not use inside an open transaction pgSession client.
  */
 export async function checkPermissionPgFreshRetry(
   c: Context<MiddlewareKeyVariables>,
@@ -694,8 +654,8 @@ export async function checkPermissionPgFreshRetry(
     let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
     try {
       pgClient = await getPgClient(c, readOnly)
-      const drizzleClient = getDrizzleClient(pgClient)
-      return await checkPermissionPg(c, permission, scope, drizzleClient, userId, apikeyString)
+      const pgDb = getPgExecutor(pgClient)
+      return await checkPermissionPg(c, permission, scope, pgDb, userId, apikeyString)
     }
     catch (error) {
       if (attempt === 0 && (isDatabaseUnavailableError(error) || isTransientPgError(error))) {
@@ -762,55 +722,14 @@ export async function canCallerAssignOrgRole(
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ allowed: boolean }>(`
-      WITH target_role AS (
-        SELECT r.priority_rank
-        FROM public.roles r
-        WHERE r.name = $4
-          AND r.scope_type = public.rbac_scope_org()
-          AND r.is_assignable = true
-        LIMIT 1
-      ),
-      active_caller_bindings AS (
-        SELECT rb.role_id
-        FROM public.role_bindings rb
-        WHERE rb.principal_type = $1
-          AND rb.principal_id = $2::uuid
-          AND rb.org_id = $3::uuid
-          AND rb.scope_type = public.rbac_scope_org()
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
+    const result = await checkCanCallerAssignOrgRole.run(pgClient, {
+      principalType,
+      principalId,
+      orgId,
+      targetRoleName,
+    })
 
-        UNION ALL
-
-        SELECT rb.role_id
-        FROM public.group_members gm
-        INNER JOIN public.groups g
-          ON g.id = gm.group_id
-          AND g.org_id = $3::uuid
-        INNER JOIN public.role_bindings rb
-          ON rb.principal_type = public.rbac_principal_group()
-          AND rb.principal_id = gm.group_id
-          AND rb.org_id = g.org_id
-          AND rb.scope_type = public.rbac_scope_org()
-        WHERE $1 = public.rbac_principal_user()
-          AND gm.user_id = $2::uuid
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
-      ),
-      caller_priority AS (
-        SELECT COALESCE(MAX(r.priority_rank), 0) AS max_priority
-        FROM active_caller_bindings acb
-        INNER JOIN public.roles r
-          ON r.id = acb.role_id
-          AND r.scope_type = public.rbac_scope_org()
-      )
-      SELECT
-        (SELECT max_priority FROM caller_priority) >= COALESCE(
-          (SELECT priority_rank FROM target_role),
-          2147483647
-        ) AS allowed
-    `, [principalType, principalId, orgId, targetRoleName])
-
-    return result.rows[0]?.allowed === true
+    return result.allowed === true
   }
   catch (e) {
     return handlePermissionCheckError(c, 'org.update_user_roles', { orgId }, e, 'checkPermission')
@@ -834,39 +753,22 @@ export interface RolePermissionCheckScope {
  * apikey_manager can still mint baseline org_member keys.
  */
 export async function callerHoldsAllRolePermissions(
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   callerUserId: string,
   roleId: string,
   scope: RolePermissionCheckScope,
 ): Promise<boolean> {
   const { orgId, publicAppId = null, channelId = null } = scope
 
-  const result = await drizzleClient.execute<Record<string, unknown>>(
-    sql`
-      SELECT EXISTS (
-        SELECT 1
-        FROM public.role_permissions AS role_permission
-        INNER JOIN public.permissions AS permission
-          ON permission.id = role_permission.permission_id
-        WHERE role_permission.role_id = ${roleId}::uuid
-          AND (
-            permission.key LIKE 'app.%'
-            OR permission.key LIKE 'channel.%'
-            OR permission.key LIKE 'bundle.%'
-          )
-          AND NOT public.rbac_check_permission_direct(
-            permission.key,
-            ${callerUserId}::uuid,
-            ${orgId}::uuid,
-            ${publicAppId},
-            ${channelId}::bigint,
-            NULL
-          )
-      ) AS missing_permission
-    `,
-  )
+  const result = await checkCallerMissingRolePermission.run(pgDb, {
+    roleId,
+    callerUserId,
+    orgId,
+    publicAppId,
+    channelId,
+  })
 
-  return (result.rows[0] as { missing_permission?: boolean } | undefined)?.missing_permission !== true
+  return result.missing_permission !== true
 }
 
 /**

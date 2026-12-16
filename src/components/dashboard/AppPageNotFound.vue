@@ -3,9 +3,11 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import EmptyState from '~/components/EmptyState.vue'
 import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 const router = useRouter()
+const appsHref = resolveRouterHref(router, '/apps')
 </script>
 
 <template>
@@ -16,9 +18,13 @@ const router = useRouter()
     :description="t('app-not-found-description')"
   >
     <template #action>
-      <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push('/apps')">
+      <a
+        :href="appsHref"
+        class="mt-4 text-white d-btn d-btn-primary"
+        @click="handleNavigationClick($event, () => router.push('/apps'))"
+      >
         {{ t('back-to-apps') }}
-      </button>
+      </a>
     </template>
   </EmptyState>
 </template>

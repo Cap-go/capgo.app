@@ -29,9 +29,11 @@ import { isDirectOfferMetadata, onboardingPlanSubtitleKey } from '~/services/pay
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { aiGoalToIntent, aiIntentEventProperties, aiOnboardingPathFor, defaultAiOrganizationName, readAiOnboardingGoal, withAiSetupOrganization, withOnboardingFields, withOnboardingSetupMode, withoutAiAgentProgress } from '~/utils/onboardingSetupMode'
 
 type SetupScreen = 'choice' | 'ai' | 'invite'
@@ -90,6 +92,7 @@ const defaultOrgName = computed(() => {
     main.user?.first_name,
     t('ai-onboarding-default-org-name-fallback'),
     first => t('ai-onboarding-default-org-name', { name: first }),
+    main.user?.email,
   )
   // A second organization would collide with the first one's default name: ask instead.
   const taken = organizationStore.organizations.some(org => org.name.trim().toLowerCase() === name.toLowerCase())
@@ -106,8 +109,11 @@ const planStops = computed(() => onboardingPlanStops(main.plans))
 const selectedPlan = computed(() => planIndex.value === null ? null : planStops.value[planIndex.value] ?? null)
 const canCreate = computed(() => !!goal.value && !!selectedPlan.value && orgName.value.trim().length >= 3 && !isCreating.value)
 const steps = computed(() => [
-  // Existing users creating another organization already filled in their profile.
-  ...(props.newOrganization ? [] : [{ id: 'name', label: t('unified-onboarding-step-about-you') }]),
+  // Existing users creating another organization already filled in their profile,
+  // and phone signups skip the standalone About you screen.
+  ...(!props.newOrganization && showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() })
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []),
   { id: 'mode', label: t('ai-onboarding-step-mode') },
   { id: 'plan', label: t('ai-onboarding-step-plan') },
   isInvite.value
@@ -208,6 +214,10 @@ async function createOrganization() {
     // matching Getting started checklist (live updates, Builder or both). Without it the
     // app could get the wrong checklist, so stop here and let the user retry.
     // An earlier AI setup's agent markers belong to another organization: start fresh.
+    if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+      toast.error(t('account-error'))
+      return
+    }
     if (!await rememberOnboarding(current => withOnboardingFields(withoutAiAgentProgress(current), { intent }))) {
       toast.error(t('account-error'))
       return
@@ -383,10 +393,16 @@ function onInviteSuccess(invite: { email: string }) {
           </ul>
 
           <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
-            <button type="button" class="d-btn min-h-12" :class="invitedEmails.length ? onboardingPrimaryButtonClass : onboardingSecondaryButtonClass" data-test="onboarding-invite-dashboard" @click="router.replace('/dashboard')">
+            <a
+              :href="resolveRouterHref(router, '/dashboard')"
+              class="d-btn min-h-12"
+              :class="invitedEmails.length ? onboardingPrimaryButtonClass : onboardingSecondaryButtonClass"
+              data-test="onboarding-invite-dashboard"
+              @click="handleNavigationClick($event, () => router.replace('/dashboard'))"
+            >
               {{ t('app-onboarding-explore-dashboard') }}
               <IconArrowRight v-if="invitedEmails.length" class="h-4 w-4" />
-            </button>
+            </a>
             <button type="button" class="d-btn min-h-12" :class="invitedEmails.length ? onboardingSecondaryButtonClass : onboardingPrimaryButtonClass" data-test="onboarding-invite-open" @click="openInviteDialog">
               <IconUserPlus class="h-4 w-4" aria-hidden="true" />
               {{ invitedEmails.length ? t('invite-onboarding-invite-another') : t('onboarding-invite-option-cta') }}

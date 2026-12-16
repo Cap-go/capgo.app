@@ -156,6 +156,7 @@ const columns = computed<TableColumn[]>(() => {
       mobile: true,
       sortable: false,
       displayFunction: (item: HistoryEntry) => item.description,
+      to: (item: HistoryEntry) => (item.event_type === 'bundle_assigned' && item.bundle?.id ? `/app/${props.appId}/bundle/${item.bundle.id}` : null),
       onClick: (item: HistoryEntry) => {
         if (item.event_type === 'bundle_assigned' && item.bundle?.id)
           openOneVersion(item)

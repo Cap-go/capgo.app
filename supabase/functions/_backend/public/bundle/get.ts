@@ -5,9 +5,12 @@ import { z } from 'zod'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { integerLikeSchema, numberLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
-import { apikeyPrincipal, queryJson, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
 import { BUNDLE_SUMMARY_COLUMNS } from '../../../shared/bundle-columns.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 
 export { BUNDLE_SUMMARY_COLUMNS }
 
@@ -36,8 +39,8 @@ async function resolveBundleAccessDeniedStatus(
 ): Promise<never> {
   let appRow: { app_id: string } | null = null
   try {
-    appRow = await withRlsContext(c, apikeyPrincipal(c, apikey.key), client =>
-      queryJsonOne<{ app_id: string }>(client, 'SELECT app_id FROM public.apps WHERE app_id = $1 LIMIT 2', [appId]))
+    appRow = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async client =>
+      atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${appId}`, limit(2)).run(client)))
   }
   catch (appLookupError) {
     quickError(500, 'cannot_get_bundle', 'Cannot get bundle', { supabaseError: appLookupError })

@@ -150,6 +150,9 @@ jobs:
         env:
           # Each secret is gated on its own env, so a missing PROD secret never falls back to ALPHA.
           DATABASE_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.DATABASE_URL_PROD) || (env.SUPA_ENV == 'ALPHA' && secrets.DATABASE_URL_ALPHA) || '' }}
+          # Set only during the Supabase -> PlanetScale replication window: migrations go to
+          # PlanetScale first, then Supabase, then the subscription is refreshed. Unset = Supabase only.
+          PLANETSCALE_DB_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.PLANETSCALE_DB_URL_PROD) || '' }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Secret DATABASE_URL_$SUPA_ENV isn't configured"
@@ -164,7 +167,8 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
         # The only Supabase Edge Function left is `triggers`: the QueueDispatcher still wakes
         # queue consumers there. Everything else runs on the Cloudflare Workers.
-        # --use-api bundles server-side: Docker bundling pulled edge-runtime (~20s) and ran serially.
+        # --use-api bundles server-side (faster than Docker bundling), but caps raw source uploads
+        # at 5 MB; pre-bundling local TS + Reylo into one minified entrypoint keeps the upload ~1.2 MB.
         run: |
           set -euo pipefail
           FUNCTIONS=($(bun scripts/supabase-cloud-functions.ts list))
@@ -172,7 +176,10 @@ jobs:
             echo "Capgo cloud function allowlist is empty; refusing to deploy all functions" >&2
             exit 1
           fi
-          supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+          bun scripts/bundle-supabase-edge-functions.ts --out "$STAGE_DIR" "${FUNCTIONS[@]}"
+          supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --workdir "$STAGE_DIR" --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
           # Remove Capgo-cloud-only functions that are no longer allowlisted.
           # Self-host installs are unaffected (they deploy every local function).
           # Delete only the ones still deployed: one call per skipped function cost ~19s.

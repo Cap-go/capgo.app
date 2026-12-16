@@ -1,14 +1,19 @@
+import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
 import { sValidator } from '@hono/standard-validator'
-import { and, eq } from 'drizzle-orm'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { version } from '../utils/version.ts'
+import { assignableRoles, assignableRolesByScope } from './identity_queries.ts'
 import { invalidScopeTypeHook, roleScopeParamSchema } from './rbac_validation.ts'
 
 export const app = createHono('', version)
+
+/** The role columns the API exposes (the shared base also holds `created_at` and `created_by`). */
+function toPublicRole({ id, name, scope_type, description, priority_rank, is_assignable }: rolesFull.Row) {
+  return { id, name, scope_type, description, priority_rank, is_assignable }
+}
 
 app.use('*', useCors)
 app.use('*', middlewareAuth)
@@ -23,21 +28,10 @@ app.get('/', async (c) => {
 
   try {
     const pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     // Récupérer tous les rôles assignables
-    const roles = await drizzle
-      .select({
-        id: schema.roles.id,
-        name: schema.roles.name,
-        scope_type: schema.roles.scope_type,
-        description: schema.roles.description,
-        priority_rank: schema.roles.priority_rank,
-        is_assignable: schema.roles.is_assignable,
-      })
-      .from(schema.roles)
-      .where(eq(schema.roles.is_assignable, true))
-      .orderBy(schema.roles.priority_rank)
+    const roles = (await assignableRoles().run(pgSession)).map(toPublicRole)
 
     return c.json(roles)
   }
@@ -63,26 +57,10 @@ app.get('/:scope_type', sValidator('param', roleScopeParamSchema, invalidScopeTy
 
   try {
     const pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
     // Récupérer les rôles pour ce scope
-    const roles = await drizzle
-      .select({
-        id: schema.roles.id,
-        name: schema.roles.name,
-        scope_type: schema.roles.scope_type,
-        description: schema.roles.description,
-        priority_rank: schema.roles.priority_rank,
-        is_assignable: schema.roles.is_assignable,
-      })
-      .from(schema.roles)
-      .where(
-        and(
-          eq(schema.roles.scope_type, scopeType),
-          eq(schema.roles.is_assignable, true),
-        ),
-      )
-      .orderBy(schema.roles.priority_rank)
+    const roles = (await assignableRolesByScope(scopeType).run(pgSession)).map(toPublicRole)
 
     return c.json(roles)
   }

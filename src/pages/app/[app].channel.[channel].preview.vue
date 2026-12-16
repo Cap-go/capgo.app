@@ -10,6 +10,7 @@ import IconSettings from '~/icons/settings.svg?component'
 import { fetchAppById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface ChannelPreview {
   version: Pick<Database['public']['Tables']['app_versions']['Row'], 'id' | 'manifest_count' | 'name' | 'session_key'> | null
@@ -175,9 +176,13 @@ watchEffect(async () => {
       :description="t('channel-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/channels`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/channels`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/channels`))"
+        >
           {{ t('back-to-channels') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 
@@ -190,9 +195,13 @@ watchEffect(async () => {
       :description="t('preview-disabled-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="goToAppSettings">
+        <a
+          :href="resolveRouterHref(router, `/app/${encodeURIComponent(packageId)}/settings`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, goToAppSettings)"
+        >
           {{ t('preview-enable-settings') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 

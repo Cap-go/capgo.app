@@ -21,7 +21,7 @@
  *   --concurrency=4
  *   --env-file=./internal/cloudflare/.env.preprod
  */
-import type pg from 'pg'
+import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import { escapeSqlString } from '../supabase/functions/_backend/utils/cloudflare.ts'

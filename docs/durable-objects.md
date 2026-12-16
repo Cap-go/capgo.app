@@ -47,6 +47,7 @@ you have to assume that some handler leaves one behind.
 | `ConsoleEvents`                             | api (`cloudflare_workers/api/console_events.ts`)             | one per org                                  | Hibernatable WebSockets. The alarm only exists while sockets do, and every socket expires after 5 minutes |
 | `UploadHandler` / `AttachmentUploadHandler` | files (`supabase/functions/_backend/files/uploadHandler.ts`) | one per upload                               | One cleanup alarm per upload (1 day), which does not re-arm                                               |
 | `GoTrue`                                    | gotrue (`cloudflare_workers/gotrue/index.ts`)                | exactly one (`gotrue`)                       | Kept warm on purpose (`sleepAfter = '24h'`). It is a single container, not a fan-out                      |
+| `PluginStateRegion`                         | plugin (`cloudflare_workers/plugin/plugin_state_region_do.ts`) | 16 shards per non-EU regional prod plugin worker (`me`, `hk`, `jp`, `as`, `na`, `af`, `oc`, `sa`) plus `preprod`, `alpha`, and `local` (`ps-region:<region>:<0..15>`); omitted on `prod_eu` (deploys via Workers Versions next to WEUR R2/KV) and `selfhost` | Pure synchronous SQLite + bounded in-memory LRU (256 entries / 8 MiB), 24h entry TTL, bounded indexed maintenance (up to 64 expired/excess rows pruned per write, max 4096 rows per shard), single-pointer-verified reads before KV, and `app_id`-scoped invalidation via `/plugin_state/prewarm` and `/plugin_state/region_sync`. Zero timers, alarms, sockets, `waitUntil`, or Hyperdrive clients |
 
 The queue DOs are the dangerous ones, because the number of objects grows with
 traffic. Busy queues (`on_channel_update`, `webhook_dispatcher`) see around 1,000
@@ -183,12 +184,33 @@ leftover timer or open connection.
 
 ## Emergency stop
 
-- **A queue on the Queue DO:** delete its row in `public.queue_do_targets`. The
-  next dispatcher claim (about 1 s) sends that queue back to
-  `/triggers/queue_consumer/sync`. No deploy needed. Objects already running
-  finish their current run.
-- **Every queue at once:** delete all rows in `public.queue_do_targets`, or set
-  `QUEUE_DO_ROUTING` to anything but `on` in the API worker (needs a deploy).
-- **The `QueueDispatcher` loop:** remove the `QUEUE_DISPATCHER` binding and
-  deploy. The next alarm sees no binding and deletes itself. Queue wakeups then
-  stop entirely, so only do this if the dispatcher itself is the problem.
+pgmq queues have no other consumer than the Queue DOs: the per-queue switch
+(`public.queue_do_targets`) and `/triggers/queue_consumer/sync` were removed in
+`20261214152058_drop_queue_do_targets`. There is no rollback without a deploy.
+
+- **Stop every Queue DO (billing runaway):** remove the `QUEUE_DISPATCHER`
+  binding and deploy. The next alarm sees no binding and deletes itself.
+  Wakeups pile up in `public.http_dispatch_outbox` and messages wait in pgmq;
+  nothing is lost as long as the stop is shorter than the queues' read limits
+  allow. The `plugin_state_sync` and `updates_cache_purge` wakeups stop too.
+  Objects already running finish their current run.
+- **Back to the `/sync` consumer (about 5 minutes, needs prod access), in this
+  order:**
+  1. Recreate the empty table: run all of `20261202145317_queue_do_targets.sql`
+     (table, grants, row-level security and its deny-all policy).
+  2. Redeploy the `triggers` Edge Function from the last release before the
+     removal (`supabase functions deploy triggers`), which brings back
+     `/triggers/queue_consumer/sync`.
+  3. Roll the API worker back to its previous version (`wrangler rollback`).
+     With the table empty, every queue goes to `/sync` again.
+
+  Rolling the worker back without step 1 stops every queue: the previous claim
+  SQL reads the dropped table and every claim fails. Then follow up in the repo
+  with a revert plus a forward migration that recreates the table.
+
+- **`PluginStateRegion` regional cache:** set worker secret
+  `PLUGIN_STATE_REGION_DO_ENABLED=off` (separate from the
+  `PLUGIN_STATE_REGION_DO` DO binding name to avoid Cloudflare Workers
+  binding-name collisions; local/test environments also honor
+  `PLUGIN_STATE_REGION_DO=off`). Reads fail open directly to R2/KV and
+  background DO sync stops without a deploy.

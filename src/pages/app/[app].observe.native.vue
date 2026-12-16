@@ -28,6 +28,7 @@ import { formatLocalDateShort } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, observeSignalCategory, observeSignalHelpKey } from '~/services/statsActions'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type NullableSeries = Array<number | null>
 
@@ -362,18 +363,26 @@ function versionRowKey(version: NativeObserveStatsResponse['versions'][number]) 
   return [version.version_name, version.platform ?? '', version.channel_name ?? ''].join('\0')
 }
 
+function logsLocation(action: string) {
+  return {
+    path: `/app/${appRouteSegment.value}/observe/logs`,
+    query: {
+      action,
+      ...(stats.value
+        ? {
+            start: stats.value.period.start,
+            end: stats.value.period.end,
+          }
+        : {}),
+    },
+  }
+}
+
 function openLogs(action: string) {
   if (!stats.value)
     return
 
-  router.push({
-    path: `/app/${appRouteSegment.value}/observe/logs`,
-    query: {
-      action,
-      start: stats.value.period.start,
-      end: stats.value.period.end,
-    },
-  })
+  router.push(logsLocation(action))
 }
 
 watch(packageId, () => {
@@ -650,9 +659,15 @@ watch([packageId, days, versionGroup], async () => {
                     {{ formatDuration(action.p99_ms) }}
                   </td>
                   <td class="text-right">
-                    <button type="button" class="d-btn d-btn-ghost d-btn-xs" :title="t('native-observe-open-logs')" @click="openLogs(action.action)">
+                    <a
+                      :href="resolveRouterHref(router, logsLocation(action.action))"
+                      class="d-btn d-btn-ghost d-btn-xs"
+                      :title="t('native-observe-open-logs')"
+                      :aria-label="t('native-observe-open-logs')"
+                      @click="handleNavigationClick($event, () => openLogs(action.action))"
+                    >
                       <IconExternalLink class="w-4 h-4" />
-                    </button>
+                    </a>
                   </td>
                 </tr>
               </tbody>

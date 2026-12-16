@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   getEnvMock,
@@ -67,25 +68,23 @@ async function unwrap(result: Promise<{ data?: unknown, error: unknown }>) {
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({
-    async query(text: string, values: unknown[] = []) {
-      if (text.includes('public.is_not_deleted')) {
-        const data = await unwrap(rpcMock())
-        return { rows: [{ not_deleted: data }] }
-      }
-      if (text.includes('INSERT INTO public.users')) {
-        expect(text).toContain('ON CONFLICT (id) DO UPDATE')
-        expect(text.split('ON CONFLICT')[1]).not.toContain('country')
-        const [id, email, first_name, last_name, opt_for_newsletters, country] = values
-        await unwrap(usersUpsertMock({ id, email, first_name, last_name, enable_notifications: true, opt_for_newsletters, country }))
-        return { rows: [] }
-      }
-      if (text.includes('DELETE FROM public.users')) {
-        await unwrap(usersDeleteMock(values[0]))
-        return { rows: [] }
-      }
-      throw new Error(`unexpected query ${text}`)
-    },
+  getPgClient: async () => mockPgClient(async (text: string, values: readonly unknown[] = []) => {
+    if (text.includes('public.is_not_deleted')) {
+      const data = await unwrap(rpcMock())
+      return { rows: [{ not_deleted: data }] }
+    }
+    if (text.includes('INSERT INTO public.users')) {
+      expect(text).toContain('ON CONFLICT (id) DO UPDATE')
+      expect(text.split('ON CONFLICT')[1]).not.toContain('country')
+      const [id, email, first_name, last_name, opt_for_newsletters, country] = values
+      await unwrap(usersUpsertMock({ id, email, first_name, last_name, enable_notifications: true, opt_for_newsletters, country }))
+      return { rows: [] }
+    }
+    if (text.includes('DELETE FROM public.users')) {
+      await unwrap(usersDeleteMock(values[0]))
+      return { rows: [] }
+    }
+    throw new Error(`unexpected query ${text}`)
   }),
   closeClient: () => {},
 }))

@@ -3,10 +3,10 @@ import type { AppOnboardingStepHistoryChange } from './appOnboarding.ts'
 import type { AppOnboardingMutationResult } from './appOnboardingMutation.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { BentoTrackingPayload } from './tracking.ts'
-import { sql } from 'drizzle-orm'
+import { listAppOrgNamesByAppIds } from './billing_queries.generated.ts'
 import { buildBuilderOnboardingBentoEvent } from './builder_onboarding_recovery.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { sendEventToTracking } from './tracking.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -51,16 +51,9 @@ async function sendCommittedMilestones(c: Context<MiddlewareKeyVariables>, commi
   const pgClient = await getPgClient(c, true)
   let names
   try {
-    const { rows } = await getDrizzleClient(pgClient).execute<{
-      app_id: string
-      owner_org: string
-      app_name: string | null
-      org_name: string
-    }>(sql`
-      SELECT app.app_id, app.owner_org, app.name AS app_name, org.name AS org_name
-      FROM public.apps AS app JOIN public.orgs AS org ON org.id = app.owner_org
-      WHERE app.app_id = ANY(${sql.param([...new Set(milestones.map(event => event.appId))])}::varchar[])
-    `)
+    const rows = await listAppOrgNamesByAppIds.run(getPgExecutor(pgClient), {
+      appIds: [...new Set(milestones.map(event => event.appId))],
+    })
     names = new Map(rows.map(row => [row.app_id, row]))
   }
   finally {

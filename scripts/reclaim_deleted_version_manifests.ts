@@ -6,13 +6,13 @@
  *
  * SUPABASE_DB_URL=... bun scripts/reclaim_deleted_version_manifests.ts
  */
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { createHash } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { env } from 'node:process'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 export interface ManifestRequeueCursor {
   phase: 'dated' | 'undated' | 'done'

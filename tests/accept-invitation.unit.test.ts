@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   captureInvitationEventMock,
@@ -76,25 +77,39 @@ function buildPgClient(options: {
 } = {}) {
   const acceptStatuses = options.acceptStatuses ?? ['OK']
   let callCount = 0
-  return {
-    query: vi.fn(async (query: string) => {
-      if (query.includes('accept_tmp_user_invitation')) {
-        if (options.acceptError)
-          throw options.acceptError
-        const status = acceptStatuses[Math.min(callCount, acceptStatuses.length - 1)]
-        callCount += 1
-        return { rows: [{ accept_tmp_user_invitation: status }] }
+  const querySpy = vi.fn(async (query: string, _values?: readonly unknown[]) => {
+    if (query.includes('accept_tmp_user_invitation')) {
+      if (options.acceptError)
+        throw options.acceptError
+      const status = acceptStatuses[Math.min(callCount, acceptStatuses.length - 1)]
+      callCount += 1
+      return { rows: [{ accept_tmp_user_invitation: status }] }
+    }
+    if (query.includes('FROM public.tmp_users'))
+      return { rows: [invitation] }
+    if (query.includes('FROM public.orgs'))
+      return { rows: [{ id: ORG_ID, password_policy_config: null }] }
+    if (query.includes('INSERT INTO public.users')) {
+      return {
+        rows: [{
+          id: FUTURE_USER_ID,
+          email: invitation.email,
+          first_name: invitation.first_name,
+          last_name: invitation.last_name,
+          country: null,
+          enable_notifications: true,
+          opt_for_newsletters: false,
+          created_via_invite: true,
+        }],
       }
-      if (query.includes('FROM public.tmp_users'))
-        return { rows: [invitation] }
-      if (query.includes('FROM public.orgs'))
-        return { rows: [{ password_policy_config: null }] }
-      if (query.includes('INSERT INTO public.users'))
-        return { rows: [{ row: { id: FUTURE_USER_ID } }] }
-      if (query.includes('FROM public.users WHERE email'))
-        return { rows: options.existingUserId ? [{ id: options.existingUserId }] : [] }
-      return { rows: [], rowCount: 0 }
-    }),
+    }
+    if (/FROM public\.users\s+\) reylo_query where \(reylo_query\."email" = \$1\)/.test(query))
+      return { rows: options.existingUserId ? [{ id: options.existingUserId }] : [] }
+    return { rows: [], rowCount: 0 }
+  })
+  return {
+    ...mockPgClient(querySpy),
+    querySpy,
   }
 }
 
@@ -178,7 +193,7 @@ describe('magic-link invitation acceptance telemetry', () => {
     const response = await acceptRequest({}, 'BR')
 
     expect(response.status).toBe(200)
-    expect(pg.query).toHaveBeenCalledWith(expect.stringContaining('country'), expect.arrayContaining(['BR']))
+    expect(pg.querySpy).toHaveBeenCalledWith(expect.stringContaining('country'), expect.arrayContaining(['BR']))
     expect(deleteUserMock).not.toHaveBeenCalled()
     expect(captureInvitationEventMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       accountState: 'created',

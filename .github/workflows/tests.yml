@@ -24,6 +24,10 @@ on:
         type: boolean
         required: false
         default: true
+      capgo_base_sha:
+        type: string
+        required: false
+        default: ''
       run_cli:
         type: boolean
         required: false
@@ -111,10 +115,10 @@ jobs:
         with:
           node-version: 24.x
       - name: Checkout repository
-        if: github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == ''
+        if: (github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == '') || (inputs.run_capgo == true && inputs.capgo_base_sha != '')
         uses: actions/checkout@v6 # v6
         with:
-          # Keep a stable merge base for paths-filter on long-lived branches.
+          # Keep a stable merge base for paths-filter on long-lived branches and release-base diffs.
           fetch-depth: 0
           filter: blob:none
 
@@ -130,10 +134,12 @@ jobs:
           fi
 
       - name: Detect changed paths
-        if: github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == ''
+        if: (github.event_name != 'workflow_call' && format('{0}', inputs.run_capgo) == '' && format('{0}', inputs.run_cli) == '' && format('{0}', inputs.run_notifications) == '') || (inputs.run_capgo == true && inputs.capgo_base_sha != '')
         id: filter
         uses: dorny/paths-filter@v4
         with:
+          base: ${{ inputs.capgo_base_sha }}
+          ref: ${{ inputs.capgo_base_sha != '' && github.sha || '' }}
           predicate-quantifier: 'some-with-excludes'
           filters: |
             shared:
@@ -205,7 +211,9 @@ jobs:
               - 'cloudflare_workers/console/**'
               - 'cloudflare_workers/.env.local'
             db:
+              - '.reylo.yaml'
               - 'supabase/migrations/**'
+              - 'supabase/replication-window.json'
               - 'supabase/bootstrap.sql'
               - 'supabase/seed.sql'
               - 'supabase/config.toml'
@@ -213,9 +221,12 @@ jobs:
               - 'supabase/schemas/**'
               - 'supabase/templates/**'
               - 'supabase/tests/**'
+              - 'supabase/functions/_backend/**/*.sql'
+              - 'cloudflare_workers/**/*.sql'
               - 'sql/**'
               - 'read_replicate/**'
               - 'scripts/local-db.ts'
+              - 'scripts/reylo*.ts'
               - 'scripts/test-local-db-sql.sh'
               - 'scripts/check-read-replica-schema.sh'
               - 'scripts/write-read-replica-schema-catalog.ts'
@@ -280,6 +291,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_RUN_CAPGO: ${{ inputs.run_capgo }}
+          INPUT_CAPGO_BASE_SHA: ${{ inputs.capgo_base_sha }}
           INPUT_RUN_CLI: ${{ inputs.run_cli }}
           INPUT_RUN_NOTIFICATIONS: ${{ inputs.run_notifications }}
           FILTER_SHARED: ${{ steps.filter.outputs.shared }}
@@ -294,9 +306,17 @@ jobs:
           FILTER_CLI_INT: ${{ steps.filter.outputs.cli_integration_tests }}
           FILTER_TESTS_UNIT: ${{ steps.filter.outputs.tests_unit }}
         run: |
+          is_true() { [ "$1" = "true" ]; }
+
           # Release/reusable calls pass inputs.* even when triggered by push (e.g. bump_version.yml).
           # Honor explicit caller inputs regardless of github.event_name.
+          is_workflow_call=false
           if [ "$EVENT_NAME" = "workflow_call" ] || [ -n "$INPUT_RUN_CAPGO" ] || [ -n "$INPUT_RUN_CLI" ] || [ -n "$INPUT_RUN_NOTIFICATIONS" ]; then
+            is_workflow_call=true
+          fi
+
+          # Reusable calls without a capgo_base_sha run the full requested scopes.
+          if is_true "$is_workflow_call" && { [ "$INPUT_RUN_CAPGO" != "true" ] || [ -z "$INPUT_CAPGO_BASE_SHA" ]; }; then
             run_capgo="${INPUT_RUN_CAPGO:-false}"
             run_cli="${INPUT_RUN_CLI:-false}"
             run_notifications="${INPUT_RUN_NOTIFICATIONS:-false}"
@@ -319,14 +339,12 @@ jobs:
             exit 0
           fi
 
-          if [ "$EVENT_NAME" = "merge_group" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if ! is_true "$is_workflow_call" && { [ "$EVENT_NAME" = "merge_group" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; }; then
             for out in capgo capgo_full unit db backend plugin frontend playwright_e2e deno_smoke cli cli_integration notifications; do
               echo "${out}=true" >> "$GITHUB_OUTPUT"
             done
             exit 0
           fi
-
-          is_true() { [ "$1" = "true" ]; }
 
           run_shared="$FILTER_SHARED"
           run_frontend=false
@@ -359,18 +377,51 @@ jobs:
           if is_true "$run_shared" || is_true "$FILTER_DENO"; then
             run_deno_smoke=true
           fi
-          if is_true "$run_frontend" || is_true "$run_db" || is_true "$run_backend" || is_true "$run_plugin" || is_true "$run_deno_smoke" || is_true "$FILTER_TESTS_UNIT"; then
-            run_unit=true
+          # Deno smoke runs inside test_cloudflare shard 2/2; plugin DB tests run inside test_local_db.
+          if is_true "$run_deno_smoke"; then
+            run_backend=true
+          fi
+          if is_true "$run_plugin"; then
+            run_db=true
+          fi
+
+          if is_true "$is_workflow_call"; then
             run_capgo=true
-          fi
-          if is_true "$run_shared" || is_true "$FILTER_CLI"; then
-            run_cli=true
-          fi
-          if is_true "$run_cli" || is_true "$run_backend" || is_true "$run_db" || is_true "$FILTER_CLI_INT"; then
-            run_cli_integration=true
-          fi
-          if is_true "$run_shared" || is_true "$FILTER_NOTIFICATIONS"; then
-            run_notifications=true
+            run_cli="${INPUT_RUN_CLI:-false}"
+            run_notifications="${INPUT_RUN_NOTIFICATIONS:-false}"
+            if is_true "$run_cli" || is_true "$run_backend" || is_true "$run_db" || is_true "$FILTER_CLI_INT"; then
+              run_cli_integration=true
+            fi
+            if is_true "$run_frontend" || is_true "$run_db" || is_true "$run_backend" || is_true "$run_plugin" || is_true "$run_playwright_e2e" || is_true "$run_deno_smoke"; then
+              # Mirrors PR path-filtering semantics: mixed diffs run every suite matching
+              # their filters; only diffs matching no runtime filter fall back to the full suite.
+              run_unit=true
+            else
+              # Fail safe: bump_version.yml detected a Capgo release change that matched no
+              # runtime path filter in tests.yml, so run the full Capgo suite instead of skipping.
+              run_unit=true
+              run_db=true
+              run_backend=true
+              run_plugin=true
+              run_frontend=true
+              run_playwright_e2e=true
+              run_deno_smoke=true
+              run_cli_integration=true
+            fi
+          else
+            if is_true "$run_frontend" || is_true "$run_db" || is_true "$run_backend" || is_true "$run_plugin" || is_true "$run_deno_smoke" || is_true "$FILTER_TESTS_UNIT"; then
+              run_unit=true
+              run_capgo=true
+            fi
+            if is_true "$run_shared" || is_true "$FILTER_CLI"; then
+              run_cli=true
+            fi
+            if is_true "$run_cli" || is_true "$run_backend" || is_true "$run_db" || is_true "$FILTER_CLI_INT"; then
+              run_cli_integration=true
+            fi
+            if is_true "$run_shared" || is_true "$FILTER_NOTIFICATIONS"; then
+              run_notifications=true
+            fi
           fi
 
           run_capgo_full=false
@@ -391,613 +442,8 @@ jobs:
           echo "cli_integration=$run_cli_integration" >> "$GITHUB_OUTPUT"
           echo "notifications=$run_notifications" >> "$GITHUB_OUTPUT"
 
-  dead_code:
-    needs: changes
-    if: needs.changes.outputs.run_capgo == 'true' || needs.changes.outputs.run_cli == 'true' || needs.changes.outputs.run_notifications == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Check dead code
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install
-      - name: Check dead code
-        run: bun run lint:deadcode
-
-  notifications_package:
-    needs: changes
-    if: needs.changes.outputs.run_notifications == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Notifications plugin package
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Typecheck notifications plugin
-        run: bun run --cwd packages/capacitor-notifications typecheck
-      - name: Check Cap 9 deprecated APIs (notifications plugin)
-        run: bun run --cwd packages/capacitor-notifications check:cap9-deprecated
-      - name: Build notifications plugin
-        run: bun run --cwd packages/capacitor-notifications build
-      - name: Verify notifications publish access
-        run: bun run test:unit -- tests/release-scope.unit.test.ts
-
-  lint_typecheck:
-    needs: changes
-    if: needs.changes.outputs.run_capgo == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Lint and typecheck
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-        with:
-          fetch-depth: 2
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - parallel:
-          - name: Validate migration timestamps
-            if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-            run: bash scripts/check-supabase-migration-order.sh
-          - name: Check for typos
-            uses: crate-ci/typos@v1 # v1.45.1
-          - name: Check for console statements
-            run: |
-              if grep -rE --exclude="logging.ts" --exclude=".env" --exclude=".env.*" "console\.[A-Za-z]+[[:space:]]*\(" supabase/functions/; then
-                echo "Found console statements in supabase/functions directory, use cloudlog instead"
-                exit 1
-              else
-                echo "No console statements found in supabase/functions directory"
-              fi
-          - name: Install dependencies
-            run: bun install
-      - parallel:
-          - name: Lint frontend
-            run: bun lint
-          - name: Lint backend
-            run: bun lint:backend
-          - name: Typecheck CLI
-            run: bun run cli:typecheck
-          - name: Typecheck backend
-            run: bun run typecheck:backend
-          - name: Typecheck frontend
-            run: bun run typecheck:frontend
-
-  test_unit:
-    needs: changes
-    if: needs.changes.outputs.run_unit == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Run unit tests (shard ${{ matrix.shard }})
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1/2, 2/2]
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install
-      - name: Cache PGlite migration snapshots
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/capgo-pglite-snapshots
-          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
-          restore-keys: |
-            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-
-      - name: Run unit tests
-        # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
-        # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
-        env:
-          CAPGO_PGLITE_CACHE_DIR: ${{ runner.temp }}/capgo-pglite-snapshots
-        run: bun run test:unit --shard=${{ matrix.shard }}
-
-  # Local Postgres 17 container (no full Supabase stack): runs migrations + idempotency,
-  # batched pgTAP (129 files), plpgsql_check SQL lint, read-replica schema snapshot check,
-  # and all ~97 SQL-only / DB-auth integration tests (parallel isolated + serial global).
-  test_local_db:
-    needs: changes
-    if: needs.changes.outputs.run_db == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    name: Local Postgres provision, pgTAP, SQL lint, replica schema and SQL tests
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - parallel:
-          - name: Start local Postgres
-            run: bun run db:up
-          - name: Install dependencies
-            run: bun install
-      - name: Provision (bootstrap, migrations, seed)
-        run: bun run db:provision
-      - name: Provision again (must be a no-op)
-        run: bun run db:provision
-      - name: Run pgTAP tests (supabase/tests)
-        run: bun run db:test
-      - name: Lint SQL (plpgsql_check)
-        run: bun run db:lint
-      - name: Check read-replica schema snapshot
-        # Reuse the already-pulled supabase/postgres:17.6.1.143 image for exact PG 17
-        # psql/pg_dump/pg_restore binaries instead of apt-get installing postgresql-client-17.
-        run: |
-          DB_URL="$(bun scripts/local-db.ts url)"
-          PG_IMAGE="${SUPABASE_INTERNAL_IMAGE_REGISTRY:-docker.io}/supabase/postgres:17.6.1.143"
-          PG17_BIN="${RUNNER_TEMP}/pg17-bin"
-          mkdir -p "$PG17_BIN"
-          for tool in psql pg_dump pg_restore; do
-            cat > "${PG17_BIN}/${tool}" <<EOF
-          #!/usr/bin/env bash
-          exec docker run --rm --network host -v "\$PWD:/work" -w /work "${PG_IMAGE}" ${tool} "\$@"
-          EOF
-            chmod +x "${PG17_BIN}/${tool}"
-          done
-          MAIN_SUPABASE_DB_URL="$DB_URL" \
-            PSQL_BIN="${PG17_BIN}/psql" \
-            PG_DUMP_BIN="${PG17_BIN}/pg_dump" \
-            PG_RESTORE_BIN="${PG17_BIN}/pg_restore" \
-            bun run readreplicate:check-schema
-      - name: Run SQL-only integration tests (tests/local-db-sql-tests.txt)
-        run: bun run test:db:sql
-
-  # Primary API integration suite on Cloudflare Workers (no unused Deno edge-runtime).
-  # Shards are balanced by measured file duration via scripts/cloudflare-shard-files.ts.
-  test_cloudflare:
-    needs: changes
-    if: needs.changes.outputs.run_backend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    name: Run Cloudflare Workers tests (shard ${{ matrix.shard }})
-    permissions:
-      contents: read
-    concurrency:
-      group: capgo-local-services-cloudflare-${{ github.event_name }}-${{ github.repository }}-${{ matrix.shard }}-${{ github.sha }}
-      cancel-in-progress: false
-    env:
-      SUPABASE_WORKTREE_INSTANCE: cloudflare-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard_id }}
-      SUPABASE_WORKTREE_PORT_OFFSET: ${{ matrix.supabase_port_offset }}
-      CLOUDFLARE_WORKER_PORT_OFFSET: ${{ matrix.cloudflare_worker_port_offset }}
-      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.supabase_port_offset }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: 1/2
-            shard_id: 1-of-2
-            supabase_port_offset: 4000
-            cloudflare_worker_port_offset: 4000
-          - shard: 2/2
-            shard_id: 2-of-2
-            supabase_port_offset: 4100
-            cloudflare_worker_port_offset: 4100
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-        with:
-          fetch-depth: 2
-      - parallel:
-          - name: Install Supabase CLI
-            uses: supabase/setup-cli@v2 # v2.0.0
-            with:
-              version: 2.109.1
-          - name: Setup Node.js
-            uses: actions/setup-node@v6 # v6
-            with:
-              node-version: 24.x
-      - name: Use Docker Hub for Supabase images
-        run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - parallel:
-          - name: Pre-pull Supabase images
-            continue-on-error: true
-            run: |
-              supabase services --workdir . -o json \
-                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
-                | xargs -P 5 -n 1 docker pull -q
-          - name: Setup bun and install dependencies
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
-      - name: Stop this job's Supabase stack
-        run: bun scripts/supabase-worktree.ts stop --no-backup || true
-      - name: Run Supabase Start
-        env:
-          SUPABASE_CLI_BIN: supabase
-        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
-      - name: Diagnose bootstrap resource failures
-        if: failure()
-        run: |
-          free -m
-          df -h
-          sudo dmesg --ctime | tail -n 120 || true
-      - name: Export isolated test endpoints
-        run: |
-          {
-            bun scripts/supabase-worktree.ts with-env bun -e 'const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!dbUrl) throw new Error("Isolated Supabase status is missing DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)'
-            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
-          } >> "$GITHUB_ENV"
-      - name: Quiesce test scheduler
-        run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
-      - id: start_cloudflare_workers
-        name: Start Cloudflare Workers for testing
-        env:
-          BACKGROUND_SERVICE_NAME: Cloudflare Workers
-          BACKGROUND_RUN_COMMAND: |
-            chmod +x scripts/start-cloudflare-workers.sh
-            exec ./scripts/start-cloudflare-workers.sh
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-workers.log
-          BACKGROUND_WAIT_TIMEOUT_MS: 120000
-          BACKGROUND_TAIL_LINES: 400
-        run: |
-          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
-          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
-          bash .github/scripts/start-background-service.sh
-      - name: Run Cloudflare Workers integration tests
-        run: |
-          files="$(bun scripts/cloudflare-shard-files.ts ${{ matrix.shard }})"
-          echo "Shard ${{ matrix.shard }}: ${files}"
-          bun run supabase:with-env -- bunx vitest run ${files} --config vitest.config.cloudflare.ts
-      - name: Show Cloudflare Worker logs after Cloudflare test failure
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        run: |
-          echo "::group::Cloudflare Worker log"
-          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Upload background service logs
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        uses: actions/upload-artifact@v6
-        with:
-          name: test-cloudflare-background-service-logs-${{ strategy.job-index }}
-          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Stop background services
-        if: always()
-        run: |
-          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
-            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-              kill "${pid}" 2>/dev/null || true
-            fi
-          done
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun scripts/supabase-worktree.ts stop --no-backup || true
-          fi
-
-  # Serial plugin hot-path suite (/updates, /stats, /channel_self) on Cloudflare Workers
-  # in both DB and authoritative/strict KV modes. Uses lightweight local Postgres (`local-db`)
-  # instead of full `supabase start` (plugin routes never call GoTrue, PostgREST, or Storage API).
-  test_cloudflare_plugin:
-    needs: changes
-    if: needs.changes.outputs.run_plugin == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    name: Run Cloudflare plugin tests (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: db
-            state: db
-          - name: kv
-            state: kv
-    permissions:
-      contents: read
-    concurrency:
-      group: capgo-local-services-cloudflare-plugin-${{ matrix.name }}-${{ github.event_name }}-${{ github.repository }}-${{ github.sha }}
-      cancel-in-progress: false
-    env:
-      PLUGIN_STATE_KV: ${{ matrix.state == 'kv' && 'on' || 'off' }}
-      PLUGIN_STATE_KV_AUTHORITATIVE: ${{ matrix.state == 'kv' && 'true' || 'false' }}
-      PLUGIN_STATE_KV_STRICT: ${{ matrix.state == 'kv' && 'true' || 'false' }}
-      SUPABASE_WORKTREE_INSTANCE: cloudflare-plugin-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
-      SUPABASE_WORKTREE_PORT_OFFSET: 4800
-      CLOUDFLARE_WORKER_PORT_OFFSET: 4800
-      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-plugin-${{ matrix.name }}-4800
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-        with:
-          fetch-depth: 2
-      - parallel:
-          - name: Setup Node.js
-            uses: actions/setup-node@v6 # v6
-            with:
-              node-version: 24.x
-          - name: Setup bun
-            run: bash scripts/setup-bun.sh
-      - parallel:
-          - name: Start local Postgres
-            run: bun run db:up
-          - name: Install dependencies
-            run: bun install
-      - name: Provision local Postgres (bootstrap, migrations, seed)
-        run: bun run db:provision
-      - name: Export isolated test endpoints
-        run: |
-          DB_URL="$(bun scripts/local-db.ts url)"
-          {
-            printf 'SUPABASE_URL=http://127.0.0.1:9\n'
-            printf 'SUPABASE_ANON_KEY=sb_publishable_local_db_no_api\n'
-            printf 'SUPABASE_SERVICE_KEY=sb_secret_local_db_no_api\n'
-            printf 'SUPABASE_SERVICE_ROLE_KEY=sb_secret_local_db_no_api\n'
-            printf 'SUPABASE_DB_URL=%s\n' "$DB_URL"
-            printf 'MAIN_SUPABASE_DB_URL=%s\n' "$DB_URL"
-            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
-          } >> "$GITHUB_ENV"
-      - name: Quiesce test scheduler
-        run: bun scripts/quiesce-test-scheduler.ts
-      - id: start_cloudflare_workers
-        name: Start Cloudflare Workers for testing
-        env:
-          BACKGROUND_SERVICE_NAME: Cloudflare Workers
-          BACKGROUND_RUN_COMMAND: |
-            chmod +x scripts/start-cloudflare-workers.sh
-            exec ./scripts/start-cloudflare-workers.sh
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-plugin-workers.log
-          BACKGROUND_WAIT_TIMEOUT_MS: 120000
-          BACKGROUND_TAIL_LINES: 400
-        run: |
-          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
-          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
-          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
-          bash .github/scripts/start-background-service.sh
-      - name: Warm plugin /updates endpoint
-        run: |
-          plugin_url="http://127.0.0.1:$((8788 + CLOUDFLARE_WORKER_PORT_OFFSET))/updates"
-          for attempt in 1 2 3 4 5; do
-            status=$(curl -s -o /tmp/plugin-warm.body -w '%{http_code}' -X POST "$plugin_url" \
-              -H 'Content-Type: application/json' \
-              -d '{"device_id":"warm","app_id":"com.warm.plugin","version_name":"1.0.0","version_build":"1.0.0","platform":"android","plugin_version":"6.25.0"}' || true)
-            echo "plugin warm attempt=${attempt} status=${status}"
-            if [ "${status}" != "502" ] && [ "${status}" != "503" ] && [ "${status}" != "000" ]; then
-              break
-            fi
-            sleep "${attempt}"
-          done
-      - name: Run Cloudflare plugin integration tests (serial)
-        run: |
-          if [ "${{ matrix.state }}" = "kv" ]; then
-            bun run test:cloudflare:plugin:kv
-          else
-            bun run test:cloudflare:plugin
-          fi
-      - name: Show Cloudflare Worker logs after plugin test failure
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        run: |
-          echo "::group::Cloudflare Worker log"
-          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Upload background service logs
-        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
-        uses: actions/upload-artifact@v6
-        with:
-          name: test-cloudflare-plugin-${{ matrix.name }}-background-service-logs
-          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Stop background services
-        if: always()
-        run: |
-          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
-            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-              kill "${pid}" 2>/dev/null || true
-            fi
-          done
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun run db:down || true
-          fi
-
-  # The only Supabase Edge Function left is `triggers` (the QueueDispatcher still wakes
-  # queue consumers there). Boot it under Deno and hit its health route.
-  test_deno_smoke:
-    needs: changes
-    if: needs.changes.outputs.run_deno_smoke == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    name: Smoke test the triggers Edge Function (Deno)
-    permissions:
-      contents: read
-    concurrency:
-      group: capgo-local-services-deno-smoke-${{ github.event_name }}-${{ github.repository }}-${{ github.sha }}
-      cancel-in-progress: false
-    env:
-      SUPABASE_WORKTREE_INSTANCE: deno-smoke-${{ github.run_id }}-${{ github.run_attempt }}
-      SUPABASE_WORKTREE_PORT_OFFSET: 2800
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 2
-      - parallel:
-          - name: Install Supabase CLI
-            uses: supabase/setup-cli@v2
-            with:
-              version: 2.109.1
-          - name: Setup Node.js
-            uses: actions/setup-node@v6
-            with:
-              node-version: 24.x
-      - name: Use Docker Hub for Supabase images
-        run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
-      - parallel:
-          - name: Pre-pull Supabase images
-            continue-on-error: true
-            run: |
-              supabase services --workdir . -o json \
-                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$")) | "\(.name):\(.local)"' \
-                | xargs -P 6 -n 1 docker pull -q
-          - name: Setup bun and install dependencies
-            run: |
-              bash scripts/setup-bun.sh
-              export PATH="$HOME/.bun/bin:$PATH"
-              bun install
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
-      - name: Stop this job's Supabase stack
-        run: bun scripts/supabase-worktree.ts stop --no-backup || true
-      - name: Run Supabase Start
-        env:
-          SUPABASE_CLI_BIN: supabase
-        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector
-      - name: Export isolated Supabase endpoints
-        run: |
-          bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/triggers/queue_consumer/health`); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)' >> "$GITHUB_ENV"
-      - name: Quiesce test scheduler
-        run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
-      - id: bootstrap_edge_server
-        name: Bootstrap Edge server
-        env:
-          CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true'
-          BACKGROUND_SERVICE_NAME: Bootstrap Edge server
-          BACKGROUND_RUN_COMMAND: exec bun scripts/supabase-worktree.ts functions serve
-          BACKGROUND_LOG_PATH: ${{ runner.temp }}/deno-smoke-edge-server.log
-          BACKGROUND_READY_LOG_TEXT: Serving functions on http
-          BACKGROUND_WAIT_TIMEOUT_MS: 60000
-        run: |
-          export BACKGROUND_WAIT_ON="${SUPABASE_FUNCTIONS_HEALTH_URL:?Missing isolated Supabase health URL}"
-          bash .github/scripts/start-background-service.sh
-      - name: Run Deno smoke checks
-        run: |
-          health_url="http://${SUPABASE_FUNCTIONS_HEALTH_URL#http-get://}"
-          test "$(curl -fsS "${health_url}")" = OK
-          # The queue consumer refuses calls without the API secret (the route exists and runs).
-          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${health_url%/health}/sync")"
-          test "${status}" = 400 || test "${status}" = 401 || { echo "unexpected status ${status}"; exit 1; }
-      - name: Show Edge server logs after failure
-        if: failure() && steps.bootstrap_edge_server.outputs.log_path != ''
-        run: |
-          echo "::group::Deno smoke Edge server log"
-          tail -n 200 "${{ steps.bootstrap_edge_server.outputs.log_path }}" || true
-          echo "::endgroup::"
-      - name: Stop background services
-        if: always()
-        run: |
-          for pid in "${{ steps.bootstrap_edge_server.outputs.pid }}"; do
-            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-              kill "${pid}" 2>/dev/null || true
-            fi
-          done
-          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun scripts/supabase-worktree.ts stop --no-backup || true
-          fi
-
-  # Zero-backend static/fixture Playwright specs (11 specs): runs with vite preview only
-  # and parallel Chromium workers — no Docker, no Supabase, no Stripe emulator.
-  test_playwright_static:
-    needs: changes
-    if: needs.changes.outputs.run_frontend == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    name: Run Playwright static/fixture tests
-    permissions:
-      contents: read
-    steps:
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-      - name: Checkout repository
-        uses: actions/checkout@v6 # v6
-      - name: Setup bun
-        run: bash scripts/setup-bun.sh
-      - name: Install dependencies
-        run: bun install
-      - id: playwright_version
-        name: Resolve Playwright version
-        run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
-      - name: Cache Playwright browsers
-        id: playwright_browser_cache
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-browsers-shell-${{ runner.os }}-${{ steps.playwright_version.outputs.version }}
-      - name: Install Playwright browser
-        if: steps.playwright_browser_cache.outputs.cache-hit != 'true'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
-          bunx playwright install --with-deps --only-shell chromium
-      - id: start_frontend
-        name: Build and start frontend preview
-        run: |
-          nohup bun scripts/playwright-frontend-preview.ts \
-            > "${RUNNER_TEMP}/playwright-static-frontend.log" 2>&1 &
-          echo "frontend_pid=$!" >> "$GITHUB_OUTPUT"
-          bunx wait-on@8.0.1 http-get://localhost:5173 --timeout 180000 --interval 500
-      - name: Run static Playwright specs in parallel
-        env:
-          SKIP_STRIPE_EMULATOR_START: 'true'
-          SKIP_BACKEND_START: 'true'
-          SKIP_FRONTEND_START: 'true'
-          PLAYWRIGHT_WORKERS: '4'
-          PLAYWRIGHT_FULLY_PARALLEL: 'true'
-        run: |
-          specs="$(bun scripts/playwright-shard-files.ts 1/1 --mode=static)"
-          echo "Static specs: ${specs}"
-          bunx playwright test ${specs}
-      - name: Upload Playwright static artifacts
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: playwright-static-artifacts
-          path: |
-            playwright-report/
-            test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Stop frontend preview
-        if: always()
-        run: |
-          pid="${{ steps.start_frontend.outputs.frontend_pid }}"
-          if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-            kill "${pid}" 2>/dev/null || true
-          fi
-
+  # Declared first after `changes` so GitHub schedules the longest critical-path E2E shards
+  # before shorter jobs when org runner concurrency is saturated.
   # Authenticated/backend Playwright E2E specs (21 specs across 3 shards).
   test_playwright:
     needs: changes
@@ -1088,6 +534,7 @@ jobs:
           fi
           nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/gha-backend.ready \
             SKIP_SUPABASE_DB_RESET=true \
+            PLAYWRIGHT_QUIESCE_SCHEDULER=true \
             PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
             ENV=local \
             STRIPE_SECRET_KEY=sk_test_emulator \
@@ -1170,6 +617,746 @@ jobs:
           done
           if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
             bun scripts/supabase-worktree.ts stop --no-backup || true
+          fi
+
+  notifications_package:
+    needs: changes
+    if: needs.changes.outputs.run_notifications == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Notifications plugin package
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck notifications plugin
+        run: bun run --cwd packages/capacitor-notifications typecheck
+      - name: Check Cap 9 deprecated APIs (notifications plugin)
+        run: bun run --cwd packages/capacitor-notifications check:cap9-deprecated
+      - name: Build notifications plugin
+        run: bun run --cwd packages/capacitor-notifications build
+      - name: Verify notifications publish access
+        run: bun run test:unit -- tests/release-scope.unit.test.ts
+
+  lint_typecheck:
+    needs: changes
+    if: needs.changes.outputs.run_capgo == 'true' || needs.changes.outputs.run_cli == 'true' || needs.changes.outputs.run_notifications == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Lint, typecheck, and dead code
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout repository
+        uses: actions/checkout@v6 # v6
+        with:
+          fetch-depth: 2
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Validate migration timestamps
+            if: needs.changes.outputs.run_capgo == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+            run: bash scripts/check-supabase-migration-order.sh
+          - name: Check for typos
+            if: needs.changes.outputs.run_capgo == 'true'
+            uses: crate-ci/typos@v1 # v1.45.1
+          - name: Check for console statements
+            if: needs.changes.outputs.run_capgo == 'true'
+            run: |
+              if grep -rE --exclude="logging.ts" --exclude=".env" --exclude=".env.*" "console\.[A-Za-z]+[[:space:]]*\(" supabase/functions/; then
+                echo "Found console statements in supabase/functions directory, use cloudlog instead"
+                exit 1
+              else
+                echo "No console statements found in supabase/functions directory"
+              fi
+          - name: Install dependencies
+            run: bun install
+      - parallel:
+          - name: Check dead code
+            run: bun run lint:deadcode
+          - name: Check migrations against the replication window
+            # No-op until supabase/replication-window.json sets "active": true.
+            if: needs.changes.outputs.run_capgo == 'true'
+            run: bun scripts/check-replication-window-migrations.ts
+          - name: Lint frontend
+            if: needs.changes.outputs.run_capgo == 'true'
+            run: bun lint
+          - name: Lint backend
+            if: needs.changes.outputs.run_capgo == 'true'
+            run: bun lint:backend
+          - name: Typecheck CLI
+            if: needs.changes.outputs.run_capgo == 'true' || needs.changes.outputs.run_cli == 'true'
+            run: bun run cli:typecheck
+          - name: Typecheck backend
+            if: needs.changes.outputs.run_capgo == 'true'
+            run: bun run typecheck:backend
+          - name: Typecheck frontend
+            if: needs.changes.outputs.run_capgo == 'true'
+            run: bun run typecheck:frontend
+
+  test_unit:
+    needs: changes
+    if: needs.changes.outputs.run_unit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Run unit tests (shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout repository
+        uses: actions/checkout@v6 # v6
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install
+      - name: Cache PGlite migration snapshots
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/capgo-pglite-snapshots
+          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
+          restore-keys: |
+            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-
+      - name: Run unit tests
+        # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
+        # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
+        env:
+          CAPGO_PGLITE_CACHE_DIR: ${{ runner.temp }}/capgo-pglite-snapshots
+        run: |
+          files="$(bun scripts/unit-shard-files.ts ${{ matrix.shard }})"
+          bun run test:unit -- $files
+
+  # Local Postgres 17 container (no full Supabase stack): runs migrations + idempotency,
+  # batched pgTAP (129 files), plpgsql_check SQL lint, read-replica schema snapshot check,
+  # and all ~97 SQL-only / DB-auth integration tests (parallel isolated + serial global).
+  test_local_db:
+    needs: changes
+    if: needs.changes.outputs.run_db == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: Local Postgres provision, pgTAP, SQL lint, replica schema and SQL tests
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6 # v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up
+          - name: Install dependencies
+            run: bun install
+      - name: Provision (bootstrap, migrations, seed)
+        run: bun run db:provision
+      - name: Provision again (must be a no-op)
+        run: bun run db:provision
+      - name: Cache Reylo query analyses
+        # Reylo keys cache entries by statement, engine and live schema fingerprint, so a restored
+        # cache re-analyzes changed queries against the live database checked upfront in scripts/reylo.ts.
+        uses: actions/cache@v5
+        with:
+          path: reylo/.cache
+          key: reylo-v1-${{ runner.os }}-${{ hashFiles('supabase/migrations/**', '.reylo.yaml', 'bun.lock') }}-${{ hashFiles('package.json', 'supabase/functions/**/*.sql', 'cloudflare_workers/**/*.sql') }}
+          restore-keys: |
+            reylo-v1-${{ runner.os }}-${{ hashFiles('supabase/migrations/**', '.reylo.yaml', 'bun.lock') }}-
+      - name: Check raw PostgreSQL queries with Reylo
+        run: bun run db:check-queries
+      - name: Run pgTAP tests (supabase/tests)
+        run: bun run db:test
+      - name: Lint SQL (plpgsql_check)
+        run: bun run db:lint
+      - name: Check read-replica schema snapshot
+        # Reuse the already-pulled supabase/postgres:17.6.1.143 image for exact PG 17
+        # psql/pg_dump/pg_restore binaries instead of apt-get installing postgresql-client-17.
+        run: |
+          DB_URL="$(bun scripts/local-db.ts url)"
+          PG_IMAGE="${SUPABASE_INTERNAL_IMAGE_REGISTRY:-docker.io}/supabase/postgres:17.6.1.143"
+          PG17_BIN="${RUNNER_TEMP}/pg17-bin"
+          mkdir -p "$PG17_BIN"
+          for tool in psql pg_dump pg_restore; do
+            cat > "${PG17_BIN}/${tool}" <<EOF
+          #!/usr/bin/env bash
+          exec docker run --rm --network host -v "\$PWD:/work" -w /work "${PG_IMAGE}" ${tool} "\$@"
+          EOF
+            chmod +x "${PG17_BIN}/${tool}"
+          done
+          MAIN_SUPABASE_DB_URL="$DB_URL" \
+            PSQL_BIN="${PG17_BIN}/psql" \
+            PG_DUMP_BIN="${PG17_BIN}/pg_dump" \
+            PG_RESTORE_BIN="${PG17_BIN}/pg_restore" \
+            bun run readreplicate:check-schema
+      # Run Cloudflare plugin DB-mode tests on the same local Postgres before SQL serial tests,
+      # reusing the container and shutting down workers before bun run test:db:sql starts.
+      - id: start_cloudflare_plugin_workers
+        name: Start Cloudflare Workers for plugin tests (db)
+        if: needs.changes.outputs.run_plugin == 'true'
+        env:
+          PLUGIN_STATE_KV: 'off'
+          PLUGIN_STATE_KV_AUTHORITATIVE: 'false'
+          PLUGIN_STATE_KV_STRICT: 'false'
+          CLOUDFLARE_WORKER_PORT_OFFSET: 4700
+          CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-plugin-db-4700
+          SUPABASE_URL: http://127.0.0.1:9
+          SUPABASE_ANON_KEY: sb_publishable_local_db_no_api
+          SUPABASE_SERVICE_KEY: sb_secret_local_db_no_api
+          SUPABASE_SERVICE_ROLE_KEY: sb_secret_local_db_no_api
+          CLOUDFLARE_FUNCTION_URL: http://127.0.0.1:13487
+          BACKGROUND_SERVICE_NAME: Cloudflare Workers (plugin db)
+          BACKGROUND_RUN_COMMAND: |
+            chmod +x scripts/start-cloudflare-workers.sh
+            exec ./scripts/start-cloudflare-workers.sh
+          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-plugin-db-workers.log
+          BACKGROUND_WAIT_TIMEOUT_MS: 120000
+          BACKGROUND_TAIL_LINES: 400
+        run: |
+          DB_URL="$(bun scripts/local-db.ts url)"
+          export SUPABASE_DB_URL="$DB_URL"
+          export MAIN_SUPABASE_DB_URL="$DB_URL"
+          bun scripts/quiesce-test-scheduler.ts
+          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
+          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
+          bash .github/scripts/start-background-service.sh
+      - name: Warm plugin /updates endpoint (db)
+        if: needs.changes.outputs.run_plugin == 'true'
+        env:
+          CLOUDFLARE_WORKER_PORT_OFFSET: 4700
+        run: |
+          plugin_url="http://127.0.0.1:$((8788 + CLOUDFLARE_WORKER_PORT_OFFSET))/updates"
+          for attempt in 1 2 3 4 5; do
+            status=$(curl -s -o /tmp/plugin-warm.body -w '%{http_code}' -X POST "$plugin_url" \
+              -H 'Content-Type: application/json' \
+              -d '{"device_id":"warm","app_id":"com.warm.plugin","version_name":"1.0.0","version_build":"1.0.0","platform":"android","plugin_version":"6.25.0"}' || true)
+            echo "plugin warm attempt=${attempt} status=${status}"
+            if [ "${status}" != "502" ] && [ "${status}" != "503" ] && [ "${status}" != "000" ]; then
+              break
+            fi
+            sleep "${attempt}"
+          done
+      - name: Run Cloudflare plugin tests (db)
+        if: needs.changes.outputs.run_plugin == 'true'
+        env:
+          PLUGIN_STATE_KV: 'off'
+          PLUGIN_STATE_KV_AUTHORITATIVE: 'false'
+          PLUGIN_STATE_KV_STRICT: 'false'
+          CLOUDFLARE_WORKER_PORT_OFFSET: 4700
+          CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-plugin-db-4700
+          SUPABASE_URL: http://127.0.0.1:9
+          SUPABASE_ANON_KEY: sb_publishable_local_db_no_api
+          SUPABASE_SERVICE_KEY: sb_secret_local_db_no_api
+          SUPABASE_SERVICE_ROLE_KEY: sb_secret_local_db_no_api
+          CLOUDFLARE_FUNCTION_URL: http://127.0.0.1:13487
+        run: |
+          DB_URL="$(bun scripts/local-db.ts url)"
+          export SUPABASE_DB_URL="$DB_URL"
+          export MAIN_SUPABASE_DB_URL="$DB_URL"
+          bun run test:cloudflare:plugin
+      - name: Stop Cloudflare Workers (plugin db)
+        if: always() && steps.start_cloudflare_plugin_workers.outputs.pid != ''
+        run: |
+          collect_descendants() {
+            local parent="$1" child
+            for child in $(pgrep -P "$parent" 2>/dev/null || true); do
+              collect_descendants "$child"
+              printf '%s\n' "$child"
+            done
+          }
+          pid="${{ steps.start_cloudflare_plugin_workers.outputs.pid }}"
+          if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+            descendants="$(collect_descendants "${pid}")"
+            kill "${pid}" 2>/dev/null || true
+            for _ in $(seq 1 20); do
+              kill -0 "${pid}" 2>/dev/null || break
+              sleep 0.5
+            done
+            if kill -0 "${pid}" 2>/dev/null; then
+              descendants="$(printf '%s\n%s\n' "$descendants" "$(collect_descendants "${pid}")" | sort -u)"
+              for child in $descendants; do
+                kill -9 "${child}" 2>/dev/null || true
+              done
+              kill -9 "${pid}" 2>/dev/null || true
+            else
+              for child in $descendants; do
+                if kill -0 "${child}" 2>/dev/null; then
+                  kill -9 "${child}" 2>/dev/null || true
+                fi
+              done
+            fi
+          fi
+          bunx wait-on@8.0.1 --reverse tcp:127.0.0.1:13487 tcp:127.0.0.1:13488 tcp:127.0.0.1:13489 tcp:127.0.0.1:13490 --timeout 10000
+      - name: Show Cloudflare Worker logs after plugin (db) failure
+        if: failure() && steps.start_cloudflare_plugin_workers.outputs.log_path != ''
+        run: |
+          echo "::group::Cloudflare Worker (plugin db) log"
+          tail -n 400 "${{ steps.start_cloudflare_plugin_workers.outputs.log_path }}" || true
+          echo "::endgroup::"
+      - name: Upload Cloudflare plugin (db) logs
+        if: failure() && steps.start_cloudflare_plugin_workers.outputs.log_path != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-cloudflare-plugin-db-background-service-logs
+          path: ${{ steps.start_cloudflare_plugin_workers.outputs.log_path }}
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Run SQL-only integration tests (tests/local-db-sql-tests.txt)
+        run: bun run test:db:sql
+      - name: Stop local Postgres
+        if: always()
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
+            bun run db:down || true
+          fi
+
+  # Primary API integration suite on Cloudflare Workers, plus consolidated checks that share
+  # the same isolated Supabase stack:
+  # - Shard 1/2 runs CRITICAL published CLI contract & CLI integration when run_cli_integration=true.
+  # - Shard 2/2 runs the Deno triggers Edge Function smoke check when run_deno_smoke=true.
+  # Shards are balanced by measured file duration via scripts/cloudflare-shard-files.ts.
+  test_cloudflare:
+    needs: changes
+    if: needs.changes.outputs.run_backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    name: Run Cloudflare Workers tests (shard ${{ matrix.shard }})
+    permissions:
+      contents: read
+    concurrency:
+      group: capgo-local-services-cloudflare-${{ github.event_name }}-${{ github.repository }}-${{ matrix.shard }}-${{ github.sha }}
+      cancel-in-progress: false
+    env:
+      SUPABASE_WORKTREE_INSTANCE: cloudflare-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard_id }}
+      SUPABASE_WORKTREE_PORT_OFFSET: ${{ matrix.supabase_port_offset }}
+      CLOUDFLARE_WORKER_PORT_OFFSET: ${{ matrix.cloudflare_worker_port_offset }}
+      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.supabase_port_offset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1/2
+            shard_id: 1-of-2
+            supabase_port_offset: 4000
+            cloudflare_worker_port_offset: 4000
+          - shard: 2/2
+            shard_id: 2-of-2
+            supabase_port_offset: 4100
+            cloudflare_worker_port_offset: 4100
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6 # v6
+        with:
+          fetch-depth: 2
+      - parallel:
+          - name: Install Supabase CLI
+            uses: supabase/setup-cli@v2 # v2.0.0
+            with:
+              version: 2.109.1
+          - name: Setup Node.js
+            uses: actions/setup-node@v6 # v6
+            with:
+              node-version: 24.x
+          - name: Fetch published CLI tags
+            if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
+            run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
+      - name: Use Docker Hub for Supabase images
+        run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
+      - parallel:
+          - name: Pre-pull Supabase images
+            continue-on-error: true
+            env:
+              INCLUDE_EDGE_RUNTIME: ${{ matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true' }}
+            run: |
+              if [ "$INCLUDE_EDGE_RUNTIME" = "true" ]; then
+                pattern='/(postgres|gotrue|postgrest|storage-api|kong|edge-runtime)$'
+                parallelism=6
+              else
+                pattern='/(postgres|gotrue|postgrest|storage-api|kong)$'
+                parallelism=5
+              fi
+              supabase services --workdir . -o json \
+                | jq -r --arg pattern "$pattern" '.[] | select(.name | test($pattern)) | "\(.name):\(.local)"' \
+                | xargs -P "$parallelism" -n 1 docker pull -q
+          - name: Setup bun and install dependencies
+            env:
+              BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
+            run: |
+              bash scripts/setup-bun.sh
+              export PATH="$HOME/.bun/bin:$PATH"
+              bun install
+              if [ "$BUILD_CLI" = "true" ]; then
+                bun run cli:build
+              fi
+      - name: Link Supabase templates
+        run: ln -sfn supabase/templates templates
+      - name: Stop this job's Supabase stack
+        run: bun scripts/supabase-worktree.ts stop --no-backup || true
+      - name: Verify published CLI tag exists
+        if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
+        run: |
+          if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then
+            echo '::error::No cli-* tag found for published CLI contract'
+            exit 1
+          fi
+      - name: Run Supabase Start
+        env:
+          SUPABASE_CLI_BIN: supabase
+          INCLUDE_EDGE_RUNTIME: ${{ matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true' }}
+        run: |
+          if [ "$INCLUDE_EDGE_RUNTIME" = "true" ]; then
+            bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector
+          else
+            bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
+          fi
+      - name: Diagnose bootstrap resource failures
+        if: failure()
+        run: |
+          free -m
+          df -h
+          sudo dmesg --ctime | tail -n 120 || true
+      - name: Export isolated test endpoints
+        env:
+          INCLUDE_EDGE_RUNTIME: ${{ matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true' }}
+        run: |
+          {
+            bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`); if (process.env.INCLUDE_EDGE_RUNTIME === "true") console.log(`SUPABASE_FUNCTIONS_HEALTH_URL=http-get://${apiUrl.host}/functions/v1/triggers/health`);'
+            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
+          } >> "$GITHUB_ENV"
+      - name: Quiesce test scheduler
+        run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
+      # The only Supabase Edge Function left is `triggers` (the QueueDispatcher still wakes
+      # queue consumers there). Boot it under Deno, verify its health route, then shut it down
+      # before starting Cloudflare Workers on shard 2/2.
+      - id: bootstrap_edge_server
+        name: Bootstrap Edge server (Deno smoke)
+        if: matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true'
+        env:
+          CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true'
+          BACKGROUND_SERVICE_NAME: Bootstrap Edge server
+          BACKGROUND_RUN_COMMAND: exec bun scripts/supabase-worktree.ts functions serve
+          BACKGROUND_LOG_PATH: ${{ runner.temp }}/deno-smoke-edge-server.log
+          BACKGROUND_READY_LOG_TEXT: Serving functions on http
+          BACKGROUND_WAIT_TIMEOUT_MS: 60000
+        run: |
+          export BACKGROUND_WAIT_ON="${SUPABASE_FUNCTIONS_HEALTH_URL:?Missing isolated Supabase health URL}"
+          bash .github/scripts/start-background-service.sh
+      - name: Smoke test the triggers Edge Function (Deno)
+        if: matrix.shard == '2/2' && needs.changes.outputs.run_deno_smoke == 'true'
+        run: |
+          health_url="http://${SUPABASE_FUNCTIONS_HEALTH_URL#http-get://}"
+          test "$(curl -fsS "${health_url}")" = OK
+          # The outbox claim refuses calls without the API secret (the route exists and runs).
+          status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${health_url%/health}/http_dispatch/claim")"
+          test "${status}" = 400 || test "${status}" = 401 || { echo "unexpected status ${status}"; exit 1; }
+      - name: Show Edge server logs after failure
+        if: failure() && steps.bootstrap_edge_server.outputs.log_path != ''
+        run: |
+          echo "::group::Deno smoke Edge server log"
+          tail -n 200 "${{ steps.bootstrap_edge_server.outputs.log_path }}" || true
+          echo "::endgroup::"
+      - name: Stop Edge server (Deno smoke)
+        if: always() && steps.bootstrap_edge_server.outputs.pid != ''
+        run: |
+          collect_descendants() {
+            local parent="$1" child
+            for child in $(pgrep -P "$parent" 2>/dev/null || true); do
+              collect_descendants "$child"
+              printf '%s\n' "$child"
+            done
+          }
+          pid="${{ steps.bootstrap_edge_server.outputs.pid }}"
+          if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+            descendants="$(collect_descendants "${pid}")"
+            kill "${pid}" 2>/dev/null || true
+            for _ in $(seq 1 20); do
+              kill -0 "${pid}" 2>/dev/null || break
+              sleep 0.5
+            done
+            if kill -0 "${pid}" 2>/dev/null; then
+              descendants="$(printf '%s\n%s\n' "$descendants" "$(collect_descendants "${pid}")" | sort -u)"
+              for child in $descendants; do
+                kill -9 "${child}" 2>/dev/null || true
+              done
+              kill -9 "${pid}" 2>/dev/null || true
+            else
+              for child in $descendants; do
+                if kill -0 "${child}" 2>/dev/null; then
+                  kill -9 "${child}" 2>/dev/null || true
+                fi
+              done
+            fi
+          fi
+      - id: start_cloudflare_workers
+        name: Start Cloudflare Workers for testing
+        env:
+          BACKGROUND_SERVICE_NAME: Cloudflare Workers
+          BACKGROUND_RUN_COMMAND: |
+            chmod +x scripts/start-cloudflare-workers.sh
+            exec ./scripts/start-cloudflare-workers.sh
+          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-workers.log
+          BACKGROUND_WAIT_TIMEOUT_MS: 120000
+          BACKGROUND_TAIL_LINES: 400
+        run: |
+          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
+          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
+          bash .github/scripts/start-background-service.sh
+      - name: Run published CLI contract unit checks (when unit suite skipped)
+        if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && needs.changes.outputs.run_unit != 'true'
+        run: bun run test:unit -- tests/published-cli-rpc-contract.unit.test.ts
+      - name: CRITICAL — Published CLI contract against PR schema
+        if: ${{ !cancelled() && matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
+        run: bun run supabase:with-env -- bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
+      - name: Run Capgo CLI integration tests
+        if: ${{ !cancelled() && matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
+        run: bun run supabase:with-env -- bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
+      - name: Run Cloudflare Workers integration tests
+        if: ${{ !cancelled() && steps.start_cloudflare_workers.outcome == 'success' }}
+        run: |
+          files="$(bun scripts/cloudflare-shard-files.ts ${{ matrix.shard }})"
+          echo "Shard ${{ matrix.shard }}: ${files}"
+          bun run supabase:with-env -- bunx vitest run ${files} --config vitest.config.cloudflare.ts
+      - name: Show Cloudflare Worker logs after Cloudflare test failure
+        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
+        run: |
+          echo "::group::Cloudflare Worker log"
+          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
+          echo "::endgroup::"
+      - name: Upload background service logs
+        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-cloudflare-background-service-logs-${{ strategy.job-index }}
+          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Stop background services
+        if: always()
+        run: |
+          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}" "${{ steps.bootstrap_edge_server.outputs.pid }}"; do
+            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+              kill "${pid}" 2>/dev/null || true
+            fi
+          done
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
+            bun scripts/supabase-worktree.ts stop --no-backup || true
+          fi
+
+  # Serial plugin hot-path suite (/updates, /stats, /channel_self) on Cloudflare Workers
+  # in authoritative/strict KV mode, split in two parallel lanes: kv-state (KV/replica parity)
+  # and kv-core (the rest of the suite). DB mode runs inside test_local_db on the same Postgres.
+  # Uses lightweight local Postgres (`local-db`) instead of full `supabase start`.
+  test_cloudflare_plugin:
+    needs: changes
+    if: needs.changes.outputs.run_plugin == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    name: Run Cloudflare plugin tests (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: kv-core
+            script: test:cloudflare:plugin:kv:core
+          - name: kv-state
+            script: test:cloudflare:plugin:kv:state
+    permissions:
+      contents: read
+    concurrency:
+      group: capgo-local-services-cloudflare-plugin-${{ matrix.name }}-${{ github.event_name }}-${{ github.repository }}-${{ github.sha }}
+      cancel-in-progress: false
+    env:
+      PLUGIN_STATE_KV: 'on'
+      PLUGIN_STATE_KV_AUTHORITATIVE: 'true'
+      PLUGIN_STATE_KV_STRICT: 'true'
+      SUPABASE_WORKTREE_INSTANCE: cloudflare-plugin-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+      SUPABASE_WORKTREE_PORT_OFFSET: 4800
+      CLOUDFLARE_WORKER_PORT_OFFSET: 4800
+      CLOUDFLARE_PERSIST_DIR: .context/cloudflare-workers-${{ github.run_id }}-${{ github.run_attempt }}-plugin-${{ matrix.name }}-4800
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6 # v6
+        with:
+          fetch-depth: 2
+      - parallel:
+          - name: Setup Node.js
+            uses: actions/setup-node@v6 # v6
+            with:
+              node-version: 24.x
+          - name: Setup bun
+            run: bash scripts/setup-bun.sh
+      - parallel:
+          - name: Start local Postgres
+            run: bun run db:up
+          - name: Install dependencies
+            run: bun install
+      - name: Provision local Postgres (bootstrap, migrations, seed)
+        run: bun run db:provision
+      - name: Export isolated test endpoints
+        run: |
+          DB_URL="$(bun scripts/local-db.ts url)"
+          {
+            printf 'SUPABASE_URL=http://127.0.0.1:9\n'
+            printf 'SUPABASE_ANON_KEY=sb_publishable_local_db_no_api\n'
+            printf 'SUPABASE_SERVICE_KEY=sb_secret_local_db_no_api\n'
+            printf 'SUPABASE_SERVICE_ROLE_KEY=sb_secret_local_db_no_api\n'
+            printf 'SUPABASE_DB_URL=%s\n' "$DB_URL"
+            printf 'MAIN_SUPABASE_DB_URL=%s\n' "$DB_URL"
+            printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
+          } >> "$GITHUB_ENV"
+      - name: Quiesce test scheduler
+        run: bun scripts/quiesce-test-scheduler.ts
+      - id: start_cloudflare_workers
+        name: Start Cloudflare Workers for testing
+        env:
+          BACKGROUND_SERVICE_NAME: Cloudflare Workers
+          BACKGROUND_RUN_COMMAND: |
+            chmod +x scripts/start-cloudflare-workers.sh
+            exec ./scripts/start-cloudflare-workers.sh
+          BACKGROUND_LOG_PATH: ${{ runner.temp }}/cloudflare-plugin-workers.log
+          BACKGROUND_WAIT_TIMEOUT_MS: 120000
+          BACKGROUND_TAIL_LINES: 400
+        run: |
+          worker_port_offset="${CLOUDFLARE_WORKER_PORT_OFFSET:-0}"
+          export BACKGROUND_WAIT_ON="http-get://127.0.0.1:$((8787 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8788 + worker_port_offset))/ok
+          http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
+          bash .github/scripts/start-background-service.sh
+      - name: Warm plugin /updates endpoint
+        run: |
+          plugin_url="http://127.0.0.1:$((8788 + CLOUDFLARE_WORKER_PORT_OFFSET))/updates"
+          for attempt in 1 2 3 4 5; do
+            status=$(curl -s -o /tmp/plugin-warm.body -w '%{http_code}' -X POST "$plugin_url" \
+              -H 'Content-Type: application/json' \
+              -d '{"device_id":"warm","app_id":"com.warm.plugin","version_name":"1.0.0","version_build":"1.0.0","platform":"android","plugin_version":"6.25.0"}' || true)
+            echo "plugin warm attempt=${attempt} status=${status}"
+            if [ "${status}" != "502" ] && [ "${status}" != "503" ] && [ "${status}" != "000" ]; then
+              break
+            fi
+            sleep "${attempt}"
+          done
+      - name: Run Cloudflare plugin integration tests (serial)
+        run: bun run ${{ matrix.script }}
+      - name: Show Cloudflare Worker logs after plugin test failure
+        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
+        run: |
+          echo "::group::Cloudflare Worker log"
+          tail -n 400 "${{ steps.start_cloudflare_workers.outputs.log_path }}" || true
+          echo "::endgroup::"
+      - name: Upload background service logs
+        if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-cloudflare-plugin-${{ matrix.name }}-background-service-logs
+          path: ${{ steps.start_cloudflare_workers.outputs.log_path }}
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Stop background services
+        if: always()
+        run: |
+          for pid in "${{ steps.start_cloudflare_workers.outputs.pid }}"; do
+            if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+              kill "${pid}" 2>/dev/null || true
+            fi
+          done
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
+            bun run db:down || true
+          fi
+
+  # Zero-backend static/fixture Playwright specs (11 specs): runs with vite preview only
+  # and parallel Chromium workers — no Docker, no Supabase, no Stripe emulator.
+  test_playwright_static:
+    needs: changes
+    if: needs.changes.outputs.run_frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Run Playwright static/fixture tests
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
+      - name: Checkout repository
+        uses: actions/checkout@v6 # v6
+      - name: Setup bun
+        run: bash scripts/setup-bun.sh
+      - name: Install dependencies
+        run: bun install
+      - id: playwright_version
+        name: Resolve Playwright version
+        run: echo "version=$(bun -e "console.log(require('@playwright/test/package.json').version)")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright_browser_cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-shell-${{ runner.os }}-${{ steps.playwright_version.outputs.version }}
+      - name: Install Playwright browser
+        if: steps.playwright_browser_cache.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          bunx playwright install --with-deps --only-shell chromium
+      - id: start_frontend
+        name: Build and start frontend preview
+        run: |
+          nohup bun scripts/playwright-frontend-preview.ts \
+            > "${RUNNER_TEMP}/playwright-static-frontend.log" 2>&1 &
+          echo "frontend_pid=$!" >> "$GITHUB_OUTPUT"
+          bunx wait-on@8.0.1 http-get://localhost:5173 --timeout 180000 --interval 500
+      - name: Run static Playwright specs in parallel
+        env:
+          SKIP_STRIPE_EMULATOR_START: 'true'
+          SKIP_BACKEND_START: 'true'
+          SKIP_FRONTEND_START: 'true'
+          PLAYWRIGHT_WORKERS: '4'
+          PLAYWRIGHT_FULLY_PARALLEL: 'true'
+        run: |
+          specs="$(bun scripts/playwright-shard-files.ts 1/1 --mode=static)"
+          echo "Static specs: ${specs}"
+          bunx playwright test ${specs}
+      - name: Upload Playwright static artifacts
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-static-artifacts
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Stop frontend preview
+        if: always()
+        run: |
+          pid="${{ steps.start_frontend.outputs.frontend_pid }}"
+          if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+            kill "${pid}" 2>/dev/null || true
           fi
 
   # Consolidated CLI tests: replaces cli_node_compatibility, cli_typos, and
@@ -1359,10 +1546,11 @@ jobs:
       - name: Run the swift test
         run: ./cli/test/test_zip_swift/.build/release/MyCLI --zip-files build-linux.zip build-windows-2025.zip
 
-  # Combined CLI integration + CRITICAL published CLI contract job on one isolated stack.
+  # Standalone CLI integration + CRITICAL published CLI contract job for CLI-only PRs
+  # (when run_backend=true, these steps run on test_cloudflare shard 1/2 to share its Supabase stack).
   cli_capgo_integration:
     needs: changes
-    if: needs.changes.outputs.run_cli_integration == 'true'
+    if: needs.changes.outputs.run_cli_integration == 'true' && needs.changes.outputs.run_backend != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     name: CRITICAL — Published CLI contract & Capgo CLI integration
@@ -1421,7 +1609,7 @@ jobs:
       - name: Run Supabase Start
         env:
           SUPABASE_CLI_BIN: supabase
-        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector
+        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
       - name: Export isolated test endpoints
         run: |
           {
@@ -1485,16 +1673,14 @@ jobs:
   record_release_tests:
     needs:
       - changes
-      - dead_code
+      - test_playwright
       - notifications_package
       - lint_typecheck
       - test_unit
       - test_local_db
       - test_cloudflare
       - test_cloudflare_plugin
-      - test_deno_smoke
       - test_playwright_static
-      - test_playwright
       - cli_tests
       - cli_check_posix_paths_windows
       - cli_check_posix_paths_unix
@@ -1521,13 +1707,11 @@ jobs:
           RUN_CLI: ${{ needs.changes.outputs.run_cli }}
           RUN_CLI_INT: ${{ needs.changes.outputs.run_cli_integration }}
           RUN_NOTIFICATIONS: ${{ needs.changes.outputs.run_notifications }}
-          RES_DEAD_CODE: ${{ needs.dead_code.result }}
           RES_LINT_TYPECHECK: ${{ needs.lint_typecheck.result }}
           RES_UNIT: ${{ needs.test_unit.result }}
           RES_LOCAL_DB: ${{ needs.test_local_db.result }}
           RES_CLOUDFLARE: ${{ needs.test_cloudflare.result }}
           RES_CLOUDFLARE_PLUGIN: ${{ needs.test_cloudflare_plugin.result }}
-          RES_DENO_SMOKE: ${{ needs.test_deno_smoke.result }}
           RES_PLAYWRIGHT_STATIC: ${{ needs.test_playwright_static.result }}
           RES_PLAYWRIGHT: ${{ needs.test_playwright.result }}
           RES_CLI_TESTS: ${{ needs.cli_tests.result }}
@@ -1540,18 +1724,24 @@ jobs:
           mkdir -p release-tests
           scope_ok() { [ "$1" != "true" ] || [ "$2" = "success" ]; }
 
+          # When run_backend=true, published CLI contract & CLI integration run inside
+          # test_cloudflare shard 1/2 (and Deno smoke runs inside shard 2/2). Coupling the
+          # CLI release marker to RES_CLOUDFLARE intentionally errs on the safe side when
+          # backend and CLI changes land together.
+          cli_int_res="$RES_CLI_INT"
+          if [ "$RUN_BACKEND" = "true" ]; then
+            cli_int_res="$RES_CLOUDFLARE"
+          fi
+
           capgo_ok=false
           if [ "$RUN_CAPGO_FULL" = "true" ] \
-            && [ "$RES_DEAD_CODE" = "success" ] \
             && [ "$RES_LINT_TYPECHECK" = "success" ] \
             && [ "$RES_UNIT" = "success" ] \
             && [ "$RES_LOCAL_DB" = "success" ] \
             && [ "$RES_CLOUDFLARE" = "success" ] \
             && [ "$RES_CLOUDFLARE_PLUGIN" = "success" ] \
-            && [ "$RES_DENO_SMOKE" = "success" ] \
             && [ "$RES_PLAYWRIGHT_STATIC" = "success" ] \
-            && [ "$RES_PLAYWRIGHT" = "success" ] \
-            && [ "$RES_CLI_INT" = "success" ]; then
+            && [ "$RES_PLAYWRIGHT" = "success" ]; then
             capgo_ok=true
             touch release-tests/capgo
           fi
@@ -1562,35 +1752,33 @@ jobs:
           if [ "$RUN_CAPGO" = "true" ] \
             && [ "$capgo_ok" != "true" ] \
             && [ -n "$RELEASE_BASE_FINGERPRINT" ] \
-            && [ "$RES_DEAD_CODE" = "success" ] \
             && [ "$RES_LINT_TYPECHECK" = "success" ] \
             && scope_ok "$RUN_UNIT" "$RES_UNIT" \
             && scope_ok "$RUN_DB" "$RES_LOCAL_DB" \
             && scope_ok "$RUN_BACKEND" "$RES_CLOUDFLARE" \
             && scope_ok "$RUN_PLUGIN" "$RES_CLOUDFLARE_PLUGIN" \
-            && scope_ok "$RUN_DENO_SMOKE" "$RES_DENO_SMOKE" \
+            && scope_ok "$RUN_DENO_SMOKE" "$RES_CLOUDFLARE" \
             && scope_ok "$RUN_FRONTEND" "$RES_PLAYWRIGHT_STATIC" \
             && scope_ok "$RUN_PLAYWRIGHT_E2E" "$RES_PLAYWRIGHT" \
-            && scope_ok "$RUN_CLI_INT" "$RES_CLI_INT"; then
+            && scope_ok "$RUN_CLI_INT" "$cli_int_res"; then
             capgo_pr_ok=true
             touch release-tests/capgo-pr
           fi
 
           cli_ok=false
           if [ "$RUN_CLI" = "true" ] \
-            && [ "$RES_DEAD_CODE" = "success" ] \
             && [ "$RES_LINT_TYPECHECK" = "success" ] \
             && [ "$RES_CLI_TESTS" = "success" ] \
             && [ "$RES_CLI_WIN" = "success" ] \
             && [ "$RES_CLI_UNIX" = "success" ] \
             && [ "$RES_CLI_MACOS" = "success" ] \
-            && [ "$RES_CLI_INT" = "success" ]; then
+            && [ "$cli_int_res" = "success" ]; then
             cli_ok=true
             touch release-tests/cli
           fi
           notif_ok=false
           if [ "$RUN_NOTIFICATIONS" = "true" ] \
-            && [ "$RES_DEAD_CODE" = "success" ] \
+            && [ "$RES_LINT_TYPECHECK" = "success" ] \
             && [ "$RES_NOTIFICATIONS" = "success" ]; then
             notif_ok=true
             touch release-tests/notifications

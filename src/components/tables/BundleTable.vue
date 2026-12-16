@@ -408,6 +408,7 @@ columns.value = [
     mobile: true,
     sortable: true,
     head: true,
+    to: (elem: Element) => (elem.deleted ? null : `/app/${props.appId}/bundle/${elem.id}`),
     onClick: (elem: Element) => openOne(elem),
   },
   {
@@ -463,6 +464,7 @@ columns.value = [
       {
         icon: IconSettings,
         title: () => t('settings'),
+        to: (elem: Element) => (elem.deleted ? null : `/app/${props.appId}/bundle/${elem.id}`),
         onClick: (elem: Element) => openOne(elem),
       },
       {
@@ -689,6 +691,7 @@ watch(props, async () => {
         :total="total"
         :offset="offset"
         :show-add="!isMobile"
+        :add-to="`/app/${encodeURIComponent(props.appId)}/bundles/new`"
         :element-list="elements"
         filter-text="Filters"
         mass-select
