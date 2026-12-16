@@ -300,8 +300,7 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
   - `{ isOnprem: true }` (from `/stats`), or
   - a batch `/stats` answer (HTTP 200) whose every result is `on_premise_app`, with the worker's `Cache-Control`: stored as the single event 429, and served to later batches in the batch shape (200, one result per event).
     The snippet stores cached responses using the worker's `Cache-Control` TTL and serves them before routing.
-- `/updates` never exposes the provider block: a blocked store-review check gets the same body as an up-to-date device (`no_new_version_available`), with no stats or device rows written. Keep it indistinguishable.
-- **Edge provider infrastructure block (Cloudflare Snippet)**: a `429` + `{ error: 'provider_infrastructure_request_blocked' }` on `/stats` or `/channel_self` from a provider network (`PROVIDER_ASNS`) is stored per app and client IP for 10 minutes. This provider-block cache skips requests with an `Origin` header (browser/WebView callers): they are never looked up or stored here, so their provider-blocked repeats reach the worker (other edge caches, such as on-prem answers, still apply to them). A store is also skipped when the snippet has no subrequest budget left, so that repeat reaches the worker too.
+- `/updates` never exposes the provider block: a blocked provider-network check gets the same body as an up-to-date device (`no_new_version_available`), with no stats or device rows written. Keep it indistinguishable.
 - Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.usecapgo.com`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.
