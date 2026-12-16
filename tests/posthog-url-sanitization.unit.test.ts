@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('~/services/staleAssetErrors', () => ({
-  shouldSuppressPostHogExceptionEvent: () => false,
+  shouldSuppressPostHogExceptionEvent: vi.fn(() => false),
 }))
 
 vi.mock('~/services/console', () => ({
@@ -18,6 +18,7 @@ const {
 } = await import('../src/services/posthog.ts')
 
 describe('postHog URL sanitization', () => {
+
   it.concurrent('strips hash fragments and sensitive query params from known URL properties', () => {
     const secretFragment = 'sensitive-fragment-token-value'
     const sanitized = sanitizePostHogInvitationEvent({
@@ -175,6 +176,39 @@ describe('postHog URL sanitization', () => {
       properties: { $snapshot_data: Array<{ data: { href: string } }> }
     }
     expect(twiceSanitized.properties.$snapshot_data[0].data.href).not.toContain('must-not-leak')
+  })
+
+  it.concurrent('strips claim_attempt_token and nested redirect query values', () => {
+    const secret = 'claim-attempt-secret-value'
+    const nested = encodeURIComponent(`/agent/claim?claim_attempt_token=${secret}`)
+    expect(sanitizePostHogUrl(`https://console.capgo.app/login?to=${nested}`))
+      .toBe(`https://console.capgo.app/login?to=${encodeURIComponent('/agent/claim')}`)
+    expect(sanitizePostHogUrl(`https://console.capgo.app/agent/claim?claim_attempt_token=${secret}`))
+      .toBe('https://console.capgo.app/agent/claim')
+  })
+
+  it.concurrent('redacts credentials in a second URL after a benign query segment', () => {
+    const token = 'second-url-access-token'
+    const message = `Error https://api.example.com/a?ok=1 then https://console.capgo.app/login?access_token=${token}`
+    const sanitized = scrubSensitiveParamsEmbeddedInString(message)
+    expect(sanitized).not.toContain(token)
+    expect(sanitized).toContain('ok=1')
+  })
+
+  it.concurrent('runs exception suppression on the raw event before sanitization', async () => {
+    const { shouldSuppressPostHogExceptionEvent } = await import('~/services/staleAssetErrors')
+    vi.mocked(shouldSuppressPostHogExceptionEvent).mockImplementationOnce(() => true)
+    const options = createPosthogClientOptions()
+    const event = {
+      event: '$exception',
+      properties: {
+        $exception_list: [{ value: 'downloadUrl error: Failed to fetch' }],
+        $exception_message: 'https://console.capgo.app/x?access_token=suppression-test-token',
+      },
+    }
+    expect(options.before_send(event)).toBe(false)
+    expect(shouldSuppressPostHogExceptionEvent).toHaveBeenCalledWith(event)
+    expect(event.properties.$exception_message).toContain('suppression-test-token')
   })
 
   it.concurrent('documents auth routes that carry tokens in query or hash only', () => {

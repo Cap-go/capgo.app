@@ -24,6 +24,13 @@ const SENSITIVE_POSTHOG_QUERY_PARAM_NAMES = new Set([
   'id_token',
   'expires_at',
   'expires_in',
+  'claim_attempt_token',
+])
+
+const POSTHOG_NESTED_URL_QUERY_PARAM_NAMES = new Set([
+  'to',
+  'return_to',
+  'redirect_to',
 ])
 
 /** Console routes that receive auth tokens in query or hash, not in path segments. */
@@ -83,6 +90,62 @@ function looksLikeConsoleUrlString(key: string, value: string): boolean {
   return false
 }
 
+function encodeNestedRedirectQueryValue(sanitized: string, originalEncoded: string): string {
+  if (/%2[fF]/.test(originalEncoded))
+    return encodeURIComponent(sanitized)
+  return sanitized
+}
+
+function sanitizeNestedRedirectQueryValue(rawValue: string, depth: number): string {
+  if (depth > 2)
+    return rawValue
+
+  let decoded = rawValue
+  try {
+    decoded = decodeURIComponent(rawValue.replace(/\+/g, ' '))
+  }
+  catch {
+    return rawValue
+  }
+
+  if (!decoded.startsWith('/') && !isHttpUrlString(decoded))
+    return rawValue
+
+  const sanitized = sanitizePostHogUrl(decoded)
+  if (sanitized === decoded)
+    return rawValue
+
+  return encodeNestedRedirectQueryValue(sanitized, rawValue)
+}
+
+function sanitizePostHogUrlSearchParams(url: URL): boolean {
+  let changed = false
+
+  for (const key of [...url.searchParams.keys()]) {
+    if (!POSTHOG_NESTED_URL_QUERY_PARAM_NAMES.has(key.toLowerCase()))
+      continue
+
+    const values = url.searchParams.getAll(key)
+    url.searchParams.delete(key)
+    for (const value of values) {
+      const next = sanitizeNestedRedirectQueryValue(value, 0)
+      if (next !== value)
+        changed = true
+      url.searchParams.append(key, next)
+    }
+  }
+
+  for (const key of [...url.searchParams.keys()]) {
+    const values = url.searchParams.getAll(key)
+    if (shouldRemovePostHogQueryParam(key, values)) {
+      url.searchParams.delete(key)
+      changed = true
+    }
+  }
+
+  return changed
+}
+
 function formatSanitizedUrl(url: URL, original: string, isAbsolute: boolean): string {
   const pathAndSearch = `${url.pathname}${url.search}`
   if (isAbsolute) {
@@ -103,20 +166,13 @@ export function sanitizePostHogUrl(value: string): string {
   try {
     const isAbsolute = /^[a-z][a-z\d+.-]*:\/\//i.test(withoutFragment)
     const url = new URL(withoutFragment, 'https://redacted.invalid')
-    let changed = hadFragment
-
-    for (const key of [...url.searchParams.keys()]) {
-      if (shouldRemovePostHogQueryParam(key, url.searchParams.getAll(key))) {
-        url.searchParams.delete(key)
-        changed = true
-      }
-    }
-
+    const searchBefore = url.search
+    sanitizePostHogUrlSearchParams(url)
     url.hash = ''
-    if (!changed)
+    const formatted = formatSanitizedUrl(url, withoutFragment, isAbsolute)
+    if (formatted === value || (!hadFragment && searchBefore === url.search && formatted === withoutFragment))
       return value
-
-    return formatSanitizedUrl(url, withoutFragment, isAbsolute)
+    return formatted
   }
   catch {
     if (!hadFragment)
@@ -136,13 +192,30 @@ export function sanitizePostHogUrl(value: string): string {
   }
 }
 
+function scrubEmbeddedHttpUrlsInString(value: string): string {
+  let next = value
+  const seen = new Set<string>()
+  for (const match of value.matchAll(/https?:\/\/[^\s"'<>]+/gi)) {
+    const url = match[0]
+    if (seen.has(url))
+      continue
+    seen.add(url)
+    const sanitized = sanitizePostHogUrl(url)
+    if (sanitized === url)
+      continue
+    next = next.split(url).join(sanitized)
+  }
+  return next
+}
+
 /** Removes sensitive query-like fragments anywhere in a string (exception messages, etc.). */
 export function scrubSensitiveParamsEmbeddedInString(value: string): string {
-  if (!/[?&#]/.test(value))
-    return value
+  const withEmbeddedUrls = scrubEmbeddedHttpUrlsInString(value)
+  if (!/[?&#]/.test(withEmbeddedUrls))
+    return withEmbeddedUrls === value ? value : withEmbeddedUrls
 
   let removed = false
-  let sanitized = value.replace(/([?#&])([^=&#]+)(?:=([^&#]*))?/g, (match, separator, rawKey, rawValue = '') => {
+  let sanitized = withEmbeddedUrls.replace(/([?#&])([^=&#\s]+)(?:=([^&#\s]*))?/g, (match, separator, rawKey, rawValue = '') => {
     let key = rawKey
     let paramValue = rawValue
     try {
@@ -162,7 +235,9 @@ export function scrubSensitiveParamsEmbeddedInString(value: string): string {
   sanitized = sanitized.replace(/[?#&]+$/, '')
   sanitized = sanitized.replace(/\?&/g, '?')
 
-  return removed ? sanitized : value
+  if (removed || sanitized !== withEmbeddedUrls)
+    return sanitized
+  return withEmbeddedUrls
 }
 
 function sanitizePostHogStringValue(key: string, value: string): string {
@@ -268,10 +343,9 @@ export function createPosthogClientOptions() {
       maskCapturedNetworkRequestFn: maskCapturedNetworkRequest,
     },
     before_send: (event) => {
-      const sanitizedEvent = sanitizePostHogInvitationEvent(event)
-      if (shouldSuppressPostHogExceptionEvent(sanitizedEvent))
+      if (shouldSuppressPostHogExceptionEvent(event))
         return false
-      return sanitizedEvent
+      return sanitizePostHogInvitationEvent(event)
     },
   }
 }
