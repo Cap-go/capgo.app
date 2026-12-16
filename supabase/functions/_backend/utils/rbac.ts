@@ -31,6 +31,8 @@ import {
   checkPermissionsBatch as checkPermissionsBatchQuery,
   listDeniedChannelIdsForPermission,
 } from './queries.generated.ts'
+import { limit, where } from './reylo_clauses.ts'
+import { rolesFull } from './shared_queries/identity.generated.ts'
 
 // =============================================================================
 // Types
@@ -802,4 +804,36 @@ export function getScopeTypeFromPermission(permission: Permission): ScopeType {
   if (permission.startsWith('channel.'))
     return 'channel'
   return 'org' // Default fallback
+}
+
+/**
+ * True when the caller holds every permission of the org role it is about to
+ * grant through an invite. Invites are written on the backend connection, so
+ * the role_bindings trigger cannot run this check for them.
+ */
+export async function callerHoldsOrgInviteRolePermissions(
+  c: Context<MiddlewareKeyVariables>,
+  orgId: string,
+  roleName: string,
+): Promise<boolean> {
+  const auth = c.get('auth')
+  if (!auth?.userId)
+    return false
+  let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
+  try {
+    pgClient = await getPgClient(c)
+    const pgSession = getPgExecutor(pgClient)
+    const [role] = await rolesFull.extend(
+      where`${rolesFull.$name} = ${roleName}`,
+      where`${rolesFull.$scope_type} = ${'org'}`,
+      limit(1),
+    ).run(pgSession)
+    if (!role)
+      return false
+    return await callerHoldsAllRolePermissions(pgSession, auth.userId, role.id, { orgId }, getRequestApikeyString(c))
+  }
+  finally {
+    if (pgClient)
+      closeClient(c, pgClient)
+  }
 }

@@ -551,6 +551,36 @@ describe('apikey role binding permission escalation guard', () => {
         await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
       }
     })
+
+    it('checks an API key caller of POST /organization/members against the key bindings', async () => {
+      // Same setup as the PUT case: an org_admin key passes the rank check for
+      // org_billing_admin but does not hold org.update_billing, so it cannot
+      // invite someone into that role either.
+      const key = await createDirectApiKeyWithBindings({
+        userId: superAdminUserId,
+        key: randomUUID(),
+        name: `members-post-key-${TEST_ID}`,
+        orgId: ORG_ID,
+        roleName: 'org_admin',
+      })
+      if (!key?.key || typeof key.id !== 'number')
+        throw new Error('Failed to seed API key')
+      const inviteEmail = `invite-containment-${TEST_ID}@capgo.app`
+      try {
+        const denied = await fetch(`${BASE_URL}/organization/members`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'capgkey': key.key },
+          body: JSON.stringify({ orgId: ORG_ID, email: inviteEmail, invite_type: 'org_billing_admin' }),
+        })
+        expect(denied.status).toBe(403)
+        await expect(denied.json()).resolves.toMatchObject({ error: 'cannot_assign_role_permissions' })
+        const pending = await executeSQL<{ id: number }>('SELECT id FROM public.tmp_users WHERE email = $1 AND org_id = $2', [inviteEmail, ORG_ID])
+        expect(pending).toHaveLength(0)
+      }
+      finally {
+        await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+      }
+    })
 })
 })
 

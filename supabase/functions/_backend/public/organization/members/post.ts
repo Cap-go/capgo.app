@@ -4,11 +4,11 @@ import type { PgQueryClient } from '../../../utils/pg.ts'
 import type { Database } from '../../../utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
-import { BRES, simpleError } from '../../../utils/hono.ts'
+import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../../utils/pg.ts'
 import { setRequestApikeyHeader } from '../../../utils/pg_rls.ts'
-import { checkPermission } from '../../../utils/rbac.ts'
+import { callerHoldsOrgInviteRolePermissions, checkPermission } from '../../../utils/rbac.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 import { callInviteUserToOrgRbac } from '../../queries.generated.ts'
 
@@ -71,6 +71,9 @@ export async function post(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
 
   if (!rbacRoleName)
     throw simpleError('invalid_body', 'Invalid invite type', { invite_type: body.invite_type })
+
+  if (!(await callerHoldsOrgInviteRolePermissions(c, body.orgId, rbacRoleName)))
+    throw quickError(403, 'cannot_assign_role_permissions', 'Cannot assign a role whose permissions exceed your own', { orgId: body.orgId })
 
   // API-key PostgREST clients run as anon, so this checked endpoint calls
   // invite_user_to_org_rbac via Postgres (not service-role Supabase SDK) after
