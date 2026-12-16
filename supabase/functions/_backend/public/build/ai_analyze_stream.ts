@@ -4,11 +4,13 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { getEnv } from '../../utils/utils.ts'
+import { claimBuildAiAnalyzed, refundBuildAiAnalyzed } from '../queries.generated.ts'
 import { emitAiAnalysisResult } from './ai_analyze_telemetry.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 
 // Liveness watchdogs replace the old fixed 60s wall-clock timeout. The CLI's
 // values (120s/45s) are deliberately larger so this inner layer fires first.
@@ -52,11 +54,7 @@ export async function aiAnalyzeStreamBuild(
   const principal = apikeyPrincipal(c, apikey.key)
   let row: { app_id: string, status: string, owner_org: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string, status: string, owner_org: string }>(
-      client,
-      'SELECT app_id, status, owner_org FROM public.build_requests WHERE builder_job_id = $1 AND app_id = $2 LIMIT 2',
-      [jobId, appId],
-    ))
+    const rows = await withRlsContext(c, principal, client => buildRequestsByJobAndApp(jobId, appId).run(client))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')
@@ -93,13 +91,10 @@ export async function aiAnalyzeStreamBuild(
   const setAiAnalyzed = async (value: boolean, onlyIfUnclaimed: boolean): Promise<number> => {
     const pg = await getPgClient(c)
     try {
-      const result = await pg.query(
-        `UPDATE public.build_requests SET ai_analyzed = $3
-        WHERE builder_job_id = $1 AND app_id = $2${onlyIfUnclaimed ? ' AND ai_analyzed = false' : ''}
-        RETURNING builder_job_id`,
-        [jobId, appId, value],
-      )
-      return result.rowCount ?? 0
+      const rows = value && onlyIfUnclaimed
+        ? await claimBuildAiAnalyzed.run(pg, { jobId, appId })
+        : await refundBuildAiAnalyzed.run(pg, { jobId, appId })
+      return rows.length
     }
     finally {
       closeClient(c, pg)

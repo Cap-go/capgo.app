@@ -1,5 +1,16 @@
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ servicePrincipal: {}, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({ query: async () => ({ rows: [] }) }) }))
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+  servicePrincipal: {},
+  withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string) => {
+    if (sql.includes('pg_advisory'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
+    if (sql.startsWith('SELECT 1'))
+      return { rows: [{ ok: 1 }] }
+    return { rows: [] }
+  })),
+}))
 
 const mocks = vi.hoisted(() => ({
   findLatestOpenSubscriptionInvoice: vi.fn(),
@@ -219,6 +230,14 @@ describe('backup card', () => {
 
     expect(cards.card?.id).toBe('pm_main')
     expect(cards.backupCard?.id).toBe('pm_back')
+  })
+
+  it('shows the newest current attached card when no primary was selected', async () => {
+    const stripe = createStripe()
+    mockSavedCards(stripe, null, [card('pm_expired', 'fp_old', 2020), card('pm_current', 'fp_current')])
+    const cards = await getSavedCards(createContext(), createBillingContext(stripe))
+    expect(cards.card?.id).toBe('pm_current')
+    expect(cards.backupCard).toBeNull()
   })
 
   it('uses the subscription card as primary when the customer has no default', async () => {

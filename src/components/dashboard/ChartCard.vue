@@ -85,7 +85,7 @@ const displayNoDataMessage = computed(() => props.noDataMessage ?? t('no-data'))
 
           <div data-test="chart-card-header-actions" class="flex items-center gap-2 sm:justify-end">
             <span v-if="isRefreshing" data-test="chart-refreshing" role="status" class="pointer-events-none">
-              <Spinner size="w-4 h-4" />
+              <Spinner size="w-4 h-4" aria-hidden="true" />
               <span class="sr-only">{{ t('loading') }}</span>
             </span>
             <div

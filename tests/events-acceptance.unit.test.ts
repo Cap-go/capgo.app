@@ -1,6 +1,11 @@
 import type { Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const FORBIDDEN_ORG = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
 const { state, sendTracking, cloudlog, checkPermission, broadcast, recordBento, queueSend, from, markChecklist, markLogin, markAiAgent } = vi.hoisted(() => ({
   state: { actorId: 'actor-a' },
@@ -42,7 +47,9 @@ vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({}), closeClient: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: () => ({ kind: 'jwt', userId: state.actorId }),
-  withRlsTransaction: (_pg: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({}),
+  withRlsTransaction: (_pg: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text: string) => ({
+    rows: (await from(/FROM public\.(\w+)/.exec(text)?.[1])) ?? [],
+  }))),
   queryJson: async (_client: unknown, text: string) => from(/FROM public\.(\w+)/.exec(text)?.[1]),
 }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: vi.fn() }))
@@ -72,9 +79,9 @@ beforeEach(() => {
   queueSend.mockResolvedValue(undefined)
   from.mockImplementation((table: string) => {
     if (table === 'apps')
-      return [{ owner_org: 'org-a', name: 'Example app' }]
+      return [{ owner_org: ORG_A, name: 'Example app' }]
     if (table === 'orgs')
-      return [{ id: 'org-a', name: 'Example org' }]
+      return [{ id: ORG_A, name: 'Example org' }]
     return []
   })
   sendTracking.mockResolvedValue(undefined)
@@ -119,30 +126,30 @@ describe('/private/events durable acceptance', () => {
   })
 
   it('returns the same accepted event ID across retries, scoped to authenticated actor and authorized org', async () => {
-    const payload = { client_event_id: clientEventId, org_id: 'org-a', user_id: 'spoofed-actor', timestamp: acceptedAt - 1000 }
+    const payload = { client_event_id: clientEventId, org_id: ORG_A, user_id: 'spoofed-actor', timestamp: acceptedAt - 1000 }
     const first = await (await request(payload)).json() as { status: string, event_id: string } as { status: string, event_id: string }
     const retry = await (await request(payload)).json() as { status: string, event_id: string }
     state.actorId = 'actor-b'
     const otherActor = await (await request(payload)).json() as { status: string, event_id: string }
     state.actorId = 'actor-a'
-    const otherOrg = await (await request({ ...payload, org_id: 'org-b' })).json() as { status: string, event_id: string }
+    const otherOrg = await (await request({ ...payload, org_id: ORG_B })).json() as { status: string, event_id: string }
     expect(retry.event_id).toBe(first.event_id)
     expect(new Set([first.event_id, otherActor.event_id, otherOrg.event_id]).size).toBe(3)
-    expect(sendTracking.mock.calls[0][1]).toMatchObject({ event_id: first.event_id, user_id: 'actor-a', groups: { organization: 'org-a' }, occurred_at: new Date(acceptedAt - 1000).toISOString() })
+    expect(sendTracking.mock.calls[0][1]).toMatchObject({ event_id: first.event_id, user_id: 'actor-a', groups: { organization: ORG_A }, occurred_at: new Date(acceptedAt - 1000).toISOString() })
   })
 
   it('supports legacy organization-as-user identity without trusting it as the actor', async () => {
-    const payload = { tracking_version: 1, user_id: 'org-a', client_event_id: clientEventId }
+    const payload = { tracking_version: 1, user_id: ORG_A, client_event_id: clientEventId }
     const first = await (await request(payload)).json() as { status: string, event_id: string } as { status: string, event_id: string }
     state.actorId = 'actor-b'
     const other = await (await request(payload)).json() as { status: string, event_id: string }
     expect(other.event_id).not.toBe(first.event_id)
-    expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.read', { orgId: 'org-a' })
+    expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.read', { orgId: ORG_A })
   })
 
   it('rejects unauthorized org scope before accepting or delivering an event', async () => {
     checkPermission.mockResolvedValue(false)
-    expect((await request({ org_id: 'forbidden-org', client_event_id: clientEventId })).status).toBe(403)
+    expect((await request({ org_id: FORBIDDEN_ORG, client_event_id: clientEventId })).status).toBe(403)
     expect(sendTracking).not.toHaveBeenCalled()
     expect(cloudlog).not.toHaveBeenCalled()
     expect(queueSend).not.toHaveBeenCalled()
@@ -166,7 +173,7 @@ describe('/private/events durable acceptance', () => {
 
   it('keeps delivery details internal and logs acceptance without sensitive payload fields', async () => {
     const response = await request({
-      org_id: 'org-a',
+      org_id: ORG_A,
       client_event_id: clientEventId,
       event: 'customer-secret@example.com',
       description: 'private-description',
@@ -185,12 +192,12 @@ describe('/private/events durable acceptance', () => {
       timestamp_source: 'server',
       duration_ms: 0,
     })
-    for (const sensitive of ['@example.com', 'jwt-secret', 'private-description', 'full-tags-secret', 'actor-a', 'org-a'])
+    for (const sensitive of ['@example.com', 'jwt-secret', 'private-description', 'full-tags-secret', 'actor-a', ORG_A])
       expect(JSON.stringify(cloudlog.mock.calls)).not.toContain(sensitive)
   })
 
   it('retains the console-only delivery path and includes the accepted ID', async () => {
-    const response = await request({ org_id: 'org-a', notifyConsole: true, client_event_id: clientEventId })
+    const response = await request({ org_id: ORG_A, notifyConsole: true, client_event_id: clientEventId })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ status: 'ok', event_id: expect.any(String) })
     expect(broadcast).toHaveBeenCalledOnce()
@@ -202,7 +209,7 @@ describe('/private/events durable acceptance', () => {
   it('maps Checkout Started to the user:checkout_started Bento event when billing can be updated', async () => {
     const response = await request({
       event: 'Checkout Started',
-      org_id: 'org-a',
+      org_id: ORG_A,
       tags: {
         product_id: 'prod_team',
         plan_name: 'Team',
@@ -215,7 +222,7 @@ describe('/private/events durable acceptance', () => {
       },
     })
     expect(response.status).toBe(200)
-    expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.update_billing', { orgId: 'org-a' })
+    expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.update_billing', { orgId: ORG_A })
     expect(sendTracking.mock.calls[0][1]).toMatchObject({
       event: 'Checkout Started',
       sentToBento: true,
@@ -223,7 +230,7 @@ describe('/private/events durable acceptance', () => {
         event: 'user:checkout_started',
         audience: 'billing',
         data: {
-          org_id: 'org-a',
+          org_id: ORG_A,
           org_name: 'Example org',
           product_id: 'prod_team',
           plan_name: 'Team',
@@ -241,7 +248,7 @@ describe('/private/events durable acceptance', () => {
 
   it('rejects Checkout Started when the caller cannot update billing', async () => {
     checkPermission.mockImplementation(async (_c, permission) => permission !== 'org.update_billing')
-    expect((await request({ event: 'Checkout Started', org_id: 'org-a' })).status).toBe(403)
+    expect((await request({ event: 'Checkout Started', org_id: ORG_A })).status).toBe(403)
     expect(queueSend).not.toHaveBeenCalled()
     expect(sendTracking).not.toHaveBeenCalled()
   })
@@ -259,7 +266,7 @@ describe('queue persistence boundary', () => {
     queueSend.mockImplementation(() => new Promise<void>((resolve) => {
       persist = resolve
     }))
-    const response = request({ event: 'onboarding-step-done', org_id: 'org-a', tags: { app_id: 'com.example.queue' } })
+    const response = request({ event: 'onboarding-step-done', org_id: ORG_A, tags: { app_id: 'com.example.queue' } })
     await vi.waitFor(() => expect(queueSend).toHaveBeenCalledOnce())
     expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'app.read', { appId: 'com.example.queue' })
     expect(from.mock.calls.map(([table]) => table)).toEqual(['apps'])
@@ -276,7 +283,7 @@ describe('queue persistence boundary', () => {
   })
 
   it.each(['CLI Command Succeeded', 'scan_started', 'App TUS done'])('keeps side effects but skips PostHog for %s', async (event) => {
-    const response = await request({ channel: 'cli-usage', event, org_id: 'org-a' })
+    const response = await request({ channel: 'cli-usage', event, org_id: ORG_A })
     expect(response.status).toBe(200)
     expect(queueSend).not.toHaveBeenCalled()
     expect(sendTracking).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ event }), { posthog: false })
@@ -287,7 +294,7 @@ describe('queue persistence boundary', () => {
 
   it.each(['missing', 'failed'])('fails closed when the queue is %s without later side effects', async (mode) => {
     queueSend.mockRejectedValue(new Error('secret queue error'))
-    const response = await request({ org_id: 'org-a', event: 'onboarding-step-done' }, mode === 'missing' ? {} : undefined)
+    const response = await request({ org_id: ORG_A, event: 'onboarding-step-done' }, mode === 'missing' ? {} : undefined)
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({ error: 'event_queue_unavailable' })
     expect(sendTracking).not.toHaveBeenCalled()
@@ -316,7 +323,7 @@ describe('queue persistence boundary', () => {
 
   it('excludes auth, raw body, Bento and caller group overrides from the provider snapshot', async () => {
     const response = await request({
-      org_id: 'org-a',
+      org_id: ORG_A,
       user_id: 'spoofed-actor',
       groups: { organization: 'forged-org' },
       bento: { secret: 'bento-secret' },
@@ -327,7 +334,7 @@ describe('queue persistence boundary', () => {
     })
     expect(response.status).toBe(200)
     const snapshot = queueSend.mock.calls[0][0]
-    expect(snapshot).toMatchObject({ source: 'private_events', payload: { distinct_id: 'actor-a', groups: { organization: 'org-a' }, tags: { keep: 'safe' } } })
+    expect(snapshot).toMatchObject({ source: 'private_events', payload: { distinct_id: 'actor-a', groups: { organization: ORG_A }, tags: { keep: 'safe' } } })
     const encoded = JSON.stringify(snapshot)
     for (const secret of ['jwt-secret', 'body-jwt', 'capgo-secret', 'bento-secret', 'key-secret', 'tag-jwt', 'nested-token', 'forged-org', 'spoofed-actor'])
       expect(encoded).not.toContain(secret)
@@ -347,7 +354,7 @@ describe('queue persistence boundary', () => {
 
   it.each([undefined, clientEventId])('preserves the original retry identity when the derived enqueue fails (client ID: %s)', async (client_event_id) => {
     queueSend.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('derived queue unavailable'))
-    const payload = { event: 'Bundle Incompatible', org_id: 'org-a', client_event_id, tags: { app_id: 'com.example.queue', channel_overwritten: true, incompatibility_accepted: true } }
+    const payload = { event: 'Bundle Incompatible', org_id: ORG_A, client_event_id, tags: { app_id: 'com.example.queue', channel_overwritten: true, incompatibility_accepted: true } }
     const response = await request(payload)
     expect(response.status).toBe(503)
     const failure = await response.json() as { error: string, message: string, moreInfo: { client_event_id: string, event_id: string, timestamp: number, primary_event_queued: boolean, derived_event_queued: boolean } }
@@ -374,14 +381,14 @@ describe('queue persistence boundary', () => {
   it('does not classify a failed channel lookup as a non-default channel', async () => {
     from.mockImplementation((table: string) => {
       if (table === 'apps')
-        return [{ owner_org: 'org-a', name: 'Example app', bundle_incompatible_alert: 'default' }]
+        return [{ owner_org: ORG_A, name: 'Example app', bundle_incompatible_alert: 'default' }]
       if (table === 'channels')
         throw new Error('channel lookup unavailable')
       return []
     })
     const response = await request({
       event: 'Bundle Incompatible',
-      org_id: 'org-a',
+      org_id: ORG_A,
       tags: { app_id: 'com.example.queue', channel: 'production', channel_overwritten: true },
     })
     expect(response.status).toBe(200)
@@ -392,16 +399,16 @@ describe('queue persistence boundary', () => {
   it('skips the incompatible-bundle email for a non-default channel', async () => {
     from.mockImplementation((table: string) => {
       if (table === 'apps')
-        return [{ owner_org: 'org-a', name: 'Example app', default_upload_channel: 'staging', bundle_incompatible_alert: 'default' }]
+        return [{ owner_org: ORG_A, name: 'Example app', default_upload_channel: 'staging', bundle_incompatible_alert: 'default' }]
       if (table === 'channels')
         return [{ default_download: false }]
       if (table === 'orgs')
-        return [{ id: 'org-a', name: 'Example org' }]
+        return [{ id: ORG_A, name: 'Example org' }]
       return []
     })
     const response = await request({
       event: 'Bundle Incompatible',
-      org_id: 'org-a',
+      org_id: ORG_A,
       tags: { app_id: 'com.example.queue', channel: 'staging', channel_overwritten: true, version_new_name: '1.2.0', version_old_name: '1.1.0' },
     })
     expect(response.status).toBe(200)
@@ -413,16 +420,16 @@ describe('queue persistence boundary', () => {
   it('still emails the incompatible-bundle warning for the default channel and for every channel when opted in', async () => {
     from.mockImplementation((table: string) => {
       if (table === 'apps')
-        return [{ owner_org: 'org-a', name: 'Example app', default_upload_channel: 'staging', bundle_incompatible_alert: 'default' }]
+        return [{ owner_org: ORG_A, name: 'Example app', default_upload_channel: 'staging', bundle_incompatible_alert: 'default' }]
       if (table === 'channels')
         return [{ default_download: true }]
       if (table === 'orgs')
-        return [{ id: 'org-a', name: 'Example org' }]
+        return [{ id: ORG_A, name: 'Example org' }]
       return []
     })
     const onDefault = await request({
       event: 'Bundle Incompatible',
-      org_id: 'org-a',
+      org_id: ORG_A,
       tags: { app_id: 'com.example.queue', source: 'promotion', channel: 'production', channel_overwritten: true, version_new_name: '1.2.0', version_old_name: '1.1.0' },
     })
     expect(onDefault.status).toBe(200)
@@ -430,16 +437,16 @@ describe('queue persistence boundary', () => {
 
     from.mockImplementation((table: string) => {
       if (table === 'apps')
-        return [{ owner_org: 'org-a', name: 'Example app', default_upload_channel: 'staging', bundle_incompatible_alert: 'all' }]
+        return [{ owner_org: ORG_A, name: 'Example app', default_upload_channel: 'staging', bundle_incompatible_alert: 'all' }]
       if (table === 'channels')
         return [{ default_download: false }]
       if (table === 'orgs')
-        return [{ id: 'org-a', name: 'Example org' }]
+        return [{ id: ORG_A, name: 'Example org' }]
       return []
     })
     const onAll = await request({
       event: 'Bundle Incompatible',
-      org_id: 'org-a',
+      org_id: ORG_A,
       client_event_id: '131c6527-7d90-442d-9abd-17f442067e21',
       tags: { app_id: 'com.example.queue', channel: 'staging', channel_overwritten: true, version_new_name: '1.2.0', version_old_name: '1.1.0' },
     })
@@ -450,7 +457,7 @@ describe('queue persistence boundary', () => {
   it('suppresses promotion mail when the destination strategy protects the previous native version', async () => {
     from.mockImplementation((table: string) => {
       if (table === 'apps')
-        return [{ owner_org: 'org-a', name: 'Example', bundle_incompatible_alert: 'default' }]
+        return [{ owner_org: ORG_A, name: 'Example', bundle_incompatible_alert: 'default' }]
       if (table === 'channels')
         return [{ default_download: true, disable_auto_update: 'version_number' }]
       if (table === 'app_versions')
@@ -459,7 +466,7 @@ describe('queue persistence boundary', () => {
     })
     const response = await request({
       event: 'Bundle Incompatible',
-      org_id: 'org-a',
+      org_id: ORG_A,
       tags: { source: 'promotion', app_id: 'com.example.queue', channel: 'production', channel_overwritten: true, version_new_name: '2.1.0', version_old_name: '1.1.0' },
     })
     expect(response.status).toBe(200)
@@ -468,7 +475,7 @@ describe('queue persistence boundary', () => {
   })
 
   it('queues the existing derived email outcome with stable identity and the same frozen time', async () => {
-    const payload = { event: 'Bundle Incompatible', org_id: 'org-a', client_event_id: clientEventId, tags: { app_id: 'com.example.queue', channel_overwritten: true, incompatibility_accepted: true } }
+    const payload = { event: 'Bundle Incompatible', org_id: ORG_A, client_event_id: clientEventId, tags: { app_id: 'com.example.queue', channel_overwritten: true, incompatibility_accepted: true } }
     expect((await request(payload)).status).toBe(200)
     expect(queueSend).toHaveBeenCalledTimes(2)
     const first = queueSend.mock.calls[0][0]

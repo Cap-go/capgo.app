@@ -13,6 +13,9 @@ ios/App/App/GoogleService-Info.plist
 android/app/google-services.json
 android/google-play-key.json
 
+# Reylo query analysis cache
+reylo/.cache
+
 # Supabase
 supabase/.branches
 supabase/.temp
@@ -29,6 +32,7 @@ fastlane/metadata/review_information/phone_number.txt
 .capgo_key
 .capgo_key.pub
 .wrangler
+.cloudflare
 
 
 test-results

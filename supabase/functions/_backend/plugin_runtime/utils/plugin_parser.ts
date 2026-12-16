@@ -84,7 +84,7 @@ export function parsePluginBody<T extends AppInfos | DeviceLink | AppStats>(c: C
   return parseResult.data
 }
 
-export function convertQueryToBody(query: Record<string, string>): DeviceLink {
+export function convertQueryToBody(query: Record<string, string | undefined>): DeviceLink {
   if (!Object.keys(query).length) {
     return {} as DeviceLink
   }
@@ -109,5 +109,5 @@ export function convertQueryToBody(query: Record<string, string>): DeviceLink {
     version_os: query.version_os,
     key_id: query.key_id,
   }
-  return body
+  return body as DeviceLink
 }

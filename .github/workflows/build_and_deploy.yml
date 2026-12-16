@@ -150,6 +150,9 @@ jobs:
         env:
           # Each secret is gated on its own env, so a missing PROD secret never falls back to ALPHA.
           DATABASE_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.DATABASE_URL_PROD) || (env.SUPA_ENV == 'ALPHA' && secrets.DATABASE_URL_ALPHA) || '' }}
+          # Set only during the Supabase -> PlanetScale replication window: migrations go to
+          # PlanetScale first, then Supabase, then the subscription is refreshed. Unset = Supabase only.
+          PLANETSCALE_DB_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.PLANETSCALE_DB_URL_PROD) || '' }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Secret DATABASE_URL_$SUPA_ENV isn't configured"
@@ -164,7 +167,8 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
         # The only Supabase Edge Function left is `triggers`: the QueueDispatcher still wakes
         # queue consumers there. Everything else runs on the Cloudflare Workers.
-        # --use-api bundles server-side: Docker bundling pulled edge-runtime (~20s) and ran serially.
+        # --use-api bundles server-side (faster than Docker bundling), but caps raw source uploads
+        # at 5 MB; pre-bundling local TS + Reylo into one minified entrypoint keeps the upload ~1.2 MB.
         run: |
           set -euo pipefail
           FUNCTIONS=($(bun scripts/supabase-cloud-functions.ts list))
@@ -172,7 +176,10 @@ jobs:
             echo "Capgo cloud function allowlist is empty; refusing to deploy all functions" >&2
             exit 1
           fi
-          supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+          bun scripts/bundle-supabase-edge-functions.ts --out "$STAGE_DIR" "${FUNCTIONS[@]}"
+          supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --workdir "$STAGE_DIR" --jobs "${#FUNCTIONS[@]}" "${FUNCTIONS[@]}"
           # Remove Capgo-cloud-only functions that are no longer allowlisted.
           # Self-host installs are unaffected (they deploy every local function).
           # Delete only the ones still deployed: one call per skipped function cost ~19s.
@@ -300,6 +307,8 @@ jobs:
       contents: read
     outputs:
       native_build_needed: ${{ steps.release_check.outputs.native_build_needed }}
+      min_update_version: ${{ steps.release_check.outputs.min_update_version }}
+      set_metadata_strategy: ${{ steps.release_check.outputs.set_metadata_strategy }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -330,28 +339,12 @@ jobs:
             id: release_check
             env:
               CAPGO_TOKEN: ${{ secrets.CAPGO_TOKEN }}
-            run: |
-              set +e
-              bunx @capgo/cli@latest build needed --channel "${{ env.CHANNEL }}"
-              exit_code=$?
-              set -e
-              if [ "$exit_code" -eq 0 ]; then
-                echo "native_build_needed=false" >> "$GITHUB_OUTPUT"
-                echo "Release type: OTA"
-              elif [ "$exit_code" -eq 1 ]; then
-                echo "native_build_needed=true" >> "$GITHUB_OUTPUT"
-                echo "Release type: native"
-              else
-                echo "build needed check failed with exit code $exit_code"
-                exit "$exit_code"
-              fi
+            run: bun scripts/native-release.ts deploy "${{ env.CHANNEL }}"
           - name: Build
             run: bun run ${{ env.ENV == 'prod' && 'build' || 'build:dev' }}
             env:
               VITE_VAPID_KEY: ${{ secrets.VITE_VAPID_KEY }}
               VITE_FIREBASE_CONFIG: ${{ secrets.VITE_FIREBASE_CONFIG }}
-              # Prod only, empty until the auth cutover (docs/gotrue-cloudflare.md).
-              VITE_AUTH_SIGNING_KEY_ID: ${{ env.ENV == 'prod' && vars.VITE_AUTH_SIGNING_KEY_ID || '' }}
       - name: Upload web build
         uses: actions/upload-artifact@v6
         with:
@@ -438,9 +431,26 @@ jobs:
           - name: Deploy OTA bundle to Capgo
             # --send-update-notification wakes installed apps with a silent push so they
             # download this bundle in the background instead of waiting for the next launch.
-            run: bunx @capgo/cli@latest bundle upload --channel ${{ env.CHANNEL }} --delta --send-update-notification
+            # --min-update-version keeps this bundle away from store binaries that lack its native
+            # code. The channel must compare it (`metadata`) instead of the major version.
+            # On the switch, the live bundle has no minimum and `metadata` blocks it for everyone, so
+            # upload first. Only a native change switches first: the major gate would let it through.
+            run: |
+              use_metadata_strategy() {
+                bunx @capgo/cli@latest channel set "$CHANNEL" --disable-auto-update metadata
+              }
+              if [ "$SET_METADATA_STRATEGY" = "true" ] && [ "$NATIVE_BUILD_NEEDED" = "true" ]; then
+                use_metadata_strategy
+              fi
+              bunx @capgo/cli@latest bundle upload --channel "$CHANNEL" --min-update-version "$MIN_UPDATE_VERSION" --delta --send-update-notification
+              if [ "$SET_METADATA_STRATEGY" = "true" ] && [ "$NATIVE_BUILD_NEEDED" != "true" ]; then
+                use_metadata_strategy
+              fi
             env:
               CAPGO_TOKEN: ${{ secrets.CAPGO_TOKEN }}
+              MIN_UPDATE_VERSION: ${{ needs.build_webapp.outputs.min_update_version }}
+              NATIVE_BUILD_NEEDED: ${{ needs.build_webapp.outputs.native_build_needed }}
+              SET_METADATA_STRATEGY: ${{ needs.build_webapp.outputs.set_metadata_strategy }}
       - name: Create GitHub release
         id: create_release
         uses: softprops/action-gh-release@v2
@@ -473,6 +483,9 @@ jobs:
           ref: ${{ needs.changes.outputs.deploy_sha }}
           # Only the target commit: a full blobless history cost a few seconds per job.
           fetch-depth: 1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - name: Setup bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -495,7 +508,7 @@ jobs:
             echo "::error::BOAT_API_KEY is not set; the cloud terminal cannot start sandboxes without it."
             exit 1
           fi
-          printf '%s' "$BOAT_API_KEY" | bunx wrangler secret put BOAT_API_KEY --config cloudflare_workers/terminal/wrangler.jsonc --env prod
+          printf '%s' "$BOAT_API_KEY" | bunx wrangler secret put BOAT_API_KEY --name capgo_terminal-prod
       - name: Deploy CF Worker Terminal
         run: bun run deploy:cloudflare:terminal:prod
         env:
@@ -548,6 +561,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CHANGELOG_GITHUB_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+      # Hosted MCP on mcp.capgo.app. Deployed after the API, which it calls through its API binding.
+      - name: Deploy CF Worker MCP
+        if: ${{ env.ENV == 'prod' }}
+        run: bun run deploy:cloudflare:mcp:prod
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Retire removed CF Workers
         if: ${{ env.ENV == 'prod' }}
         run: bun scripts/retire-cloudflare-workers.ts
@@ -597,6 +617,9 @@ jobs:
           ref: ${{ needs.changes.outputs.deploy_sha }}
           # Only the target commit: a full blobless history cost a few seconds per job.
           fetch-depth: 1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
       - name: Setup bun
         uses: oven-sh/setup-bun@v2
         with:

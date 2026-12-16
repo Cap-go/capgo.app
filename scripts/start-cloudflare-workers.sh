@@ -58,7 +58,11 @@ else
   echo -e "${YELLOW}Warning: ${BASE_ENV_FILE} not found - starting with empty base env${NC}"
 fi
 
-SUPA_ENV="$(run_supabase_status_env || true)"
+if [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_DB_URL:-}" ] && [ -n "${MAIN_SUPABASE_DB_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ] && [ -n "${SUPABASE_ANON_KEY:-}" ]; then
+  SUPA_ENV=""
+else
+  SUPA_ENV="$(run_supabase_status_env || true)"
+fi
 SUPABASE_URL_FROM_STATUS="$(get_supabase_status_var 'API_URL')"
 SUPABASE_DB_URL_FROM_STATUS="$(get_supabase_status_var 'DB_URL')"
 # Supabase CLI has historically emitted either SERVICE_ROLE_KEY/ANON_KEY or SECRET_KEY/PUBLISHABLE_KEY.
@@ -193,7 +197,7 @@ done
 # One Wrangler multi-config runtime owns the shared local SQLite storage. Two
 # loopback proxies retain the plugin/files ports without opening that storage.
 echo -e "${GREEN}Starting API, Plugin and Files workers in one local runtime...${NC}"
-bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${ROOT_DIR}" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" "${CLOUDFLARE_S3_PORT}" &
+bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" "${CLOUDFLARE_S3_PORT}" &
 WORKERS_PID=$!
 
 # The QueueDispatcher Durable Object is the only thing that drains the queue

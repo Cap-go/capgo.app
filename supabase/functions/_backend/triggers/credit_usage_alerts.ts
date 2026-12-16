@@ -3,7 +3,7 @@ import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifToOrgMembers } from '../utils/org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 
 interface CreditUsageAlertPayload {
@@ -56,7 +56,7 @@ app.post('/', middlewareAPISecret, async (c) => {
   }
 
   const pgClient = await getPgClient(c, true)
-  const drizzleClient = getDrizzleClient(pgClient)
+  const pgDb = getPgExecutor(pgClient)
 
   try {
     const sent = await sendNotifToOrgMembers(
@@ -67,7 +67,7 @@ app.post('/', middlewareAPISecret, async (c) => {
       orgId,
       uniqId,
       '0 0 1 * *',
-      drizzleClient,
+      pgDb,
     )
 
     if (sent) {

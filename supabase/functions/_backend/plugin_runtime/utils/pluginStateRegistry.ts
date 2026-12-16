@@ -30,7 +30,7 @@ export function isPluginStateMiss(error: unknown): error is Error {
 /**
  * The plugin queries of pg.ts that a KV plugin state session answers
  * (pluginState.ts). A request served from the plugin state binds its session
- * to the Drizzle client it hands the endpoint code; every pg.ts query called
+ * to the pg executor it hands the endpoint code; every pg.ts query called
  * with that client is answered by the session instead of Postgres. Kept apart
  * from pluginState.ts so pg.ts can import it without an import cycle.
  */

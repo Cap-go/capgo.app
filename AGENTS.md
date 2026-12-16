@@ -73,7 +73,7 @@ in the snippet; never reopen PostgREST to `anon`.
 
 ### Where this is enforced
 
-- CI job: **`CRITICAL — Published CLI / do not break old CLI`**
+- CI check: **`CRITICAL — Published CLI contract against PR schema`** (runs inside `test_cloudflare` shard 1/2 when backend tests run, or in standalone `cli_capgo_integration` for CLI-only changes)
 - Tests: `tests/published-cli-rpc-contract.test.ts` (live contract; do not invert)
 - Helpers: `scripts/published-cli-contract.ts` (parses `.rpc('...')` from the last `cli-*` tag)
 
@@ -82,6 +82,23 @@ Org-perm / invite **oracle** RPCs (`invite_user_to_org_rbac`, `get_org_perm_for_
 `tests/security-oracle-rpc-hardening.test.ts`. That is separate from the published
 CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
+
+## MUST NOT: bump the Capgo major for a native change
+
+A plugin update or a new store build is a normal minor release. CI bumps the
+Capgo major only when the Capacitor major changes, or for a commit marked
+breaking on purpose (next section).
+
+Old store builds stay safe through each bundle's `min_update_version`, which
+`scripts/native-release.ts` sets when it finds a native change. The `production`
+and `dev` channels compare it (`--disable-auto-update metadata`). You MUST NOT set
+them back to `major`, or remove `--min-update-version` from the OTA upload: phones
+could then install a bundle that needs native code they do not have.
+
+`capgo build needed` decides what a native change is, for us and for customers. It
+compares each plugin's `native_fingerprint` (all its native files), so a plugin
+release without native changes needs no store build. Fix a wrong answer there, not
+with an exception in our workflows.
 
 ## MUST NOT: ship an architecture change outside a major version
 
@@ -121,7 +138,8 @@ You MUST NOT remove the `ctx.abort()` reset or `scope.settle()` in
 `cloudflare_workers/api/queue_do.ts`, add an alarm without a stop condition, or
 leave a timer, socket or unawaited promise in a DO that is not reset (the single
 always-on `QueueDispatcher` loop is the only exception). Emergency
-stop for a queue: delete its row in `public.queue_do_targets`.
+stop: remove the `QUEUE_DISPATCHER` binding and deploy (see the Emergency stop
+section of docs/durable-objects.md).
 
 ### Plugin endpoint security triage (HARD RULE)
 
@@ -200,13 +218,15 @@ backfill code, design for this scale:
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
   removed in Capgo 25 (`20261208100000_drop_pg_net_major`); do not add it back.
-  The dispatcher still calls the consumers at `<db_url>/functions/v1/triggers/...`,
-  so `triggers` is the one Supabase Edge Function left (Capgo Cloud deploys only
-  it; the compose stack's proxy sends that path to the Workers). Locally and in
+  Outside prod and local, the dispatcher still calls the non-queue wakeups at
+  `<db_url>/functions/v1/triggers/...` (prod and local set `QUEUE_DO_ROUTING=on`
+  and send them to the API worker itself through `API_SELF`), so `triggers` is
+  the one Supabase Edge Function left (Capgo Cloud deploys only it; the compose
+  stack's proxy sends that path to the Workers). Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Queues listed in
-  `public.queue_do_targets` run on the Queue DOs instead of `/sync`; read
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Every pgmq queue runs on
+  the Queue DOs (there is no `/sync` consumer); read
   [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and
@@ -391,7 +411,7 @@ indexed parent that provides the app or org scope.
   (`src/services/consoleClient.ts`). Its `from`/`rpc`, storage, realtime and
   `functions.invoke` calls go to `/private/console/*`
   (`supabase/functions/_backend/private/console_data.ts`). Table and RPC calls
-  are compiled to SQL and run through Drizzle on the primary database as the
+  are compiled to SQL and run through the standalone Drizzle PostgreSQL driver on the primary database as the
   caller's Postgres role with `row_security` on, so RLS still applies.
   Authenticated queries set the verified JWT claims. The pre-login
   `is_not_deleted` probe runs as `anon` with no claims.
@@ -470,6 +490,15 @@ When backend code uses the plugin read-path (`/updates`, `/stats`, `/channel_sel
 - Those endpoints must not call the primary Supabase/Postgres database in-request or through `backgroundTask()` side effects unless there is no other practical option.
 - Background work is not an exception: do not enqueue primary-DB RPCs, writes, or lookups from these plugin endpoints just because the response is returned first.
 - If an unavoidable primary write remains for one of these endpoints, keep it minimal, document the reason inline, and treat it as an exception that requires extra review.
+
+### Replication window: additive-only migrations (HARD RULE while active)
+
+While Supabase replicates to PlanetScale (`"active": true` in `supabase/replication-window.json`), each release pushes migrations to PlanetScale first, then Supabase, then adds the tables it created to the `capgo_ps_pub` publication (an explicit table list) and refreshes the subscription. Logical replication doesn't carry DDL, so during that window:
+
+- Migrations are **additive only**: add tables, columns, indexes, functions, policies, enum values.
+- **No** `DROP TABLE` / `DROP COLUMN`, `RENAME` of a table or column, `SET SCHEMA`, `ALTER COLUMN ... TYPE` or enum `RENAME VALUE`: contract changes wait for the switch.
+- **No data changes** in migrations (`INSERT` / `UPDATE` / `DELETE` / `MERGE` / `TRUNCATE` / `COPY` / `CREATE TABLE AS`, and `pgmq.create()`, which inserts into `pgmq.meta`), including inside `DO` blocks: they would run on both databases and replication would apply them again (duplicate keys stop the subscription). Run them once on Supabase instead.
+- CI (`scripts/check-replication-window-migrations.ts`) enforces this on every migration newer than `checkAfter`. Details, the escape-hatch annotation and the subscription-owner requirement: [docs/operations/planetscale-replication-window.md](docs/operations/planetscale-replication-window.md).
 
 
 ## CLI Minimum Version

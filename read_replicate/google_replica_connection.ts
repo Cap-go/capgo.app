@@ -1,4 +1,4 @@
-import type { ClientConfig } from 'pg'
+import type { ClientConfig } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import {
   buildPostgresUrl,
   connectionConfig,

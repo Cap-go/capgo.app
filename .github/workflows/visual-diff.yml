@@ -114,7 +114,10 @@ jobs:
 
       - name: Install Playwright browser
         # scripts/visual-diff.ts launches headless with no `channel`, so only the headless shell is used.
-        run: bunx playwright install --with-deps --only-shell chromium
+        run: |
+          # Match the E2E runners. Chromium only needs Ubuntu packages, and the Microsoft feeds can return 403.
+          sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          bunx playwright install --with-deps --only-shell chromium
 
       - name: Install Supabase CLI
         uses: supabase/setup-cli@v2

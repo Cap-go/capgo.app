@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconX from '~/icons/x.svg?component'
 
 const props = defineProps<{
   options: string[]
@@ -130,7 +131,7 @@ function clearSelection() {
           :data-test="`device-bundle-filter-remove-${name}`"
           @click="toggleBundle(name)"
         >
-          ×
+          <IconX class="size-3.5" />
         </button>
       </span>
     </div>

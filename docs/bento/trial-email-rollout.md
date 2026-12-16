@@ -104,10 +104,10 @@ escaping. They do not send messages or exercise Bento's scheduler.
 ## Card-expiry coverage
 
 `customer.source.expiring` only covers legacy Sources, and
-[Stripe documents that it excludes PaymentMethod API cards](https://docs.stripe.com/api/events/types#event_types-customer.source.expiring),
-so `org:card_expiring` never reached Bento. The daily `cron_sync_sub` run now
-checks the card Stripe charges for each paid, non-Enterprise subscription
-(`supabase/functions/_backend/utils/card_expiry.ts`) and emits
-`org:card_expiring` once per card and step. `event.details.expiry_offset` is
-30, 20, 10, 5, 1, or 0 (expired in the last 7 days), so the Dunning workflow
-must route on it with no delays, one email per step.
+[Stripe documents that it excludes PaymentMethod API cards](https://docs.stripe.com/api/events/types#event_types-customer.source.expiring).
+The daily `cron_sync_sub` run also checks the charged PaymentMethod card
+(`supabase/functions/_backend/utils/card_expiry_dunning.ts`) and emits
+`org:card_expiring` once per card and step. `event.details.dunning_day` is 30,
+20, 10, 5, or 1, so the Dunning workflow must route on it with no delays, one
+email per step. Enterprise plans get neither card-expiry nor failed-payment
+emails. `billing_url` opens the console card form (`action=update_card`).

@@ -3,7 +3,7 @@ import type { WatchStopHandle } from 'vue'
 import type { DialogV2Button } from '~/stores/dialogv2'
 import { computed, nextTick, onMounted, onUnmounted, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconClose from '~icons/lucide/x'
+import IconClose from '~/icons/x.svg?component'
 import { useDialogV2Store } from '~/stores/dialogv2'
 
 const dialogStore = useDialogV2Store()
@@ -296,7 +296,7 @@ onUnmounted(() => {
                   :aria-busy="isButtonPending(button) || undefined"
                   @click="handleButtonClick(button, $event)"
                 >
-                  <span v-if="isButtonPending(button)" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+                  <Spinner v-if="isButtonPending(button)" inline class="size-4" aria-hidden="true" />
                   {{ button.text }}
                 </button>
 

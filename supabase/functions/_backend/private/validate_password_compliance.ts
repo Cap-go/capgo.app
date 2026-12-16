@@ -1,30 +1,34 @@
 import type { Context } from 'hono'
+import type { PostgresClient } from 'reylo'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { z } from 'zod'
+import type { RlsPrincipal } from '../utils/pg_rls.ts'
+import type { orgsRef } from '../utils/shared_queries/billing.generated.ts'
 import { Hono } from 'hono/tiny'
-import { safeParseSchema } from '../utils/schema_validation.ts'
+import { z } from 'zod'
+import { collectConsoleWebOrigins } from '../utils/console_web_origins.ts'
+import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, quickError, simpleError, simpleRateLimit, useCors } from '../utils/hono.ts'
+import { getClaimsFromJWT } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
-import { clearFailedAccountAuth, isAccountRateLimited, isIPRateLimited, recordFailedAccountAuth, recordFailedAuth } from '../utils/rate_limit.ts'
-import { buildRateLimitInfo } from '../utils/rateLimitInfo.ts'
-import type { RlsPrincipal } from '../utils/pg_rls.ts'
-import { getClaimsFromJWT } from '../utils/hono_jwt.ts'
-import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { withRlsTransaction } from '../utils/pg_rls.ts'
-import { collectConsoleWebOrigins } from '../utils/console_web_origins.ts'
+import { clearFailedAccountAuth, isAccountRateLimited, isIPRateLimited, recordFailedAccountAuth, recordFailedAuth } from '../utils/rate_limit.ts'
+import { buildRateLimitInfo } from '../utils/rateLimitInfo.ts'
+import { safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv } from '../utils/utils.ts'
+import {
+  checkRbacPermissionNoPasswordPolicy,
+  getPasswordPolicyHash,
+  upsertUserPasswordCompliance,
+} from './auth_queries.generated.ts'
+import { orgById } from './identity_queries.ts'
 
 interface ValidatePasswordCompliance {
   email: string
   password: string
   org_id: string
   captcha_token?: string
-}
-
-interface QueryClient {
-  query: <R extends Record<string, unknown> = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<{ rows: R[] }>
 }
 
 interface OrgReadAccessResult {
@@ -104,17 +108,17 @@ const bodySchema = z.object({
  * `client` must already run as that user (see withRlsTransaction).
  */
 export async function checkOrgReadAccess(
-  client: QueryClient,
+  client: PostgresClient,
   orgId: string,
   requestId: string,
 ): Promise<OrgReadAccessResult> {
   let data: boolean | null | undefined
   try {
-    const { rows } = await client.query<{ allowed: boolean | null }>(
-      'SELECT public.rbac_check_permission_no_password_policy(p_permission_key => $1, p_org_id => $2) AS allowed',
-      ['org.read', orgId],
-    )
-    data = rows[0]?.allowed
+    const { allowed } = await checkRbacPermissionNoPasswordPolicy.run(client, {
+      permissionKey: 'org.read',
+      orgId,
+    })
+    data = allowed
   }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -210,11 +214,10 @@ app.post('/', async (c) => {
     // IMPORTANT: do not read as the user here. org reads enforce password-policy
     // compliance, creating a circular dependency for users who are non-compliant
     // (this endpoint is their remediation path).
-    let org: { id: string, password_policy_config: unknown } | undefined
+    let org: orgsRef.Row | null = null
     let orgError: string | undefined
     try {
-      const orgResult = await pg.query<{ id: string, password_policy_config: unknown }>('SELECT id, password_policy_config FROM public.orgs WHERE id = $1', [body.org_id])
-      org = orgResult.rows[0]
+      org = (await orgById(body.org_id).run(pg))[0] ?? null
     }
     catch (error) {
       orgError = error instanceof Error ? error.message : String(error)
@@ -260,11 +263,10 @@ app.post('/', async (c) => {
     let hashError: string | undefined
     try {
       policyHash = await withRlsTransaction(pg, userPrincipal!, async (client) => {
-        const { rows } = await client.query<{ policy_hash: string | null }>(
-          'SELECT public.get_password_policy_hash(policy_config => $1::jsonb) AS policy_hash',
-          [JSON.stringify(org.password_policy_config)],
-        )
-        return rows[0]?.policy_hash ?? null
+        const { policy_hash } = await getPasswordPolicyHash.run(client, {
+          policyConfig: org.password_policy_config,
+        })
+        return policy_hash ?? null
       })
     }
     catch (error) {
@@ -279,15 +281,13 @@ app.post('/', async (c) => {
     // Upsert the compliance record (connection role bypasses RLS)
     try {
       const now = new Date().toISOString()
-      await pg.query(
-        `INSERT INTO public.user_password_compliance (user_id, org_id, policy_hash, validated_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (user_id, org_id) DO UPDATE SET
-          policy_hash = EXCLUDED.policy_hash,
-          validated_at = EXCLUDED.validated_at,
-          updated_at = EXCLUDED.updated_at`,
-        [userId, body.org_id, policyHash, now, now],
-      )
+      await upsertUserPasswordCompliance.run(pg, {
+        userId,
+        orgId: body.org_id,
+        policyHash,
+        validatedAt: now,
+        updatedAt: now,
+      })
     }
     catch (error) {
       const upsertError = error instanceof Error ? error.message : String(error)

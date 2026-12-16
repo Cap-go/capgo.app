@@ -3,9 +3,9 @@ import type { TableColumn } from '~/components/comp_def'
 import type { SimulatorSummary } from '~/services/simulatorSessions'
 import { computed, h, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconOpen from '~icons/heroicons/arrow-top-right-on-square'
-import IconStop from '~icons/heroicons/stop-circle'
 import DataTable from '~/components/DataTable.vue'
+import IconOpen from '~/icons/external-link.svg?component'
+import IconStop from '~/icons/stop-circle.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import { formatSimulatorDuration } from '~/services/simulatorSessions'
 
@@ -138,5 +138,9 @@ const columns = ref<TableColumn<SimulatorRow>[]>([
     :empty-description="t('simulator-empty')"
     @reload="emit('reload')"
     @reset="emit('reload')"
-  />
+  >
+    <template #toolbar-actions>
+      <slot name="toolbar-actions" />
+    </template>
+  </DataTable>
 </template>

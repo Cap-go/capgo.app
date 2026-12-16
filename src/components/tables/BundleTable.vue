@@ -11,9 +11,9 @@ import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconSettings from '~icons/heroicons/cog-8-tooth'
-import IconTrash from '~icons/heroicons/trash'
 import BundleChannelsPopover from '~/components/tables/BundleChannelsPopover.vue'
+import IconSettings from '~/icons/settings.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { fetchLinkedChannelsForVersion, formatBundleListChannels, formatLinkedChannel, mergeBundleListChannels, unlinkLinkedChannels } from '~/services/bundleLinkedChannels'
 import { findChannelsWithoutPromotionPermission, formatChannelPromotionTargets } from '~/services/channelPromotion'
@@ -408,6 +408,7 @@ columns.value = [
     mobile: true,
     sortable: true,
     head: true,
+    to: (elem: Element) => (elem.deleted ? null : `/app/${props.appId}/bundle/${elem.id}`),
     onClick: (elem: Element) => openOne(elem),
   },
   {
@@ -463,6 +464,7 @@ columns.value = [
       {
         icon: IconSettings,
         title: () => t('settings'),
+        to: (elem: Element) => (elem.deleted ? null : `/app/${props.appId}/bundle/${elem.id}`),
         onClick: (elem: Element) => openOne(elem),
       },
       {
@@ -689,6 +691,7 @@ watch(props, async () => {
         :total="total"
         :offset="offset"
         :show-add="!isMobile"
+        :add-to="`/app/${encodeURIComponent(props.appId)}/bundles/new`"
         :element-list="elements"
         filter-text="Filters"
         mass-select

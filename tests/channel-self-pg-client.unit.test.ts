@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const getPgClientMock = vi.fn(() => ({ client: 'pg' }))
-const getDrizzleClientMock = vi.fn(() => ({}))
+const getPgExecutorMock = vi.fn(() => ({}))
 const deleteChannelDevicePgMock = vi.fn(() => Promise.resolve(true))
 const getAppOwnerPostgresMock = vi.fn()
 const getChannelByIdPgMock = vi.fn()
@@ -50,7 +50,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   getChannelDeviceOverridePg: getChannelDeviceOverridePgMock,
   getChannelsPg: getChannelsPgMock,
   getCompatibleChannelsPg: getCompatibleChannelsPgMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getMainChannelsPg: vi.fn(),
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),

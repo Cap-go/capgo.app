@@ -1,32 +1,21 @@
-import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
+import type { Database } from 'tinbase'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
-// 20261208100000_drop_pg_net_major (Capgo 25) removes the pg_net path for good:
-// every wakeup goes to the outbox, whatever 20261130151526_restore_pg_net and
-// 20261201160600_restore_edge_queue_wakeups left in http_dispatch_targets.
-const DROP_VERSION = '20261208100000'
-
+// Since Capgo 25 (20261208100000_drop_pg_net_major) every wakeup goes to the outbox:
+// no pg_net path, no routing table.
 describe('drop_pg_net_major migration', () => {
   let database: Database
 
   beforeAll(async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    const drop = project.migrations.find(migration => migration.name.startsWith(DROP_VERSION))
-    if (!drop)
-      throw new Error(`migration ${DROP_VERSION} not found`)
-    database = await Database.create(await createPgliteEngine())
-    // Stop just before the drop: a 24.x install, routed to pg_net (no '*').
-    await database.runMigrations(project.migrations.filter(migration => migration.name < drop.name))
-    await database.exec(`DELETE FROM public.http_dispatch_targets`)
-    await database.runMigrations([drop])
+    database = (await createMigratedPgliteDatabase()).database
   }, 300_000)
 
   afterAll(async () => {
     await database?.close?.()
   })
 
-  it('sends a wakeup to the outbox even though nothing was routed before', async () => {
+  it('sends a wakeup to the outbox', async () => {
     await database.exec(`TRUNCATE public.http_dispatch_outbox`)
     await database.exec(`
       SELECT public.http_dispatch_post(

@@ -15,6 +15,7 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   help?: string
   prefixIcon?: Component
+  prefixIconClass?: string
   disabled?: boolean
   /** Validation errors for this field; shown according to `validationVisibility`. */
   errors?: string[] | string | null
@@ -90,14 +91,18 @@ function onBlur(event: FocusEvent) {
         :class="labelClass"
       >{{ label }}</label>
       <div
-        class="flex items-center w-full px-3 py-2 text-base border border-gray-300 rounded-lg shadow focus-within:ring-1 focus-within:ring-blue-500! focus-within:border-blue-500! dark:bg-transparent dark:border-gray-600"
+        class="group/field flex items-center w-full px-3 py-2 text-base border border-gray-300 rounded-lg shadow focus-within:ring-1 focus-within:ring-blue-500! focus-within:border-blue-500! dark:bg-transparent dark:border-gray-600"
         :class="[
           innerClass,
           showErrors ? 'border-red-500 ring-1 ring-red-500 dark:border-red-500 dark:ring-red-500' : '',
           disabled ? 'cursor-not-allowed bg-neutral-100 dark:bg-neutral-800/5' : '',
         ]"
       >
-        <span v-if="prefixIcon" class="flex items-center -ml-1 mr-2 text-base h-[1em] w-[1em] shrink-0 [&>svg]:w-full text-neutral-600 dark:text-neutral-300">
+        <span
+          v-if="prefixIcon"
+          class="flex items-center -ml-1 mr-2 text-base shrink-0 text-neutral-600 dark:text-neutral-300"
+          :class="prefixIconClass ?? 'h-[1em] w-[1em] [&>svg]:w-full'"
+        >
           <component :is="prefixIcon" aria-hidden="true" />
         </span>
         <span v-if="$slots.prefix" class="mr-1 text-neutral-600 dark:text-neutral-300">

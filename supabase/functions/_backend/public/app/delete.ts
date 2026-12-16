@@ -2,66 +2,18 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import type { Database } from '../../utils/supabase.types.ts'
-import { listStorageObjects, removeStorageObjects } from '../../utils/bundle_storage.ts'
 import { BRES, simpleError } from '../../utils/hono.ts'
-import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
+import { cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJsonOne, withRlsTransaction } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { getAppOwnerOrg } from '../../utils/shared_queries/lookups.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { deleteAppByAppId } from '../app_queries.generated.ts'
 import { expireSimulatorSessions } from '../build/concurrency.ts'
 
-const STORAGE_LIST_PAGE_SIZE = 100
-const STORAGE_REMOVE_BATCH_SIZE = 1000
-const STORAGE_MAX_FOLDER_DEPTH = 5
-
-// Supabase Storage's folder listing is paginated and not recursive.
-async function listSupabaseStorageFiles(
-  c: Context<MiddlewareKeyVariables>,
-  bucket: string,
-  prefix: string,
-  depth = 0,
-): Promise<string[]> {
-  const paths: string[] = []
-  for (let offset = 0; ; offset += STORAGE_LIST_PAGE_SIZE) {
-    const entries = await listStorageObjects(c, bucket, prefix, { limit: STORAGE_LIST_PAGE_SIZE, offset })
-    for (const entry of entries) {
-      const path = `${prefix}/${entry.name}`
-      // Folders are returned as placeholder entries without an id.
-      if (entry.id === null) {
-        if (depth < STORAGE_MAX_FOLDER_DEPTH)
-          paths.push(...await listSupabaseStorageFiles(c, bucket, path, depth + 1))
-      }
-      else {
-        paths.push(path)
-      }
-    }
-    if (entries.length < STORAGE_LIST_PAGE_SIZE)
-      return paths
-  }
-}
-
-async function removeSupabaseStorageFolder(
-  c: Context<MiddlewareKeyVariables>,
-  bucket: string,
-  prefix: string,
-  appId: string,
-  label: string,
-): Promise<void> {
-  try {
-    const paths = await listSupabaseStorageFiles(c, bucket, prefix)
-    for (let i = 0; i < paths.length; i += STORAGE_REMOVE_BATCH_SIZE)
-      await removeStorageObjects(c, bucket, paths.slice(i, i + STORAGE_REMOVE_BATCH_SIZE))
-    if (paths.length > 0)
-      cloudlog({ requestId: c.get('requestId'), message: `deleted ${label}`, count: paths.length, app_id: appId })
-  }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: `error deleting ${label}`, error, app_id: appId })
-  }
-}
-
 // Version-related and app-related user-facing tables (have RLS)
-const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels', 'devices'] as const
+export const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels', 'devices'] as const
 
 // Internal tables that need the service connection. Keep daily_mau / daily_bandwidth /
 // daily_build_time / daily_storage_hourly: they stay billable through deleted_apps for the rest of the cycle
@@ -70,7 +22,7 @@ const APIKEY_DELETE_TABLES = ['app_versions_meta', 'channel_devices', 'channels'
 // An app_id recreated in that window, even by another org, shares these rows on purpose;
 // see docs/billing-usage-retention.md. App deletion is already authorized, so app-scoped
 // org_users cleanup is internal; deploy_history has a "Deny delete" policy.
-const ADMIN_DELETE_TABLES = ['daily_version', 'version_usage', 'bandwidth_usage', 'storage_usage', 'device_usage', 'stats', 'org_users', 'deploy_history'] as const
+export const ADMIN_DELETE_TABLES = ['daily_version', 'version_usage', 'bandwidth_usage', 'storage_usage', 'device_usage', 'stats', 'org_users', 'deploy_history'] as const
 
 // Each delete used to be its own PostgREST request whose error was ignored; a savepoint
 // keeps that isolation for statements sharing the API-key transaction.
@@ -97,19 +49,12 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // The app's org, read before any row is deleted: simulator sessions of a device that
     // stopped by itself are settled for this org below, before the apps row goes away.
-    const app = await withRlsTransaction(pg, apikeyRls, client => queryJsonOne<{ owner_org: string }>(
-      client,
-      'SELECT owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )).catch((error) => {
+    const appOwnerOrg = await withRlsTransaction(pg, apikeyRls, client =>
+      getAppOwnerOrg(client, appId),
+    ).catch((error) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'error settling simulator sessions', error, app_id: appId })
       return null
     })
-
-    // Legacy per-user Supabase storage folder used by older CLI uploads.
-    // The `apps` bucket stores objects under {user_id}/{app_id}/...
-    if (apikey.user_id)
-      await removeSupabaseStorageFolder(c, 'apps', `${apikey.user_id}/${appId}`, appId, 'legacy user-scoped app storage')
 
     // R2 bundle storage (orgs/{org}/apps/{app}/) and the app icon (images/org/{org}/{app}/)
     // are removed by the on_app_delete trigger, in bounded passes, after the apps row is gone.
@@ -129,14 +74,14 @@ async function deleteAppData(c: Context<MiddlewareKeyVariables>, appId: string, 
 
     // A simulator whose device stopped by itself is billed up to that stop: settle it now, before the
     // apps delete trigger settles the sessions still open at the current time.
-    if (app?.owner_org) {
-      await expireSimulatorSessions(c, app.owner_org)
+    if (appOwnerOrg) {
+      await expireSimulatorSessions(c, appOwnerOrg)
         .catch(error => cloudlogErr({ requestId: c.get('requestId'), message: 'error settling simulator sessions', error, app_id: appId }))
     }
 
     // Finally delete the app - needs admin because no DELETE policy for anon role
     try {
-      await pg.query('DELETE FROM public.apps WHERE app_id = $1', [appId])
+      await deleteAppByAppId.run(pg, { appId })
     }
     catch (dbError) {
       throw simpleError('cannot_delete_app', 'Cannot delete app', { supabaseError: dbError })

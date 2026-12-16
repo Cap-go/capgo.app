@@ -9,7 +9,7 @@ it('keeps concurrent usage counts durable, private, constrained and scoped by ow
       CREATE TABLE public.orgs (id uuid PRIMARY KEY);
       CREATE TABLE public.app_versions (id bigint, app_id text);
       INSERT INTO public.orgs VALUES ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000002');`)
-    await db.exec(await readFile(new URL('../supabase/migrations/20261114013028_ai_release_usage.sql', import.meta.url), 'utf8'))
+    await db.exec(await readFile(new URL('./fixtures/migrations/20261114013028_ai_release_usage.sql', import.meta.url), 'utf8'))
     const insert = `INSERT INTO public.ai_release_usage_daily (day, org_id, app_id, requests, changelog_requests)
       VALUES ('2026-11-11', $1::uuid, 'com.example.release', 1, 1)
       ON CONFLICT (day, org_id, app_id) DO UPDATE SET requests = public.ai_release_usage_daily.requests + 1,

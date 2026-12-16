@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   closeClientMock,
@@ -9,7 +10,7 @@ const {
 } = vi.hoisted(() => {
   const pgQueryMock = vi.fn()
   const pgReleaseMock = vi.fn()
-  const pgConnectMock = vi.fn(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
+  const pgConnectMock = vi.fn()
   return {
     closeClientMock: vi.fn(),
     getPgClientMock: vi.fn(() => ({ connect: pgConnectMock })),
@@ -18,6 +19,11 @@ const {
     pgReleaseMock,
   }
 })
+
+pgConnectMock.mockImplementation(async () => Object.assign(
+  mockPgClient((text, values) => values === undefined ? pgQueryMock(text) : pgQueryMock(text, values)),
+  { release: pgReleaseMock },
+))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
@@ -29,7 +35,8 @@ const { createApiKey } = await import('../supabase/functions/_backend/utils/supa
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 
-const PRECHECK = 'SELECT EXISTS (SELECT 1 FROM public.apikeys WHERE user_id = $1::uuid) AS has_keys'
+const PRECHECK = 'SELECT EXISTS ( SELECT 1 FROM public.apikeys WHERE user_id = $1::uuid ) AS has_keys'
+const SET_LOCK_TIMEOUT = `SELECT pg_catalog.set_config('lock_timeout', '5s', true) AS timeout`
 
 function normalizedQuery(query: unknown) {
   return String(query).replace(/\s+/g, ' ').trim()
@@ -49,8 +56,10 @@ describe('createApiKey account-deletion serialization', () => {
       const sql = normalizedQuery(query)
       if (sql === PRECHECK)
         return { rowCount: 1, rows: [{ has_keys: false }] }
-      if (sql === 'BEGIN' || sql === 'ROLLBACK' || sql.startsWith('SET LOCAL lock_timeout'))
-        return { rowCount: null, rows: [] }
+      if (sql === 'BEGIN' || sql === 'ROLLBACK')
+        return { rowCount: 0, rows: [] }
+      if (sql === SET_LOCK_TIMEOUT)
+        return { rowCount: 1, rows: [{ timeout: '5s' }] }
       if (sql.includes('SELECT id FROM public.users'))
         return { rowCount: 1, rows: [{ id: USER_ID }] }
       if (sql.includes('FROM public.to_delete_accounts'))
@@ -64,7 +73,7 @@ describe('createApiKey account-deletion serialization', () => {
     expect(queries).toEqual([
       PRECHECK,
       'BEGIN',
-      `SET LOCAL lock_timeout = '5s'`,
+      SET_LOCK_TIMEOUT,
       'SELECT id FROM public.users WHERE id = $1::uuid FOR UPDATE',
       'SELECT EXISTS ( SELECT 1 FROM public.to_delete_accounts WHERE account_id = $1::uuid ) AS deletion_scheduled',
       'ROLLBACK',
@@ -80,18 +89,20 @@ describe('createApiKey account-deletion serialization', () => {
       const sql = normalizedQuery(query)
       if (sql === PRECHECK)
         return { rowCount: 1, rows: [{ has_keys: false }] }
-      if (sql === 'BEGIN' || sql === 'COMMIT' || sql.startsWith('SET LOCAL lock_timeout'))
-        return { rowCount: null, rows: [] }
+      if (sql === 'BEGIN' || sql === 'COMMIT')
+        return { rowCount: 0, rows: [] }
+      if (sql === SET_LOCK_TIMEOUT)
+        return { rowCount: 1, rows: [{ timeout: '5s' }] }
       if (sql.includes('SELECT id FROM public.users'))
         return { rowCount: 1, rows: [{ id: USER_ID }] }
       if (sql.includes('FROM public.to_delete_accounts'))
         return { rowCount: 1, rows: [{ deletion_scheduled: false }] }
-      if (sql.includes('SELECT count(*)::text AS count FROM public.apikeys'))
-        return { rowCount: 1, rows: [{ count: '0' }] }
-      if (sql.startsWith('SELECT DISTINCT rb.org_id'))
-        return { rowCount: 1, rows: [{ org_id: '22222222-2222-4222-8222-222222222222' }] }
-      if (sql.startsWith('WITH RECURSIVE default_keys'))
+      if (sql.includes('SELECT count(*)::int AS count FROM public.apikeys'))
+        return { rowCount: 1, rows: [{ count: 0 }] }
+      if (sql.includes('default_keys(name)'))
         return { rowCount: 3, rows: [] }
+      if (sql.includes('SELECT DISTINCT rb.org_id'))
+        return { rowCount: 1, rows: [{ org_id: '22222222-2222-4222-8222-222222222222' }] }
       throw new Error(`Unexpected query: ${sql}`)
     })
 
@@ -99,7 +110,7 @@ describe('createApiKey account-deletion serialization', () => {
 
     const queries = pgQueryMock.mock.calls.map(([query]) => normalizedQuery(query))
     const guardIndex = queries.findIndex(query => query.includes('FROM public.to_delete_accounts'))
-    const insertIndex = queries.findIndex(query => query.startsWith('WITH RECURSIVE default_keys'))
+    const insertIndex = queries.findIndex(query => query.includes('default_keys(name)'))
     expect(guardIndex).toBeGreaterThan(0)
     expect(insertIndex).toBeGreaterThan(guardIndex)
     expect(queries.at(-1)).toBe('COMMIT')
@@ -114,8 +125,10 @@ describe('createApiKey account-deletion serialization', () => {
       const sql = normalizedQuery(query)
       if (sql === PRECHECK)
         return { rowCount: 1, rows: [{ has_keys: false }] }
-      if (sql === 'BEGIN' || sql === 'ROLLBACK' || sql.startsWith('SET LOCAL lock_timeout'))
-        return { rowCount: null, rows: [] }
+      if (sql === 'BEGIN' || sql === 'ROLLBACK')
+        return { rowCount: 0, rows: [] }
+      if (sql === SET_LOCK_TIMEOUT)
+        return { rowCount: 1, rows: [{ timeout: '5s' }] }
       if (sql.includes('SELECT id FROM public.users'))
         throw lockTimeout
       throw new Error(`Unexpected query: ${sql}`)
@@ -126,7 +139,7 @@ describe('createApiKey account-deletion serialization', () => {
     expect(pgQueryMock.mock.calls.map(([query]) => normalizedQuery(query))).toEqual([
       PRECHECK,
       'BEGIN',
-      `SET LOCAL lock_timeout = '5s'`,
+      SET_LOCK_TIMEOUT,
       'SELECT id FROM public.users WHERE id = $1::uuid FOR UPDATE',
       'ROLLBACK',
     ])

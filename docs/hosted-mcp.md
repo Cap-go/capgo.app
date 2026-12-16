@@ -4,6 +4,12 @@ Capgo exposes a remote MCP server at `https://api.capgo.app/mcp`. You can add it
 
 The local server (`npx @capgo/cli@latest mcp`) still exists. Use it for tasks that need the local project, such as uploading bundle files, requesting native builds, `doctor` and `probe`.
 
+## Dedicated host (mcp.capgo.app)
+
+The `cloudflare_workers/mcp` worker (`capgo_mcp-prod`) serves the same MCP backend on `https://mcp.capgo.app/mcp`. On that host the MCP resource, OAuth endpoints and OAuth issuer are all `https://mcp.capgo.app`, and the authorization server metadata is served at `https://mcp.capgo.app/.well-known/oauth-authorization-server`. Tools replay public API requests on `capgo_api` through a service binding, with the caller's API key.
+
+`https://api.capgo.app/mcp` stays available on `capgo_api` as an alias. Each host advertises its own resource URL in its protected resource metadata, so a client validates the metadata against the URL it connected to. Tokens are Capgo API keys, so they work on both hosts.
+
 ## Connecting a client
 
 | Client supports | What to enter |
@@ -132,3 +138,19 @@ The separate upload sends a user-prepared JSON file directly to Capgo, where cre
 The OpenAI plugin package for this server lives at the repo root (`plugin.json`, `mcp.json`, `skills/`, `assets/plugin/`); its notes are in `integrations/openai-plugin/`. Build the submission ZIP with `bun scripts/build-openai-plugin.ts`. OpenAI domain verification is served from `/.well-known/openai-apps-challenge` using the `OPENAI_APPS_CHALLENGE_TOKEN` worker secret.
 
 Muse connector verification is served from `/.well-known/muse-challenge/<token>` as plain text `muse-challenge=<token>`. The current challenge is built into that route and expires on 2026-12-02. Set the `MUSE_CHALLENGE_TOKEN` worker secret to publish a later challenge without a code change.
+
+### MCP Registry manifest
+
+`server.json` at the repo root is the [MCP Registry](https://registry.modelcontextprotocol.io) manifest for `app.capgo/capgo`. Its identity fields match `MCP_SERVER_INFO`, and its `version` is the Capgo release version. `server.json` is listed in `bumpFiles` of `.versionrc.json`, so `standard-version` bumps it together with `package.json` and commits it in the release commit. `tests/mcp-server-json.unit.test.ts` checks that they stay in sync.
+
+Publishing to the registry stays manual, because it needs the domain key for `capgo.app`. After a release, from the repo root:
+
+```bash
+mcp-publisher validate server.json
+# KEY_PEM is the path to the Ed25519 private key PEM file that matches the MCPv1 record served at https://capgo.app/.well-known/mcp-registry-auth
+MCP_PRIVATE_KEY="$(openssl pkey -in "$KEY_PEM" -noout -text | sed -n '/priv:/,/pub:/p' | sed '1d;$d' | tr -d ' :\n')" \
+  mcp-publisher login http --domain capgo.app \
+  && mcp-publisher publish
+```
+
+`mcp-publisher login` reads the signing key only from `MCP_PRIVATE_KEY`, `--private-key-file` (hex) or `--private-key`. Prefer the environment variable or the file, because `--private-key` exposes the key in process arguments. Never commit the key.

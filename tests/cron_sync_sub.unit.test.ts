@@ -19,7 +19,7 @@ describe('cron_sync_sub resilience', () => {
     }))
     vi.doMock('../supabase/functions/_backend/utils/pg.ts', () => ({
       closeClient: vi.fn(),
-      getDrizzleClient: vi.fn((client: { readOnly: boolean }) => ({
+      getPgExecutor: vi.fn((client: { readOnly: boolean }) => ({
         client,
         execute: vi.fn(async () => {
           if (client.readOnly)

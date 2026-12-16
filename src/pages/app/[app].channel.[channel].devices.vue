@@ -5,13 +5,14 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import plusOutline from '~icons/ion/add-outline'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import ChannelOverrideRetentionNotice from '~/components/ChannelOverrideRetentionNotice.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useChannelRecord } from '~/composables/useChannelRecord'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import plusOutline from '~/icons/plus.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { withBuiltinChannelVersion } from '~/services/versions'
@@ -19,6 +20,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface Channel {
   version: Database['public']['Tables']['app_versions']['Row']
@@ -285,7 +287,12 @@ watch(() => route.path, async () => {
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="channel">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="t('devices')"
+          :help="t('devices-description')"
+          docs-url="https://capgo.app/docs/webapp/devices/"
+        />
         <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <DeviceTable v-if="hasDevices" :app-id="channel.version.app_id" :override-channel-id="channel.id" :channel="channel" :device-data-collection="deviceDataCollection" show-add-button @add-device="AddDevice" />
           <EmptyState
@@ -333,9 +340,13 @@ watch(() => route.path, async () => {
       :description="t('channel-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/channels`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/channels`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/channels`))"
+        >
           {{ t('back-to-channels') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 

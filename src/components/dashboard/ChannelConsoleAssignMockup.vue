@@ -3,28 +3,28 @@ import type { OnboardingChannelEvent, OnboardingChannelEventProperties } from '~
 import gsap from 'gsap'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconAppWindow from '~icons/lucide/app-window'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconBell from '~icons/lucide/bell'
-import IconBox from '~icons/lucide/box'
-import IconBarChart from '~icons/lucide/chart-no-axes-column-increasing'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconEye from '~icons/lucide/eye'
-import IconFile from '~icons/lucide/file-text'
-import IconKey from '~icons/lucide/key-round'
-import IconLayoutDashboard from '~icons/lucide/layout-dashboard'
-import IconMousePointer from '~icons/lucide/mouse-pointer-2'
-import IconPanelLeft from '~icons/lucide/panel-left'
-import IconPlus from '~icons/lucide/plus'
-import IconSignal from '~icons/lucide/radio-tower'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconSearch from '~icons/lucide/search'
-import IconSettings from '~icons/lucide/settings'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconWrench from '~icons/lucide/wrench'
 import { useOnboardingChannelAnimation } from '~/composables/useOnboardingChannelAnimation'
+import IconAppWindow from '~/icons/app-window.svg?component'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconBarChart from '~/icons/chart-bar.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconEye from '~/icons/eye.svg?component'
+import IconFile from '~/icons/file-text.svg?component'
+import IconKey from '~/icons/key.svg?component'
+import IconLayoutDashboard from '~/icons/layout-dashboard.svg?component'
+import IconMousePointer from '~/icons/mouse-pointer.svg?component'
+import IconBell from '~/icons/notifications.svg?component'
+import IconBox from '~/icons/package.svg?component'
+import IconPanelLeft from '~/icons/panel-left.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconSignal from '~/icons/radio-tower.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import IconSettings from '~/icons/settings.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconWrench from '~/icons/wrench.svg?component'
 
 withDefaults(defineProps<{
   embedded?: boolean
@@ -658,6 +658,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
 }
 
 .csa-console-usage-controls > button {
+  position: relative;
   display: grid;
   width: 1.35rem;
   height: 1.35rem;
@@ -772,7 +773,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: #3b82f6;
   font-size: 0.42rem;
   font-weight: 800;
-  letter-spacing: 0.12em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -953,7 +954,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   background: #f8fafc;
   font-size: 0.42rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -1132,6 +1133,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
 }
 
 .csa-channel-trigger {
+  position: relative;
   display: flex;
   gap: 0.26rem;
   align-items: center;
@@ -1144,6 +1146,14 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   border-radius: 0.3rem;
   background: #fff;
   font-size: 0.46rem;
+}
+
+/* Keep the 24px hit area for these small controls without changing how they look. */
+.csa-console-usage-controls > button::after,
+.csa-channel-trigger::after {
+  position: absolute;
+  inset: -2px;
+  content: '';
 }
 
 .csa-channel-trigger > strong {
@@ -1178,7 +1188,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
 
 .csa-console-channel-menu > div {
   padding: 0.34rem 0.45rem;
-  border-radius: 0.25rem;
+  border-radius: 2px;
 }
 
 .csa-channel-dev {

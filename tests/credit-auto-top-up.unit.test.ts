@@ -2,6 +2,7 @@ import type Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
 import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
 import { AUTO_TOP_UP_KIND, handleAutoTopUpInvoicePaid, normalizeAutoTopUpMonthlyLimit, payAutoTopUpInvoice, shouldAttemptAutoTopUp } from '../supabase/functions/_backend/utils/credit_auto_top_up.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }))
 
@@ -9,7 +10,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal =
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
   withRlsContext: async (_c: unknown, principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     expect(principal).toEqual({ kind: 'service' })
-    return run({ query: queryMock })
+    return run(mockPgClient(queryMock))
   },
 }))
 
@@ -171,12 +172,16 @@ describe('credit auto top-up invoice webhook', () => {
   })
 
   it('grants a balance-paid auto top-up from the invoice, keyed by the invoice id', async () => {
-    queryMock.mockResolvedValueOnce({ rowCount: 1, rows: [{}] })
-    const invoice = event({ metadata: { kind: AUTO_TOP_UP_KIND, orgId: 'org_1', intendedQuantity: '25' }, amount_paid: 0 })
-    await expect(handleAutoTopUpInvoicePaid(context, invoice, 'org_1')).resolves.toBe(true)
+    const orgId = '00000000-0000-4000-8000-000000000001'
+    queryMock.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [{ grant_id: '00000000-0000-4000-8000-000000000002', transaction_id: 1n, available_credits: '25', total_credits: '25', next_expiration: null }],
+    })
+    const invoice = event({ metadata: { kind: AUTO_TOP_UP_KIND, orgId, intendedQuantity: '25' }, amount_paid: 0 })
+    await expect(handleAutoTopUpInvoicePaid(context, invoice, orgId)).resolves.toBe(true)
     const [text, values] = queryMock.mock.calls[0] as [string, unknown[]]
     expect(text).toContain('public.top_up_usage_credits(')
-    expect(values.slice(0, 2)).toEqual(['org_1', 25])
+    expect(values.slice(0, 2)).toEqual([orgId, '25'])
     expect(JSON.parse(values[4] as string)).toMatchObject({ paymentIntentId: 'in_1', quantity: 25 })
   })
 })

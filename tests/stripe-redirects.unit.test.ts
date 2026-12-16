@@ -1,5 +1,6 @@
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mockedEnv: Record<string, string> = {
   ENV: 'local',
@@ -34,35 +35,78 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   supabaseAdmin: mockedSupabaseAdmin,
 }))
 
+function fullPlanRow(row: Record<string, unknown>) {
+  return {
+    created_at: row.created_at ?? '2025-01-01T00:00:00.000Z',
+    updated_at: row.updated_at ?? '2025-01-01T00:00:00.000Z',
+    name: row.name ?? 'Test Plan',
+    description: row.description ?? '',
+    price_m: row.price_m ?? 14,
+    price_y: row.price_y ?? 140,
+    stripe_id: row.stripe_id ?? 'prod_test',
+    id: row.id ?? 'plan_test',
+    price_m_id: row.price_m_id ?? null,
+    price_y_id: row.price_y_id ?? null,
+    storage: row.storage ?? 0,
+    bandwidth: row.bandwidth ?? 0,
+    mau: row.mau ?? 0,
+    market_desc: row.market_desc ?? null,
+    build_time_unit: row.build_time_unit ?? 0,
+    credit_id: row.credit_id ?? null,
+    native_build_concurrency: row.native_build_concurrency ?? 1,
+    stripe_id_us: row.stripe_id_us ?? null,
+    price_m_id_us: row.price_m_id_us ?? null,
+    price_y_id_us: row.price_y_id_us ?? null,
+    credit_id_us: row.credit_id_us ?? null,
+    alt_price_m_ids: row.alt_price_m_ids ?? [],
+    alt_price_y_ids: row.alt_price_y_ids ?? [],
+    regional_price_ids: row.regional_price_ids ?? null,
+    native_build_queue_priority: row.native_build_queue_priority ?? 0,
+    observe_events: row.observe_events ?? 0,
+    price_amounts: row.price_amounts ?? null,
+    terminal_time_unit: row.terminal_time_unit ?? 0,
+    terminal_concurrency: row.terminal_concurrency ?? 0,
+    terminal_max_session_minutes: row.terminal_max_session_minutes ?? 0,
+  }
+}
+
 // stripe.ts / stripe_billing.ts now query Postgres directly; replay those reads on the
 // supabase-js style mockedSupabaseAdmin so each case keeps its fixture.
-async function replayOnSupabaseAdmin(text: string, values: unknown[] = []) {
-  if (text.includes('pg_advisory') || text === 'SELECT 1')
-    return []
+async function replayOnSupabaseAdmin(text: string, values: readonly unknown[] = []) {
+  if (text.includes('pg_advisory'))
+    return [{ pg_advisory_xact_lock: '' }]
+  if (text.startsWith('SELECT 1'))
+    return [{ ok: 1 }]
   const admin = mockedSupabaseAdmin()
   const unwrap = ({ data, error }: { data: unknown, error: unknown }) => {
     if (error)
       throw error
-    return data ? [data] : []
+    return data ? [data as Record<string, unknown>] : []
   }
   if (text.includes('FROM public.stripe_info'))
     return unwrap(await admin.from('stripe_info').select('billing_account').eq('customer_id', values[0]).maybeSingle())
-  if (text.includes('SELECT * FROM public.plans'))
-    return unwrap(await admin.from('plans').select('*').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).maybeSingle())
-  if (text.includes('FROM public.plans'))
-    return unwrap(await admin.from('plans').select('price_m_id').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).single())
+  if (text.includes('SELECT p.*') && text.includes('FROM public.plans'))
+    return unwrap(await admin.from('plans').select('*').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).maybeSingle()).map(fullPlanRow)
+  if (text.includes('FROM public.plans')) {
+    const rows = unwrap(await admin.from('plans').select('price_m_id').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).single())
+    return rows.map(row => ({
+      price_m_id: row.price_m_id ?? null,
+      price_y_id: row.price_y_id ?? null,
+      price_m_id_us: row.price_m_id_us ?? null,
+      price_y_id_us: row.price_y_id_us ?? null,
+      stripe_id: row.stripe_id ?? null,
+      stripe_id_us: row.stripe_id_us ?? null,
+      regional_price_ids: row.regional_price_ids ?? null,
+    }))
+  }
   throw new Error(`unexpected query ${text}`)
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({
-    // queryJson wraps the statement in `WITH q AS (...)` and reads `row`.
-    query: async (text: string, values?: unknown[]) => {
-      const rows = await replayOnSupabaseAdmin(text, values)
-      return { rows: text.startsWith('WITH q AS') ? rows.map(row => ({ row })) : rows }
-    },
-  }),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
+    mockPgClient(async (text, values) => ({ rows: await replayOnSupabaseAdmin(text, values) })),
+  ),
 }))
 
 function createContext(country = 'FR') {
@@ -116,6 +160,7 @@ function mockBillingAccountLookup(billingAccount = 'ee') {
 }
 
 afterEach(() => {
+  delete mockedEnv.STRIPE_SECRET_KEY_US
   delete mockedEnv.STRIPE_API_BASE_URL
   delete mockedEnv.STRIPE_PUBLISHABLE_KEY
   mockedEnv.ENV = 'local'
@@ -248,6 +293,24 @@ describe('stripe redirect URL allowlist', () => {
 
     expect(result.url).toBe('')
     expect(createSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['us', 'ee'])('cancels future trial starts in the %s account before deleting billing details', async (account) => {
+    mockBillingAccountLookup(account)
+    mockedEnv.STRIPE_SECRET_KEY_US = 'sk_test_us'
+    const cancel = vi.fn()
+    const stripe = {
+      subscriptionSchedules: { list: () => [
+        { id: 'future', status: 'not_started', metadata: { capgo_trial_plan: 'true' } },
+        { id: 'unrelated', status: 'not_started', metadata: {} },
+      ], cancel },
+      subscriptions: { list: () => [] },
+    }
+    vi.mocked(Stripe).mockImplementation(function () { return stripe } as any)
+    const { cancelSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await expect(cancelSubscription(createContext(), 'cus_delete')).resolves.toBe(true)
+    expect(vi.mocked(Stripe).mock.calls.at(-1)?.[0]).toBe(account === 'us' ? 'sk_test_us' : 'sk_test_123')
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('future', { invoice_now: false, prorate: false }, expect.anything())
   })
 
   it('fails loudly when a US customer has no US Stripe key', async () => {
@@ -760,21 +823,22 @@ describe('stripe redirect URL allowlist', () => {
   })
 
   it.each([
-    ['FR', 'eur', {}, 'price_monthly_p70'],
-    ['ES', 'eur', {}, 'price_monthly_from_plan'],
+    ['RE', 'eur', {}, 'price_monthly_p70'],
+    ['GR', 'eur', {}, 'price_monthly_from_plan'],
+    ['FR', 'eur', {}, 'price_monthly_from_plan'],
     ['US', 'usd', {}, 'price_monthly_from_plan'],
     // A regional price is only sold in its region's currency.
-    ['FR', 'usd', {}, 'price_monthly_from_plan'],
+    ['RE', 'usd', {}, 'price_monthly_from_plan'],
     // The buyer turned the regional discount down.
-    ['FR', 'eur', { standardPrice: true }, 'price_monthly_from_plan'],
+    ['RE', 'eur', { standardPrice: true }, 'price_monthly_from_plan'],
     // A currency only the full price lists falls back to it instead of failing on the regional price.
-    ['FR', 'gbp', {}, 'price_monthly_from_plan'],
+    ['RE', 'gbp', {}, 'price_monthly_from_plan'],
   ])('sells the regional price of the visitor country (%s in %s %o)', async (country, currency, options, expectedPrice) => {
     const plan = {
       stripe_id: 'prod_test',
       price_m_id: 'price_monthly_from_plan',
       price_y_id: 'price_yearly_from_plan',
-      // Spain (p60) has no price of its own here, so it must fall back to the full price, never a cheaper tier.
+      // Greece (p60) has no price of its own here, so it must fall back to the full price, never a cheaper tier.
       regional_price_ids: { p70: { price_m_id: 'price_monthly_p70', price_y_id: 'price_yearly_p70' }, p50: { price_m_id: 'price_monthly_p50' } },
     }
     mockedSupabaseAdmin.mockReturnValue({

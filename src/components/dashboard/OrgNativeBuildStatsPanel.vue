@@ -3,12 +3,12 @@ import type { AppBuildSummary, BuildSummaryRow, BuildTotals } from '~/services/b
 import type { Database } from '~/types/database.types'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconHammer from '~icons/lucide/hammer'
 import BuildChartControls from '~/components/dashboard/BuildChartControls.vue'
 import BuildStatsCard from '~/components/dashboard/BuildStatsCard.vue'
 import BuildTimeCard from '~/components/dashboard/BuildTimeCard.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
+import IconHammer from '~/icons/build.svg?component'
 import { fetchAllRows, formatBuildDuration, getBuildChartWindow, summarizeBuilds } from '~/services/buildCharts'
 import { useConsole } from '~/services/console'
 import { formatLocalDateTime } from '~/services/date'
@@ -47,6 +47,7 @@ const totals = ref<BuildTotals>(emptyTotals())
 const appSummaries = ref<AppBuildSummary[]>([])
 const summaryError = ref(false)
 let latestRequest = 0
+let loadedOrgId: string | null = null
 
 const appNames = computed(() => new Map(props.apps.map(app => [app.app_id, app.name || app.app_id])))
 
@@ -63,21 +64,30 @@ function formatRate(value: number | null) {
 async function fetchSummary() {
   const requestId = ++latestRequest
   if (!props.orgId) {
+    loadedOrgId = null
     totals.value = emptyTotals()
     appSummaries.value = []
+    summaryError.value = false
     summaryLoading.value = false
     return
+  }
+
+  const targetOrgId = props.orgId
+  if (loadedOrgId !== targetOrgId) {
+    loadedOrgId = targetOrgId
+    totals.value = emptyTotals()
+    appSummaries.value = []
   }
 
   summaryLoading.value = true
   summaryError.value = false
   try {
-    const org = organizationStore.organizations.find(item => item.gid === props.orgId) ?? organizationStore.currentOrganization
+    const org = organizationStore.organizations.find(item => item.gid === targetOrgId) ?? organizationStore.currentOrganization
     const window = getBuildChartWindow(useBillingPeriod.value, org?.subscription_start)
     const rows = await fetchAllRows<BuildSummaryRow>((from, to) => capgo
       .from('build_requests')
       .select('app_id, status, created_at, started_at, completed_at, runner_wait_seconds')
-      .eq('owner_org', props.orgId)
+      .eq('owner_org', targetOrgId)
       .gte('created_at', window.startISO)
       .lte('created_at', window.endISO)
       .order('created_at')
@@ -112,25 +122,25 @@ const kpis = computed(() => [
   {
     key: 'total',
     label: t('native-build-stats-total'),
-    value: formatCount(totals.value.total),
-    hint: t('native-build-stats-total-hint', { succeeded: formatCount(totals.value.succeeded), failed: formatCount(totals.value.failed) }),
+    value: summaryError.value ? '-' : formatCount(totals.value.total),
+    hint: summaryError.value ? '' : t('native-build-stats-total-hint', { succeeded: formatCount(totals.value.succeeded), failed: formatCount(totals.value.failed) }),
   },
   {
     key: 'success-rate',
     label: t('native-build-stats-success-rate'),
-    value: formatRate(totals.value.successRate),
-    hint: totals.value.inProgress > 0 ? t('native-build-stats-in-progress', { count: formatCount(totals.value.inProgress) }) : '',
+    value: summaryError.value ? '-' : formatRate(totals.value.successRate),
+    hint: !summaryError.value && totals.value.inProgress > 0 ? t('native-build-stats-in-progress', { count: formatCount(totals.value.inProgress) }) : '',
   },
   {
     key: 'avg-duration',
     label: t('native-build-stats-avg-duration'),
-    value: formatBuildDuration(totals.value.avgDurationSeconds),
+    value: summaryError.value ? '-' : formatBuildDuration(totals.value.avgDurationSeconds),
     hint: '',
   },
   {
     key: 'avg-wait',
     label: t('native-build-stats-avg-wait'),
-    value: formatBuildDuration(totals.value.avgWaitSeconds),
+    value: summaryError.value ? '-' : formatBuildDuration(totals.value.avgWaitSeconds),
     hint: '',
   },
 ])
@@ -138,7 +148,7 @@ const kpis = computed(() => [
 
 <template>
   <section class="flex flex-col gap-4" data-testid="org-native-build-stats">
-    <PageHeader :title="t('native-build-stats-title')" :description="t('native-build-stats-help')">
+    <PageHeader :title="t('native-build-stats-title')" :help="t('native-build-stats-help')" docs-url="https://capgo.app/docs/builder/">
       <template #actions>
         <BuildChartControls
           v-model:use-billing-period="useBillingPeriod"
@@ -209,9 +219,10 @@ const kpis = computed(() => [
         class="flex flex-col items-center justify-center h-40 gap-3 text-slate-500 dark:text-slate-400"
       >
         <p>{{ t('native-build-stats-load-error') }}</p>
-        <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="reloadTrigger++">
-          {{ t('refresh') }}
-        </button>
+        <RefreshButton
+          :loading="summaryLoading"
+          @click="reloadTrigger++"
+        />
       </div>
       <div
         v-else-if="appSummaries.length === 0"

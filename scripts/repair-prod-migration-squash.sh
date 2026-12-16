@@ -9,7 +9,7 @@
 #
 # Optional:
 #   --db-url 'postgresql://...'   # instead of --linked
-#   --baseline 20260708000000     # default: sole local migration version
+#   --baseline 20261215120000     # default: the version of the only *_baseline.sql
 #   --batch-size 80
 
 set -euo pipefail
@@ -49,10 +49,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if ! command -v bunx >/dev/null 2>&1; then
-  echo "bunx is required" >&2
-  exit 1
-fi
+for tool in bunx jq; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "$tool is required" >&2
+    exit 1
+  fi
+done
 
 mapfile -t LOCAL_FILES < <(find "$MIGRATIONS_DIR" -maxdepth 1 -type f -name '*.sql' | sort)
 if [[ ${#LOCAL_FILES[@]} -eq 0 ]]; then
@@ -68,14 +70,15 @@ for file in "${LOCAL_FILES[@]}"; do
   fi
 done
 
+# Migrations added after the squash stay as normal files next to the baseline.
 if [[ -z "$BASELINE_VERSION" ]]; then
-  if [[ ${#LOCAL_VERSIONS[@]} -ne 1 ]]; then
-    echo "Expected exactly one local migration for a squash repair, found ${#LOCAL_VERSIONS[@]}." >&2
-    echo "Pass --baseline <version> explicitly if this is intentional." >&2
-    printf '  %s\n' "${!LOCAL_VERSIONS[@]}" | sort >&2
+  mapfile -t BASELINE_FILES < <(find "$MIGRATIONS_DIR" -maxdepth 1 -type f -name '[0-9]*_baseline.sql' | sort)
+  if [[ ${#BASELINE_FILES[@]} -ne 1 ]]; then
+    echo "Expected exactly one local *_baseline.sql for a squash repair, found ${#BASELINE_FILES[@]}." >&2
+    echo "Pass --baseline <version> explicitly." >&2
     exit 1
   fi
-  BASELINE_VERSION="$(printf '%s\n' "${!LOCAL_VERSIONS[@]}" | head -1)"
+  BASELINE_VERSION="$(basename "${BASELINE_FILES[0]}" | cut -c1-14)"
 fi
 
 if [[ -z "${LOCAL_VERSIONS[$BASELINE_VERSION]+x}" ]]; then
@@ -88,13 +91,19 @@ LIST_OUT="$(mktemp)"
 trap 'rm -f "$LIST_OUT"' EXIT
 bunx supabase migration list "${DB_TARGET[@]}" >"$LIST_OUT"
 
-# Parse version tokens from CLI table/text output.
-mapfile -t REMOTE_VERSIONS < <(
-  # shellcheck disable=SC2016
-  sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' "$LIST_OUT" \
-    | grep -oE '[0-9]{14}' \
-    | sort -u
-)
+# Only the Remote column: the output also lists local versions (the baseline), and counting
+# them as remote would skip marking the baseline applied, so the next db push would run it.
+# The CLI prints JSON when stdout is not a terminal, a table otherwise.
+remote_versions() {
+  if jq -e '.migrations' "$1" >/dev/null 2>&1; then
+    jq -r '.migrations[].remote | select(test("^[0-9]{14}$"))' "$1" | sort -u
+  else
+    sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' "$1" \
+      | awk -F'|' 'NF >= 3 { gsub(/[[:space:]]/, "", $2); if ($2 ~ /^[0-9]{14}$/) print $2 }' \
+      | sort -u
+  fi
+}
+mapfile -t REMOTE_VERSIONS < <(remote_versions "$LIST_OUT")
 
 if [[ ${#REMOTE_VERSIONS[@]} -eq 0 ]]; then
   echo "Could not parse any remote migration versions from:" >&2
@@ -112,6 +121,15 @@ done
 TO_MARK_APPLIED=()
 if ! printf '%s\n' "${REMOTE_VERSIONS[@]}" | grep -qxF "$BASELINE_VERSION"; then
   TO_MARK_APPLIED+=("$BASELINE_VERSION")
+  # Marking the baseline applied skips everything in it: the database must already have the
+  # last migration it squashes (named in its header), or the missing ones would never run.
+  baseline_file="$(find "$MIGRATIONS_DIR" -maxdepth 1 -name "${BASELINE_VERSION}_*.sql" | head -1)"
+  squashed_through="$(head -40 "$baseline_file" | grep -oE 'every migration up to [0-9]{14}' | grep -oE '[0-9]{14}' || true)"
+  if [[ -n "$squashed_through" ]] && ! printf '%s\n' "${REMOTE_VERSIONS[@]}" | grep -qxF "$squashed_through"; then
+    echo "The baseline squashes every migration up to $squashed_through, which this database has not applied." >&2
+    echo "Deploy the last release before the squash here first, then run this again." >&2
+    exit 1
+  fi
 fi
 
 echo
@@ -151,14 +169,16 @@ run_repair() {
   fi
 }
 
-if (( ${#TO_REVERT[@]} > 0 )); then
-  echo "Reverting remote-only versions..."
-  run_repair reverted "${TO_REVERT[@]}"
-fi
-
+# Baseline first: if a later step fails, the history still says the baseline is applied (db
+# push won't run it) and a rerun only has the remaining old versions left to revert.
 if (( ${#TO_MARK_APPLIED[@]} > 0 )); then
   echo "Marking baseline applied (no DDL)..."
   run_repair applied "${TO_MARK_APPLIED[@]}"
+fi
+
+if (( ${#TO_REVERT[@]} > 0 )); then
+  echo "Reverting remote-only versions..."
+  run_repair reverted "${TO_REVERT[@]}"
 fi
 
 if (( EXECUTE == 0 )); then
@@ -169,7 +189,20 @@ fi
 
 echo
 echo "Repair finished. Verifying..."
-bunx supabase migration list "${DB_TARGET[@]}"
+bunx supabase migration list "${DB_TARGET[@]}" >"$LIST_OUT"
+mapfile -t REMOTE_AFTER < <(remote_versions "$LIST_OUT")
+for version in "${REMOTE_AFTER[@]}"; do
+  if [[ -z "${LOCAL_VERSIONS[$version]+x}" ]]; then
+    echo "Remote version $version still has no local file." >&2
+    exit 1
+  fi
+done
+if ! printf '%s\n' "${REMOTE_AFTER[@]}" | grep -qxF "$BASELINE_VERSION"; then
+  echo "Baseline $BASELINE_VERSION is not recorded as applied: db push would run it. Do not deploy." >&2
+  exit 1
+fi
+echo "Remote history: ${#REMOTE_AFTER[@]} version(s), baseline $BASELINE_VERSION applied."
 echo
-echo "Confirm db push would apply nothing before merging/deploying:"
+echo "Check what db push would apply: never the baseline, only migrations newer than it"
+echo "that this database has not run yet (none if it is up to date):"
 echo "  bunx supabase db push ${DB_TARGET[*]} --dry-run"

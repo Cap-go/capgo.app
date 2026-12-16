@@ -15,7 +15,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import process from 'node:process'
-import type pg from 'pg'
+import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { connectAdminDb, DEFAULT_ENV_FILE, getArgValue, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
 
 const DEFAULT_PAGE_SIZE = 100

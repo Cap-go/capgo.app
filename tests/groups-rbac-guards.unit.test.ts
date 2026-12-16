@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, nextTick, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import Spinner from '../src/components/Spinner.vue'
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
+  setGroupName: vi.fn(),
 }))
 
 const currentOrganization = ref<{ gid: string } | null>({ gid: 'org-1' })
@@ -70,7 +72,7 @@ vi.mock('~/services/ssoManaged', () => ({
 }))
 
 vi.mock('~/stores/display', () => ({
-  useDisplayStore: () => ({ NavTitle: '' }),
+  useDisplayStore: () => ({ NavTitle: '', setGroupName: mocks.setGroupName }),
 }))
 
 vi.mock('~/stores/main', () => ({
@@ -232,6 +234,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.body.innerHTML = '<div id="app"></div>'
     app = createApp(GroupDetailPage)
     app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
     app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
     app.mount('#app')
     await nextTick()
@@ -246,6 +249,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(events).toContain('apps:org-from-group-b')
     expect(events.indexOf(`role_bindings:org-from-group-b:${groupBId}`)).toBeGreaterThan(events.indexOf('groups:B'))
     expect(mocks.fetchSsoManagedAccess).toHaveBeenCalledWith('org-from-group-b')
+    expect(mocks.setGroupName).toHaveBeenCalledWith(groupBId, 'Group B')
     expect(document.body.textContent).toContain('Group B')
 
     // Late Group A resolution must be dropped.
@@ -256,6 +260,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     await settle()
     expect(document.body.textContent).toContain('Group B')
     expect(document.body.textContent).not.toContain('Stale Group A')
+    expect(mocks.setGroupName).not.toHaveBeenCalledWith(groupAId, 'Stale Group A')
   })
 
   it('guards GroupsRbacManager against stale org fetches and concurrent deleteGroup clicks', async () => {
@@ -344,6 +349,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.body.innerHTML = '<div id="app"></div>'
     app = createApp(GroupDetailPage)
     app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
     app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
     app.mount('#app')
     await settle()
@@ -351,7 +357,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(mocks.dedupFetchOrganizations).toHaveBeenCalledTimes(1)
     expect(mocks.awaitInitialLoad).not.toHaveBeenCalled()
     expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-group-data'])
-    expect(document.querySelector('.d-loading-spinner')).toBeNull()
+    expect(document.querySelector('output.inline-flex')).toBeNull()
 
     // Now test double submit guard on createGroup.
     let resolveInsert!: (value: { data: unknown, error: unknown }) => void

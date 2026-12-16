@@ -292,29 +292,57 @@ export class CacheHelper {
     return result !== TIMEOUT && result
   }
 
+  /**
+   * Write a pre-serialized JSON string to Cache API without re-running
+   * JSON.stringify. Shares the same headers, tags, and timeout semantics as putJson.
+   */
+  async putSerializedJson(key: Request, serialized: string, ttlSeconds: number, options?: CachePutOptions): Promise<boolean> {
+    if (options?.timeoutMs == null)
+      return this.putSerializedJsonUnbound(key, serialized, ttlSeconds, options?.tags, options?.headers)
+    const result = await withTimeout(this.putSerializedJsonUnbound(key, serialized, ttlSeconds, options.tags, options.headers), options.timeoutMs)
+    return result !== TIMEOUT && result
+  }
+
   private async putJsonUnbound(key: Request, payload: unknown, ttlSeconds: number, tags?: string[], extraHeaders?: Record<string, string>): Promise<boolean> {
     try {
       const cache = await this.ensureCache()
       if (!cache)
         return false
-      const headers = new Headers({
-        ...extraHeaders,
-        'Content-Type': 'application/json',
-        'Cache-Control': this.buildCacheControl(ttlSeconds),
-      })
-      if (tags?.length) {
-        headers.set('Cache-Tag', tags.join(','))
-        if (isLocalCacheEnv(this.context))
-          rememberLocalTaggedKey(tags.map(tag => tag.toLowerCase()), key.url)
-      }
-      const response = new Response(JSON.stringify(payload), { headers })
-      await cache.put(key, response.clone())
-      return true
+      return await this.putSerializedJsonWithCache(cache, key, JSON.stringify(payload), ttlSeconds, tags, extraHeaders)
     }
     catch (error) {
       this.logCacheError('Error writing cached response', error)
       return false
     }
+  }
+
+  private async putSerializedJsonUnbound(key: Request, serialized: string, ttlSeconds: number, tags?: string[], extraHeaders?: Record<string, string>): Promise<boolean> {
+    try {
+      const cache = await this.ensureCache()
+      if (!cache)
+        return false
+      return await this.putSerializedJsonWithCache(cache, key, serialized, ttlSeconds, tags, extraHeaders)
+    }
+    catch (error) {
+      this.logCacheError('Error writing cached response', error)
+      return false
+    }
+  }
+
+  private async putSerializedJsonWithCache(cache: Cache, key: Request, serialized: string, ttlSeconds: number, tags?: string[], extraHeaders?: Record<string, string>): Promise<boolean> {
+    const headers = new Headers({
+      ...extraHeaders,
+      'Content-Type': 'application/json',
+      'Cache-Control': this.buildCacheControl(ttlSeconds),
+    })
+    if (tags?.length) {
+      headers.set('Cache-Tag', tags.join(','))
+      if (isLocalCacheEnv(this.context))
+        rememberLocalTaggedKey(tags.map(tag => tag.toLowerCase()), key.url)
+    }
+    const response = new Response(serialized, { headers })
+    await cache.put(key, response.clone())
+    return true
   }
 
   /** Resolves false when there is no cache or the delete failed (the error is logged). */

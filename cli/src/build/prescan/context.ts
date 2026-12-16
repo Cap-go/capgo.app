@@ -11,7 +11,7 @@ export interface BuildScanContextArgs {
   appId?: string
   platform: Platform
   projectDir: string
-  distributionMode?: 'app_store' | 'ad_hoc'
+  distributionMode?: 'app_store' | 'ad_hoc' | 'unsigned'
   androidFlavor?: string
   apikey?: string
   client?: CapgoClient
@@ -19,8 +19,8 @@ export interface BuildScanContextArgs {
   credentials?: Record<string, string>
 }
 
-function validDistributionMode(value: string | undefined): 'app_store' | 'ad_hoc' | undefined {
-  return value === 'app_store' || value === 'ad_hoc' ? value : undefined
+function validDistributionMode(value: string | undefined): 'app_store' | 'ad_hoc' | 'unsigned' | undefined {
+  return value === 'app_store' || value === 'ad_hoc' || value === 'unsigned' ? value : undefined
 }
 
 export async function buildScanContext(args: BuildScanContextArgs): Promise<ScanContext> {

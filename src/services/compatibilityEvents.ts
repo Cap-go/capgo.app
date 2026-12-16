@@ -277,3 +277,130 @@ export async function loadProblemOccurrences(client: ReturnType<typeof useConsol
   }
   return groupCompatibilityEvents(events.filter(event => !expected.has(event.id)))
 }
+
+export interface OrgCompatibilityAlert {
+  appId: string
+  count: number
+  latestAt: string
+}
+
+const ORG_COMPATIBILITY_PAGE_SIZE = 200
+const ORG_COMPATIBILITY_MAX_PAGES = 25
+
+/**
+ * Bounded org-wide lookup of unresolved compatibility problem counts grouped by
+ * app. Paginates by primary key (`id` desc) while caching channel/bundle
+ * strategy metadata across pages so expected (strategy-gated) events do not
+ * truncate older genuine problems. Runs 1 query when no open events exist and
+ * 3 queries total for the common case (< 200 open rows).
+ */
+export async function loadOrgProblemOccurrences(
+  client: ReturnType<typeof useConsole>,
+  appIds: readonly string[],
+): Promise<OrgCompatibilityAlert[]> {
+  const uniqueAppIds = [...new Set(appIds.filter(Boolean))]
+  if (uniqueAppIds.length === 0)
+    return []
+
+  const strategyByChannel = new Map<number, string | null>()
+  const minUpdateVersionByBundle = new Map<number, string | null>()
+  const loadedChannelIds = new Set<number>()
+  const loadedBundleIds = new Set<number>()
+  const byApp = new Map<string, (GroupableEvent & { app_id: string | null })[]>()
+  let cursorId: number | null = null
+
+  for (let pageIndex = 0; pageIndex < ORG_COMPATIBILITY_MAX_PAGES; pageIndex++) {
+    let query = client
+      .from('compatibility_events')
+      .select('id, app_id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')
+      .in('app_id', uniqueAppIds)
+      .is('resolved_at', null)
+      .order('id', { ascending: false })
+      .limit(ORG_COMPATIBILITY_PAGE_SIZE)
+    if (cursorId !== null)
+      query = query.lt('id', cursorId)
+
+    const { data, error } = await query
+    if (error)
+      throw error
+
+    const events = data ?? []
+    if (events.length === 0)
+      break
+
+    const missingChannelIds = [...new Set(
+      events
+        .map(event => event.channel_id)
+        .filter((value): value is number => value !== null && !loadedChannelIds.has(value)),
+    )]
+    const missingBundleIds = [...new Set(
+      events
+        .map(event => event.current_version_id)
+        .filter((value): value is number => value !== null && !loadedBundleIds.has(value)),
+    )]
+
+    let strategyLookupFailed = false
+    if (missingChannelIds.length > 0 || missingBundleIds.length > 0) {
+      try {
+        const [channels, bundles] = await Promise.all([
+          missingChannelIds.length
+            ? client.from('channels').select('id, disable_auto_update').in('id', missingChannelIds)
+            : Promise.resolve({ data: [] as { id: number, disable_auto_update: string | null }[], error: null }),
+          missingBundleIds.length
+            ? client.from('app_versions').select('id, min_update_version').in('id', missingBundleIds)
+            : Promise.resolve({ data: [] as { id: number, min_update_version: string | null }[], error: null }),
+        ])
+        if (channels.error)
+          throw channels.error
+        if (bundles.error)
+          throw bundles.error
+        for (const id of missingChannelIds)
+          loadedChannelIds.add(id)
+        for (const id of missingBundleIds)
+          loadedBundleIds.add(id)
+        for (const channel of channels.data ?? [])
+          strategyByChannel.set(channel.id, channel.disable_auto_update)
+        for (const bundle of bundles.data ?? [])
+          minUpdateVersionByBundle.set(bundle.id, bundle.min_update_version)
+      }
+      catch (lookupError) {
+        strategyLookupFailed = true
+        console.error('[compatibility] Cannot read org channel strategies, counting every open event on page', lookupError)
+      }
+    }
+
+    const expected = strategyLookupFailed
+      ? new Set<number>()
+      : expectedEventIds(events, { strategyByChannel, minUpdateVersionByBundle })
+
+    for (const event of events) {
+      if (expected.has(event.id) || !event.app_id)
+        continue
+      const list = byApp.get(event.app_id)
+      if (list)
+        list.push(event)
+      else
+        byApp.set(event.app_id, [event])
+    }
+
+    if (events.length < ORG_COMPATIBILITY_PAGE_SIZE)
+      break
+    const nextCursor = events[events.length - 1].id
+    if (cursorId !== null && nextCursor >= cursorId)
+      break
+    cursorId = nextCursor
+  }
+
+  const alerts: OrgCompatibilityAlert[] = []
+  for (const [appId, appEvents] of byApp.entries()) {
+    const groups = groupCompatibilityEvents(appEvents)
+    if (groups.length > 0) {
+      alerts.push({
+        appId,
+        count: groups.length,
+        latestAt: groups[0].representative.created_at,
+      })
+    }
+  }
+  return alerts.sort((a, b) => Date.parse(b.latestAt) - Date.parse(a.latestAt))
+}

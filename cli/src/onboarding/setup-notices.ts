@@ -57,7 +57,7 @@ function readBilling(value: unknown, webHost: string): Billing | undefined {
     // `orgCreatedAt`/`hasPaid` are optional: older servers omit them and keep the
     // trial copy. Only never-paid orgs qualify: a churned org must not see
     // "choose a plan to start".
-    const trialSkipped = data.hasPaid === false && typeof data.orgCreatedAt === 'string' && isZeroLengthTrial(data.orgCreatedAt, trialEndsAt)
+    const trialSkipped = data.requiresCardForTrial === true && data.hasPaid === false && typeof data.orgCreatedAt === 'string' && isZeroLengthTrial(data.orgCreatedAt, trialEndsAt, data.trialProvisionedAt)
     return { orgId: data.orgId, trialEndsAt, ...(trialSkipped ? { trialSkipped } : {}), plansUrl: plansUrl.href }
   }
   catch {
@@ -213,7 +213,9 @@ export function formatSetupNotice(notice: SetupNotice | undefined, now = Date.no
   const planAction = trialSkipped
     ? DIRECT_OFFER_PLAN_MESSAGE
     : notice.kind === 'plan' && notice.billing.trialEndsAt
-      ? `Choose a Capgo plan to continue ${Date.parse(notice.billing.trialEndsAt) > now ? 'after your trial' : 'using Capgo'}.`
+      ? Date.parse(notice.billing.trialEndsAt) > now
+        ? 'If you haven’t scheduled a subscription yet, choose a Capgo plan to continue after your trial.'
+        : 'Choose a Capgo plan to continue using Capgo.'
       : 'Choose a Capgo plan.'
   const primary = notice.kind === 'setup'
     ? [

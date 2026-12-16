@@ -3,6 +3,7 @@ import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/util
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { post } from '../supabase/functions/_backend/public/app/post.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ assignment: vi.fn(), connect: vi.fn(), query: vi.fn(), close: vi.fn(), order: [] as string[] }))
 vi.mock('../supabase/functions/_backend/utils/ab_tests.ts', () => ({ getOrCreateUserABTests: mocks.assignment }))
@@ -12,9 +13,11 @@ vi.mock('../supabase/functions/_backend/utils/app_creator.ts', () => ({ addAppCr
 vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({ createSignedImageUrl: vi.fn(), getStorageAllowedOrigins: vi.fn(), resolveWritableImageValue: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ isValidAppId: () => true, canRunInBackground: () => false, backgroundTask: (_c: unknown, p: unknown) => p }))
 
-const body = { app_id: 'com.test.abassignment', name: 'Assignment test', owner_org: 'org-id' }
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const USER_ID = '00000000-0000-4000-8000-000000000002'
+const body = { app_id: 'com.test.abassignment', name: 'Assignment test', owner_org: ORG_ID }
 const context = {
-  get: () => ({ userId: 'user-id', claims: { email: 'test@example.com' } }),
+  get: () => ({ userId: USER_ID, claims: { email: 'test@example.com' } }),
   json: (value: unknown) => Response.json(value),
 } as unknown as Context<MiddlewareKeyVariables>
 
@@ -25,7 +28,7 @@ describe('app creation A/B assignment', () => {
     mocks.assignment.mockImplementation(async () => mocks.order.push('assignment'))
     mocks.connect.mockImplementation(() => {
       mocks.order.push('connection')
-      return { query: mocks.query }
+      return mockPgClient(mocks.query)
     })
     mocks.query.mockImplementation(async () => {
       mocks.order.push('insert')

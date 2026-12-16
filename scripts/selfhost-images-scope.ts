@@ -42,10 +42,8 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
       ...deployMatchers.api,
       ...deployMatchers.files,
       ...deployMatchers.plugins,
-      // Runtime inputs the deploy matchers do not list: the API's auth routes and the
-      // translation endpoint's source context.
+      // Runtime inputs the deploy matchers do not list: the API's auth routes.
       /^supabase\/functions\/_backend\/auth\//,
-      /^messages\/en\.context\.json$/,
       // The image build: lockfile, plugin self-host entry's shared bridge, generator, shim.
       /^bun\.lock$/,
       /^patches\//,
@@ -53,7 +51,7 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
       /^selfhost\/capgo-workers\//,
       /^selfhost\/r2-shim\/src\//,
       /^scripts\/selfhost\//,
-      /^scripts\/generate-plugin-route-hosts\.ts$/,
+      /^scripts\/(cloudflare|lib\/cloudflare-config)\.ts$/,
       // The smoke test prepares its database like capgo-setup, then loads the seed.
       ...setupMatchers.slice(1),
       /^supabase\/seed\.sql$/,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import IconExclamationTriangle from '~icons/heroicons/exclamation-triangle'
+import IconExclamationTriangle from '~/icons/alert-triangle.svg?component'
 
 defineProps<{
   organizations: Array<{ id: string, name: string }>

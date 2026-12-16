@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { withRlsContext } from '../../utils/pg_rls.ts'
 import { getEnv } from '../../utils/utils.ts'
+import { finishedBuildRequestsByJobs } from './build_request_lookups.ts'
 
 export interface SavedBuildOutput {
   url: string
@@ -35,16 +36,14 @@ export async function savedOutputsForJobs(c: Context, principal: RlsPrincipal, a
   const ids = [...new Set(jobIds)].filter(id => /^[A-Za-z0-9._:-]{1,80}$/.test(id)).slice(0, 20)
   if (ids.length === 0)
     return {}
-  const owned = await withRlsContext(c, principal, async client => (await client.query<{ builder_job_id: string, platform: string }>(
-    `SELECT builder_job_id, platform
-     FROM public.build_requests
-     WHERE app_id = $1 AND owner_org = $2 AND status IN ('succeeded', 'released', 'completed') AND builder_job_id = ANY($3::text[])`,
-    [appId, ownerOrg, ids],
-  )).rows)
+  const owned = await withRlsContext(c, principal, client => finishedBuildRequestsByJobs(appId, ownerOrg, ids).run(client))
   const outputs: Record<string, SavedBuildOutput> = {}
   await Promise.all(owned.map(async (row) => {
+    const jobId = row.builder_job_id
+    if (!jobId)
+      return
     try {
-      const response = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${encodeURIComponent(row.builder_job_id)}`, {
+      const response = await fetch(`${getEnv(c, 'BUILDER_URL')}/jobs/${encodeURIComponent(jobId)}`, {
         headers: { 'x-api-key': getEnv(c, 'BUILDER_API_KEY') },
         signal: AbortSignal.timeout(15_000),
       })
@@ -52,17 +51,17 @@ export async function savedOutputsForJobs(c: Context, principal: RlsPrincipal, a
         await response.body?.cancel()
         // The builder no longer knows the job: its file is gone for good.
         if (response.status !== 404)
-          failed.push(row.builder_job_id)
+          failed.push(jobId)
         return
       }
       const body = await response.json() as { outputs?: BuilderOutput[] } | undefined
       const saved = pickSavedOutput(body?.outputs, row.platform)
       if (saved)
-        outputs[row.builder_job_id] = saved
+        outputs[jobId] = saved
     }
     catch {
       // One stalled job must not hide the downloads that already succeeded.
-      failed.push(row.builder_job_id)
+      failed.push(jobId)
     }
   }))
   return outputs

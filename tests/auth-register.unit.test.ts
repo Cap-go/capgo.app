@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   getEnvMock,
@@ -67,25 +68,23 @@ async function unwrap(result: Promise<{ data?: unknown, error: unknown }>) {
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({
-    async query(text: string, values: unknown[] = []) {
-      if (text.includes('public.is_not_deleted')) {
-        const data = await unwrap(rpcMock())
-        return { rows: [{ not_deleted: data }] }
-      }
-      if (text.includes('INSERT INTO public.users')) {
-        expect(text).toContain('ON CONFLICT (id) DO UPDATE')
-        expect(text.split('ON CONFLICT')[1]).not.toContain('country')
-        const [id, email, first_name, last_name, opt_for_newsletters, country] = values
-        await unwrap(usersUpsertMock({ id, email, first_name, last_name, enable_notifications: true, opt_for_newsletters, country }))
-        return { rows: [] }
-      }
-      if (text.includes('DELETE FROM public.users')) {
-        await unwrap(usersDeleteMock(values[0]))
-        return { rows: [] }
-      }
-      throw new Error(`unexpected query ${text}`)
-    },
+  getPgClient: async () => mockPgClient(async (text: string, values: readonly unknown[] = []) => {
+    if (text.includes('public.is_not_deleted')) {
+      const data = await unwrap(rpcMock())
+      return { rows: [{ not_deleted: data }] }
+    }
+    if (text.includes('INSERT INTO public.users')) {
+      expect(text).toContain('ON CONFLICT (id) DO UPDATE')
+      expect(text.split('ON CONFLICT')[1]).not.toContain('country')
+      const [id, email, first_name, last_name, opt_for_newsletters, country] = values
+      await unwrap(usersUpsertMock({ id, email, first_name, last_name, enable_notifications: true, opt_for_newsletters, country }))
+      return { rows: [] }
+    }
+    if (text.includes('DELETE FROM public.users')) {
+      await unwrap(usersDeleteMock(values[0]))
+      return { rows: [] }
+    }
+    throw new Error(`unexpected query ${text}`)
   }),
   closeClient: () => {},
 }))
@@ -157,13 +156,16 @@ describe('pOST /auth/register unit', () => {
     })
   })
 
-  it('stores offer=direct in server-only app metadata before creating the profile', async () => {
-    const response = await postRegister({ ...validBody, offer: 'direct' })
-    expect(response.status).toBe(200)
-    expect(updateUserByIdMock).toHaveBeenCalledWith('11111111-1111-1111-1111-111111111111', { app_metadata: { offer: 'direct' } })
-    expect(updateUserByIdMock.mock.invocationCallOrder[0]).toBeLessThan(usersUpsertMock.mock.invocationCallOrder[0])
-    const signUpOptions = (signUpMock.mock.calls[0] as unknown as [{ options: { data: Record<string, unknown> } }])[0].options
-    expect(signUpOptions.data).not.toHaveProperty('offer')
+  it('stores normalized offer=trial_card in server-only app metadata for trial_card and legacy direct', async () => {
+    for (const offer of ['trial_card', 'direct']) {
+      vi.clearAllMocks()
+      const response = await postRegister({ ...validBody, offer })
+      expect(response.status).toBe(200)
+      expect(updateUserByIdMock).toHaveBeenCalledWith('11111111-1111-1111-1111-111111111111', { app_metadata: { offer: 'trial_card' } })
+      expect(updateUserByIdMock.mock.invocationCallOrder[0]).toBeLessThan(usersUpsertMock.mock.invocationCallOrder[0])
+      const signUpOptions = (signUpMock.mock.calls[0] as unknown as [{ options: { data: Record<string, unknown> } }])[0].options
+      expect(signUpOptions.data).not.toHaveProperty('offer')
+    }
   })
 
   it('ignores any other offer value', async () => {

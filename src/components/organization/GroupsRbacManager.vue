@@ -5,9 +5,10 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconTrash from '~icons/heroicons/trash'
-import IconWrench from '~icons/heroicons/wrench'
 import DataTable from '~/components/DataTable.vue'
+import PageHeader from '~/components/PageHeader.vue'
+import IconTrash from '~/icons/trash.svg?component'
+import IconWrench from '~/icons/wrench.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -124,6 +125,7 @@ const dynamicColumns = computed<TableColumn[]>(() => {
         {
           icon: IconWrench,
           title: t('manage'),
+          to: (group: GroupRow) => `/settings/organization/groups/${group.id}`,
           onClick: (group: GroupRow) => router.push(`/settings/organization/groups/${group.id}`),
         },
         {
@@ -353,26 +355,30 @@ async function reload() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:p-8 md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="flex justify-between gap-3 w-full mb-5 px-2 md:px-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('groups') }}
-        </h2>
-      </div>
-      <DataTable
-        v-model:columns="columns"
-        v-model:current-page="currentPage"
-        v-model:search="search"
-        :show-add="props.canManage"
-        :total="filteredGroups.length"
-        :element-list="filteredGroups"
-        :search-placeholder="t('search-groups')"
-        :is-loading="isLoading"
-        :auto-reload="false"
-        @reload="reload"
-        @reset="refreshData"
-        @add="navigateToCreate"
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <PageHeader
+        class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
+        :title="t('groups')"
+        :help="t('groups-create-description')"
+        docs-url="https://capgo.app/docs/webapp/organization-roles/"
       />
+      <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+        <DataTable
+          v-model:columns="columns"
+          v-model:current-page="currentPage"
+          v-model:search="search"
+          :show-add="props.canManage"
+          add-to="/settings/organization/groups/new"
+          :total="filteredGroups.length"
+          :element-list="filteredGroups"
+          :search-placeholder="t('search-groups')"
+          :is-loading="isLoading"
+          :auto-reload="false"
+          @reload="reload"
+          @reset="refreshData"
+          @add="navigateToCreate"
+        />
+      </div>
     </div>
   </div>
 </template>

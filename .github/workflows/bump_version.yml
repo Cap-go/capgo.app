@@ -22,6 +22,7 @@ jobs:
     outputs:
       run_capgo: ${{ steps.capgo.outputs.should_release }}
       capgo_release_as: ${{ steps.capgo.outputs.release_as }}
+      capgo_base_sha: ${{ steps.reuse.outputs.capgo_base_sha }}
       run_cli: ${{ steps.cli.outputs.should_release }}
       cli_release_as: ${{ steps.cli.outputs.release_as }}
       run_notifications: ${{ steps.notifications.outputs.should_release }}
@@ -91,6 +92,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEED_CAPGO: ${{ steps.capgo.outputs.should_release }}
+          CAPGO_BASE: ${{ steps.capgo.outputs.base }}
           NEED_CLI: ${{ steps.cli.outputs.should_release }}
           NEED_NOTIFICATIONS: ${{ steps.notifications.outputs.should_release }}
           FORCE_TESTS: ${{ github.run_attempt > 1 }}
@@ -98,25 +100,68 @@ jobs:
           set -euo pipefail
 
           fingerprint="$(bun scripts/release-test-fingerprint.ts "$GITHUB_SHA")"
+          base_fingerprint=""
+          if git rev-parse --verify --quiet "$GITHUB_SHA^1" >/dev/null; then
+            base_fingerprint="$(bun scripts/release-test-fingerprint.ts "$GITHUB_SHA^1")"
+          fi
           repository_id="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.id')"
           echo "Release test fingerprint: $fingerprint"
 
-          scope_passed() {
-            local name="release-tests-$1-$fingerprint"
+          artifact_passed() {
+            local name="$1"
+            local label="$2"
             local run_ids
             run_ids="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name="$name" -f per_page=20 \
               --jq ".artifacts[] | select(.expired == false and .workflow_run.repository_id == $repository_id and .workflow_run.head_repository_id == $repository_id) | .workflow_run.id" || true)"
             for run_id in $run_ids; do
               if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
                 --jq 'select(.path == ".github/workflows/tests.yml" and .event == "pull_request") | .id' | grep -q .; then
-                echo "$1 tests already passed for this source in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+                echo "$label tests already passed for this source in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
                 return 0
               fi
             done
             return 1
           }
 
+          # A path-filtered PR run proves every suite affected by its diff against base_fingerprint.
+          # That is sufficient for release reuse only when no earlier source-changing commit sits
+          # between the last capgo release tag and HEAD and both base and head trees match.
+          # Exclude an intermediate commit only when its release fingerprint equals its parent's
+          # (e.g. version-bump commits), never by subject prefix alone.
+          single_unreleased_capgo_commit() {
+            [ -n "$CAPGO_BASE" ] || return 1
+            local count=0
+            local sha sha_fp parent_fp
+            while IFS= read -r sha; do
+              [ -n "$sha" ] || continue
+              if git rev-parse --verify --quiet "$sha^1" >/dev/null; then
+                sha_fp="$(bun scripts/release-test-fingerprint.ts "$sha")" || return 1
+                parent_fp="$(bun scripts/release-test-fingerprint.ts "$sha^1")" || return 1
+                if [ -n "$sha_fp" ] && [ "$sha_fp" = "$parent_fp" ]; then
+                  continue
+                fi
+              fi
+              count=$((count + 1))
+              if [ "$sha" != "$GITHUB_SHA" ] || [ "$count" -gt 1 ]; then
+                return 1
+              fi
+            done < <(git rev-list --first-parent "$CAPGO_BASE..$GITHUB_SHA")
+            [ "$count" -eq 1 ]
+          }
+
+          scope_passed() {
+            local scope="$1"
+            if artifact_passed "release-tests-$scope-$fingerprint" "$scope"; then
+              return 0
+            fi
+            if [ "$scope" = "capgo" ] && [ -n "$base_fingerprint" ] && single_unreleased_capgo_commit && artifact_passed "release-tests-capgo-pr-$base_fingerprint-$fingerprint" "capgo (PR path-filtered)"; then
+              return 0
+            fi
+            return 1
+          }
+
           test_any=false
+          test_capgo=false
           for scope in capgo cli notifications; do
             need_var="NEED_${scope^^}"
             run_tests=false
@@ -128,10 +173,26 @@ jobs:
             fi
             if [ "$run_tests" = "true" ]; then
               test_any=true
+              if [ "$scope" = "capgo" ]; then
+                test_capgo=true
+              fi
             fi
             echo "test_$scope=$run_tests" >> "$GITHUB_OUTPUT"
           done
           echo "test_any=$test_any" >> "$GITHUB_OUTPUT"
+
+          # On first attempts, pass the last released Capgo tag's commit SHA so tests.yml can
+          # path-filter the cumulative unreleased diff (CAPGO_BASE..HEAD) instead of running
+          # untouched suites when a back-to-back merge invalidates PR artifact reuse.
+          # Manual reruns (run_attempt > 1) leave capgo_base_sha empty to force the full suite.
+          capgo_base_sha=""
+          if [ "$test_capgo" = "true" ] && [ "$FORCE_TESTS" != "true" ] && [ -n "$CAPGO_BASE" ]; then
+            if resolved_base="$(git rev-parse --verify --quiet "${CAPGO_BASE}^{commit}")" \
+              && git merge-base --is-ancestor "$resolved_base" "$GITHUB_SHA"; then
+              capgo_base_sha="$resolved_base"
+            fi
+          fi
+          echo "capgo_base_sha=$capgo_base_sha" >> "$GITHUB_OUTPUT"
   # Run only the relevant test scope not already proven by an identical PR run
   test:
     needs: changes
@@ -139,6 +200,7 @@ jobs:
     uses: ./.github/workflows/tests.yml
     with:
       run_capgo: ${{ needs.changes.outputs.test_capgo == 'true' }}
+      capgo_base_sha: ${{ needs.changes.outputs.capgo_base_sha }}
       run_cli: ${{ needs.changes.outputs.test_cli == 'true' }}
       run_notifications: ${{ needs.changes.outputs.test_notifications == 'true' }}
     permissions:
@@ -208,7 +270,6 @@ jobs:
         if: ${{ needs.changes.outputs.run_capgo == 'true' }}
         env:
           CAPGO_TOKEN: ${{ secrets.CAPGO_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
           DEFAULT_RELEASE_AS: ${{ needs.changes.outputs.capgo_release_as }}
         run: |
           if [ "$GITHUB_REF" = "refs/heads/main" ]; then
@@ -217,40 +278,21 @@ jobs:
             channel="dev"
           fi
 
-          set +e
-          bunx @capgo/cli@latest build needed --channel "$channel"
-          exit_code=$?
-          set -e
-
-          if [ "$exit_code" -eq 0 ]; then
-            echo "release_as=$DEFAULT_RELEASE_AS" >> "$GITHUB_OUTPUT"
-            echo "native_build=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          bun scripts/native-release.ts bump "$channel"
+      - name: Require the previous Capgo release before a native release
+        if: ${{ steps.capgo_version.outputs.native_build == 'true' && steps.capgo_version.outputs.previous_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ steps.capgo_version.outputs.previous_tag }}
+        run: |
+          if ! release_is_draft="$(gh release view "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"; then
+            echo "::error::Could not confirm a completed GitHub Release for $PREVIOUS_TAG. No new version will be created."
+            exit 1
           fi
-
-          if [ "$exit_code" -ne 1 ]; then
-            echo "::error::build needed failed with exit code $exit_code"
-            exit "$exit_code"
+          if [ "$release_is_draft" != "false" ]; then
+            echo "::error::$PREVIOUS_TAG is still a draft GitHub Release. No new version will be created."
+            exit 1
           fi
-
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            previous_tag="$(git describe --tags --match 'capgo-*' --exclude '*-alpha.*' --abbrev=0 2>/dev/null || true)"
-          else
-            previous_tag="$(git describe --tags --match 'capgo-*-alpha.*' --abbrev=0 2>/dev/null || true)"
-          fi
-          if [ -n "$previous_tag" ]; then
-            if ! release_is_draft="$(gh release view "$previous_tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"; then
-              echo "::error::Could not confirm a completed GitHub Release for $previous_tag. No new version will be created."
-              exit 1
-            fi
-            if [ "$release_is_draft" != "false" ]; then
-              echo "::error::$previous_tag is still a draft GitHub Release. No new version will be created."
-              exit 1
-            fi
-          fi
-
-          echo "release_as=major" >> "$GITHUB_OUTPUT"
-          echo "native_build=true" >> "$GITHUB_OUTPUT"
       - name: Git config
         run: |
           git config --local user.name "github-actions[bot]"
@@ -346,7 +388,9 @@ jobs:
   # tag and submit them for store review without manual dispatch.
   native-store-release:
     needs: bump-version
-    if: ${{ github.ref == 'refs/heads/main' && needs.bump-version.outputs.published == 'true' && needs.bump-version.outputs.native_build == 'true' && needs.bump-version.outputs.capgo_tag != '' }}
+    # `!cancelled()`: without it GitHub skips this job whenever `test` was skipped
+    # because the PR already ran it, and the store build is never submitted.
+    if: ${{ !cancelled() && needs.bump-version.result == 'success' && github.ref == 'refs/heads/main' && needs.bump-version.outputs.published == 'true' && needs.bump-version.outputs.native_build == 'true' && needs.bump-version.outputs.capgo_tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: Trigger native store builds

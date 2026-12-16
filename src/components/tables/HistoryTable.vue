@@ -122,6 +122,7 @@ const columns = computed<TableColumn[]>(() => {
         mobile: true,
         sortable: false,
         displayFunction: item => item.channel?.name || '-',
+        to: (item: DeployHistory) => (item.channel?.id ? `/app/${props.appId}/channel/${item.channel.id}` : null),
         onClick: (item: DeployHistory) => openOneChannel(item),
       },
       {
@@ -154,6 +155,7 @@ const columns = computed<TableColumn[]>(() => {
       mobile: true,
       sortable: false,
       displayFunction: item => item.version.name,
+      to: (item: DeployHistory) => (!item.version?.deleted ? `/app/${props.appId}/bundle/${item.version_id}` : null),
       onClick: (item: DeployHistory) => openOneVersion(item),
     },
     {

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconBell from '~icons/heroicons/bell'
-import IconRefresh from '~icons/lucide/refresh-cw'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
 import Spinner from '~/components/Spinner.vue'
+import IconBell from '~/icons/notifications.svg?component'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
 
@@ -48,6 +48,8 @@ const overview = ref<OrgNotificationStatsResponse['overview']>({
 const loading = ref(false)
 const error = ref(false)
 let latestRequest = 0
+let loadedOrgId: string | null = null
+let activeController: AbortController | null = null
 
 const hasStats = computed(() => stats.value.length > 0)
 
@@ -84,41 +86,64 @@ function selectPeriod(option: PeriodDayOption) {
   localDays.value = option
 }
 
+function cancelInFlightFetch() {
+  activeController?.abort()
+  activeController = null
+}
+
+function clearStats() {
+  stats.value = []
+  overview.value = { apps: 0, campaigns: 0, configured_providers: 0, total_events: 0 }
+}
+
 async function fetchStats() {
-  if (props.forceDemo)
+  cancelInFlightFetch()
+  if (props.forceDemo) {
+    latestRequest += 1
+    loading.value = false
+    error.value = false
     return
+  }
   if (!props.orgId) {
     latestRequest += 1
-    stats.value = []
-    overview.value = { apps: 0, campaigns: 0, configured_providers: 0, total_events: 0 }
+    loadedOrgId = null
+    clearStats()
     error.value = false
     loading.value = false
     return
   }
 
+  const targetOrgId = props.orgId
+  if (loadedOrgId !== targetOrgId) {
+    loadedOrgId = targetOrgId
+    clearStats()
+  }
+
   const requestId = ++latestRequest
+  const controller = new AbortController()
+  activeController = controller
   loading.value = true
   error.value = false
   try {
     const { data: sessionData } = await capgo.auth.getSession()
+    if (requestId !== latestRequest)
+      return
     const token = sessionData.session?.access_token
     if (!token) {
-      if (requestId === latestRequest) {
-        error.value = true
-        toast.error(t('not-authenticated'))
-        loading.value = false
-      }
+      error.value = true
+      toast.error(t('not-authenticated'))
       return
     }
 
     const response = await fetch(`${getConsoleApiHost()}/private/org_notification_stats`, {
       method: 'POST',
+      signal: controller.signal,
       headers: {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        org_id: props.orgId,
+        org_id: targetOrgId,
         days: localDays.value,
       }),
     })
@@ -143,14 +168,17 @@ async function fetchStats() {
       return
     console.error(err)
     error.value = true
-    stats.value = []
-    overview.value = { apps: 0, campaigns: 0, configured_providers: 0, total_events: 0 }
+    clearStats()
   }
   finally {
+    if (activeController === controller)
+      activeController = null
     if (requestId === latestRequest)
       loading.value = false
   }
 }
+
+onUnmounted(cancelInFlightFetch)
 
 watch(
   () => [props.orgId, props.forceDemo, localDays.value] as const,
@@ -163,7 +191,7 @@ watch(
 
 <template>
   <section class="flex flex-col gap-4" data-testid="org-notification-stats">
-    <PageHeader :title="t('org-notification-stats-title')" :description="t('org-notification-stats-help')">
+    <PageHeader :title="t('org-notification-stats-title')" :help="t('org-notification-stats-help')" docs-url="https://capgo.app/docs/plugins/notifications/">
       <template #badges>
         <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
         <span
@@ -179,17 +207,13 @@ watch(
             :model-value="localDays"
             @update:model-value="selectPeriod"
           />
-          <button
-            type="button"
-            class="d-btn d-btn-sm d-btn-outline"
-            :disabled="loading || forceDemo"
-            :aria-label="t('refresh')"
+          <RefreshButton
+            size="md"
+            variant="surface"
+            :loading="loading"
+            :disabled="forceDemo"
             @click="fetchStats"
-          >
-            <span v-if="loading" class="d-loading d-loading-spinner d-loading-xs" />
-            <IconRefresh v-else class="w-4 h-4" aria-hidden="true" />
-            {{ t('refresh') }}
-          </button>
+          />
         </div>
       </template>
     </PageHeader>
@@ -206,9 +230,10 @@ watch(
       <h3 class="text-lg font-semibold text-slate-800 dark:text-slate-100">
         {{ t('notification-load-error') }}
       </h3>
-      <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="fetchStats">
-        {{ t('refresh') }}
-      </button>
+      <RefreshButton
+        :loading="loading"
+        @click="fetchStats"
+      />
     </div>
 
     <template v-else>

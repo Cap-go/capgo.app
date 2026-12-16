@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // In-memory app_versions for one app: id -> deleted, plus the ids a channel targets.
 const db = vi.hoisted(() => ({
@@ -8,52 +9,60 @@ const db = vi.hoisted(() => ({
   failUpdate: null as null | (() => Error | null),
 }))
 
+function parsePgIntArray(value: unknown): number[] {
+  if (Array.isArray(value))
+    return value.map(Number)
+  if (typeof value === 'string') {
+    const inner = value.replace(/^\{|\}$/g, '')
+    return inner ? inner.split(',').map(v => Number(v.replace(/^"|"$/g, ''))) : []
+  }
+  return []
+}
+
 function makeTx() {
   const tx = { statements: [] as string[], lockedIds: [] as number[], updatedIds: [] as number[] }
   db.transactions.push(tx)
   let pending: number[] = []
-  return {
-    query: vi.fn(async (text: string, params: unknown[] = []) => {
-      tx.statements.push(text)
-      if (text.includes('lock_channel_bundle_lifecycle')) {
-        // Candidates are selected inside the write transaction, then locked in id order.
-        const [, afterId, limit] = params as [string, number, number]
-        const ids = [...db.versions.entries()]
-          .filter(([id, deleted]) => !deleted && id > afterId)
-          .map(([id]) => id)
-          .sort((a, b) => a - b)
-          .slice(0, limit)
-        tx.lockedIds.push(...ids)
-        return { rows: ids.map(id => ({ id: String(id) })) }
-      }
-      if (text.includes('UPDATE public.app_versions')) {
-        const error = db.failUpdate?.()
-        if (error)
-          throw error
-        const ids = params[1] as number[]
-        const ignoreChannel = params[2] as boolean
-        pending = ids.filter(id => db.versions.get(id) === false && (ignoreChannel || !db.linked.has(id)))
-        tx.updatedIds.push(...pending)
-        return { rows: pending.map(id => ({ id: String(id) })) }
-      }
-      if (text === 'COMMIT') {
-        for (const id of pending)
-          db.versions.set(id, true)
-        pending = []
-      }
-      if (text === 'ROLLBACK')
-        pending = []
-      return { rows: [] }
-    }),
-  }
+  return mockPgClient(vi.fn(async (text: string, params: readonly unknown[] = []) => {
+    tx.statements.push(text)
+    if (text.includes('lock_channel_bundle_lifecycle')) {
+      // Candidates are selected inside the write transaction, then locked in id order.
+      const afterId = Number(params[1])
+      const limit = Number(params[2])
+      const ids = [...db.versions.entries()]
+        .filter(([id, deleted]) => !deleted && id > afterId)
+        .map(([id]) => id)
+        .sort((a, b) => a - b)
+        .slice(0, limit)
+      tx.lockedIds.push(...ids)
+      return { rows: ids.map(id => ({ id: BigInt(id), lock_channel_bundle_lifecycle: null })) }
+    }
+    if (text.includes('UPDATE public.app_versions')) {
+      const error = db.failUpdate?.()
+      if (error)
+        throw error
+      const ids = parsePgIntArray(params[1])
+      const ignoreChannel = params[2] === true || params[2] === 't' || params[2] === 'true'
+      pending = ids.filter(id => db.versions.get(id) === false && (ignoreChannel || !db.linked.has(id)))
+      tx.updatedIds.push(...pending)
+      return { rows: pending.map(id => ({ id: BigInt(id) })) }
+    }
+    if (text === 'COMMIT') {
+      for (const id of pending)
+        db.versions.set(id, true)
+      pending = []
+    }
+    if (text === 'ROLLBACK')
+      pending = []
+    return { rows: [] }
+  }))
 }
 
 // Any standalone read on the pool could be served stale by the query cache: none is allowed.
-const pool = {
-  query: vi.fn(async (text: string) => {
-    throw new Error(`unexpected pool query: ${text}`)
-  }),
-}
+const poolQueryMock = vi.fn(async (text: string) => {
+  throw new Error(`unexpected pool query: ${text}`)
+})
+const pool = mockPgClient(poolQueryMock)
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => pool),
@@ -133,7 +142,7 @@ describe('DELETE /bundle without a version', () => {
     const locked = batches.flatMap(tx => tx.lockedIds)
     expect(new Set(locked).size).toBe(locked.length)
     expect(locked).toContain(7)
-    expect(pool.query).not.toHaveBeenCalled()
+    expect(poolQueryMock).not.toHaveBeenCalled()
     expect(withRlsContext).not.toHaveBeenCalled()
   })
 

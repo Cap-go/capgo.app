@@ -2,7 +2,8 @@
 import type { Permission } from '~/services/permissions'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconUserCircle from '~icons/heroicons/user-circle'
+import IconUserCircle from '~/icons/user-circle.svg?component'
+import IconUser from '~/icons/user.svg?component'
 import { userHasPermissionsBatch } from '~/services/permissions'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
@@ -142,13 +143,7 @@ watch(() => [props.permission, organizationStore.currentOrganization?.gid], load
     >
       <div class="flex justify-center mb-4">
         <div class="flex justify-center items-center w-16 h-16 bg-blue-100 rounded-full dark:bg-blue-900/30">
-          <svg class="w-8 h-8 text-blue-500" viewBox="0 0 20 20" fill="currentColor">
-            <path
-              fill-rule="evenodd"
-              d="M10 9a3 3 0 100-6 3 3 0 000 6zm-7 9a7 7 0 1114 0H3z"
-              clip-rule="evenodd"
-            />
-          </svg>
+          <IconUser class="w-8 h-8 text-blue-500" />
         </div>
       </div>
       <h2 class="mb-2 text-2xl font-bold text-gray-900 dark:text-white">
@@ -158,7 +153,7 @@ watch(() => [props.permission, organizationStore.currentOrganization?.gid], load
         {{ description ?? t('access-required-description') }}
       </p>
       <div v-if="isLoading" class="flex justify-center py-2">
-        <div class="w-6 h-6 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
+        <Spinner inline class="w-6 h-6 text-blue-500" />
       </div>
       <div v-else-if="contacts.length > 0" class="mt-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg">
         <p class="mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">

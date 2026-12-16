@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   closeClient: vi.fn(async () => undefined),
@@ -12,15 +13,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
     ...actual,
     closeClient: mocks.closeClient,
     getPgClient: mocks.getPgClient,
-    getDrizzleClient: vi.fn((client: { id: number }) => ({
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: () => mocks.query(client.id),
-          }),
-        }),
-      }),
-    })),
+    getPgExecutor: vi.fn((client: { id: number }) => mockPgExecutor(async () => ({ rows: await mocks.query(client.id) }))),
     logPgError: vi.fn(),
   }
 })

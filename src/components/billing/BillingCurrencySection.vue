@@ -128,7 +128,7 @@ async function save() {
         {{ t('billing-currency-choose-plan') }}
       </RouterLink>
     </template>
-    <span v-else class="d-loading d-loading-spinner d-loading-sm mt-2" />
+    <Spinner v-else inline class="size-5 mt-2" />
     <BillingModal v-if="editing && state" :title="t('billing-change-currency')" :busy="busy" @close="editing = false">
       <form class="space-y-4" data-test="billing-currency-form" @submit.prevent="save">
         <label class="flex flex-col gap-1 text-sm">

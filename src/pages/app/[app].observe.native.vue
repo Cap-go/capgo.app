@@ -8,9 +8,6 @@ import type { PeriodDayOption } from '~/utils/periodDays'
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconActivity from '~icons/lucide/activity'
-import IconExternalLink from '~icons/lucide/external-link'
-import IconTimer from '~icons/lucide/timer'
 import { provideChartCardCompact } from '~/components/dashboard/chartCardDensity'
 import DeviceDataCollectionGate from '~/components/dashboard/DeviceDataCollectionGate.vue'
 import DevicesStats from '~/components/dashboard/DevicesStats.vue'
@@ -19,13 +16,19 @@ import NativeReleaseStatsPanel from '~/components/dashboard/NativeReleaseStatsPa
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import VersionGroupSelector from '~/components/dashboard/VersionGroupSelector.vue'
 import InfoPopover from '~/components/InfoPopover.vue'
+import ObserveViewSwitch from '~/components/observe/ObserveViewSwitch.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
+import IconActivity from '~/icons/activity.svg?component'
+import IconTimer from '~/icons/delivery.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
 import { formatLocalDateShort } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, observeSignalCategory, observeSignalHelpKey } from '~/services/statsActions'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type NullableSeries = Array<number | null>
 
@@ -116,7 +119,7 @@ const nativeUsage = ref<NativeUsageState>({ data: null, isLoading: true })
 const nativeDevicesStats = useTemplateRef<{ reload: () => Promise<void> }>('nativeDevicesStats')
 
 type NativeDetailTab = 'versions' | 'actions' | 'releases'
-// Picked from the third-level tabs in the layout (?view=).
+// Picked with the view switch in the page toolbar (?view=).
 const detailTab = computed<NativeDetailTab>(() => {
   const view = route.query.view
   return view === 'actions' || view === 'releases' ? view : 'versions'
@@ -360,18 +363,26 @@ function versionRowKey(version: NativeObserveStatsResponse['versions'][number]) 
   return [version.version_name, version.platform ?? '', version.channel_name ?? ''].join('\0')
 }
 
+function logsLocation(action: string) {
+  return {
+    path: `/app/${appRouteSegment.value}/observe/logs`,
+    query: {
+      action,
+      ...(stats.value
+        ? {
+            start: stats.value.period.start,
+            end: stats.value.period.end,
+          }
+        : {}),
+    },
+  }
+}
+
 function openLogs(action: string) {
   if (!stats.value)
     return
 
-  router.push({
-    path: `/app/${appRouteSegment.value}/observe/logs`,
-    query: {
-      action,
-      start: stats.value.period.start,
-      end: stats.value.period.end,
-    },
-  })
+  router.push(logsLocation(action))
 }
 
 watch(packageId, () => {
@@ -386,9 +397,12 @@ watch([packageId, days, versionGroup], async () => {
 
 <template>
   <div class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
-    <div class="flex flex-col gap-4">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center min-w-0 gap-1">
+    <div class="flex flex-col gap-5">
+      <PageHeader :title="t('native')" :help="t('native-release-stats-help')" docs-url="https://capgo.app/docs/webapp/observe/">
+        <template #badges>
+          <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+        </template>
+        <div class="flex items-center min-w-0 gap-1 mt-1">
           <p
             class="text-sm truncate text-slate-500 dark:text-slate-400"
             data-testid="observe-period-labels"
@@ -422,12 +436,10 @@ watch([packageId, days, versionGroup], async () => {
             </div>
           </InfoPopover>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <!-- Grouping only applies to the Version breakdown table. -->
-          <VersionGroupSelector v-if="activeDetailTab === 'versions'" :title="versionHealthHelp" :model-value="versionGroup" @update:model-value="selectVersionGroup" />
+        <template #actions>
           <PeriodDaySelector v-model="days" />
-        </div>
-      </div>
+        </template>
+      </PageHeader>
 
       <div v-if="statsLoading && !stats" class="flex items-center justify-center h-80">
         <Spinner size="w-12 h-12" />
@@ -508,6 +520,9 @@ watch([packageId, days, versionGroup], async () => {
         </div>
 
         <!-- One detail table at a time (third-level tabs) keeps the page on one screen. -->
+        <div v-if="hasData" class="flex items-center">
+          <ObserveViewSwitch page="native" :model-value="activeDetailTab" />
+        </div>
 
         <DeviceDataCollectionGate
           v-if="activeDetailTab === 'versions'"
@@ -515,7 +530,13 @@ watch([packageId, days, versionGroup], async () => {
           :collection="collection"
           :requires="versionTableRequirements"
         >
-          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+          <div class="p-4 space-y-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <h2 class="text-base font-semibold text-slate-950 dark:text-white">
+                {{ t('native-observe-version-health') }}
+              </h2>
+              <VersionGroupSelector :title="versionHealthHelp" :model-value="versionGroup" @update:model-value="selectVersionGroup" />
+            </div>
             <div class="overflow-x-auto">
               <table class="d-table d-table-sm w-full" :class="versionTableMinWidth">
                 <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
@@ -638,9 +659,15 @@ watch([packageId, days, versionGroup], async () => {
                     {{ formatDuration(action.p99_ms) }}
                   </td>
                   <td class="text-right">
-                    <button type="button" class="d-btn d-btn-ghost d-btn-xs" :title="t('native-observe-open-logs')" @click="openLogs(action.action)">
+                    <a
+                      :href="resolveRouterHref(router, logsLocation(action.action))"
+                      class="d-btn d-btn-ghost d-btn-xs"
+                      :title="t('native-observe-open-logs')"
+                      :aria-label="t('native-observe-open-logs')"
+                      @click="handleNavigationClick($event, () => openLogs(action.action))"
+                    >
                       <IconExternalLink class="w-4 h-4" />
-                    </button>
+                    </a>
                   </td>
                 </tr>
               </tbody>

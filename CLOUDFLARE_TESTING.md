@@ -6,10 +6,11 @@ This guide explains how the tests run against the local Cloudflare Workers.
 
 Every endpoint is a Cloudflare Worker, in production and locally (wrangler).
 All integration tests call the local workers; Supabase provides the database,
-auth and storage. The one Supabase Edge Function left is `triggers`: the
-workers' `QueueDispatcher` wakes the queue consumers there
-(`/functions/v1/triggers/queue_consumer/sync`) while the Queue DO rollout
-finishes. `bun backend` serves it with `supabase functions serve`.
+auth and storage. pgmq queues run on the API worker's Queue Durable Objects.
+The one Supabase Edge Function left is `triggers`: it still serves the
+`plugin_state_sync` and `updates_cache_purge` wakeups where the API worker does
+not take them itself (`QUEUE_DO_ROUTING` is `on` only in prod and local).
+`bun backend` serves it with `supabase functions serve`.
 
 ## Architecture
 
@@ -50,7 +51,7 @@ The application has three Cloudflare Workers:
    This will start all three workers in the background. Press Ctrl+C to stop
    them.
 
-   `wrangler dev` refuses a `compatibility_date` that is still in the future, so this script runs Wrangler with `--compatibility-date` set to today in UTC (override with `WRANGLER_DEV_COMPATIBILITY_DATE`). Deployed Workers still use the date in each `wrangler.jsonc`.
+   `wrangler dev` refuses a `compatibility_date` that is still in the future, so this script runs Wrangler with `--compatibility-date` set to today in UTC (override with `WRANGLER_DEV_COMPATIBILITY_DATE`). Deployed Workers still use the date in each `cloudflare.config.ts`.
 
 2. In another terminal, run the tests:
    ```bash

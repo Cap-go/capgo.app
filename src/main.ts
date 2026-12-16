@@ -6,6 +6,7 @@ import { createApp } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { routes } from 'vue-router/auto-routes'
 import { isGuestRoutePath } from '~/constants/guestRoutes'
+import selectChevron from '~/icons/chevron-down.svg?raw'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
 import { getLocalConfig } from '~/services/console'
 import { installDeepLinkHandler } from '~/services/deepLinks'
@@ -333,6 +334,10 @@ void Promise.all([router.isReady(), moduleSetup]).then(() => {
   if (isDocumentNavigationPending())
     return
 
+  // A native select cannot contain a Vue component. Its background SVG
+  // has no inherited color, so give the same chevron a neutral stroke.
+  const chevron = selectChevron.replaceAll('currentColor', '#78889f')
+  document.documentElement.style.setProperty('--select-chevron', `url("data:image/svg+xml,${encodeURIComponent(chevron)}")`)
   app.mount('#app')
 
   if (!hasChunkReloadToastPending())

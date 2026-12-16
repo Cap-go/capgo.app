@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult, mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   closeClientMock,
@@ -15,9 +16,9 @@ const {
   trackBentoEventMock,
   unsubscribeBentoMock,
 } = vi.hoisted(() => {
-  const pgQueryMock = vi.fn<(query: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [] }))
+  const pgQueryMock = vi.fn<(query: string, params?: readonly unknown[]) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [] }))
   const pgReleaseMock = vi.fn<(destroy?: Error | boolean) => void>(() => undefined)
-  const pgConnectMock = vi.fn(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
+  const pgConnectMock = vi.fn<() => Promise<unknown>>(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
   const getUserByIdMock = vi.fn<(userId: string) => Promise<{
     data: { user: { app_metadata?: Record<string, unknown> | null, user_metadata: Record<string, unknown> | null } | null }
     error: Error | null
@@ -57,7 +58,7 @@ vi.mock('../supabase/functions/_backend/utils/ab_tests.ts', () => ({
   syncNewUserABTests: syncNewUserABTestsMock,
 }))
 
-const bentoState = vi.hoisted(() => ({ configured: true, plansLookups: 0 }))
+const bentoState = vi.hoisted(() => ({ configured: true, plansLookups: 0, activated: false }))
 
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: () => bentoState.configured,
@@ -79,14 +80,18 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   closeClient: closeClientMock,
   // on_user_create reads trial plan names with its own client; keep that out of the lifecycle query mocks.
   getPgClient: (...args: unknown[]) => {
-    const client = getPgClientMock(...(args as []))
+    const client = getPgClientMock(...(args as [])) as Record<PropertyKey, unknown> & { query: typeof pgQueryMock }
     const query = client.query
-    client.query = vi.fn(async (sql: string, params?: unknown[]) => {
-      if (sql === 'SELECT name FROM public.plans') {
+    client[DRIZZLE_CONNECTION_SYMBOL] = true
+    client.isPooled = false
+    client.query = vi.fn(async (sql: string, params?: readonly unknown[], options?: unknown) => {
+      if (sql.includes('trial_activation_receipts'))
+        return encodeMockQueryResult({ rows: bentoState.activated ? [{}] : [] }, options as never) as never
+      if (sql.replace(/\s+/g, ' ').trim() === 'SELECT name FROM public.plans') {
         bentoState.plansLookups++
-        return { rows: [{ name: 'Solo' }, { name: 'Team' }] }
+        return encodeMockQueryResult({ rows: [{ name: 'Solo' }, { name: 'Team' }] }, options as never) as never
       }
-      return query(sql, params)
+      return encodeMockQueryResult(await query(sql, params), options as never) as never
     })
     return client
   },
@@ -113,6 +118,7 @@ beforeEach(() => {
   vi.stubGlobal('EdgeRuntime', undefined)
   bentoState.configured = true
   bentoState.plansLookups = 0
+  bentoState.activated = false
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -209,7 +215,7 @@ async function postUser(record = userRecord()) {
 describe('first-organization lifecycle on user registration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    pgConnectMock.mockImplementation(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
+    pgConnectMock.mockImplementation(async () => ({ ...mockPgClient(pgQueryMock), release: pgReleaseMock }))
     pgReleaseMock.mockImplementation(() => undefined)
     closeClientMock.mockResolvedValue(undefined)
     mockRegistrationMetadata({})
@@ -287,6 +293,15 @@ describe('first-organization lifecycle on user registration', () => {
         user_id: USER_ID,
       }, 'user:registered_from_mobile'])
     }
+  })
+
+  it('preserves activated card trial tags on delayed user creation', async () => {
+    bentoState.activated = true
+    mockRegistrationMetadata({}, { offer: 'trial_card' })
+    expect((await postUser()).status).toBe(200)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(expect.anything(), {
+      email: 'new.user@example.com', segments: ['offer=direct'], deleteSegments: [],
+    })
   })
 
   it('tags direct-offer signups offer=direct in Bento and removes trial tags', async () => {
@@ -753,7 +768,7 @@ describe('first-organization lifecycle on user registration', () => {
 describe('first-organization recovery suppression on email changes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    pgConnectMock.mockImplementation(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
+    pgConnectMock.mockImplementation(async () => ({ ...mockPgClient(pgQueryMock), release: pgReleaseMock }))
     pgReleaseMock.mockImplementation(() => undefined)
     closeClientMock.mockResolvedValue(undefined)
     getPgClientMock.mockImplementation(() => ({ connect: pgConnectMock, query: pgQueryMock }))
@@ -854,7 +869,7 @@ describe('first-organization recovery suppression on email changes', () => {
 describe('first-organization lifecycle on direct org access', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    pgConnectMock.mockImplementation(async () => ({ query: pgQueryMock, release: pgReleaseMock }))
+    pgConnectMock.mockImplementation(async () => ({ ...mockPgClient(pgQueryMock), release: pgReleaseMock }))
     pgReleaseMock.mockImplementation(() => undefined)
     closeClientMock.mockResolvedValue(undefined)
     getPgClientMock.mockImplementation(() => ({ connect: pgConnectMock, query: pgQueryMock }))

@@ -214,6 +214,27 @@ export interface BentoBatchEvent {
   fields?: Record<string, unknown>
 }
 
+// A caller holding a durable claim can retry an explicit rejection. A lost
+// response may follow acceptance, so it must not release that claim.
+export async function sendClaimedBentoEvent(c: Context, email: string, data: Record<string, unknown>, event: string, signal?: AbortSignal): Promise<'accepted' | 'rejected' | 'unknown' | 'disabled'> {
+  if (!isBentoConfigured(c))
+    return 'disabled'
+  try {
+    const result = await bentoFetch(c, 'batch/events', getEnv(c, 'BENTO_SITE_UUID'), {
+      events: [{ type: event, email, details: data }],
+    }, signal)
+    if (acceptedBentoBatchResult(result, 1))
+      return 'accepted'
+    const summary = bentoBatchResultSummary(result)
+    return summary.failed === 1 && summary.results === 0 ? 'rejected' : 'unknown'
+  }
+  catch (error) {
+    if (error instanceof BentoApiError && [401, 403, 429].includes(error.status))
+      return 'rejected'
+    return 'unknown'
+  }
+}
+
 export async function trackBentoEvents(
   c: Context,
   email: string,

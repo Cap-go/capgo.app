@@ -5,15 +5,15 @@ import { storeToRefs } from 'pinia'
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconRefresh from '~icons/heroicons/arrow-path'
-import IconCheck from '~icons/heroicons/check-circle'
-import IconChevronDown from '~icons/heroicons/chevron-down'
-import IconChevronLeft from '~icons/heroicons/chevron-left'
-import IconChevronRight from '~icons/heroicons/chevron-right'
-import IconClock from '~icons/heroicons/clock'
-import IconX from '~icons/heroicons/x-circle'
-import IconXMark from '~icons/heroicons/x-mark'
 import Spinner from '~/components/Spinner.vue'
+import IconCheck from '~/icons/check-circle.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconChevronLeft from '~/icons/chevron-left.svg?component'
+import IconChevronRight from '~/icons/chevron-right.svg?component'
+import IconClock from '~/icons/clock.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconX from '~/icons/x-circle.svg?component'
+import IconXMark from '~/icons/x.svg?component'
 import { formatLocalDateTimeWithSeconds } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { useWebhooksStore } from '~/stores/webhooks'
@@ -210,15 +210,12 @@ function formatJson(data: any): string {
             {{ filter.label }}
           </button>
         </div>
-        <button
-          type="button"
-          class="d-btn d-btn-ghost d-btn-sm ml-auto font-medium"
-          :disabled="isLoadingDeliveries"
+        <RefreshButton
+          size="sm"
+          class="ml-auto"
+          :loading="isLoadingDeliveries"
           @click="loadDeliveries"
-        >
-          <IconRefresh class="w-4 h-4" :class="[isLoadingDeliveries ? 'animate-spin' : '']" />
-          {{ t('refresh') }}
-        </button>
+        />
       </div>
 
       <!-- Content -->

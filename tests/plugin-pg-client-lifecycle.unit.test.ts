@@ -35,7 +35,7 @@ vi.mock('hono/adapter', () => ({
   getRuntimeKey: getRuntimeKeyMock,
 }))
 
-vi.mock('pg', () => ({
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', () => ({
   Pool: PoolMock,
   Client: ClientMock,
 }))

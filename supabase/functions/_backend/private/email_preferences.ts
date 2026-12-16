@@ -9,9 +9,12 @@ import { BRES, createHono, parseBody, simpleErrorWithStatus, simpleRateLimit, us
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { getClientIP } from '../utils/rate_limit.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { usersRef } from '../utils/shared_queries/identity.generated.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { getEnv } from '../utils/utils.ts'
 import { version } from '../utils/version.ts'
+import { updateUserEmailPreferences } from './queries.generated.ts'
 
 /** Preference keys users can manage from the public email footer form. */
 export const PUBLIC_EMAIL_PREFERENCE_KEYS = [
@@ -254,14 +257,14 @@ app.post('/', async (c) => {
     let user: PreferenceUserRow | null = null
     let error: unknown = null
     try {
-      const { rows } = await pg.query<PreferenceUserRow>(
-        'SELECT id, email, enable_notifications, opt_for_newsletters, email_preferences FROM public.users WHERE email ILIKE $1 LIMIT 2',
-        [escapeIlikeExact(resolvedEmail)],
-      )
+      const rows = await usersRef.extend(
+        where`${usersRef.$email} ILIKE ${escapeIlikeExact(resolvedEmail)}`,
+        limit(2),
+      ).run(pg)
       if (rows.length > 1)
         error = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
       else
-        user = rows[0] ?? null
+        user = rows[0] ? { id: rows[0].id, email: rows[0].email, enable_notifications: rows[0].enable_notifications, opt_for_newsletters: rows[0].opt_for_newsletters, email_preferences: rows[0].email_preferences as Json | null } : null
     }
     catch (lookupError) {
       error = lookupError
@@ -302,14 +305,13 @@ app.post('/', async (c) => {
       let updated: PreferenceUserRow | null = null
       let updateError: unknown = null
       try {
-        const { rows } = await pg.query<PreferenceUserRow>(
-          `UPDATE public.users
-          SET email_preferences = $1::jsonb, enable_notifications = $2, opt_for_newsletters = $3
-          WHERE id = $4
-          RETURNING id, email, enable_notifications, opt_for_newsletters, email_preferences`,
-          [JSON.stringify(update.email_preferences), update.enable_notifications, update.opt_for_newsletters, user.id],
-        )
-        updated = rows[0] ?? null
+        const updatedRow = await updateUserEmailPreferences.run(pg, {
+          emailPreferences: update.email_preferences,
+          enableNotifications: update.enable_notifications,
+          optForNewsletters: update.opt_for_newsletters,
+          userId: user.id,
+        })
+        updated = updatedRow ? { ...updatedRow, email_preferences: updatedRow.email_preferences as Json | null } : null
       }
       catch (error) {
         updateError = error
