@@ -152,7 +152,7 @@
     "types:dev": "BRANCH=development bun ./scripts/getTypes.mjs",
     "types:local": "BRANCH=local bun ./scripts/getTypes.mjs",
     "typecheck:backend": "tsc --project tsconfig.backend.json --noEmit",
-    "typecheck:frontend": "vue-tsc --project tsconfig.frontend.json --noEmit",
+    "typecheck:frontend": "vue-tsc --project tsconfig.frontend.json --noEmit --incremental --tsBuildInfoFile node_modules/.cache/vue-tsc/frontend.tsbuildinfo",
     "typecheck": "bun run cli:typecheck && bun run typecheck:backend && bun run typecheck:frontend",
     "deploy:cloudflare:console:prod": "bun scripts/cloudflare.ts deploy console prod",
     "deploy:cloudflare:console:preprod": "bun scripts/cloudflare.ts deploy console preprod",
