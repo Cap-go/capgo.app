@@ -72,7 +72,6 @@ tests/rbac-direct-caller-binding.test.ts
 tests/rbac-jwt-capgkey-priority.test.ts
 tests/rbac-permissions.test.ts
 tests/rbac-priority-guards.test.ts
-tests/read-replica-schema-catalog.test.ts
 tests/repair-bundle-cutoff.test.ts
 tests/rollout-auto-pause-order.test.ts
 tests/security-definer-execute-hardening.test.ts
