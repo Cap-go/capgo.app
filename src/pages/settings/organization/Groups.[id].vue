@@ -294,7 +294,14 @@ async function loadAll(targetGroupId = groupId.value) {
 
     const orgId = loadedGroup?.org_id ?? currentOrganization.value?.gid
     const [memberIds] = await Promise.all([
-      fetchGroupMemberIds(loadedGroup?.id),
+      // A membership failure must not unlock the editor before the new roles arrive.
+      fetchGroupMemberIds(loadedGroup?.id).catch((error) => {
+        if (generation === loadGeneration) {
+          console.error('Error loading group members:', error)
+          toast.error(t('error-loading-group-data'))
+        }
+        return []
+      }),
       fetchRoles(generation),
       fetchRoleBindings(orgId, targetGroupId, generation),
       fetchApps(orgId, generation),
@@ -317,6 +324,8 @@ async function loadAll(targetGroupId = groupId.value) {
   catch (error) {
     if (generation !== loadGeneration)
       return
+    // Never expose partial role selections or the previous group after a failed switch.
+    group.value = null
     console.error('Error loading group data:', error)
     toast.error(t('error-loading-group-data'))
   }

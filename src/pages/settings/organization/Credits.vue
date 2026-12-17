@@ -869,8 +869,6 @@ function onWindowFocus() {
   void loadAutoTopUpSettings()
 }
 
-const organizationLoad = ref<'pending' | 'ready' | 'failed'>('pending')
-
 onMounted(async () => {
   if (isMobile) {
     await router.replace('/settings/organization/usage')
@@ -880,14 +878,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onEscapeDismiss)
   window.addEventListener('focus', onWindowFocus)
   displayStore.NavTitle = t('credits')
-  try {
-    await organizationStore.awaitInitialLoad()
-    organizationLoad.value = 'ready'
-  }
-  catch (error) {
-    console.error('Cannot load organizations for credits', error)
-    organizationLoad.value = 'failed'
-  }
+  watch(() => currentOrganization.value?.gid, loadCredits, { immediate: true })
 })
 
 onUnmounted(() => {
@@ -895,9 +886,8 @@ onUnmounted(() => {
   window.removeEventListener('focus', onWindowFocus)
 })
 
-// A cold organization store can populate while awaitInitialLoad is still pending.
-watch([organizationLoad, () => currentOrganization.value?.gid], async ([state, newOrgId], [previousState]) => {
-  if (!newOrgId || state === 'pending' || (state === 'failed' && previousState === 'pending'))
+async function loadCredits(newOrgId?: string) {
+  if (!newOrgId)
     return
   // Finalize Stripe return before the read gate so update-billing holders can
   // complete a top-up even when they temporarily lack org.read_billing.
@@ -905,7 +895,7 @@ watch([organizationLoad, () => currentOrganization.value?.gid], async ([state, n
   if (currentOrganization.value?.gid !== newOrgId || !(await ensureReadBillingAccess(newOrgId)))
     return
   await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])
-})
+}
 </script>
 
 <template>

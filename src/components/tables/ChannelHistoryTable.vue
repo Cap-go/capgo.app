@@ -251,7 +251,7 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
   loading.value = true
   try {
     historyEntries.value = []
-    await historyContext.load(options)
+    const contextLoaded = await historyContext.load(options)
     if (requestId !== latestHistoryRequestId || props.appId !== requestedAppId || props.channelId !== requestedChannelId)
       return
 
@@ -405,7 +405,7 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
       historyEntries.value = filteredEntries
       return
     }
-    if (versionsLoaded && members.value.length)
+    if (versionsLoaded && contextLoaded)
       searchResults = filteredEntries
     showSearchPage(filteredEntries)
   }
@@ -485,6 +485,7 @@ watch(page, () => {
 
 <template>
   <DataTable
+    :auto-reload="false"
     :is-loading="loading"
     :search="search"
     :search-placeholder="t('search-by-name')"
@@ -496,7 +497,7 @@ watch(page, () => {
     @update:search="search = $event"
     @update:current-page="page = $event"
     @update:columns="handleColumnsUpdate"
-    @reload="fetchHistory({ refreshCurrentVersion: true })"
+    @reset="fetchHistory({ refreshCurrentVersion: true })"
   />
 
   <!-- Details Modal Content -->

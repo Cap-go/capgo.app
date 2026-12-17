@@ -218,6 +218,7 @@ const cached30DayData = ref<{ data: ChartApiData, range: { startDate: Date, endD
 const cachedThirtyDaySummaryData = ref<{ data: ChartApiData, range: { startDate: Date, endDate: Date } } | null>(null)
 const isFetchingThirtyDaySummary = ref(false)
 let thirtyDaySummaryRequestToken = 0
+let summaryRefreshPending = false
 
 const latestVersion = computed(() => {
   const chartData = rawChartData.value
@@ -811,13 +812,14 @@ const chartOptions = computed<ChartOptions<'line'>>(() => {
 
 const chartPlugins = [verticalLinePlugin, todayLinePlugin] as unknown as Plugin<'line'>[]
 
-async function loadThirtyDaySummary(forceRefetch = false, loadToken?: number, loadAppId?: string) {
+async function loadThirtyDaySummary(loadToken: number, loadAppId?: string) {
   if (!isNativeUsage.value || !activeAppId.value || props.forceDemo) {
     rawThirtyDayChartData.value = null
     return
   }
 
   const expectedAppId = loadAppId ?? activeAppId.value
+  const forceRefetch = summaryRefreshPending
 
   if (!props.useBillingPeriod && periodDays.value === 30) {
     rawThirtyDayChartData.value = rawChartData.value
@@ -838,17 +840,19 @@ async function loadThirtyDaySummary(forceRefetch = false, loadToken?: number, lo
   isFetchingThirtyDaySummary.value = true
   try {
     const data = await useChartData(capgo, expectedAppId, startDate, endDate, 'native', { forceRefetch })
-    if (loadToken !== undefined && loadToken !== requestToken)
+    if (loadToken !== requestToken)
       return
     if (expectedAppId !== activeAppId.value)
       return
     rawThirtyDayChartData.value = data
-    if (data)
+    if (data) {
+      summaryRefreshPending = false
       cachedThirtyDaySummaryData.value = { data, range: { startDate, endDate } }
+    }
   }
   catch (error) {
     console.error('[DevicesStats] Error fetching 30-day native summary:', error)
-    if (loadToken !== undefined && loadToken !== requestToken)
+    if (loadToken !== requestToken)
       return
     if (expectedAppId !== activeAppId.value)
       return
@@ -886,6 +890,10 @@ async function loadData(forceRefetch = false) {
     return
   }
 
+  // A chart-only reload must also bypass both summary caches when KPIs return.
+  if (forceRefetch && isNativeUsage.value)
+    summaryRefreshPending = true
+
   const currentToken = ++requestToken
   const requestedAppId = activeAppId.value
   if (props.useBillingPeriod) {
@@ -916,7 +924,7 @@ async function loadData(forceRefetch = false) {
     currentRange.value = cachedData.range
     isLoading.value = false
     if (showNativeKpis.value)
-      await loadThirtyDaySummary(false, currentToken, requestedAppId)
+      await loadThirtyDaySummary(currentToken, requestedAppId)
     return
   }
 
@@ -952,7 +960,7 @@ async function loadData(forceRefetch = false) {
     }
 
     if (showNativeKpis.value)
-      await loadThirtyDaySummary(forceRefetch, currentToken, requestedAppId)
+      await loadThirtyDaySummary(currentToken, requestedAppId)
   }
   catch (error) {
     console.error('[DevicesStats] Error fetching chart data:', error)
@@ -975,8 +983,8 @@ watch(activeAppId, (appId, previousAppId) => {
 defineExpose({ reload: () => loadData(true) })
 
 watch(() => props.variant, async () => {
-  if (showNativeKpis.value && rawChartData.value && !isLoading.value && !props.forceDemo)
-    await loadThirtyDaySummary(false, requestToken, activeAppId.value)
+  if (showNativeKpis.value && !isLoading.value && !props.forceDemo)
+    await loadThirtyDaySummary(requestToken, activeAppId.value)
 })
 
 watch(periodDays, async () => {

@@ -26,7 +26,7 @@ async function flush() {
 }
 
 async function mountStats(useBillingPeriod: boolean, variant: 'full' | 'chart') {
-  const props = reactive({ appId: 'com.example.test', usageKind: 'native', useBillingPeriod, variant })
+  const props = reactive({ appId: 'com.example.test', usageKind: 'native', useBillingPeriod, variant, reloadTrigger: 0 })
   // Exercise the real load watchers without rendering Chart.js.
   const component = { ...DevicesStats, render: () => null }
   mounted = createApp({ render: () => h(component, props) })
@@ -49,6 +49,52 @@ describe('native chart loading', () => {
     props.variant = 'full'
     await flush()
     expect(mocks.chart).toHaveBeenCalledTimes(2)
+  })
+
+  it('forces a deferred summary refresh once when the KPI tiles return', async () => {
+    const props = await mountStats(false, 'full')
+    props.variant = 'chart'
+    await flush()
+    props.reloadTrigger++
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(3)
+    props.variant = 'full'
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(4)
+    expect(mocks.chart.mock.calls.at(-1)?.[5]).toEqual({ forceRefetch: true })
+    props.variant = 'chart'
+    await flush()
+    props.variant = 'full'
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(4)
+  })
+
+  it('retries a failed deferred refresh when returning to a cached chart', async () => {
+    const props = await mountStats(false, 'full')
+    props.variant = 'chart'
+    props.useBillingPeriod = true
+    await flush()
+    props.reloadTrigger++
+    await flush()
+    mocks.chart.mockResolvedValueOnce(null)
+    props.variant = 'full'
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(5)
+    props.useBillingPeriod = false
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(6)
+    expect(mocks.chart.mock.calls.at(-1)?.[5]).toEqual({ forceRefetch: true })
+  })
+
+  it('requests the independent summary after a failed chart-only request', async () => {
+    mocks.chart.mockResolvedValueOnce(null)
+    const props = await mountStats(false, 'chart')
+    expect(mocks.chart).toHaveBeenCalledTimes(1)
+    props.variant = 'full'
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(2)
+    const [, , startDate, endDate] = mocks.chart.mock.calls[1]
+    expect(endDate.getTime() - startDate.getTime()).toBe(29 * 86400000)
   })
 
   it('loads the selected period and the summary in a full view', async () => {

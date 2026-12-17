@@ -407,44 +407,49 @@ async function onSubscriptionUpdated(sub: BillingSubscription | null) {
   await refreshOrganization()
 }
 
-// Let a single watcher handle startup and later switches, after resolving email links.
-const organizationLoad = ref<'pending' | 'ready' | 'failed'>('pending')
-watch([organizationLoad, orgId], ([state], [previousState]) => {
-  // Keep the error visible on failure, but recover on the next org switch.
-  if (state === 'pending' || (state === 'failed' && previousState === 'pending'))
-    return
-  permissionModal.value = null
-  trialPlanOfferOrgId.value = null
-  showStartNowModal.value = false
-  showCancelModal.value = false
-  showCardModal.value = null
-  scheduleAfterCardSave = false
-  void loadOverview()
-})
-
 onMounted(async () => {
   if (isNativeAppStoreContext()) {
     await router.replace('/settings/organization/usage')
     return
   }
+
+  // Selection is available before the app catalog, which can fail independently.
+  let linkedOrgId = typeof route.query.oid === 'string' ? route.query.oid : ''
+  watch(orgId, (id) => {
+    if (id && linkedOrgId) {
+      const target = linkedOrgId
+      linkedOrgId = ''
+      void router.replace({ query: { ...route.query, oid: undefined } })
+      if (target !== id) {
+        organizationStore.setCurrentOrganization(target)
+        if (orgId.value !== id)
+          return // The watcher will run again for the linked organization.
+      }
+    }
+    permissionModal.value = null
+    trialPlanOfferOrgId.value = null
+    showStartNowModal.value = false
+    showCancelModal.value = false
+    showCardModal.value = null
+    scheduleAfterCardSave = false
+    void loadOverview()
+  }, { immediate: !!orgId.value })
+
+  // Only use the initial load to distinguish an empty list from a failed load.
+  if (orgId.value)
+    return
   try {
     await organizationStore.awaitInitialLoad()
+    if (!orgId.value)
+      isLoading.value = false
   }
   catch (error) {
+    if (orgId.value)
+      return
     console.error('Cannot load organizations for billing', error)
-    organizationLoad.value = 'failed'
     loadFailed.value = true
     isLoading.value = false
-    return
   }
-  // `?oid=<org>` (billing emails): open that org's billing, then drop the param.
-  const linkedOrgId = route.query.oid
-  if (typeof linkedOrgId === 'string' && linkedOrgId) {
-    void router.replace({ query: { ...route.query, oid: undefined } })
-    if (linkedOrgId !== orgId.value)
-      organizationStore.setCurrentOrganization(linkedOrgId)
-  }
-  organizationLoad.value = 'ready'
 })
 </script>
 

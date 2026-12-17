@@ -280,6 +280,49 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(mocks.setGroupName).not.toHaveBeenCalledWith(groupAId, 'Stale Group A')
   })
 
+  it.each([false, true])('waits for the new group bindings after membership fails (binding error: %s)', async (bindingError) => {
+    const nextId = '22222222-2222-2222-2222-222222222222'
+    let resolveBindings!: (value: { data: unknown, error: unknown }) => void
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {
+      if (table === 'groups')
+        return { data: { id: filters.id, org_id: 'org-1', name: filters.id === nextId ? 'Next' : 'First' }, error: null }
+      if (table === 'group_members' && filters.group_id === nextId)
+        return { data: null, error: new Error('Membership unavailable') }
+      if (table === 'role_bindings') {
+        if (filters.principal_id === nextId) {
+          return await new Promise((resolve) => {
+            resolveBindings = resolve
+          })
+        }
+        return { data: [{ principal_id: filters.principal_id, principal_type: 'group', scope_type: 'org', roles: { name: 'org_admin' } }], error: null }
+      }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+    expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('First')
+
+    route.params = { id: nextId }
+    await settle()
+    expect(document.querySelector('#group-edit-name')).toBeNull()
+    resolveBindings({ data: [], error: bindingError ? new Error('Bindings unavailable') : null })
+    await settle()
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-group-data'])
+    if (bindingError) {
+      expect(document.querySelector('#group-edit-name')).toBeNull()
+    }
+    else {
+      expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('Next')
+      expect(document.querySelector<HTMLInputElement>('input[name="org-role"]:checked')?.value).toBe('')
+    }
+  })
+
   it('guards GroupsRbacManager against stale org fetches and concurrent deleteGroup clicks', async () => {
     let resolveOrg1Groups!: (value: { data: unknown, error: unknown }) => void
     mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {

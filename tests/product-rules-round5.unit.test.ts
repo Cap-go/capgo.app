@@ -396,6 +396,59 @@ describe('HistoryTable & ChannelHistoryTable product rules', () => {
     expect(orders.at(-1)).toEqual(['deployed_at', true])
   })
 
+  it('pages a channel search without a delayed reload and retries an explicit refresh that failed', async () => {
+    const { default: DataTable } = await import('../src/components/DataTable.vue')
+    const { default: ChannelHistoryTable } = await import('../src/components/tables/ChannelHistoryTable.vue')
+    mocks.getMembers.mockResolvedValue([{ uid: 'user', email: 'member@example.com' }])
+    const rows = Array.from({ length: 11 }, (_, id) => ({
+      id,
+      operation: 'INSERT',
+      user_id: 'user',
+      created_at: '2026-12-07T00:00:00Z',
+      new_record: { version: 100 },
+    }))
+    const read = vi.fn(async () => ({ data: rows, count: rows.length }))
+    const versions = vi.fn(async () => ({ data: [{ id: 100, name: '1.0.0' }] }))
+    const query = {
+      select: () => query,
+      eq: () => query,
+      or: () => query,
+      order: () => query,
+      range: read,
+      limit: read,
+      in: versions,
+    }
+    mocks.from.mockReturnValue(query)
+    vi.useFakeTimers()
+    try {
+      const { host } = mountWithI18n(ChannelHistoryTable, { appId: 'com.example.app', channelId: 10 }, { DataTable })
+      await vi.advanceTimersByTimeAsync(2100)
+      const input = host.querySelector('input')!
+      input.value = '1.0.0'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(2100)
+      const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent.trim() === label)!
+      read.mockClear()
+      versions.mockClear()
+      button('Next').click()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(host.querySelector('[aria-current="page"]')?.textContent.trim()).toBe('2')
+      expect(read).not.toHaveBeenCalled()
+      expect(versions).not.toHaveBeenCalled()
+      mocks.readChannelRollbackContext.mockClear().mockResolvedValueOnce(null)
+      button('Reload').click()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(versions).toHaveBeenCalledTimes(1)
+      button('Previous').click()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(mocks.readChannelRollbackContext).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ChannelHistoryTable updates sort via handleColumnsUpdate and resets page to 1 when searching', async () => {
     mocks.getMembers.mockResolvedValue([
       { uid: 'u1', email: 'first@example.com' },
@@ -462,10 +515,10 @@ describe('HistoryTable & ChannelHistoryTable product rules', () => {
     const DataTableStub = defineComponent({
       name: 'DataTable',
       props: ['columns', 'elementList', 'currentPage', 'isLoading'],
-      emits: ['update:columns', 'update:search', 'update:currentPage', 'reload'],
+      emits: ['update:columns', 'update:search', 'update:currentPage', 'reset'],
       setup(props, { emit }) {
         emitColumns = cols => emit('update:columns', cols)
-        reload = () => emit('reload')
+        reload = () => emit('reset')
         emitPage = p => emit('update:currentPage', p)
         emitSearch = s => emit('update:search', s)
         return () => {

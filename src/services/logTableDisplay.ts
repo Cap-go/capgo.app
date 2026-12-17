@@ -90,8 +90,7 @@ function previewString(value: string, limit: number) {
   let start = 0
   while (start < value.length && result.length < limit) {
     let end = start + chunkSize
-    const last = value.charCodeAt(end - 1)
-    if (last >= 0xD800 && last <= 0xDBFF)
+    if ((value.codePointAt(end - 1) ?? 0) > 0xFFFF)
       end++
     const chunk = JSON.stringify(value.slice(start, end)).slice(1, -1)
     result = (result + chunk).replace(/\s+/g, ' ')

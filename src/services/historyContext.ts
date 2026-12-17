@@ -10,7 +10,8 @@
  * loaded, and the results of a superseded load are dropped.
  */
 export interface HistoryContextLoader {
-  load: (options?: { refreshCurrentVersion?: boolean }) => Promise<void>
+  /** Only a fully loaded scope can safely reuse derived search results. */
+  load: (options?: { refreshCurrentVersion?: boolean }) => Promise<boolean>
 }
 
 export function createHistoryContextLoader<Member>(options: {
@@ -41,7 +42,7 @@ export function createHistoryContextLoader<Member>(options: {
       const needMembers = membersScopeKey !== key
       // A load with nothing to fetch must not supersede a pending one.
       if (!needVersion && !needMembers)
-        return
+        return true
       const loadGeneration = ++generation
       const isCurrent = () => loadGeneration === generation && key === options.scopeKey()
       const [versionLoaded, loadedMembers] = await Promise.all([
@@ -49,15 +50,16 @@ export function createHistoryContextLoader<Member>(options: {
         needMembers ? options.loadMembers() : Promise.resolve(null),
       ])
       if (!isCurrent())
-        return
-      if (needVersion && versionLoaded)
-        versionScopeKey = key
+        return false
+      if (needVersion)
+        versionScopeKey = versionLoaded ? key : ''
       if (loadedMembers) {
         options.applyMembers(loadedMembers)
         // An empty list means the members request failed: retry on the next load.
         if (loadedMembers.length > 0)
           membersScopeKey = key
       }
+      return versionScopeKey === key && membersScopeKey === key
     },
   }
 }

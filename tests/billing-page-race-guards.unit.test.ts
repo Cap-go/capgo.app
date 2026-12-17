@@ -189,14 +189,13 @@ describe('billing page race guards and error recovery', () => {
     mocks.routerReplace.mockImplementationOnce(({ query }) => {
       routeQuery.value = query
     })
-    mocks.awaitInitialLoad.mockImplementationOnce(async () => {
-      currentOrganization.value = { gid: 'org-a' }
-      await nextTick()
-    })
+    mocks.awaitInitialLoad.mockImplementation(() => new Promise(() => {}))
     mocks.ledger.mockResolvedValue({ data: [], error: null })
     mocks.getCreditPricingSteps.mockResolvedValue([])
     const reads = [mocks.ledger, mocks.getCreditPricingSteps, mocks.getCreditAutoTopUp, mocks.getCreditQuote]
     await mountBilling(CreditsPage)
+    currentOrganization.value = { gid: 'org-a' }
+    await settle()
     expect(mocks.completeCreditTopUp.mock.calls).toEqual([['org-a', 'cs_example']])
     expect(reads.map(read => read.mock.calls.length)).toEqual([1, 1, 1, 1])
 
@@ -235,6 +234,34 @@ describe('billing page race guards and error recovery', () => {
     currentOrganization.value = { gid: 'org-b' }
     await settle()
     expect(mocks.getBillingOverview.mock.calls).toEqual([['org-a'], ['org-b']])
+  })
+
+  it('uses the linked organization and accepts switches while the app catalog stalls', async () => {
+    currentOrganization.value = null
+    mocks.awaitInitialLoad.mockImplementationOnce(() => new Promise(() => {}))
+    routeQuery.value = { oid: 'org-b' }
+    mocks.setCurrentOrganization.mockImplementationOnce((gid: string) => {
+      currentOrganization.value = { gid }
+    })
+    await mountBilling()
+    currentOrganization.value = { gid: 'org-a' }
+    await settle()
+    expect(mocks.getBillingOverview.mock.calls).toEqual([['org-b']])
+    currentOrganization.value = { gid: 'org-c' }
+    await settle()
+    expect(mocks.getBillingOverview.mock.calls).toEqual([['org-b'], ['org-c']])
+  })
+
+  it('loads credits after a rejected catalog and handles later organization switches', async () => {
+    currentOrganization.value = null
+    mocks.awaitInitialLoad.mockRejectedValue(new Error('catalog failed'))
+    mocks.ledger.mockResolvedValue({ data: [], error: null })
+    await mountBilling(CreditsPage)
+    currentOrganization.value = { gid: 'org-a' }
+    await settle()
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    expect(mocks.ledger).toHaveBeenCalledTimes(2)
   })
 
   it('only loads the linked organization when opening a billing email', async () => {
