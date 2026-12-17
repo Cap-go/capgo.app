@@ -198,21 +198,26 @@ pgmq queues have no other consumer than the Queue DOs: the per-queue switch
   nothing is lost as long as the stop is shorter than the queues' read limits
   allow. The `plugin_state_sync` and `updates_cache_purge` wakeups stop too.
   Objects already running finish their current run.
-- **Back to the `/sync` consumer (about 5 minutes, needs prod access), in this
-  order:**
-  1. Recreate the empty table: run all of `20261202145317_queue_do_targets.sql`
-     (table, grants, row-level security and its deny-all policy).
-  2. Manually redeploy the `triggers` Edge Function from the last git tag before
-     the `/sync` removal (`supabase functions deploy triggers`), which brings
-     back `/triggers/queue_consumer/sync` (Capgo Cloud CI no longer deploys
-     Supabase Edge Functions). Also verify that `db_url` targets the raw
-     Supabase host (`https://<project-ref>.supabase.co`) so wakeups bypass the
-     `sb.capgo.app` `legacy_cli_manifest_warning` snippet, which otherwise
-     forwards `/functions/v1/triggers/*` to `api.capgo.app` (or restore a
-     `/functions/v1/triggers/` passthrough in the snippet if `db_url` uses
-     `sb.capgo.app`).
-  3. Roll the API worker back to its previous version (`wrangler rollback`).
-     With the table empty, every queue goes to `/sync` again.
+- **Back to the `/sync` consumer (requires production access):** First confirm
+  that the legacy handler can reach the current production database and that
+  the rollback Worker allows the direct Supabase origin. If either check fails,
+  keep the dispatcher stopped until a compatible Worker is available.
+  1. Recreate the empty table using the full migration from before the schema
+     squash (`git show 259855f269^:supabase/migrations/20261202145317_queue_do_targets.sql`).
+     Include the grants, row-level security and deny-all policy.
+  2. Manually redeploy the `triggers` Edge Function from the last release before
+     the `/sync` removal. Verify the restored `/functions/v1/triggers/queue_consumer/sync`
+     handler on `https://<project-ref>.supabase.co` and point `db_url` at that
+     direct origin. Check that pending and newly generated outbox URLs reach
+     the restored handler before resuming dispatch.
+  3. Roll back to a tested API Worker version that supports `/sync`. Verify
+     that the empty table sends queues to `/sync` and that pgmq drains.
+
+  Do not rely on a temporary passthrough at `sb.capgo.app`. Every stable
+  release reconciles the snippet even when its files have not changed. That
+  would send wakeups back to the API Worker while the Edge consumer is still
+  needed. Keep the direct origin until Worker-based processing is restored
+  and verified.
 
   Rolling the worker back without step 1 stops every queue: the previous claim
   SQL reads the dropped table and every claim fails. Then follow up in the repo
