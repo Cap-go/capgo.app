@@ -708,12 +708,19 @@ async function saveGroup() {
 // holds now, so a retry never treats their new grants as removals. If that
 // reload fails, Save stays a reload until one succeeds.
 async function refreshAfterConflict(target: SaveTarget) {
+  // A reload of another group (or a newer load of this one) owns the page now:
+  // this save's outcome must not mark it stale or toast on it.
+  const generation = loadGeneration
+  const stillCurrent = () => group.value?.id === target.id && groupId.value === target.id && generation === loadGeneration
   try {
     await reconcileRoleBindings(target, false)
-    toast.error(t('group-bindings-changed-refreshed'))
+    if (stillCurrent())
+      toast.error(t('group-bindings-changed-refreshed'))
   }
   catch (reconcileError) {
     console.error('Error refreshing role bindings:', reconcileError)
+    if (!stillCurrent())
+      return
     bindingsStale.value = true
     toast.error(t('group-bindings-refresh-failed'))
   }

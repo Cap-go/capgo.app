@@ -1087,14 +1087,19 @@ RESET ROLE;
 SELECT
     is(
         (
-            SELECT granted_by FROM public.role_bindings
+            -- now() is fixed for the test transaction, so a missed UPDATE
+            -- leaves the old expires_at and fails this check.
+            SELECT
+                granted_by::text || ':'
+                || (expires_at = now() - interval '1 day')::text
+            FROM public.role_bindings
             WHERE principal_type = public.rbac_principal_user()
                 AND principal_id = tests.get_supabase_uid('containment_recip_b')
                 AND org_id = (SELECT org_id FROM containment_ctx)
                 AND scope_type = public.rbac_scope_org()
         ),
-        (SELECT super_admin_id FROM containment_ctx),
-        'an unrelated change keeps the original sponsor'
+        (SELECT super_admin_id::text || ':true' FROM containment_ctx),
+        'an unrelated change is saved and keeps the original sponsor'
     );
 
 -- Acceptance reads the role from the pending binding and rejects an org_users

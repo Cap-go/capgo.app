@@ -50,6 +50,26 @@ export function normalizeInviteRole(inviteType: string): RbacInviteRole | null {
   return inviteRoleAliases[inviteType]
 }
 
+const ROLE_PERMISSIONS_REFUSAL = 'Cannot assign a role whose permissions exceed your own'
+
+// invite_user_to_org_rbac raises 42501 with this message when the API key or the
+// recorded sponsor lacks a permission of the invited role. Other 42501 errors
+// (missing grants) are not refusals of the role and keep the generic path.
+export function isRolePermissionsRefusal(error: unknown): boolean {
+  let current = error
+  let hasCode = false
+  let hasMessage = false
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    const record = current as { cause?: unknown, code?: unknown, message?: unknown }
+    if (record.code === '42501')
+      hasCode = true
+    if (typeof record.message === 'string' && record.message.includes(ROLE_PERMISSIONS_REFUSAL))
+      hasMessage = true
+    current = record.cause
+  }
+  return hasCode && hasMessage
+}
+
 export async function post(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown, _apikey: Database['public']['Tables']['apikeys']['Row']) {
   const bodyParsed = safeParseSchema(inviteBodySchema, bodyRaw)
   if (!bodyParsed.success) {
@@ -105,6 +125,8 @@ export async function post(c: Context<MiddlewareKeyVariables>, bodyRaw: unknown,
     }
     if (error instanceof HTTPException)
       throw error
+    if (isRolePermissionsRefusal(error))
+      throw quickError(403, 'cannot_assign_role_permissions', ROLE_PERMISSIONS_REFUSAL, { orgId: body.orgId })
     throw simpleError('error_inviting_user_to_organization', 'Error inviting user to organization', { error })
   }
   finally {

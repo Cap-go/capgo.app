@@ -365,6 +365,74 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       .toEqual(['org_member', null, null])
   })
 
+  it('does not mark another group stale when a conflict refresh fails after navigation', async () => {
+    const groupAId = '11111111-1111-1111-1111-111111111111'
+    const groupBId = '22222222-2222-2222-2222-222222222222'
+    route.params = { id: groupAId }
+    const roles = [
+      { id: 'r-admin', name: 'org_admin', scope_type: 'org', description: 'Admin', priority_rank: 80 },
+      { id: 'r-member', name: 'org_member', scope_type: 'org', description: 'Member', priority_rank: 40 },
+    ]
+    let groupALoads = 0
+    let rejectRefresh!: (error: Error) => void
+    const groupUpdates: unknown[] = []
+
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters, op }) => {
+      if (table === 'groups' && op === 'update') {
+        groupUpdates.push(filters.id)
+        return { data: null, error: null }
+      }
+      if (table === 'groups')
+        return { data: { id: filters.id, org_id: 'org-1', name: filters.id === groupBId ? 'Group B' : 'Group A', description: null, created_at: '2026-06-01T00:00:00Z' }, error: null }
+      if (table === 'roles')
+        return { data: roles, error: null }
+      if (table === 'role_bindings' && op === 'update')
+        return { data: [], error: null }
+      if (table === 'role_bindings' && filters.principal_id === groupAId && ++groupALoads === 2) {
+        return await new Promise((_resolve, reject) => {
+          rejectRefresh = reject
+        })
+      }
+      if (table === 'role_bindings') {
+        return {
+          data: [{ id: `b-${String(filters.principal_id)}`, principal_type: 'group', principal_id: filters.principal_id, scope_type: 'org', app_id: null, role_id: 'r-member', roles: { name: 'org_member' } }],
+          error: null,
+        }
+      }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+
+    const adminRadio = document.querySelector<HTMLInputElement>('input[name="org-role"][value="org_admin"]')!
+    adminRadio.checked = true
+    adminRadio.dispatchEvent(new Event('change'))
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('button.d-btn-primary')!.click()
+    await settle()
+
+    // Group A's refresh is still in flight when the operator opens group B.
+    route.params = { id: groupBId }
+    await settle()
+    rejectRefresh(new Error('Bindings unavailable'))
+    await settle()
+
+    expect(mocks.toastError).not.toHaveBeenCalledWith(messages['group-bindings-refresh-failed'])
+    expect(mocks.toastError).not.toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+
+    // Group B is not stale: its Save writes instead of only reloading.
+    document.querySelector<HTMLButtonElement>('button.d-btn-primary')!.click()
+    await settle()
+    expect(groupUpdates).toEqual([groupAId, groupBId])
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
+  })
+
   it('keeps Save as a reload when the refresh after a Groups conflict fails', async () => {
     const groupId = '11111111-1111-1111-1111-111111111111'
     route.params = { id: groupId }
