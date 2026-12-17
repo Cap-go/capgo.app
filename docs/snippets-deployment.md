@@ -46,6 +46,51 @@ live and only set the rule's name and expression. A new snippet without a
 catalog rule, or a live snippet missing from the catalog, still stops the
 deployment before any write.
 
+## Edge Functions redirected to Cloudflare Workers
+
+Capgo Cloud no longer deploys Supabase Edge Functions. On `sb.capgo.app`,
+`legacy_cli_manifest_warning` takes every `/functions/v1/*` request and forwards
+it to the matching Cloudflare Worker (mirroring `selfhost/capgo-proxy/Caddyfile`):
+
+- `/updates`, `/stats`, `/channel_self`, and `/updates_debug` (rewritten to
+  `/updates`) go to `plugin.capgo.app`.
+- `/files`, `/private/files`, and `/private/download_link` go to
+  `files.capgo.app`.
+- `/private/upload_link` answers `410` (`legacy_cli_unsupported`).
+- Every other `/functions/v1/*` path (including `/triggers/*`, `/bundle`,
+  `/channel`, `/private/*`, `/ok`) goes to `api.capgo.app`.
+
+The Worker returns JSON for `GET /triggers/health`. The snippet translates
+a healthy response to plain-text `OK` for `GET /functions/v1/triggers/health`
+and passes failures through unchanged.
+
+### Verify regional plugin routing after deployment
+
+From a non-EU region, use a test app eligible for that region to compare
+equivalent update checks at `sb.capgo.app/functions/v1/updates` and
+`plugin.capgo.app/updates`. Use requests that reach the origin and confirm
+in regional Worker logs which Worker handled each request. A successful
+response alone cannot establish that the forwarded request went through
+the load balancer. Investigate any mismatch before retiring the legacy route.
+
+### Retiring the preprod triggers function
+
+Preprod has a separate deployment and receives no traffic from the production
+snippet. Before retiring its Edge Function, run `bun run deploy:cloudflare:api:preprod`
+and confirm the deployed Worker has `QUEUE_DO_ROUTING=on`. Trace both
+`updates_cache_purge` and `plugin_state_sync` from the preprod dispatcher through
+`API_SELF` to successful handler completion. Verify the cache was purged and
+the updated plugin state propagated. Keep the preprod function in place until
+both paths are verified. Record the verified Worker version as a recovery target.
+
+After retirement, roll back only to a version that routes both wakeups through
+`API_SELF` with `QUEUE_DO_ROUTING=on`. If an older version is required, restore
+and verify the preprod Edge receiver at the outbox URLs before switching.
+If a rollback has already interrupted delivery, restore the verified Worker,
+check dispatcher logs for failed sends and trigger fresh purge and state-sync
+wakeups for affected apps. Claimed requests are not automatically retried.
+Repeat both checks above before declaring recovery complete.
+
 ## PostgREST is closed to the public
 
 Hosted PostgREST answers only our own services, which call it with the secret

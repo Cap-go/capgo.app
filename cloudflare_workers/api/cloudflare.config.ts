@@ -118,6 +118,7 @@ export const modes = {
     triggers: preprod.triggers,
     env: {
       ...preprod.env,
+      QUEUE_DO_ROUTING: bindings.text('on'),
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('preprod'),
     },
   },
