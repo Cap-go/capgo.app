@@ -59,11 +59,9 @@ export const shots: Shot[] = [
   consoleShot('channels', `/app/${APP}/channels`),
   consoleShot('bundle-dependencies', `/app/${APP}/bundle/5/dependencies?compare=6`),
   consoleShot('device-history', `/app/${APP}/device/ios-7f3a91c2/deployments`),
-  consoleShot('notifications', `/app/${APP}/notifications`, {
+  consoleShot('notifications', `/app/${APP}/notifications/broadcasts`, {
     viewport: { width: 1440, height: 1380 },
     prepare: async (page) => {
-      await page.getByRole('button', { name: 'Broadcasts' }).first().click()
-      await page.waitForTimeout(1500)
       await page.getByText('Spring sale is live').first().click().catch(() => {})
       await page.waitForTimeout(1500)
     },

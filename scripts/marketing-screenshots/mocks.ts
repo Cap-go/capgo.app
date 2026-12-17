@@ -86,6 +86,11 @@ function edgeResponse(path: string, url: URL, body: any): unknown {
     return {}
   if (path === '/private/plans')
     return []
+  // The seed app runs an old plugin; keep the legacy channel_self upgrade modal off the shots.
+  if (path === '/private/legacy_channel_self')
+    return { apps: [] }
+  if (path === '/private/stripe_past_due')
+    return { past_due: false, invoice: null }
   if (path.startsWith('/statistics/org/'))
     return { global: [], byApp: [] }
   if (path === '/private/events')
