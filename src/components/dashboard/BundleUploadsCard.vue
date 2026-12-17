@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
 import colors from 'tailwindcss/colors'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDashboardRequestState } from '~/composables/useDashboardRequestState'
 import { computeLastDayEvolution } from '~/services/buildCharts'
@@ -55,7 +55,8 @@ const organizationStore = useOrganizationStore()
 const total = ref(0)
 const lastDayEvolution = ref(0)
 const bundleData = ref<number[]>([])
-const bundleDataByApp = ref<{ [appId: string]: number[] }>({})
+// Breakdowns are replaced as complete snapshots. Avoid tracking each app and day.
+const bundleDataByApp = shallowRef<{ [appId: string]: number[] }>({})
 const appNames = ref<{ [appId: string]: string }>({})
 const dataScope = computed(() => `${organizationStore.currentOrganization?.gid}:${props.appId}:${props.useBillingPeriod}:${props.forceDemo}`)
 const loading = useDashboardRequestState(dataScope)

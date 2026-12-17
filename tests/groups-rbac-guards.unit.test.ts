@@ -110,7 +110,7 @@ const DataTableStub = defineComponent({
   props: ['elementList', 'columns', 'isLoading'],
   template: `
     <div data-test="groups-table" :data-loading="String(isLoading)">
-      <div v-for="item in elementList" :key="item.id" :data-group-id="item.id">
+      <div v-for="item in elementList" :key="item.id" :data-group-id="item.id" :data-role-name="item.org_role">
         <span>{{ item.name || item.email }}</span>
         <button
           v-for="action in (columns.find(c => c.key === 'actions')?.actions || [])"
@@ -337,6 +337,34 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     }
   })
 
+  it('loads only group organization roles and preserves first-match and missing-role behavior', async () => {
+    const groups = ['first', 'missing', 'none'].map(id => ({ id, name: id }))
+    const bindings = [
+      { principal_id: 'first', roles: { name: 'org_member' } },
+      { principal_id: 'first', roles: { name: 'org_admin' } },
+      { principal_id: 'missing', roles: null },
+      { principal_id: 'missing', roles: { name: 'org_admin' } },
+    ]
+    const readBindings = vi.fn()
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {
+      if (table === 'role_bindings') {
+        readBindings(filters)
+        return { data: bindings, error: null }
+      }
+      return { data: groups, error: null }
+    }))
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupsRbacManager, { orgId: 'org-1', canManage: false })
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.mount('#app')
+    await settle()
+
+    expect(mocks.from).toHaveBeenCalledTimes(2)
+    expect(readBindings).toHaveBeenCalledWith({ org_id: 'org-1', principal_type: 'group', scope_type: 'org' })
+    expect([...document.querySelectorAll('[data-group-id]')].map(row => row.getAttribute('data-role-name')))
+      .toEqual(['org_member', null, null])
+  })
+
   it('guards GroupsRbacManager against stale org fetches and concurrent deleteGroup clicks', async () => {
     let resolveOrg1Groups!: (value: { data: unknown, error: unknown }) => void
     mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {
@@ -397,13 +425,14 @@ describe('groups detail page and rbac manager race and submit guards', () => {
 
     // Switching to org-3 whose query fails immediately clears org-2 rows instead of leaving stale groups visible.
     mocks.from.mockImplementation((table: string) => makeChain(async () => {
-      if (table === 'roles')
-        return { data: null, error: new Error('org-3 roles failed') }
+      if (table === 'role_bindings')
+        return { data: null, error: new Error('org-3 bindings failed') }
       return { data: [], error: null }
     }))
     orgIdRef.value = 'org-3'
     await settle()
     expect(document.body.textContent).not.toContain('Org 2 Group')
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-fetching-groups'])
   })
 
   it('fetches organizations when currentOrganization is missing in new mode, clears loading on error, and blocks double submit on createGroup and saveGroup', async () => {

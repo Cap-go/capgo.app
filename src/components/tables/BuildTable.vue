@@ -37,7 +37,8 @@ const emit = defineEmits<{
 }>()
 
 type BuildRequest = Database['public']['Tables']['build_requests']['Row']
-type Element = BuildRequest
+const buildSelection = 'id, platform, build_mode, status, builder_job_id, created_at, updated_at, last_error'
+type Element = Pick<BuildRequest, 'id' | 'platform' | 'build_mode' | 'status' | 'builder_job_id' | 'created_at' | 'updated_at' | 'last_error'>
 type Platform = 'ios' | 'android'
 
 const { t } = useI18n()
@@ -185,6 +186,15 @@ function isCurrentLoad(sequence: number, appId: string) {
   return sequence === reloadSequence && appId === props.appId
 }
 
+// The table also mounts when leaving details. Only fetch for changed controls,
+// since mount, reset and closing details already request their own page.
+let requestedPage = 1
+let requestedSearch = ''
+watch([currentPage, search], ([page, term]) => {
+  if (reloadSequence && (page !== requestedPage || term !== requestedSearch))
+    void getData()
+})
+
 async function getData(silent = false) {
   // Don't load if organization isn't ready yet
   if (!organizationStore.currentOrganization) {
@@ -193,6 +203,8 @@ async function getData(silent = false) {
   const orgId = organizationStore.currentOrganization.gid
   const appId = props.appId
   const sequence = reloadSequence
+  requestedPage = currentPage.value
+  requestedSearch = search.value
   const request = ++dataSequence
   const isCurrent = () => request === dataSequence && isCurrentLoad(sequence, appId)
 
@@ -201,7 +213,7 @@ async function getData(silent = false) {
   try {
     let query = capgo
       .from('build_requests')
-      .select('*', { count: 'exact' })
+      .select(buildSelection, { count: 'exact' })
       .eq('app_id', appId)
       .order('created_at', { ascending: false })
       .range(currentBuildsNumber.value, currentBuildsNumber.value + offset - 1)
@@ -252,7 +264,7 @@ async function loadBuildOutputs(builds: Element[], count: number | null, isCurre
   const opened = openedBuild.value
   let outside: Element | null = null
   if (opened && !builds.some(build => build.id === opened.id)) {
-    const { data: row, error: rowError } = await capgo.from('build_requests').select('*').eq('id', opened.id).maybeSingle()
+    const { data: row, error: rowError } = await capgo.from('build_requests').select(buildSelection).eq('id', opened.id).maybeSingle()
     if (!isCurrent())
       return
     if (rowError)
@@ -300,13 +312,14 @@ async function loadBuildDurations(builds: Element[], orgId: string): Promise<Rec
   return durations
 }
 
-async function reload() {
+async function reload(resetPage = true) {
   // Don't reload if organization isn't ready yet
   if (!organizationStore.currentOrganization) {
     return
   }
 
-  currentPage.value = 1
+  if (resetPage)
+    currentPage.value = 1
   elements.value = []
   total.value = 0
   buildDurations.value = {}
@@ -785,7 +798,7 @@ onMounted(async () => {
     savedBuildNow.value = Date.now()
   }, 30_000)
   await organizationStore.awaitInitialLoad()
-  await reload()
+  await reload(false)
 })
 
 onUnmounted(() => {
@@ -926,6 +939,7 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
           v-model:filters="filters"
           v-model:search="search"
           v-model:current-page="currentPage"
+          :auto-reload="false"
           :columns="columns"
           :element-list="elements"
           :is-loading="isTableLoading"

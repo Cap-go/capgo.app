@@ -49,8 +49,8 @@ vi.mock('~/services/console', () => ({
 async function mockChart() {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({
-    props: ['data', 'appNames'],
-    setup: props => () => h('button', { 'data-test': 'interactive-chart', 'data-names': JSON.stringify(props.appNames) }, JSON.stringify(props.data)),
+    props: ['data', 'appNames', 'dataByApp'],
+    setup: props => () => h('button', { 'data-test': 'interactive-chart', 'data-names': JSON.stringify(props.appNames), 'data-series': JSON.stringify(props.dataByApp) }, JSON.stringify(props.data)),
   }) }
 }
 vi.mock('../src/components/dashboard/BundleUploadsChart.vue', () => mockChart())
@@ -199,6 +199,51 @@ describe.each([
     resolveOld(result(_name === 'uploads' ? 'get_bundle_upload_daily_counts' : _name === 'deployments' ? 'get_deploy_daily_counts' : 'get_update_daily_counts', 99))
     await flush()
     expect(container.querySelector('[data-test="interactive-chart"]')?.textContent).toBe(currentChart)
+  })
+})
+
+describe('chart snapshot replacement', () => {
+  it('keeps update actions and totals across cached period changes and refreshes', async () => {
+    mocks.rows.mockResolvedValueOnce({
+      data: [
+        { app_id: 'com.example.first', date: '2026-10-29', install_count: 2, fail_count: 1, get_count: 3 },
+        { app_id: 'com.example.second', date: '2026-10-29', install_count: 1, fail_count: 0, get_count: 2 },
+        { app_id: 'com.example.first', date: '2026-09-29', install_count: 99, fail_count: 0, get_count: 0 },
+      ],
+      error: null,
+    })
+    const props = await mountCard(UpdateStatsCard)
+    const chart = () => container.querySelector('[data-test="interactive-chart"]')!
+    const series = () => JSON.parse(chart().getAttribute('data-series')!)
+    expect(JSON.parse(chart().textContent!)).toEqual([...Array.from({ length: 29 }).fill(0), 9])
+    expect(series().install.at(-1)).toBe(3)
+    expect(series().fail.at(-1)).toBe(1)
+    expect(series().requested.at(-1)).toBe(5)
+
+    props.useBillingPeriod = true
+    await flush()
+    expect(series().install.at(-1)).toBe(5)
+    props.useBillingPeriod = false
+    await flush()
+    expect(series().install.at(-1)).toBe(3)
+    expect(mocks.rows).toHaveBeenCalledTimes(2)
+    props.reloadTrigger++
+    await flush()
+    expect(series().install.at(-1)).toBe(5)
+    expect(mocks.rows).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    [BundleUploadsCard, 'get_bundle_upload_daily_counts'],
+    [DeploymentStatsCard, 'get_deploy_daily_counts'],
+  ] as const)('replaces per-app chart values after a reload', async (component, rpc) => {
+    const props = await mountCard(component)
+    const latest = () => JSON.parse(container.querySelector('[data-test="interactive-chart"]')!.getAttribute('data-series')!)['com.example.app'].at(-1)
+    expect(latest()).toBe(5)
+    mocks.rows.mockResolvedValueOnce(result(rpc, 17))
+    props.reloadTrigger++
+    await flush()
+    expect(latest()).toBe(17)
   })
 })
 

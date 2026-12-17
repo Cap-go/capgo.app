@@ -329,6 +329,72 @@ describe('AuditLogTable product rules', () => {
 })
 
 describe('HistoryTable & ChannelHistoryTable product rules', () => {
+  it('loads bundle history immediately on mount and paging without delayed duplicate queries', async () => {
+    const { default: DataTable } = await import('../src/components/DataTable.vue')
+    const { default: HistoryTable } = await import('../src/components/tables/HistoryTable.vue')
+    const rows = Array.from({ length: 11 }, (_, id) => ({
+      id, channel: { id: id + 1, name: `Release ${id}` }, deployed_at: new Date(2026, 0, 12 - id).toISOString(),
+    }))
+    const read = vi.fn(async (n: number) => ({ data: rows.slice(0, n), count: rows.length }))
+    const query = { select: () => query, eq: () => query, order: () => query, limit: read }
+    mocks.from.mockReturnValue(query)
+    mocks.rpc.mockResolvedValue({ data: { data: [], count: 0 } })
+    vi.useFakeTimers()
+    try {
+      const { host } = mountWithI18n(HistoryTable, { appId: 'com.example.test', bundleId: 7 }, { DataTable })
+      await flushPromises(20)
+      expect(host.textContent).toContain('Release 0')
+      const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent.trim() === label)!
+      button('Next').click()
+      await flushPromises(20)
+      expect(host.textContent).toContain('Release 10')
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(read.mock.calls).toEqual([[10], [20]])
+      button('Reload').click()
+      await flushPromises(20)
+      expect(read.mock.calls).toEqual([[10], [20], [20]])
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves channel names only for removals on the displayed bundle history page', async () => {
+    const size = 20
+    const members = Array.from({ length: 100 }, (_, i) => ({ uid: String(i), email: `member${i}@example.com` }))
+    mocks.getMembers.mockResolvedValue(members)
+    const assignments = Array.from({ length: size }, (_, id) => ({
+      id, deployed_at: new Date(Date.UTC(2026, 0, 1, 0, -id)).toISOString(), created_by: '99',
+      channel: { id, name: `Assigned ${id}` },
+    }))
+    const removals = assignments.map(row => ({ id: row.id, record_id: String(row.id), created_at: row.deployed_at, user_id: '98' }))
+    const lookup = vi.fn(async (_key: string, ids: number[]) => ({ data: ids.map(id => ({ id, name: `Removed ${id}` })) }))
+    mocks.from.mockImplementation(() => {
+      const builder: any = {
+        select: () => builder,
+        eq: () => builder,
+        order: () => builder,
+        limit: async () => ({ data: assignments, count: size }),
+        in: lookup,
+      }
+      return builder
+    })
+    mocks.rpc.mockResolvedValue({ data: { data: removals, count: size } })
+    const { default: HistoryTable } = await import('../src/components/tables/HistoryTable.vue')
+    const DataTable = defineComponent({
+      props: ['elementList', 'total'],
+      setup(props, { emit }) {
+        emit('update:currentPage', size / 10)
+        return () => h('div', String(props.total) + (props.elementList as any[]).map(row => row.channel.name + row.user.email).join(','))
+      },
+    })
+    const { host } = mountWithI18n(HistoryTable, { appId: 'com.example.test', bundleId: 7 }, { DataTable })
+    await flushPromises(20)
+    expect(host.textContent).toContain('40Assigned 5member99@example.com,Removed 5member98@example.com')
+    expect(host.textContent).toContain('Removed 9member98@example.com')
+    expect(lookup).toHaveBeenCalledWith('id', [5, 6, 7, 8, 9])
+  })
+
   it('HistoryTable updates sort via handleColumnsUpdate without mutating computed and shows deleted toast for deleted bundles', async () => {
     const orders: Array<[string, boolean]> = []
     mocks.from.mockImplementation(() => {
