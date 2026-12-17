@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DOC_FEEDBACK_QUOTA_UPSERT_SQL } from '../supabase/functions/_backend/utils/doc_agent_feedback.ts'
 
 // Runs the worker's own quota upsert against Postgres, on the quota table from the migration.
-const MIGRATION = new URL('../supabase/migrations/20261216100000_agent_doc_feedback.sql', import.meta.url)
+const MIGRATION = new URL('../supabase/migrations/20261217180000_agent_doc_feedback.sql', import.meta.url)
 const QUOTA_TABLE = /CREATE TABLE "public"\."agent_doc_feedback_quota"[\s\S]*?\n\);/
 
 describe('doc feedback Postgres quota upsert', () => {

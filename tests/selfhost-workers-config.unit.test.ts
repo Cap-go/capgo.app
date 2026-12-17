@@ -66,6 +66,7 @@ describe('capgo-workers plan', () => {
     ])
     // The plugin entry registers the Postgres stats writers; Cloud keeps index.ts.
     expect(plan.workers[1].modules[0].name).toBe('selfhost.js')
+    expect(plan.workers[2].services).toEqual([{ binding: 'GOTRUE', target: 'gotrue' }])
     expect(plan.workers[2].durableObjects).toEqual([{ binding: 'ATTACHMENT_UPLOAD_HANDLER', className: 'AttachmentUploadHandler', sql: false }])
     // api and plugin share the same KV namespaces.
     expect(api.kv.map(k => k.namespace)).toEqual(plan.workers[1].kv.map(k => k.namespace))

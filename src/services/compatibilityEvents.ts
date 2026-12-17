@@ -250,6 +250,26 @@ export function groupCompatibilityEvents<T extends GroupableEvent>(events: reado
   return groups.sort((a, b) => Date.parse(b.representative.created_at) - Date.parse(a.representative.created_at))
 }
 
+const pendingOccurrences = new WeakMap<ReturnType<typeof useConsole>, Map<string, ReturnType<typeof fetchProblemOccurrences>>>()
+
+// Only overlap the banner and live dashboard reads. A later refresh must
+// observe newly resolved events, even when it follows immediately.
+export function loadProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string, authGeneration: number) {
+  let pending = pendingOccurrences.get(client)
+  if (!pending) {
+    pending = new Map()
+    pendingOccurrences.set(client, pending)
+  }
+  const key = `${authGeneration}:${appId}`
+  const existing = pending.get(key)
+  if (existing)
+    return existing
+
+  const request = fetchProblemOccurrences(client, appId).finally(() => pending.delete(key))
+  pending.set(key, request)
+  return request
+}
+
 /**
  * Open occurrences that are real problems (the channel's current strategy does
  * not make them expected), grouped like the Compatibility tab. Shared by the
@@ -257,7 +277,7 @@ export function groupCompatibilityEvents<T extends GroupableEvent>(events: reado
  * Throws only when the events themselves cannot be read; if the channel
  * settings cannot be read, every open event counts.
  */
-export async function loadProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string) {
+async function fetchProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string) {
   const { data, error } = await client
     .from('compatibility_events')
     .select('id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')

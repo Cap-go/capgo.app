@@ -11,6 +11,7 @@ const {
   deleteUserMock,
   updateUserByIdMock,
   usersDeleteMock,
+  trackDatafastSignupMock,
 } = vi.hoisted(() => ({
   getEnvMock: vi.fn((_c: unknown, key: string) => {
     if (key === 'CAPTCHA_SECRET_KEY')
@@ -38,6 +39,11 @@ const {
   deleteUserMock: vi.fn(async () => ({ error: null })),
   updateUserByIdMock: vi.fn<(id: string, attributes: unknown) => Promise<{ error: Error | null }>>(async () => ({ error: null })),
   usersDeleteMock: vi.fn(async (_id: unknown) => ({ error: null })),
+  trackDatafastSignupMock: vi.fn(async (_c: unknown, _visitorId: unknown, _email: string) => false),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/datafast.ts', () => ({
+  trackDatafastSignup: trackDatafastSignupMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
@@ -166,6 +172,26 @@ describe('pOST /auth/register unit', () => {
       const signUpOptions = (signUpMock.mock.calls[0] as unknown as [{ options: { data: Record<string, unknown> } }])[0].options
       expect(signUpOptions.data).not.toHaveProperty('offer')
     }
+  })
+
+  it('records the DataFast signup server-side and tells the website', async () => {
+    trackDatafastSignupMock.mockResolvedValueOnce(true)
+    const response = await postRegister({ ...validBody, email: 'New-User@Example.com', datafast_visitor_id: 'a3ab2331-989f-4cfa-91c6-2461c9e3c6bd' })
+    expect(response.status).toBe(200)
+    expect(trackDatafastSignupMock).toHaveBeenCalledWith(expect.anything(), 'a3ab2331-989f-4cfa-91c6-2461c9e3c6bd', 'new-user@example.com')
+    expect(await response.json()).toMatchObject({ datafast_signup_tracked: true })
+  })
+
+  it('leaves the DataFast signup to the website when the API did not record it', async () => {
+    const response = await postRegister({ ...validBody, datafast_visitor_id: 'a3ab2331-989f-4cfa-91c6-2461c9e3c6bd' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).not.toHaveProperty('datafast_signup_tracked')
+  })
+
+  it('never blocks a signup on a malformed DataFast visitor id', async () => {
+    const response = await postRegister({ ...validBody, datafast_visitor_id: 42 })
+    expect(response.status).toBe(200)
+    expect(trackDatafastSignupMock).toHaveBeenCalledWith(expect.anything(), undefined, validBody.email)
   })
 
   it('ignores any other offer value', async () => {

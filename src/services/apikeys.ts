@@ -424,27 +424,3 @@ export async function confirmApiKeyRegeneration(
   const wasCanceled = await dialogStore.onDialogDismiss()
   return !wasCanceled && dialogStore.lastButtonRole === 'primary'
 }
-
-export async function showApiKeySecretModal(
-  dialogStore: DialogStoreLike,
-  t: Translate,
-  plainKey: string,
-  onCopySuccess?: () => void,
-): Promise<void> {
-  dialogStore.openDialog({
-    title: t('secure-key-created'),
-    description: `${t('secure-key-warning')}\n\n${t('your-api-key')}: ${plainKey}`,
-    size: 'lg',
-    buttons: [
-      createDialogButton(t('copy-and-close'), 'primary', async () => {
-        try {
-          await navigator.clipboard.writeText(plainKey)
-          onCopySuccess?.()
-        }
-        catch {}
-      }),
-    ],
-  })
-
-  await dialogStore.onDialogDismiss()
-}

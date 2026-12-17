@@ -256,9 +256,9 @@ function providerInfrastructureBlockedResponse(c: Context, requestIp: string, pr
     ip: requestIp,
     provider: providerInfo.provider,
   })
-  return updateError200(c, 'provider_infrastructure_request_blocked', 'Update requests from known provider infrastructure are blocked', {
-    provider: providerInfo.provider,
-  })
+  // Answer exactly like a device that is already up to date: the block must
+  // not be visible to the caller (store review sees an ordinary "no update").
+  return updateError200(c, 'no_new_version_available', 'No new version available')
 }
 
 async function providerInfrastructureBlockResponse(c: Context, blockProviderInfraRequests: boolean, target: ProviderBlockContext, knownProviderInfo?: Awaited<ReturnType<typeof getProviderInfrastructureInfo>>) {

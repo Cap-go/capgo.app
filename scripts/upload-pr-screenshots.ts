@@ -1,4 +1,5 @@
-// Upload pull-request screenshots and demo videos to Cap-go/pr-screenshots.
+// Upload pull-request evidence (screenshots, demo videos, perf logs, benchmark
+// data) to Cap-go/pr-screenshots, the fallback when a PR artifact cannot be published.
 //
 //   bun scripts/upload-pr-screenshots.ts <pr-number> <file> [file...]
 //
@@ -18,7 +19,7 @@ const MAX_FILE_BYTES = 50 * 1024 * 1024
 const UPDATE_ATTEMPTS = 3
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'])
-const OTHER_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.pdf', '.html', '.md'])
+const OTHER_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.pdf', '.html', '.md', '.txt', '.log', '.csv', '.json'])
 
 export interface UploadArgs {
   pr: number

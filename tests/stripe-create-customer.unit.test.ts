@@ -35,7 +35,24 @@ function createContext() {
 afterEach(() => {
   mockedEnv.STRIPE_SECRET_KEY = 'sk_test_123'
   delete mockedEnv.STRIPE_SECRET_KEY_US
+  delete mockedEnv.SUPABASE_URL
   vi.restoreAllMocks()
+})
+
+describe('Stripe customer metadata', () => {
+  it('creates the customer in one call, without a Supabase dashboard link', async () => {
+    mockedEnv.SUPABASE_URL = 'https://sb.capgo.app'
+    const create = vi.fn().mockResolvedValue({ id: 'cus_no_link' })
+    const update = vi.fn().mockResolvedValue({ id: 'cus_no_link' })
+    vi.mocked(Stripe).mockImplementation(function () {
+      return { customers: { create, update } }
+    } as any)
+    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createCustomer(createContext(), 'owner@example.com', 'user-1', 'org-1', 'Example Organization')
+
+    expect(create.mock.calls[0][0].metadata).not.toHaveProperty('supabase')
+    expect(update).not.toHaveBeenCalled()
+  })
 })
 
 describe('createCustomer idempotency', () => {

@@ -4,7 +4,7 @@ import type { TableColumn } from '../comp_def'
 import type { Database } from '~/types/database.types'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -135,7 +135,9 @@ async function addChannel(name: string): Promise<boolean> {
   }
 }
 
+let requestedPage = 0
 async function getData() {
+  requestedPage = currentPage.value
   const requestId = ++dataRequestId
   const appId = props.appId
   const requestedSearch = search.value
@@ -434,15 +436,6 @@ columns.value = [
   },
 ]
 
-async function reload() {
-  try {
-    elements.value.length = 0
-    await getData()
-  }
-  catch (error) {
-    console.error(error)
-  }
-}
 async function showAddModal() {
   if (!currentOrganization.value || !canCreateChannel.value) {
     toast.error(t('no-permission'))
@@ -565,8 +558,16 @@ async function openOne(one: Element) {
 }
 const appAlertsStore = useAppAlertsStore()
 
-watch(props, async () => {
-  await refreshData()
+// The child restores URL controls on mount and already debounces search.
+onMounted(() => {
+  watch([() => props.appId, search], () => refreshData())
+  watch(columns, () => refreshData(true))
+  watch(currentPage, (page) => {
+    // Reset and page clamping already request the corrected page.
+    if (page !== requestedPage)
+      void refreshData(true)
+  })
+  void refreshData(true)
 })
 watch(() => appAlertsStore.deployedVersion, () => {
   if (appAlertsStore.lastDeployedAppId === props.appId)
@@ -580,6 +581,7 @@ watch(() => appAlertsStore.deployedVersion, () => {
     <DataTable
       v-show="!showIntroduction"
       v-model:filters="filters" v-model:columns="columns" v-model:current-page="currentPage" v-model:search="search"
+      :auto-reload="false"
       :total="total" :offset="offset" :element-list="elements"
       :show-add="canCreateChannel"
       add-button-test-id="channel-add"
@@ -587,7 +589,7 @@ watch(() => appAlertsStore.deployedVersion, () => {
       :is-loading="isLoading"
       :search-placeholder="t('search-by-name')"
       @add="showAddModal"
-      @reload="reload()" @reset="refreshData()"
+      @reset="refreshData()"
     />
 
     <!-- Teleport Content for Add Channel Modal -->

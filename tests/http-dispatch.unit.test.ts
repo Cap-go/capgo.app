@@ -1,5 +1,5 @@
 import type { HttpDispatchRow } from '../supabase/functions/_backend/utils/http_dispatch.ts'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
 import {
   buildHttpDispatchRequests,
@@ -104,6 +104,35 @@ describe('http dispatch requests', () => {
   })
 })
 
+// Tracks the dispatcher's own timers (claim 10 s, row timeout_ms 8 s) so vitest's
+// waitFor timers don't count.
+function dispatcherTimers() {
+  const delays = new Set([10_000, 8000])
+  const started = new Set<unknown>()
+  const cleared = new Set<unknown>()
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const setSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) => {
+    const timer = realSetTimeout(handler, ms)
+    if (ms !== undefined && delays.has(ms))
+      started.add(timer)
+    return timer
+  }) as typeof setTimeout)
+  const clearSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
+    if (started.has(timer))
+      cleared.add(timer)
+    realClearTimeout(timer)
+  }) as typeof clearTimeout)
+  onTestFinished(() => {
+    setSpy.mockRestore()
+    clearSpy.mockRestore()
+  })
+  return {
+    started: () => [...started],
+    live: () => [...started].filter(timer => !cleared.has(timer)),
+  }
+}
+
 function createDispatcher(claimResponse: () => Promise<Response>, env: Record<string, unknown> = {}) {
   const alarms: number[] = []
   const storage = {
@@ -178,15 +207,37 @@ describe('QueueDispatcher', () => {
   })
 
   it('starts each timeout only when its request is sent', async () => {
-    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+    const timers = dispatcherTimers()
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
     const { dispatcher } = createDispatcher(async () => Response.json({ rows: [httpRow({ calls: 8 })] }))
 
     await dispatcher.alarm()
     // One for the claim plus one per started call; the two waiting calls have
     // no timer yet.
-    await vi.waitFor(() => expect(timeoutSpy).toHaveBeenCalledTimes(7))
-    timeoutSpy.mockRestore()
+    await vi.waitFor(() => expect(timers.started()).toHaveLength(7))
+    // The claim is done, so its timer is cleared; the hanging calls keep theirs.
+    expect(timers.live()).toHaveLength(6)
+  })
+
+  it('leaves no timer behind once the claim and its calls finish', async () => {
+    const timers = dispatcherTimers()
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [httpRow({ calls: 2 })] }))
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(timers.started()).toHaveLength(3))
+    await vi.waitFor(() => expect(timers.live()).toHaveLength(0))
+  })
+
+  it('clears the claim timer when the claim fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const timers = dispatcherTimers()
+    const { dispatcher } = createDispatcher(async () => new Response('boom', { status: 500 }))
+
+    await dispatcher.alarm()
+    expect(timers.started()).toHaveLength(1)
+    expect(timers.live()).toHaveLength(0)
   })
 
   it('does not queue more unsent calls per target than one dispatch can use', async () => {
@@ -464,11 +515,47 @@ describe('self-handled trigger wakeups', () => {
     expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('still rejects a matching path on an origin that is not allowed', async () => {
+  it('routes them to API_SELF even when the outbox origin is not in the allowlist', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const retiredHost = 'https://retired-project.supabase.co'
+    const rows = [{ ...purge, url: `${retiredHost}/functions/v1/triggers/updates_cache_purge` }, { ...sync, url: `${retiredHost}/functions/v1/triggers/plugin_state_sync` }]
+    const responses = [Response.json({ rows })]
+    const { dispatcher, apiSelf } = createDispatcher(async () => responses.shift() ?? new Response('{}'), { QUEUE_DO_ROUTING: 'on', HTTP_DISPATCH_ALLOWED_ORIGINS: undefined })
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(apiSelf.fetch).toHaveBeenCalledTimes(3))
+
+    expect((apiSelf.fetch.mock.calls as unknown as [string][]).slice(1).map(([url]) => url)).toEqual([
+      'https://api-self.capgo.internal/triggers/updates_cache_purge',
+      'https://api-self.capgo.internal/triggers/plugin_state_sync',
+    ])
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_url_rejected'))
+    errorSpy.mockRestore()
+  })
+
+  it('still rejects a matching path on an origin that is not allowed when routing is off', async () => {
     const fetchMock = vi.fn(async () => new Response('{}'))
     vi.stubGlobal('fetch', fetchMock)
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const foreign = { ...purge, url: 'https://attacker.example/functions/v1/triggers/updates_cache_purge' }
+    const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [foreign] }))
+
+    await dispatcher.alarm()
+
+    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_url_rejected'))
+    errorSpy.mockRestore()
+  })
+
+  it('still rejects other wakeups on an origin that is not allowed when routing is on', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const foreign = row({ target: 'cron_sync_sub', body: null, url: 'https://attacker.example/functions/v1/triggers/queue_consumer/sync' })
     const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [foreign] }), { QUEUE_DO_ROUTING: 'on' })
 
     await dispatcher.alarm()

@@ -95,6 +95,22 @@ describe('native build request plan gate', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([undefined, {}])('rejects Android requests with %j credentials before reserving a runner', async (credentials) => {
+    allowBuildTime(true)
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected builder call'))
+
+    await expect(requestBuild(
+      createContext() as any,
+      { app_id: appId, platform: 'android', build_options: { buildMode: 'debug' }, build_credentials: credentials },
+      { key: 'api-key-build-plan', user_id: 'user-native-build-plan' } as any,
+    )).rejects.toMatchObject({
+      status: 400,
+      cause: expect.objectContaining({ error: 'invalid_build_credentials', suppressDiscordAlert: true }),
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mockGetPgClient).not.toHaveBeenCalled()
+  })
+
   it('blocks builder job creation when build time action is over plan', async () => {
     allowBuildTime(false)
 

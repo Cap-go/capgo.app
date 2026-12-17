@@ -21,6 +21,9 @@ const ATTACHMENT = /https:\/\/github\.com\/user-attachments\/(?:assets|files)\/[
 const USER_IMAGE = /https:\/\/(?:private-)?user-images\.githubusercontent\.com\/\S+/gi
 const CAMO = /https:\/\/camo\.githubusercontent\.com\/\S+/gi
 const MEDIA_URL = /https?:\/\/[^\s)]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm)(?:[?#][^\s)]*)?/gi
+// The pointer AGENTS.md prescribes for evidence published as a GitHub pull request artifact:
+// `Evidence: see Artifacts tab → <name> (<what it shows>)`. A named artifact is required.
+const ARTIFACT_POINTER = /^[\t ]*(?:[-*][\t ]+)?Evidence:.*\bArtifacts tab[\t ]*(?:→|->)[\t ]*[A-Za-z0-9][\w.-]*/im
 const GENERATED_FOOTERS = [
   ['<!-- codesmith:footer -->', '<!-- /codesmith:footer -->'],
   ['<!-- This is an auto-generated description by cubic. -->', '<!-- End of auto-generated description by cubic. -->'],
@@ -129,6 +132,7 @@ export function descriptionHasScreenshot(body: string | null | undefined): boole
     || hasRealImage(USER_IMAGE, visible)
     || hasRealImage(CAMO, visible)
     || hasRealImage(MEDIA_URL, visible)
+    || ARTIFACT_POINTER.test(visible)
 }
 
 export function reviewVisualScreenshot(

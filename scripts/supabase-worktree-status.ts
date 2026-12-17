@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process'
 import process from 'node:process'
+import { getLocalDbConfig, localDbUrl } from './local-db'
+import { localStackEnv } from './local-stack-env'
 
 export interface SupabaseStatus {
   API_URL?: string
@@ -10,27 +11,13 @@ export interface SupabaseStatus {
   SECRET_KEY?: string
 }
 
-export function parseSupabaseStatus(stdout: string): SupabaseStatus | null {
-  const jsonStart = stdout.indexOf('{')
-  if (jsonStart < 0)
-    return null
-
-  try {
-    return JSON.parse(stdout.slice(jsonStart)) as SupabaseStatus
-  }
-  catch {
-    return null
-  }
-}
-
-export function getSupabaseStatus(cwd = process.cwd()): SupabaseStatus | null {
-  const result = spawnSync('bun', ['scripts/supabase-worktree.ts', 'status', '-o', 'json'], {
-    cwd,
-    encoding: 'utf8',
-    env: process.env,
-    timeout: 10_000,
-  })
-  if ((result.status ?? 1) !== 0)
-    return null
-  return parseSupabaseStatus(result.stdout || '')
+/**
+ * URLs and keys of this worktree's local stack (`bun run db:up -- --auth`, scripts/local-db.ts),
+ * in the shape `supabase status -o json` printed. Computed, not probed: the caller finds out
+ * whether the stack is running when it connects.
+ */
+export function getSupabaseStatus(cwd = process.cwd()): SupabaseStatus {
+  const cfg = getLocalDbConfig(cwd)
+  const env = localStackEnv(localDbUrl(cfg), cfg.authPort)
+  return { API_URL: env.API_URL, DB_URL: env.DB_URL, ANON_KEY: env.ANON_KEY, SERVICE_ROLE_KEY: env.SERVICE_ROLE_KEY }
 }

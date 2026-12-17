@@ -2,9 +2,10 @@
 -- (scripts/selfhost-setup.ts). NOT a migration, but it ships to self-hosters:
 -- keep every statement idempotent and compatible with GoTrue's own schema.
 --
--- The supabase/postgres image already ships the roles (anon, authenticated,
+-- The supabase/postgres image (self-host) already ships the roles (anon, authenticated,
 -- service_role, ...), every extension the migrations create, and a minimal
--- `auth` schema. Under `supabase start`, the GoTrue and storage-api containers
+-- `auth` schema. The plain Postgres 18 image of `bun run db:up` gets the same
+-- from supabase/local-db/initdb/00-platform.sql. Under `supabase start`, the GoTrue and storage-api containers
 -- then run their own migrations and add the rest of `auth` and `storage`.
 -- `db:provision` runs Postgres alone, so this file adds the part of that
 -- contract that Capgo's migrations, seed and pgTAP tests use. Nothing more:
@@ -153,6 +154,22 @@ CREATE TABLE IF NOT EXISTS storage.objects (
 
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY;
+
+-- The migrations (as postgres) create policies on these tables. The Supabase image allows
+-- that through supautils; plain Postgres (supabase/local-db) has no supautils, so the
+-- stand-ins created above by supabase_admin go to postgres there.
+DO $$
+BEGIN
+  IF current_setting('supautils.privileged_role', true) IS NULL THEN
+    IF (SELECT relowner::regrole::text FROM pg_catalog.pg_class WHERE oid = 'storage.buckets'::regclass) = 'supabase_admin' THEN
+      ALTER TABLE storage.buckets OWNER TO postgres;
+    END IF;
+    IF (SELECT relowner::regrole::text FROM pg_catalog.pg_class WHERE oid = 'storage.objects'::regclass) = 'supabase_admin' THEN
+      ALTER TABLE storage.objects OWNER TO postgres;
+    END IF;
+  END IF;
+END
+$$;
 
 CREATE OR REPLACE FUNCTION storage.foldername(name text) RETURNS text []
 LANGUAGE plpgsql IMMUTABLE AS $$
