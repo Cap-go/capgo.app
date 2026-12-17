@@ -118,3 +118,16 @@ describe('API worker dependencies in plugin_runtime', () => {
     expect(files.filter(file => !matchesDeployTarget('api', [file]))).toEqual([])
   })
 })
+
+it('deploys the API for each shared runtime dependency without selecting database migrations', () => {
+  const files = runtimeImports([join(ROOT, 'cloudflare_workers/api/index.ts'), join(ROOT, 'cloudflare_workers/mcp/index.ts')])
+    .filter(file => file.startsWith('supabase/functions/shared/'))
+  expect(files).toEqual(expect.arrayContaining([
+    'supabase/functions/shared/bundle-columns.ts',
+    'supabase/functions/shared/invite-name.ts',
+    'supabase/functions/shared/signup-attribution.ts',
+    'supabase/functions/shared/stripe-amount.ts',
+  ]))
+  expect(files.filter(file => !matchesDeployTarget('api', [file]))).toEqual([])
+  expect(matchesDeployTarget('supabase', files)).toBe(false)
+})

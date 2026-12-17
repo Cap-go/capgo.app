@@ -104,6 +104,8 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
     /^cloudflare_workers\/api\//,
     /^cloudflare_workers\/mcp\//,
     ...apiPluginRuntimeMatchers,
+    // Keep in sync with the API and MCP import walk in deploy-scope.unit.test.ts.
+    /^supabase\/functions\/shared\/(billing-profile|bundle-columns|invite-name|invoice-email|invoice-pdf|openai-click-reference|signup-attribution|stripe-amount)\.ts$/,
     /^supabase\/functions\/_backend\/files\/util\.ts$/,
     /^supabase\/functions\/_backend\/mcp\//,
     /^supabase\/functions\/_backend\/private\//,

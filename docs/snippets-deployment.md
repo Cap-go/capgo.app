@@ -72,7 +72,15 @@ and confirm the deployed Worker has `QUEUE_DO_ROUTING=on`. Trace both
 `updates_cache_purge` and `plugin_state_sync` from the preprod dispatcher through
 `API_SELF` to successful handler completion. Verify the cache was purged and
 the updated plugin state propagated. Keep the preprod function in place until
-both paths are verified.
+both paths are verified. Record the verified Worker version as a recovery target.
+
+After retirement, roll back only to a version that routes both wakeups through
+`API_SELF` with `QUEUE_DO_ROUTING=on`. If an older version is required, restore
+and verify the preprod Edge receiver at the outbox URLs before switching.
+If a rollback has already interrupted delivery, restore the verified Worker,
+check dispatcher logs for failed sends and trigger fresh purge and state-sync
+wakeups for affected apps. Claimed requests are not automatically retried.
+Repeat both checks above before declaring recovery complete.
 
 ## PostgREST is closed to the public
 
