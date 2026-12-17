@@ -372,7 +372,9 @@ function test(cfg: LocalDbConfig): number {
     const body = firstNewline >= 0 ? section.slice(firstNewline + 1) : ''
     const exitIdx = body.lastIndexOf(exitPrefix)
     const output = exitIdx >= 0 ? body.slice(0, exitIdx) : body
-    const exitCode = exitIdx >= 0 ? Number(body.slice(exitIdx + exitPrefix.length).trim()) : 1
+    // Only the marker's own line: stderr (such as GNU tar warning about macOS tar headers)
+    // is appended after the last file's marker.
+    const exitCode = exitIdx >= 0 ? Number(body.slice(exitIdx + exitPrefix.length).split('\n')[0].trim()) : 1
     const summary = summarizeTap(output, Number.isFinite(exitCode) ? exitCode : 1)
     assertions += summary.ok
     if (summary.failure === null) {

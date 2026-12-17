@@ -217,6 +217,7 @@ jobs:
               - 'supabase/seed.sql'
               - 'supabase/config.toml'
               - 'supabase/local-db.compose.yml'
+              - 'supabase/local-db/**'
               - 'supabase/schemas/**'
               - 'supabase/templates/**'
               - 'supabase/tests/**'
