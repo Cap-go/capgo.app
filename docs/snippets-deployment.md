@@ -85,11 +85,12 @@ Once the Supabase project is gone, this rule is the only route for Auth links,
 SAML callbacks and legacy clients on the host. If it is ever found disabled or
 missing, a release alone does not repair it:
 
-1. If the rule is missing, re-run **all jobs** of the latest stable release (or the
-   snippet deploy job): it recreates the rule from the catalog, disabled. On an
-   existing rule a re-run also resets a drifted expression to the catalog's, but
-   never changes `enabled`.
-2. Enable the rule in the dashboard or with the snippet rules API.
+1. Re-run **all jobs** of the latest stable release (or the snippet deploy job),
+   whether the rule is missing or only disabled: it recreates a missing rule from
+   the catalog, disabled, and resets an existing rule's expression to the
+   catalog's (it never changes `enabled`).
+2. Check the rule's expression is `(http.host eq "sb.capgo.app")`, then enable it
+   in the dashboard or with the snippet rules API.
 3. Keep the DNS record proxied, and run the two checks above again before calling
    the incident resolved.
 
