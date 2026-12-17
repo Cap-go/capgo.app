@@ -68,8 +68,8 @@ export const shots: Shot[] = [
     exports: [{ file: 'console/notifications.webp', width: 2160, crop: { x: 0, y: 0, width: 2880, height: 2200 } }],
   }),
   consoleShot('notifications-push-update', `/app/${APP}/notifications`, {
-    // Configured platforms + push update column, for the Notifications guidance section.
-    exports: [{ file: 'console/notifications-push-update.webp', width: 724, quality: 0.82, crop: { x: 2076, y: 568, width: 724, height: 1064 } }],
+    // Push update card (toggle, install mode, channel), for the Notifications guidance section.
+    exports: [{ file: 'console/notifications-push-update.webp', width: 704, quality: 0.82, crop: { x: 2086, y: 1034, width: 704, height: 726 } }],
   }),
   consoleShot('security', '/settings/organization/Security'),
   consoleShot('members', '/settings/organization/Members'),
