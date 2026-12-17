@@ -144,7 +144,7 @@ describe('console captcha fallback', () => {
     expect(init.method).toBe('POST')
     const headers = new Headers(init.headers)
     expect(headers.get('apikey')).toBe('sb_secret_test')
-    expect(headers.get('authorization')).toBeNull()
+    expect(headers.get('authorization')).toBe('Bearer sb_secret_test')
     expect(headers.get('x-forwarded-for')).toBe('203.0.113.50')
     expect(headers.get('sb-forwarded-for')).toBeNull()
     expect(JSON.parse(String(init.body))).toEqual({ email: 'user@example.com', create_user: false, data: {} })

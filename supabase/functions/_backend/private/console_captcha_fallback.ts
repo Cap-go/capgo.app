@@ -119,9 +119,10 @@ function resolveMagicLinkRedirectTo(
 }
 
 // Our GoTrue keeps its own CAPTCHA, so this route verifies the request itself
-// (origin allowlist, per-email quota) and calls GoTrue with the service key: the
-// GoTrue Worker swaps it for a service_role token and GoTrue skips its CAPTCHA
-// for admin callers. Only through the GOTRUE binding, never hosted Supabase Auth.
+// (origin allowlist, per-email quota) and calls GoTrue as an admin, which skips
+// its CAPTCHA. Like gotrueRequest, the service key goes in apikey and Bearer: the
+// cloud GoTrue Worker swaps it for a service_role token, and selfhost binds GoTrue
+// directly with a service_role JWT. Only through GOTRUE, never hosted Supabase Auth.
 async function relayCaptchaFallbackAuth(
   c: Context<MiddlewareKeyVariables>,
   goTrue: Fetcher,
@@ -136,6 +137,7 @@ async function relayCaptchaFallbackAuth(
   const cfClientIp = c.req.header('cf-connecting-ip') ?? getClientIP(c)
   const headers: Record<string, string> = {
     'apikey': secretKey,
+    'authorization': `Bearer ${secretKey}`,
     'content-type': 'application/json',
   }
   // GoTrue rate-limits on X-Forwarded-For (GOTRUE_RATE_LIMIT_HEADER).
