@@ -27,6 +27,7 @@ const API_SECRET = 'do-leak-test-secret'
 const SUPABASE_URL = 'https://db.do-leak.test'
 const S3_HOST = 's3.do-leak.test'
 const DISCORD_HOST = 'discord.do-leak.test'
+const BODY_HOST = 'body.do-leak.test'
 // A leaked handle stays for seconds to minutes; a released one is gone within a few event-loop turns.
 const RELEASE_GRACE_MS = 500
 
@@ -130,12 +131,14 @@ beforeAll(async () => {
           QueueConsumer: { type: 'durable-object', storage: 'sqlite' },
           QueueDispatcher: { type: 'durable-object', storage: 'sqlite' },
           QueueDispatcherUnbound: { type: 'durable-object', storage: 'sqlite' },
+          ConstructorLeakControl: { type: 'durable-object', storage: 'sqlite' },
         },
         env: {
           QUEUE_MESSAGE: durableObject('QueueMessage'),
           QUEUE_CONSUMER: durableObject('QueueConsumer'),
           QUEUE_DISPATCHER: durableObject('QueueDispatcher'),
           QUEUE_DISPATCHER_UNBOUND_DO: durableObject('QueueDispatcherUnbound'),
+          CONSTRUCTOR_LEAK_CONTROL: durableObject('ConstructorLeakControl'),
           // pg.ts only reads connectionString; the Client then dials it with cloudflare:sockets.
           HYPERDRIVE_CAPGO_DIRECT_EU: { type: 'json', value: { connectionString: databaseUrl } },
           FAKE_PG_URL: { type: 'text', value: databaseUrl },
@@ -177,6 +180,8 @@ beforeAll(async () => {
               storageCalls.push(`${request.method} ${url.pathname}`)
               return new MiniflareResponse(request.method === 'HEAD' ? null : 'x', { status: 200, headers: { 'content-length': '123', 'last-modified': new Date(0).toUTCString() } })
             }
+            if (url.hostname === BODY_HOST)
+              return new MiniflareResponse('a body nobody reads', { status: 200 })
             if (url.hostname === DISCORD_HOST) {
               alertCalls.push(url.pathname)
               return new MiniflareResponse(null, { status: 204 })
@@ -233,6 +238,20 @@ describe('leak ledger controls (prove each leak kind is detected)', () => {
     expect((await runMessage(object, 'leak_control_abort_signal')).status).toBe(200)
     const found = await settledReport(`queue-message/${object}`)
     expect(found.leaks.map(leak => `${leak.kind} ${leak.detail}`)).toEqual(['abort-signal-timeout AbortSignal.timeout(60000 ms)'])
+  })
+
+  it('reports a subrequest whose response body was never read', async () => {
+    const object = freshName('control-unread-body')
+    expect((await runMessage(object, 'leak_control_unread_body')).status).toBe(200)
+    const found = await settledReport(`queue-message/${object}`)
+    expect(found.leaks.map(leak => `${leak.kind} ${leak.detail}`)).toEqual(['subrequest fetch https://body.do-leak.test/unread'])
+  })
+
+  it('reports a timer left by an object\'s constructor', async () => {
+    const object = freshName('control-constructor')
+    expect((await call(`/constructor-leak/${object}/`)).status).toBe(200)
+    const found = await settledReport(`constructor-leak/${object}`)
+    expect(found.leaks.map(leak => `${leak.kind} ${leak.detail}`)).toEqual(['timeout setTimeout(60000 ms)'])
   })
 
   it('reports the socket drizzle\'s own workerd transport leaves open after end() (Cap-go/capgo.app#4541)', async () => {

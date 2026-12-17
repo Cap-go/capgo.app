@@ -63,12 +63,51 @@ export function leaksOf(owner: string): LeakEntry[] {
     .map(({ kind, detail, stack }) => ({ kind, detail, stack }))
 }
 
-/** Count a promise-returning call as an open subrequest until it settles. */
+/** The same response, whose body keeps entry `id` open until it is read to the end, fails or is canceled. */
+function trackBody(response: Response, id: number): Response {
+  if (!response.body) {
+    closeEntry(id)
+    return response
+  }
+  const reader = response.body.getReader()
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          closeEntry(id)
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      }
+      catch (error) {
+        closeEntry(id)
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      closeEntry(id)
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+}
+
+/**
+ * Count a call as an open subrequest until it fails, or until the body of the
+ * Response it returns is fully read or canceled: an unread body keeps the
+ * connection, and the object, waiting.
+ */
 export function trackSubrequest<T>(detail: string, call: () => Promise<T>): Promise<T> {
   const id = openEntry('subrequest', detail)
-  const pending = call()
-  pending.then(() => closeEntry(id), () => closeEntry(id))
-  return pending
+  return call().then(
+    value => (value instanceof Response ? trackBody(value, id) : (closeEntry(id), value)) as T,
+    (error: unknown) => {
+      closeEntry(id)
+      throw error
+    },
+  )
 }
 
 type TimerHandler = (...args: unknown[]) => void

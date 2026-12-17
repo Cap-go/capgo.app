@@ -84,39 +84,53 @@ interface DurableObjectLike {
 type DurableObjectClass = new (ctx: DurableObjectState, env: Env) => DurableObjectLike
 
 /**
- * The real class, plus GET /__leaks. Alarms the runtime fires are ignored, so
- * a test drives each dispatcher tick with POST /__alarm instead of racing a
- * 1 s loop; the real alarm() still runs, and still arms the next one.
+ * Wraps an instance of the real class (built, like every call, as its object's
+ * owner, so whatever its constructor opens counts too), plus GET /__leaks.
+ * Alarms the runtime fires are ignored, so a test drives each dispatcher tick
+ * with POST /__alarm instead of racing a 1 s loop; the real alarm() still
+ * runs, and still arms the next one.
  */
 function instrumented(Base: DurableObjectClass, className: string, options: { omitEnv?: readonly string[] } = {}) {
-  return class extends Base {
-    readonly leakOwner: string
-    readonly leakState: DurableObjectState
+  return class implements DurableObjectLike {
+    readonly owner: string
+    readonly state: DurableObjectState
+    readonly inner: DurableObjectLike
 
     constructor(ctx: DurableObjectState, env: Env) {
-      super(ctx, trackEnv(env, options.omitEnv))
-      this.leakState = ctx
-      this.leakOwner = `${className}:${ctx.id.toString()}`
+      this.state = ctx
+      this.owner = `${className}:${ctx.id.toString()}`
+      this.inner = runAs(this.owner, () => new Base(ctx, trackEnv(env, options.omitEnv)))
     }
 
-    override async fetch(request: Request): Promise<Response> {
+    async fetch(request: Request): Promise<Response> {
       const { pathname } = new URL(request.url)
       if (pathname === '/__leaks') {
-        const report: LeakReport = { owner: this.leakOwner, leaks: leaksOf(this.leakOwner), socketsOpened: openedCount(this.leakOwner, 'socket'), alarm: await this.leakState.storage.getAlarm(), now: Date.now() }
+        const report: LeakReport = { owner: this.owner, leaks: leaksOf(this.owner), socketsOpened: openedCount(this.owner, 'socket'), alarm: await this.state.storage.getAlarm(), now: Date.now() }
         return Response.json(report)
       }
       if (pathname === '/__alarm') {
-        await runAs(this.leakOwner, () => super.alarm?.())
+        await runAs(this.owner, () => this.inner.alarm?.())
         return Response.json({ status: 'ok' })
       }
       if (pathname === '/__arm') {
-        await this.leakState.storage.setAlarm(Date.now() + 60_000)
+        await this.state.storage.setAlarm(Date.now() + 60_000)
         return Response.json({ status: 'ok' })
       }
-      return runAs(this.leakOwner, () => super.fetch(request))
+      return runAs(this.owner, () => this.inner.fetch(request))
     }
 
     async alarm(): Promise<void> {}
+  }
+}
+
+// Control: an object whose constructor leaves a timer behind.
+class LeakyConstructor implements DurableObjectLike {
+  constructor(_ctx: DurableObjectState, _env: Env) {
+    setTimeout(() => {}, 60_000)
+  }
+
+  async fetch(): Promise<Response> {
+    return Response.json({ status: 'ok' })
   }
 }
 
@@ -155,6 +169,12 @@ triggers.post('/triggers/leak_control_abort_signal', (c) => {
   return c.json({ status: 'ok' })
 })
 
+// A response whose body is never read keeps its connection, and the object, waiting.
+triggers.post('/triggers/leak_control_unread_body', async (c) => {
+  await fetch('https://body.do-leak.test/unread')
+  return c.json({ status: 'ok' })
+})
+
 // drizzle's own workerd transport, as prod ran it before Cap-go/capgo.app#4676:
 // end() never calls Socket.close().
 triggers.post('/triggers/leak_control_drizzle_socket', async (c) => {
@@ -171,12 +191,14 @@ export const QueueConsumer = instrumented(RealQueueConsumer as unknown as Durabl
 export const QueueDispatcher = instrumented(RealQueueDispatcher as unknown as DurableObjectClass, 'QueueDispatcher')
 // The same dispatcher in an environment whose QUEUE_DISPATCHER binding was removed (the emergency stop).
 export const QueueDispatcherUnbound = instrumented(RealQueueDispatcher as unknown as DurableObjectClass, 'QueueDispatcherUnbound', { omitEnv: ['QUEUE_DISPATCHER'] })
+export const ConstructorLeakControl = instrumented(LeakyConstructor, 'ConstructorLeakControl')
 
 const NAMESPACES: Record<string, string> = {
   'queue-message': 'QUEUE_MESSAGE',
   'queue-consumer': 'QUEUE_CONSUMER',
   'queue-dispatcher': 'QUEUE_DISPATCHER',
   'queue-dispatcher-unbound': 'QUEUE_DISPATCHER_UNBOUND_DO',
+  'constructor-leak': 'CONSTRUCTOR_LEAK_CONTROL',
 }
 
 export default {
