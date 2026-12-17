@@ -62,7 +62,11 @@ inside its `QueueConsumer`.
    work to its `waitUntil`. `pg.ts` registers every Hyperdrive client with
    `onEnd`. `settle()` waits for the background work, including work started
    while it waits, and then closes the clients. `QueueMessage` caps this wait at
-   30 s, the same limit Cloudflare puts on `waitUntil`.
+   30 s, the same limit Cloudflare puts on `waitUntil`. Closing a client only
+   frees the socket because `pg_driver.ts` uses its own workerd transport
+   (`pg_cf_transport.ts`), which calls `Socket.close()`. drizzle's own workerd
+   transport never does: with it every `QueueConsumer` run stayed billed about
+   15 minutes (December 2026). Keep that transport when you change the driver.
 2. **Reset after every message.** `settle()` cannot clear timers that trigger
    code left behind. So once its result is read, the caller resets the
    `QueueMessage` with `ctx.abort()`. That drops every timer and socket, like the

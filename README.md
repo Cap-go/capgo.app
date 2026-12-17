@@ -540,7 +540,9 @@ Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 
 ### Supabase Edge Functions (retired on Capgo cloud)
 
-Capgo cloud no longer deploys Supabase Edge Functions, and CI no longer runs or
+Capgo Cloud moved its database to PlanetScale on 2026-12-16. Releases push
+migrations directly to the database and deploy nothing to the old Supabase
+project. CI no longer runs or
 type-checks Deno Edge Functions (`supabase/functions/triggers/` remains in the
 repository only as an unmaintained legacy entrypoint). Every Capgo Cloud
 endpoint runs on the Cloudflare Workers, pgmq queues run on Queue Durable

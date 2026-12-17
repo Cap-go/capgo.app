@@ -103,7 +103,6 @@ export const modes = {
       FILES_BANDWIDTH_ZONE_TAGS: bindings.text(FILES_BANDWIDTH_ZONE_TAGS),
       MCP_OAUTH_ISSUER: bindings.text('https://capgo.app'),
       MCP_OAUTH_API_ORIGIN: bindings.text('https://api.capgo.app'),
-      HTTP_DISPATCH_ALLOWED_ORIGINS: bindings.text('https://xvwzpoazmxkqosrdewyv.supabase.co'),
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),
       HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU: hyperdrive('readEu'),
       ADMIN_CLI_USAGE: bindings.worker({ worker: 'capgo-admin-dashboard-api', exportName: 'CliUsageIngest' }),

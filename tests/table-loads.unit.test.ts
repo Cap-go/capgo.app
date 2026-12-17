@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, onMounted, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import DataTable from '../src/components/DataTable.vue'
 import TableLog from '../src/components/TableLog.vue'
 import BundleTable from '../src/components/tables/BundleTable.vue'
 import DeviceTable from '../src/components/tables/DeviceTable.vue'
@@ -27,6 +28,7 @@ const host = document.createElement('div')
 const opened = ref(false)
 const appId = ref('com.example.test')
 const requests: string[] = []
+const bundleQueries: { start: number, deleted: boolean, ascending: boolean, search: string }[] = []
 let pageCount: number | null
 let anyCount: number | null
 const delay = () => new Promise(resolve => setTimeout(resolve, 50))
@@ -47,9 +49,9 @@ const table = defineComponent({
   },
 })
 
-function mount(component: Component) {
+function mount(component: Component, dataTable: Component = table) {
   app = createApp(() => h(component, { appId: appId.value, ...(component === DeviceTable ? { versionName: 'selected' } : {}) }))
-  app.component('DataTable', table)
+  app.component('DataTable', dataTable)
   app.component('TableLog', TableLog)
   app.component('Spinner', () => null)
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
@@ -61,26 +63,37 @@ beforeEach(() => {
   opened.value = false
   appId.value = 'com.example.test'
   requests.length = 0
+  bundleQueries.length = 0
   pageCount = anyCount = 1
   from.mockImplementation((name: string) => {
     const source = appId.value
     let head = false
+    let channelSearch = false
     let deleted = false
+    let start = 0
+    let ascending = false
+    let search = ''
     const query = {
       select(_: string, options?: { head: boolean }) { head = !!options?.head; return query },
       eq(key: string, value: boolean) { if (key === 'deleted') deleted = value; return query },
       neq: () => query,
       in: () => query,
-      range: () => query,
-      order: () => query,
+      range(value: number) { start = value; return query },
+      order(_: string, options: { ascending: boolean }) { ascending = options.ascending; return query },
+      ilike() { channelSearch = true; return query },
+      like(_: string, value: string) { search = value; return query },
       limit: () => query,
       async then(resolve: (result: unknown) => void) {
+        if (!head && name === 'app_versions')
+          bundleQueries.push({ start, deleted, ascending, search })
         requests.push(head ? 'count' : name)
         const count = head ? anyCount : pageCount
         await delay()
         if (source === 'com.example.slow')
           await delay()
-        if (count === null)
+        if (channelSearch)
+          resolve({ data: [] })
+        else if (count === null)
           resolve({ count, data: null, error: 'failed' })
         else
           resolve({ count, data: count ? [{ id: 1, name: source, deleted }] : [] })
@@ -126,6 +139,44 @@ it('loads devices alongside counts and only requests filter choices on first ope
   opened.value = true
   await vi.advanceTimersByTimeAsync(50)
   expect(requests).toHaveLength(2)
+})
+
+it('loads restored bundle controls immediately and pages without a delayed second request', async () => {
+  history.replaceState({}, '', '/?page=2&sort_created_at=asc&filter=deleted&search=beta')
+  pageCount = anyCount = 21
+  mount(BundleTable, DataTable)
+  await vi.advanceTimersByTimeAsync(150)
+  expect(host.textContent).toContain(appId.value)
+  expect(bundleQueries).toEqual([{ start: 10, deleted: true, ascending: true, search: '%beta%' }])
+  const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!
+  button('Next').click()
+  await vi.advanceTimersByTimeAsync(150)
+  expect(bundleQueries.map(q => q.start)).toEqual([10, 20])
+  button('Reload').click()
+  await vi.advanceTimersByTimeAsync(2100)
+  expect(bundleQueries.map(q => q.start)).toEqual([10, 20, 0])
+
+  const input = host.querySelector<HTMLInputElement>('input[type="text"]')!
+  input.value = 'release'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.advanceTimersByTimeAsync(950)
+  expect(bundleQueries).toHaveLength(3)
+  await vi.advanceTimersByTimeAsync(1200)
+  expect(bundleQueries).toHaveLength(4)
+  expect(bundleQueries.at(-1)?.search).toBe('%release%')
+
+  const heading = [...host.querySelectorAll<HTMLElement>('thead th')].find(cell => cell.textContent?.trim() === messages['created-at'])!
+  heading.click()
+  await vi.advanceTimersByTimeAsync(150)
+  expect(bundleQueries).toHaveLength(5)
+  expect(bundleQueries.at(-1)?.ascending).toBe(false)
+})
+
+it('clamps a stale bundle page with just one follow-up query', async () => {
+  history.replaceState({}, '', '/?page=4')
+  mount(BundleTable, DataTable)
+  await vi.advanceTimersByTimeAsync(2100)
+  expect(bundleQueries.map(q => q.start)).toEqual([30, 0])
 })
 
 it('shares the active bundle count and fetches metadata alongside channel links', async () => {

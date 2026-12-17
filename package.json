@@ -1,7 +1,7 @@
 {
   "name": "capgo-app",
   "type": "module",
-  "version": "31.1.33",
+  "version": "31.1.39",
   "private": true,
   "workspaces": [
     "cli",
@@ -206,7 +206,6 @@
     "deploy:cloudflare_env:plugin_me:prod": "bun scripts/set-updates-edge-cache.ts --check-bulk-env=internal/cloudflare/.env.prod && bunx wrangler secret bulk internal/cloudflare/.env.prod --name capgo_plugin-me-prod",
     "deploy:cloudflare_env:plugin_hk:prod": "bun scripts/set-updates-edge-cache.ts --check-bulk-env=internal/cloudflare/.env.prod && bunx wrangler secret bulk internal/cloudflare/.env.prod --name capgo_plugin-hk-prod",
     "deploy:cloudflare_env:plugin_jp:prod": "bun scripts/set-updates-edge-cache.ts --check-bulk-env=internal/cloudflare/.env.prod && bunx wrangler secret bulk internal/cloudflare/.env.prod --name capgo_plugin-jp-prod",
-    "deploy:supabase_env:prod": "bunx supabase secrets set --project-ref xvwzpoazmxkqosrdewyv --env-file internal/cloudflare/.env.prod",
     "deploy:supabase_env:preprod": "bunx supabase secrets set --project-ref ibwjdnhknbkcqfbabwei --env-file internal/cloudflare/.env.preprod",
     "deploy:supabase_env:dev": "bunx supabase secrets set --project-ref aucsybvnhavogdmzwtcw --env-file internal/cloudflare/.env.alpha",
     "size": "bunx vite-bundle-visualizer",

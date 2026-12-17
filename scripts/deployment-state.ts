@@ -98,9 +98,8 @@ export function completedDeploymentKeys(jobs: DeploymentJob[], environment: Envi
       && job.steps.some(step => step.name === stepName && step.conclusion === 'success' && step.completed_at !== null))
   }
   const keys: string[] = []
-  if (succeeded('Build code and deploy to Supabase', 'Apply Supabase Migrations')) {
+  if (succeeded('Apply database migrations', 'Apply Supabase Migrations'))
     keys.push('supabase')
-  }
   if (succeeded('deploy_api', 'Deploy CF Worker API')
     && (environment === 'alpha' || succeeded('deploy_api', 'Retire removed CF Workers'))) {
     keys.push('api')

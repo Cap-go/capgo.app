@@ -86,7 +86,7 @@ key (`service_role`). Two layers enforce it:
   API key in `capgkey` and no separate user bearer) go to
   `https://api.capgo.app/private/legacy_cli/rest/v1/...`. Anything else gets a
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
-- On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, PostgREST's
+- On the raw Supabase project host (`<project-ref>.supabase.co`), PostgREST's
   `db_pre_request` is `public.postgrest_pre_request()` (migration
   `20261204035438_close_public_postgrest.sql`), which refuses `anon` and
   `authenticated` with the same 403. It was turned on with
