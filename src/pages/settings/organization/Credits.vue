@@ -755,9 +755,10 @@ function onEscapeDismiss(event: KeyboardEvent) {
 }
 
 async function ensureUpdateBillingAccess(orgId = currentOrganization.value?.gid) {
+  const scope = creditsScope
   if (orgId && await checkPermissions('org.update_billing', { orgId }))
     return true
-  if (orgId !== currentOrganization.value?.gid)
+  if (scope !== creditsScope || orgId !== currentOrganization.value?.gid)
     return false
   updateBillingFocusEl = document.activeElement instanceof HTMLElement
     ? document.activeElement

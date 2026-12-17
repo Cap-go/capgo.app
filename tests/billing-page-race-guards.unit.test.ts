@@ -333,6 +333,24 @@ describe('billing page race guards and error recovery', () => {
     expect(mocks.completeCreditTopUp).not.toHaveBeenCalled()
   })
 
+  it('ignores a stale update denial after switching away and back', async () => {
+    routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
+    mocks.ledger.mockResolvedValue({ data: [], error: null })
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const permission = Promise.withResolvers<boolean>()
+    mocks.checkPermissions.mockReturnValueOnce(permission.promise)
+    await mountBilling(CreditsPage)
+    expect(mocks.checkPermissions).toHaveBeenCalledWith('org.update_billing', { orgId: 'org-a' })
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    currentOrganization.value = { gid: 'org-a' }
+    await settle()
+    permission.resolve(false)
+    await settle()
+    expect(document.querySelector('[data-stub="RbacPermissionOnlyModal"]')).toBeNull()
+    expect(mocks.completeCreditTopUp).not.toHaveBeenCalled()
+  })
+
   it('keeps a pending checkout scoped to the organization that requested permission', async () => {
     routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
     mocks.ledger.mockResolvedValue({ data: [], error: null })
