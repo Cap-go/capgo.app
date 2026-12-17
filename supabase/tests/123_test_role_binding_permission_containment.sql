@@ -1457,6 +1457,7 @@ SELECT
     );
 
 SELECT tests.clear_authentication();
+RESET ROLE;
 
 SELECT
     is(
