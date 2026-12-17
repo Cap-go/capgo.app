@@ -123,6 +123,9 @@ function edgeResponse(path: string, url: URL, body: any): unknown {
     return fx.webhooks()
   if (path === '/webhooks/deliveries')
     return fx.webhookDeliveries(url.searchParams.get('webhookId') ?? 'wh-1')
+  // Members and app access list which users an SSO provider manages; none in the demo.
+  if (/^\/private\/sso\/providers\/[^/]+\/managed$/.test(path))
+    return { users: {} }
   if (path.startsWith('/private/sso/providers'))
     return fx.ssoProviders()
   if (path === '/private/sso/sp-metadata')
