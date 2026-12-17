@@ -302,17 +302,28 @@ describe('billing page race guards and error recovery', () => {
     expect(ledger().textContent).toBe(visible)
   })
 
-  it.each(['success', 'failure'])('ignores a stale credit quote %s after returning to an organization', async (outcome) => {
+  it.each([
+    ['switch', 'success'],
+    ['switch', 'failure'],
+    ['refresh', 'success'],
+    ['refresh', 'failure'],
+  ])('ignores a stale quote after %s with late %s', async (action, outcome) => {
     mocks.ledger.mockResolvedValue({ data: [], error: null })
     mocks.getCreditPricingSteps.mockResolvedValue([])
     const first = Promise.withResolvers<{ currency: string, unitPrice: number }>()
     mocks.getCreditQuote.mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce({ currency: 'gbp', unitPrice: 1 })
-      .mockResolvedValueOnce({ currency: 'eur', unitPrice: 2 })
+    if (action === 'switch')
+      mocks.getCreditQuote.mockResolvedValueOnce({ currency: 'gbp', unitPrice: 1 })
+    mocks.getCreditQuote.mockResolvedValueOnce({ currency: 'eur', unitPrice: 2 })
     await mountBilling(CreditsPage)
-    currentOrganization.value = { gid: 'org-b' }
-    await settle()
-    currentOrganization.value = { gid: 'org-a' }
+    if (action === 'switch') {
+      currentOrganization.value = { gid: 'org-b' }
+      await settle()
+      currentOrganization.value = { gid: 'org-a' }
+    }
+    else {
+      document.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click()
+    }
     await settle()
     expect(document.body.textContent).toContain('EUR')
     if (outcome === 'success')
@@ -322,6 +333,23 @@ describe('billing page race guards and error recovery', () => {
     await settle()
     expect(document.body.textContent).toContain('EUR')
     expect(document.body.textContent).not.toContain(messages['credits-currency-error'])
+  })
+
+  it.each([true, false])('only reports checkout failure for the active selection (switched=%s)', async (switched) => {
+    routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
+    mocks.ledger.mockResolvedValue({ data: [], error: null })
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const completion = Promise.withResolvers<void>()
+    mocks.completeCreditTopUp.mockReturnValueOnce(completion.promise)
+    await mountBilling(CreditsPage)
+    expect(mocks.completeCreditTopUp).toHaveBeenCalledOnce()
+    if (switched) {
+      currentOrganization.value = { gid: 'org-b' }
+      await settle()
+    }
+    completion.reject(new Error('checkout unavailable'))
+    await settle()
+    expect(mocks.toastError).toHaveBeenCalledTimes(switched ? 0 : 1)
   })
 
   it.each(['open', 'pending'])('discards an %s embedded checkout when switching organizations', async (phase) => {

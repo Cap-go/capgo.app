@@ -282,12 +282,16 @@ describe('groups detail page and rbac manager race and submit guards', () => {
 
   it.each([false, true])('waits for the new group bindings after membership fails (binding error: %s)', async (bindingError) => {
     const nextId = '22222222-2222-2222-2222-222222222222'
+    let membershipReads = 0
     let resolveBindings!: (value: { data: unknown, error: unknown }) => void
     mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {
       if (table === 'groups')
         return { data: { id: filters.id, org_id: 'org-1', name: filters.id === nextId ? 'Next' : 'First' }, error: null }
-      if (table === 'group_members' && filters.group_id === nextId)
-        return { data: null, error: new Error('Membership unavailable') }
+      if (table === 'group_members' && filters.group_id === nextId) {
+        if (++membershipReads === 1)
+          return { data: null, error: new Error('Membership unavailable') }
+        return { data: [{ user_id: 'recovered-member' }], error: null }
+      }
       if (table === 'role_bindings') {
         if (filters.principal_id === nextId) {
           return await new Promise((resolve) => {
@@ -320,6 +324,16 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     else {
       expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('Next')
       expect(document.querySelector<HTMLInputElement>('input[name="org-role"]:checked')?.value).toBe('')
+      const membersTab = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === messages.members)
+      membersTab!.click()
+      await settle()
+      expect(document.querySelector('[data-test="groups-table"]')).toBeNull()
+      const retry = document.querySelector<HTMLButtonElement>('[data-test="group-members-error"] button')
+      expect(retry?.textContent?.trim()).toBe(messages.retry)
+      retry!.click()
+      await settle()
+      expect(document.querySelector('[data-test="group-members-error"]')).toBeNull()
+      expect(document.body.textContent).toContain('recovered-member')
     }
   })
 

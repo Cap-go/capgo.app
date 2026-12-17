@@ -511,8 +511,9 @@ async function goToNextLedgerPage() {
     await loadTransactions(oldest)
 }
 
+let quoteRequest = 0
 async function loadCreditQuote() {
-  const scope = creditsScope
+  const request = ++quoteRequest
   const orgId = currentOrganization.value?.gid
   creditQuote.value = null
   creditQuoteFailed.value = false
@@ -520,11 +521,11 @@ async function loadCreditQuote() {
     return
   try {
     const quote = await getCreditQuote(orgId)
-    if (scope === creditsScope && currentOrganization.value?.gid === orgId)
+    if (request === quoteRequest && currentOrganization.value?.gid === orgId)
       creditQuote.value = quote
   }
   catch {
-    if (scope === creditsScope && currentOrganization.value?.gid === orgId)
+    if (request === quoteRequest && currentOrganization.value?.gid === orgId)
       creditQuoteFailed.value = true
   }
 }
@@ -836,13 +837,22 @@ async function handleCreditCheckoutReturn(orgId: string) {
     ? (sessionIdParam.match(/^cs_[\w-]+/)?.[0] ?? null)
     : null
   // Keep the permission check and checkout on the same organization across switches.
+  const scope = creditsScope
+  const isCurrent = () => scope === creditsScope && currentOrganization.value?.gid === orgId
   isCompletingTopUp.value = true
   try {
     if (!(await ensureUpdateBillingAccess(orgId)))
       return
 
-    await completeCreditTopUp(orgId, sessionId)
-    if (orgId === currentOrganization.value?.gid)
+    try {
+      await completeCreditTopUp(orgId, sessionId)
+    }
+    catch (error) {
+      if (isCurrent())
+        toast.error('Cannot finalize credit checkout')
+      throw error
+    }
+    if (isCurrent())
       toast.success(t('credits-top-up-success'))
     // The store preserves the current selection even if it changed during checkout.
     await organizationStore.fetchOrganizations()
@@ -898,6 +908,7 @@ onUnmounted(() => {
 
 async function loadCredits(newOrgId?: string) {
   const scope = ++creditsScope
+  quoteRequest++
   creditQuote.value = null
   creditQuoteFailed.value = false
   // Checkout sessions and open forms belong only to the selection that opened them.

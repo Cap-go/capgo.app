@@ -27,6 +27,29 @@ export function createHistoryContextLoader<Member>(options: {
   let versionScopeKey = ''
   let activeScopeKey = ''
   let generation = 0
+  let pending: Promise<boolean> | undefined
+
+  async function loadMissing(key: string) {
+    const needVersion = versionScopeKey !== key
+    const needMembers = membersScopeKey !== key
+    const loadGeneration = ++generation
+    const isCurrent = () => loadGeneration === generation && key === options.scopeKey()
+    const [versionLoaded, loadedMembers] = await Promise.all([
+      needVersion ? options.loadCurrentVersion(isCurrent) : Promise.resolve(true),
+      needMembers ? options.loadMembers() : Promise.resolve(null),
+    ])
+    if (!isCurrent())
+      return false
+    if (needVersion)
+      versionScopeKey = versionLoaded ? key : ''
+    if (loadedMembers) {
+      options.applyMembers(loadedMembers)
+      // An empty list means the members request failed: retry on the next load.
+      if (loadedMembers.length > 0)
+        membersScopeKey = key
+    }
+    return versionScopeKey === key && membersScopeKey === key
+  }
 
   return {
     async load(loadOptions = {}) {
@@ -38,28 +61,23 @@ export function createHistoryContextLoader<Member>(options: {
         membersScopeKey = ''
         versionScopeKey = ''
       }
-      const needVersion = loadOptions.refreshCurrentVersion === true || versionScopeKey !== key
-      const needMembers = membersScopeKey !== key
-      // A load with nothing to fetch must not supersede a pending one.
-      if (!needVersion && !needMembers)
-        return true
-      const loadGeneration = ++generation
-      const isCurrent = () => loadGeneration === generation && key === options.scopeKey()
-      const [versionLoaded, loadedMembers] = await Promise.all([
-        needVersion ? options.loadCurrentVersion(isCurrent) : Promise.resolve(true),
-        needMembers ? options.loadMembers() : Promise.resolve(null),
-      ])
-      if (!isCurrent())
-        return false
-      if (needVersion)
-        versionScopeKey = versionLoaded ? key : ''
-      if (loadedMembers) {
-        options.applyMembers(loadedMembers)
-        // An empty list means the members request failed: retry on the next load.
-        if (loadedMembers.length > 0)
-          membersScopeKey = key
+      else if (pending && !loadOptions.refreshCurrentVersion) {
+        // Sorting or paging must wait for a refresh before caching derived rows.
+        return pending
       }
-      return versionScopeKey === key && membersScopeKey === key
+      if (loadOptions.refreshCurrentVersion)
+        versionScopeKey = ''
+      if (membersScopeKey === key && versionScopeKey === key)
+        return true
+      const request = loadMissing(key)
+      pending = request
+      try {
+        return await request
+      }
+      finally {
+        if (pending === request)
+          pending = undefined
+      }
     },
   }
 }

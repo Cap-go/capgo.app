@@ -112,6 +112,8 @@ const roleBindings = ref<RoleBinding[]>([])
 const apps = ref<OrgApp[]>([])
 const orgMembers = ref<OrgMember[]>([])
 const groupMembers = ref<GroupMember[]>([])
+const membersUnavailable = ref(false)
+const retryingMembers = ref(false)
 
 const selectedOrgRole = ref('')
 const selectedMemberIds = ref<string[]>([])
@@ -280,6 +282,8 @@ watch(groupId, async (id: string) => {
 }, { immediate: true })
 
 async function loadAll(targetGroupId = groupId.value) {
+  retryingMembers.value = false
+  membersUnavailable.value = false
   const generation = ++loadGeneration
   isLoading.value = true
   try {
@@ -300,7 +304,7 @@ async function loadAll(targetGroupId = groupId.value) {
           console.error('Error loading group members:', error)
           toast.error(t('error-loading-group-data'))
         }
-        return []
+        return null
       }),
       fetchRoles(generation),
       fetchRoleBindings(orgId, targetGroupId, generation),
@@ -319,7 +323,11 @@ async function loadAll(targetGroupId = groupId.value) {
     if (generation !== loadGeneration)
       return
 
-    applyGroupMembers(memberIds)
+    membersUnavailable.value = memberIds === null
+    if (memberIds)
+      applyGroupMembers(memberIds)
+    else
+      groupMembers.value = []
   }
   catch (error) {
     if (generation !== loadGeneration)
@@ -469,6 +477,26 @@ async function fetchGroupMembers() {
   const memberIds = await fetchGroupMemberIds(group.value?.id)
   if (generation === loadGeneration)
     applyGroupMembers(memberIds)
+}
+
+async function retryGroupMembers() {
+  if (retryingMembers.value)
+    return
+  const generation = loadGeneration
+  retryingMembers.value = true
+  try {
+    await fetchGroupMembers()
+    if (generation === loadGeneration)
+      membersUnavailable.value = false
+  }
+  catch {
+    if (generation === loadGeneration)
+      toast.error(t('error-loading-group-data'))
+  }
+  finally {
+    if (generation === loadGeneration)
+      retryingMembers.value = false
+  }
 }
 
 function applyGroupMembers(memberIds: { user_id: string }[]) {
@@ -1054,7 +1082,14 @@ async function removeMemberFromGroup(userId: string) {
 
           <!-- Members tab -->
           <div v-if="activeSection === 'members'">
+            <div v-if="membersUnavailable" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200" data-test="group-members-error">
+              <p>{{ t('error-loading-group-data') }}</p>
+              <button type="button" class="d-btn d-btn-sm d-btn-outline mt-3" :disabled="retryingMembers" @click="retryGroupMembers">
+                {{ t('retry') }}
+              </button>
+            </div>
             <DataTable
+              v-else
               v-model:columns="memberColumns"
               v-model:current-page="memberCurrentPage"
               v-model:search="memberSearch"
@@ -1064,7 +1099,7 @@ async function removeMemberFromGroup(userId: string) {
               :search-placeholder="t('search-members')"
               :is-loading="isLoading"
               :auto-reload="false"
-              @reload="() => fetchGroupMembers()"
+              @reload="retryGroupMembers"
               @add="openAddMembersModal"
             />
           </div>
