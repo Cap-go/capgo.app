@@ -58,6 +58,10 @@ describe('visual screenshot review', () => {
     expect(reviewVisualScreenshot(['src/pages/login.vue'], body)).toEqual({ ok: true })
     expect(descriptionHasScreenshot(`${template}\n- Evidence: see Artifacts tab → perf-report`)).toBe(true)
     expect(descriptionHasScreenshot(`${template}\nThe Artifacts tab is empty for now.`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: the Artifacts tab is empty for now.`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: see Artifacts tab →`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: see Artifacts tab → (before/after)`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: see Artifacts tab -> ui-walkthrough`)).toBe(true)
     expect(descriptionHasScreenshot(`${template}\n<!-- Evidence: see Artifacts tab → x -->`)).toBe(false)
   })
 
