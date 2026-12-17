@@ -209,6 +209,61 @@ describe('billing page race guards and error recovery', () => {
     expect(reads.map(read => read.mock.calls.length)).toEqual([3, 2, 3, 3])
   })
 
+  it('advances to the older ledger batch for the current organization', async () => {
+    const row = (day: number) => ({
+      occurred_at: `2026-11-${day}T12:00:00Z`,
+      transaction_type: 'grant',
+      amount: day,
+      balance_after: day,
+    })
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const first = Array.from({ length: 501 }, (_, i) => row(20 - Math.floor(i / 100)))
+    const older = vi.fn(async () => ({ data: [row(16), row(15)], error: null }))
+    mocks.ledger.mockResolvedValueOnce({ data: first, error: null }).mockReturnValueOnce({ lt: older })
+    await mountBilling(CreditsPage)
+    const ledger = document.querySelector('[data-test="credits-table"]')!
+    const next = Array.from(ledger.querySelectorAll('button')).find(button => button.textContent.trim() === 'Next')!
+    next.click()
+    await settle()
+    expect(older).toHaveBeenCalledWith('occurred_at', row(17).occurred_at)
+    expect(ledger.textContent).toContain('15.00')
+    expect(next.disabled).toBe(true)
+  })
+
+  it.each(['initial', 'pagination'])('ignores a late %s ledger response after switching organizations', async (phase) => {
+    const row = (day: number, amount: number) => ({
+      occurred_at: `2026-11-${day}T12:00:00Z`,
+      transaction_type: 'grant',
+      amount,
+      balance_after: amount,
+    })
+    const pending = Promise.withResolvers<{ data: ReturnType<typeof row>[], error: null }>()
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    if (phase === 'pagination') {
+      mocks.ledger.mockResolvedValueOnce({ data: Array.from({ length: 501 }, () => row(20, 1)), error: null })
+      mocks.ledger.mockReturnValueOnce({ lt: () => pending.promise })
+    }
+    else {
+      mocks.ledger.mockReturnValueOnce(pending.promise)
+    }
+    mocks.ledger.mockResolvedValueOnce({ data: [row(22, 234)], error: null })
+    await mountBilling(CreditsPage)
+    const ledger = () => document.querySelector('[data-test="credits-table"]')!
+    if (phase === 'pagination') {
+      const next = Array.from(ledger().querySelectorAll('button')).find(button => button.textContent.trim() === 'Next')!
+      next.click()
+      await settle()
+      expect(mocks.ledger).toHaveBeenCalledTimes(2)
+    }
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    expect(ledger().textContent).toContain('234')
+    const visible = ledger().textContent
+    pending.resolve({ data: [row(19, 987)], error: null })
+    await settle()
+    expect(ledger().textContent).toBe(visible)
+  })
+
   it('keeps a pending checkout scoped to the organization that requested permission', async () => {
     routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
     mocks.ledger.mockResolvedValue({ data: [], error: null })
