@@ -494,25 +494,26 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     iosDependencyManager,
     iosDependencyWarning: usesCocoaPods(iosDependencyManager) ? formatCocoaPodsReadOnlyWarning(iosDependencyManager) : undefined,
     outdatedDependencies: outdated,
-    installCommand: await buildSilentInstallCommand(options.packageJson, outdated),
+    installCommands: await buildSilentInstallCommands(options.packageJson, outdated),
   }
 }
 
 /**
- * Install command for silent callers, who run it from their own shell: every command
- * changes into the inspected project first. The running CLI is left out unless the app
- * declares it, since installing it would add a dependency without upgrading the launcher.
+ * Install steps for silent callers. Each step names the absolute folder to run it in, so it
+ * works from any shell and any caller working directory, and each can fail on its own. The
+ * running CLI is left out unless the app declares it: installing it would add a dependency
+ * without upgrading the launcher.
  */
-async function buildSilentInstallCommand(packageJson: string | undefined, outdated: OutdatedDependency[]) {
-  const projectRoot = resolveDoctorProjectRoot(packageJson)
-  const declared = await getAllPackagesDependencies(projectRoot, packageJson)
+async function buildSilentInstallCommands(packageJson: string | undefined, outdated: OutdatedDependency[]) {
+  const declared = await getAllPackagesDependencies(resolveDoctorProjectRoot(packageJson), packageJson)
   const installable = outdated.filter(dep => dep.name !== '@capgo/cli' || declared.has(dep.name))
   if (installable.length === 0)
-    return undefined
-  const command = buildOutdatedInstallCommandsForDoctor(packageJson, installable)
-  return (parseDoctorPackageJsonPaths(packageJson)?.length ?? 0) > 1
-    ? command
-    : formatDoctorInstallHint(projectRoot, command)
+    return []
+  const packageJsonPaths = parseDoctorPackageJsonPaths(packageJson)?.map(path => resolve(path))
+  const groups = packageJsonPaths && packageJsonPaths.length > 1
+    ? groupOutdatedPackagesByPackageJson(packageJsonPaths, installable).map(group => ({ cwd: dirname(group.packageJsonPath), packages: group.packages }))
+    : [{ cwd: resolve(resolveDoctorProjectRoot(packageJson)), packages: installable }]
+  return groups.map(({ cwd, packages }) => ({ cwd, command: buildOutdatedInstallCommand(getPMAndCommandForDir(cwd), packages) }))
 }
 
 export async function getInfo(options: DoctorInfoOptions) {
