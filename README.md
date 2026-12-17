@@ -204,8 +204,9 @@ should stay internal and locked down. `triggers` runs automatically.
 ## Production schema (prod.sql)
 
 `supabase/schemas/prod.sql` is a schema dump of the production database. It is
-generated via `bun run schemas` (or `bun run schemas:local`) and is meant for
-reference/diffing, not as a source of truth. All actual schema changes live in
+generated via `bun run schemas` (`pg_dump` 18 in Docker, same filters as
+`supabase db dump`; it reads `TYPES_DB_URL`, or the local `bun run db:up`
+database when unset) and is meant for reference/diffing, not as a source of truth. All actual schema changes live in
 `supabase/migrations/`.
 
 ## Documentation
