@@ -100,7 +100,7 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
         magicInviteString: invitation.invite_magic_string,
         userId,
       })
-      if (!pending)
+      if (pending.length === 0)
         return false
       await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
       await deleteOrgUsersForUser.run(tx, { userId })

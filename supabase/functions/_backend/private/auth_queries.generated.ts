@@ -2186,7 +2186,7 @@ export declare namespace lockOrgUserMembership {
 export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE\n",
   params: ["magicInviteString","userId"],
-  cardinality: "maybeOne",
+  cardinality: "many",
   text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
   order: ["magicInviteString","userId"],
   marks: [[69,71],[92,94]],
@@ -2196,7 +2196,7 @@ export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQu
   outer: {"lock":true},
   source: "supabase/functions/_backend/private/auth_queries/invitations/lock_pending_invitation_for_user.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockPendingInvitationForUser.Params, lockPendingInvitationForUser.Row, "maybeOne", "postgres", lockPendingInvitationForUser.QueryError> & QueryColumns<lockPendingInvitationForUser.Row> & {
+}) as Query<lockPendingInvitationForUser.Params, lockPendingInvitationForUser.Row, "many", "postgres", lockPendingInvitationForUser.QueryError> & QueryColumns<lockPendingInvitationForUser.Row> & {
   readonly source: string;
   readonly "~standard": lockPendingInvitationForUser.StandardQuery;
 };
