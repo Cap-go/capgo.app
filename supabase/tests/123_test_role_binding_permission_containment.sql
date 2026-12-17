@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(67);
+SELECT plan(69);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -1227,6 +1227,60 @@ SELECT
         ),
         1,
         'only the app A binding was written'
+    );
+
+
+-- invite_user_to_org_rbac checks the sponsor like acceptance does. The key holds
+-- org_admin, but its owner (the binding manager above) does not hold the
+-- org_admin permissions, so the invitation is refused and nothing is written.
+-- The backend connection skips the role_bindings trigger, so only this check runs.
+SELECT tests.create_supabase_user('containment_invitee2', 'containment-invitee2@test.local');
+
+UPDATE auth.users
+SET email_confirmed_at = now()
+WHERE id = tests.get_supabase_uid('containment_invitee2');
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES (tests.get_supabase_uid('containment_invitee2'), 'containment-invitee2@test.local', now(), now())
+ON CONFLICT (id) DO NOTHING;
+
+SELECT tests.create_v2_apikey(
+    987654323,
+    tests.get_supabase_uid('containment_manager'),
+    'containment-sponsor-key',
+    'containment sponsor key',
+    (SELECT org_id FROM containment_ctx),
+    public.rbac_role_org_admin()
+);
+
+SELECT set_config('request.headers', json_build_object('capgkey', 'containment-sponsor-key')::text, true);
+
+SELECT
+    throws_ok(
+        $$SELECT public.invite_user_to_org_rbac(
+            'containment-invitee2@test.local',
+            (SELECT org_id FROM containment_ctx),
+            public.rbac_role_org_admin()
+        )$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'invite_user_to_org_rbac refuses a sponsor that lacks the invited role permissions'
+    );
+
+SELECT set_config('request.headers', NULL, true);
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer FROM public.org_users
+            WHERE user_id = tests.get_supabase_uid('containment_invitee2')
+        ) + (
+            SELECT count(*)::integer FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_user()
+                AND principal_id = tests.get_supabase_uid('containment_invitee2')
+        ),
+        0,
+        'the refused invitation wrote no membership and no binding'
     );
 
 

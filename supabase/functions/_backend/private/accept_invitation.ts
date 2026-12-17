@@ -23,6 +23,7 @@ import {
   findTmpUserByMagicString,
   insertInvitedUser,
   insertInvitedUserLegacy,
+  lockInvitedUserForRollback,
   lockPendingInvitationForUser,
 } from './auth_queries.generated.ts'
 import { orgById } from './identity_queries.ts'
@@ -92,7 +93,8 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
   // Best-effort rollback so users can retry the invite flow if something fails mid-way.
   // This request only owns the account while the invitation is still pending. The row is
   // locked like accept_tmp_user_invitation locks it, and a retry that adopted the account
-  // has consumed it, so nothing is deleted once the invitation is gone.
+  // has consumed it, so nothing is deleted once the invitation is gone, or once the
+  // account belongs to another organization.
   let owned = false
   try {
     owned = await withPgTransaction(pg, async (tx) => {
@@ -101,6 +103,13 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
         userId,
       })
       if (pending.length === 0)
+        return false
+      // Invitations are per organization, so another organization can adopt the
+      // same account while this one is still pending. Locking the user row waits
+      // for such an acceptance, and any membership or binding left means the
+      // account is no longer only this request's to remove.
+      const user = await lockInvitedUserForRollback.run(tx, { userId })
+      if (user?.adopted)
         return false
       await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
       await deleteOrgUsersForUser.run(tx, { userId })

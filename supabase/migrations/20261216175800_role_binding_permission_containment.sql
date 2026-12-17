@@ -789,7 +789,8 @@ $$;
 
 
 -- invite_user_to_org_rbac records the same sponsor that the role_bindings
--- trigger accepts for a pending invitation. Only the sponsor selection changes.
+-- trigger accepts for a pending invitation, and refuses a sponsor that does not
+-- hold every permission of the invited role, as acceptance would.
 CREATE OR REPLACE FUNCTION public.invite_user_to_org_rbac(email character varying, org_id uuid, role_name text) RETURNS character varying
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
@@ -883,6 +884,21 @@ BEGIN
     IF current_record IS NOT NULL THEN
       RETURN 'ALREADY_INVITED';
     ELSE
+      -- Acceptance checks that the recorded sponsor holds every permission of the
+      -- invited role, so the invitation is refused up front when it does not.
+      IF NOT public.user_holds_org_role_permissions(invite_user_to_org_rbac.org_id, v_granted_by, role_id) THEN
+        PERFORM public.pg_log(
+          'deny: RBAC_INVITE_SPONSOR_PERMISSION_NOT_HELD',
+          pg_catalog.jsonb_build_object(
+            'org_id', invite_user_to_org_rbac.org_id,
+            'granted_by', v_granted_by,
+            'role_id', role_id
+          )
+        );
+        RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
+          USING ERRCODE = '42501';
+      END IF;
+
       INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
       VALUES (invited_user.id, invite_user_to_org_rbac.org_id, invite_user_to_org_rbac.role_name, true);
 
