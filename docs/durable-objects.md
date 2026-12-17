@@ -99,8 +99,7 @@ You MUST NOT:
   binding removed), and there must be only one such object.
 - Add a timer, `AbortSignal.timeout`, socket or unawaited promise to the
   `QueueConsumer` path (it is never reset), unless you clear or close it before
-  the call returns. `QueueDispatcher` already uses `AbortSignal.timeout`; that is
-  harmless only because its single object is awake every second anyway.
+  the call returns.
 - Add a caller-side timeout or `AbortSignal` to `QueueDispatcher.runQueueDo()`
   calling `QueueConsumer`. Outbox `timeout_ms` (8 s for most queues) is for the
   HTTP `/sync` 202 handshake, whereas `QueueConsumer` awaits the full batch;
