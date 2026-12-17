@@ -9,6 +9,7 @@ import Spinner from '../src/components/Spinner.vue'
 const mocks = vi.hoisted(() => ({
   checkPermissions: vi.fn(),
   ledger: vi.fn(),
+  order: vi.fn().mockReturnThis(),
   getCreditPricingSteps: vi.fn(),
   getCreditAutoTopUp: vi.fn(),
   getCreditQuote: vi.fn(),
@@ -65,7 +66,7 @@ vi.mock('~/services/console', () => ({
     from: () => ({
       select() { return this },
       eq() { return this },
-      order() { return this },
+      order: mocks.order,
       limit: mocks.ledger,
     }),
   }),
@@ -209,23 +210,56 @@ describe('billing page race guards and error recovery', () => {
     expect(reads.map(read => read.mock.calls.length)).toEqual([3, 2, 3, 3])
   })
 
+  it('keeps transactions tied at the ledger batch boundary exactly once', async () => {
+    const timestamp = '2026-11-20T12:00:00.123456+00:00'
+    const rows = Array.from({ length: 501 }, (_, i) => ({
+      id: 501 - i,
+      occurred_at: timestamp,
+      transaction_type: 'grant',
+      amount: 1,
+      balance_after: 501 - i,
+    }))
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const cursor = vi.fn(async () => ({ data: rows.slice(500), error: null }))
+    mocks.ledger.mockResolvedValueOnce({ data: rows, error: null }).mockReturnValueOnce({
+      lt: async () => ({ data: [], error: null }),
+      or: cursor,
+    })
+    await mountBilling(CreditsPage)
+    const ledger = document.querySelector('[data-test="credits-table"]')!
+    const next = Array.from(ledger.querySelectorAll('button')).find(button => button.textContent.trim() === 'Next')!
+    expect(ledger.textContent).toContain('+500.00')
+    next.click()
+    await settle()
+    expect(ledger.textContent).toContain('+501.00')
+    expect(next.disabled).toBe(true)
+    expect(cursor).toHaveBeenCalledWith(`occurred_at.lt.${timestamp},and(occurred_at.eq.${timestamp},id.lt.2)`)
+    expect(mocks.order.mock.calls).toEqual([
+      ['occurred_at', { ascending: false }],
+      ['id', { ascending: false }],
+      ['occurred_at', { ascending: false }],
+      ['id', { ascending: false }],
+    ])
+  })
+
   it('advances to the older ledger batch for the current organization', async () => {
     const row = (day: number) => ({
+      id: day,
       occurred_at: `2026-11-${day}T12:00:00Z`,
       transaction_type: 'grant',
       amount: day,
       balance_after: day,
     })
     mocks.getCreditPricingSteps.mockResolvedValue([])
-    const first = Array.from({ length: 501 }, (_, i) => row(20 - Math.floor(i / 100)))
+    const first = Array.from({ length: 501 }, (_, i) => ({ ...row(20 - Math.floor(i / 100)), id: 501 - i }))
     const older = vi.fn(async () => ({ data: [row(16), row(15)], error: null }))
-    mocks.ledger.mockResolvedValueOnce({ data: first, error: null }).mockReturnValueOnce({ lt: older })
+    mocks.ledger.mockResolvedValueOnce({ data: first, error: null }).mockReturnValueOnce({ or: older })
     await mountBilling(CreditsPage)
     const ledger = document.querySelector('[data-test="credits-table"]')!
     const next = Array.from(ledger.querySelectorAll('button')).find(button => button.textContent.trim() === 'Next')!
     next.click()
     await settle()
-    expect(older).toHaveBeenCalledWith('occurred_at', row(17).occurred_at)
+    expect(older).toHaveBeenCalledWith(`occurred_at.lt.${row(17).occurred_at},and(occurred_at.eq.${row(17).occurred_at},id.lt.102)`)
     expect(ledger.textContent).toContain('15.00')
     expect(next.disabled).toBe(true)
   })
@@ -240,8 +274,8 @@ describe('billing page race guards and error recovery', () => {
     const pending = Promise.withResolvers<{ data: ReturnType<typeof row>[], error: null }>()
     mocks.getCreditPricingSteps.mockResolvedValue([])
     if (phase === 'pagination') {
-      mocks.ledger.mockResolvedValueOnce({ data: Array.from({ length: 501 }, () => row(20, 1)), error: null })
-      mocks.ledger.mockReturnValueOnce({ lt: () => pending.promise })
+      mocks.ledger.mockResolvedValueOnce({ data: Array.from({ length: 501 }, (_, i) => ({ ...row(20, 1), id: 501 - i })), error: null })
+      mocks.ledger.mockReturnValueOnce({ or: () => pending.promise })
     }
     else {
       mocks.ledger.mockReturnValueOnce(pending.promise)

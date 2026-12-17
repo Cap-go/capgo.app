@@ -214,7 +214,7 @@ let requestToken = 0
 
 // Cache for both billing period and last 30 days data
 const cachedBillingData = ref<{ data: ChartApiData, range: { startDate: Date, endDate: Date } } | null>(null)
-const cached30DayData = ref<{ data: ChartApiData, range: { startDate: Date, endDate: Date } } | null>(null)
+const cachedFixedData = ref<{ data: ChartApiData, range: { startDate: Date, endDate: Date } } | null>(null)
 const cachedThirtyDaySummaryData = ref<{ data: ChartApiData, range: { startDate: Date, endDate: Date } } | null>(null)
 const isFetchingThirtyDaySummary = ref(false)
 let thirtyDaySummaryRequestToken = 0
@@ -864,6 +864,16 @@ async function loadThirtyDaySummary(loadToken: number, loadAppId?: string) {
   }
 }
 
+// The fixed 30-day native chart and the KPI summary represent the same data.
+// Share one cache so refreshing either cannot leave stale counts in the other.
+function selectedChartCache() {
+  if (props.useBillingPeriod)
+    return { cache: cachedBillingData, isSummary: false }
+  if (isNativeUsage.value && periodDays.value === 30)
+    return { cache: cachedThirtyDaySummaryData, isSummary: true }
+  return { cache: cachedFixedData, isSummary: false }
+}
+
 async function loadData(forceRefetch = false) {
   if (!activeAppId.value) {
     rawChartData.value = null
@@ -909,17 +919,16 @@ async function loadData(forceRefetch = false) {
   }
 
   const { startDate, endDate } = getDateRange()
-  const isBillingMode = props.useBillingPeriod
-
-  // Check if we have cached data for this mode that matches the current date range
-  const cachedData = isBillingMode ? cachedBillingData.value : cached30DayData.value
+  const { cache, isSummary } = selectedChartCache()
+  const refreshChart = forceRefetch || (isSummary && summaryRefreshPending)
+  const cachedData = cache.value
 
   // Validate cache: dates must match (comparing timestamps to avoid reference issues)
   const cacheIsValid = cachedData
     && cachedData.range.startDate.getTime() === startDate.getTime()
     && cachedData.range.endDate.getTime() === endDate.getTime()
 
-  if (cacheIsValid && !forceRefetch) {
+  if (cacheIsValid && !refreshChart) {
     rawChartData.value = cachedData.data
     currentRange.value = cachedData.range
     isLoading.value = false
@@ -928,35 +937,23 @@ async function loadData(forceRefetch = false) {
     return
   }
 
-  // Clear invalid cache for this mode
-  if (cachedData && !cacheIsValid) {
-    if (isBillingMode) {
-      cachedBillingData.value = null
-    }
-    else {
-      cached30DayData.value = null
-    }
-  }
-
+  cache.value = null
   isLoading.value = true
   rawChartData.value = null
   currentRange.value = { startDate, endDate }
 
   try {
-    const data = await useChartData(capgo, requestedAppId, startDate, endDate, props.usageKind === 'native' ? 'native' : 'bundle', { forceRefetch })
+    const data = await useChartData(capgo, requestedAppId, startDate, endDate, props.usageKind === 'native' ? 'native' : 'bundle', { forceRefetch: refreshChart })
 
     if (currentToken !== requestToken || requestedAppId !== activeAppId.value)
       return
 
     rawChartData.value = data
 
-    // Cache the data for this mode
-    const cacheEntry = { data, range: { startDate, endDate } }
-    if (isBillingMode) {
-      cachedBillingData.value = cacheEntry
-    }
-    else {
-      cached30DayData.value = cacheEntry
+    if (data) {
+      cache.value = { data, range: { startDate, endDate } }
+      if (isSummary)
+        summaryRefreshPending = false
     }
 
     if (showNativeKpis.value)
@@ -1023,7 +1020,7 @@ watch(
       if (packageChanged) {
         // Clear cache when switching apps
         cachedBillingData.value = null
-        cached30DayData.value = null
+        cachedFixedData.value = null
         cachedThirtyDaySummaryData.value = null
         await loadData(true) // Force refetch for new app
       }
@@ -1062,7 +1059,7 @@ watch(
 
     if (packageChanged || usageKindChanged) {
       cachedBillingData.value = null
-      cached30DayData.value = null
+      cachedFixedData.value = null
       cachedThirtyDaySummaryData.value = null
       await loadData(true)
     }

@@ -433,15 +433,19 @@ function metricsWithData(day: DailyLedgerRow) {
  * the oldest (possibly partial) day is held back so every shown day is complete;
  * the next batch starts below the oldest kept row and fetches that day in full.
  */
-async function fetchLedgerBatch(orgId: string, before?: string) {
+async function fetchLedgerBatch(orgId: string, before?: UsageCreditLedgerRow) {
   let query = capgo
     .from('usage_credit_ledger')
     .select('*')
     .eq('org_id', orgId)
     .order('occurred_at', { ascending: false })
+    .order('id', { ascending: false })
     .limit(LEDGER_BATCH_ROWS + 1)
-  if (before)
-    query = query.lt('occurred_at', before)
+  if (before) {
+    // A single day can span batches with many identical timestamps.
+    const { occurred_at: timestamp, id } = before
+    query = query.or(`occurred_at.lt.${timestamp},and(occurred_at.eq.${timestamp},id.lt.${id})`)
+  }
   const { data, error } = await query
   if (error)
     return { rows: [] as UsageCreditLedgerRow[], hasMore: false, error }
@@ -458,7 +462,7 @@ async function fetchLedgerBatch(orgId: string, before?: string) {
 let creditsScope = 0
 let ledgerGeneration = 0
 
-async function loadTransactions(before?: string) {
+async function loadTransactions(before?: UsageCreditLedgerRow) {
   const orgId = currentOrganization.value?.gid
   if (!orgId || !hasReadBillingAccess.value)
     return
@@ -502,7 +506,7 @@ async function goToNextLedgerPage() {
     currentPage.value++
     return
   }
-  const oldest = transactions.value.at(-1)?.occurred_at
+  const oldest = transactions.value.at(-1)
   if (hasMoreTransactions.value && oldest)
     await loadTransactions(oldest)
 }

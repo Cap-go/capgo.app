@@ -5,7 +5,7 @@ import { createApp, h, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import DevicesStats from '../src/components/dashboard/DevicesStats.vue'
 
-const mocks = vi.hoisted(() => ({ chart: vi.fn(), organizations: vi.fn() }))
+const mocks = vi.hoisted(() => ({ chart: vi.fn(), organizations: vi.fn(), days: 7 }))
 vi.mock('~/services/chartDataService', () => ({ useChartData: mocks.chart }))
 vi.mock('~/services/console', () => ({ useConsole: () => ({}) }))
 vi.mock('~/stores/organization', () => ({
@@ -17,7 +17,7 @@ vi.mock('~/stores/organization', () => ({
 }))
 vi.mock('~/stores/dashboardApps', () => ({ useDashboardAppsStore: () => ({ apps: [], isLoaded: true }) }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: {} }), useRouter: () => ({}) }))
-vi.mock('~/composables/usePeriodDaysQuery', () => ({ usePeriodDaysQuery: () => ({ days: reactive({ value: 7 }) }) }))
+vi.mock('~/composables/usePeriodDaysQuery', () => ({ usePeriodDaysQuery: () => ({ days: reactive({ value: mocks.days }) }) }))
 
 let mounted: ReturnType<typeof createApp>
 async function flush() {
@@ -26,7 +26,7 @@ async function flush() {
 }
 
 async function mountStats(useBillingPeriod: boolean, variant: 'full' | 'chart') {
-  const props = reactive({ appId: 'com.example.test', usageKind: 'native', useBillingPeriod, variant, reloadTrigger: 0 })
+  const props = reactive({ appId: 'com.example.test', usageKind: 'native', useBillingPeriod, variant, reloadTrigger: 0, onNativeUsage: vi.fn() })
   // Exercise the real load watchers without rendering Chart.js.
   const component = { ...DevicesStats, render: () => null }
   mounted = createApp({ render: () => h(component, props) })
@@ -38,6 +38,7 @@ async function mountStats(useBillingPeriod: boolean, variant: 'full' | 'chart') 
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mocks.days = 7
   mocks.chart.mockResolvedValue({ labels: [], datasets: [] })
 })
 afterEach(() => mounted?.unmount())
@@ -65,6 +66,32 @@ describe('native chart loading', () => {
     props.variant = 'chart'
     await flush()
     props.variant = 'full'
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(4)
+  })
+
+  it('refreshes the fixed 30-day chart after a forced billing reload with hidden KPIs', async () => {
+    mocks.days = 30
+    const props = await mountStats(false, 'full')
+    expect(mocks.chart).toHaveBeenCalledTimes(1)
+    props.variant = 'chart'
+    props.useBillingPeriod = true
+    await flush()
+    props.reloadTrigger++
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(3)
+    const refreshed = { labels: ['fresh'], datasets: [] }
+    mocks.chart.mockResolvedValueOnce(refreshed)
+    props.useBillingPeriod = false
+    await flush()
+    props.variant = 'full'
+    await flush()
+    expect(mocks.chart).toHaveBeenCalledTimes(4)
+    expect(props.onNativeUsage).toHaveBeenLastCalledWith({ data: refreshed, isLoading: false })
+    expect(mocks.chart.mock.calls.at(-1)?.[5]).toEqual({ forceRefetch: true })
+    props.useBillingPeriod = true
+    await flush()
+    props.useBillingPeriod = false
     await flush()
     expect(mocks.chart).toHaveBeenCalledTimes(4)
   })
