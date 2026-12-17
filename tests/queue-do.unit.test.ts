@@ -217,8 +217,8 @@ describe('queue Durable Object config', () => {
     expect(alpha?.durable_objects?.bindings?.map(binding => binding.name)).not.toContain('QUEUE_DISPATCHER')
   })
 
-  it('routes the cache purge and plugin state sync wakeups to the API worker only in prod and local', async () => {
+  it('routes the cache purge and plugin state sync wakeups to the API worker in prod, preprod, and local (leaving selfhost unchanged)', async () => {
     const routing = Object.entries(await readWorkerConfigs('api')).filter(([, config]) => config.vars?.QUEUE_DO_ROUTING !== undefined)
-    expect(routing.map(([name, config]) => [name, config.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['local', 'on'], ['prod', 'on']])
+    expect(routing.map(([name, config]) => [name, config.vars?.QUEUE_DO_ROUTING]).sort()).toEqual([['local', 'on'], ['preprod', 'on'], ['prod', 'on']])
   })
 })
