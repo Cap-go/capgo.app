@@ -32,6 +32,8 @@
     "db:test": "bun scripts/local-db.ts test",
     "db:lint": "bun scripts/local-db.ts lint",
     "db:url": "bun scripts/local-db.ts url",
+    "db:env": "bun scripts/local-db.ts env",
+    "db:with-env": "bun scripts/local-db.ts with-env",
     "db:down": "bun scripts/local-db.ts down",
     "env:hard-setup": "bun run supabase:stop && bun run supabase:start && bun run supabase:db:reset",
     "preview": "vite preview",
