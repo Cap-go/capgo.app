@@ -374,6 +374,9 @@ BEGIN
     -- invitation binding can only be attributed to the requesting user: the
     -- authenticated user when there is one, otherwise the owner of the request
     -- API key. It is never attributed to someone else.
+    -- A change of recipient, organization, scope or role is a new sponsorship, so
+    -- it must be recorded against the requesting user too; only an unrelated
+    -- change keeps the previous sponsor.
     IF NEW.principal_type = public.rbac_principal_user()
       AND NEW.scope_type = public.rbac_scope_org()
       AND NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
@@ -382,6 +385,11 @@ BEGIN
         TG_OP = 'INSERT'
         OR NEW.granted_by IS DISTINCT FROM OLD.granted_by
         OR NEW.reason IS DISTINCT FROM OLD.reason
+        OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
+        OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+        OR NEW.org_id IS DISTINCT FROM OLD.org_id
+        OR NEW.scope_type IS DISTINCT FROM OLD.scope_type
+        OR NEW.role_id IS DISTINCT FROM OLD.role_id
       )
       AND NEW.granted_by IS DISTINCT FROM COALESCE(
         v_actor_id,
@@ -910,3 +918,175 @@ BEGIN
   END IF;
 END;
 $$;
+
+
+-- Acceptance of an invitation by an existing account: the role comes from the
+-- org_users invite row, the sponsor from the pending binding. They are written
+-- together by the checked operations, so a mismatch is refused instead of being
+-- granted under a sponsor who authorized a different role.
+CREATE OR REPLACE FUNCTION public.accept_invitation_to_org(org_id uuid) RETURNS character varying
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    SET row_security TO 'off'
+    AS $$
+DECLARE
+  invite public.org_users%ROWTYPE;
+  invite_user_id uuid;
+  invite_org_id uuid;
+  role_name text;
+  role_id uuid;
+  v_inviter_id uuid;
+  v_finalize_rows integer;
+  v_binding_role text;
+BEGIN
+  PERFORM public.lock_rbac_orgs(accept_invitation_to_org.org_id);
+
+  SELECT public.org_users.*
+  INTO invite
+  FROM public.org_users
+  WHERE public.org_users.org_id = accept_invitation_to_org.org_id
+    AND public.org_users.user_id = auth.uid()
+    AND public.org_users.is_invite IS TRUE
+  ORDER BY public.org_users.created_at DESC NULLS LAST,
+    public.org_users.id DESC
+  LIMIT 1;
+
+  IF invite.id IS NOT NULL THEN
+    IF invite.rbac_role_name IS NULL THEN
+      RETURN 'ROLE_NOT_FOUND';
+    END IF;
+    invite_user_id := invite.user_id;
+    invite_org_id := invite.org_id;
+    role_name := invite.rbac_role_name;
+
+    SELECT rb.granted_by, r.name
+    INTO v_inviter_id, v_binding_role
+    FROM public.role_bindings rb
+    JOIN public.roles r
+      ON r.id = rb.role_id
+      AND r.scope_type = rb.scope_type
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = invite_user_id
+      AND rb.org_id = invite_org_id
+      AND rb.scope_type = public.rbac_scope_org()
+      AND rb.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+    ORDER BY rb.granted_at DESC NULLS LAST
+    LIMIT 1;
+  ELSE
+    SELECT rb.principal_id, rb.org_id, r.name, rb.granted_by
+    INTO invite_user_id, invite_org_id, role_name, v_inviter_id
+    FROM public.role_bindings rb
+    JOIN public.roles r
+      ON r.id = rb.role_id
+      AND r.scope_type = rb.scope_type
+    WHERE rb.principal_type = public.rbac_principal_user()
+      AND rb.principal_id = auth.uid()
+      AND rb.org_id = accept_invitation_to_org.org_id
+      AND rb.scope_type = public.rbac_scope_org()
+      AND rb.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+    ORDER BY rb.granted_at DESC NULLS LAST
+    LIMIT 1;
+
+    IF invite_user_id IS NULL THEN
+      RETURN 'NO_INVITE';
+    END IF;
+  END IF;
+
+  IF role_name IS NULL THEN
+    RETURN 'ROLE_NOT_FOUND';
+  END IF;
+
+  SELECT public.roles.id
+  INTO role_id
+  FROM public.roles
+  WHERE public.roles.name = role_name
+    AND public.roles.scope_type = public.rbac_scope_org()
+    AND public.roles.is_assignable = true
+  LIMIT 1;
+
+  IF role_id IS NULL THEN
+    RETURN 'ROLE_NOT_FOUND';
+  END IF;
+
+  IF v_inviter_id IS NULL THEN
+    RETURN 'INVITER_NOT_FOUND';
+  END IF;
+
+  -- The sponsor recorded on the pending binding authorized the role of that
+  -- binding. A different org_users role was not authorized by the sponsor.
+  IF invite.id IS NOT NULL AND v_binding_role IS DISTINCT FROM role_name THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_ROLE_MISMATCH',
+      pg_catalog.jsonb_build_object(
+        'org_id', invite_org_id,
+        'user_id', invite_user_id,
+        'invite_role', role_name,
+        'binding_role', v_binding_role
+      )
+    );
+    RAISE EXCEPTION 'Admins cannot elevate privileges!';
+  END IF;
+
+  PERFORM public.assert_principal_can_grant_org_role(
+    invite_org_id,
+    v_inviter_id,
+    role_name,
+    'accept_invitation_to_org'
+  );
+
+  -- Keep is_invite true until after the accepted binding is inserted so the
+  -- privilege guards can verify this is a real invite acceptance.
+  IF invite.id IS NULL THEN
+    INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+    VALUES (invite_user_id, invite_org_id, role_name, true);
+  END IF;
+
+  DELETE FROM public.role_bindings
+  WHERE public.role_bindings.principal_type = public.rbac_principal_user()
+    AND public.role_bindings.principal_id = invite_user_id
+    AND public.role_bindings.scope_type = public.rbac_scope_org()
+    AND public.role_bindings.org_id = invite_org_id;
+
+  INSERT INTO public.role_bindings (
+    principal_type,
+    principal_id,
+    role_id,
+    scope_type,
+    org_id,
+    app_id,
+    channel_id,
+    granted_by,
+    granted_at,
+    reason,
+    is_direct
+  ) VALUES (
+    public.rbac_principal_user(),
+    invite_user_id,
+    role_id,
+    public.rbac_scope_org(),
+    invite_org_id,
+    NULL,
+    NULL,
+    v_inviter_id,
+    now(),
+    'Accepted invitation',
+    true
+  ) ON CONFLICT DO NOTHING;
+
+  UPDATE public.org_users
+  SET is_invite = false,
+      rbac_role_name = role_name,
+      updated_at = CURRENT_TIMESTAMP
+  WHERE public.org_users.user_id = invite_user_id
+    AND public.org_users.org_id = invite_org_id
+    AND public.org_users.is_invite IS TRUE;
+
+  GET DIAGNOSTICS v_finalize_rows = ROW_COUNT;
+  IF v_finalize_rows = 0 THEN
+    RAISE EXCEPTION 'MEMBERSHIP_NOT_FINALIZED';
+  END IF;
+
+  RETURN 'OK';
+END;
+$$;
+

@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(52);
+SELECT plan(67);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -911,6 +911,324 @@ SELECT
         )$$,
         'assert_principal_can_grant_org_role still allows an org_super_admin granting org_billing_admin'
     );
+
+-- Pending invitations: a recipient, organization, scope or role change is a new
+-- sponsorship, so the saving user must be recorded as the sponsor; an unrelated
+-- change keeps the original sponsor. Each case below runs the trigger as a
+-- non-internal request principal (JWT claims with the backend connection, so RLS
+-- does not mask the trigger).
+SELECT tests.create_supabase_user('containment_recip_a', 'containment-recip-a@test.local');
+SELECT tests.create_supabase_user('containment_recip_b', 'containment-recip-b@test.local');
+SELECT tests.create_supabase_user('containment_acceptee', 'containment-acceptee@test.local');
+SELECT tests.create_supabase_user('containment_manager', 'containment-manager@test.local');
+SELECT tests.create_supabase_user('containment_app_holder', 'containment-app-holder@test.local');
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES
+    (tests.get_supabase_uid('containment_recip_a'), 'containment-recip-a@test.local', now(), now()),
+    (tests.get_supabase_uid('containment_recip_b'), 'containment-recip-b@test.local', now(), now()),
+    (tests.get_supabase_uid('containment_acceptee'), 'containment-acceptee@test.local', now(), now()),
+    (tests.get_supabase_uid('containment_manager'), 'containment-manager@test.local', now(), now()),
+    (tests.get_supabase_uid('containment_app_holder'), 'containment-app-holder@test.local', now(), now())
+ON CONFLICT (id) DO NOTHING;
+
+-- A caller that can manage bindings but holds none of the org_member permissions,
+-- ranked like org_admin so only the containment rule decides.
+INSERT INTO public.roles (name, scope_type, description, priority_rank, is_assignable)
+SELECT 'test_containment_org_manager', public.rbac_scope_org(), 'pgTAP only', roles.priority_rank, true
+FROM public.roles
+WHERE roles.name = public.rbac_role_org_admin() AND roles.scope_type = public.rbac_scope_org();
+
+INSERT INTO public.role_permissions (role_id, permission_id)
+SELECT roles.id, permissions.id
+FROM public.roles
+JOIN public.permissions ON permissions.key = public.rbac_perm_org_update_user_roles()
+WHERE roles.name = 'test_containment_org_manager';
+
+INSERT INTO public.apps (id, app_id, icon_url, owner_org, name)
+SELECT '4a6b7c8d-5e9f-4a0b-9c2d-3e4f5a6b7c8d'::uuid, 'com.test.role.containment.b', '', org_id, 'Role containment test app B'
+FROM containment_ctx;
+
+INSERT INTO public.groups (id, org_id, name, description, created_by)
+SELECT '2e4f5a6b-3c7d-4e8f-9a0b-1c2d3e4f5a6b'::uuid, org_id, 'Containment exempt group', 'containment test', super_admin_id
+FROM containment_ctx
+UNION ALL
+SELECT '3f5a6b7c-4d8e-4f9a-8b1c-2d3e4f5a6b7c'::uuid, org_id, 'Containment scoped group', 'containment test', super_admin_id
+FROM containment_ctx;
+
+INSERT INTO public.org_users (user_id, org_id, rbac_role_name)
+SELECT tests.get_supabase_uid('containment_manager'), org_id, 'org_member' FROM containment_ctx
+UNION ALL
+SELECT tests.get_supabase_uid('containment_app_holder'), org_id, 'org_member' FROM containment_ctx;
+
+DELETE FROM public.role_bindings
+WHERE principal_type = public.rbac_principal_user()
+    AND scope_type = public.rbac_scope_org()
+    AND org_id = (SELECT org_id FROM containment_ctx)
+    AND principal_id IN (tests.get_supabase_uid('containment_manager'), tests.get_supabase_uid('containment_app_holder'));
+
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+SELECT public.rbac_principal_user(), tests.get_supabase_uid('containment_manager'), roles.id, public.rbac_scope_org(), ctx.org_id, ctx.super_admin_id, 'containment test', true
+FROM containment_ctx AS ctx
+JOIN public.roles ON roles.name = 'test_containment_org_manager' AND roles.scope_type = public.rbac_scope_org()
+UNION ALL
+SELECT public.rbac_principal_user(), tests.get_supabase_uid('containment_app_holder'), roles.id, public.rbac_scope_org(), ctx.org_id, ctx.super_admin_id, 'containment test', true
+FROM containment_ctx AS ctx
+JOIN public.roles ON roles.name = public.rbac_role_org_member() AND roles.scope_type = public.rbac_scope_org();
+
+-- The app holder has app.transfer on app A only.
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+SELECT public.rbac_principal_user(), tests.get_supabase_uid('containment_app_holder'), roles.id, public.rbac_scope_app(), ctx.org_id, ctx.app_uuid, ctx.super_admin_id, 'containment test', true
+FROM containment_ctx AS ctx
+JOIN public.roles ON roles.name = 'test_containment_app_transfer' AND roles.scope_type = public.rbac_scope_app();
+
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, granted_at, expires_at, reason, is_direct)
+SELECT public.rbac_principal_user(), tests.get_supabase_uid('containment_recip_a'), roles.id, public.rbac_scope_org(), ctx.org_id, ctx.super_admin_id, now(), now() - interval '1 second', 'Pending invitation', true
+FROM containment_ctx AS ctx
+JOIN public.roles ON roles.name = public.rbac_role_org_admin() AND roles.scope_type = public.rbac_scope_org();
+
+-- A recipient change under the previous sponsor is refused.
+SELECT tests.authenticate_as('test_user');
+RESET ROLE;
+
+SELECT
+    throws_ok(
+        $$UPDATE public.role_bindings
+          SET principal_id = tests.get_supabase_uid('containment_recip_b')
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = tests.get_supabase_uid('containment_recip_a')
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        '42501',
+        'Cannot attribute an invitation to another user',
+        'a pending invitation cannot move to another recipient under the previous sponsor'
+    );
+
+-- Recorded as the saving user, the same move is allowed.
+SELECT
+    lives_ok(
+        $$UPDATE public.role_bindings
+          SET principal_id = tests.get_supabase_uid('containment_recip_b'),
+              granted_by = (SELECT org_admin_id FROM containment_ctx)
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = tests.get_supabase_uid('containment_recip_a')
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        'a pending invitation can move to another recipient when the saving user is the sponsor'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT granted_by FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_user()
+                AND principal_id = tests.get_supabase_uid('containment_recip_b')
+                AND org_id = (SELECT org_id FROM containment_ctx)
+                AND scope_type = public.rbac_scope_org()
+        ),
+        (SELECT org_admin_id FROM containment_ctx),
+        'the moved invitation is sponsored by the saving user'
+    );
+
+-- A role change under the previous sponsor is refused, even to a role the
+-- saving user fully holds.
+UPDATE public.role_bindings
+SET granted_by = (SELECT super_admin_id FROM containment_ctx)
+WHERE principal_type = public.rbac_principal_user()
+    AND principal_id = tests.get_supabase_uid('containment_recip_b')
+    AND org_id = (SELECT org_id FROM containment_ctx)
+    AND scope_type = public.rbac_scope_org();
+
+SELECT tests.authenticate_as('test_user');
+RESET ROLE;
+
+SELECT
+    throws_ok(
+        $$UPDATE public.role_bindings
+          SET role_id = (SELECT id FROM public.roles WHERE name = public.rbac_role_org_member() AND scope_type = public.rbac_scope_org())
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = tests.get_supabase_uid('containment_recip_b')
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        '42501',
+        'Cannot attribute an invitation to another user',
+        'a pending invitation cannot change role under the previous sponsor'
+    );
+
+-- An unrelated change keeps the sponsor.
+SELECT
+    lives_ok(
+        $$UPDATE public.role_bindings
+          SET expires_at = now() - interval '1 day'
+          WHERE principal_type = public.rbac_principal_user()
+            AND principal_id = tests.get_supabase_uid('containment_recip_b')
+            AND org_id = (SELECT org_id FROM containment_ctx)
+            AND scope_type = public.rbac_scope_org()$$,
+        'an unrelated change to a pending invitation is allowed'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT granted_by FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_user()
+                AND principal_id = tests.get_supabase_uid('containment_recip_b')
+                AND org_id = (SELECT org_id FROM containment_ctx)
+                AND scope_type = public.rbac_scope_org()
+        ),
+        (SELECT super_admin_id FROM containment_ctx),
+        'an unrelated change keeps the original sponsor'
+    );
+
+-- Acceptance reads the role from the pending binding and rejects an org_users
+-- role that disagrees with it, so a changed org_users role is never granted
+-- under a sponsor who authorized another role.
+INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+SELECT tests.get_supabase_uid('containment_acceptee'), org_id, 'org_billing_admin', true
+FROM containment_ctx;
+
+DELETE FROM public.role_bindings
+WHERE principal_type = public.rbac_principal_user()
+    AND principal_id = tests.get_supabase_uid('containment_acceptee')
+    AND org_id = (SELECT org_id FROM containment_ctx);
+
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, granted_at, expires_at, reason, is_direct)
+SELECT public.rbac_principal_user(), tests.get_supabase_uid('containment_acceptee'), roles.id, public.rbac_scope_org(), ctx.org_id, ctx.super_admin_id, now(), now() - interval '1 second', 'Pending invitation', true
+FROM containment_ctx AS ctx
+JOIN public.roles ON roles.name = public.rbac_role_org_member() AND roles.scope_type = public.rbac_scope_org();
+
+SELECT tests.authenticate_as('containment_acceptee');
+
+SELECT
+    throws_ok(
+        $$SELECT public.accept_invitation_to_org((SELECT org_id FROM containment_ctx))$$,
+        'P0001',
+        'Admins cannot elevate privileges!',
+        'acceptance rejects an org_users role that differs from the pending binding role'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT is_invite FROM public.org_users
+            WHERE user_id = tests.get_supabase_uid('containment_acceptee')
+                AND org_id = (SELECT org_id FROM containment_ctx)
+        ),
+        true,
+        'the rejected acceptance left the invitation pending'
+    );
+
+UPDATE public.org_users
+SET rbac_role_name = 'org_member'
+WHERE user_id = tests.get_supabase_uid('containment_acceptee')
+    AND org_id = (SELECT org_id FROM containment_ctx);
+
+SELECT tests.authenticate_as('containment_acceptee');
+
+SELECT
+    is(
+        public.accept_invitation_to_org((SELECT org_id FROM containment_ctx))::text,
+        'OK',
+        'acceptance succeeds when the org_users role matches the pending binding role'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+-- Baseline exemption: a caller that manages bindings but holds none of the
+-- org_member permissions can still grant org_member, while a role beyond its
+-- permissions is refused.
+SELECT tests.authenticate_as('containment_manager');
+RESET ROLE;
+
+SELECT
+    throws_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), '2e4f5a6b-3c7d-4e8f-9a0b-1c2d3e4f5a6b'::uuid, roles.id, public.rbac_scope_org(), ctx.org_id, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = public.rbac_role_org_billing_admin() AND roles.scope_type = public.rbac_scope_org()$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'a caller without the permissions cannot bind org_billing_admin'
+    );
+
+SELECT
+    lives_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), '2e4f5a6b-3c7d-4e8f-9a0b-1c2d3e4f5a6b'::uuid, roles.id, public.rbac_scope_org(), ctx.org_id, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = public.rbac_role_org_member() AND roles.scope_type = public.rbac_scope_org()$$,
+        'a caller without the org_member permissions can still bind org_member'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer
+            FROM public.role_bindings
+            JOIN public.roles ON roles.id = role_bindings.role_id AND roles.scope_type = role_bindings.scope_type
+            WHERE role_bindings.principal_type = public.rbac_principal_group()
+                AND role_bindings.principal_id = '2e4f5a6b-3c7d-4e8f-9a0b-1c2d3e4f5a6b'::uuid
+                AND role_bindings.scope_type = public.rbac_scope_org()
+                AND roles.name = public.rbac_role_org_member()
+        ),
+        1,
+        'the org_member binding for the caller without org_member permissions was written'
+    );
+
+-- Permissions that differ by resource: the app holder has app.transfer on app A
+-- only, so the same role binds at app A and is refused at app B.
+SELECT tests.authenticate_as('containment_app_holder');
+RESET ROLE;
+
+SELECT
+    lives_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), '3f5a6b7c-4d8e-4f9a-8b1c-2d3e4f5a6b7c'::uuid, roles.id, public.rbac_scope_app(), ctx.org_id, ctx.app_uuid, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = 'test_containment_app_transfer' AND roles.scope_type = public.rbac_scope_app()$$,
+        'a caller holding app.transfer on app A can bind the role at app A'
+    );
+
+SELECT
+    throws_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), '3f5a6b7c-4d8e-4f9a-8b1c-2d3e4f5a6b7c'::uuid, roles.id, public.rbac_scope_app(), ctx.org_id, '4a6b7c8d-5e9f-4a0b-9c2d-3e4f5a6b7c8d'::uuid, ctx.org_admin_id, 'direct write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = 'test_containment_app_transfer' AND roles.scope_type = public.rbac_scope_app()$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'the same caller cannot bind the role at app B'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer
+            FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_group()
+                AND principal_id = '3f5a6b7c-4d8e-4f9a-8b1c-2d3e4f5a6b7c'::uuid
+                AND scope_type = public.rbac_scope_app()
+        ),
+        1,
+        'only the app A binding was written'
+    );
+
 
 SELECT * FROM finish();
 
