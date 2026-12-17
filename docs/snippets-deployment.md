@@ -68,6 +68,19 @@ our Workers. Nothing falls through to the Supabase origin:
 The DNS record only has to stay proxied: no request is sent to its origin, so it
 can point at a dummy origin once the Supabase project is gone.
 
+The deployer verifies the rule's expression, not that Cloudflare serves it, and
+it keeps a rule's `enabled` state (a missing rule is recreated disabled). Before
+deleting the Supabase project or repointing the record, check the live host:
+
+```sh
+curl -sI https://sb.capgo.app/storage/v1/object/public/x | grep -iE '^(HTTP|x-capgo-snippet)'
+# expect: HTTP/2 404 and x-capgo-snippet: legacy
+curl -s https://sb.capgo.app/auth/v1/health   # expect our GoTrue's version
+```
+
+After that, never roll the catalog or the snippet back to a release before this
+host-wide rule: older versions pass unmatched paths to the Supabase origin.
+
 ## Edge Functions redirected to Cloudflare Workers
 
 Capgo Cloud no longer deploys Supabase Edge Functions. On `sb.capgo.app`,
