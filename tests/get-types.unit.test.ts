@@ -104,7 +104,7 @@ describe('prod.sql dump', () => {
         command = { file, args, env: options?.env }
         return { stderr: '', stdout: 'CREATE TABLE IF NOT EXISTS "public"."apps" ();\n' }
       },
-      resolveDatabase: async () => ({ url: 'postgresql://reader:s%40cret@prod.example:5432/db?sslmode=require', local: false }),
+      resolveDatabase: async () => ({ url: 'postgresql://reader:s%40cret@prod.example:5432/db?sslmode=require&options=-c%20x%3D1', local: false }),
       write: async (file, contents) => {
         written[file] = contents
       },
@@ -114,7 +114,8 @@ describe('prod.sql dump', () => {
     expect(PG_DUMP_IMAGE).toBe('postgres:18')
     expect(command?.args.join(' ')).not.toContain('prod.example')
     // pg_dump gets the URL on its command line inside the container, so the password goes in PGPASSWORD.
-    expect(command?.env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example:5432/db?sslmode=require')
+    // The rest of the URL is passed through untouched (no `%20` to `+` rewrite).
+    expect(command?.env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example:5432/db?sslmode=require&options=-c%20x%3D1')
     expect(command?.env?.PGPASSWORD).toBe('s@cret')
     expect(command?.args).toContain(`EXCLUDED_SCHEMAS=${EXCLUDED_SCHEMAS}`)
     for (const schema of ['auth', 'storage', 'extensions', 'cron', 'graphql_public', 'supabase_migrations'])
@@ -124,6 +125,20 @@ describe('prod.sql dump', () => {
     expect(script).toContain('--quote-all-identifier')
     expect(script).toContain('sed -E \'/^--/d\'')
     expect(written).toEqual({ 'supabase/schemas/prod.sql': 'CREATE TABLE IF NOT EXISTS "public"."apps" ();\n' })
+  })
+
+  it.concurrent('moves a password query parameter to PGPASSWORD too', async () => {
+    let env: NodeJS.ProcessEnv | undefined
+    await dumpSchema({
+      execute: async (_file, _args, options) => {
+        env = options?.env
+        return { stderr: '', stdout: '-- dump\nSELECT 1;\n' }
+      },
+      resolveDatabase: async () => ({ url: 'postgresql://reader@prod.example/db?password=s%40cret&sslmode=require', local: false }),
+      write: noop,
+    })
+    expect(env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example/db?sslmode=require')
+    expect(env?.PGPASSWORD).toBe('s@cret')
   })
 
   it.concurrent('leaves prod.sql untouched when pg_dump fails', async () => {
