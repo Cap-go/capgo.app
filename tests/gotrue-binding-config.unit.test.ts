@@ -4,7 +4,7 @@ import { modes as filesModes } from '../cloudflare_workers/files/cloudflare.conf
 import { modes as mcpModes } from '../cloudflare_workers/mcp/cloudflare.config.ts'
 
 // These Workers verify JWTs (JWKS, GoTrue /user) through gotrueFetch, which
-// refuses to fall back to hosted Supabase Auth on a prod Worker.
+// fails without the GOTRUE binding everywhere but the local stack.
 const JWT_WORKERS = { api: apiModes, files: filesModes, mcp: mcpModes }
 
 const PROD_MODES = Object.entries(JWT_WORKERS).flatMap(([worker, modes]) =>

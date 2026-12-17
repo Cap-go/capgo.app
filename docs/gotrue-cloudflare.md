@@ -14,7 +14,7 @@ console → API relay /private/console/auth/* → GOTRUE service binding
 - Worker: `cloudflare_workers/gotrue/` (Dockerfile, `index.ts`, `cloudflare.config.ts`).
 - Non-secret settings: the string values of `env` in `cloudflare_workers/gotrue/cloudflare.config.ts`, mirroring the hosted Auth config.
 - Relay: `supabase/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue when the `GOTRUE` binding exists, otherwise to hosted Supabase (unchanged).
-- Backend calls (JWKS and `/user` for JWT checks, admin API): `gotrueFetch` in `supabase/functions/_backend/utils/gotrue_admin.ts`. The prod API, files and MCP Workers bind `GOTRUE`; a prod Worker without it fails instead of calling hosted Supabase Auth. Preprod, alpha and local use `${SUPABASE_URL}/auth/v1`, their own project's Auth.
+- Backend calls (JWKS and `/user` for JWT checks, admin API): `gotrueFetch` in `supabase/functions/_backend/utils/gotrue_admin.ts`. The prod API, files and MCP Workers bind `GOTRUE`. Any other environment without it (preprod and alpha today) fails instead of calling Supabase Auth; only the local stack (`ENV_NAME` `*-local`) uses `${SUPABASE_URL}/auth/v1`.
 - Grants: `supabase/migrations/20261113163729_gotrue_cf_auth_hooks.sql` lets `gotrue_cf` call the two Postgres auth hooks.
 
 GoTrue reads its database namespace from `DB_NAMESPACE` (not `GOTRUE_DB_NAMESPACE`).

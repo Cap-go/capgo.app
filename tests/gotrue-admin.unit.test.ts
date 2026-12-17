@@ -2,7 +2,9 @@ import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { gotrueAdmin, GotrueAdminError, gotrueFetch } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 
-const ENV: Record<string, string> = { SUPABASE_URL: 'https://project.supabase.co/', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }
+// The local stack (`supabase start`) is the only environment without the GOTRUE binding.
+const LOCAL_ENV_NAME = 'capgo_api-local'
+const ENV: Record<string, string> = { SUPABASE_URL: 'http://127.0.0.1:54321/', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', ENV_NAME: LOCAL_ENV_NAME }
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const fetchMock = vi.fn()
 
@@ -30,18 +32,18 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.unstubAllGlobals()
-  delete ENV.ENV_NAME
+  ENV.ENV_NAME = LOCAL_ENV_NAME
 })
 
 describe('gotrueAdmin requests', () => {
-  it('calls hosted Supabase Auth with the same headers as supabase-js', async () => {
+  it('calls the local stack\'s GoTrue with the same headers as supabase-js', async () => {
     fetchMock.mockResolvedValue(json({ id: USER_ID, email: 'a@b.co', app_metadata: { provider: 'sso:x' }, user_metadata: {} }))
     const { data, error } = await gotrueAdmin(context()).getUserById(USER_ID)
 
     expect(error).toBeNull()
     expect(data.user?.app_metadata.provider).toBe('sso:x')
     const call = lastCall()
-    expect(call.url).toBe(`https://project.supabase.co/auth/v1/admin/users/${USER_ID}`)
+    expect(call.url).toBe(`http://127.0.0.1:54321/auth/v1/admin/users/${USER_ID}`)
     expect(call.init.method).toBe('GET')
     expect(call.body).toBeUndefined()
     expect(call.headers.get('apikey')).toBe('sb_secret_test')
@@ -60,22 +62,17 @@ describe('gotrueAdmin requests', () => {
     expect(call.headers.get('authorization')).toBe('Bearer sb_secret_test')
   })
 
-  it('fails on a prod Worker without the GOTRUE binding instead of calling hosted Supabase Auth', async () => {
-    ENV.ENV_NAME = 'capgo_files-prod'
-    const { data, error } = await gotrueAdmin(context()).getUserById(USER_ID)
-    expect(data.user).toBeNull()
-    expect(error).toMatchObject({ status: 0, message: 'GOTRUE binding missing on capgo_files-prod' })
-    await expect(gotrueFetch(context(), '.well-known/jwks.json')).rejects.toThrow('GOTRUE binding missing on capgo_files-prod')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('uses the environment\'s own Supabase Auth outside prod (preprod, alpha, local)', async () => {
-    for (const envName of ['capgo_api-preprod', 'capgo_api-alpha', 'capgo_api-local']) {
+  it('fails on any deployed environment without the GOTRUE binding instead of calling Supabase Auth', async () => {
+    for (const envName of ['capgo_files-prod', 'capgo_api-preprod', 'capgo_api-alpha']) {
       ENV.ENV_NAME = envName
-      fetchMock.mockResolvedValueOnce(json({ keys: [] }))
-      await gotrueFetch(context(), '.well-known/jwks.json', {})
-      expect(lastCall().url).toBe('https://project.supabase.co/auth/v1/.well-known/jwks.json')
+      const { data, error } = await gotrueAdmin(context()).getUserById(USER_ID)
+      expect(data.user).toBeNull()
+      expect(error).toMatchObject({ status: 0, message: `GOTRUE binding missing on ${envName}` })
+      await expect(gotrueFetch(context(), '.well-known/jwks.json')).rejects.toThrow(`GOTRUE binding missing on ${envName}`)
     }
+    ENV.ENV_NAME = ''
+    await expect(gotrueFetch(context(), '.well-known/jwks.json')).rejects.toThrow('GOTRUE binding missing on an environment without ENV_NAME')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('sends createUser, updateUserById and deleteUser like supabase-js', async () => {
@@ -85,19 +82,19 @@ describe('gotrueAdmin requests', () => {
     const created = await admin.createUser({ email: 'a@b.co', password: 'pw', email_confirm: true, id: USER_ID })
     expect(created.data.user?.id).toBe(USER_ID)
     let call = lastCall()
-    expect([call.init.method, call.url]).toEqual(['POST', 'https://project.supabase.co/auth/v1/admin/users'])
+    expect([call.init.method, call.url]).toEqual(['POST', 'http://127.0.0.1:54321/auth/v1/admin/users'])
     expect(call.body).toEqual({ email: 'a@b.co', password: 'pw', email_confirm: true, id: USER_ID })
     expect(call.headers.get('content-type')).toBe('application/json;charset=UTF-8')
 
     await admin.updateUserById(USER_ID, { app_metadata: { offer: 'direct' } })
     call = lastCall()
-    expect([call.init.method, call.url]).toEqual(['PUT', `https://project.supabase.co/auth/v1/admin/users/${USER_ID}`])
+    expect([call.init.method, call.url]).toEqual(['PUT', `http://127.0.0.1:54321/auth/v1/admin/users/${USER_ID}`])
     expect(call.body).toEqual({ app_metadata: { offer: 'direct' } })
 
     fetchMock.mockResolvedValueOnce(json({}))
     expect(await admin.deleteUser(USER_ID)).toEqual({ error: null })
     call = lastCall()
-    expect([call.init.method, call.url]).toEqual(['DELETE', `https://project.supabase.co/auth/v1/admin/users/${USER_ID}`])
+    expect([call.init.method, call.url]).toEqual(['DELETE', `http://127.0.0.1:54321/auth/v1/admin/users/${USER_ID}`])
     expect(call.body).toEqual({ should_soft_delete: false })
   })
 
@@ -126,7 +123,7 @@ describe('gotrueAdmin requests', () => {
     expect(data.properties).toEqual({ action_link: 'https://link', email_otp: '123456', hashed_token: 'hash', redirect_to: 'https://console', verification_type: 'magiclink' })
     expect(data.user).toEqual({ id: USER_ID, email: 'a@b.co', app_metadata: {}, user_metadata: {} })
     const call = lastCall()
-    expect([call.init.method, call.url]).toEqual(['POST', 'https://project.supabase.co/auth/v1/admin/generate_link'])
+    expect([call.init.method, call.url]).toEqual(['POST', 'http://127.0.0.1:54321/auth/v1/admin/generate_link'])
     expect(call.body).toEqual({ type: 'magiclink', email: 'a@b.co' })
   })
 })
