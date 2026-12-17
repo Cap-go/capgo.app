@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   getOrgStorageUsage: vi.fn(),
   getOrgTerminalTimeUnit: vi.fn(),
   getPlans: vi.fn(),
+  updateDashboard: vi.fn(),
   getPlanUsagePercent: vi.fn(),
   getUsageCreditDeductions: vi.fn(),
   routerPush: vi.fn(),
@@ -51,7 +52,7 @@ const useMainStore = defineStore('org-usage-unknown-reads-main', {
   }),
   actions: {
     awaitInitialLoad: () => Promise.resolve(),
-    updateDashboard: vi.fn(),
+    updateDashboard: mocks.updateDashboard,
   },
 })
 
@@ -266,6 +267,27 @@ afterEach(() => {
 })
 
 describe('organization usage unknown billing reads', () => {
+  it('recovers after a failed dashboard request when a new organization loads', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mocks.updateDashboard.mockRejectedValueOnce(new Error('dashboard unavailable'))
+      const root = await mountUsage({ orgId: 'org-a', dashboardOrgId: 'old', dashboard: [] })
+      expect(mocks.toastError).toHaveBeenCalledOnce()
+      expect(mocks.calculateCreditCost).not.toHaveBeenCalled()
+
+      const main = useMainStore()
+      currentOrganization.value = { ...currentOrganization.value!, gid: 'org-b' }
+      main.dashboardOrgId = 'org-b'
+      main.dashboard = [{ date: '2026-11-15', mau: 270000 }]
+      await flush()
+      expect(root.textContent).toContain('270,000')
+      expect(mocks.calculateCreditCost).toHaveBeenCalledWith(expect.objectContaining({ org_id: 'org-b', mau: 20000 }))
+    }
+    finally {
+      errorLog.mockRestore()
+    }
+  })
+
   it('waits for the matching dashboard on entry and after switching organizations', async () => {
     const root = await mountUsage({
       orgId: 'org-b',

@@ -449,13 +449,15 @@ function goToPlans() {
 
 onMounted(async () => {
   try {
-    await Promise.all([organizationStore.awaitInitialLoad(), main.awaitInitialLoad()])
-    ready.value = true
+    await organizationStore.awaitInitialLoad()
   }
   catch (error) {
-    isLoading.value = false
     console.error('Failed to initialize organization usage', error)
     toast.error(t('error-loading-data'))
+  }
+  finally {
+    // A failed initial read must not block a later organization switch.
+    ready.value = true
   }
 })
 
