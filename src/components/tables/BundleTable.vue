@@ -204,57 +204,58 @@ async function enhanceVersionElems(dataVersions: BundleSummaryRow[]) {
   return newVersions
 }
 
+async function findChannelVersions(term: string) {
+  const { data } = await capgo
+    .from('channels')
+    .select('id, version')
+    .eq('app_id', props.appId)
+    .ilike('name', `%${term}%`)
+
+  return data?.map(channel => channel.version) ?? []
+}
+
+function buildBundleQuery(channelsToSearch: Awaited<ReturnType<typeof findChannelVersions>>) {
+  // Same light projection as GET /bundle?fields=summary — never pull manifest /
+  // native_packages for the list page (those arrays can be megabytes per row).
+  let req = capgo
+    .from('app_versions')
+    .select(BUNDLE_SUMMARY_COLUMNS, { count: 'exact' })
+    .eq('app_id', props.appId)
+    .neq('storage_provider', 'revert_to_builtin')
+    .range(currentVersionsNumber.value, currentVersionsNumber.value + offset - 1)
+
+  if (search.value) {
+    if (channelsToSearch.length > 0) {
+      // Search by both version name or linked channel
+      req = req.or(`name.ilike.%${search.value}%,id.in.(${channelsToSearch.join(',')})`)
+    }
+    else {
+      // Search by version name only
+      req = req.like('name', `%${search.value}%`)
+    }
+  }
+
+  req = req.eq('deleted', filters.value.deleted)
+  if (filters.value['external-storage'])
+    req = req.neq('external_url', null)
+  if (filters.value.encrypted)
+    req = req.neq('session_key', null)
+  if (columns.value.length) {
+    columns.value.forEach((col) => {
+      if (col.sortable && typeof col.sortable === 'string')
+        req = req.order(col.key as any, { ascending: col.sortable === 'asc' })
+    })
+  }
+  return req
+}
+
 async function getData(request: number, usePageCount: boolean): Promise<void> {
   try {
-    let channelsToSearch = null
+    const channelsToSearch = search.value ? await findChannelVersions(search.value) : []
+    if (request !== overallCountRequest)
+      return
 
-    // If search term might be a channel name, find versions linked to channels with that name
-    if (search.value) {
-      const { data: channels } = await capgo
-        .from('channels')
-        .select('id, version')
-        .eq('app_id', props.appId)
-        .ilike('name', `%${search.value}%`)
-
-      if (request !== overallCountRequest)
-        return
-      if (channels && channels.length > 0) {
-        channelsToSearch = channels.map(c => c.version)
-      }
-    }
-
-    // Same light projection as GET /bundle?fields=summary — never pull manifest /
-    // native_packages for the list page (those arrays can be megabytes per row).
-    let req = capgo
-      .from('app_versions')
-      .select(BUNDLE_SUMMARY_COLUMNS, { count: 'exact' })
-      .eq('app_id', props.appId)
-      .neq('storage_provider', 'revert_to_builtin')
-      .range(currentVersionsNumber.value, currentVersionsNumber.value + offset - 1)
-
-    if (search.value) {
-      if (channelsToSearch && channelsToSearch.length > 0) {
-        // Search by both version name or linked channel
-        req = req.or(`name.ilike.%${search.value}%,id.in.(${channelsToSearch.join(',')})`)
-      }
-      else {
-        // Search by version name only
-        req = req.like('name', `%${search.value}%`)
-      }
-    }
-
-    req = req.eq('deleted', filters.value.deleted)
-    if (filters.value['external-storage'])
-      req = req.neq('external_url', null)
-    if (filters.value.encrypted)
-      req = req.neq('session_key', null)
-    if (columns.value.length) {
-      columns.value.forEach((col) => {
-        if (col.sortable && typeof col.sortable === 'string')
-          req = req.order(col.key as any, { ascending: col.sortable === 'asc' })
-      })
-    }
-    const { data: dataVersions, count, error } = await req
+    const { data: dataVersions, count, error } = await buildBundleQuery(channelsToSearch)
     if (request !== overallCountRequest)
       return
     if (usePageCount)
