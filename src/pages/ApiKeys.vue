@@ -4,7 +4,7 @@ import type { Database } from '~/types/database.types'
 import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { useDark, useNow } from '@vueuse/core'
 import dayjs from 'dayjs'
-import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
@@ -1242,7 +1242,25 @@ async function copyRevealedApiKey() {
   }
 }
 
+// The copy box is rendered by this page. If a create or rotate request
+// finishes after the user left the page, show the key in the global dialog text instead.
+let pageMounted = true
+onBeforeUnmount(() => {
+  pageMounted = false
+})
+
 async function showOneTimeKeyModal(plainKey: string) {
+  if (!pageMounted) {
+    dialogStore.openDialog({
+      title: t('secure-key-created'),
+      description: `${t('secure-key-warning')}\n\n${t('your-api-key')}: ${plainKey}`,
+      size: 'lg',
+      preventAccidentalClose: true,
+      buttons: [{ text: t('done'), role: 'primary' }],
+    })
+    await dialogStore.onDialogDismiss()
+    return
+  }
   revealedApiKey.value = plainKey
   revealedApiKeyCopied.value = false
   dialogStore.openDialog({
