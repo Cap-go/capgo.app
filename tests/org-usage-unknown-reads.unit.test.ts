@@ -262,6 +262,25 @@ afterEach(() => {
 })
 
 describe('organization usage unknown billing reads', () => {
+  it('starts independent reads while the plan catalog is pending and waits to estimate overage', async () => {
+    mocks.getPlans.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(PLANS), 100)))
+    const orgId = 'org-overlap'
+    const root = await mountUsage({ orgId, dashboard: [] })
+
+    expect(mocks.getPlans).toHaveBeenCalledOnce()
+    expect(mocks.getCurrentPlanNameOrg).toHaveBeenCalledWith(orgId)
+    expect(mocks.getPlanUsagePercent).toHaveBeenCalledWith(orgId)
+    expect(mocks.getUsageCreditDeductions).toHaveBeenCalledWith(orgId, expect.any(String))
+    expect(mocks.getOrgStorageUsage).toHaveBeenCalledWith(orgId)
+    expect(mocks.getOrgTerminalTimeUnit).toHaveBeenCalledWith(orgId, '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
+    expect(mocks.calculateCreditCost).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(100)
+    await flush()
+    expect(mocks.calculateCreditCost).toHaveBeenCalledOnce()
+    expect(findCard(root, 'Plan').textContent).toContain('Pro')
+  })
+
   it('shows Unknown for failed cycle-storage read without chart fallback and skips overage estimate', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

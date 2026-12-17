@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { DateRangePreset, DateRangePresetGroupKey, RollingDateRangePreset } from '~/services/dateRange'
-import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { onClickOutside, onKeyStroke, useMutationObserver } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -16,7 +15,7 @@ import {
   DEFAULT_DATE_RANGE_PRESET,
   getDateRangeForPreset,
 } from '~/services/dateRange'
-import '@vuepic/vue-datepicker/dist/main.css'
+import { VueDatePicker } from './lazyDatePicker'
 
 const props = withDefaults(defineProps<{
   modelValue?: [Date, Date] | null
@@ -162,6 +161,22 @@ function closePicker() {
   returnFocusTarget.value = null
   positionAnchor.value = null
   nextTick(() => target?.focus())
+}
+
+// The inline calendar focuses a time control on mount. Keep the preset
+// selected by the user while the calendar chunk was in flight.
+let focusBeforeCalendar: HTMLElement | null = null
+function rememberPickerFocus() {
+  const active = document.activeElement
+  focusBeforeCalendar = active instanceof HTMLElement && popoverRef.value?.contains(active) ? active : null
+}
+
+async function onCalendarMounted() {
+  await nextTick()
+  updatePopoverPosition()
+  if (focusBeforeCalendar?.isConnected && document.activeElement?.closest('.date-range-calendar'))
+    focusBeforeCalendar.focus({ preventScroll: true })
+  focusBeforeCalendar = null
 }
 
 async function openPicker(invoker?: HTMLElement) {
@@ -387,6 +402,8 @@ function presetButtonClass(active: boolean, disabled: boolean) {
               :min-date="minDate"
               :max-date="effectiveMaxDate"
               :action-row="{ showSelect: false, showCancel: false, showNow: false, showPreview: false }"
+              @vue:before-mount="rememberPickerFocus"
+              @vue:mounted="onCalendarMounted"
               @update:model-value="onRangeUpdate"
             >
               <template v-for="(icon, slot) in datePickerIcons" #[slot] :key="slot">

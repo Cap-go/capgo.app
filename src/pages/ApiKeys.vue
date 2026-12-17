@@ -9,6 +9,7 @@ import { toast } from 'vue-sonner'
 import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
+import { VueDatePicker } from '~/components/lazyDatePicker'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
 import { datePickerIcons } from '~/constants/datePickerIcons'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
@@ -47,13 +48,6 @@ import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
 
 const ChannelPermissionOverridesPanel = defineAsyncComponent(() => import('~/components/permissions/ChannelPermissionOverridesPanel.vue'))
-const VueDatePicker = defineAsyncComponent(async () => {
-  const [picker] = await Promise.all([
-    import('@vuepic/vue-datepicker'),
-    import('@vuepic/vue-datepicker/dist/main.css'),
-  ])
-  return picker.VueDatePicker
-})
 
 interface Role {
   id: string
