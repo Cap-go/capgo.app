@@ -407,42 +407,49 @@ async function onSubscriptionUpdated(sub: BillingSubscription | null) {
   await refreshOrganization()
 }
 
-watch(orgId, () => {
-  permissionModal.value = null
-  trialPlanOfferOrgId.value = null
-  showStartNowModal.value = false
-  showCancelModal.value = false
-  showCardModal.value = null
-  scheduleAfterCardSave = false
-  void loadOverview()
-})
-
 onMounted(async () => {
   if (isNativeAppStoreContext()) {
     await router.replace('/settings/organization/usage')
     return
   }
+
+  // Selection is available before the app catalog, which can fail independently.
+  let linkedOrgId = typeof route.query.oid === 'string' ? route.query.oid : ''
+  watch(orgId, (id) => {
+    if (id && linkedOrgId) {
+      const target = linkedOrgId
+      linkedOrgId = ''
+      void router.replace({ query: { ...route.query, oid: undefined } })
+      if (target !== id) {
+        organizationStore.setCurrentOrganization(target)
+        if (orgId.value !== id)
+          return // The watcher will run again for the linked organization.
+      }
+    }
+    permissionModal.value = null
+    trialPlanOfferOrgId.value = null
+    showStartNowModal.value = false
+    showCancelModal.value = false
+    showCardModal.value = null
+    scheduleAfterCardSave = false
+    void loadOverview()
+  }, { immediate: !!orgId.value })
+
+  // Only use the initial load to distinguish an empty list from a failed load.
+  if (orgId.value)
+    return
   try {
     await organizationStore.awaitInitialLoad()
+    if (!orgId.value)
+      isLoading.value = false
   }
   catch (error) {
+    if (orgId.value)
+      return
     console.error('Cannot load organizations for billing', error)
     loadFailed.value = true
     isLoading.value = false
-    return
   }
-  // `?oid=<org>` (billing emails): open that org's billing, then drop the param.
-  const linkedOrgId = route.query.oid
-  if (typeof linkedOrgId === 'string' && linkedOrgId) {
-    void router.replace({ query: { ...route.query, oid: undefined } })
-    if (linkedOrgId !== orgId.value) {
-      organizationStore.setCurrentOrganization(linkedOrgId)
-      // The orgId watcher reloads when the switch happened.
-      if (linkedOrgId === orgId.value)
-        return
-    }
-  }
-  await loadOverview()
 })
 </script>
 

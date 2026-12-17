@@ -2,9 +2,10 @@ import type { Context } from 'hono'
 import { sign } from 'hono/jwt'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const ENV: Record<string, string> = { SUPABASE_URL: 'https://example.supabase.co/', SUPABASE_ANON_KEY: 'anon-key-value' }
-const JWKS_URL = 'https://example.supabase.co/auth/v1/.well-known/jwks.json'
-const USER_URL = 'https://example.supabase.co/auth/v1/user'
+// The local stack: the only environment that reaches GoTrue without the GOTRUE binding.
+const ENV: Record<string, string> = { SUPABASE_URL: 'http://127.0.0.1:54321/', ENV_NAME: 'capgo_api-local', SUPABASE_ANON_KEY: 'anon-key-value' }
+const JWKS_URL = 'http://127.0.0.1:54321/auth/v1/.well-known/jwks.json'
+const USER_URL = 'http://127.0.0.1:54321/auth/v1/user'
 const KID = 'current-kid'
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({

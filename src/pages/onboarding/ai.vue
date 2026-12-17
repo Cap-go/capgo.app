@@ -401,19 +401,24 @@ onBeforeUnmount(() => {
 
           <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95" data-test="onboarding-ai-prompt-card">
             <div class="space-y-5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="min-w-0 break-all text-sm font-semibold text-primary-500 dark:text-slate-300">
+                  {{ organization?.name }}
+                </p>
+                <button v-if="!detectedApp" type="button" class="d-btn min-h-11" :class="onboardingSecondaryButtonClass" :disabled="isLeaving" data-test="onboarding-ai-manual" @click="switchToManual">
+                  {{ t('ai-onboarding-switch-manual') }}
+                </button>
+              </div>
               <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                  <p class="text-sm font-semibold text-primary-500 dark:text-slate-300">
-                    {{ organization?.name }}
-                  </p>
-                  <h2 class="mt-2 text-2xl font-semibold text-slate-950 dark:text-white">
+                  <h2 class="text-2xl font-semibold text-slate-950 dark:text-white">
                     {{ t('ai-onboarding-prompt-title') }}
                   </h2>
                   <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
                     {{ t('ai-onboarding-prompt-subtitle') }}
                   </p>
                 </div>
-                <div class="flex shrink-0 -space-x-2" aria-hidden="true">
+                <div class="hidden shrink-0 -space-x-2 sm:flex" aria-hidden="true">
                   <img v-for="icon in assistantIcons" :key="icon" :src="icon" alt="" class="h-8 w-8 rounded-full border-2 border-white bg-white p-1 dark:border-slate-900">
                 </div>
               </div>
@@ -539,10 +544,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <button type="button" class="d-btn min-h-11" :class="onboardingSecondaryButtonClass" :disabled="isLeaving" data-test="onboarding-ai-manual" @click="switchToManual">
-              {{ t('ai-onboarding-switch-manual') }}
-            </button>
+          <div class="flex justify-end">
             <button type="button" class="d-btn d-btn-ghost min-h-11 text-slate-600 dark:text-slate-300" data-test="onboarding-ai-explore" @click="exploreDashboard">
               {{ t('ai-onboarding-explore-dashboard') }}
             </button>

@@ -1,7 +1,7 @@
-// Ensure `supabase functions deploy --use-api` always includes the bundled
-// pure-JS Reylo runtime referenced by `supabase/functions/deno.json`.
-// Any future Supabase Edge Function importing `reylo/module` needs this import too.
-// Reylo types are checked via tsc/node_modules, not `deno check`.
+// Legacy Deno Supabase Edge Function entrypoint (retired on Capgo Cloud and no
+// longer tested or verified under Deno in CI; production and Docker Compose
+// self-hosted installs serve /triggers/* from cloudflare_workers/api/index.ts).
+// Keeps the bundled pure-JS Reylo runtime import for legacy `supabase functions` tooling.
 import '../_backend/utils/reylo_module.generated.js'
 import { app as canceled_org_retention_alerts } from '../_backend/triggers/canceled_org_retention_alerts.ts'
 import { app as credit_usage_alerts } from '../_backend/triggers/credit_usage_alerts.ts'

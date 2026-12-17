@@ -19,7 +19,12 @@ const apps: string[] = []
 const at = '2026-10-19T10:00:00.000Z'
 const otaSteps = { login_cli_mcp: { status: 'done', at, source: 'cli' }, add_channel: { status: 'skipped', at } }
 
+// The in-process app reads process.env (Hono's env() under Node), and JWTs only
+// verify against the local stack's GoTrue under a *-local ENV_NAME.
+const previousEnvName = env.ENV_NAME
+
 beforeAll(async () => {
+  env.ENV_NAME = 'capgo_api-local'
   for (const client of [owner, outsider]) {
     const email = `builder-activation-${randomUUID()}@example.com`
     const password = 'builder-activation-test-password'
@@ -33,6 +38,10 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  if (previousEnvName === undefined)
+    delete env.ENV_NAME
+  else
+    env.ENV_NAME = previousEnvName
   if (apps.length)
     await admin.from('apps').delete().in('app_id', apps)
   await admin.from('orgs').delete().eq('id', orgId)

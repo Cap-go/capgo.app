@@ -218,14 +218,20 @@ backfill code, design for this scale:
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
   removed in Capgo 25 (`20261208100000_drop_pg_net_major`); do not add it back.
-  Outside prod and local, the dispatcher still calls the non-queue wakeups at
-  `<db_url>/functions/v1/triggers/...` (prod and local set `QUEUE_DO_ROUTING=on`
-  and send them to the API worker itself through `API_SELF`), so `triggers` is
-  the one Supabase Edge Function left (Capgo Cloud deploys only it; the compose
-  stack's proxy sends that path to the Workers). Locally and in
+  Capgo Cloud (`prod`, `preprod`) and `local` set `QUEUE_DO_ROUTING=on` and send
+  the non-queue wakeups (`/functions/v1/triggers/...`) straight to the API
+  worker itself through `API_SELF`, while self-hosted installs keep sending them
+  to `<db_url>/functions/v1/triggers/...` (the compose stack's `capgo-proxy`
+  routes that path to the Workers without Deno; `supabase/functions/triggers/`
+  remains in the repo only as a legacy source file and is no longer tested or
+  verified under Deno in CI). Capgo Cloud no longer
+  deploys Supabase Edge Functions, and the `legacy_cli_manifest_warning` snippet
+  forwards every remaining `sb.capgo.app/functions/v1/*` request to the
+  Cloudflare Workers. Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Every pgmq queue runs on
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`; the wakeups it routes to
+  `API_SELF` skip that check, since they never leave the Worker. Every pgmq queue runs on
   the Queue DOs (there is no `/sync` consumer); read
   [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
@@ -300,7 +306,7 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
   - `{ isOnprem: true }` (from `/stats`), or
   - a batch `/stats` answer (HTTP 200) whose every result is `on_premise_app`, with the worker's `Cache-Control`: stored as the single event 429, and served to later batches in the batch shape (200, one result per event).
     The snippet stores cached responses using the worker's `Cache-Control` TTL and serves them before routing.
-- **Edge provider infrastructure block (Cloudflare Snippet)**: a `429` + `{ error: 'provider_infrastructure_request_blocked' }` on `/stats` or `/channel_self` from a provider network (`PROVIDER_ASNS`) is stored per app and client IP for 10 minutes. This provider-block cache skips requests with an `Origin` header (browser/WebView callers): they are never looked up or stored here, so their provider-blocked repeats reach the worker (other edge caches, such as on-prem answers, still apply to them). A store is also skipped when the snippet has no subrequest budget left, so that repeat reaches the worker too.
+- `/updates` never exposes the provider block: a blocked provider-network check gets the same body as an up-to-date device (`no_new_version_available`), with no stats or device rows written. Keep it indistinguishable.
 - Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.usecapgo.com`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.

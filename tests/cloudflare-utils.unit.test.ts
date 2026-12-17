@@ -816,7 +816,14 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it.each([429, 408])('recovers in readDevices when Analytics Engine returns a transient %i', async (status) => {
+  it('does not retry HTTP 500 for unrelated Analytics Engine queries', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1')).rejects.toThrow('runQueryToCFA HTTP 500')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([429, 408, 500])('recovers in readDevices when Analytics Engine returns a transient %i', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
     const fetchMock = vi.fn()
@@ -868,7 +875,7 @@ describe('runQueryToCFA rate-limit retries', () => {
       },
     } as unknown as Context
 
-    const filter = status === 408
+    const filter = status !== 429
       ? { cursor: '2026-12-11 08:00:00|11111111-1111-4111-8111-111111111111' }
       : { deviceIds: ['device-1'] }
     const readPromise = readDevices(ctx, { app_id: 'com.example.app', ...filter, limit: 1 }, false)
@@ -878,15 +885,15 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(result.data).toHaveLength(1)
     expect(result.data[0].device_id).toBe('device-1')
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    if (status === 408)
+    if (status !== 429)
       expect(fetchMock.mock.calls[0][1].body).toContain("device_id > '11111111-1111-4111-8111-111111111111'")
     expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body)
   })
 
-  it('stops after one device page timeout retry and preserves the 503', async () => {
+  it.each([408, 500])('stops after one device page retry for HTTP %i and preserves the 503', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
-    const fetchMock = vi.fn(async () => new Response('Request Timeout', { status: 408 }))
+    const fetchMock = vi.fn(async () => new Response(null, { status }))
     vi.stubGlobal('fetch', fetchMock)
     const ctx = {
       ...createContextMock(),

@@ -109,12 +109,37 @@ function getAccountFormatLocale() {
   return useMainStore().user?.format_locale ?? null
 }
 
+let lastAccountLocale: string | null = null
+let normalizedAccountLocale: string | null = null
+
 export function getFormatLocale() {
-  return resolveFormatLocale(getAccountFormatLocale())
+  const locale = getAccountFormatLocale()
+  if (locale !== lastAccountLocale) {
+    normalizedAccountLocale = normalizeFormatLocale(locale)
+    lastAccountLocale = locale
+  }
+  // Always read the reactive UI language when the account has no usable override.
+  return normalizedAccountLocale ?? getUiFormatLocale()
 }
 
+// One formatter per fixed preset. Callers with arbitrary options still use Intl directly.
+export function createNumberFormatter(options?: Intl.NumberFormatOptions) {
+  let locale: string
+  let formatter: Intl.NumberFormat
+  return (value: number | bigint) => {
+    const current = getFormatLocale()
+    if (locale !== current) {
+      formatter = new Intl.NumberFormat(current, options)
+      locale = current
+    }
+    return formatter.format(value)
+  }
+}
+
+const formatDefaultNumber = createNumberFormatter()
+
 export function formatNumber(value: number | bigint, options?: Intl.NumberFormatOptions) {
-  return new Intl.NumberFormat(getFormatLocale(), options).format(value)
+  return options ? new Intl.NumberFormat(getFormatLocale(), options).format(value) : formatDefaultNumber(value)
 }
 
 export function formatNumberValue(value: number | null | undefined, options?: Intl.NumberFormatOptions) {

@@ -53,7 +53,7 @@ function job(name: string, steps: string[], conclusion = 'success'): DeploymentJ
   }
 }
 const apiJob = () => job('deploy_api', ['Deploy CF Worker API', 'Retire removed CF Workers'])
-const supabaseJob = () => job('Build code and deploy to Supabase', ['Apply Supabase Migrations', 'Update functions'])
+const supabaseJob = () => job('Apply database migrations', ['Apply Supabase Migrations'])
 
 describe('cumulative deployment scope with real git history', () => {
   it('keeps changes from failed published tags pending on later unrelated tags', () => {
@@ -166,13 +166,15 @@ describe('operation evidence and attempt identity', () => {
     expect(completedDeploymentKeys([publishOnly], 'alpha')).toEqual(['api'])
   })
 
-  it('records Supabase once migrations and functions both succeeded, in stable and alpha', () => {
+  it('records Supabase once the migrations succeeded, in stable and alpha', () => {
     expect(completedDeploymentKeys([supabaseJob()], 'stable')).toEqual(['supabase'])
     expect(completedDeploymentKeys([supabaseJob()], 'alpha')).toEqual(['supabase'])
     const failedMigrations = supabaseJob()
     failedMigrations.steps[0].conclusion = 'failure'
     expect(completedDeploymentKeys([failedMigrations], 'stable')).toEqual([])
-    expect(completedDeploymentKeys([job('Build code and deploy to Supabase', ['Update functions'])], 'stable')).toEqual([])
+    expect(completedDeploymentKeys([job('Apply database migrations', [])], 'stable')).toEqual([])
+    // The job's name before the release stopped deploying Supabase Edge Functions no longer counts.
+    expect(completedDeploymentKeys([job('Build code and deploy to Supabase', ['Apply Supabase Migrations'])], 'stable')).toEqual([])
   })
 
   // The fixtures above once named a job that the workflow did not have, so production never
