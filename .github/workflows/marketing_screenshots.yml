@@ -70,10 +70,20 @@ jobs:
         run: ln -sfn supabase/templates templates
       - name: Start frontend build in background
         run: nohup bun scripts/playwright-frontend-preview.ts > "${RUNNER_TEMP}/frontend.log" 2>&1 &
-      - name: Start Supabase
-        run: bun run supabase:start
-      - name: Wait for frontend
-        run: bunx wait-on@8.0.1 http-get://localhost:5173 --timeout 600000 --interval 1000
+      # The console reads data and signs in through the API worker (/private/console/*), so
+      # start Supabase and the local Cloudflare workers together, as the Playwright e2e job does.
+      - name: Start backend in background
+        run: |
+          mkdir -p .context/playwright
+          nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/marketing-backend.ready \
+            PLAYWRIGHT_QUIESCE_SCHEDULER=true \
+            PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
+            ENV=local \
+            WEBAPP_URL=http://localhost:5173 \
+            bun run backend:playwright" \
+            > "${RUNNER_TEMP}/backend.log" 2>&1 &
+      - name: Wait for backend and frontend
+        run: bunx wait-on@8.0.1 "file:${{ github.workspace }}/.context/playwright/marketing-backend.ready" http-get://localhost:5173 --timeout 600000 --interval 1000
       - name: Checkout website
         if: env.WEBSITE_TOKEN != ''
         uses: actions/checkout@v6
@@ -126,6 +136,12 @@ jobs:
               --title "chore(web): refresh console screenshots" \
               --body "Weekly refresh of the console screenshots, captured from the Capgo demo stack with fake data by [scripts/marketing-screenshots](https://github.com/Cap-go/capgo.app/tree/main/scripts/marketing-screenshots). Check the images, then merge. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
-      - name: Show frontend log after failure
+      - name: Show service logs after failure
         if: failure()
-        run: tail -n 200 "${RUNNER_TEMP}/frontend.log" || true
+        run: |
+          echo "::group::Backend log"
+          tail -n 300 "${RUNNER_TEMP}/backend.log" || true
+          echo "::endgroup::"
+          echo "::group::Frontend log"
+          tail -n 200 "${RUNNER_TEMP}/frontend.log" || true
+          echo "::endgroup::"
