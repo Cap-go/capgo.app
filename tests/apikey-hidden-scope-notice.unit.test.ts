@@ -64,18 +64,28 @@ vi.mock('~/services/permissions', () => ({
   checkPermissions: async () => true,
 }))
 
+const appLookups = vi.hoisted(() => vi.fn())
+
 vi.mock('~/services/console', async (importOriginal) => {
   const actual = await importOriginal<typeof import('~/services/console')>()
   function createQuery(table: string) {
+    let projection = ''
     let selectedId: string | null = null
     const query: Record<string, any> = {
-      select: () => query,
+      select: (columns: string) => {
+        projection = columns
+        return query
+      },
       eq: (column: string, value: string) => {
         if (column === 'id')
           selectedId = value
         return query
       },
-      in: () => query,
+      in: (column: string, ids: string[]) => {
+        if (table === 'apps' && column === 'id')
+          appLookups(ids)
+        return query
+      },
       order: () => query,
       single: async () => ({
         data: selectedId
@@ -101,6 +111,24 @@ vi.mock('~/services/console', async (importOriginal) => {
                 org_id: 'org-a',
                 app_id: null,
                 roles: { name: 'org_member' },
+              },
+              {
+                id: 'binding-with-app',
+                principal_id: 'rbac-org-b',
+                scope_type: 'app',
+                org_id: 'org-b',
+                app_id: 'mobile-id',
+                apps: projection.includes('apps(') ? { id: 'mobile-id', app_id: 'example.mobile', name: 'Mobile' } : null,
+                roles: { name: 'app_read' },
+              },
+              {
+                id: 'binding-missing-app',
+                principal_id: 'rbac-org-b',
+                scope_type: 'app',
+                org_id: 'org-b',
+                app_id: 'other-id',
+                apps: null,
+                roles: { name: 'app_read' },
               },
               {
                 id: 'binding-b',
@@ -272,6 +300,19 @@ describe('api key hidden-scope notice', () => {
     expect(table).not.toBeNull()
     expect(toolbarButton!.compareDocumentPosition(notice!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
     expect(notice!.compareDocumentPosition(table!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+  })
+
+  it('only looks up missing app labels after loading the bindings', async () => {
+    const ApiKeysPage = (await import('../src/pages/ApiKeys.vue')).default
+    const app = createApp(ApiKeysPage)
+    app.component('DataTable', defineComponent({
+      props: { filterLabels: Object },
+      setup: props => () => h('div', Object.values(props.filterLabels ?? {}).join(' ')),
+    }))
+    appLookups.mockClear()
+    const container = mountApp(app)
+    await vi.waitFor(() => expect(container.textContent).toContain('Mobile'))
+    expect(appLookups.mock.calls).toEqual([[['other-id']]])
   })
 
   it('clears the active ApiKeys page scope, resets pagination, and preserves search', async () => {
