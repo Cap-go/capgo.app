@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import process, { env } from 'node:process'
 import { getLocalDbConfig, localDbUrl } from './local-db'
-import { localStackEnv } from './local-stack-env'
+import { localStackEnv, runningGotrueJwtKeys } from './local-stack-env'
 import { getPlaywrightStripeApiBaseUrl } from './playwright-stripe'
 
 const repoRoot = process.cwd()
@@ -19,7 +19,7 @@ const backendReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '36000
 // Postgres, GoTrue and its /auth/v1 gateway (scripts/local-db.ts); tests and Workers get the
 // URLs and keys `supabase status` used to give.
 const localDbConfig = getLocalDbConfig(repoRoot)
-const stackEnv = localStackEnv(localDbUrl(localDbConfig), localDbConfig.authPort)
+const stackEnv = localStackEnv(localDbUrl(localDbConfig), localDbConfig.authPort, runningGotrueJwtKeys(localDbConfig))
 
 const overriddenEnv = [
   ['ENV', env.ENV || 'local'],

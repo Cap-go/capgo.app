@@ -47,7 +47,7 @@ export function gotrueJwtKeysFromContainerEnv(containerEnv: unknown): string | u
  * local GoTrue Worker can swap the service key as production does. Undefined when GoTrue is not
  * running or Docker is unavailable: the service key then reaches GoTrue as is (it accepts HS256).
  */
-function runningGotrueJwtKeys(cfg: LocalDbConfig): string | undefined {
+export function runningGotrueJwtKeys(cfg: LocalDbConfig): string | undefined {
   const ps = spawnSync('docker', ['ps', '-q', '--filter', `label=com.docker.compose.project=${cfg.project}`, '--filter', 'label=com.docker.compose.service=auth'], { encoding: 'utf8' })
   const id = ps.status === 0 ? ps.stdout.trim().split('\n')[0] : ''
   if (!id)
