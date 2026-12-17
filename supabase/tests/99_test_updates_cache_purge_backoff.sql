@@ -88,9 +88,11 @@ SELECT is(
   98::bigint,
   'unused priority capacity goes to repeats'
 );
-SELECT is(
-  (SELECT min(app_id) FROM public.updates_cache_purge_pending WHERE lease_token IS NOT NULL AND scope = 'plugin_state_snippet'),
-  'repeat.6017',
+SELECT ok(
+  (SELECT max(due_at) FILTER (WHERE lease_token IS NOT NULL)
+        < min(due_at) FILTER (WHERE lease_token IS NULL)
+   FROM public.updates_cache_purge_pending
+   WHERE scope = 'plugin_state_snippet'),
   'the oldest repeats are claimed first'
 );
 
