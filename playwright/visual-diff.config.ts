@@ -1918,7 +1918,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       // No group is seeded: create one with fictional data through the UI unless an
       // earlier capture on the same backend already did, then open that group.
       const groupName = 'Visual Diff Group'
-      const groupRow = page.locator('#custom_table tbody tr').filter({ hasText: groupName })
+      const groupRow = page.locator('#custom_table tbody tr').filter({ has: page.getByText(groupName, { exact: true }) })
       const waitForGroupList = async () => {
         await page.locator('#custom_table').waitFor({ state: 'visible', timeout: 120_000 })
         await page.locator('#custom_table .animate-pulse').first().waitFor({ state: 'detached', timeout: 120_000 }).catch(() => {})

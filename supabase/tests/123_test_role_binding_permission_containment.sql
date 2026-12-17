@@ -3,9 +3,19 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(48);
+SELECT plan(50);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
+SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
+
+-- invite_user_to_org_rbac only matches users with a confirmed auth email.
+UPDATE auth.users
+SET email_confirmed_at = now()
+WHERE id = tests.get_supabase_uid('containment_invitee');
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES (tests.get_supabase_uid('containment_invitee'), 'containment-invitee@test.local', now(), now())
+ON CONFLICT (id) DO NOTHING;
 
 CREATE TEMP TABLE containment_ctx ON COMMIT DROP AS
 SELECT
@@ -589,6 +599,39 @@ SELECT
         '42501',
         'Cannot assign a role whose permissions exceed your own',
         'an org_admin API key cannot bind an app role carrying a permission it lacks'
+    );
+
+-- A permitted key-only grant of a non-exempt role: the key holds org_admin, so
+-- it can invite a user as org_admin, and the key owner is the recorded sponsor.
+-- Key-only callers reach this RPC through the backend connection, not as anon.
+RESET ROLE;
+
+SELECT
+    is(
+        public.invite_user_to_org_rbac(
+            'containment-invitee@test.local',
+            (SELECT org_id FROM containment_ctx),
+            public.rbac_role_org_admin()
+        )::text,
+        'OK',
+        'an org_admin API key can invite a user as org_admin'
+    );
+
+SELECT
+    is(
+        (
+            SELECT rb.granted_by
+            FROM public.role_bindings AS rb
+            JOIN public.roles ON roles.id = rb.role_id AND roles.scope_type = rb.scope_type
+            WHERE rb.principal_type = public.rbac_principal_user()
+                AND rb.principal_id = tests.get_supabase_uid('containment_invitee')
+                AND rb.org_id = (SELECT org_id FROM containment_ctx)
+                AND rb.scope_type = public.rbac_scope_org()
+                AND rb.reason = 'Pending invitation'
+                AND roles.name = public.rbac_role_org_admin()
+        ),
+        (SELECT super_admin_id FROM containment_ctx),
+        'the key invitation is pending as org_admin and sponsored by the key owner'
     );
 
 SELECT set_config('request.headers', NULL, true);
