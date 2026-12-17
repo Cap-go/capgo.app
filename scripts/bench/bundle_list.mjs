@@ -9,7 +9,7 @@ import { USER_ID, USER_ID_2 } from '../../tests/test-utils.ts'
 // Local seeded Supabase only. Copied tables retain the live indexes and read
 // policies; public views let PostgREST exercise the same RLS and JSON response.
 const connectionString = process.env.SUPABASE_DB_URL
-assert(connectionString, 'Run through scripts/supabase-worktree.ts with-env')
+assert(connectionString, 'Run through bun run db:with-env')
 assert(['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname), 'Local databases only')
 const api = process.env.SUPABASE_URL
 const anonKey = process.env.SUPABASE_ANON_KEY

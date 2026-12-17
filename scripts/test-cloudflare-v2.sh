@@ -13,8 +13,8 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 # 1. Reset and seed database
-echo -e "\n${YELLOW}Step 1: Resetting Supabase database...${NC}"
-PAGER=cat bunx supabase db reset
+echo -e "\n${YELLOW}Step 1: Resetting the local database...${NC}"
+bun run reset
 
 # 3. Start workers
 echo -e "\n${YELLOW}Step 3: Starting Cloudflare Workers...${NC}"

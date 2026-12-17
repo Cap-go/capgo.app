@@ -9,7 +9,7 @@
  * container during the old-path hammer, then proves direct SQL still succeeds.
  *
  * Usage (Supabase must be running):
- *   bun run supabase:with-env -- bun scripts/repro-shard5-postgrest-flakes.ts
+ *   bun run db:with-env -- bun scripts/repro-shard5-postgrest-flakes.ts
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -22,7 +22,7 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY
 const DB_URL = process.env.SUPABASE_DB_URL ?? process.env.DB_URL
 
 if (!SUPABASE_URL || !SERVICE_KEY || !DB_URL) {
-  console.error('Missing SUPABASE_URL / service key / DB URL. Use: bun run supabase:with-env -- bun scripts/repro-shard5-postgrest-flakes.ts')
+  console.error('Missing SUPABASE_URL / service key / DB URL. Use: bun run db:with-env -- bun scripts/repro-shard5-postgrest-flakes.ts')
   process.exit(2)
 }
 

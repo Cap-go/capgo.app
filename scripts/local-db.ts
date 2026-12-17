@@ -415,7 +415,7 @@ function test(cfg: LocalDbConfig): number {
 }
 
 // Matches the noisy Postgres 17 / plpgsql_check volatility warning class that
-// `scripts/supabase-worktree.ts` previously bypassed by rewriting `--fail-on warning`
+// `supabase db lint` (the Supabase stack) previously bypassed by rewriting `--fail-on warning`
 // to `--fail-on error` (intentional STABLE/IMMUTABLE helpers calling auth.uid() or
 // request-header / text helpers). Keep failing on errors and all other warnings.
 const NON_BLOCKING_VOLATILITY_WARNINGS = new Set([
@@ -457,7 +457,7 @@ export function classifyPlpgsqlCheckDiagnostics(output: string): PlpgsqlLintSumm
  * Runs plpgsql_check across every PL/pgSQL function in `public`, matching
  * `supabase db lint -s public` without booting the Supabase stack. Fails on
  * every `error` and every `warning` except the known non-blocking volatility
- * warnings that `scripts/supabase-worktree.ts` previously exempted.
+ * warnings that `supabase db lint` runs previously exempted.
  */
 function lint(cfg: LocalDbConfig): number {
   if (!isRunning(cfg)) {

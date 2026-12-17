@@ -11,19 +11,12 @@ import { chromium } from '@playwright/test'
 import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { installMocks, maskIdentities } from './marketing-screenshots/mocks'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
-import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
+import { getSupabaseStatus } from './supabase-worktree-status'
 import { signInWithPassword } from './gotrue_password_sign_in'
 
 interface ManagedProcess {
   child: ChildProcessWithoutNullStreams
   name: string
-}
-
-interface SupabaseStatus {
-  API_URL?: string
-  ANON_KEY?: string
-  PUBLISHABLE_KEY?: string
-  DB_URL?: string
 }
 
 interface ScreenshotDevice {
@@ -62,8 +55,6 @@ const composeRoot = resolve(repoRoot, '.context/app-store-screenshots/compose')
 const brandMarkPath = resolve(repoRoot, 'assets/brand/capgo-mark-white.svg')
 const logRoot = resolve(repoRoot, '.context/app-store-screenshots/logs')
 const screenshotBaseUrl = process.env.APP_STORE_SCREENSHOT_BASE_URL || 'http://127.0.0.1:5173'
-const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
-const localSupabaseUrl = `http://127.0.0.1:${supabaseConfig.ports.api}`
 // `bun run backend:playwright` serves the API from the local Cloudflare Workers.
 const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
 const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
@@ -335,30 +326,6 @@ async function stopProcess(processToStop: ManagedProcess) {
   await waitForExit(2000)
 }
 
-function parseSupabaseStatus(stdout: string): SupabaseStatus | null {
-  const jsonStart = stdout.indexOf('{')
-  if (jsonStart < 0)
-    return null
-
-  try {
-    return JSON.parse(stdout.slice(jsonStart)) as SupabaseStatus
-  }
-  catch {
-    return null
-  }
-}
-
-function getSupabaseStatus(): SupabaseStatus | null {
-  const result = spawnSync('bun', ['scripts/supabase-worktree.ts', 'status', '-o', 'json'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    env: process.env,
-  })
-  if ((result.status ?? 1) !== 0)
-    return null
-  return parseSupabaseStatus(result.stdout || '')
-}
-
 function readPngSize(path: string): { width: number, height: number } {
   const buffer = readFileSync(path)
   if (buffer.toString('ascii', 1, 4) !== 'PNG')
@@ -400,9 +367,9 @@ async function ensureLocalStack() {
     await waitForFile(readyFile, 360_000, 'Cloudflare Workers')
   }
 
-  const status = getSupabaseStatus()
-  const supabaseUrl = status?.API_URL || localSupabaseUrl
-  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status?.ANON_KEY || status?.PUBLISHABLE_KEY
+  const status = getSupabaseStatus(repoRoot)
+  const supabaseUrl = status.API_URL!
+  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status.ANON_KEY
   if (!supabaseAnon)
     throw new Error('Unable to resolve the local Supabase anon key from environment or worktree status')
 
@@ -424,7 +391,7 @@ async function ensureLocalStack() {
 }
 
 async function seedDemoData() {
-  const dbUrl = process.env.DB_URL || getSupabaseStatus()?.DB_URL
+  const dbUrl = process.env.DB_URL || getSupabaseStatus(repoRoot).DB_URL
   if (!dbUrl)
     throw new Error('Unable to resolve the local database URL for the demo seed')
   // IPv6 hosts come back bracketed (`[::1]`) from URL.hostname
