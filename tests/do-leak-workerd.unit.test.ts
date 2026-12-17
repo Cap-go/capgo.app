@@ -75,18 +75,32 @@ async function settledReport(object: string): Promise<LeakReport> {
   return found
 }
 
-/**
- * Nothing left in `object`. With `databaseConnections`, also check every
- * Postgres connection it made went through the socket ledger: a socket opened
- * around it would otherwise pass this test while still leaking.
- */
-async function expectNothingLeft(object: string, databaseConnections?: number) {
+interface NothingLeftOptions {
+  /**
+   * Postgres connections the object made. Checks every one went through the
+   * socket ledger: a socket opened around it would otherwise pass while leaking.
+   */
+  databaseConnections?: number
+  /** The dispatcher's own loop: exactly one alarm, at most 1 s ahead. Otherwise no alarm at all. */
+  alarmArmed?: boolean
+}
+
+/** Nothing left in `object`: no handle, and no alarm unless `alarmArmed`. */
+async function expectNothingLeft(object: string, options: NothingLeftOptions = {}) {
   const found = await settledReport(object)
+  const { databaseConnections, alarmArmed = false } = options
   if (databaseConnections !== undefined) {
     expect(databaseConnections, 'the object never reached the database').toBeGreaterThan(0)
     expect(found.socketsOpened, 'a Postgres connection bypassed the socket ledger').toBe(databaseConnections)
   }
   expect(found.leaks, formatLeaks(found)).toEqual([])
+  if (alarmArmed) {
+    expect(found.alarm, `${found.owner}: its alarm loop is not armed`).not.toBeNull()
+    expect(found.alarm! - found.now).toBeLessThanOrEqual(1_000)
+  }
+  else {
+    expect(found.alarm, `${found.owner} still has an alarm set`).toBeNull()
+  }
   return found
 }
 
@@ -268,14 +282,13 @@ describe('QueueMessage leaves nothing behind without its reset', () => {
     const connectionsBefore = pg.connections
     const response = await runMessage(object, 'leak_db_query')
     expect(response.status, await response.clone().text()).toBe(200)
-    await expectNothingLeft(`queue-message/${object}`, pg.connections - connectionsBefore)
+    await expectNothingLeft(`queue-message/${object}`, { databaseConnections: pg.connections - connectionsBefore })
   })
 
   it('waits for background work and clears its own timeout timer', async () => {
     const object = freshName('message-background')
     expect((await runMessage(object, 'leak_background')).status).toBe(200)
-    const found = await expectNothingLeft(`queue-message/${object}`)
-    expect(found.alarm).toBeNull()
+    await expectNothingLeft(`queue-message/${object}`)
   })
 })
 
@@ -286,8 +299,7 @@ describe('QueueConsumer (never reset) leaves nothing behind', () => {
     const response = await runConsumer(object, 'leak_queue_empty')
     expect(response.status, await response.clone().text()).toBe(200)
     expect(await response.json()).toMatchObject({ readSucceeded: true, processedCount: 0 })
-    const found = await expectNothingLeft(`queue-consumer/${object}`, pg.connections - connectionsBefore)
-    expect(found.alarm).toBeNull()
+    await expectNothingLeft(`queue-consumer/${object}`, { databaseConnections: pg.connections - connectionsBefore })
   })
 
   it('after a batch that runs a message on its own QueueMessage', async () => {
@@ -297,8 +309,7 @@ describe('QueueConsumer (never reset) leaves nothing behind', () => {
     const response = await runConsumer(object, 'leak_queue_one')
     expect(response.status, await response.clone().text()).toBe(200)
     expect(await response.json()).toMatchObject({ readSucceeded: true, processedCount: 1, successCount: 1 })
-    const found = await expectNothingLeft(`queue-consumer/${object}`, pg.connections - connectionsBefore)
-    expect(found.alarm).toBeNull()
+    await expectNothingLeft(`queue-consumer/${object}`, { databaseConnections: pg.connections - connectionsBefore })
   })
 })
 
@@ -320,7 +331,7 @@ describe('QueueConsumer handlers that run inside it (no QueueMessage, never rese
     expect(response.status, await response.clone().text()).toBe(200)
     expect(await response.json()).toMatchObject({ readSucceeded: true, processedCount: 1, successCount: 1 })
     expect(storageCalls.length, 'the size lookup must reach storage').toBeGreaterThan(0)
-    await expectNothingLeft(`queue-consumer/${object}`, pg.connections - connectionsBefore)
+    await expectNothingLeft(`queue-consumer/${object}`, { databaseConnections: pg.connections - connectionsBefore })
   })
 
   it('a message that fails past its retry budget: archives it, alerts, and leaves nothing behind', async () => {
@@ -331,7 +342,7 @@ describe('QueueConsumer handlers that run inside it (no QueueMessage, never rese
     expect(response.status, await response.clone().text()).toBe(200)
     expect(await response.json()).toMatchObject({ readSucceeded: true, processedCount: 1, failedCount: 1, actionableFailureCount: 1 })
     expect(alertCalls).toEqual(['/webhook'])
-    await expectNothingLeft(`queue-consumer/${object}`, pg.connections - connectionsBefore)
+    await expectNothingLeft(`queue-consumer/${object}`, { databaseConnections: pg.connections - connectionsBefore })
   })
 })
 
@@ -340,9 +351,7 @@ describe('QueueDispatcher: one alarm, nothing else left between ticks', () => {
     const object = freshName('dispatcher-wake')
     expect((await call(`/queue-dispatcher/${object}/`)).status).toBe(200)
     expect((await call(`/queue-dispatcher/${object}/`)).status).toBe(200)
-    const found = await expectNothingLeft(`queue-dispatcher/${object}`)
-    expect(found.alarm).not.toBeNull()
-    expect(found.alarm! - found.now).toBeLessThanOrEqual(1_000)
+    await expectNothingLeft(`queue-dispatcher/${object}`, { alarmArmed: true })
   })
 
   it('leaves no timer, socket or request behind after a tick and its sends finish', async () => {
@@ -356,9 +365,7 @@ describe('QueueDispatcher: one alarm, nothing else left between ticks', () => {
     expect(claims).toEqual([API_SECRET])
     // Sends are fire-and-forget: wait until the two HTTP wakeups arrived.
     await expect.poll(() => dispatched.length, { timeout: 5_000 }).toBe(2)
-    const found = await expectNothingLeft(`queue-dispatcher/${object}`)
-    expect(found.alarm).not.toBeNull()
-    expect(found.alarm! - found.now).toBeLessThanOrEqual(1_000)
+    await expectNothingLeft(`queue-dispatcher/${object}`, { alarmArmed: true })
   })
 
   it('never has more than six requests in flight, however many ticks claim work', async () => {
@@ -386,7 +393,6 @@ describe('QueueDispatcher: one alarm, nothing else left between ticks', () => {
     expect((await report(`queue-dispatcher-unbound/${object}`)).alarm).not.toBeNull()
     expect((await call(`/queue-dispatcher-unbound/${object}/__alarm`, { method: 'POST' })).status).toBe(200)
     expect(claims).toEqual([])
-    const found = await expectNothingLeft(`queue-dispatcher-unbound/${object}`)
-    expect(found.alarm).toBeNull()
+    await expectNothingLeft(`queue-dispatcher-unbound/${object}`)
   })
 })
