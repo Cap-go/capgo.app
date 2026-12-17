@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(6);
+SELECT plan(10);
 
 -- Start from an empty queue and a claim throttle that allows a claim now.
 DELETE FROM public.updates_cache_purge_pending;
@@ -59,6 +59,52 @@ SELECT is(
   (SELECT last_claim_at FROM public.updates_cache_purge_state WHERE id),
   (SELECT last_claim_at FROM throttle_before),
   'a successful ack leaves the claim throttle alone'
+);
+
+-- A backlog of scheduled repeats must not hide a new assignment. Include
+-- a duplicate and a future row for the same key to check lease boundaries.
+DELETE FROM public.updates_cache_purge_pending;
+UPDATE public.updates_cache_purge_state SET last_claim_at = '-infinity' WHERE id;
+INSERT INTO public.updates_cache_purge_pending (app_id, scope, due_at, initial)
+SELECT 'repeat.' || i, 'plugin_state_snippet', now() - i * interval '1 second', false
+FROM generate_series(1, 6114) AS i;
+INSERT INTO public.updates_cache_purge_pending (app_id, scope, due_at, initial)
+VALUES
+  ('assignment', 'app', now(), true),
+  ('assignment', 'app', now(), false),
+  ('assignment', 'app', now() + interval '1 hour', false),
+  ('assignment', 'plugin_state', now(), false);
+
+CREATE TEMP TABLE priority_claim AS
+SELECT public.claim_updates_cache_purge(100) AS result;
+
+SELECT is(
+  (SELECT count(*) FROM public.updates_cache_purge_pending WHERE lease_token IS NOT NULL AND app_id = 'assignment'),
+  3::bigint,
+  'both publication and initial purge land in the first batch with all due duplicates'
+);
+SELECT is(
+  (SELECT count(*) FROM public.updates_cache_purge_pending WHERE lease_token IS NOT NULL AND scope = 'plugin_state_snippet'),
+  98::bigint,
+  'unused priority capacity goes to repeats'
+);
+SELECT is(
+  (SELECT min(app_id) FROM public.updates_cache_purge_pending WHERE lease_token IS NOT NULL AND scope = 'plugin_state_snippet'),
+  'repeat.6017',
+  'the oldest repeats are claimed first'
+);
+
+-- Even with enough fresh work to fill a batch, repeats keep moving.
+UPDATE public.updates_cache_purge_state SET last_claim_at = '-infinity' WHERE id;
+INSERT INTO public.updates_cache_purge_pending (app_id, scope, due_at, initial)
+SELECT 'new.' || i, 'app', now(), true FROM generate_series(1, 100) AS i;
+CREATE TEMP TABLE mixed_claim AS
+SELECT public.claim_updates_cache_purge(100) AS result;
+SELECT is(
+  (SELECT count(*) FROM public.updates_cache_purge_pending
+   WHERE lease_token = (SELECT (result->>'lease_token')::uuid FROM mixed_claim) AND initial),
+  50::bigint,
+  'a full priority lane leaves half the batch for older repeats'
 );
 
 SELECT * FROM finish();
