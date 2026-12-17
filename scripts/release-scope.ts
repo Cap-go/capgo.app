@@ -38,8 +38,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^scripts\/snippet\//,
     /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
     /^configs\.json$/,
-    /^deno-env\.d\.ts$/,
-    /^deno\.lock$/,
     /^icons\//,
     /^index\.html$/,
     /^internal\//,

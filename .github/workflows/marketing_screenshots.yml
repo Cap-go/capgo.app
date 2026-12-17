@@ -64,23 +64,27 @@ jobs:
       - name: Install Playwright browser
         if: steps.playwright_browser_cache.outputs.cache-hit != 'true'
         run: bunx playwright install --with-deps --only-shell chromium
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      # Our GoTrue for the local stack (scripts/local-db.ts); the layer cache keeps the Go build to a pull.
+      - name: Build GoTrue image
+        uses: docker/build-push-action@v6
         with:
-          version: 2.109.1
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
+          context: cloudflare_workers/gotrue
+          load: true
+          tags: capgo-auth:local
+          cache-from: type=gha,scope=capgo-auth
+          cache-to: type=gha,mode=max,scope=capgo-auth
       - name: Start frontend build in background
         run: nohup bun scripts/playwright-frontend-preview.ts > "${RUNNER_TEMP}/frontend.log" 2>&1 &
       # The console reads data and signs in through the API worker (/private/console/*), so
-      # start Supabase and the local Cloudflare workers together, as the Playwright e2e job does.
+      # start the local stack and the local Cloudflare workers together, as the Playwright e2e job does.
       - name: Start backend in background
         run: |
           mkdir -p .context/playwright
           nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/marketing-backend.ready \
             SKIP_SUPABASE_DB_RESET=true \
             PLAYWRIGHT_QUIESCE_SCHEDULER=true \
-            PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
             ENV=local \
             WEBAPP_URL=http://localhost:5173 \
             bun run backend:playwright" \
