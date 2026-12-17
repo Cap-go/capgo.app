@@ -13,6 +13,7 @@ import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { version } from '../utils/version.ts'
+import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
 import {
   clearOrgUserRbacRole,
   deleteAppChannelPermissionOverrides,
@@ -634,14 +635,6 @@ export async function createRoleBindingForPrincipal(
   })
 
   return { ok: true, data: binding! }
-}
-
-const PENDING_INVITATION_REASONS = new Set(['Pending invitation', 'Invited via invite_user_to_org_rbac'])
-
-// A pending invitation binding mirrors org_users.rbac_role_name, so its role only
-// changes through the invitation role update that writes both records.
-export function isPendingInvitationBinding(binding: Pick<RoleBindingRecord, 'reason'>): boolean {
-  return binding.reason !== null && PENDING_INVITATION_REASONS.has(binding.reason)
 }
 
 export async function updateRoleBindingRole(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
+import { assertRoleBindingWritten, RoleBindingConflictError, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
 
 describe('syncGroupAppBindingChanges', () => {
   it('runs grants before removals', async () => {
@@ -9,7 +9,7 @@ describe('syncGroupAppBindingChanges', () => {
       { 'app-keep': 'app_developer', 'app-new': 'app_admin' },
       {
         upsert: async (appId, roleName) => { calls.push(`upsert:${appId}:${roleName}`) },
-        remove: async (bindingId) => { calls.push(`remove:${bindingId}`) },
+        remove: async (binding) => { calls.push(`remove:${binding.id}`) },
       },
     )
     expect(calls).toEqual(['upsert:app-keep:app_developer', 'upsert:app-new:app_admin', 'remove:b-old'])
@@ -23,7 +23,7 @@ describe('syncGroupAppBindingChanges', () => {
       { 'app-new': 'test_app_transfer' },
       {
         upsert: async () => { throw refused },
-        remove: async (bindingId) => { removed.push(bindingId) },
+        remove: async (binding) => { removed.push(binding.id) },
       },
     )).rejects.toBe(refused)
     expect(removed).toEqual([])
@@ -36,9 +36,15 @@ describe('syncGroupAppBindingChanges', () => {
       { 'app-empty': '' },
       {
         upsert: async (appId) => { calls.push(`upsert:${appId}`) },
-        remove: async (bindingId) => { calls.push(`remove:${bindingId}`) },
+        remove: async (binding) => { calls.push(`remove:${binding.id}`) },
       },
     )
     expect(calls).toEqual(['remove:b-null'])
+  })
+
+  it('treats a conditional write that matched no row as a conflict', () => {
+    expect(() => assertRoleBindingWritten([])).toThrow(RoleBindingConflictError)
+    expect(() => assertRoleBindingWritten(null)).toThrow(RoleBindingConflictError)
+    expect(() => assertRoleBindingWritten([{ id: 'b-1' }])).not.toThrow()
   })
 })

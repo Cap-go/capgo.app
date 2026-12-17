@@ -18,7 +18,7 @@ import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
-import { syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
+import { assertRoleBindingWritten, RoleBindingConflictError, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -46,6 +46,7 @@ interface RoleBinding {
   id: string
   principal_type: string
   principal_id: string
+  role_id: string
   role_name: string
   scope_type: string
   app_id: string | null
@@ -395,6 +396,7 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
     principal_id: row.principal_id,
     scope_type: row.scope_type,
     app_id: row.app_id,
+    role_id: row.role_id,
     role_name: row.roles?.name || '',
   }))
 
@@ -627,6 +629,9 @@ async function saveGroup() {
   catch (error) {
     console.error('Error saving group:', error)
     toast.error(t('error-updating-group'))
+    // Show what the other operator saved, keeping this operator's selections.
+    if (error instanceof RoleBindingConflictError)
+      await reconcileRoleBindings(target, true).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
   }
   finally {
     isSubmitting.value = false
@@ -648,16 +653,30 @@ function requireRoleId(roleName: string) {
   return roleId
 }
 
-async function deleteRoleBinding(bindingId: string) {
-  const { error } = await capgo.from('role_bindings').delete().eq('id', bindingId)
+// Both writes only match the binding as it was loaded, so a concurrent change
+// by another operator surfaces as a conflict instead of being overwritten.
+async function deleteRoleBinding(binding: RoleBinding) {
+  const { data, error } = await capgo
+    .from('role_bindings')
+    .delete()
+    .eq('id', binding.id)
+    .eq('role_id', binding.role_id)
+    .select('id')
   if (error)
     throw error
+  assertRoleBindingWritten(data)
 }
 
-async function updateRoleBinding(bindingId: string, roleId: string) {
-  const { error } = await capgo.from('role_bindings').update({ role_id: roleId }).eq('id', bindingId)
+async function updateRoleBinding(binding: RoleBinding, roleId: string) {
+  const { data, error } = await capgo
+    .from('role_bindings')
+    .update({ role_id: roleId })
+    .eq('id', binding.id)
+    .eq('role_id', binding.role_id)
+    .select('id')
   if (error)
     throw error
+  assertRoleBindingWritten(data)
 }
 
 async function insertGroupRoleBinding(target: SaveTarget, roleId: string, scopeType: 'org' | 'app', appId: string | null) {
@@ -680,7 +699,7 @@ async function insertGroupRoleBinding(target: SaveTarget, roleId: string, scopeT
 async function saveGroupOrgRole(target: SaveTarget, existing: RoleBinding | undefined, targetRoleName: string) {
   if (!targetRoleName) {
     if (existing)
-      await deleteRoleBinding(existing.id)
+      await deleteRoleBinding(existing)
     return
   }
 
@@ -689,7 +708,7 @@ async function saveGroupOrgRole(target: SaveTarget, existing: RoleBinding | unde
 
   const roleId = requireRoleId(targetRoleName)
   if (existing) {
-    await updateRoleBinding(existing.id, roleId)
+    await updateRoleBinding(existing, roleId)
     return
   }
 
@@ -708,7 +727,7 @@ async function upsertGroupAppBinding(target: SaveTarget, existing: readonly Role
   }
 
   if (existingBinding.role_name !== roleName)
-    await updateRoleBinding(existingBinding.id, roleId)
+    await updateRoleBinding(existingBinding, roleId)
 }
 
 async function syncAppBindings(target: SaveTarget, existing: readonly RoleBinding[], pending: Readonly<Record<string, string>>) {

@@ -3,9 +3,26 @@ export interface GroupAppBindingRow {
   app_id: string | null
 }
 
-export interface GroupAppBindingOps {
+export interface GroupAppBindingOps<T extends GroupAppBindingRow = GroupAppBindingRow> {
   upsert: (appId: string, roleName: string) => Promise<void>
-  remove: (bindingId: string) => Promise<void>
+  remove: (binding: T) => Promise<void>
+}
+
+/**
+ * A role binding write that matched no row: another operator changed or removed
+ * the binding after this page loaded it. The caller reloads instead of reporting
+ * a save that did not happen.
+ */
+export class RoleBindingConflictError extends Error {
+  constructor() {
+    super('Role binding changed since it was loaded')
+    this.name = 'RoleBindingConflictError'
+  }
+}
+
+export function assertRoleBindingWritten(rows: readonly unknown[] | null | undefined): void {
+  if (!rows?.length)
+    throw new RoleBindingConflictError()
 }
 
 /**
@@ -15,10 +32,10 @@ export interface GroupAppBindingOps {
  * already revoked. Removals only target apps that are no longer pending, so the
  * two steps never touch the same binding.
  */
-export async function syncGroupAppBindingChanges(
-  existing: readonly GroupAppBindingRow[],
+export async function syncGroupAppBindingChanges<T extends GroupAppBindingRow>(
+  existing: readonly T[],
   pending: Readonly<Record<string, string>>,
-  ops: GroupAppBindingOps,
+  ops: GroupAppBindingOps<T>,
 ): Promise<void> {
   for (const [appId, roleName] of Object.entries(pending)) {
     if (roleName)
@@ -26,6 +43,6 @@ export async function syncGroupAppBindingChanges(
   }
   for (const binding of existing) {
     if (!binding.app_id || !(binding.app_id in pending))
-      await ops.remove(binding.id)
+      await ops.remove(binding)
   }
 }
