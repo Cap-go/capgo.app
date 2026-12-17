@@ -83,6 +83,8 @@ describe('logMetadataPreview', () => {
       const actual = logMetadataPreview(metadata)
       const inputs = stringify.mock.calls.map(([value]) => value)
       expect(actual).toBe(expected)
+      // One key and one chunk. Literal spaces collapse, so only that case needs a second chunk.
+      expect(inputs.length).toBeLessThanOrEqual(space === ' ' ? 3 : 2)
       expect(inputs.every(value => typeof value === 'string' && value.length <= 161)).toBe(true)
     }
     finally {
