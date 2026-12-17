@@ -163,18 +163,18 @@ function closePicker() {
   nextTick(() => target?.focus())
 }
 
-// The inline calendar focuses a time control on mount. Keep the preset
-// selected by the user while the calendar chunk was in flight.
+// The inline calendar focuses a time control on mount. Preserve the user’s
+// latest focus target even if they tabbed outside while the chunk loaded.
 let focusBeforeCalendar: HTMLElement | null = null
 function rememberPickerFocus() {
   const active = document.activeElement
-  focusBeforeCalendar = active instanceof HTMLElement && popoverRef.value?.contains(active) ? active : null
+  focusBeforeCalendar = active instanceof HTMLElement && active !== document.body ? active : null
 }
 
 async function onCalendarMounted() {
   await nextTick()
   updatePopoverPosition()
-  if (focusBeforeCalendar?.isConnected && document.activeElement?.closest('.date-range-calendar'))
+  if (focusBeforeCalendar?.isConnected && popoverRef.value?.querySelector('.date-range-calendar')?.contains(document.activeElement))
     focusBeforeCalendar.focus({ preventScroll: true })
   focusBeforeCalendar = null
 }
