@@ -79,7 +79,14 @@ export const CLOUDFLARE_API_URL = env.CLOUDFLARE_API_URL ?? 'http://127.0.0.1:87
 export const CLOUDFLARE_PLUGIN_URL = env.CLOUDFLARE_PLUGIN_URL ?? 'http://127.0.0.1:8788'
 export const CLOUDFLARE_FILES_URL = env.CLOUDFLARE_FILES_URL ?? 'http://127.0.0.1:8789'
 
-const LOCAL_STACK_KEYS = ['SUPABASE_URL', 'SUPABASE_DB_URL', 'DB_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_KEY'] as const
+// Names that mean the same value. A value supplied under any name of a group wins for the
+// whole group; the local stack only fills a group nobody supplied.
+const LOCAL_STACK_ALIASES = [
+  ['SUPABASE_URL'],
+  ['SUPABASE_DB_URL', 'DB_URL'],
+  ['SUPABASE_ANON_KEY'],
+  ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_KEY', 'SERVICE_ROLE_KEY'],
+] as const
 
 // Missing stack variables come from this worktree's local stack (`bun run db:up -- --auth`,
 // scripts/local-stack-env.ts). Nothing is started here: start the stack before the tests.
@@ -87,8 +94,11 @@ function hydrateLocalStackEnv(): void {
   try {
     const cfg = getLocalDbConfig()
     const stack = localStackEnv(localDbUrl(cfg), cfg.authPort)
-    for (const key of LOCAL_STACK_KEYS)
-      env[key] ??= stack[key]
+    for (const names of LOCAL_STACK_ALIASES) {
+      const value = names.map(name => env[name]).find(supplied => supplied !== undefined) ?? stack[names[0]]
+      for (const name of names)
+        env[name] ??= value
+    }
   }
   catch {
     // Outside a git checkout: keep the environment as it is.
