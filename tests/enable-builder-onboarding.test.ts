@@ -13,15 +13,18 @@ const admin = createClient(env.SUPABASE_URL!, env.SUPABASE_SERVICE_KEY!, options
 const owner = createClient(env.SUPABASE_URL!, env.SUPABASE_ANON_KEY!, options)
 const outsider = createClient(env.SUPABASE_URL!, env.SUPABASE_ANON_KEY!, options)
 const anonymous = createClient(env.SUPABASE_URL!, env.SUPABASE_ANON_KEY!, options)
-// The local stack: JWTs verify against its GoTrue only under a *-local ENV_NAME.
-const LOCAL_APP_ENV = { ENV_NAME: 'capgo_api-local', SUPABASE_URL: env.SUPABASE_URL!, SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY!, SUPABASE_DB_URL: POSTGRES_URL }
 const orgId = randomUUID()
 const users: string[] = []
 const apps: string[] = []
 const at = '2026-10-19T10:00:00.000Z'
 const otaSteps = { login_cli_mcp: { status: 'done', at, source: 'cli' }, add_channel: { status: 'skipped', at } }
 
+// The in-process app reads process.env (Hono's env() under Node), and JWTs only
+// verify against the local stack's GoTrue under a *-local ENV_NAME.
+const previousEnvName = env.ENV_NAME
+
 beforeAll(async () => {
+  env.ENV_NAME = 'capgo_api-local'
   for (const client of [owner, outsider]) {
     const email = `builder-activation-${randomUUID()}@example.com`
     const password = 'builder-activation-test-password'
@@ -35,6 +38,10 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  if (previousEnvName === undefined)
+    delete env.ENV_NAME
+  else
+    env.ENV_NAME = previousEnvName
   if (apps.length)
     await admin.from('apps').delete().in('app_id', apps)
   await admin.from('orgs').delete().eq('id', orgId)
@@ -60,7 +67,7 @@ async function requestActivation(appId: string, client = owner, method = 'POST',
   return app.request(`http://local/${encodeURIComponent(appId)}/onboarding/${path}`, {
     method,
     headers: session ? { Authorization: `Bearer ${session.access_token}` } : {},
-  }, LOCAL_APP_ENV)
+  }, { SUPABASE_URL: env.SUPABASE_URL!, SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY!, SUPABASE_DB_URL: POSTGRES_URL })
 }
 
 async function activate(appId: string) {
@@ -199,7 +206,7 @@ describe('explicit OTA checklist activation', () => {
     const progress = await app.request(`http://local/${appId}`, {
       method: 'PUT', headers: { Authorization: `Bearer ${session!.access_token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ onboarding: { source: 'cli', steps: { add_code: { status: 'done' } } } }),
-    }, LOCAL_APP_ENV)
+    }, { SUPABASE_URL: env.SUPABASE_URL!, SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY!, SUPABASE_DB_URL: POSTGRES_URL })
     expect(progress.status).toBe(200)
     const after = (await admin.from('apps').select('onboarding').eq('app_id', appId).single()).data!.onboarding as any
     expect(after.setup.steps.ota.add_code.status).toBe('done')
