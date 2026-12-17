@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { localStackEnv } from './local-stack-env'
 import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
 
 /**
@@ -13,7 +12,7 @@ import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
  *   bun run db:provision  bootstrap, apply pending migrations, seed a fresh database
  *   bun run db:test       run the pgTAP tests in supabase/tests
  *   bun run db:url        print the connection URL
- *   bun run db:env        print the test/Worker environment (SUPABASE_URL, keys, DB URLs)
+ *   bun run db:env        print the test/Worker environment (scripts/local-stack-env.ts)
  *   bun run db:with-env -- <command...>  run a command with that environment
  *   bun run db:down       stop the containers and delete their data
  *
@@ -227,15 +226,21 @@ export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string, migrat
   return { history, applied: migrate ? pending.length : 0, total: migrations.length }
 }
 
-function composeEnv(cfg: LocalDbConfig): NodeJS.ProcessEnv {
-  return { ...process.env, CAPGO_LOCAL_DB_PORT: String(cfg.port), CAPGO_LOCAL_AUTH_PORT: String(cfg.authPort) }
+function composeEnv(cfg: LocalDbConfig, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return { ...process.env, CAPGO_LOCAL_DB_PORT: String(cfg.port), CAPGO_LOCAL_AUTH_PORT: String(cfg.authPort), ...extra }
+}
+
+/** GOTRUE_JWT_KEYS for local GoTrue: a fresh ES256 signing key, like production's (never committed). */
+export function localSigningKeys(): string {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  return JSON.stringify([{ ...privateKey.export({ format: 'jwk' }), kid: randomUUID(), use: 'sig', key_ops: ['sign', 'verify'], alg: 'ES256' }])
 }
 
 /** `docker compose` for this worktree's project. `inherit` streams output to the terminal. */
-function compose(cfg: LocalDbConfig, args: string[], options: { input?: string, inherit?: boolean } = {}) {
+function compose(cfg: LocalDbConfig, args: string[], options: { input?: string, inherit?: boolean, env?: Record<string, string> } = {}) {
   return spawnSync('docker', ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'supabase/local-db.compose.yml'), ...args], {
     cwd: cfg.repoRoot,
-    env: composeEnv(cfg),
+    env: composeEnv(cfg, options.env),
     input: options.input,
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
@@ -269,34 +274,20 @@ function isRunning(cfg: LocalDbConfig): boolean {
 // GoTrue runs its own migrations on `auth` when it starts, so it has to start before
 // db:provision: bootstrap.sql then finds GoTrue's tables instead of creating stand-ins.
 function up(cfg: LocalDbConfig, withAuth: boolean): number {
-  const res = compose(cfg, [...(withAuth ? ['--profile', 'auth'] : []), 'up', '-d', '--wait'], { inherit: true })
+  const res = withAuth
+    ? compose(cfg, ['--profile', 'auth', 'up', '-d', '--wait'], { inherit: true, env: { CAPGO_LOCAL_GOTRUE_JWT_KEYS: localSigningKeys() } })
+    : compose(cfg, ['up', '-d', '--wait'], { inherit: true })
   if (res.status !== 0)
     return res.status ?? 1
   console.log(`Local Postgres is up: ${localDbUrl(cfg)}`)
   if (withAuth)
-    console.log(`GoTrue is up: ${localStackEnv(localDbUrl(cfg), cfg.authPort).SUPABASE_URL}/auth/v1`)
+    console.log(`GoTrue is up: http://127.0.0.1:${cfg.authPort}/auth/v1`)
   console.log('Next: bun run db:provision')
   return 0
 }
 
 function down(cfg: LocalDbConfig): number {
   return compose(cfg, ['--profile', 'auth', 'down', '-v', '--remove-orphans'], { inherit: true }).status ?? 1
-}
-
-function withEnv(cfg: LocalDbConfig, command: string[]): number {
-  if (command.length === 0) {
-    console.error('Usage: bun scripts/local-db.ts with-env <command...>')
-    return 2
-  }
-  const res = spawnSync(command[0], command.slice(1), {
-    stdio: 'inherit',
-    env: { ...process.env, ...localStackEnv(localDbUrl(cfg), cfg.authPort) },
-  })
-  if (res.error) {
-    console.error(`${command[0]}: ${res.error.message}`)
-    return 1
-  }
-  return res.status ?? 1
 }
 
 function provision(cfg: LocalDbConfig): number {
@@ -505,7 +496,7 @@ function lint(cfg: LocalDbConfig): number {
   return 0
 }
 
-const USAGE = 'Usage: bun scripts/local-db.ts <up [--auth]|provision|test|lint|url|env|with-env <command...>|down>'
+const USAGE = 'Usage: bun scripts/local-db.ts <up [--auth]|provision|test|lint|url|down>'
 
 function main(): number {
   try {
@@ -522,12 +513,6 @@ function main(): number {
       case 'url':
         console.log(localDbUrl(cfg))
         return 0
-      case 'env':
-        for (const [key, value] of Object.entries(localStackEnv(localDbUrl(cfg), cfg.authPort)))
-          console.log(`${key}=${value}`)
-        return 0
-      case 'with-env':
-        return withEnv(cfg, process.argv.slice(3))
       case 'down':
         return down(cfg)
       default:
