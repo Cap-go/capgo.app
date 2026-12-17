@@ -25,10 +25,13 @@ async function flush() {
     await nextTick()
 }
 
-async function mountStats(useBillingPeriod: boolean, variant: 'full' | 'chart') {
+async function mountStats(useBillingPeriod: boolean, variant: 'full' | 'chart', onSummary?: (data: unknown) => void) {
   const props = reactive({ appId: 'com.example.test', usageKind: 'native', useBillingPeriod, variant, reloadTrigger: 0, onNativeUsage: vi.fn() })
   // Exercise the real load watchers without rendering Chart.js.
-  const component = { ...DevicesStats, render: () => null }
+  const component = { ...DevicesStats, render: (_ctx: unknown, _cache: unknown, _props: unknown, setup: { rawThirtyDayChartData: unknown }) => {
+    onSummary?.(setup.rawThirtyDayChartData)
+    return null
+  } }
   mounted = createApp({ render: () => h(component, props) })
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }))
   mounted.mount(document.createElement('div'))
@@ -50,6 +53,25 @@ describe('native chart loading', () => {
     props.variant = 'full'
     await flush()
     expect(mocks.chart).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['success', 'failure'])('keeps the newer KPI summary after a late %s', async (outcome) => {
+    const rendered = vi.fn()
+    const props = await mountStats(false, 'chart', rendered)
+    const older = Promise.withResolvers<unknown>()
+    const newer = { labels: ['new'], datasets: [] }
+    mocks.chart.mockReturnValueOnce(older.promise).mockResolvedValueOnce(newer)
+    for (const variant of ['full', 'chart', 'full'] as const) {
+      props.variant = variant
+      await flush()
+    }
+    expect(rendered).toHaveBeenLastCalledWith(newer)
+    if (outcome === 'failure')
+      older.reject(new Error('stale summary'))
+    else
+      older.resolve({ labels: ['old'], datasets: [] })
+    await flush()
+    expect(rendered).toHaveBeenLastCalledWith(newer)
   })
 
   it('forces a deferred summary refresh once when the KPI tiles return', async () => {

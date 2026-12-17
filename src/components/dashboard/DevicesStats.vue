@@ -837,12 +837,11 @@ async function loadThirtyDaySummary(loadToken: number, loadAppId?: string) {
   }
 
   const summaryToken = ++thirtyDaySummaryRequestToken
+  const isCurrent = () => summaryToken === thirtyDaySummaryRequestToken && loadToken === requestToken && expectedAppId === activeAppId.value
   isFetchingThirtyDaySummary.value = true
   try {
     const data = await useChartData(capgo, expectedAppId, startDate, endDate, 'native', { forceRefetch })
-    if (loadToken !== requestToken)
-      return
-    if (expectedAppId !== activeAppId.value)
+    if (!isCurrent())
       return
     rawThirtyDayChartData.value = data
     if (data) {
@@ -851,11 +850,9 @@ async function loadThirtyDaySummary(loadToken: number, loadAppId?: string) {
     }
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('[DevicesStats] Error fetching 30-day native summary:', error)
-    if (loadToken !== requestToken)
-      return
-    if (expectedAppId !== activeAppId.value)
-      return
     rawThirtyDayChartData.value = null
   }
   finally {
