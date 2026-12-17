@@ -2348,7 +2348,8 @@ getKeys()
               {{ revealedApiKeyCopied ? t('copied') : t('click-to-copy') }}
             </span>
           </span>
-          <code class="mt-3 block break-all font-mono text-base text-slate-900 dark:text-white">{{ revealedApiKey }}</code>
+          <!-- Buttons are unselectable app-wide; keep the key selectable in case clipboard access is denied. -->
+          <code class="mt-3 block select-all break-all font-mono text-base text-slate-900 [-webkit-touch-callout:default] dark:text-white">{{ revealedApiKey }}</code>
         </button>
       </Teleport>
 
