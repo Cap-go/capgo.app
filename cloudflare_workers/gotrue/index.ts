@@ -21,8 +21,9 @@ export class GoTrue extends Container<Env> {
   }
 }
 
-// No route and no workers.dev URL: only the API Worker's service binding
-// (console auth relay, admin calls with the service key) reaches this handler.
+// No route and no workers.dev URL: only service bindings reach this handler,
+// from the API Worker (console auth relay, admin calls with the service key)
+// and the files and MCP Workers (JWT verification).
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const toGoTrue = async () => {

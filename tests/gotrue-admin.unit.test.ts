@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { gotrueAdmin, GotrueAdminError } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
+import { gotrueAdmin, GotrueAdminError, gotrueFetch } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 
 const ENV: Record<string, string> = { SUPABASE_URL: 'https://project.supabase.co/', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }
 const USER_ID = '11111111-1111-4111-8111-111111111111'
@@ -28,7 +28,10 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   fetchMock.mockReset()
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  delete ENV.ENV_NAME
+})
 
 describe('gotrueAdmin requests', () => {
   it('calls hosted Supabase Auth with the same headers as supabase-js', async () => {
@@ -55,6 +58,24 @@ describe('gotrueAdmin requests', () => {
     const call = lastCall(bindingFetch)
     expect(call.url).toBe(`https://gotrue/admin/users/${USER_ID}`)
     expect(call.headers.get('authorization')).toBe('Bearer sb_secret_test')
+  })
+
+  it('fails on a prod Worker without the GOTRUE binding instead of calling hosted Supabase Auth', async () => {
+    ENV.ENV_NAME = 'capgo_files-prod'
+    const { data, error } = await gotrueAdmin(context()).getUserById(USER_ID)
+    expect(data.user).toBeNull()
+    expect(error).toMatchObject({ status: 0, message: 'GOTRUE binding missing on capgo_files-prod' })
+    await expect(gotrueFetch(context(), '.well-known/jwks.json')).rejects.toThrow('GOTRUE binding missing on capgo_files-prod')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('uses the environment\'s own Supabase Auth outside prod (preprod, alpha, local)', async () => {
+    for (const envName of ['capgo_api-preprod', 'capgo_api-alpha', 'capgo_api-local']) {
+      ENV.ENV_NAME = envName
+      fetchMock.mockResolvedValueOnce(json({ keys: [] }))
+      await gotrueFetch(context(), '.well-known/jwks.json', {})
+      expect(lastCall().url).toBe('https://project.supabase.co/auth/v1/.well-known/jwks.json')
+    }
   })
 
   it('sends createUser, updateUserById and deleteUser like supabase-js', async () => {
