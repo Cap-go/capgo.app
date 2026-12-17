@@ -42,7 +42,7 @@ const selectedByName = (name: string) => filters.length === 0 || filters.some(fi
 const HIDE_CHROME_CSS = `
   #__vue-devtools-container__, [id^="vue-devtools"], vite-error-overlay { display: none !important; }
   *, *::before, *::after { caret-color: transparent !important; }
-  [data-sonner-toaster], [data-test="getting-started-nav"], [data-test="section-intro"] { display: none !important; }
+  [data-sonner-toaster], [data-test="getting-started-nav"], [data-test="section-intro"], [data-test="assistant-root"] { display: none !important; }
 `
 
 async function seed() {

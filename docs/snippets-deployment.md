@@ -58,12 +58,15 @@ key (`service_role`). Two layers enforce it:
   API key in `capgkey` and no separate user bearer) go to
   `https://api.capgo.app/private/legacy_cli/rest/v1/...`. Anything else gets a
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
-- On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, PostgREST's
+- On the raw Supabase project host (`<project-ref>.supabase.co`), PostgREST's
   `db_pre_request` is `public.postgrest_pre_request()` (migration
   `20261204035438_close_public_postgrest.sql`), which refuses `anon` and
-  `authenticated` with the same 403. The production release turns it on with
-  `scripts/close-public-postgrest.sh`, in the `deploy_snippets` job right after
-  the snippet deploy, so old CLIs are already routed to the API. Self-hosted
+  `authenticated` with the same 403. It was turned on with
+  `scripts/close-public-postgrest.sh` (release 31.1.12, 2026-12-16); the setting
+  stays on the `authenticator` role. The release no longer runs the script: since
+  the switch to PlanetScale, `DATABASE_URL_PROD` is not the database behind hosted
+  PostgREST. Run the script by hand against the Supabase database if the
+  setting is ever reset. Self-hosted
   installs only get the function, not the setting: they have no snippet in front
   of PostgREST.
 
@@ -84,7 +87,7 @@ If an internal caller turns out to use a public key, give it the secret key
 two layers fail separately, so recovery differs:
 
 - Raw Supabase host: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`
-  reopens PostgREST there until the next production release sets it again.
+  reopens PostgREST there until `scripts/close-public-postgrest.sh` is run again.
 - `sb.capgo.app`: the snippet answers 403 before Supabase sees the request, so
   the database rollback does not help. Move the caller to the secret key, or to
   the raw host while the database layer is rolled back; never widen the

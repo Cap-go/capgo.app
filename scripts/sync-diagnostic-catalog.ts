@@ -7,7 +7,7 @@ if (!website)
   throw new Error('Pass the absolute path to a Cap-go/website checkout')
 const source = await readFile(`${website}/apps/docs/src/content/docs/docs/plugins/updater/debugging.mdx`, 'utf8')
 const normal = new Set(['ping', 'get', 'set', 'reset', 'delete', 'noNew', 'download_complete', 'download_manifest_start', 'download_manifest_complete', 'download_zip_start', 'download_zip_complete', 'app_moved_to_background', 'app_moved_to_foreground', 'os_version_changed', 'native_app_version_changed', 'getChannel', 'setChannel', 'uninstall', 'set_next', 'app_launch_start', 'app_launch_ready', 'webview_dom_content_loaded', 'webview_page_loaded', 'app_nav'])
-const policy = new Set(['provider_infrastructure_request_blocked', 'InvalidIp', 'cannotUpdateViaPrivateChannel', 'customIdBlocked', 'channelPaused'])
+const policy = new Set(['InvalidIp', 'cannotUpdateViaPrivateChannel', 'customIdBlocked', 'channelPaused'])
 const clean = (text: string) => text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replaceAll('`', '').trim()
 const entries = [...source.matchAll(/^### `([^`]+)`\n([\s\S]*?)(?=^### |^## |$(?![\s\S]))/gm)].flatMap((match) => {
   const code = match[1]

@@ -3,7 +3,7 @@
 import type { App, FunctionalComponent } from 'vue'
 import type { Router } from 'vue-router'
 import type { Tab, TableColumn } from '../src/components/comp_def'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, shallowRef } from 'vue'
 import { createI18n } from 'vue-i18n'
 import DropdownProfile from '../src/components/dashboard/DropdownProfile.vue'
@@ -337,6 +337,45 @@ describe('router navigation anchor rendering', () => {
     expect(slotLink.getAttribute('href')).toBe('/app/com.demo.app/bundle/2')
     expect(slotLink.parentElement?.getAttribute('style')).toContain('margin-left: auto')
     expect(slotLink.querySelector('[data-test="start-btn"]')).toBeNull()
+  })
+
+  it.each([{ name: 'DataTable', component: DataTable }, { name: 'TableLog', component: TableLog }])('keeps search edits independent of cell rendering in $name', async ({ component }) => {
+    const originalUrl = window.location.href
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+      window.history.replaceState(window.history.state, '', originalUrl)
+    })
+    const onSearch = vi.fn()
+    const displayFunction = vi.fn((row: { value: string }) => row.value)
+    const rows = ref([{ value: 'before' }])
+    const root = mountComponent(component, {
+      appId: 'com.demo.app',
+      currentPage: 1,
+      total: 1,
+      autoReload: false,
+      searchPlaceholder: 'Find rows',
+      'onUpdate:search': onSearch,
+      columns: [{ label: 'Value', key: 'value', mobile: true, displayFunction }],
+      elementList: rows.value,
+    })
+    await nextTick()
+    expect(root.querySelector('tbody')?.textContent).toContain('before')
+    expect(displayFunction).toHaveBeenCalled()
+    displayFunction.mockClear()
+    const input = root.querySelector<HTMLInputElement>('input[placeholder="Find rows"]')!
+    input.value = 'query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(displayFunction).not.toHaveBeenCalled()
+
+    rows.value[0]!.value = 'after'
+    await nextTick()
+    expect(root.querySelector('tbody')?.textContent).toContain('after')
+    expect(input.value).toBe('query')
+    expect(onSearch).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(onSearch).toHaveBeenCalledExactlyOnceWith('query')
   })
 
   it('renders DataTable addTo, column.to, and action.to as native links', () => {
