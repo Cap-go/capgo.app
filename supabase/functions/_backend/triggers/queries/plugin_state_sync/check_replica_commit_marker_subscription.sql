@@ -1,4 +1,4 @@
-SELECT committed_at >= :requiredCommitAt::timestamptz AND EXISTS (
+SELECT committed_at >= :requiredCommitAt::timestamptz AND (pg_catalog.pg_is_in_recovery() OR EXISTS (
   SELECT 1 FROM pg_catalog.pg_subscription_rel marker_rel
   WHERE marker_rel.srrelid = 'public.read_replica_commit_marker'::regclass AND marker_rel.srsubstate = 'r'
     AND (SELECT count(*) FROM pg_catalog.pg_subscription_rel source_rel
@@ -8,6 +8,6 @@ SELECT committed_at >= :requiredCommitAt::timestamptz AND EXISTS (
         AND source_schema.nspname = 'public'
         AND source_table.relname = ANY (ARRAY['apps', 'orgs', 'stripe_info', 'channels', 'channel_devices',
           'app_versions', 'version_files', 'delta_files', 'delta_sessions', 'read_replica_commit_marker']::text[])) = 10
-) AS ready
+)) AS ready
 FROM public.read_replica_commit_marker
 WHERE id = 1

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import process, { env } from 'node:process'
 import { getPlaywrightStripeApiBaseUrl } from './playwright-stripe'
@@ -9,10 +9,6 @@ const repoRoot = process.cwd()
 // Extra worker env for E2E (Stripe emulator, web app URL), appended last by
 // scripts/start-cloudflare-workers.sh so it overrides cloudflare_workers/.env.local.
 const generatedEnvPath = resolve(repoRoot, '.context/playwright/cloudflare-workers.playwright.env')
-// Env of the one Supabase Edge Function left (`triggers`), which serves the non-queue
-// wakeups the API worker does not take itself: supabase/functions/.env plus the same overrides.
-const sourceTriggersEnvPath = resolve(repoRoot, 'supabase/functions/.env')
-const generatedTriggersEnvPath = resolve(repoRoot, '.context/playwright/supabase-triggers.playwright.env')
 const workerPortOffset = Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')
 const apiWorkerUrl = `http://127.0.0.1:${8787 + workerPortOffset}`
 
@@ -32,19 +28,6 @@ const overriddenEnv = [
   ['STRIPE_WEBHOOK_SECRET_US', env.STRIPE_WEBHOOK_SECRET_US || env.STRIPE_WEBHOOK_SECRET || 'testsecret'],
   ['WEBAPP_URL', webAppUrl],
 ] as const
-
-function upsertEnvValue(content: string, key: string, value: string): string {
-  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const matcher = new RegExp(`^${escapedKey}=.*$`, 'm')
-  const line = `${key}=${value}`
-
-  if (matcher.test(content))
-    return content.replace(matcher, line)
-
-  return content.endsWith('\n') || content.length === 0
-    ? `${content}${line}\n`
-    : `${content}\n${line}\n`
-}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -67,13 +50,11 @@ function stopSupabase() {
 }
 
 function stopExistingPlaywrightBackend() {
-  for (const marker of ['cloudflare-workers.playwright.env', 'supabase-triggers.playwright.env']) {
-    spawnSync('pkill', ['-f', marker], {
-      cwd: repoRoot,
-      stdio: 'ignore',
-      env: process.env,
-    })
-  }
+  spawnSync('pkill', ['-f', 'cloudflare-workers.playwright.env'], {
+    cwd: repoRoot,
+    stdio: 'ignore',
+    env: process.env,
+  })
 }
 
 async function resetSupabaseDb() {
@@ -140,13 +121,9 @@ function quiesceTestScheduler() {
 async function waitForBackendReady(timeoutMs: number) {
   // The console's first paint goes through /private/config and the console
   // query routes, so warm them too instead of only the `ok` probe.
-  const supabaseApiUrl = getSupabaseStatus()?.API_URL
-  if (!supabaseApiUrl)
-    throw new Error('Supabase API URL is unknown: cannot wait for the triggers function')
   const targetUrls = [
     `${apiWorkerUrl}/ok`,
     `${apiWorkerUrl}/private/config`,
-    `${supabaseApiUrl.replace(/\/$/, '')}/functions/v1/triggers/health`,
   ]
   const startedAt = Date.now()
 
@@ -158,7 +135,7 @@ async function waitForBackendReady(timeoutMs: number) {
         ready = response.ok
       }
       catch {
-        // Keep polling until wrangler and the edge runtime serve requests.
+        // Keep polling until wrangler serves requests.
       }
       if (!ready)
         await sleep(1000)
@@ -189,18 +166,8 @@ async function stopChildProcess(child: ReturnType<typeof spawn>, signal: NodeJS.
 
 const envFileContent = overriddenEnv.map(([key, value]) => `${key}=${value}\n`).join('')
 
-let triggersEnvContent = existsSync(sourceTriggersEnvPath) ? readFileSync(sourceTriggersEnvPath, 'utf8') : ''
-for (const [key, value] of overriddenEnv) {
-  // The edge runtime runs in Docker, where the host's loopback Stripe emulator is host.docker.internal.
-  const triggersValue = key === 'STRIPE_API_BASE_URL'
-    ? value.replace(/^http:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/, 'http://host.docker.internal')
-    : value
-  triggersEnvContent = upsertEnvValue(triggersEnvContent, key, triggersValue)
-}
-
 mkdirSync(dirname(generatedEnvPath), { recursive: true })
 writeFileSync(generatedEnvPath, envFileContent)
-writeFileSync(generatedTriggersEnvPath, triggersEnvContent)
 
 stopExistingPlaywrightBackend()
 await ensureSupabaseStarted()
@@ -219,11 +186,6 @@ const children = [
     cwd: repoRoot,
     stdio: 'inherit',
     env: { ...process.env, CLOUDFLARE_WORKERS_EXTRA_ENV_FILE: generatedEnvPath },
-  }),
-  spawn('bun', ['scripts/supabase-worktree.ts', 'functions', 'serve', '--env-file', generatedTriggersEnvPath], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-    env: process.env,
   }),
 ]
 

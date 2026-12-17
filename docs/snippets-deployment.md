@@ -46,6 +46,51 @@ live and only set the rule's name and expression. A new snippet without a
 catalog rule, or a live snippet missing from the catalog, still stops the
 deployment before any write.
 
+## Edge Functions redirected to Cloudflare Workers
+
+Capgo Cloud no longer deploys Supabase Edge Functions. On `sb.capgo.app`,
+`legacy_cli_manifest_warning` takes every `/functions/v1/*` request and forwards
+it to the matching Cloudflare Worker (mirroring `selfhost/capgo-proxy/Caddyfile`):
+
+- `/updates`, `/stats`, `/channel_self`, and `/updates_debug` (rewritten to
+  `/updates`) go to `plugin.capgo.app`.
+- `/files`, `/private/files`, and `/private/download_link` go to
+  `files.capgo.app`.
+- `/private/upload_link` answers `410` (`legacy_cli_unsupported`).
+- Every other `/functions/v1/*` path (including `/triggers/*`, `/bundle`,
+  `/channel`, `/private/*`, `/ok`) goes to `api.capgo.app`.
+
+The Worker returns JSON for `GET /triggers/health`. The snippet translates
+a healthy response to plain-text `OK` for `GET /functions/v1/triggers/health`
+and passes failures through unchanged.
+
+### Verify regional plugin routing after deployment
+
+From a non-EU region, use a test app eligible for that region to compare
+equivalent update checks at `sb.capgo.app/functions/v1/updates` and
+`plugin.capgo.app/updates`. Use requests that reach the origin and confirm
+in regional Worker logs which Worker handled each request. A successful
+response alone cannot establish that the forwarded request went through
+the load balancer. Investigate any mismatch before retiring the legacy route.
+
+### Retiring the preprod triggers function
+
+Preprod has a separate deployment and receives no traffic from the production
+snippet. Before retiring its Edge Function, run `bun run deploy:cloudflare:api:preprod`
+and confirm the deployed Worker has `QUEUE_DO_ROUTING=on`. Trace both
+`updates_cache_purge` and `plugin_state_sync` from the preprod dispatcher through
+`API_SELF` to successful handler completion. Verify the cache was purged and
+the updated plugin state propagated. Keep the preprod function in place until
+both paths are verified. Record the verified Worker version as a recovery target.
+
+After retirement, roll back only to a version that routes both wakeups through
+`API_SELF` with `QUEUE_DO_ROUTING=on`. If an older version is required, restore
+and verify the preprod Edge receiver at the outbox URLs before switching.
+If a rollback has already interrupted delivery, restore the verified Worker,
+check dispatcher logs for failed sends and trigger fresh purge and state-sync
+wakeups for affected apps. Claimed requests are not automatically retried.
+Repeat both checks above before declaring recovery complete.
+
 ## PostgREST is closed to the public
 
 Hosted PostgREST answers only our own services, which call it with the secret
@@ -58,12 +103,15 @@ key (`service_role`). Two layers enforce it:
   API key in `capgkey` and no separate user bearer) go to
   `https://api.capgo.app/private/legacy_cli/rest/v1/...`. Anything else gets a
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
-- On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, PostgREST's
+- On the raw Supabase project host (`<project-ref>.supabase.co`), PostgREST's
   `db_pre_request` is `public.postgrest_pre_request()` (migration
   `20261204035438_close_public_postgrest.sql`), which refuses `anon` and
-  `authenticated` with the same 403. The production release turns it on with
-  `scripts/close-public-postgrest.sh`, in the `deploy_snippets` job right after
-  the snippet deploy, so old CLIs are already routed to the API. Self-hosted
+  `authenticated` with the same 403. It was turned on with
+  `scripts/close-public-postgrest.sh` (release 31.1.12, 2026-12-16); the setting
+  stays on the `authenticator` role. The release no longer runs the script: since
+  the switch to PlanetScale, `DATABASE_URL_PROD` is not the database behind hosted
+  PostgREST. Run the script by hand against the Supabase database if the
+  setting is ever reset. Self-hosted
   installs only get the function, not the setting: they have no snippet in front
   of PostgREST.
 
@@ -84,7 +132,7 @@ If an internal caller turns out to use a public key, give it the secret key
 two layers fail separately, so recovery differs:
 
 - Raw Supabase host: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`
-  reopens PostgREST there until the next production release sets it again.
+  reopens PostgREST there until `scripts/close-public-postgrest.sh` is run again.
 - `sb.capgo.app`: the snippet answers 403 before Supabase sees the request, so
   the database rollback does not help. Move the caller to the secret key, or to
   the raw host while the database layer is rolled back; never widen the

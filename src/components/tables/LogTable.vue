@@ -29,7 +29,12 @@ interface LogData {
   metadata?: Record<string, string> | string | null
   created_at: string
 }
-type Element = LogData
+type Element = LogData & { originalMessage: string | null, displayMetadata: Record<string, string> | null }
+
+function displayRow(row: LogData): Element {
+  const metadata = logRowDisplayMetadata(row.version_name, row.metadata)
+  return { ...row, displayMetadata: metadata, originalMessage: extractLogOriginalMessage(metadata) }
+}
 
 function getActiveOrder(columns: TableColumn[]) {
   return columns
@@ -170,9 +175,9 @@ async function getData(options: { append?: boolean } = {}) {
         return
 
       if (append)
-        elements.value.push(...dataD)
+        elements.value.push(...dataD.map(displayRow))
       else
-        elements.value = dataD
+        elements.value = dataD.map(displayRow)
     }
     catch (err) {
       if (requestId !== latestDataRequest)
@@ -319,8 +324,7 @@ columns.value = [
     renderFunction: (elem: Element) => {
       const actionLabel = formatAction(elem)
       const actionKey = elem.action
-      const metadata = logRowDisplayMetadata(elem.version_name, elem.metadata)
-      const originalMessage = extractLogOriginalMessage(elem.metadata)
+      const { displayMetadata: metadata, originalMessage } = elem
       const showKeyOnHover = actionLabel !== actionKey
       return h('div', { class: 'group flex w-full min-w-0 flex-col gap-0.5' }, [
         h('div', { class: 'flex w-full min-w-0 items-center gap-1.5' }, [
@@ -344,7 +348,7 @@ columns.value = [
               : null,
           ]),
           metadata
-            ? h(LogMetadataPopover, { json: JSON.stringify(metadata, null, 2) })
+            ? h(LogMetadataPopover, { metadata })
             : null,
         ]),
         originalMessage
@@ -430,30 +434,13 @@ function onUpdateColumns(nextColumns: TableColumn[]) {
     sortable: nextColumns[index]?.sortable ?? col.sortable,
   }))
 }
-onMounted(async () => {
+onMounted(() => {
+  // TableLog has already restored URL sort, search and range by this point.
+  // Subscribe only after all initial values are in place.
   initializeActionFilters()
-  await refreshData()
-})
-watch(columns, async () => {
-  await refreshData()
-}, { deep: true })
-watch(search, async () => {
-  await refreshData()
-})
-watch(() => props.appId, async () => {
-  await refreshData()
-})
-watch(() => props.deviceId, async () => {
-  await refreshData()
-})
-watch(() => props.actions, async () => {
-  await refreshData()
-})
-watch(actionFilters, () => {
-  debouncedRefreshData()
-}, { deep: true })
-watch(range, async () => {
-  await refreshData()
+  watch([columns, search, range, () => props.appId, () => props.deviceId, () => props.actions], refreshData, { deep: true })
+  watch(actionFilters, () => debouncedRefreshData(), { deep: true })
+  void refreshData()
 })
 </script>
 

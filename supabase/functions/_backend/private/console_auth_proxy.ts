@@ -209,8 +209,12 @@ async function verifyTurnstile(captcha: NonNullable<RelayAuth['captcha']>, token
 export const app = new Hono<MiddlewareKeyVariables>()
 
 app.all('/*', async (c) => {
-  // Hosted Supabase Auth unless this environment binds our own GoTrue.
+  // Our GoTrue through the binding. Like gotrueFetch, only the local stack
+  // (ENV_NAME `*-local`, `supabase start`) relays to `${SUPABASE_URL}/auth/v1`;
+  // a deployed environment without the binding fails instead of asking hosted Supabase Auth.
   const goTrue = c.env?.GOTRUE
+  if (!goTrue && !getEnv(c, 'ENV_NAME').endsWith('-local'))
+    return quickError(503, 'gotrue_unavailable', 'GOTRUE binding missing', { envName: getEnv(c, 'ENV_NAME') })
   const path = consoleAuthPath(c.req.path, !!goTrue)
   if (!path)
     return quickError(404, 'unsupported_auth_endpoint', 'Unsupported auth endpoint')

@@ -55,49 +55,6 @@ export {
 const TRACKED_STRIPE_SUBSCRIPTION_STATUSES = ['active', 'trialing', 'past_due'] as const
 const ISO_COUNTRY_CODE_REGEX = /^[A-Z]{2}$/
 
-// Checks if SUPABASE_URL points to a local instance
-function isLocalSupabase(c: Context): boolean {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return false
-  return supabaseUrl.includes('127.0.0.1') || supabaseUrl.includes('localhost')
-}
-
-// Extracts the Supabase project ID from SUPABASE_URL
-// e.g., "https://sb.capgo.app" -> "sb.capgo.app"
-function getSupabaseProjectId(c: Context): string | null {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return null
-  return supabaseUrl.split('//')[1]?.split('.')[0]?.split(':')[0] || null
-}
-
-// Builds a Supabase dashboard link to the orgs table filtered by customer_id
-function buildSupabaseDashboardLink(c: Context, customerId: string): string | null {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return null
-
-  // Local Supabase Studio runs on API port + 2 (default: 54321 -> 54323).
-  if (isLocalSupabase(c)) {
-    try {
-      const api = new URL(supabaseUrl)
-      const apiPort = Number.parseInt(api.port || '54321', 10)
-      const studioPort = apiPort + 2
-      return `${api.protocol}//${api.hostname}:${studioPort}/project/default/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-    }
-    catch {
-      return `http://127.0.0.1:54323/project/default/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-    }
-  }
-
-  const projectId = getSupabaseProjectId(c)
-  if (!projectId)
-    return null
-  // 445780 is the orgs table ID in Supabase
-  return `https://supabase.com/dashboard/project/${projectId}/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-}
-
 export type StripeEnvironment = 'live' | 'test'
 
 export function resolveStripeEnvironment(c: Context, account: BillingAccount = 'ee'): StripeEnvironment {
@@ -2345,12 +2302,6 @@ export async function createCustomer(c: Context, email: string, userId: string, 
     }
     customer = existing
   }
-  // Add supabase dashboard link with the real customer ID after creation
-  const supabaseLink = buildSupabaseDashboardLink(c, customer.id)
-  if (supabaseLink) {
-    metadata.supabase = supabaseLink
-    await getStripe(c, billingAccount).customers.update(customer.id, { metadata })
-  }
   return customer
 }
 
@@ -2371,10 +2322,6 @@ export async function ensureCustomerMetadata(c: Context, customerId: string, org
     if (baseConsoleUrl)
       metadata.log_as = `${baseConsoleUrl}/log-as/${userId}`
   }
-
-  const supabaseLink = buildSupabaseDashboardLink(c, customerId)
-  if (supabaseLink)
-    metadata.supabase = supabaseLink
 
   try {
     await getStripe(c, billingAccount).customers.update(customerId, { metadata })

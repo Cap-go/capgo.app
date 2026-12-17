@@ -64,6 +64,8 @@ export const modes = {
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),
       HYPERDRIVE_CAPGO_READ_EU: hyperdrive('readEu'),
       ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo' }),
+      // Verifies console JWTs against our GoTrue, never hosted Supabase Auth.
+      GOTRUE: bindings.worker({ worker: 'capgo_gotrue-prod' }),
     },
   },
   preprod: {
@@ -115,6 +117,8 @@ export const modes = {
       ...pluginStatePointers('selfhost'),
       ENV_NAME: bindings.text('capgo_files-prod'),
       ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo' }),
+      // The GoTrue container, an external service in the generated config.
+      GOTRUE: bindings.worker({ worker: 'gotrue' }),
     },
   },
   local: {
