@@ -306,6 +306,12 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: {
+          // Copy small shared chunks into the chunks that import them instead of emitting each as
+          // its own file: a cold /app load drops from ~86 to ~49 JS requests with no more bytes
+          // transferred. The size is the source size before minification. It turns on
+          // strictExecutionOrder and duplicates the copied code, so the whole bundle grows ~10%.
+          // Named groups below are never inlined.
+          inlineChunks: { maxSize: 20 * 1024 },
           groups: [
             {
               // The English catalog changes far less often than the code: its own chunk stays

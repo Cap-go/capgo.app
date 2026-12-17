@@ -4226,7 +4226,7 @@
   "active-past-due-organizations": "Active past due (still access)",
   "active-past-due-orgs-description": "Past due in Stripe but still retain Capgo access until cancel or period end",
   "block-provider-infra-requests": "Block provider infrastructure requests",
-  "block-provider-infra-requests-help": "When enabled, Capgo blocks update, stats, and channel traffic from known Google and Apple datacenter IPs",
+  "block-provider-infra-requests-help": "When enabled, update checks from known provider datacenter networks get no live update while the app runs its store binary",
   "cannot-change-block-provider-infra-requests": "Couldn't change the provider infrastructure blocking setting. Try again; if it keeps happening, contact support.",
   "changed-block-provider-infra-requests": "Successfully changed provider infrastructure blocking setting",
   "action-count": "Failure types",

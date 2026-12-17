@@ -213,7 +213,6 @@ jobs:
             db:
               - '.reylo.yaml'
               - 'supabase/migrations/**'
-              - 'supabase/replication-window.json'
               - 'supabase/bootstrap.sql'
               - 'supabase/seed.sql'
               - 'supabase/config.toml'
@@ -224,12 +223,9 @@ jobs:
               - 'supabase/functions/_backend/**/*.sql'
               - 'cloudflare_workers/**/*.sql'
               - 'sql/**'
-              - 'read_replicate/**'
               - 'scripts/local-db.ts'
               - 'scripts/reylo*.ts'
               - 'scripts/test-local-db-sql.sh'
-              - 'scripts/check-read-replica-schema.sh'
-              - 'scripts/write-read-replica-schema-catalog.ts'
               - 'tests/local-db-sql-tests.txt'
               - 'tests/local-db-sql-serial-tests.txt'
             plugin:
@@ -687,10 +683,6 @@ jobs:
       - parallel:
           - name: Check dead code
             run: bun run lint:deadcode
-          - name: Check migrations against the replication window
-            # No-op until supabase/replication-window.json sets "active": true.
-            if: needs.changes.outputs.run_capgo == 'true'
-            run: bun scripts/check-replication-window-migrations.ts
           - name: Lint frontend
             if: needs.changes.outputs.run_capgo == 'true'
             run: bun lint
@@ -747,14 +739,14 @@ jobs:
           bun run test:unit -- $files
 
   # Local Postgres 17 container (no full Supabase stack): runs migrations + idempotency,
-  # batched pgTAP (129 files), plpgsql_check SQL lint, read-replica schema snapshot check,
+  # batched pgTAP (129 files), plpgsql_check SQL lint,
   # and all ~97 SQL-only / DB-auth integration tests (parallel isolated + serial global).
   test_local_db:
     needs: changes
     if: needs.changes.outputs.run_db == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    name: Local Postgres provision, pgTAP, SQL lint, replica schema and SQL tests
+    name: Local Postgres provision, pgTAP, SQL lint and SQL tests
     permissions:
       contents: read
     steps:
@@ -790,26 +782,6 @@ jobs:
         run: bun run db:test
       - name: Lint SQL (plpgsql_check)
         run: bun run db:lint
-      - name: Check read-replica schema snapshot
-        # Reuse the already-pulled supabase/postgres:17.6.1.143 image for exact PG 17
-        # psql/pg_dump/pg_restore binaries instead of apt-get installing postgresql-client-17.
-        run: |
-          DB_URL="$(bun scripts/local-db.ts url)"
-          PG_IMAGE="${SUPABASE_INTERNAL_IMAGE_REGISTRY:-docker.io}/supabase/postgres:17.6.1.143"
-          PG17_BIN="${RUNNER_TEMP}/pg17-bin"
-          mkdir -p "$PG17_BIN"
-          for tool in psql pg_dump pg_restore; do
-            cat > "${PG17_BIN}/${tool}" <<EOF
-          #!/usr/bin/env bash
-          exec docker run --rm --network host -v "\$PWD:/work" -w /work "${PG_IMAGE}" ${tool} "\$@"
-          EOF
-            chmod +x "${PG17_BIN}/${tool}"
-          done
-          MAIN_SUPABASE_DB_URL="$DB_URL" \
-            PSQL_BIN="${PG17_BIN}/psql" \
-            PG_DUMP_BIN="${PG17_BIN}/pg_dump" \
-            PG_RESTORE_BIN="${PG17_BIN}/pg_restore" \
-            bun run readreplicate:check-schema
       # Run Cloudflare plugin DB-mode tests on the same local Postgres before SQL serial tests,
       # reusing the container and shutting down workers before bun run test:db:sql starts.
       - id: start_cloudflare_plugin_workers

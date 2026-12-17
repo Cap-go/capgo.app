@@ -72,7 +72,7 @@ jobs:
         run: bun scripts/deploy-state.ts begin >> "$GITHUB_OUTPUT"
 
   # Tests already passed before tag was created, so just build and deploy.
-  # One job reconciles the replica schema, migrates, guards and deploys functions:
+  # One job migrates and deploys functions:
   # separate jobs cost ~25s of runner setup each.
   supabase_deploy:
     needs: [changes]
@@ -115,15 +115,6 @@ jobs:
         run: |
           echo "SUPABASE_DB_PASSWORD=${{ secrets.SUPABASE_DB_PASS_PROD }}" >> $GITHUB_ENV
           echo "SUPABASE_PROJECT_ID=${{ secrets.SUPABASE_PROJECT_ID_PROD }}" >> $GITHUB_ENV
-      - name: Check for preinstalled Google Cloud CLI
-        if: env.SUPA_ENV == 'PROD'
-        id: gcloud
-        # ubuntu-latest ships gcloud; setup-gcloud cost ~12s per job. Install only if the image drops it.
-        run: echo "installed=$(command -v gcloud >/dev/null && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - name: Setup Google Cloud CLI
-        if: env.SUPA_ENV == 'PROD' && steps.gcloud.outputs.installed != 'true'
-        uses: google-github-actions/setup-gcloud@v2
-      # Authentication only needs gcloud, so it runs alongside the installs (~8s off the path).
       - parallel:
           - name: Install dependencies
             run: bun install
@@ -131,37 +122,18 @@ jobs:
             uses: supabase/setup-cli@v3
             with:
               version: 3.x
-          - name: Authenticate Google Cloud CLI
-            if: env.SUPA_ENV == 'PROD'
-            env:
-              GOOGLE_SERVICE_ACCOUNT_BASE64: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
-            run: |
-              credentials_file="$(mktemp)"
-              trap 'rm -f "$credentials_file"' EXIT
-              printf '%s' "$GOOGLE_SERVICE_ACCOUNT_BASE64" | base64 --decode > "$credentials_file"
-              gcloud auth activate-service-account --key-file="$credentials_file"
-              gcloud config set project capgo-394818
-      # Reconcile the replica before migrations start. Function deploys target the project directly
-      # via `--remote`, so `supabase link` (and its `/rest/v1/` version probe) is not needed.
-      - name: Reconcile the Google subscriber through server-side Cloud SQL import
-        if: env.SUPA_ENV == 'PROD'
-        run: bun scripts/sync-read-replica-schema.ts --apply --allow-drop
+      # Function deploys target the project directly via `--remote`, so `supabase link`
+      # (and its `/rest/v1/` version probe) is not needed.
       - name: Apply Supabase Migrations
         env:
           # Each secret is gated on its own env, so a missing PROD secret never falls back to ALPHA.
           DATABASE_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.DATABASE_URL_PROD) || (env.SUPA_ENV == 'ALPHA' && secrets.DATABASE_URL_ALPHA) || '' }}
-          # Set only during the Supabase -> PlanetScale replication window: migrations go to
-          # PlanetScale first, then Supabase, then the subscription is refreshed. Unset = Supabase only.
-          PLANETSCALE_DB_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.PLANETSCALE_DB_URL_PROD) || '' }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Secret DATABASE_URL_$SUPA_ENV isn't configured"
             exit 1
           fi
           bash scripts/push-release-migrations.sh
-      - name: Guard read-replica schema against primary migrations
-        if: env.SUPA_ENV == 'PROD'
-        run: bun scripts/sync-read-replica-schema.ts --guard
       - name: Update functions
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_TOKEN }}
@@ -200,83 +172,6 @@ jobs:
               exit 1
             fi
           done
-
-  # Migrations may add tables to the Google publication; the subscriber only
-  # streams them once its subscription is refreshed. Migration
-  # 20261029015108_delta_sessions (#3979) adds delta_sessions to the
-  # publication, adds delta_files.path_session_id, and a delta_sessions_move
-  # cron task that NULLs path_session. With a stale replica subscription,
-  # delta_sessions is empty on replicas, so once CAPGO_DELTA_SESSIONS_ENABLED is
-  # turned on, new workers return empty manifests for moved versions and old
-  # workers build S3 paths without the session part. Keep that flag off until
-  # this refresh succeeds and every api, files, and plugin worker runs the new
-  # release. Current prod: flag off, 0 rows moved. This job still runs on every
-  # production release and must stay visible when it fails, and it holds web publishing,
-  # but worker deploys do not wait on it (a new table's initial copy can take minutes).
-  read_replica_subscription:
-    # Sets up while supabase_deploy runs, then waits for it inside the job (gate below).
-    needs: [changes]
-    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.supabase == 'true' && needs.changes.outputs.is_alpha != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 360  # GitHub's maximum: the in-job wait below has no tuned budget
-    name: Refresh production read-replica subscription
-    permissions:
-      contents: read
-      actions: read # wait-for-deploy-jobs.ts reads this run's jobs
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.changes.outputs.deploy_sha }}
-          # Only the target commit: a full blobless history cost a few seconds per job.
-          fetch-depth: 1
-      - name: Setup bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-      - name: Reject stale deployment retry
-        if: ${{ github.run_attempt > 1 }}
-        run: |
-          bash .github/scripts/fetch-deploy-tags.sh
-          bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
-      - name: Check for preinstalled Google Cloud CLI
-        id: gcloud
-        # ubuntu-latest ships gcloud; setup-gcloud cost ~12s per job. Install only if the image drops it.
-        run: echo "installed=$(command -v gcloud >/dev/null && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - name: Setup Google Cloud CLI
-        if: steps.gcloud.outputs.installed != 'true'
-        uses: google-github-actions/setup-gcloud@v2
-      - parallel:
-          - name: Install dependencies
-            run: bun install
-          - name: Authenticate Google Cloud CLI
-            env:
-              GOOGLE_SERVICE_ACCOUNT_BASE64: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
-            run: |
-              credentials_file="$(mktemp)"
-              trap 'rm -f "$credentials_file"' EXIT
-              printf '%s' "$GOOGLE_SERVICE_ACCOUNT_BASE64" | base64 --decode > "$credentials_file"
-              gcloud auth activate-service-account --key-file="$credentials_file"
-              gcloud config set project capgo-394818
-      # Same rule as `needs.supabase_deploy.result == 'success'`: the migrations must have applied.
-      # The cap counts only time the awaited job spends unstarted (queued): once it runs, it ends
-      # on its own timeout. Accepted limit: this job still ends at GitHub's 360-minute maximum, so
-      # a Supabase deploy that starts and finishes more than ~5 hours late fails the refresh.
-      - name: Wait for the Supabase deploy
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bun scripts/wait-for-deploy-jobs.ts --require-success --timeout-minutes 320 "Build code and deploy to Supabase"
-      - name: Assert deploy tag is current
-        run: |
-          bash .github/scripts/fetch-deploy-tags.sh
-          bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
-      - name: Refresh subscription for newly published tables
-        run: bun scripts/sync-read-replica-schema.ts --refresh-subscription
-      - name: Explain how to retry
-        if: failure()
-        # changes recorded the deployment state OID for this attempt; a single-job rerun reuses
-        # it and record_deployments then rejects the stale OID.
-        run: echo "::error title=Read-replica subscription refresh failed::Fix the cause, then use 'Re-run all jobs' so the deploy scope and state are recomputed. Re-running only this job cannot record the deployment."
 
   # Regenerating schema/types takes ~4 min and never gates the release, so it runs in its own
   # workflow. Dispatching from a separate job keeps a rejected dispatch out of the Supabase result.
@@ -355,7 +250,7 @@ jobs:
 
   deploy_webapp:
     # Sets up while the backend deploys and publishes only after the gate below: a job-level
-    # `needs` on supabase_deploy and read_replica_subscription put ~40s of setup after them.
+    # `needs` on supabase_deploy put ~40s of setup after it.
     needs: [changes, build_webapp]
     if: ${{ needs.changes.result == 'success' && needs.build_webapp.result == 'success' }}
     runs-on: ubuntu-latest
@@ -409,10 +304,10 @@ jobs:
       # The cap counts only time an awaited job spends unstarted (queued): once it runs, it ends
       # on its own timeout. Accepted limit: this job still ends at GitHub's 360-minute maximum, so
       # a backend that finishes more than ~5 hours after this job started fails the web publish.
-      - name: Wait for the Supabase deploy and replica refresh
+      - name: Wait for the Supabase deploy
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bun scripts/wait-for-deploy-jobs.ts --timeout-minutes 330 "Build code and deploy to Supabase" "Refresh production read-replica subscription"
+        run: bun scripts/wait-for-deploy-jobs.ts --timeout-minutes 330 "Build code and deploy to Supabase"
       - name: Set environment variable
         run: |
           if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
@@ -761,7 +656,7 @@ jobs:
   # Reconcile every stable release so a missed/failed snippet rollout is retried
   # even when the next release only changes another component.
   deploy_snippets:
-    needs: [changes, supabase_deploy, read_replica_subscription, deploy_api, deploy_files, deploy_plugin_regions, deploy_gotrue_worker, deploy_terminal_worker]
+    needs: [changes, supabase_deploy, deploy_api, deploy_files, deploy_plugin_regions, deploy_gotrue_worker, deploy_terminal_worker]
     if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.is_alpha != 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -788,12 +683,6 @@ jobs:
         run: bun run deploy:snippets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      # Only after the snippet sends old supabase-js CLIs to the API: from here hosted
-      # PostgREST answers the secret key (service_role) only. See docs/snippets-deployment.md.
-      - name: Close hosted PostgREST to the public
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
-        run: bash scripts/close-public-postgrest.sh
 
   deploy_native_ios:
     needs: [changes, supabase_deploy, deploy_webapp]
@@ -913,7 +802,7 @@ jobs:
         run: bunx @capgo/cli@latest build request --platform android --path . --sync-android-version --ai-analytics
 
   record_deployments:
-    needs: [changes, supabase_deploy, read_replica_subscription, deploy_api, deploy_translation_worker, deploy_files, deploy_gotrue_worker, deploy_terminal_worker, deploy_plugin_regions]
+    needs: [changes, supabase_deploy, deploy_api, deploy_translation_worker, deploy_files, deploy_gotrue_worker, deploy_terminal_worker, deploy_plugin_regions]
     if: ${{ always() && needs.changes.result == 'success' }}
     name: Record completed deployment operations
     runs-on: ubuntu-latest
