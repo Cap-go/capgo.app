@@ -76,6 +76,7 @@ jobs:
         run: |
           mkdir -p .context/playwright
           nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/marketing-backend.ready \
+            SKIP_SUPABASE_DB_RESET=true \
             PLAYWRIGHT_QUIESCE_SCHEDULER=true \
             PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector \
             ENV=local \

@@ -205,7 +205,9 @@ export async function installMocks(page: Page) {
         return queryRows(route, query, [])
     }
     const patch = patchRows[query.name]
-    if (!patch)
+    // Only reads are patched (and retried by fetchConsoleQuery); writes go straight through.
+    const writes = query.kind === 'table' && query.operations.some(op => ['insert', 'update', 'upsert', 'delete'].includes(op.method))
+    if (!patch || writes)
       return route.fallback()
     const res = await fetchConsoleQuery(route)
     let body: any
