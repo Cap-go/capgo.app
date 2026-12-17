@@ -129,6 +129,25 @@ function restClosed() {
   })
 }
 
+async function forwardLegacyFunction(request, url, target) {
+  if (url.pathname === LEGACY_UPLOAD_LINK_PATH) {
+    return new Response(JSON.stringify(LEGACY_CLI_UNSUPPORTED), {
+      status: 410,
+      headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8' },
+    })
+  }
+
+  const response = await fetch(new Request(target, request))
+  // Legacy readiness probes expect the Edge Function's exact text body.
+  if (request.method !== 'GET' || url.pathname !== `${LEGACY_FUNCTIONS_PREFIX}/triggers/health` || response.status !== 200)
+    return response
+
+  const health = await response.clone().json().catch(() => null)
+  if (health?.status !== 'ok')
+    return response
+  return new Response('OK', { headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=UTF-8' } })
+}
+
 const legacySnippet = {
   async handle(request) {
     const url = new URL(request.url)
@@ -136,25 +155,9 @@ const legacySnippet = {
     if (authTarget)
       return fetch(new Request(authTarget, request), { redirect: 'manual' })
 
-    // Only CLIs that no longer work call this path, so answer here instead of forwarding.
-    if (url.hostname === 'sb.capgo.app' && url.pathname === LEGACY_UPLOAD_LINK_PATH) {
-      return new Response(JSON.stringify(LEGACY_CLI_UNSUPPORTED), {
-        status: 410,
-        headers: { 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8' },
-      })
-    }
-
     const target = legacyFunctionTarget(url)
-    if (target) {
-      const response = await fetch(new Request(target, request))
-      // Legacy readiness probes expect the Edge Function's exact text body.
-      if (request.method === 'GET' && url.pathname === `${LEGACY_FUNCTIONS_PREFIX}/triggers/health` && response.status === 200) {
-        const health = await response.clone().json().catch(() => null)
-        if (health?.status === 'ok')
-          return new Response('OK', { headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=UTF-8' } })
-      }
-      return response
-    }
+    if (target)
+      return forwardLegacyFunction(request, url, target)
 
     if (!isRestPath(url))
       return fetch(request)
