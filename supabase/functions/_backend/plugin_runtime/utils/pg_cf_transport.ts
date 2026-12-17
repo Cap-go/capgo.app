@@ -1,10 +1,8 @@
-import type { PostgresSocket, Transport, TransportTarget } from 'drizzle-orm/postgres/client'
+import type { PostgresSocket, Transport, TransportTarget } from './pg_driver.ts'
 import { Buffer } from 'node:buffer'
 import { Duplex } from 'node:stream'
-import { connect } from 'cloudflare:sockets'
 
-// Workerd only: load it with a dynamic import (see pg_driver.ts), because Node
-// and Deno cannot load cloudflare:sockets.
+// The workerd Postgres transport (pg_driver.ts uses it only on workerd).
 //
 // Same as drizzle's workerd transport (drizzle-orm/postgres/client cf.js), with
 // one difference: ending or destroying the stream calls Socket.close(). drizzle
@@ -13,7 +11,16 @@ import { connect } from 'cloudflare:sockets'
 // 15 minutes per connection (docs/durable-objects.md), so every QueueConsumer
 // run stayed billed about 15 minutes after its response (December 2026).
 
-type CfSocket = ReturnType<typeof connect>
+type CfSocket = Socket
+
+// Resolved at run time, never as a literal import: Deno (Supabase Edge) loads
+// every import it can see, even dynamic ones, and fails on the cloudflare:
+// scheme. Node and Deno never reach this; workerd resolves the built-in module.
+const CF_SOCKETS_MODULE = 'cloudflare:sockets'
+async function connect(address: SocketAddress, options: SocketOptions): Promise<CfSocket> {
+  const sockets = await import(/* @vite-ignore */ CF_SOCKETS_MODULE) as { connect: (address: SocketAddress, options: SocketOptions) => CfSocket }
+  return sockets.connect(address, options)
+}
 
 const SSL_REQUEST = Uint8Array.of(0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F)
 const CANCEL_REQUEST_CODE = 80877102
@@ -40,7 +47,7 @@ async function negotiateSsl(socket: CfSocket) {
 
 async function openSocket(target: Pick<TransportTarget, 'host' | 'port' | 'ssl'>): Promise<CfSocket> {
   const tls = !!target.ssl
-  const socket = connect({ hostname: target.host, port: target.port }, { secureTransport: tls ? 'starttls' : 'off', allowHalfOpen: false })
+  const socket = await connect({ hostname: target.host, port: target.port }, { secureTransport: tls ? 'starttls' : 'off', allowHalfOpen: false })
   try {
     await socket.opened
     if (!tls)
@@ -124,13 +131,15 @@ export const closingCfTransport: Required<Transport> = {
     return closingDuplex(await openSocket(target)) as unknown as PostgresSocket
   },
   async cancel(target, key, isQueryRunning) {
-    if (!isQueryRunning())
-      return
     // Dial `host` like drizzle's cf.js: TLS checks the certificate against it.
     const socket = await openSocket(target)
     const reader = socket.readable.getReader()
     const writer = socket.writable.getWriter()
     try {
+      // Checked once the socket is open, like drizzle: a query that ended
+      // meanwhile must not get a cancel that could stop a later query.
+      if (!isQueryRunning())
+        return
       const request = new DataView(new ArrayBuffer(16))
       request.setInt32(0, 16)
       request.setInt32(4, CANCEL_REQUEST_CODE)

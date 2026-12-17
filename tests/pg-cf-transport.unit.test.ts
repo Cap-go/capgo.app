@@ -103,9 +103,15 @@ describe('closingCfTransport (workerd Postgres transport)', () => {
     expect(socket.close).toHaveBeenCalledTimes(1)
   })
 
-  it('opens no socket to cancel a query that already ended', async () => {
-    await closingCfTransport.cancel(target, { pid: 4242, secret: 1234 }, () => false)
-    expect(fake.sockets).toHaveLength(0)
+  it('sends no CancelRequest when the query ended while the socket opened', async () => {
+    let running = true
+    const cancel = closingCfTransport.cancel(target, { pid: 4242, secret: 1234 }, () => running)
+    running = false
+    await cancel
+
+    const [socket] = fake.sockets
+    expect(socket.written).toHaveLength(0)
+    expect(socket.close).toHaveBeenCalledTimes(1)
   })
 })
 
