@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getCreditPricingSteps: vi.fn(),
   getCreditAutoTopUp: vi.fn(),
   getCreditQuote: vi.fn(),
+  startCreditTopUp: vi.fn(),
   completeCreditTopUp: vi.fn(),
   getBillingOverview: vi.fn(),
   payOpenInvoice: vi.fn(),
@@ -75,6 +76,7 @@ vi.mock('~/services/console', () => ({
 vi.mock('~/services/stripe', () => ({
   getCreditAutoTopUp: mocks.getCreditAutoTopUp,
   getCreditQuote: mocks.getCreditQuote,
+  startCreditTopUp: mocks.startCreditTopUp,
   completeCreditTopUp: mocks.completeCreditTopUp,
   cancelTrialPlan: mocks.cancelTrialPlan,
   formatStripeAmount: (amount: number, currency: string) => `${currency.toUpperCase()} ${(amount / 100).toFixed(2)}`,
@@ -116,7 +118,9 @@ vi.mock('~/components/billing/TrialPlanOfferModal.vue', () => ({ default: stubCo
 vi.mock('~/components/billing/TrialPlanStartNowModal.vue', () => ({ default: stubComponent('TrialPlanStartNowModal') }))
 vi.mock('~/components/RbacPermissionOnlyModal.vue', () => ({ default: stubComponent('RbacPermissionOnlyModal') }))
 
-vi.mock('~/components/billing/BillingModal.vue', () => ({ default: stubComponent('BillingModal') }))
+vi.mock('~/components/billing/BillingModal.vue', () => ({
+  default: defineComponent({ template: '<div data-stub="BillingModal"><slot /></div>' }),
+}))
 vi.mock('~/components/billing/EmbeddedCheckoutModal.vue', () => ({ default: stubComponent('EmbeddedCheckoutModal') }))
 
 const { default: CreditsPage } = await import('../src/pages/settings/organization/Credits.vue')
@@ -296,6 +300,37 @@ describe('billing page race guards and error recovery', () => {
     pending.resolve({ data: [row(19, 987)], error: null })
     await settle()
     expect(ledger().textContent).toBe(visible)
+  })
+
+  it.each(['open', 'pending'])('discards an %s embedded checkout when switching organizations', async (phase) => {
+    mocks.ledger.mockResolvedValue({ data: [], error: null })
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const checkout = Promise.withResolvers<{ kind: string, sessionId: string }>()
+    mocks.startCreditTopUp.mockReturnValueOnce(checkout.promise)
+    await mountBilling(CreditsPage)
+    document.querySelector<HTMLButtonElement>('[data-test="credits-add-button"]')!.click()
+    await settle()
+    document.querySelector('#credits-top-up-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await settle()
+    expect(mocks.startCreditTopUp).toHaveBeenCalledOnce()
+    const modal = () => document.querySelector('[data-stub="EmbeddedCheckoutModal"]')
+    const session = { kind: 'embedded', sessionId: 'cs_example' }
+    if (phase === 'open') {
+      checkout.resolve(session)
+      await settle()
+      expect(modal()).not.toBeNull()
+    }
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    expect(document.querySelector('[data-test="credits-table"]')).not.toBeNull()
+    expect(modal()).toBeNull()
+    expect(document.querySelector('#credits-top-up-form')).toBeNull()
+    currentOrganization.value = { gid: 'org-a' }
+    await settle()
+    checkout.resolve(session)
+    await settle()
+    expect(modal()).toBeNull()
+    expect(mocks.completeCreditTopUp).not.toHaveBeenCalled()
   })
 
   it('keeps a pending checkout scoped to the organization that requested permission', async () => {

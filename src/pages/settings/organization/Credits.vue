@@ -697,7 +697,8 @@ async function openCardForm() {
   const orgId = currentOrganization.value?.gid
   if (!orgId)
     return
-  if (!(await ensureUpdateBillingAccess()))
+  const scope = creditsScope
+  if (!(await ensureUpdateBillingAccess(orgId)) || scope !== creditsScope || currentOrganization.value?.gid !== orgId)
     return
   showCardModal.value = true
 }
@@ -713,7 +714,7 @@ async function onCardSaved() {
 async function onCreditCheckoutComplete() {
   const session = embeddedCheckout.value
   embeddedCheckout.value = null
-  if (!session)
+  if (!session || session.orgId !== currentOrganization.value?.gid)
     return
   await router.replace({ query: { ...route.query, creditCheckout: 'success', session_id: session.sessionId } })
   await handleCreditCheckoutReturn(session.orgId)
@@ -774,13 +775,15 @@ async function handleBuyCredits() {
     toast.error(t('credits-top-up-quantity-invalid'))
     return
   }
+  const orgId = currentOrganization.value?.gid
+  const scope = creditsScope
+  const isCurrent = () => scope === creditsScope && currentOrganization.value?.gid === orgId
   isStartingCheckout.value = true
   try {
-    const orgId = currentOrganization.value?.gid
-    if (!orgId || !(await ensureUpdateBillingAccess(orgId)) || currentOrganization.value?.gid !== orgId)
+    if (!orgId || !(await ensureUpdateBillingAccess(orgId)) || !isCurrent())
       return
     const session = await startCreditTopUp(orgId, quantity)
-    if (currentOrganization.value?.gid !== orgId)
+    if (!isCurrent())
       return
     showBuyCreditsModal.value = false
     if (session.kind === 'embedded')
@@ -789,11 +792,14 @@ async function handleBuyCredits() {
       globalThis.location.href = session.url
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('Failed to initiate credit checkout', error)
     toast.error(t('billing-checkout-error'))
   }
   finally {
-    isStartingCheckout.value = false
+    if (isCurrent())
+      isStartingCheckout.value = false
   }
 }
 
@@ -890,6 +896,15 @@ onUnmounted(() => {
 
 async function loadCredits(newOrgId?: string) {
   const scope = ++creditsScope
+  // Checkout sessions and open forms belong only to the selection that opened them.
+  embeddedCheckout.value = null
+  isStartingCheckout.value = false
+  showBuyCreditsModal.value = false
+  topUpQuantityInput.value = String(DEFAULT_TOP_UP_QUANTITY)
+  showCardModal.value = false
+  showTrialPlanOffer.value = false
+  showAdminModal.value = false
+  updateBillingFocusEl = null
   ledgerGeneration++
   hasReadBillingAccess.value = false
   transactions.value = []
