@@ -218,11 +218,16 @@ backfill code, design for this scale:
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
   removed in Capgo 25 (`20261208100000_drop_pg_net_major`); do not add it back.
-  Outside prod and local, the dispatcher still calls the non-queue wakeups at
-  `<db_url>/functions/v1/triggers/...` (prod and local set `QUEUE_DO_ROUTING=on`
-  and send them to the API worker itself through `API_SELF`), so `triggers` is
-  the one Supabase Edge Function left (Capgo Cloud deploys only it; the compose
-  stack's proxy sends that path to the Workers). Locally and in
+  Capgo Cloud (`prod`, `preprod`) and `local` set `QUEUE_DO_ROUTING=on` and send
+  the non-queue wakeups (`/functions/v1/triggers/...`) straight to the API
+  worker itself through `API_SELF`, while self-hosted installs keep sending them
+  to `<db_url>/functions/v1/triggers/...` (the compose stack's `capgo-proxy`
+  routes that path to the Workers without Deno; `supabase/functions/triggers/`
+  remains in the repo only as a legacy source file and is no longer tested or
+  verified under Deno in CI). Capgo Cloud no longer
+  deploys Supabase Edge Functions, and the `legacy_cli_manifest_warning` snippet
+  forwards every remaining `sb.capgo.app/functions/v1/*` request to the
+  Cloudflare Workers. Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
   `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`; the wakeups it routes to
@@ -558,8 +563,19 @@ Before writing any console UI, find the screen that already does the same job an
 
 If a shared component lacks something you need, extend it (a prop or a slot) for every caller instead of forking a local copy.
 
-## PR screenshot files (HARD RULE)
+## PR visual evidence: GitHub pull request artifacts (HARD RULE)
 
-Never commit pull-request screenshots or demo videos to this repository (enforced by `tests/pr-screenshot-dir.unit.test.ts` and the `Repository weight` check). Store them in [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots) under `capgo.app/<pr-number>/<file>`, upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <files...>`, and embed the SHA-pinned URL `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>`. Use fictional data only, never overwrite an embedded file, and keep local captures in `.context/pr-screenshots/`.
+Put screenshots, demo videos, diagrams, performance logs, benchmark results and plots for a pull request in a [GitHub pull request artifact](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) (the PR's **Artifacts** tab), not in the PR description or in PR comments. Publish with the `gh-pr-artifact` CLI extension (`gh extension install github/gh-pr-artifact`):
 
+```bash
+# Markdown report; each attachment is referenced by relative path, e.g. ![Before](./before.png)
+gh pr-artifact publish <pr-url> --name ui-walkthrough --body-file report.md --attach ./before.png --attach ./after.png
+# Rendered or interactive HTML report (plots, perf dashboards)
+gh pr-artifact publish <pr-url> perf-report.html
+```
 
+- Use one artifact per kind of evidence (`ui-walkthrough`, `perf-report`, `architecture`...). Publishing with an existing `--name` updates it. Republish every artifact after every push, even when the evidence did not change: an artifact stays tied to the commit it was published for, and default listings only show the ones tied to the PR's head commit.
+- The PR description keeps only a one-line pointer per artifact, in the form `Evidence: see Artifacts tab → <name> (<what it shows>)`, for example `Evidence: see Artifacts tab → ui-walkthrough (before/after of the billing page)`. The `Visual screenshot review` check (`scripts/pr-visual-screenshot.ts`) accepts this line as the screenshot for visual changes. No inlined images, diagrams or log dumps in the description or in comments.
+- Use fictional data only, never real customer data.
+
+Never commit pull-request screenshots or demo videos to this repository (enforced by `tests/pr-screenshot-dir.unit.test.ts` and the `Repository weight` check); keep local captures in `.context/pr-screenshots/`. Only when publishing an artifact fails (the extension is missing or the preview is not enabled for the account), fall back to [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots): store files under `capgo.app/<pr-number>/<file>` (images, videos, PDF, HTML, Markdown, and `.txt`/`.log`/`.csv`/`.json` for perf logs and benchmark data), upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <files...>`, embed the SHA-pinned URL `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>` in the description, never overwrite an embedded file, and say in the PR that the fallback was used.

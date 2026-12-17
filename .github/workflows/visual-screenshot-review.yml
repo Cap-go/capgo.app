@@ -92,7 +92,7 @@ jobs:
                 lines.push(`- \`${String(file).replaceAll('`', "'")}\``)
               if (files.length > shown.length)
                 lines.push(`- and ${files.length - shown.length} more`)
-              lines.push('', 'Add a screenshot or video to the pull request description. An empty Screenshots section does not count.')
+              lines.push('', 'Publish the screenshot or video as a pull request artifact and add an `Evidence: see Artifacts tab → <name>` line to the description, or add it to the description directly. An empty Screenshots section does not count.')
               return lines.join('\n')
             }
 

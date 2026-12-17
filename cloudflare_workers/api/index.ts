@@ -245,6 +245,7 @@ appPrivate.route('/sso/verify-dns', sso_verify_dns)
 // Triggers
 const functionNameTriggers = 'triggers'
 const appTriggers = createHono(functionNameTriggers, version)
+appTriggers.get('/health', c => c.json(BRES))
 appTriggers.route('/ok', ok)
 appTriggers.route('/cron_email', cron_email)
 appTriggers.route('/cron_clear_versions', cron_clear_versions)

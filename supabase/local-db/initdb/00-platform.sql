@@ -31,7 +31,8 @@ CREATE ROLE authenticated NOLOGIN NOINHERIT;
 CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS;
 CREATE ROLE authenticator LOGIN NOINHERIT;
 GRANT anon, authenticated, service_role TO authenticator;
-CREATE ROLE supabase_auth_admin LOGIN NOINHERIT CREATEROLE;
+-- GoTrue (`bun run db:up -- --auth`) connects as supabase_auth_admin and keeps its tables in `auth`.
+CREATE ROLE supabase_auth_admin LOGIN NOINHERIT CREATEROLE PASSWORD 'postgres';
 CREATE ROLE supabase_read_only_user LOGIN BYPASSRLS;
 ALTER ROLE supabase_read_only_user SET default_transaction_read_only = on;
 GRANT pg_read_all_data TO supabase_read_only_user;
