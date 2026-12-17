@@ -214,6 +214,7 @@ jobs:
               - 'supabase/seed.sql'
               - 'supabase/config.toml'
               - 'supabase/local-db.compose.yml'
+              - 'supabase/local-db/**'
               - 'supabase/schemas/**'
               - 'supabase/templates/**'
               - 'supabase/tests/**'
@@ -922,10 +923,6 @@ jobs:
         with:
           fetch-depth: 2
       - parallel:
-          - name: Install Supabase CLI
-            uses: supabase/setup-cli@v2 # v2.0.0
-            with:
-              version: 2.109.1
           - name: Setup Node.js
             uses: actions/setup-node@v6 # v6
             with:
@@ -933,15 +930,18 @@ jobs:
           - name: Fetch published CLI tags
             if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
             run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-      - name: Use Docker Hub for Supabase images
-        run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
+          - name: Set up Docker Buildx
+            uses: docker/setup-buildx-action@v3
       - parallel:
-          - name: Pre-pull Supabase images
-            continue-on-error: true
-            run: |
-              supabase services --workdir . -o json \
-                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
-                | xargs -P 5 -n 1 docker pull -q
+          # Our GoTrue is built from source (a Go build); the layer cache keeps it to a pull.
+          - name: Build GoTrue image
+            uses: docker/build-push-action@v6
+            with:
+              context: cloudflare_workers/gotrue
+              load: true
+              tags: capgo-auth:local
+              cache-from: type=gha,scope=capgo-auth
+              cache-to: type=gha,mode=max,scope=capgo-auth
           - name: Setup bun and install dependencies
             env:
               BUILD_CLI: ${{ matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' }}
@@ -952,10 +952,6 @@ jobs:
               if [ "$BUILD_CLI" = "true" ]; then
                 bun run cli:build
               fi
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
-      - name: Stop this job's Supabase stack
-        run: bun scripts/supabase-worktree.ts stop --no-backup || true
       - name: Verify published CLI tag exists
         if: matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true'
         run: |
@@ -963,24 +959,26 @@ jobs:
             echo '::error::No cli-* tag found for published CLI contract'
             exit 1
           fi
-      - name: Run Supabase Start
-        env:
-          SUPABASE_CLI_BIN: supabase
-        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
+      - name: Start local Postgres and GoTrue
+        run: bun run db:up -- --auth
+      - name: Provision local Postgres (bootstrap, migrations, seed)
+        run: bun run db:provision
       - name: Diagnose bootstrap resource failures
         if: failure()
         run: |
           free -m
           df -h
-          sudo dmesg --ctime | tail -n 120 || true
+          for container in $(docker ps -aq --filter name=capgo-db-); do
+            docker logs --tail 100 "$container" || true
+          done
       - name: Export isolated test endpoints
         run: |
           {
-            bun scripts/supabase-worktree.ts with-env bun -e 'const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!dbUrl) throw new Error("Isolated Supabase status is missing DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`);'
+            bun run --silent db:env
             printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
           } >> "$GITHUB_ENV"
       - name: Quiesce test scheduler
-        run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
+        run: bun scripts/quiesce-test-scheduler.ts
       - id: start_cloudflare_workers
         name: Start Cloudflare Workers for testing
         env:
@@ -1002,16 +1000,16 @@ jobs:
         run: bun run test:unit -- tests/published-cli-rpc-contract.unit.test.ts
       - name: CRITICAL — Published CLI contract against PR schema
         if: ${{ !cancelled() && matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
-        run: bun run supabase:with-env -- bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
+        run: bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
       - name: Run Capgo CLI integration tests
         if: ${{ !cancelled() && matrix.shard == '1/2' && needs.changes.outputs.run_cli_integration == 'true' && steps.start_cloudflare_workers.outcome == 'success' }}
-        run: bun run supabase:with-env -- bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
+        run: bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
       - name: Run Cloudflare Workers integration tests
         if: ${{ !cancelled() && steps.start_cloudflare_workers.outcome == 'success' }}
         run: |
           files="$(bun scripts/cloudflare-shard-files.ts ${{ matrix.shard }})"
           echo "Shard ${{ matrix.shard }}: ${files}"
-          bun run supabase:with-env -- bunx vitest run ${files} --config vitest.config.cloudflare.ts
+          bunx vitest run ${files} --config vitest.config.cloudflare.ts
       - name: Show Cloudflare Worker logs after Cloudflare test failure
         if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
         run: |
@@ -1035,7 +1033,7 @@ jobs:
             fi
           done
           if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun scripts/supabase-worktree.ts stop --no-backup || true
+            bun run db:down || true
           fi
 
   # Serial plugin hot-path suite (/updates, /stats, /channel_self) on Cloudflare Workers
@@ -1446,45 +1444,39 @@ jobs:
             uses: actions/setup-node@v6
             with:
               node-version: 24.x
-          - name: Install Supabase CLI
-            uses: supabase/setup-cli@v2 # v2.0.0
-            with:
-              version: 2.109.1
           - name: Fetch published CLI tags
             run: git fetch --no-tags --depth=1 --filter=blob:none origin '+refs/tags/cli-*:refs/tags/cli-*'
-      - name: Use Docker Hub for Supabase images
-        run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
+          - name: Set up Docker Buildx
+            uses: docker/setup-buildx-action@v3
       - parallel:
-          - name: Pre-pull Supabase images
-            continue-on-error: true
-            run: |
-              supabase services --workdir . -o json \
-                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
-                | xargs -P 5 -n 1 docker pull -q
+          - name: Build GoTrue image
+            uses: docker/build-push-action@v6
+            with:
+              context: cloudflare_workers/gotrue
+              load: true
+              tags: capgo-auth:local
+              cache-from: type=gha,scope=capgo-auth
+              cache-to: type=gha,mode=max,scope=capgo-auth
           - name: Setup bun, install dependencies, and build CLI
             run: |
               bash scripts/setup-bun.sh
               export PATH="$HOME/.bun/bin:$PATH"
               bun install
               bun run cli:build
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
-      - name: Stop this job's Supabase stack
-        run: bun scripts/supabase-worktree.ts stop --no-backup || true
       - name: Verify published CLI tag exists
         run: |
           if ! git tag -l 'cli-*' | grep -Eq '^cli-[0-9]'; then
             echo '::error::No cli-* tag found for published CLI contract'
             exit 1
           fi
-      - name: Run Supabase Start
-        env:
-          SUPABASE_CLI_BIN: supabase
-        run: bun scripts/supabase-worktree.ts start -x imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime
+      - name: Start local Postgres and GoTrue
+        run: bun run db:up -- --auth
+      - name: Provision local Postgres (bootstrap, migrations, seed)
+        run: bun run db:provision
       - name: Export isolated test endpoints
         run: |
           {
-            bun scripts/supabase-worktree.ts with-env bun -e 'const apiUrl = new URL(process.env.SUPABASE_URL ?? ""); const dbUrl = process.env.SUPABASE_DB_URL ?? ""; if (!apiUrl.host || !dbUrl) throw new Error("Isolated Supabase status is missing API_URL or DB_URL."); console.log(`MAIN_SUPABASE_DB_URL=${dbUrl}`)'
+            bun run --silent db:env
             printf 'CLOUDFLARE_FUNCTION_URL=http://127.0.0.1:%s\n' "$((8787 + CLOUDFLARE_WORKER_PORT_OFFSET))"
           } >> "$GITHUB_ENV"
       - id: start_cloudflare_workers
@@ -1504,14 +1496,14 @@ jobs:
           http-get://127.0.0.1:$((8789 + worker_port_offset))/ok"
           bash .github/scripts/start-background-service.sh
       - name: Quiesce test scheduler
-        run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
+        run: bun scripts/quiesce-test-scheduler.ts
       - name: Run published CLI contract unit checks (when unit suite skipped)
         if: needs.changes.outputs.run_unit != 'true'
         run: bun run test:unit -- tests/published-cli-rpc-contract.unit.test.ts
       - name: Run published CLI contract against PR schema
-        run: bun run supabase:with-env -- bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
+        run: bunx vitest run tests/published-cli-rpc-contract.test.ts --no-file-parallelism --maxWorkers=1
       - name: Run Capgo CLI integration tests
-        run: bun run supabase:with-env -- bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
+        run: bunx vitest run tests/cli*.test.ts --exclude=tests/*.unit.test.ts
       - name: Show Cloudflare Worker logs after failure
         if: failure() && steps.start_cloudflare_workers.outputs.log_path != ''
         run: |
@@ -1535,7 +1527,7 @@ jobs:
             fi
           done
           if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun scripts/supabase-worktree.ts stop --no-backup || true
+            bun run db:down || true
           fi
 
   # Record which release scopes passed for this exact source so the main-branch
