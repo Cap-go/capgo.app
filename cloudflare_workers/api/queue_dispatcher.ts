@@ -55,6 +55,14 @@ function isSlow(request: HttpDispatchRequest) {
   return request.timeoutMs > SLOW_REQUEST_TIMEOUT_MS
 }
 
+// Like AbortSignal.timeout, but `clear()` stops the timer once the call is
+// done, so no timer outlives the tick (docs/durable-objects.md).
+function timeoutSignal(ms: number) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new DOMException(`timed out after ${ms}ms`, 'TimeoutError')), ms)
+  return { signal: controller.signal, clear: () => clearTimeout(timer) }
+}
+
 // WARNING: runaway billing. Read docs/durable-objects.md before changing this
 // file. This is the only Durable Object allowed to loop forever: exactly one
 // object, a 1 s alarm, stopped by removing the QUEUE_DISPATCHER binding.
@@ -120,15 +128,21 @@ export class QueueDispatcher {
   private async claim(): Promise<HttpDispatchRow[]> {
     if (!this.env.API_SELF || !this.env.API_SECRET)
       throw new Error('API_SELF and API_SECRET are required')
-    const response = await this.env.API_SELF.fetch(CLAIM_URL, {
-      method: 'POST',
-      headers: { apisecret: this.env.API_SECRET },
-      signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
-    })
-    if (!response.ok)
-      throw new Error(`claim HTTP ${response.status}`)
-    const body = await response.json() as { rows?: HttpDispatchRow[] }
-    return body.rows ?? []
+    const timeout = timeoutSignal(CLAIM_TIMEOUT_MS)
+    try {
+      const response = await this.env.API_SELF.fetch(CLAIM_URL, {
+        method: 'POST',
+        headers: { apisecret: this.env.API_SECRET },
+        signal: timeout.signal,
+      })
+      if (!response.ok)
+        throw new Error(`claim HTTP ${response.status}`)
+      const body = await response.json() as { rows?: HttpDispatchRow[] }
+      return body.rows ?? []
+    }
+    finally {
+      timeout.clear()
+    }
   }
 
   private dispatch(rows: HttpDispatchRow[]) {
@@ -219,8 +233,9 @@ export class QueueDispatcher {
   }
 
   private async send(request: HttpDispatchRequest) {
+    const timeout = timeoutSignal(request.timeoutMs)
     try {
-      const init = { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) }
+      const init = { ...request.init, signal: timeout.signal }
       // Cache purge and plugin state sync run on this Worker: call it directly
       // instead of the Supabase Edge triggers function.
       const selfUrl = this.selfTriggerUrl(request.url)
@@ -234,6 +249,9 @@ export class QueueDispatcher {
       // pg_net also drops timed-out calls; the consumer keeps running server
       // side and unprocessed messages become readable again in pgmq.
       logError('queue_dispatcher_call_error', error, { target: request.target })
+    }
+    finally {
+      timeout.clear()
     }
   }
 }
