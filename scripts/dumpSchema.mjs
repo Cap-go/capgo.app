@@ -47,8 +47,9 @@ export const EXCLUDED_SCHEMAS = [
   'vault',
 ].join('|')
 
-// Runs inside the container. The URL and the schema list come from the environment, so the URL
-// never appears in a process listing. The final sed drops comments, as `supabase db dump` does.
+// Runs inside the container. The URL (without its password) and the schema list come from the
+// environment; the password reaches pg_dump only as PGPASSWORD, so no process argv holds it.
+// The final sed drops comments, as `supabase db dump` does.
 export const DUMP_SCRIPT = `set -euo pipefail
 pg_dump \\
     --dbname "$DUMP_DB_URL" \\
@@ -89,6 +90,9 @@ pg_dump \\
  * @returns {{ file: string, args: string[], options: import('node:child_process').ExecFileOptions }}
  */
 export function getPgDumpCommand(databaseUrl) {
+  const url = new URL(databaseUrl)
+  const password = decodeURIComponent(url.password)
+  url.password = ''
   return {
     file: 'docker',
     args: [
@@ -99,13 +103,15 @@ export function getPgDumpCommand(databaseUrl) {
       '-e',
       'DUMP_DB_URL',
       '-e',
+      'PGPASSWORD',
+      '-e',
       `EXCLUDED_SCHEMAS=${EXCLUDED_SCHEMAS}`,
       PG_DUMP_IMAGE,
       'bash',
       '-c',
       DUMP_SCRIPT,
     ],
-    options: { env: { ...process.env, DUMP_DB_URL: databaseUrl }, maxBuffer: 64 * 1024 * 1024 },
+    options: { env: { ...process.env, DUMP_DB_URL: url.href, PGPASSWORD: password }, maxBuffer: 64 * 1024 * 1024 },
   }
 }
 

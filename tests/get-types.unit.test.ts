@@ -104,7 +104,7 @@ describe('prod.sql dump', () => {
         command = { file, args, env: options?.env }
         return { stderr: '', stdout: 'CREATE TABLE IF NOT EXISTS "public"."apps" ();\n' }
       },
-      resolveDatabase: async () => ({ url: 'postgresql://prod.example/db', local: false }),
+      resolveDatabase: async () => ({ url: 'postgresql://reader:s%40cret@prod.example:5432/db?sslmode=require', local: false }),
       write: async (file, contents) => {
         written[file] = contents
       },
@@ -113,7 +113,9 @@ describe('prod.sql dump', () => {
     expect(command?.args).toContain(PG_DUMP_IMAGE)
     expect(PG_DUMP_IMAGE).toBe('postgres:18')
     expect(command?.args.join(' ')).not.toContain('prod.example')
-    expect(command?.env?.DUMP_DB_URL).toBe('postgresql://prod.example/db')
+    // pg_dump gets the URL on its command line inside the container, so the password goes in PGPASSWORD.
+    expect(command?.env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example:5432/db?sslmode=require')
+    expect(command?.env?.PGPASSWORD).toBe('s@cret')
     expect(command?.args).toContain(`EXCLUDED_SCHEMAS=${EXCLUDED_SCHEMAS}`)
     for (const schema of ['auth', 'storage', 'extensions', 'cron', 'graphql_public', 'supabase_migrations'])
       expect(EXCLUDED_SCHEMAS.split('|')).toContain(schema)
