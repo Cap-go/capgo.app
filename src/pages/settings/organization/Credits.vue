@@ -88,7 +88,7 @@ const creditQuote = ref<{ currency: string, unitPrice: number } | null>(null)
 const creditQuoteFailed = ref(false)
 const isStartingCheckout = ref(false)
 const showBuyCreditsModal = ref(false)
-const embeddedCheckout = ref<{ clientSecret: string, publishableKey: string, sessionId: string } | null>(null)
+const embeddedCheckout = ref<{ orgId: string, clientSecret: string, publishableKey: string, sessionId: string } | null>(null)
 const showCardModal = ref(false)
 const showTrialPlanOffer = ref(false)
 const isCompletingTopUp = ref(false)
@@ -707,7 +707,7 @@ async function onCreditCheckoutComplete() {
   if (!session)
     return
   await router.replace({ query: { ...route.query, creditCheckout: 'success', session_id: session.sessionId } })
-  await handleCreditCheckoutReturn()
+  await handleCreditCheckoutReturn(session.orgId)
 }
 
 // Page view requires org.read_billing; buy/checkout still requires org.update_billing.
@@ -750,10 +750,11 @@ function onEscapeDismiss(event: KeyboardEvent) {
   dismissUpdateBillingModal()
 }
 
-async function ensureUpdateBillingAccess() {
-  const orgId = currentOrganization.value?.gid
+async function ensureUpdateBillingAccess(orgId = currentOrganization.value?.gid) {
   if (orgId && await checkPermissions('org.update_billing', { orgId }))
     return true
+  if (orgId !== currentOrganization.value?.gid)
+    return false
   updateBillingFocusEl = document.activeElement instanceof HTMLElement
     ? document.activeElement
     : null
@@ -772,15 +773,15 @@ async function handleBuyCredits() {
   }
   isStartingCheckout.value = true
   try {
-    if (!(await ensureUpdateBillingAccess()))
-      return
     const orgId = currentOrganization.value?.gid
-    if (!orgId)
+    if (!orgId || !(await ensureUpdateBillingAccess(orgId)) || currentOrganization.value?.gid !== orgId)
       return
     const session = await startCreditTopUp(orgId, quantity)
+    if (currentOrganization.value?.gid !== orgId)
+      return
     showBuyCreditsModal.value = false
     if (session.kind === 'embedded')
-      embeddedCheckout.value = session
+      embeddedCheckout.value = { ...session, orgId }
     else if (session.kind === 'hosted')
       globalThis.location.href = session.url
   }
@@ -801,7 +802,7 @@ function handleCreditPricingToggle(event: Event) {
   isCreditPricingOpen.value = (event.currentTarget as HTMLDetailsElement).open
 }
 
-async function handleCreditCheckoutReturn() {
+async function handleCreditCheckoutReturn(orgId: string) {
   if (isCompletingTopUp.value)
     return
   const checkoutStatusRaw = route.query.creditCheckout
@@ -810,8 +811,8 @@ async function handleCreditCheckoutReturn() {
     return
   }
 
-  const newQuery = { ...route.query }
   if (checkoutStatus !== 'success') {
+    const newQuery = { ...route.query }
     delete newQuery.creditCheckout
     delete newQuery.session_id
     await router.replace({ query: newQuery })
@@ -823,26 +824,17 @@ async function handleCreditCheckoutReturn() {
   const sessionId = typeof sessionIdParam === 'string'
     ? (sessionIdParam.match(/^cs_[\w-]+/)?.[0] ?? null)
     : null
-  if (!currentOrganization.value?.gid)
-    return
-
-  // Lock before any await so mount + org-switch cannot double-complete the same session.
+  // Keep the permission check and checkout on the same organization across switches.
   isCompletingTopUp.value = true
   try {
-    // Completing a Stripe top-up is a billing mutation; require update access.
-    if (!(await ensureUpdateBillingAccess())) {
-      delete newQuery.creditCheckout
-      delete newQuery.session_id
-      await router.replace({ query: newQuery })
+    if (!(await ensureUpdateBillingAccess(orgId)))
       return
-    }
 
-    await completeCreditTopUp(currentOrganization.value.gid, sessionId)
-    toast.success(t('credits-top-up-success'))
-    const orgId = currentOrganization.value?.gid
+    await completeCreditTopUp(orgId, sessionId)
+    if (orgId === currentOrganization.value?.gid)
+      toast.success(t('credits-top-up-success'))
+    // The store preserves the current selection even if it changed during checkout.
     await organizationStore.fetchOrganizations()
-    if (orgId)
-      organizationStore.setCurrentOrganization(orgId)
     // Do not load the ledger here: callers with org.update_billing but without
     // org.read_billing must still finalize checkout, then the read gate loads
     // transactions only when allowed.
@@ -851,10 +843,17 @@ async function handleCreditCheckoutReturn() {
     console.error('Failed to finalize credit top-up', error)
   }
   finally {
-    isCompletingTopUp.value = false
-    delete newQuery.creditCheckout
-    delete newQuery.session_id
-    await router.replace({ query: newQuery })
+    try {
+      if (route.query.session_id === sessionIdRaw && route.query.creditCheckout === checkoutStatusRaw) {
+        const query = { ...route.query }
+        delete query.creditCheckout
+        delete query.session_id
+        await router.replace({ query })
+      }
+    }
+    finally {
+      isCompletingTopUp.value = false
+    }
   }
 }
 
@@ -891,7 +890,7 @@ async function loadCredits(newOrgId?: string) {
     return
   // Finalize Stripe return before the read gate so update-billing holders can
   // complete a top-up even when they temporarily lack org.read_billing.
-  await handleCreditCheckoutReturn()
+  await handleCreditCheckoutReturn(newOrgId)
   if (currentOrganization.value?.gid !== newOrgId || !(await ensureReadBillingAccess(newOrgId)))
     return
   await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])

@@ -209,6 +209,25 @@ describe('billing page race guards and error recovery', () => {
     expect(reads.map(read => read.mock.calls.length)).toEqual([3, 2, 3, 3])
   })
 
+  it('keeps a pending checkout scoped to the organization that requested permission', async () => {
+    routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
+    mocks.ledger.mockResolvedValue({ data: [], error: null })
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const permission = Promise.withResolvers<boolean>()
+    mocks.checkPermissions.mockReturnValueOnce(permission.promise)
+    await mountBilling(CreditsPage)
+    expect(mocks.checkPermissions).toHaveBeenCalledWith('org.update_billing', { orgId: 'org-a' })
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    expect(mocks.completeCreditTopUp).not.toHaveBeenCalled()
+    permission.resolve(true)
+    await settle()
+    expect(mocks.completeCreditTopUp.mock.calls).toEqual([['org-a', 'cs_example']])
+    expect(mocks.setCurrentOrganization).not.toHaveBeenCalled()
+    expect(mocks.routerReplace).toHaveBeenCalledTimes(1)
+    expect(mocks.checkPermissions).toHaveBeenLastCalledWith('org.read_billing', { orgId: 'org-b' })
+  })
+
   it('completes credits checkout without loading data when read permission is denied', async () => {
     routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
     mocks.checkPermissions.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
