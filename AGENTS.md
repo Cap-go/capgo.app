@@ -563,8 +563,19 @@ Before writing any console UI, find the screen that already does the same job an
 
 If a shared component lacks something you need, extend it (a prop or a slot) for every caller instead of forking a local copy.
 
-## PR screenshot files (HARD RULE)
+## PR visual evidence: GitHub pull request artifacts (HARD RULE)
 
-Never commit pull-request screenshots or demo videos to this repository (enforced by `tests/pr-screenshot-dir.unit.test.ts` and the `Repository weight` check). Store them in [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots) under `capgo.app/<pr-number>/<file>`, upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <files...>`, and embed the SHA-pinned URL `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>`. Use fictional data only, never overwrite an embedded file, and keep local captures in `.context/pr-screenshots/`.
+Put screenshots, demo videos, diagrams, performance logs, benchmark results and plots for a pull request in a [GitHub pull request artifact](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) (the PR's **Artifacts** tab), not in the PR description or in PR comments. Publish with the `gh-pr-artifact` CLI extension (`gh extension install github/gh-pr-artifact`):
 
+```bash
+# Markdown report; each attachment is referenced by relative path, e.g. ![Before](./before.png)
+gh pr-artifact publish <pr-url> --name ui-walkthrough --body-file report.md --attach ./before.png --attach ./after.png
+# Rendered or interactive HTML report (plots, perf dashboards)
+gh pr-artifact publish <pr-url> perf-report.html
+```
 
+- Use one artifact per kind of evidence (`ui-walkthrough`, `perf-report`, `architecture`...). Publishing with an existing `--name` updates it. Republish every artifact after every push, even when the evidence did not change: an artifact stays tied to the commit it was published for, and default listings only show the ones tied to the PR's head commit.
+- The PR description keeps only a one-line pointer per artifact, in the form `Evidence: see Artifacts tab → <name> (<what it shows>)`, for example `Evidence: see Artifacts tab → ui-walkthrough (before/after of the billing page)`. The `Visual screenshot review` check (`scripts/pr-visual-screenshot.ts`) accepts this line as the screenshot for visual changes. No inlined images, diagrams or log dumps in the description or in comments.
+- Use fictional data only, never real customer data.
+
+Never commit pull-request screenshots or demo videos to this repository (enforced by `tests/pr-screenshot-dir.unit.test.ts` and the `Repository weight` check); keep local captures in `.context/pr-screenshots/`. Only when publishing an artifact fails (the extension is missing or the preview is not enabled for the account), fall back to [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots): store files under `capgo.app/<pr-number>/<file>` (images, videos, PDF, HTML, Markdown, and `.txt`/`.log`/`.csv`/`.json` for perf logs and benchmark data), upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <files...>`, embed the SHA-pinned URL `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>` in the description, never overwrite an embedded file, and say in the PR that the fallback was used.
