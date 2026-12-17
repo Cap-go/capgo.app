@@ -57,6 +57,7 @@ const apiPluginRuntimeFiles = [
   'utils/deviceDataCollection.ts',
   'utils/hyperdriveFreshRead.ts',
   'utils/logging.ts',
+  'utils/pg_cf_transport.ts',
   'utils/pg_driver.ts',
   'utils/pg_errors.ts',
   'utils/pg_executor.ts',
