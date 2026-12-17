@@ -81,6 +81,12 @@ curl -s https://sb.capgo.app/auth/v1/health   # expect our GoTrue's version
 After that, never roll the catalog or the snippet back to a release before this
 host-wide rule: older versions pass unmatched paths to the Supabase origin.
 
+Once the Supabase project is gone, this rule is the only route for Auth links,
+SAML callbacks and legacy clients on the host. If it is ever found disabled or
+missing, a release does not repair it (a recreated rule starts disabled):
+re-enable it in the dashboard or with the snippet rules API, keep the DNS record
+proxied, and run the two checks above again before calling the incident resolved.
+
 ## Edge Functions redirected to Cloudflare Workers
 
 Capgo Cloud no longer deploys Supabase Edge Functions. On `sb.capgo.app`,
