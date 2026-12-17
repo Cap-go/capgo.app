@@ -64,6 +64,15 @@ The Worker returns JSON for `GET /triggers/health`. The snippet translates
 a healthy response to plain-text `OK` for `GET /functions/v1/triggers/health`
 and passes failures through unchanged.
 
+### Verify regional plugin routing after deployment
+
+From a non-EU region, use a test app eligible for that region to compare
+equivalent update checks at `sb.capgo.app/functions/v1/updates` and
+`plugin.capgo.app/updates`. Use requests that reach the origin and confirm
+in regional Worker logs which Worker handled each request. A successful
+response alone cannot establish that the forwarded request went through
+the load balancer. Investigate any mismatch before retiring the legacy route.
+
 ### Retiring the preprod triggers function
 
 Preprod has a separate deployment and receives no traffic from the production

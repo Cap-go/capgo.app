@@ -114,28 +114,22 @@ matches against native package versions already reported on bundles. Public docs
 
 ## Usage
 
-Capgo runs on Cloudflare Workers and Supabase:
+Cloudflare Workers serve the API, plugin endpoints, files, triggers and
+scheduled jobs. Capgo Cloud uses PostgreSQL on PlanetScale. The local
+development stack uses Supabase for database, auth and storage services.
 
-- **Cloudflare Workers** serve every HTTP endpoint: the API, the plugin
-  endpoints (`/updates`, `/stats`, `/channel_self`), files, triggers, queue
-  consumers and CRON handlers. This is the same in production, self-hosted
-  installs, local development (`wrangler dev`) and CI.
-- **Supabase** provides the database (Postgres, migrations, pgmq), auth and
-  storage, plus one Edge Function, `triggers` (see below).
+The API Worker's Queue Durable Objects process pgmq queues. In production,
+preprod and local development, `QUEUE_DO_ROUTING=on` sends `plugin_state_sync`
+and `updates_cache_purge` wakeups through `API_SELF`. The self-hosted Docker
+Compose stack routes these requests through `capgo-proxy` to the API Worker.
+See [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
-The one Supabase Edge Function left is `triggers`: it still serves the
-`plugin_state_sync` and `updates_cache_purge` wakeups outside prod and local,
-where the API worker does not take them itself. pgmq queues run on the API worker's Queue
-Durable Objects. To self-host Capgo, run the Docker Compose stack: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
+## Why Cloudflare Workers
 
-## Why Cloudflare Workers + Supabase
-
-The backend code (Hono) used to run on both Supabase Edge Functions and
-Cloudflare Workers. With ~50M devices, Edge Functions were cost-prohibitive
-(they follow AWS pricing) and every endpoint had to be kept working on two
-runtimes. Workers are ~10x cheaper for our traffic profile, so everything but
-the `triggers` function now runs there and local development uses the exact
-same runtime as production.
+The backend used to run on both Supabase Edge Functions and Cloudflare
+Workers. At roughly 50 million devices, Workers cost about a tenth as much
+for our traffic. Using Workers for all endpoints also lets us run the same
+handlers locally and in production.
 
 ## Project structure (self-hosting map)
 
@@ -143,8 +137,7 @@ If you're self-hosting, the key pieces live in a few top-level directories:
 
 - `supabase/` - Database, auth and storage
   - `supabase/functions/_backend/` - Backend implementation served by the
-    Cloudflare Workers (the folder name is historical); `supabase/functions/triggers`
-    also serves its `triggers/` routes as the one Supabase Edge Function
+    Cloudflare Workers. The folder name is historical.
     - `public/` - Public API routes used by customers and apps
     - `private/` - Internal API routes for the console and ops tooling
     - `plugin_runtime/` - Plugin endpoints (updates, stats, channel_self, etc.)
@@ -205,7 +198,7 @@ The backend is split by responsibility to keep routes clear and access scoped:
   backend jobs (queue consumers, scheduled tasks, DB-triggered flows).
 
 When self-hosting, you generally expose `public` + `plugin_runtime` (via the
-plugin worker / Deno `updates` · `stats` · `channel_self` entries). `private`
+API and plugin Workers). `private`
 should stay internal and locked down. `triggers` runs automatically.
 
 ## Production schema (prod.sql)
@@ -542,8 +535,7 @@ Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 
 Capgo Cloud moved its database to PlanetScale on 2026-12-16. Releases push
 migrations directly to the database and deploy nothing to the old Supabase
-project. CI no longer runs or
-type-checks Deno Edge Functions (`supabase/functions/triggers/` remains in the
+project. CI no longer runs or type-checks Deno Edge Functions (`supabase/functions/triggers/` remains in the
 repository only as an unmaintained legacy entrypoint). Every Capgo Cloud
 endpoint runs on the Cloudflare Workers, pgmq queues run on Queue Durable
 Objects, purge and state-sync wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`), and
