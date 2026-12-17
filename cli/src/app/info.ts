@@ -392,8 +392,9 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
 
   const extConfig = await getConfig(silent).catch((error: unknown) => {
     // Agents call doctor from the wrong folder far more often than from an uninitialized app.
-    if (silent && error instanceof CliUserError && error.message === NO_CAPACITOR_CONFIG_MESSAGE)
-      throw new CliUserError(`No capacitor config file found in ${cwd()}. Run doctor from the Capacitor app folder (pass projectDir) or run \`cap init\` there.`)
+    // Only for a missing file: a config that fails to load carries its cause in context.
+    if (silent && error instanceof CliUserError && error.message === NO_CAPACITOR_CONFIG_MESSAGE && !error.context)
+      throw new CliUserError(`No capacitor config file found in ${cwd()}. Run doctor from the Capacitor app folder (MCP: pass projectDir) or run \`cap init\` there.`)
     throw error
   })
   const pkgVersion = getBundleVersion('', options.packageJson)
@@ -493,8 +494,25 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     iosDependencyManager,
     iosDependencyWarning: usesCocoaPods(iosDependencyManager) ? formatCocoaPodsReadOnlyWarning(iosDependencyManager) : undefined,
     outdatedDependencies: outdated,
-    installCommand: outdated.length > 0 ? buildOutdatedInstallCommandsForDoctor(options.packageJson, outdated) : undefined,
+    installCommand: await buildSilentInstallCommand(options.packageJson, outdated),
   }
+}
+
+/**
+ * Install command for silent callers, who run it from their own shell: every command
+ * changes into the inspected project first. The running CLI is left out unless the app
+ * declares it, since installing it would add a dependency without upgrading the launcher.
+ */
+async function buildSilentInstallCommand(packageJson: string | undefined, outdated: OutdatedDependency[]) {
+  const projectRoot = resolveDoctorProjectRoot(packageJson)
+  const declared = await getAllPackagesDependencies(projectRoot, packageJson)
+  const installable = outdated.filter(dep => dep.name !== '@capgo/cli' || declared.has(dep.name))
+  if (installable.length === 0)
+    return undefined
+  const command = buildOutdatedInstallCommandsForDoctor(packageJson, installable)
+  return (parseDoctorPackageJsonPaths(packageJson)?.length ?? 0) > 1
+    ? command
+    : formatDoctorInstallHint(projectRoot, command)
 }
 
 export async function getInfo(options: DoctorInfoOptions) {
