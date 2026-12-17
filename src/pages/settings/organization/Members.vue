@@ -120,7 +120,7 @@ const ssoManaged = ref<SsoManagedAccess>(new Map())
 function isSsoManaged(member: OrganizationMemberRow) {
   return !!member.uid && ssoManaged.value.has(member.uid)
 }
-let memberImageLoadRun = 0
+let memberLoadRun = 0
 
 interface MemberImageSource {
   key: string
@@ -153,7 +153,7 @@ async function loadMemberImages(sources: MemberImageSource[], run: number) {
     }
   }))
 
-  if (run !== memberImageLoadRun)
+  if (run !== memberLoadRun)
     return
 
   const signedImages = new Map<string, string>()
@@ -418,7 +418,7 @@ columns.value = [
 
 async function reloadData() {
   isLoading.value = true
-  const imageLoadRun = ++memberImageLoadRun
+  const loadRun = ++memberLoadRun
   try {
     if (!currentOrganization.value)
       return
@@ -429,7 +429,7 @@ async function reloadData() {
       fetchSsoManagedAccess(orgId),
     ])
     // The org may have changed while loading.
-    if (currentOrganization.value?.gid !== orgId)
+    if (loadRun !== memberLoadRun || currentOrganization.value?.gid !== orgId)
       return
     ssoManaged.value = managed
 
@@ -459,19 +459,26 @@ async function reloadData() {
         is_invite: isInvite,
       }
     })
-    void loadMemberImages(memberImageSources, imageLoadRun)
+    void loadMemberImages(memberImageSources, loadRun)
   }
   catch (error) {
+    if (loadRun !== memberLoadRun)
+      return
     console.error('Error reloading members:', error)
     toast.error(t('error-fetching-members'))
   }
   finally {
-    isLoading.value = false
+    if (loadRun === memberLoadRun)
+      isLoading.value = false
   }
 }
 
 // Reload on organization switch (or role change), not on every refreshed copy.
-watch(() => organizationIdentityKey(currentOrganization.value), reloadData)
+watch(() => organizationIdentityKey(currentOrganization.value), () => {
+  members.value = []
+  ssoManaged.value = new Map()
+  void reloadData()
+})
 
 watch([isInviteFormValid, isSubmittingInvite, isInviteNewUserDialogOpen], ([_valid, _submitting, open]) => {
   if (!open)
@@ -1571,16 +1578,14 @@ async function handleInviteNewUserSubmit() {
           v-model:columns="columns"
           v-model:current-page="currentPage"
           v-model:search="search"
+          :auto-reload="false"
           show-add
           :total="filteredMembers.length"
           :element-list="filteredMembers"
           :search-placeholder="t('search-by-name-or-email')"
           :is-loading="isLoading"
-          @reload="reloadData"
+          @reset="reloadData"
           @add="showInviteModal"
-          @update:search="search = $event"
-          @update:current-page="currentPage = $event"
-          @update:columns="columns = $event"
         />
       </div>
     </div>
