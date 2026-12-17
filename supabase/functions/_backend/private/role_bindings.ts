@@ -636,6 +636,14 @@ export async function createRoleBindingForPrincipal(
   return { ok: true, data: binding! }
 }
 
+const PENDING_INVITATION_REASONS = new Set(['Pending invitation', 'Invited via invite_user_to_org_rbac'])
+
+// A pending invitation binding mirrors org_users.rbac_role_name, so its role only
+// changes through the invitation role update that writes both records.
+export function isPendingInvitationBinding(binding: Pick<RoleBindingRecord, 'reason'>): boolean {
+  return binding.reason !== null && PENDING_INVITATION_REASONS.has(binding.reason)
+}
+
 export async function updateRoleBindingRole(
   pgSession: QueryExecutor,
   bindingId: string,
@@ -1006,6 +1014,10 @@ app.patch(
           return bindingResult
         }
         const binding = bindingResult.data
+
+        if (isPendingInvitationBinding(binding)) {
+          return { ok: false as const, response: c.json({ error: 'Pending invitation roles are changed through the invitation, not the binding' }, 400) }
+        }
 
         const roleResult = await loadAssignableRoleForBinding(c, txPgSession, binding, roleName)
         if (!roleResult.ok) {

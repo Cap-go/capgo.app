@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(73);
+SELECT plan(75);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -1364,6 +1364,41 @@ SELECT
         ),
         0,
         'the conflicting invitation added no org_users invite'
+    );
+
+
+-- update_org_invite_role_rbac: a pending org_users invite with no pending
+-- binding is refused and the org_users row is left unchanged.
+INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+SELECT tests.get_supabase_uid('containment_recip_a'), org_id, 'org_member', true
+FROM containment_ctx;
+
+SELECT tests.authenticate_as('test_admin');
+
+SELECT
+    throws_ok(
+        $$SELECT public.update_org_invite_role_rbac(
+            (SELECT org_id FROM containment_ctx),
+            tests.get_supabase_uid('containment_recip_a'),
+            public.rbac_role_org_admin()
+        )$$,
+        'P0001',
+        'NO_INVITATION',
+        'an org_users invite without a pending binding cannot change role'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT rbac_role_name FROM public.org_users
+            WHERE user_id = tests.get_supabase_uid('containment_recip_a')
+                AND org_id = (SELECT org_id FROM containment_ctx)
+        ),
+        'org_member',
+        'the refused invite role change left org_users unchanged'
     );
 
 

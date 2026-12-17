@@ -783,6 +783,12 @@ BEGIN
     AND rb.scope_type = public.rbac_scope_org()
     AND rb.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac');
 
+  -- Without a pending binding the org_users change would leave the two records
+  -- out of sync, so it is rolled back instead of reported as saved.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'NO_INVITATION';
+  END IF;
+
   RETURN 'OK';
 END;
 $$;
