@@ -14,7 +14,6 @@ describe('manifest size receipts', () => {
   it('maps deployment names to the physical R2 bucket', () => {
     expect(receipts.getManifestReceiptBucket('capgo_files-prod')).toBe('capgo')
     expect(receipts.getManifestReceiptBucket('capgo_api-preprod')).toBe('capgo')
-    expect(receipts.getManifestReceiptBucket('capgo_files-alpha')).toBe('capgo-alpha')
     expect(receipts.getManifestReceiptBucket('capgo_api-local')).toBe('capgo-local')
   })
   it('mints only compact v2 receipts with distinct signing and original evidence times', async () => {

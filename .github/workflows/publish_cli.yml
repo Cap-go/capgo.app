@@ -72,21 +72,12 @@ jobs:
       - name: Install npm CLI for staged publishing
         run: npm install -g npm@^11.15.0
       - name: Stage publish to npm
-        if: ${{ !contains(github.ref, '-alpha.') }}
         working-directory: cli
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           npm --version
           npm stage publish --tag latest --provenance --access public --ignore-scripts
-      - name: Stage publish to npm with next tag
-        if: ${{ contains(github.ref, '-alpha.') }}
-        working-directory: cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          npm --version
-          npm stage publish --tag next --provenance --access public --ignore-scripts
       - name: Request stage approval
         continue-on-error: true
         working-directory: cli
@@ -112,4 +103,3 @@ jobs:
             🔗 **Full Changelog**: https://github.com/${{ github.repository }}/compare/${{ steps.changelog_base.outputs.from_tag }}...${{ github.ref_name }}
           make_latest: false
           token: "${{ secrets.PERSONAL_ACCESS_TOKEN }}"
-          prerelease: ${{ contains(github.ref, '-alpha.') }}

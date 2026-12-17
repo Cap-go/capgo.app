@@ -86,7 +86,7 @@ describe('native-aware Capgo release workflow', () => {
       expect(guard?.run).toContain('git fetch --force --prune --prune-tags origin')
       expect(guard?.run).toContain('all_release_tags="$(git tag --contains "$GITHUB_SHA"')
       expect(guard?.run).toContain('printf \'%s\\n\' "$all_release_tags" | grep -v -- \'-alpha\\.\' || true')
-      expect(guard?.run).toContain('\'capgo-*-alpha.*\'')
+      expect(guard?.run).not.toContain('\'capgo-*-alpha.*\'')
       expect(guard?.run).toContain('A release tag already contains')
       expect(guard?.run).toContain('exit 1')
       expect(steps.indexOf(guard!)).toBeGreaterThan(checkoutIndex)
@@ -115,11 +115,11 @@ describe('native-aware Capgo release workflow', () => {
       .flatMap(job => job.steps ?? [])
       .filter(step => step.uses?.startsWith('actions/checkout@'))
 
-    expect(workflowSource).toContain('group: ${{ github.workflow }}-${{ contains(github.ref_name, \'-alpha.\') && \'alpha\' || \'production\' }}')
+    expect(workflowSource).toContain('group: ${{ github.workflow }}-production')
     expect(workflowSource).toContain('cancel-in-progress: false')
     expect(workflowSource).toContain('deploy_tag: ${{ steps.target.outputs.deploy_tag }}')
     expect(workflowSource).toContain('deploy_sha: ${{ steps.target.outputs.deploy_sha }}')
-    expect(workflowSource).toContain('is_alpha: ${{ steps.target.outputs.is_alpha }}')
+    expect(workflowSource).not.toContain('is_alpha')
     expect(workflowSource).toContain('requires_schema_types_sync: ${{ steps.scope.outputs.requires_schema_types_sync }}')
     expect(workflowSource).toContain('bun scripts/resolve-deploy-tag.ts --attempt "${{ github.ref_name }}"')
     expect(workflowSource).toContain('bun scripts/resolve-deploy-tag.ts --assert-current "${{ steps.target.outputs.deploy_tag }}"')
@@ -148,7 +148,7 @@ describe('native-aware Capgo release workflow', () => {
     for (const checkout of allCheckoutSteps)
       expect(checkout.uses).toBe('actions/checkout@v6')
     expect(workflowSource).toContain('tag_name: ${{ needs.changes.outputs.deploy_tag }}')
-    expect(workflowSource).toContain('prerelease: ${{ needs.changes.outputs.is_alpha == \'true\' }}')
+    expect(workflowSource).not.toContain('prerelease:')
     const supabaseDeployIndex = workflowSource.indexOf('  supabase_deploy:')
     expect(supabaseDeployIndex).toBeGreaterThan(-1)
     expect(workflowSource.slice(supabaseDeployIndex)).not.toContain('github.ref')
@@ -202,7 +202,8 @@ describe('native-aware Capgo release workflow', () => {
     expect(workflow).toContain('needs: [changes, test]')
     expect(workflow).toContain('needs.test.result == \'success\'')
     expect(workflow).toContain('--latest-stable')
-    expect(workflow).toContain('--latest-alpha')
+    expect(workflow).not.toContain('--latest-alpha')
+    expect(workflow).not.toContain('--prerelease alpha')
     expect(workflow).toContain('release-base-sha')
     expect(workflow).toContain('release-tags-before')
     expect(workflow).toContain('scripts/publish-release.ts')
@@ -231,7 +232,6 @@ describe('native-aware Capgo release workflow', () => {
     expect(deploy.jobs?.sync_schema_types).toBeUndefined()
     // A rejected dispatch must not fail supabase_deploy and skip the publishing jobs.
     expect(dispatchJob?.needs).toEqual(['changes', 'supabase_deploy'])
-    expect(dispatchJob?.if).toContain('needs.changes.outputs.is_alpha != \'true\'')
     expect(dispatchJob?.if).toContain('needs.changes.outputs.requires_schema_types_sync == \'true\'')
     expect(dispatchJob?.if).toContain('needs.supabase_deploy.result == \'success\'')
     expect(dispatchJob?.permissions).toEqual({ actions: 'write' })
@@ -241,7 +241,7 @@ describe('native-aware Capgo release workflow', () => {
     expect(deploy.jobs?.supabase_deploy?.permissions?.actions).toBeUndefined()
     for (const [name, job] of Object.entries(deploy.jobs ?? {}))
       expect(job.needs ?? [], `${name} must not wait for the schema/types dispatch`).not.toContain('dispatch_schema_types_sync')
-    expect(syncJob?.if).toContain('!contains(inputs.deploy_tag, \'-alpha.\')')
+    expect(syncJob?.if).toContain('startsWith(inputs.deploy_tag, \'capgo-\')')
     expect(syncJob?.permissions?.contents).toBe('write')
     expect(syncStep?.run).toContain('for attempt in 1 2 3')
     expect(syncStep?.run).toContain('refs/remotes/schema-sync/main')
@@ -272,10 +272,7 @@ describe('native-aware Capgo release workflow', () => {
     expect(workflow.indexOf('Resolve Capgo native release bump')).toBeLessThan(
       workflow.indexOf('Create version bumps'),
     )
-    expect(decision).toContain('refs/heads/main')
-    expect(decision).toContain('channel="production"')
-    expect(decision).toContain('channel="dev"')
-    expect(decision).toContain('bun scripts/native-release.ts bump "$channel"')
+    expect(decision).toContain('bun scripts/native-release.ts bump production')
     expect(decision).toContain('DEFAULT_RELEASE_AS: ${{ needs.changes.outputs.capgo_release_as }}')
     expect(workflow).not.toContain('release_as=major')
 
@@ -300,7 +297,7 @@ describe('native-aware Capgo release workflow', () => {
   it.concurrent('keeps OTA bundles away from store binaries without their native code', async () => {
     const workflow = await readWorkflow(workflowPaths.deploy)
 
-    expect(workflow).toContain('bun scripts/native-release.ts deploy "${{ env.CHANNEL }}"')
+    expect(workflow).toContain('bun scripts/native-release.ts deploy production')
     expect(workflow).toContain('MIN_UPDATE_VERSION: ${{ needs.build_webapp.outputs.min_update_version }}')
     expect(workflow).toContain('SET_METADATA_STRATEGY: ${{ needs.build_webapp.outputs.set_metadata_strategy }}')
     expect(workflow).toContain('NATIVE_BUILD_NEEDED: ${{ needs.build_webapp.outputs.native_build_needed }}')
@@ -319,7 +316,7 @@ describe('native-aware Capgo release workflow', () => {
     const fakeBunx = `bunx() { echo "$*" >&2; case "$*" in *"bundle upload"*) return ${uploadExit};; esac; }`
     const result = spawnSync('bash', ['-e', '-c', `${fakeBunx}\n${script}`], {
       encoding: 'utf8',
-      env: { PATH: process.env.PATH, CHANNEL: 'production', MIN_UPDATE_VERSION: '28.0.0', SET_METADATA_STRATEGY: set, NATIVE_BUILD_NEEDED: native },
+      env: { PATH: process.env.PATH, MIN_UPDATE_VERSION: '28.0.0', SET_METADATA_STRATEGY: set, NATIVE_BUILD_NEEDED: native },
     })
     const lines = result.stderr.trim().split('\n')
 

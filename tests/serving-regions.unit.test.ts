@@ -108,7 +108,6 @@ describe('serving policy', () => {
   it.each([
     ['prod', 'https://plugin.eu.capgo.app/serving_policy/'],
     ['preprod', 'https://plugin.preprod.capgo.app/serving_policy/'],
-    ['development', 'https://plugin.dev.capgo.app/serving_policy/'],
     ['local', 'http://localhost:8788/serving_policy/'],
   ] as const)('uses the configured %s policy store without an R2 binding', async (environment, baseUrl) => {
     const { app, env, dataAccess } = harness(() => document())

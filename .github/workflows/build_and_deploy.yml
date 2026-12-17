@@ -1,7 +1,7 @@
 name: Build source code and deploy
 
 concurrency:
-  group: ${{ github.workflow }}-${{ contains(github.ref_name, '-alpha.') && 'alpha' || 'production' }}
+  group: ${{ github.workflow }}-production
   cancel-in-progress: false
 
 on:
@@ -36,7 +36,6 @@ jobs:
       translation: ${{ steps.scope.outputs.translation }}
       deploy_tag: ${{ steps.target.outputs.deploy_tag }}
       deploy_sha: ${{ steps.target.outputs.deploy_sha }}
-      is_alpha: ${{ steps.target.outputs.is_alpha }}
       requires_schema_types_sync: ${{ steps.scope.outputs.requires_schema_types_sync }}
     steps:
       - name: Checkout
@@ -98,13 +97,6 @@ jobs:
         run: |
           bash .github/scripts/fetch-deploy-tags.sh
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "SUPA_ENV=ALPHA" >> $GITHUB_ENV
-          else
-            echo "SUPA_ENV=PROD" >> $GITHUB_ENV
-          fi
       - parallel:
           - name: Install dependencies
             run: bun install
@@ -115,11 +107,10 @@ jobs:
       # `supabase db push --remote=<url>` targets the database directly, so no `supabase link`.
       - name: Apply Supabase Migrations
         env:
-          # Each secret is gated on its own env, so a missing PROD secret never falls back to ALPHA.
-          DATABASE_URL: ${{ (env.SUPA_ENV == 'PROD' && secrets.DATABASE_URL_PROD) || (env.SUPA_ENV == 'ALPHA' && secrets.DATABASE_URL_ALPHA) || '' }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL_PROD }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
-            echo "::error::Secret DATABASE_URL_$SUPA_ENV isn't configured"
+            echo "::error::Secret DATABASE_URL_PROD isn't configured"
             exit 1
           fi
           bash scripts/push-release-migrations.sh
@@ -128,7 +119,7 @@ jobs:
   # workflow. Dispatching from a separate job keeps a rejected dispatch out of the migrations result.
   dispatch_schema_types_sync:
     needs: [changes, supabase_deploy]
-    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.is_alpha != 'true' && needs.changes.outputs.requires_schema_types_sync == 'true' && needs.supabase_deploy.result == 'success' }}
+    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.requires_schema_types_sync == 'true' && needs.supabase_deploy.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: Dispatch production schema and types sync
@@ -171,23 +162,14 @@ jobs:
           bun-version: latest
       - name: Install dependencies
         run: bun install
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "ENV=dev" >> $GITHUB_ENV
-            echo "CHANNEL=dev" >> $GITHUB_ENV
-          else
-            echo "ENV=prod" >> $GITHUB_ENV
-            echo "CHANNEL=production" >> $GITHUB_ENV
-          fi
       - parallel:
           - name: Check if native build is required
             id: release_check
             env:
               CAPGO_TOKEN: ${{ secrets.CAPGO_TOKEN }}
-            run: bun scripts/native-release.ts deploy "${{ env.CHANNEL }}"
+            run: bun scripts/native-release.ts deploy production
           - name: Build
-            run: bun run ${{ env.ENV == 'prod' && 'build' || 'build:dev' }}
+            run: bun run build
             env:
               VITE_VAPID_KEY: ${{ secrets.VITE_VAPID_KEY }}
               VITE_FIREBASE_CONFIG: ${{ secrets.VITE_FIREBASE_CONFIG }}
@@ -259,18 +241,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/wait-for-deploy-jobs.ts --timeout-minutes 330 "Apply database migrations"
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "ENV=dev" >> $GITHUB_ENV
-            echo "CHANNEL=dev" >> $GITHUB_ENV
-          else
-            echo "ENV=prod" >> $GITHUB_ENV
-            echo "CHANNEL=production" >> $GITHUB_ENV
-          fi
       - parallel:
           - name: Publish CF console
-            run: bun run deploy:cloudflare:console:${{ env.ENV }}
+            run: bun run deploy:cloudflare:console:prod
             env:
               CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
               CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -283,12 +256,12 @@ jobs:
             # upload first. Only a native change switches first: the major gate would let it through.
             run: |
               use_metadata_strategy() {
-                bunx @capgo/cli@latest channel set "$CHANNEL" --disable-auto-update metadata
+                bunx @capgo/cli@latest channel set production --disable-auto-update metadata
               }
               if [ "$SET_METADATA_STRATEGY" = "true" ] && [ "$NATIVE_BUILD_NEEDED" = "true" ]; then
                 use_metadata_strategy
               fi
-              bunx @capgo/cli@latest bundle upload --channel "$CHANNEL" --min-update-version "$MIN_UPDATE_VERSION" --delta --send-update-notification
+              bunx @capgo/cli@latest bundle upload --channel production --min-update-version "$MIN_UPDATE_VERSION" --delta --send-update-notification
               if [ "$SET_METADATA_STRATEGY" = "true" ] && [ "$NATIVE_BUILD_NEEDED" != "true" ]; then
                 use_metadata_strategy
               fi
@@ -312,14 +285,12 @@ jobs:
           make_latest: true
           token: "${{ secrets.PERSONAL_ACCESS_TOKEN }}"
           tag_name: ${{ needs.changes.outputs.deploy_tag }}
-          prerelease: ${{ needs.changes.outputs.is_alpha == 'true' }}
 
   # The cloud terminal worker is deployed before the API, which binds its TerminalInternal
-  # entrypoint. It reads terminal_sessions, so it waits for the migrations. Production only:
-  # alpha has no terminal worker and its API has no TERMINAL binding.
+  # entrypoint. It reads terminal_sessions, so it waits for the migrations.
   deploy_terminal_worker:
     needs: [changes, supabase_deploy]
-    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.terminal == 'true' && needs.changes.outputs.is_alpha != 'true' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') }}
+    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.terminal == 'true' && (needs.supabase_deploy.result == 'success' || needs.supabase_deploy.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -387,13 +358,6 @@ jobs:
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
       - name: Install dependencies
         run: bun install
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "ENV=dev" >> $GITHUB_ENV
-          else
-            echo "ENV=prod" >> $GITHUB_ENV
-          fi
       - name: Deploy CF Worker API
         run: |
           set -euo pipefail
@@ -402,30 +366,28 @@ jobs:
           trap 'rm -f "$secrets_file"' EXIT
           # The Actions GITHUB_TOKEN expires after this job; use the existing long-lived credential.
           bun -e 'await Bun.write(process.argv[1], JSON.stringify({ GITHUB_TOKEN: process.env.CHANGELOG_GITHUB_TOKEN }))' "$secrets_file"
-          bun run deploy:cloudflare:api:${{ env.ENV }} --secrets-file "$secrets_file"
+          bun run deploy:cloudflare:api:prod --secrets-file "$secrets_file"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CHANGELOG_GITHUB_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
       # Hosted MCP on mcp.capgo.app. Deployed after the API, which it calls through its API binding.
       - name: Deploy CF Worker MCP
-        if: ${{ env.ENV == 'prod' }}
         run: bun run deploy:cloudflare:mcp:prod
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Retire removed CF Workers
-        if: ${{ env.ENV == 'prod' }}
         run: bun scripts/retire-cloudflare-workers.ts
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-  # Self-hosted GoTrue (auth migration). Production only, and no route yet: nothing reaches it
+  # Self-hosted GoTrue (auth migration). No route yet: nothing reaches it
   # until the API binds it. Secrets are pushed by hand (deploy:cloudflare_env:gotrue:prod).
   deploy_gotrue_worker:
     needs: [changes]
-    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.gotrue == 'true' && needs.changes.outputs.is_alpha != 'true' }}
+    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.gotrue == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -481,15 +443,8 @@ jobs:
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
       - name: Install dependencies
         run: bun install
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "ENV=dev" >> $GITHUB_ENV
-          else
-            echo "ENV=prod" >> $GITHUB_ENV
-          fi
       - name: Deploy CF Worker Translation
-        run: bun run deploy:cloudflare:translation:${{ env.ENV }}
+        run: bun run deploy:cloudflare:translation:prod
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -520,15 +475,8 @@ jobs:
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
       - name: Install dependencies
         run: bun install
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "ENV=dev" >> $GITHUB_ENV
-          else
-            echo "ENV=prod" >> $GITHUB_ENV
-          fi
       - name: Deploy CF Worker Files
-        run: bun run deploy:cloudflare:files:${{ env.ENV }}
+        run: bun run deploy:cloudflare:files:prod
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -563,15 +511,8 @@ jobs:
           bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
       - name: Install dependencies
         run: bun install
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "ENV=dev" >> $GITHUB_ENV
-          else
-            echo "ENV=prod" >> $GITHUB_ENV
-          fi
       - name: Deploy CF Worker Plugin
-        run: bun run deploy:cloudflare:${{ matrix.cf_target }}:${{ env.ENV }}
+        run: bun run deploy:cloudflare:${{ matrix.cf_target }}:prod
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -580,7 +521,7 @@ jobs:
   # even when the next release only changes another component.
   deploy_snippets:
     needs: [changes, supabase_deploy, deploy_api, deploy_files, deploy_plugin_regions, deploy_gotrue_worker, deploy_terminal_worker]
-    if: ${{ always() && needs.changes.result == 'success' && needs.changes.outputs.is_alpha != 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    if: ${{ always() && needs.changes.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: Deploy Cloudflare snippets
@@ -633,18 +574,11 @@ jobs:
       - name: Reject stale deployment retry
         if: ${{ github.run_attempt > 1 }}
         run: bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "BUILD_SCRIPT=build:dev" >> $GITHUB_ENV
-          else
-            echo "BUILD_SCRIPT=build" >> $GITHUB_ENV
-          fi
       - name: Install dependencies
         run: bun install --frozen-lockfile --linker=hoisted
       - name: Prepare mobile project
         run: |
-          bun run ${{ env.BUILD_SCRIPT }}
+          bun run build
           bash scripts/vendor-workspace-native-plugins.sh
           bunx cap sync ios
       - name: Request iOS build through Capgo CLI
@@ -687,18 +621,11 @@ jobs:
       - name: Reject stale deployment retry
         if: ${{ github.run_attempt > 1 }}
         run: bun scripts/resolve-deploy-tag.ts --assert-current "${{ needs.changes.outputs.deploy_tag }}"
-      - name: Set environment variable
-        run: |
-          if [ "${{ needs.changes.outputs.is_alpha }}" = "true" ]; then
-            echo "BUILD_SCRIPT=build:dev" >> $GITHUB_ENV
-          else
-            echo "BUILD_SCRIPT=build" >> $GITHUB_ENV
-          fi
       - name: Install dependencies
         run: bun install --frozen-lockfile --linker=hoisted
       - name: Prepare mobile project
         run: |
-          bun run ${{ env.BUILD_SCRIPT }}
+          bun run build
           bash scripts/vendor-workspace-native-plugins.sh
           bunx cap sync android
       - name: Add Firebase config for push notifications

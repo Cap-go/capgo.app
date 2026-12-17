@@ -143,7 +143,6 @@ describe('snippet release deployment', () => {
     const workflow = parse(readFileSync('.github/workflows/build_and_deploy.yml', 'utf8'))
     const job = workflow.jobs.deploy_snippets
     expect(workflow.on.push.tags).toEqual(['capgo-[0-9]*'])
-    expect(job.if).toContain("needs.changes.outputs.is_alpha != 'true'")
     expect(job.if).toContain("needs.changes.result == 'success'")
     expect(job.if).toContain("!contains(needs.*.result, 'failure')")
     expect(job.if).toContain("!contains(needs.*.result, 'cancelled')")
