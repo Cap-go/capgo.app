@@ -29,7 +29,7 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
       statusText: 'Created',
       headers: { 'content-type': 'text/plain', 'x-origin': 'supabase' },
     }))
-    const request = new Request('https://sb.capgo.app/functions/v1/channel', { method: 'POST', body: '{}' })
+    const request = new Request('https://sb.capgo.app/storage/v1/object/images/b.png', { method: 'POST', body: '{}' })
 
     const response = await snippet.fetch(request)
 
@@ -76,18 +76,38 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
   it.each([
     ['PUT', '/functions/v1/bundle', 'https://api.capgo.app/bundle'],
     ['DELETE', '/functions/v1/bundle/ai_bump_level?x=1', 'https://api.capgo.app/bundle/ai_bump_level?x=1'],
+    ['POST', '/functions/v1/channel', 'https://api.capgo.app/channel'],
+    ['POST', '/functions/v1/bundles', 'https://api.capgo.app/bundles'],
+    ['POST', '/functions/v1/private', 'https://api.capgo.app/private'],
+    ['POST', '/functions/v1/privates/config', 'https://api.capgo.app/privates/config'],
     ['POST', '/functions/v1/private/set_manifest', 'https://api.capgo.app/private/set_manifest'],
     ['DELETE', '/functions/v1/private/delete_failed_version', 'https://api.capgo.app/private/delete_failed_version'],
     ['POST', '/functions/v1/private/stats?x=1', 'https://api.capgo.app/private/stats?x=1'],
-    ['POST', '/functions/v1/private/download_link', 'https://files.capgo.app/private/download_link'],
+    ['GET', '/functions/v1/triggers/health', 'https://api.capgo.app/triggers/health'],
+    ['POST', '/functions/v1/triggers/on_organization_create', 'https://api.capgo.app/triggers/on_organization_create'],
+    ['POST', '/functions/v1/updatesX', 'https://api.capgo.app/updatesX'],
+    ['POST', '/functions/v1/filesX', 'https://api.capgo.app/filesX'],
+    ['POST', '/functions/v1/updates', 'https://plugin.capgo.app/updates'],
+    ['POST', '/functions/v1/updates/manifest_size', 'https://plugin.capgo.app/updates/manifest_size'],
+    ['POST', '/functions/v1/stats', 'https://plugin.capgo.app/stats'],
+    ['POST', '/functions/v1/stats/batch?v=2', 'https://plugin.capgo.app/stats/batch?v=2'],
+    ['POST', '/functions/v1/channel_self', 'https://plugin.capgo.app/channel_self'],
+    ['GET', '/functions/v1/channel_self/list', 'https://plugin.capgo.app/channel_self/list'],
+    ['POST', '/functions/v1/updates_debug', 'https://plugin.capgo.app/updates'],
+    ['POST', '/functions/v1/updates_debug/foo?x=1', 'https://plugin.capgo.app/updates/foo?x=1'],
+    ['POST', '/functions/v1/files', 'https://files.capgo.app/files'],
     ['POST', '/functions/v1/files/upload_link', 'https://files.capgo.app/files/upload_link'],
     ['PATCH', '/functions/v1/files/upload/attachments/abc', 'https://files.capgo.app/files/upload/attachments/abc'],
-  ])('forwards old-CLI %s %s to the Cloudflare backend', async (method, path, target) => {
+    ['POST', '/functions/v1/private/files', 'https://files.capgo.app/private/files'],
+    ['POST', '/functions/v1/private/files/upload/abc', 'https://files.capgo.app/private/files/upload/abc'],
+    ['POST', '/functions/v1/private/download_link', 'https://files.capgo.app/private/download_link'],
+    ['POST', '/functions/v1/private/download_link/extra?x=1', 'https://files.capgo.app/private/download_link/extra?x=1'],
+  ])('forwards %s %s to the Cloudflare backend', async (method, path, target) => {
     const origin = stubOrigin(Response.json({ status: 'success' }, { status: 200 }))
     const request = new Request(`https://sb.capgo.app${path}`, {
       method,
       headers: { 'authorization': 'Bearer anon', 'capgkey': 'key', 'content-type': 'application/json' },
-      body: '{"app_id":"com.test.app"}',
+      ...(method === 'GET' ? {} : { body: '{"app_id":"com.test.app"}' }),
     })
 
     const response = await snippet.fetch(request)
@@ -98,10 +118,26 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     expect(forwarded.method).toBe(method)
     expect(forwarded.headers.get('authorization')).toBe('Bearer anon')
     expect(forwarded.headers.get('capgkey')).toBe('key')
-    expect(await forwarded.text()).toBe('{"app_id":"com.test.app"}')
+    expect(await forwarded.text()).toBe(method === 'GET' ? '' : '{"app_id":"com.test.app"}')
     expect(response.status).toBe(200)
     expect(response.headers.get(MARKER)).toBe('legacy')
     expect(await response.json()).toEqual({ status: 'success' })
+  })
+
+  it('preserves the legacy readiness body after checking the API Worker', async () => {
+    const origin = stubOrigin(Response.json({ status: 'ok' }))
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/triggers/health?probe=1'))
+    expect((origin.mock.calls[0][0] as Request).url).toBe('https://api.capgo.app/triggers/health?probe=1')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/plain')
+    expect(await response.text()).toBe('OK')
+  })
+
+  it('passes through readiness failures', async () => {
+    stubOrigin(new Response('unavailable', { status: 503 }))
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/triggers/health'))
+    expect(response.status).toBe(503)
+    expect(await response.text()).toBe('unavailable')
   })
 
   it('rejects old-CLI private/upload_link in the snippet without forwarding', async () => {
@@ -117,11 +153,8 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
   })
 
   it.each([
-    'https://sb.capgo.app/functions/v1/channel',
-    'https://sb.capgo.app/functions/v1/bundles',
-    'https://sb.capgo.app/functions/v1/private',
-    'https://sb.capgo.app/functions/v1/privates/config',
-    'https://sb.capgo.app/functions/v1/files',
+    'https://sb.capgo.app/storage/v1/object/images/a.png',
+    'https://sb.capgo.app/functions/v2/bundle',
     'https://other.capgo.app/functions/v1/bundle',
   ])('passes %s through unchanged', async (url) => {
     const origin = stubOrigin(new Response('origin'))

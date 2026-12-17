@@ -3,7 +3,7 @@ import type { TableColumn } from '../comp_def'
 import type { DateRangePreset } from '~/services/dateRange'
 import type { DeviceDataCollection } from '~/services/deviceDataCollection'
 import type { Database } from '~/types/database.types'
-import { computed, h, nextTick, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -469,11 +469,37 @@ function resetTablePagination(options: { snapRolling?: boolean } = {}) {
   lastQuerySignature.value = getQuerySignature()
 }
 
+let loadingPage = 1
+
+// Wait for DataTable to restore its URL controls. It already debounces typing,
+// so a second timer here would only delay mount, paging and sorting.
+onMounted(() => {
+  watch([currentPage, search, filters, () => JSON.stringify(getActiveOrder(columns.value))], () => {
+    // Programmatic resets and page clamps already have a read in flight.
+    if (currentPage.value === loadingPage && getQuerySignature() === lastQuerySignature.value)
+      return
+    cancelScheduledReload()
+    void reload()
+  }, { immediate: true })
+})
+
 async function reload() {
   const loadId = ++activeLoadId.value
   isLoading.value = true
   try {
     const requestedPage = currentPage.value
+    loadingPage = requestedPage
+    if (!lastQuerySignature.value && requestedPage > 1) {
+      // A restored deep link needs the count first to clamp its offset.
+      lastQuerySignature.value = getQuerySignature()
+      await recountDevices(loadId)
+      if (loadId !== activeLoadId.value)
+        return
+      await getData(loadId)
+      if (loadId === activeLoadId.value)
+        previousPage.value = currentPage.value
+      return
+    }
     const querySignature = getQuerySignature()
     const filtersChanged = lastQuerySignature.value !== querySignature
     const shouldRecount = shouldRecountOnTableReload({
@@ -624,6 +650,7 @@ async function getData(loadId: number) {
     const maxPage = Math.max(1, Math.ceil(total.value / offset))
     const targetPage = Math.min(requestedPage, maxPage)
 
+    loadingPage = targetPage
     if (targetPage !== requestedPage) {
       currentPage.value = targetPage
     }
@@ -897,8 +924,8 @@ async function exportDevices(format: 'csv' | 'json') {
       :export-loading="isExporting"
       :is-loading="isLoading"
       :search-placeholder="t('search-by-device-id')"
+      :auto-reload="false"
       @add="handleAddDevice"
-      @reload="reload()"
       @reset="refreshData()"
       @clear-extra-filters="clearExtraFilters"
       @export="exportDevices"

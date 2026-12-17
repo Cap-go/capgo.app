@@ -858,9 +858,19 @@ describe('app onboarding progress analytics integration', () => {
       await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-name"]')).not.toBeNull())
 
       const appName = container.querySelector<HTMLInputElement>('[data-test="app-onboarding-name"]')!
+      const next = container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-continue"]')!
+      appName.value = '   '
+      appName.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      next.click()
+      await nextTick()
+      expect(appName.getAttribute('aria-describedby')).toBe('app-name-error')
+      expect(container.querySelector('#app-name-error')?.getAttribute('role')).toBe('alert')
+
       appName.value = 'Different App'
       appName.dispatchEvent(new Event('input', { bubbles: true }))
       await nextTick()
+      expect(container.querySelector('#app-name-error')).toBeNull()
       container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-continue"]')!.click()
       await nextTick()
       container.querySelector<HTMLButtonElement>('[data-test="app-onboarding-continue"]')!.click()

@@ -7,7 +7,7 @@ import type { ChannelPromotionTarget } from '~/services/channelPromotion'
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
 import { computedAsync, useEventBus } from '@vueuse/core'
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -249,7 +249,16 @@ function buildBundleQuery(channelsToSearch: Awaited<ReturnType<typeof findChanne
   return req
 }
 
+const queryKey = computed(() => JSON.stringify([
+  currentPage.value,
+  search.value,
+  filters.value,
+  columns.value.map(column => column.sortable),
+]))
+let requestedKey: string | undefined
+
 async function getData(request: number, usePageCount: boolean): Promise<void> {
+  requestedKey = queryKey.value
   try {
     const channelsToSearch = search.value ? await findChannelVersions(search.value) : []
     if (request !== overallCountRequest)
@@ -655,6 +664,15 @@ const isEmptyApp = computed(() => totalAllBundles.value === 0 && !search.value)
 // hidden only when one count says the app has no bundle at all, deleted or not (and that filter is off).
 const hideTable = computed(() => isEmptyApp.value && totalAnyBundles.value === 0 && !filters.value.deleted)
 
+// The child restores URL controls on mount and already debounces search input.
+// A reset or page clamp starts its own read before the page watcher runs.
+onMounted(() => {
+  watch(queryKey, (key) => {
+    if (key !== requestedKey)
+      void reload()
+  }, { immediate: true })
+})
+
 let lastAppId = props.appId
 watch(props, async () => {
   if (props.appId !== lastAppId) {
@@ -698,6 +716,7 @@ watch(props, async () => {
     <div v-if="!hideTable" class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
       <DataTable
         v-model:filters="filters" v-model:columns="columns" v-model:current-page="currentPage" v-model:search="search"
+        :auto-reload="false"
         :total="total"
         :offset="offset"
         :show-add="!isMobile"
@@ -710,7 +729,6 @@ watch(props, async () => {
         @select-row="selectedElementsFilter"
         @mass-delete="massDelete()"
         @add="addOne()"
-        @reload="reload()"
         @reset="refreshData()"
       />
     </div>
