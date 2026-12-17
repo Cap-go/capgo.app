@@ -536,15 +536,15 @@ Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 
 Capgo Cloud moved its database to PlanetScale on 2026-12-16. Releases push
 migrations directly to the database and deploy nothing to the old Supabase
-project. CI no longer runs or type-checks Deno Edge Functions (`supabase/functions/triggers/` remains in the
-repository only as an unmaintained legacy entrypoint). Every Capgo Cloud
+project. The repository no longer contains Supabase Edge Functions or Deno
+code: the old `triggers` function was removed. Every Capgo Cloud
 endpoint runs on the Cloudflare Workers, pgmq queues run on Queue Durable
 Objects, purge and state-sync wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`), and
 the `legacy_cli_manifest_warning` snippet redirects every
 `sb.capgo.app/functions/v1/*` request to the matching Cloudflare Worker.
 
 Self-hosted installs should use the Docker Compose stack (which runs the
-Cloudflare Workers runtime without Deno): [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
+Cloudflare Workers runtime): [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
 ### Environment Variables for Self-Hosted Deployments
 

@@ -1,5 +1,4 @@
 import { env } from 'node:process'
-import { getSupabaseWorktreeConfig } from '../../scripts/supabase-worktree-config'
 import { getSupabaseStatus } from '../../scripts/supabase-worktree-status'
 import { createClient } from '../../tests/sql-data-client'
 
@@ -7,11 +6,11 @@ import { createClient } from '../../tests/sql-data-client'
 // client, GoTrue over plain fetch with the requests and headers auth-js sends
 // (like the backend's utils/gotrue_admin.ts).
 
-const { ports } = getSupabaseWorktreeConfig()
-export const localSupabaseUrl = `http://127.0.0.1:${ports.api}`
+// The local stack's /auth/v1 gateway (scripts/local-db.ts).
+export const localSupabaseUrl = env.SUPABASE_URL || getSupabaseStatus().API_URL!
 // The API is served by the local Cloudflare Workers (`bun run backend:playwright`).
 export const localApiUrl = `http://127.0.0.1:${8787 + Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
-export const localSupabaseAnonKey = env.SUPABASE_ANON_KEY || 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH'
+export const localSupabaseAnonKey = env.SUPABASE_ANON_KEY || getSupabaseStatus().ANON_KEY!
 
 let status: ReturnType<typeof getSupabaseStatus> | undefined
 function localStatus() {
