@@ -88,7 +88,7 @@ function buildPgClient(options: {
       return { rows: [{ accept_tmp_user_invitation: status }] }
     }
     if (query.includes('AS adopted'))
-      return { rows: [{ id: FUTURE_USER_ID, adopted: options.adoptedElsewhere ?? false }] }
+      return { rows: [{ adopted: options.adoptedElsewhere ?? false }] }
     if (query.includes('FROM public.tmp_users'))
       return { rows: query.includes('FOR UPDATE') && options.invitationConsumed ? [] : [invitation] }
     if (query.includes('FROM public.orgs'))
@@ -305,7 +305,10 @@ describe('magic-link invitation acceptance telemetry', () => {
     expect(response.status).toBe(403)
     expect(deleteUserMock).not.toHaveBeenCalled()
     const statements = pg.querySpy.mock.calls.map(([query]) => query)
-    expect(statements.some(query => query.includes('AS adopted'))).toBe(true)
+    const lockIndex = statements.findIndex(query => /FROM public\.users\s+WHERE id = \$1\s+FOR UPDATE/.test(query))
+    const adoptedIndex = statements.findIndex(query => query.includes('AS adopted'))
+    expect(lockIndex).toBeGreaterThanOrEqual(0)
+    expect(adoptedIndex).toBeGreaterThan(lockIndex)
     expect(statements.some(query => query.includes('DELETE FROM'))).toBe(false)
   })
 

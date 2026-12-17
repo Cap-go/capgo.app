@@ -814,6 +814,10 @@ BEGIN
     RETURN 'NO_ORG';
   END IF;
 
+  -- Same organization lock as role-binding writes, so the sponsor check below
+  -- and the inserts see one consistent set of bindings.
+  PERFORM public.lock_rbac_orgs(invite_user_to_org_rbac.org_id);
+
   SELECT r.id, r.priority_rank INTO role_id, role_priority
   FROM public.roles r
   WHERE r.name = invite_user_to_org_rbac.role_name
@@ -883,6 +887,17 @@ BEGIN
 
     IF current_record IS NOT NULL THEN
       RETURN 'ALREADY_INVITED';
+    ELSIF EXISTS (
+      SELECT 1
+      FROM public.role_bindings rb
+      WHERE rb.principal_type = public.rbac_principal_user()
+        AND rb.principal_id = invited_user.id
+        AND rb.org_id = invite_user_to_org_rbac.org_id
+        AND rb.scope_type = public.rbac_scope_org()
+    ) THEN
+      -- An org binding already exists (for example a binding-only pending
+      -- invitation): adding an org_users invite would not match it.
+      RETURN 'ALREADY_INVITED';
     ELSE
       -- Acceptance checks that the recorded sponsor holds every permission of the
       -- invited role, so the invitation is refused up front when it does not.
@@ -909,6 +924,11 @@ BEGIN
         public.rbac_principal_user(), invited_user.id, role_id, public.rbac_scope_org(), invite_user_to_org_rbac.org_id,
         COALESCE(v_granted_by, invited_user.id), now(), now() - INTERVAL '1 second', 'Pending invitation', true
       ) ON CONFLICT DO NOTHING;
+
+      -- Never report success for an invitation whose binding was not written.
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'ALREADY_INVITED';
+      END IF;
 
       RETURN 'OK';
     END IF;

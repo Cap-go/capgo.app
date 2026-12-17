@@ -17,6 +17,7 @@ import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
   acceptTmpUserInvitation,
+  checkInvitedUserAdopted,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
   deleteUserById,
@@ -108,8 +109,11 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
       // same account while this one is still pending. Locking the user row waits
       // for such an acceptance, and any membership or binding left means the
       // account is no longer only this request's to remove.
-      const user = await lockInvitedUserForRollback.run(tx, { userId })
-      if (user?.adopted)
+      await lockInvitedUserForRollback.run(tx, { userId })
+      // A separate statement after the lock is held, so its snapshot includes an
+      // acceptance that committed while this transaction waited for the lock.
+      const { adopted } = await checkInvitedUserAdopted.run(tx, { userId })
+      if (adopted)
         return false
       await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
       await deleteOrgUsersForUser.run(tx, { userId })

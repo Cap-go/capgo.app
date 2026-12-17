@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(69);
+SELECT plan(73);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -1136,13 +1136,46 @@ SELECT tests.authenticate_as('containment_acceptee');
 
 SELECT
     is(
-        public.accept_invitation_to_org((SELECT org_id FROM containment_ctx))::text,
+        public.accept_invitation_to_org(
+            (SELECT org_id FROM containment_ctx)
+        )::text,
         'OK',
-        'acceptance succeeds when the org_users role matches the pending binding role'
+        'acceptance succeeds when the org_users role matches the binding role'
     );
 
 SELECT tests.clear_authentication();
 RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT is_invite FROM public.org_users
+            WHERE user_id = tests.get_supabase_uid('containment_acceptee')
+                AND org_id = (SELECT org_id FROM containment_ctx)
+        ),
+        false,
+        'the accepted invitation is no longer pending'
+    );
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer
+            FROM public.role_bindings AS rb
+            JOIN public.roles
+                ON roles.id = rb.role_id
+                AND roles.scope_type = rb.scope_type
+            WHERE rb.principal_type = public.rbac_principal_user()
+                AND rb.principal_id
+                = tests.get_supabase_uid('containment_acceptee')
+                AND rb.org_id = (SELECT org_id FROM containment_ctx)
+                AND rb.scope_type = public.rbac_scope_org()
+                AND (rb.expires_at IS NULL OR rb.expires_at > now())
+                AND roles.name = public.rbac_role_org_member()
+        ),
+        1,
+        'the accepted invitee has an active org_member binding'
+    );
 
 -- Baseline exemption: a caller that manages bindings but holds none of the
 -- org_member permissions can still grant org_member, while a role beyond its
@@ -1281,6 +1314,56 @@ SELECT
         ),
         0,
         'the refused invitation wrote no membership and no binding'
+    );
+
+
+-- A binding-only pending org_member invitation already exists, so a second
+-- invitation as org_admin reports it instead of adding a mismatched org_users
+-- invite.
+INSERT INTO public.role_bindings (
+    principal_type, principal_id, role_id, scope_type, org_id, granted_by,
+    granted_at, expires_at, reason, is_direct
+)
+SELECT
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('containment_invitee2'),
+    roles.id,
+    public.rbac_scope_org(),
+    ctx.org_id,
+    ctx.super_admin_id,
+    now(),
+    now() - interval '1 second',
+    'Pending invitation',
+    true
+FROM containment_ctx AS ctx
+JOIN public.roles
+    ON roles.name = public.rbac_role_org_member()
+    AND roles.scope_type = public.rbac_scope_org();
+
+SELECT tests.authenticate_as('test_admin');
+
+SELECT
+    is(
+        public.invite_user_to_org_rbac(
+            'containment-invitee2@test.local',
+            (SELECT org_id FROM containment_ctx),
+            public.rbac_role_org_admin()
+        )::text,
+        'ALREADY_INVITED',
+        'an invitation over a pending org_member binding reports a conflict'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer FROM public.org_users
+            WHERE user_id = tests.get_supabase_uid('containment_invitee2')
+        ),
+        0,
+        'the conflicting invitation added no org_users invite'
     );
 
 

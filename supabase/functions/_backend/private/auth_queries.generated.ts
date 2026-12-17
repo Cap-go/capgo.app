@@ -133,6 +133,31 @@ export declare namespace checkDomainSso {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_sso"; decode(value: string): boolean }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
+export const checkInvitedUserAdopted = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.users\n  WHERE users.id = :userId\n    AND (\n      EXISTS (\n        SELECT 1\n        FROM public.org_users\n        WHERE org_users.user_id = users.id\n      )\n      OR EXISTS (\n        SELECT 1\n        FROM public.role_bindings\n        WHERE role_bindings.principal_type = 'user'\n          AND role_bindings.principal_id = users.id\n      )\n    )\n) AS adopted\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "SELECT EXISTS (\n  SELECT 1\n  FROM public.users\n  WHERE users.id = $1\n    AND (\n      EXISTS (\n        SELECT 1\n        FROM public.org_users\n        WHERE org_users.user_id = users.id\n      )\n      OR EXISTS (\n        SELECT 1\n        FROM public.role_bindings\n        WHERE role_bindings.principal_type = 'user'\n          AND role_bindings.principal_id = users.id\n      )\n    )\n) AS adopted",
+  order: ["userId"],
+  marks: [[66,68]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["adopted","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "adopted": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/check_invited_user_adopted.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkInvitedUserAdopted.Params, checkInvitedUserAdopted.Row, "one", "postgres", checkInvitedUserAdopted.QueryError> & QueryColumns<checkInvitedUserAdopted.Row> & {
+  readonly source: string;
+  readonly "~standard": checkInvitedUserAdopted.StandardQuery;
+};
+export declare namespace checkInvitedUserAdopted {
+  type Params = { userId: string };
+  type Row = { adopted: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "adopted"; decode(value: string): boolean }] } }
+}
+
 export const checkPrincipalCanManageGroupRank = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.principal_can_manage_group_rank(\n  :principalType::text,\n  :principalId::uuid,\n  :groupId::uuid\n) AS allowed\n",
   params: ["principalType","principalId","groupId"],
@@ -2158,16 +2183,15 @@ export declare namespace listSharedSsoProviderLinks {
 }
 
 export const lockInvitedUserForRollback = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT users.id,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.org_users\n      WHERE org_users.user_id = users.id\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.role_bindings\n      WHERE role_bindings.principal_type = 'user'\n        AND role_bindings.principal_id = users.id\n    )\n  ) AS adopted\nFROM public.users\nWHERE users.id = :userId\nFOR UPDATE\n",
+  sql: "SELECT id\nFROM public.users\nWHERE id = :userId\nFOR UPDATE\n",
   params: ["userId"],
   cardinality: "maybeOne",
-  text: "SELECT users.id,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.org_users\n      WHERE org_users.user_id = users.id\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.role_bindings\n      WHERE role_bindings.principal_type = 'user'\n        AND role_bindings.principal_id = users.id\n    )\n  ) AS adopted\nFROM public.users\nWHERE users.id = $1\nFOR UPDATE",
+  text: "SELECT id\nFROM public.users\nWHERE id = $1\nFOR UPDATE",
   order: ["userId"],
-  marks: [[343,345]],
+  marks: [[39,41]],
   inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["adopted","bool"]],
-  readers: { bool: reylo.readBool },
-  row: (v) => ({ "id": v[0], "adopted": v[1] }),
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
   outer: {"lock":true},
   source: "supabase/functions/_backend/private/auth_queries/invitations/lock_invited_user_for_rollback.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -2177,9 +2201,9 @@ export const lockInvitedUserForRollback = /*#__PURE__*/ reylo.definePostgresQuer
 };
 export declare namespace lockInvitedUserForRollback {
   type Params = { userId: string };
-  type Row = { id: string; adopted: boolean };
+  type Row = { id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "adopted"; decode(value: string): boolean }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const lockOrgUserMembership = /*#__PURE__*/ reylo.definePostgresQuery({
