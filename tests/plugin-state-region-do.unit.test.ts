@@ -381,6 +381,27 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     )
     expect(bad.status).toBe(400)
 
+    const legacyLong = `com.${'a'.repeat(90)}.app`
+    expect(legacyLong.length).toBeGreaterThan(96)
+    const legacySyncRes = await pluginWorker.fetch(
+      new Request(`https://plugin.eu.capgo.app${PLUGIN_STATE_REGION_SYNC_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apisecret': 'test-secret' },
+        body: JSON.stringify({
+          app_id: legacyLong,
+          docs: [{ cache_key: `ps1:a:${legacyLong}`, revision: '5', body: '{"v":{"ok":5}}' }],
+        }),
+      }),
+      env,
+      {} as any,
+    )
+    expect(legacySyncRes.status).toBe(200)
+    expect(await legacySyncRes.json()).toMatchObject({
+      status: 'ok',
+      app_id: legacyLong,
+      put: { stored: 1, skippedStale: 0, skippedOversize: 0 },
+    })
+
     const syncRes = await pluginWorker.fetch(
       new Request(`https://plugin.eu.capgo.app${PLUGIN_STATE_REGION_SYNC_PATH}`, {
         method: 'POST',

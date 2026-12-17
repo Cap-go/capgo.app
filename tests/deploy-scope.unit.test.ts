@@ -60,6 +60,7 @@ describe('deploy scope matching', () => {
     ['the transaction mode helper shared by utils/pg.ts deploys the API and MCP workers', ['supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'], { api: true, plugins: true, supabase: true }],
     ['the Postgres error helper shared by utils/pg.ts deploys the API and MCP workers', ['supabase/functions/_backend/plugin_runtime/utils/postgres_error.ts'], { api: true, plugins: true, supabase: true }],
     ['the alert webhook helper behind the shared error handler deploys the API and MCP workers', ['supabase/functions/_backend/plugin_runtime/utils/alert_webhook.ts'], { api: true, plugins: true, supabase: true }],
+    ['the analytics index helper deploys API and files workers', ['supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'], { api: true, files: true, plugins: true, supabase: true }],
     ['shared Hono utilities deploy to API/files workers but not isolated plugins', ['supabase/functions/_backend/utils/hono.ts'], { api: true, files: true, supabase: true }],
     ['plugin_runtime Hono changes deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { plugins: true, supabase: true }],
     ['the Deno-only plugin stats bridge stays off the Cloudflare plugin deploy', ['supabase/functions/shared/plugin_deno_stats_fallbacks.ts'], { supabase: true }],
