@@ -174,7 +174,8 @@ const isInviteFormValid = computed(() => {
 
 const appAccessMember = ref<OrganizationMemberRow | null>(null)
 const appAccessSearch = ref('')
-const appAccessSelectedAppIds = ref<string[]>([])
+const appAccessSelection = ref(new Set<string>())
+const appAccessSelectedAppIds = computed(() => [...appAccessSelection.value])
 const appAccessSelectedRole = ref('')
 const appAccessApps = ref<OrgApp[]>([])
 const appAccessBindings = ref<RoleBinding[]>([])
@@ -351,6 +352,8 @@ columns.value = [
     renderFunction: (member: OrganizationMemberRow) => {
       const avatar = member.image_url
         ? h('img', {
+            loading: 'lazy',
+            decoding: 'async',
             src: member.image_url,
             alt: `Profile picture for ${member.email}`,
             class: 'rounded-sm shrink-0 d-mask d-mask-squircle',
@@ -1340,7 +1343,7 @@ async function openAppAccessModal(member: OrganizationMemberRow) {
 
   appAccessMember.value = member
   appAccessSearch.value = ''
-  appAccessSelectedAppIds.value = []
+  appAccessSelection.value = new Set()
   appAccessSelectedRole.value = ''
   appAccessRoleTouched.value = false
 
@@ -1749,10 +1752,10 @@ async function handleInviteNewUserSubmit() {
                     v-for="app in filteredAppAccessApps"
                     :key="app.id"
                     class="flex items-start gap-3 p-3 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800"
-                    :class="{ 'bg-gray-50 dark:bg-gray-800': appAccessSelectedAppIds.includes(app.id) }"
+                    :class="{ 'bg-gray-50 dark:bg-gray-800': appAccessSelection.has(app.id) }"
                   >
                     <input
-                      v-model="appAccessSelectedAppIds"
+                      v-model="appAccessSelection"
                       type="checkbox"
                       name="app-access-app"
                       :value="app.id"

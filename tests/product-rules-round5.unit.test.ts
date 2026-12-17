@@ -396,7 +396,64 @@ describe('HistoryTable & ChannelHistoryTable product rules', () => {
     expect(orders.at(-1)).toEqual(['deployed_at', true])
   })
 
+  it('pages a channel search without a delayed reload and retries an explicit refresh that failed', async () => {
+    const { default: DataTable } = await import('../src/components/DataTable.vue')
+    const { default: ChannelHistoryTable } = await import('../src/components/tables/ChannelHistoryTable.vue')
+    mocks.getMembers.mockResolvedValue([{ uid: 'user', email: 'member@example.com' }])
+    const rows = Array.from({ length: 11 }, (_, id) => ({
+      id,
+      operation: 'INSERT',
+      user_id: 'user',
+      created_at: '2026-12-07T00:00:00Z',
+      new_record: { version: 100 },
+    }))
+    const read = vi.fn(async () => ({ data: rows, count: rows.length }))
+    const versions = vi.fn(async () => ({ data: [{ id: 100, name: '1.0.0' }] }))
+    const query = {
+      select: () => query,
+      eq: () => query,
+      or: () => query,
+      order: () => query,
+      range: read,
+      limit: read,
+      in: versions,
+    }
+    mocks.from.mockReturnValue(query)
+    vi.useFakeTimers()
+    try {
+      const { host } = mountWithI18n(ChannelHistoryTable, { appId: 'com.example.app', channelId: 10 }, { DataTable })
+      await vi.advanceTimersByTimeAsync(2100)
+      const input = host.querySelector('input')!
+      input.value = '1.0.0'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(2100)
+      const button = (label: string) => Array.from(host.querySelectorAll('button')).find(b => b.textContent.trim() === label)!
+      read.mockClear()
+      versions.mockClear()
+      button('Next').click()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(host.querySelector('[aria-current="page"]')?.textContent.trim()).toBe('2')
+      expect(read).not.toHaveBeenCalled()
+      expect(versions).not.toHaveBeenCalled()
+      mocks.readChannelRollbackContext.mockClear().mockResolvedValueOnce(null)
+      button('Reload').click()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(versions).toHaveBeenCalledTimes(1)
+      button('Previous').click()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(mocks.readChannelRollbackContext).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ChannelHistoryTable updates sort via handleColumnsUpdate and resets page to 1 when searching', async () => {
+    mocks.getMembers.mockResolvedValue([
+      { uid: 'u1', email: 'first@example.com' },
+      { uid: 'u1', email: 'other@example.com' },
+    ])
     const orders: Array<[string, boolean]> = []
     const ranges: Array<[number, number]> = []
     mocks.from.mockImplementation((table: string) => {
@@ -432,23 +489,24 @@ describe('HistoryTable & ChannelHistoryTable product rules', () => {
           }
         },
         limit: async () => ({
-          data: [{
-            id: 1,
+          data: Array.from({ length: 11 }, (_, id) => ({
+            id,
             operation: 'INSERT',
             changed_fields: null,
             old_record: null,
             new_record: { version: 100 },
-            user_id: null,
+            user_id: id === 10 ? null : 'u1',
             created_at: '2026-12-07T00:00:00Z',
-          }],
+          })),
           error: null,
-          count: 1,
+          count: 11,
         }),
       }
       return builder
     })
 
     let latestColumns: any[] = []
+    let reload: (() => void) | undefined
     let latestPage = 1
     let latestRows: any[] = []
     let emitColumns: ((cols: any[]) => void) | undefined
@@ -457,9 +515,10 @@ describe('HistoryTable & ChannelHistoryTable product rules', () => {
     const DataTableStub = defineComponent({
       name: 'DataTable',
       props: ['columns', 'elementList', 'currentPage', 'isLoading'],
-      emits: ['update:columns', 'update:search', 'update:currentPage', 'reload'],
+      emits: ['update:columns', 'update:search', 'update:currentPage', 'reset'],
       setup(props, { emit }) {
         emitColumns = cols => emit('update:columns', cols)
+        reload = () => emit('reset')
         emitPage = p => emit('update:currentPage', p)
         emitSearch = s => emit('update:search', s)
         return () => {
@@ -482,7 +541,17 @@ describe('HistoryTable & ChannelHistoryTable product rules', () => {
     emitSearch?.('1.0.0')
     await flushPromises()
     expect(latestPage).toBe(1)
+    expect(latestRows).toHaveLength(10)
+    expect(latestRows[0].user.email).toBe('first@example.com')
+    const reads = orders.length
+    emitPage?.(2)
+    await flushPromises()
     expect(latestRows).toHaveLength(1)
+    expect(latestRows[0].user).toBeNull()
+    expect(orders).toHaveLength(reads)
+    reload?.()
+    await flushPromises()
+    expect(orders).toHaveLength(reads + 1)
 
     emitSearch?.('')
     await flushPromises()
@@ -537,6 +606,47 @@ describe('TableLog URL sort hydration & fastBackward guard', () => {
 })
 
 describe('AccessTable sorting & error handling', () => {
+  it('keeps editor lookups behind permission checks and drops stale access rows', async () => {
+    const { default: AccessTable } = await import('../src/components/tables/AccessTable.vue')
+    const appId = ref('first')
+    const gate = Promise.withResolvers<boolean>()
+    const slow = Promise.withResolvers<{ data: unknown[] }>()
+    mocks.checkPermissions.mockReturnValueOnce(gate.promise).mockResolvedValueOnce(false)
+    mocks.from.mockImplementation((table: string) => {
+      const query = {
+        select: () => query,
+        in: () => query,
+        eq: () => query,
+        single: async () => ({ data: { id: appId.value, app_id: appId.value, owner_org: 'org' } }),
+        order: async () => ({ data: [] }),
+      }
+      return table === 'apps' || table === 'roles' || table === 'channels' ? query : null
+    })
+    mocks.rpc.mockReturnValueOnce(slow.promise).mockResolvedValueOnce({ data: [{ principal_name: 'Current' }] })
+    mocks.invokeCapgoApi.mockResolvedValue({ data: [] })
+    const wrapper = defineComponent(() => () => h(AccessTable, { appId: appId.value }))
+    const DataTable = defineComponent({
+      props: ['elementList'],
+      setup: props => () => h('div', props.elementList.map((row: any) => row.principal_name)),
+    })
+    const { host } = mountWithI18n(wrapper, {}, { DataTable })
+    await flushPromises()
+    expect(mocks.rpc).not.toHaveBeenCalled()
+    expect(mocks.invokeCapgoApi).not.toHaveBeenCalled()
+    gate.resolve(true)
+    await flushPromises()
+    expect(mocks.rpc).toHaveBeenCalledTimes(1)
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(2)
+    appId.value = 'second'
+    await flushPromises()
+    expect(mocks.fetchSsoManagedAccess).toHaveBeenCalledTimes(1)
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(3)
+    expect(host.textContent).toBe('Current')
+    slow.resolve({ data: [{ principal_name: 'Stale' }] })
+    await flushPromises()
+    expect(host.textContent).toBe('Current')
+  })
+
   it('sorts rows by the active sortable column and reports load failures via toast', async () => {
     mocks.from.mockImplementation((table: string) => {
       if (table === 'apps') {

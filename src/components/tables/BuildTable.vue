@@ -221,32 +221,10 @@ async function getData(silent = false) {
     }
 
     const builds = data || []
-    const durations = await loadBuildDurations(builds, orgId)
-    if (!isCurrent())
-      return
-    buildDurations.value = durations ?? {}
-    if (durations === null)
-      toast.error(t('error-fetching-build-durations'))
-    // The listing follows the search and page: read the opened build itself when it falls out.
-    const opened = openedBuild.value
-    let outside: Element | null = null
-    if (opened && !builds.some(build => build.id === opened.id)) {
-      const { data: row, error: rowError } = await capgo.from('build_requests').select('*').eq('id', opened.id).maybeSingle()
-      if (!isCurrent())
-        return
-      if (rowError)
-        console.error('Error fetching the opened build:', rowError)
-      outside = row
-    }
-    openedOutside.value = outside
-    elements.value = builds
-    // A running build re-arms saved-output recovery for the moment it ends.
-    if (builds.some(build => isBuildActive(build.status)) || isBuildActive(outside?.status))
-      outputsFailures.value = 0
-    total.value = count || 0
-    // The opened build goes first, so the lookup's 20-job cap never drops the build on screen.
-    if (isCurrent())
-      await loadSavedOutputs(outside ? [outside, ...builds] : builds, isCurrent, silent)
+    await Promise.all([
+      refreshDurations(builds, orgId, isCurrent),
+      loadBuildOutputs(builds, count, isCurrent, silent),
+    ])
   }
   catch (error) {
     if (!isCurrent())
@@ -258,6 +236,38 @@ async function getData(silent = false) {
     if (isCurrent())
       isLoading.value = false
   }
+}
+
+async function refreshDurations(builds: Element[], orgId: string, isCurrent: () => boolean) {
+  const durations = await loadBuildDurations(builds, orgId)
+  if (!isCurrent())
+    return
+  buildDurations.value = durations ?? {}
+  if (durations === null)
+    toast.error(t('error-fetching-build-durations'))
+}
+
+async function loadBuildOutputs(builds: Element[], count: number | null, isCurrent: () => boolean, silent: boolean) {
+  // The listing follows the search and page: read the opened build itself when it falls out.
+  const opened = openedBuild.value
+  let outside: Element | null = null
+  if (opened && !builds.some(build => build.id === opened.id)) {
+    const { data: row, error: rowError } = await capgo.from('build_requests').select('*').eq('id', opened.id).maybeSingle()
+    if (!isCurrent())
+      return
+    if (rowError)
+      console.error('Error fetching the opened build:', rowError)
+    outside = row
+  }
+  openedOutside.value = outside
+  elements.value = builds
+  total.value = count || 0
+  // A running build re-arms saved-output recovery for the moment it ends.
+  if (builds.some(build => isBuildActive(build.status)) || isBuildActive(outside?.status))
+    outputsFailures.value = 0
+  // The opened build goes first, so the lookup's 20-job cap never drops the build on screen.
+  if (isCurrent())
+    await loadSavedOutputs(outside ? [outside, ...builds] : builds, isCurrent, silent)
 }
 
 async function loadBuildDurations(builds: Element[], orgId: string): Promise<Record<string, number> | null> {

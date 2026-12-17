@@ -62,7 +62,6 @@ const lastDayEvolution = ref(0)
 const updateData = ref<(number | undefined)[]>([])
 const updateDataByApp = ref<{ [appId: string]: (number | undefined)[] }>({})
 const updateDataByAction = ref<{ [action: string]: (number | undefined)[] }>({})
-const appNames = ref<{ [appId: string]: string }>({})
 const dataScope = computed(() => `${effectiveOrganization.value?.gid}:${props.appId}:${props.useBillingPeriod}:${props.forceDemo}`)
 const loading = useDashboardRequestState(dataScope)
 const { isLoading, isRefreshing, error: loadError } = loading
@@ -74,7 +73,6 @@ type UpdateDailyCount = Database['public']['Functions']['get_update_daily_counts
 const cacheByOrgAndMode = shallowRef(new Map<string, any[]>())
 
 const dashboardAppsStore = useDashboardAppsStore()
-const singleAppNameCache = new Map<string, string>()
 
 // Convert undefined values to 0 for chart consumption
 function capitalize(text: string) {
@@ -195,33 +193,11 @@ async function calculateStats(forceRefetch = false) {
     if (props.forceDemo)
       return
     // Determine target apps
-    const localAppNames: { [appId: string]: string } = {}
     let targetAppIds: string[] = []
 
     if (props.appId) {
       // Single app mode
       targetAppIds = [props.appId]
-      // The name only labels the series: resolve it once per app, not per load.
-      let cachedName = singleAppNameCache.get(props.appId) ?? dashboardAppsStore.appNames[props.appId] ?? ''
-      if (!cachedName) {
-        try {
-          const { data: appRow } = await useConsole()
-            .from('apps')
-            .select('name')
-            .eq('app_id', props.appId)
-            .single()
-          cachedName = appRow?.name ?? props.appId
-        }
-        catch (error) {
-          console.error('Error fetching app name for update stats:', error)
-          cachedName = props.appId
-        }
-        singleAppNameCache.set(props.appId, cachedName)
-      }
-      localAppNames[props.appId] = cachedName || props.appId
-      if (!request.isCurrent())
-        return
-      appNames.value = localAppNames
     }
     else {
       // Multiple apps mode - use store for shared apps data
@@ -232,7 +208,6 @@ async function calculateStats(forceRefetch = false) {
         throw new Error('App catalog unavailable')
 
       targetAppIds = [...dashboardAppsStore.appIds]
-      appNames.value = dashboardAppsStore.appNames
     }
 
     if (targetAppIds.length === 0) {

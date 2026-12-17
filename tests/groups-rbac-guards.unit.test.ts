@@ -111,7 +111,7 @@ const DataTableStub = defineComponent({
   template: `
     <div data-test="groups-table" :data-loading="String(isLoading)">
       <div v-for="item in elementList" :key="item.id" :data-group-id="item.id">
-        <span>{{ item.name }}</span>
+        <span>{{ item.name || item.email }}</span>
         <button
           v-for="action in (columns.find(c => c.key === 'actions')?.actions || [])"
           :key="action.title"
@@ -199,6 +199,11 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     route.params = { id: groupAId }
     currentOrganization.value = { gid: 'org-current' }
 
+    let resolveMembers!: (result: unknown) => void
+    mocks.rpc.mockReturnValueOnce(new Promise((resolve) => {
+      resolveMembers = resolve
+    }))
+
     const events: string[] = []
     let resolveGroupA!: (value: { data: unknown, error: unknown }) => void
 
@@ -226,8 +231,10 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       }
       if (table === 'roles')
         return { data: [], error: null }
-      if (table === 'group_members')
-        return { data: [], error: null }
+      if (table === 'group_members') {
+        events.push(`member-ids:${String(filters.group_id)}`)
+        return { data: [{ user_id: 'user-b' }], error: null }
+      }
       return { data: [], error: null }
     }))
 
@@ -243,6 +250,11 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     route.params = { id: groupBId }
     await settle()
 
+    // Group IDs can arrive first, but their emails need the organization directory.
+    expect(events).toContain(`member-ids:${groupBId}`)
+    resolveMembers({ data: [{ user_id: 'user-b', email: 'b@example.com' }], error: null })
+    await settle()
+
     // Group B's org-scoped queries must run AFTER groups:B and use group B's org_id.
     expect(events.indexOf('groups:B')).toBeGreaterThan(-1)
     expect(events).toContain(`role_bindings:org-from-group-b:${groupBId}`)
@@ -251,6 +263,11 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(mocks.fetchSsoManagedAccess).toHaveBeenCalledWith('org-from-group-b')
     expect(mocks.setGroupName).toHaveBeenCalledWith(groupBId, 'Group B')
     expect(document.body.textContent).toContain('Group B')
+
+    const membersTab = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === messages.members)
+    membersTab!.click()
+    await settle()
+    expect(document.body.textContent).toContain('b@example.com')
 
     // Late Group A resolution must be dropped.
     resolveGroupA({
@@ -261,6 +278,63 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(document.body.textContent).toContain('Group B')
     expect(document.body.textContent).not.toContain('Stale Group A')
     expect(mocks.setGroupName).not.toHaveBeenCalledWith(groupAId, 'Stale Group A')
+  })
+
+  it.each([false, true])('waits for the new group bindings after membership fails (binding error: %s)', async (bindingError) => {
+    const nextId = '22222222-2222-2222-2222-222222222222'
+    let membershipReads = 0
+    let resolveBindings!: (value: { data: unknown, error: unknown }) => void
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {
+      if (table === 'groups')
+        return { data: { id: filters.id, org_id: 'org-1', name: filters.id === nextId ? 'Next' : 'First' }, error: null }
+      if (table === 'group_members' && filters.group_id === nextId) {
+        if (++membershipReads === 1)
+          return { data: null, error: new Error('Membership unavailable') }
+        return { data: [{ user_id: 'recovered-member' }], error: null }
+      }
+      if (table === 'role_bindings') {
+        if (filters.principal_id === nextId) {
+          return await new Promise((resolve) => {
+            resolveBindings = resolve
+          })
+        }
+        return { data: [{ principal_id: filters.principal_id, principal_type: 'group', scope_type: 'org', roles: { name: 'org_admin' } }], error: null }
+      }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+    expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('First')
+
+    route.params = { id: nextId }
+    await settle()
+    expect(document.querySelector('#group-edit-name')).toBeNull()
+    resolveBindings({ data: [], error: bindingError ? new Error('Bindings unavailable') : null })
+    await settle()
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['error-loading-group-data'])
+    if (bindingError) {
+      expect(document.querySelector('#group-edit-name')).toBeNull()
+    }
+    else {
+      expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('Next')
+      expect(document.querySelector<HTMLInputElement>('input[name="org-role"]:checked')?.value).toBe('')
+      const membersTab = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === messages.members)
+      membersTab!.click()
+      await settle()
+      expect(document.querySelector('[data-test="groups-table"]')).toBeNull()
+      const retry = document.querySelector<HTMLButtonElement>('[data-test="group-members-error"] button')
+      expect(retry?.textContent?.trim()).toBe(messages.retry)
+      retry!.click()
+      await settle()
+      expect(document.querySelector('[data-test="group-members-error"]')).toBeNull()
+      expect(document.body.textContent).toContain('recovered-member')
+    }
   })
 
   it('guards GroupsRbacManager against stale org fetches and concurrent deleteGroup clicks', async () => {

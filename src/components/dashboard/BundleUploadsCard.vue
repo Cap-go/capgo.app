@@ -38,6 +38,7 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  appName: String,
   reloadTrigger: {
     type: Number,
     default: 0,
@@ -62,8 +63,6 @@ const { isLoading, isRefreshing, error: loadError } = loading
 
 // Per-org cache for raw API data: Map<orgId, cachedData>
 const cacheByOrg = new Map<string, UploadDailyCount[]>()
-// Cache for single app name to avoid refetching
-const singleAppNameCache = new Map<string, string>()
 
 // Generate consistent demo data where total is derived from per-app breakdown
 const consistentDemoData = computed(() => {
@@ -85,7 +84,11 @@ const isDemoMode = computed(() => shouldShowDashboardDemoData({
 // Effective values for display
 const effectiveBundleData = computed(() => isDemoMode.value ? demoBundleData.value : bundleData.value)
 const effectiveBundleDataByApp = computed(() => isDemoMode.value ? demoDataByApp.value : bundleDataByApp.value)
-const effectiveAppNames = computed(() => isDemoMode.value ? DEMO_APP_NAMES : appNames.value)
+const effectiveAppNames = computed(() => {
+  if (isDemoMode.value)
+    return DEMO_APP_NAMES
+  return props.appId ? { [props.appId]: props.appName || props.appId } : appNames.value
+})
 const effectiveTotal = computed(() => isDemoMode.value ? calculateDemoTotal(demoBundleData.value) : total.value)
 const effectiveLastDayEvolution = computed(() => isDemoMode.value ? calculateDemoEvolution(demoBundleData.value) : lastDayEvolution.value)
 
@@ -115,32 +118,11 @@ async function calculateStats(forceRefetch = false) {
     const cacheKey = `${currentOrgId}:${props.appId}:${last30DaysStart.toISOString()}:${last30DaysEnd.toISOString()}`
 
     // Determine target apps
-    const localAppNames: { [appId: string]: string } = {}
     let targetAppIds: string[] = []
 
     if (props.appId) {
       // Single app mode
       targetAppIds = [props.appId]
-      let cachedName = singleAppNameCache.get(props.appId) ?? ''
-      if (!cachedName) {
-        try {
-          const { data: appRow } = await useConsole()
-            .from('apps')
-            .select('name')
-            .eq('app_id', props.appId)
-            .single()
-          cachedName = appRow?.name ?? props.appId
-        }
-        catch (error) {
-          console.error('Error fetching app name for bundle stats:', error)
-          cachedName = props.appId
-        }
-        singleAppNameCache.set(props.appId, cachedName)
-      }
-      if (!request.isCurrent())
-        return
-      localAppNames[props.appId] = cachedName || props.appId
-      appNames.value = localAppNames
     }
     else {
       // Multiple apps mode - use store for shared apps data
