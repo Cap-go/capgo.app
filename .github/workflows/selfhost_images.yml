@@ -35,7 +35,6 @@ on:
       - bunfig.toml
       - tsconfig*.json
       - .npmrc
-      - deno-env.d.ts
       - patches/**
 
 concurrency:

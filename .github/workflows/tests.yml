@@ -256,8 +256,6 @@ jobs:
               - 'src/utils/dualOnboardingChecklists.ts'
               - 'src/services/appOnboarding.ts'
               - 'src/services/builderOnboardingChecklist.ts'
-              - 'deno-env.d.ts'
-              - 'deno.lock'
               - 'tests/*.test.ts'
               - '!tests/*.unit.test.ts'
               - '!tests/cli*.test.ts'
@@ -886,7 +884,7 @@ jobs:
             bun run db:down || true
           fi
 
-  # Primary API integration suite on Cloudflare Workers (no unused Deno edge-runtime).
+  # Primary API integration suite on Cloudflare Workers.
   # Shard 1/2 also runs CRITICAL published CLI contract & CLI integration when run_cli_integration=true.
   # Shards are balanced by measured file duration via scripts/cloudflare-shard-files.ts.
   test_cloudflare:
