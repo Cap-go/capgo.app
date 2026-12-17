@@ -104,6 +104,11 @@ const isSubmitting = ref(false)
 const showAppDropdown = ref(false)
 let loadGeneration = 0
 
+interface SaveTarget {
+  id: string
+  org_id: string
+}
+
 const group = ref<Group | null>(null)
 const editName = ref('')
 const editDescription = ref('')
@@ -366,7 +371,7 @@ async function fetchRoles(generation?: number) {
   roles.value = (data || []) as Role[]
 }
 
-async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.value?.id ?? groupId.value, generation?: number) {
+async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.value?.id ?? groupId.value, generation?: number, keepPending = false) {
   const orgId = explicitOrgId ?? group.value?.org_id ?? currentOrganization.value?.gid
   if (!orgId || !targetGroupId)
     return
@@ -392,6 +397,10 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
     app_id: row.app_id,
     role_name: row.roles?.name || '',
   }))
+
+  // A reconcile after a failed save keeps what the operator has selected.
+  if (keepPending)
+    return
 
   selectedOrgRole.value = groupOrgBinding.value?.role_name ?? ''
 
@@ -510,6 +519,12 @@ async function createGroup() {
   if (!orgId)
     return
 
+  // Everything below is pinned to the group created by this call.
+  const existingOrgBinding = groupOrgBinding.value
+  const existingAppBindings = groupAppBindings.value
+  const orgRoleName = selectedOrgRole.value
+  const pendingApps = { ...pendingAppBindings.value }
+
   isSubmitting.value = true
   try {
     const { data, error } = await capgo
@@ -527,9 +542,10 @@ async function createGroup() {
       throw error
 
     group.value = data as Group
+    const target: SaveTarget = { id: data.id, org_id: data.org_id }
 
     try {
-      await saveGroupOrgRole()
+      await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
     }
     catch (roleError) {
       console.error('Error saving group org role:', roleError)
@@ -537,7 +553,7 @@ async function createGroup() {
     }
 
     try {
-      await syncAppBindings()
+      await syncAppBindings(target, existingAppBindings, pendingApps)
     }
     catch (bindingError) {
       console.error('Error syncing app bindings:', bindingError)
@@ -573,30 +589,39 @@ async function saveGroup() {
     return
   }
 
+  // Everything below is pinned to the group being saved, not to whichever
+  // group the page shows when a request finishes.
+  const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id }
+  const name = editName.value.trim()
+  const description = editDescription.value.trim() || null
+  const existingOrgBinding = groupOrgBinding.value
+  const existingAppBindings = groupAppBindings.value
+  const orgRoleName = selectedOrgRole.value
+  const pendingApps = { ...pendingAppBindings.value }
+
   isSubmitting.value = true
   try {
     // Save group info
     const { error: groupError } = await capgo
       .from('groups')
-      .update({
-        name: editName.value.trim(),
-        description: editDescription.value.trim() || null,
-      })
-      .eq('id', group.value.id)
+      .update({ name, description })
+      .eq('id', target.id)
 
     if (groupError)
       throw groupError
 
     // Save org role
-    await saveGroupOrgRole()
+    await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
 
     // Save app bindings (diff)
-    await syncAppBindings()
+    await syncAppBindings(target, existingAppBindings, pendingApps)
 
-    group.value.name = editName.value.trim()
-    group.value.description = editDescription.value.trim() || null
-    displayStore.NavTitle = group.value.name
-    displayStore.setGroupName(group.value.id, group.value.name)
+    if (group.value?.id === target.id) {
+      group.value.name = name
+      group.value.description = description
+      displayStore.NavTitle = name
+    }
+    displayStore.setGroupName(target.id, name)
     toast.success(t('group-updated'))
   }
   catch (error) {
@@ -635,13 +660,13 @@ async function updateRoleBinding(bindingId: string, roleId: string) {
     throw error
 }
 
-async function insertGroupRoleBinding(roleId: string, scopeType: 'org' | 'app', appId: string | null) {
+async function insertGroupRoleBinding(target: SaveTarget, roleId: string, scopeType: 'org' | 'app', appId: string | null) {
   const { error } = await capgo.from('role_bindings').insert({
     principal_type: 'group',
-    principal_id: group.value!.id,
+    principal_id: target.id,
     role_id: roleId,
     scope_type: scopeType,
-    org_id: group.value!.org_id,
+    org_id: target.org_id,
     app_id: appId,
     channel_id: null,
     granted_by: requireCurrentUserId(),
@@ -652,10 +677,7 @@ async function insertGroupRoleBinding(roleId: string, scopeType: 'org' | 'app', 
     throw error
 }
 
-async function saveGroupOrgRole() {
-  const existing = groupOrgBinding.value
-  const targetRoleName = selectedOrgRole.value
-
+async function saveGroupOrgRole(target: SaveTarget, existing: RoleBinding | undefined, targetRoleName: string) {
   if (!targetRoleName) {
     if (existing)
       await deleteRoleBinding(existing.id)
@@ -671,17 +693,17 @@ async function saveGroupOrgRole() {
     return
   }
 
-  await insertGroupRoleBinding(roleId, 'org', null)
+  await insertGroupRoleBinding(target, roleId, 'org', null)
 }
 
-async function upsertGroupAppBinding(existing: RoleBinding[], appId: string, roleName: string) {
+async function upsertGroupAppBinding(target: SaveTarget, existing: readonly RoleBinding[], appId: string, roleName: string) {
   const roleId = getRoleIdByName(roleName)
   if (!roleId)
     return
 
   const existingBinding = existing.find((binding: RoleBinding) => binding.app_id === appId)
   if (!existingBinding) {
-    await insertGroupRoleBinding(roleId, 'app', appId)
+    await insertGroupRoleBinding(target, roleId, 'app', appId)
     return
   }
 
@@ -689,16 +711,27 @@ async function upsertGroupAppBinding(existing: RoleBinding[], appId: string, rol
     await updateRoleBinding(existingBinding.id, roleId)
 }
 
-async function syncAppBindings() {
-  const existing = groupAppBindings.value
-  const pending = pendingAppBindings.value
+async function syncAppBindings(target: SaveTarget, existing: readonly RoleBinding[], pending: Readonly<Record<string, string>>) {
+  try {
+    // Grants first, removals last, so a refused grant revokes nothing.
+    await syncGroupAppBindingChanges(existing, pending, {
+      upsert: (appId, roleName) => upsertGroupAppBinding(target, existing, appId, roleName),
+      remove: deleteRoleBinding,
+    })
+  }
+  catch (error) {
+    // Grants that already succeeded must be in the cache, or the next Save would
+    // insert them again. The operator's pending selections stay as they are.
+    await reconcileRoleBindings(target, true).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
+    throw error
+  }
+  await reconcileRoleBindings(target, false)
+}
 
-  // Grants first, removals last, so a refused grant revokes nothing.
-  await syncGroupAppBindingChanges(existing, pending, {
-    upsert: (appId, roleName) => upsertGroupAppBinding(existing, appId, roleName),
-    remove: deleteRoleBinding,
-  })
-  await fetchRoleBindings()
+async function reconcileRoleBindings(target: SaveTarget, keepPending: boolean) {
+  if (group.value?.id !== target.id)
+    return
+  await fetchRoleBindings(target.org_id, target.id, undefined, keepPending)
 }
 
 function openAddMembersModal() {

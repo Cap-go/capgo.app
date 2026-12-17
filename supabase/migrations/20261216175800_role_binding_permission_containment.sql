@@ -371,8 +371,9 @@ BEGIN
     );
 
     -- Invitation acceptance trusts granted_by as the inviter, so a pending
-    -- invitation binding can only be attributed to the requesting user (or the
-    -- owner of the API key making the request), never to someone else.
+    -- invitation binding can only be attributed to the requesting user: the
+    -- authenticated user when there is one, otherwise the owner of the request
+    -- API key. It is never attributed to someone else.
     IF NEW.principal_type = public.rbac_principal_user()
       AND NEW.scope_type = public.rbac_scope_org()
       AND NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
@@ -382,12 +383,14 @@ BEGIN
         OR NEW.granted_by IS DISTINCT FROM OLD.granted_by
         OR NEW.reason IS DISTINCT FROM OLD.reason
       )
-      AND NEW.granted_by IS DISTINCT FROM v_actor_id
-      AND NEW.granted_by IS DISTINCT FROM (
-        SELECT request_key.user_id
-        FROM public.find_apikey_by_value(public.get_apikey_header()) AS request_key
-        WHERE public.get_apikey_header() IS NOT NULL
-        LIMIT 1
+      AND NEW.granted_by IS DISTINCT FROM COALESCE(
+        v_actor_id,
+        (
+          SELECT request_key.user_id
+          FROM public.find_apikey_by_value(public.get_apikey_header()) AS request_key
+          WHERE public.get_apikey_header() IS NOT NULL
+          LIMIT 1
+        )
       )
     THEN
       PERFORM public.pg_log(
@@ -605,6 +608,7 @@ CREATE OR REPLACE FUNCTION public.update_tmp_invite_role_rbac(p_org_id uuid, p_e
 DECLARE
   role_id uuid;
   role_priority integer;
+  v_changes_invite boolean;
 BEGIN
   PERFORM public.lock_rbac_orgs(p_org_id);
 
@@ -646,13 +650,33 @@ BEGIN
     'tmp_invite_role_update'
   );
 
-  IF NOT public.is_internal_request_role(public.current_request_role()) THEN
+  -- Saving the role the invite already has changes nothing, so it keeps its
+  -- sponsor and is not rechecked. A real role change, or a save that repairs a
+  -- missing sponsor, must be covered by the saving user's permissions.
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.tmp_users
+    WHERE tmp_users.org_id = p_org_id
+      AND tmp_users.email = p_email
+      AND tmp_users.cancelled_at IS NULL
+      AND (
+        tmp_users.rbac_role_name IS DISTINCT FROM p_new_role_name
+        OR tmp_users.invited_by_user_id IS NULL
+      )
+  )
+  INTO v_changes_invite;
+
+  IF v_changes_invite AND NOT public.is_internal_request_role(public.current_request_role()) THEN
     PERFORM public.assert_request_principal_holds_role_permissions(role_id, p_org_id, NULL::uuid, NULL::uuid);
   END IF;
 
   UPDATE public.tmp_users
   SET rbac_role_name = p_new_role_name,
-      invited_by_user_id = COALESCE(public.request_actor_user_id(), invited_by_user_id),
+      invited_by_user_id = CASE
+        WHEN rbac_role_name IS DISTINCT FROM p_new_role_name OR invited_by_user_id IS NULL
+          THEN COALESCE(public.request_actor_user_id(), invited_by_user_id)
+        ELSE invited_by_user_id
+      END,
       updated_at = now()
   WHERE org_id = p_org_id
     AND email = p_email

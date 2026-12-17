@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(41);
+SELECT plan(48);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 
@@ -228,6 +228,27 @@ SELECT
         'org_admin can still bind an API key to org_member directly'
     );
 
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    ok(
+        EXISTS (
+            SELECT 1
+            FROM public.role_bindings AS rb
+            JOIN public.roles ON roles.id = rb.role_id AND roles.scope_type = rb.scope_type
+            CROSS JOIN containment_ctx AS ctx
+            WHERE rb.org_id = ctx.org_id
+                AND rb.principal_type = public.rbac_principal_apikey()
+                AND rb.principal_id = ctx.apikey_rbac_id
+                AND rb.scope_type = public.rbac_scope_org()
+                AND roles.name = public.rbac_role_org_member()
+        ),
+        'the API key org_member binding was written'
+    );
+
+SELECT tests.authenticate_as('test_user');
+
 -- 8) org_admin can still bind a group to org_member.
 SELECT
     lives_ok(
@@ -237,6 +258,27 @@ SELECT
           JOIN public.roles ON roles.name = public.rbac_role_org_member() AND roles.scope_type = public.rbac_scope_org()$$,
         'org_admin can still bind a group to org_member directly'
     );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    ok(
+        EXISTS (
+            SELECT 1
+            FROM public.role_bindings AS rb
+            JOIN public.roles ON roles.id = rb.role_id AND roles.scope_type = rb.scope_type
+            CROSS JOIN containment_ctx AS ctx
+            WHERE rb.org_id = ctx.org_id
+                AND rb.principal_type = public.rbac_principal_group()
+                AND rb.principal_id = ctx.group_id
+                AND rb.scope_type = public.rbac_scope_org()
+                AND roles.name = public.rbac_role_org_member()
+        ),
+        'the group org_member binding was written'
+    );
+
+SELECT tests.authenticate_as('test_user');
 
 -- 9) org_admin can still promote a member to org_admin (a role it fully holds).
 SELECT
@@ -323,6 +365,28 @@ SELECT
         'org_admin can still bind app_developer at app scope'
     );
 
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    ok(
+        EXISTS (
+            SELECT 1
+            FROM public.role_bindings AS rb
+            JOIN public.roles ON roles.id = rb.role_id AND roles.scope_type = rb.scope_type
+            CROSS JOIN containment_ctx AS ctx
+            WHERE rb.org_id = ctx.org_id
+                AND rb.principal_type = public.rbac_principal_group()
+                AND rb.principal_id = ctx.group_id
+                AND rb.scope_type = public.rbac_scope_app()
+                AND rb.app_id = ctx.app_uuid
+                AND roles.name = public.rbac_role_app_developer()
+        ),
+        'the app_developer app binding was written'
+    );
+
+SELECT tests.authenticate_as('test_user');
+
 SELECT
     throws_ok(
         $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, reason, is_direct)
@@ -342,6 +406,28 @@ SELECT
           JOIN public.roles ON roles.name = public.rbac_role_channel_developer() AND roles.scope_type = public.rbac_scope_channel()$$,
         'org_admin can still bind channel_developer at channel scope'
     );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    ok(
+        EXISTS (
+            SELECT 1
+            FROM public.role_bindings AS rb
+            JOIN public.roles ON roles.id = rb.role_id AND roles.scope_type = rb.scope_type
+            CROSS JOIN containment_ctx AS ctx
+            WHERE rb.org_id = ctx.org_id
+                AND rb.principal_type = public.rbac_principal_group()
+                AND rb.principal_id = ctx.group_id
+                AND rb.scope_type = public.rbac_scope_channel()
+                AND rb.channel_id = ctx.channel_rbac_id
+                AND roles.name = public.rbac_role_channel_developer()
+        ),
+        'the channel_developer channel binding was written'
+    );
+
+SELECT tests.authenticate_as('test_user');
 
 -- DELETE: a binding ranked above the caller cannot be removed, a lower one can.
 SELECT
@@ -650,6 +736,42 @@ SELECT
 
 SELECT tests.clear_authentication();
 RESET ROLE;
+
+SELECT
+    is(
+        (SELECT rbac_role_name FROM public.tmp_users WHERE email = 'tmp-containment@capgo.app'),
+        'org_admin',
+        'the allowed tmp_users role update was saved'
+    );
+
+-- A save that keeps the role keeps the sponsor and is not rechecked, even when
+-- the saving org_admin does not hold the role permissions.
+UPDATE public.tmp_users
+SET rbac_role_name = 'org_billing_admin',
+    invited_by_user_id = (SELECT super_admin_id FROM containment_ctx)
+WHERE email = 'tmp-containment@capgo.app';
+
+SELECT tests.authenticate_as('test_user');
+
+SELECT
+    lives_ok(
+        $$SELECT public.update_tmp_invite_role_rbac(
+            (SELECT org_id FROM containment_ctx),
+            'tmp-containment@capgo.app',
+            public.rbac_role_org_billing_admin()
+        )$$,
+        'org_admin can save a pending tmp_users invite without changing its role'
+    );
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    is(
+        (SELECT invited_by_user_id FROM public.tmp_users WHERE email = 'tmp-containment@capgo.app'),
+        (SELECT super_admin_id FROM containment_ctx),
+        'a same-role tmp_users save keeps the original sponsor'
+    );
 
 -- Acceptance: an invite whose inviter does not hold the role permissions is
 -- refused even though the inviter rank is high enough (90 >= 80).
