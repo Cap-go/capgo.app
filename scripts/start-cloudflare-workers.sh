@@ -61,6 +61,10 @@ MAIN_SUPABASE_DB_URL="${MAIN_SUPABASE_DB_URL:-${SUPABASE_DB_URL_FROM_STATUS}}"
 LOCAL_READ_REPLICA_SUPABASE_DB_URL="${LOCAL_READ_REPLICA_SUPABASE_DB_URL:-${SUPABASE_DB_URL}}"
 SUPABASE_SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-${SUPABASE_SERVICE_ROLE_KEY_FROM_STATUS}}"
 SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY:-${SUPABASE_ANON_KEY_FROM_STATUS}}"
+# The local GoTrue's signing key, for the local GoTrue Worker's service-key swap
+# (scripts/local-cloudflare-workers.ts). Optional: without it the key is not swapped.
+GOTRUE_JWT_KEYS="${GOTRUE_JWT_KEYS:-$(get_supabase_status_var 'GOTRUE_JWT_KEYS')}"
+export GOTRUE_JWT_KEYS
 
 if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ] || [ -z "${SUPABASE_ANON_KEY}" ] || [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_DB_URL}" ] || [ -z "${MAIN_SUPABASE_DB_URL}" ]; then
   echo -e "${YELLOW}Missing stack variables for Cloudflare Workers.${NC}"

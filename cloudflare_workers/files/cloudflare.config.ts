@@ -129,6 +129,8 @@ export const modes = {
       ...pluginStatePointers('local'),
       ENV_NAME: bindings.text('capgo_files-local'),
       ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo-local' }),
+      // The local GoTrue Worker (scripts/local-gotrue-worker.ts), started next to this one.
+      GOTRUE: bindings.worker({ worker: 'capgo_gotrue-local' }),
     },
   },
 } satisfies Record<string, WorkerConfig>

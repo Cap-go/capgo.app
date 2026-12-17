@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
+import type { LocalDbConfig } from './local-db'
 import { getLocalDbConfig, localDbUrl } from './local-db'
 
 /**
@@ -31,8 +32,39 @@ export function localApiKey(role: LocalKeyRole): string {
   return `${unsigned}.${createHmac('sha256', LOCAL_JWT_SECRET).update(unsigned).digest('base64url')}`
 }
 
+/** GOTRUE_JWT_KEYS from a container's environment (`docker inspect` .Config.Env), if set. */
+export function gotrueJwtKeysFromContainerEnv(containerEnv: unknown): string | undefined {
+  if (!Array.isArray(containerEnv))
+    return undefined
+  const prefix = 'GOTRUE_JWT_KEYS='
+  const entry = containerEnv.find((item): item is string => typeof item === 'string' && item.startsWith(prefix))
+  const keys = entry?.slice(prefix.length)
+  return keys && keys !== '[]' ? keys : undefined
+}
+
+/**
+ * The signing key of this worktree's running GoTrue (a new one per `db:up -- --auth`), so the
+ * local GoTrue Worker can swap the service key as production does. Undefined when GoTrue is not
+ * running or Docker is unavailable: the service key then reaches GoTrue as is (it accepts HS256).
+ */
+function runningGotrueJwtKeys(cfg: LocalDbConfig): string | undefined {
+  const ps = spawnSync('docker', ['ps', '-q', '--filter', `label=com.docker.compose.project=${cfg.project}`, '--filter', 'label=com.docker.compose.service=auth'], { encoding: 'utf8' })
+  const id = ps.status === 0 ? ps.stdout.trim().split('\n')[0] : ''
+  if (!id)
+    return undefined
+  const inspect = spawnSync('docker', ['inspect', '--format', '{{json .Config.Env}}', id], { encoding: 'utf8' })
+  if (inspect.status !== 0)
+    return undefined
+  try {
+    return gotrueJwtKeysFromContainerEnv(JSON.parse(inspect.stdout))
+  }
+  catch {
+    return undefined
+  }
+}
+
 /** The variable names tests, scripts and Workers read (both the env names and the raw status names). */
-export function localStackEnv(dbUrl: string, authPort: number): Record<string, string> {
+export function localStackEnv(dbUrl: string, authPort: number, gotrueJwtKeys?: string): Record<string, string> {
   const apiUrl = `http://127.0.0.1:${authPort}`
   const anon = localApiKey('anon')
   const service = localApiKey('service_role')
@@ -48,12 +80,14 @@ export function localStackEnv(dbUrl: string, authPort: number): Record<string, s
     SUPABASE_SERVICE_KEY: service,
     SERVICE_ROLE_KEY: service,
     JWT_SECRET: LOCAL_JWT_SECRET,
+    // Read by the local GoTrue Worker only (scripts/local-cloudflare-workers.ts).
+    ...(gotrueJwtKeys ? { GOTRUE_JWT_KEYS: gotrueJwtKeys } : {}),
   }
 }
 
 function main(): number {
   const cfg = getLocalDbConfig()
-  const env = localStackEnv(localDbUrl(cfg), cfg.authPort)
+  const env = localStackEnv(localDbUrl(cfg), cfg.authPort, runningGotrueJwtKeys(cfg))
   const [command, ...rest] = process.argv.slice(2)
   if (command === 'env') {
     for (const [key, value] of Object.entries(env))

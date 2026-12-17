@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { localApiKey, localStackEnv } from '../scripts/local-stack-env.ts'
+import { gotrueJwtKeysFromContainerEnv, localApiKey, localStackEnv } from '../scripts/local-stack-env.ts'
 
 // The anon and service_role keys `supabase start` printed (Supabase CLI local defaults).
 const SUPABASE_CLI_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0'
@@ -19,5 +19,15 @@ describe('local stack environment', () => {
     expect(env.SUPABASE_ANON_KEY).toBe(SUPABASE_CLI_ANON_KEY)
     expect(env.SUPABASE_SERVICE_KEY).toBe(SUPABASE_CLI_SERVICE_ROLE_KEY)
     expect(env.SUPABASE_SERVICE_ROLE_KEY).toBe(SUPABASE_CLI_SERVICE_ROLE_KEY)
+  })
+
+  it('passes the running GoTrue\'s signing key on to the local GoTrue Worker', () => {
+    const keys = '[{"kty":"EC","kid":"k"}]'
+    expect(localStackEnv('postgresql://x', 54329).GOTRUE_JWT_KEYS).toBeUndefined()
+    expect(localStackEnv('postgresql://x', 54329, keys).GOTRUE_JWT_KEYS).toBe(keys)
+    expect(gotrueJwtKeysFromContainerEnv(['PATH=/bin', `GOTRUE_JWT_KEYS=${keys}`])).toBe(keys)
+    expect(gotrueJwtKeysFromContainerEnv(['GOTRUE_JWT_KEYS=[]'])).toBeUndefined()
+    expect(gotrueJwtKeysFromContainerEnv(['PATH=/bin'])).toBeUndefined()
+    expect(gotrueJwtKeysFromContainerEnv(null)).toBeUndefined()
   })
 })
