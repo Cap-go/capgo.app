@@ -8,6 +8,8 @@ services:
   db:
     build: ./local-db
     image: capgo-local-db:18
+    # Rebuilt (from cache) on every `up`, so a changed init script is never skipped.
+    pull_policy: build
     environment:
       POSTGRES_USER: supabase_admin
       POSTGRES_PASSWORD: postgres
