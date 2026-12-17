@@ -252,8 +252,11 @@ describe('native-aware Capgo release workflow', () => {
     expect(syncStep?.env?.TYPES_DB_URL).toBe('${{ secrets.DATABASE_URL_PROD }}')
     expect(syncSource).not.toContain('supabase link')
     expect(syncStep?.run).toContain('src/types/database.types.ts')
-    expect(syncStep?.run).toContain('supabase db dump --db-url "$TYPES_DB_URL" > supabase/schemas/prod.sql')
-    expect(syncStep?.run).toContain('BRANCH=main bun types')
+    // prod.sql and the types come from containers (pg_dump 18, postgres-meta), not the Supabase CLI,
+    // whose pg_dump 17 refuses the Postgres 18 production server.
+    expect(syncStep?.run).toContain('bun run schemas')
+    expect(syncStep?.run).toContain('bun types')
+    expect(syncSource).not.toContain('supabase db dump')
     expect(syncStep?.run).toContain('bun typecheck')
     expect(syncStep?.run).toContain('scripts/publish-schema-types.ts main "$main_sha"')
     expect(syncStep?.run).not.toContain('git pull')

@@ -86,6 +86,8 @@ const directTls: Transport = {
 
 // drizzle's workerd transport never closes the socket, which keeps a Durable
 // Object billed for up to 15 minutes per connection (see pg_cf_transport.ts).
+// TODO: drop closingCfTransport once a drizzle-orm release fixes
+// https://github.com/drizzle-team/drizzle-orm/issues/6729.
 const isWorkerd = globalThis.navigator?.userAgent === 'Cloudflare-Workers'
 
 function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | 'host' | 'port' | 'user' | 'password'> & { params?: URLSearchParams } {
