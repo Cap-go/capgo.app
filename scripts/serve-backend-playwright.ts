@@ -19,7 +19,6 @@ const backendReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '36000
 // Postgres, GoTrue and its /auth/v1 gateway (scripts/local-db.ts); tests and Workers get the
 // URLs and keys `supabase status` used to give.
 const localDbConfig = getLocalDbConfig(repoRoot)
-const stackEnv = localStackEnv(localDbUrl(localDbConfig), localDbConfig.authPort, runningGotrueJwtKeys(localDbConfig))
 
 const overriddenEnv = [
   ['ENV', env.ENV || 'local'],
@@ -62,7 +61,7 @@ function ensureStack() {
 // The queue backlog seed.sql leaves would start running on the Queue DOs as soon as the
 // workers boot, and on direct connections that burst can use up Postgres' connection slots
 // while the tests start. CI empties it first (scripts/quiesce-test-scheduler.ts).
-function quiesceTestScheduler() {
+function quiesceTestScheduler(stackEnv: Record<string, string>) {
   runOrExit(['scripts/quiesce-test-scheduler.ts'], stackEnv)
 }
 
@@ -119,9 +118,12 @@ writeFileSync(generatedEnvPath, envFileContent)
 
 stopExistingPlaywrightBackend()
 ensureStack()
+// After ensureStack: `db:up -- --auth` gives GoTrue a new signing key, which the local
+// GoTrue Worker needs to swap the service key.
+const stackEnv = localStackEnv(localDbUrl(localDbConfig), localDbConfig.authPort, runningGotrueJwtKeys(localDbConfig))
 
 if (env.PLAYWRIGHT_QUIESCE_SCHEDULER === 'true')
-  quiesceTestScheduler()
+  quiesceTestScheduler(stackEnv)
 
 const children = [
   spawn('./scripts/start-cloudflare-workers.sh', [], {
