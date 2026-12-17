@@ -468,7 +468,9 @@ watch([ready, () => currentOrganization.value?.gid, () => main.dashboardOrgId], 
     return
 
   let stale = false
-  onCleanup(() => { stale = true })
+  onCleanup(() => {
+    stale = true
+  })
   isLoading.value = Boolean(gid)
   if (!gid)
     return
