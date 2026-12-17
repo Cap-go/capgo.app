@@ -10,6 +10,12 @@ import { Duplex } from 'node:stream'
 // open. Inside a Durable Object an open socket keeps the object billed for up to
 // 15 minutes per connection (docs/durable-objects.md), so every QueueConsumer
 // run stayed billed about 15 minutes after its response (December 2026).
+//
+// TODO: delete this file once a drizzle-orm release fixes
+// https://github.com/drizzle-team/drizzle-orm/issues/6729 (its cf.js transport
+// closes the Socket when the connection closes). Then remove the
+// `transport: closingCfTransport` branch in pg_driver.ts and check that the
+// Durable Object leak tests still pass on drizzle's own transport.
 
 type CfSocket = Socket
 
