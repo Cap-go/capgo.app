@@ -17,6 +17,9 @@ RUN apt-get update \
 
 COPY initdb/ /docker-entrypoint-initdb.d/
 
+# The entrypoint supports running as postgres: the image's data directory already belongs to it.
+USER postgres
+
 CMD ["postgres", \
   "-c", "shared_preload_libraries=pg_cron,pg_stat_statements", \
   "-c", "cron.database_name=postgres", \
