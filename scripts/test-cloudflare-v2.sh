@@ -34,7 +34,7 @@ fi
 
 # 4. Run tests
 echo -e "\n${YELLOW}Step 4: Running tests...${NC}"
-bun test:cloudflare:backend
+bun run db:with-env -- bun run test:cloudflare:backend
 
 # Cleanup
 echo -e "\n${YELLOW}Cleaning up...${NC}"

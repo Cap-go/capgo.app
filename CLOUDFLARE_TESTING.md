@@ -38,7 +38,7 @@ The application has three Cloudflare Workers:
 1. The local stack must be running: `bun run db:up -- --auth` (Postgres 18 and our GoTrue)
 2. Database must be provisioned and seeded: `bun run db:provision`
 3. Environment variables must be configured in `cloudflare_workers/.env.local`
-   Note: `./scripts/start-cloudflare-workers.sh` overrides the stack URLs and keys at runtime with `bun run db:env` to match your local instance, and also sets Cloudflare-local defaults like `CLOUDFLARE_FUNCTION_URL`.
+   Note: `./scripts/start-cloudflare-workers.sh` takes the stack URLs and keys from `bun run db:env` to match your local instance, and also sets Cloudflare-local defaults like `CLOUDFLARE_FUNCTION_URL`. Values already exported in your shell (`SUPABASE_URL`, `SUPABASE_DB_URL`, the keys) win over `db:env`; unset stale ones, or run the tests through `bun run db:with-env -- <command>` so the Workers and the tests use the same stack.
 ## Running Tests
 
 ### Option 1: Manual Setup (Recommended for Development)

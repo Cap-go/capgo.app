@@ -39,11 +39,14 @@ Replace `$LOCAL_DATABASE_URL` with the URL of your local development database.
 Before running migrations locally, make sure the local database is running, then apply them:
 
 ```bash
-bun run db:up
+bun run db:up -- --auth
 bun run db:provision
 ```
 
 `db:provision` applies every pending migration in `supabase/migrations` and prints the connection URL.
+Start GoTrue (`--auth`) before the first `db:provision`: GoTrue creates its `auth` tables when it starts,
+and a database provisioned without it gets stand-in tables that GoTrue's migrations cannot build on.
+If that happened, start again from a fresh database with `bun run reset`.
 
 
 5. **Commit and Push:**

@@ -12,7 +12,6 @@ import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_d
 import { installMocks, maskIdentities } from './marketing-screenshots/mocks'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
 import { getSupabaseStatus } from './supabase-worktree-status'
-import { signInWithPassword } from './gotrue_password_sign_in'
 
 interface ManagedProcess {
   child: ChildProcessWithoutNullStreams
@@ -390,7 +389,9 @@ async function ensureLocalStack() {
   return { supabaseUrl, supabaseAnon }
 }
 
-async function seedDemoData() {
+// Local database only: the demo seed and the screenshot fixture are written with SQL
+// (the local stack serves only GoTrue at /auth/v1, no PostgREST).
+async function withLocalDb<T>(run: (client: Client) => Promise<T>): Promise<T> {
   const dbUrl = process.env.DB_URL || getSupabaseStatus(repoRoot).DB_URL
   if (!dbUrl)
     throw new Error('Unable to resolve the local database URL for the demo seed')
@@ -401,34 +402,21 @@ async function seedDemoData() {
   const client = new Client({ connectionString: dbUrl })
   await client.connect()
   try {
-    await runSqlScript(client, readFileSync(resolve(repoRoot, 'scripts/marketing-screenshots/seed.sql'), 'utf8'))
+    return await run(client)
   }
   finally {
     await client.end()
   }
 }
 
-async function prepareScreenshotData(supabaseUrl: string, supabaseAnon: string) {
-  let accessToken: string
-  try {
-    accessToken = (await signInWithPassword(supabaseUrl, supabaseAnon, 'test@capgo.app', 'testtest')).access_token
-  }
-  catch (error) {
-    throw new Error(`Unable to sign in for screenshot data setup: ${error instanceof Error ? error.message : String(error)}`)
-  }
+async function seedDemoData() {
+  await withLocalDb(client => runSqlScript(client, readFileSync(resolve(repoRoot, 'scripts/marketing-screenshots/seed.sql'), 'utf8')))
+}
 
-  // Same PostgREST update supabase-js sent, as the signed-in user (RLS applies).
-  const response = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/rest/v1/apps?app_id=eq.com.demo.app`, {
-    method: 'PATCH',
-    headers: {
-      'apikey': supabaseAnon,
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ allow_preview: true }),
-  })
-  if (!response.ok)
-    throw new Error(`Unable to enable demo preview for screenshots: ${await response.text()}`)
+async function prepareScreenshotData() {
+  const updated = await withLocalDb(client => client.query(`UPDATE public.apps SET allow_preview = true WHERE app_id = 'com.demo.app'`))
+  if (updated.rowCount !== 1)
+    throw new Error(`Unable to enable demo preview for screenshots: ${updated.rowCount ?? 0} demo app rows updated`)
 }
 
 // Runs in the browser before every navigation: keep first-run hints, the
@@ -656,9 +644,9 @@ async function captureScreenshots() {
 }
 
 try {
-  const localStack = await ensureLocalStack()
+  await ensureLocalStack()
   await seedDemoData()
-  await prepareScreenshotData(localStack.supabaseUrl, localStack.supabaseAnon)
+  await prepareScreenshotData()
   await captureScreenshots()
   console.log(`Screenshots written to ${outputRoot}, ${appStoreAssetsRoot} and ${androidOutputRoot}`)
 }
