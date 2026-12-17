@@ -886,12 +886,18 @@ async function loadData(forceRefetch = false) {
     return
   }
 
-  try {
-    await organizationStore.dedupFetchOrganizations()
-    await organizationStore.awaitInitialLoad()
-  }
-  catch (error) {
-    console.error('[DevicesStats] Error preparing organization data for mobile stats:', error)
+  const currentToken = ++requestToken
+  const requestedAppId = activeAppId.value
+  if (props.useBillingPeriod) {
+    try {
+      await organizationStore.dedupFetchOrganizations()
+      await organizationStore.awaitInitialLoad()
+    }
+    catch (error) {
+      console.error('[DevicesStats] Error preparing organization data for mobile stats:', error)
+    }
+    if (currentToken !== requestToken || requestedAppId !== activeAppId.value)
+      return
   }
 
   const { startDate, endDate } = getDateRange()
@@ -906,13 +912,11 @@ async function loadData(forceRefetch = false) {
     && cachedData.range.endDate.getTime() === endDate.getTime()
 
   if (cacheIsValid && !forceRefetch) {
-    const cacheToken = ++requestToken
-    const requestedAppId = activeAppId.value
     rawChartData.value = cachedData.data
     currentRange.value = cachedData.range
     isLoading.value = false
-    if (isNativeUsage.value)
-      await loadThirtyDaySummary(false, cacheToken, requestedAppId)
+    if (showNativeKpis.value)
+      await loadThirtyDaySummary(false, currentToken, requestedAppId)
     return
   }
 
@@ -926,8 +930,6 @@ async function loadData(forceRefetch = false) {
     }
   }
 
-  const currentToken = ++requestToken
-  const requestedAppId = activeAppId.value
   isLoading.value = true
   rawChartData.value = null
   currentRange.value = { startDate, endDate }
@@ -949,7 +951,7 @@ async function loadData(forceRefetch = false) {
       cached30DayData.value = cacheEntry
     }
 
-    if (isNativeUsage.value)
+    if (showNativeKpis.value)
       await loadThirtyDaySummary(forceRefetch, currentToken, requestedAppId)
   }
   catch (error) {
@@ -971,6 +973,11 @@ watch(activeAppId, (appId, previousAppId) => {
 })
 
 defineExpose({ reload: () => loadData(true) })
+
+watch(() => props.variant, async () => {
+  if (showNativeKpis.value && rawChartData.value && !isLoading.value && !props.forceDemo)
+    await loadThirtyDaySummary(false, requestToken, activeAppId.value)
+})
 
 watch(periodDays, async () => {
   if (activeAppId.value)

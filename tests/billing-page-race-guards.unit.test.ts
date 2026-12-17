@@ -8,6 +8,11 @@ import Spinner from '../src/components/Spinner.vue'
 
 const mocks = vi.hoisted(() => ({
   checkPermissions: vi.fn(),
+  ledger: vi.fn(),
+  getCreditPricingSteps: vi.fn(),
+  getCreditAutoTopUp: vi.fn(),
+  getCreditQuote: vi.fn(),
+  completeCreditTopUp: vi.fn(),
   getBillingOverview: vi.fn(),
   payOpenInvoice: vi.fn(),
   resumeSubscription: vi.fn(),
@@ -54,7 +59,22 @@ vi.mock('~/services/permissions', () => ({
   checkPermissions: mocks.checkPermissions,
 }))
 
+vi.mock('~/services/console', () => ({
+  getCreditPricingSteps: mocks.getCreditPricingSteps,
+  useConsole: () => ({
+    from: () => ({
+      select() { return this },
+      eq() { return this },
+      order() { return this },
+      limit: mocks.ledger,
+    }),
+  }),
+}))
+
 vi.mock('~/services/stripe', () => ({
+  getCreditAutoTopUp: mocks.getCreditAutoTopUp,
+  getCreditQuote: mocks.getCreditQuote,
+  completeCreditTopUp: mocks.completeCreditTopUp,
   cancelTrialPlan: mocks.cancelTrialPlan,
   formatStripeAmount: (amount: number, currency: string) => `${currency.toUpperCase()} ${(amount / 100).toFixed(2)}`,
   getBillingOverview: mocks.getBillingOverview,
@@ -95,6 +115,10 @@ vi.mock('~/components/billing/TrialPlanOfferModal.vue', () => ({ default: stubCo
 vi.mock('~/components/billing/TrialPlanStartNowModal.vue', () => ({ default: stubComponent('TrialPlanStartNowModal') }))
 vi.mock('~/components/RbacPermissionOnlyModal.vue', () => ({ default: stubComponent('RbacPermissionOnlyModal') }))
 
+vi.mock('~/components/billing/BillingModal.vue', () => ({ default: stubComponent('BillingModal') }))
+vi.mock('~/components/billing/EmbeddedCheckoutModal.vue', () => ({ default: stubComponent('EmbeddedCheckoutModal') }))
+
+const { default: CreditsPage } = await import('../src/pages/settings/organization/Credits.vue')
 const { default: BillingPage } = await import('../src/pages/settings/organization/Billing.vue')
 
 let app: App | undefined
@@ -124,9 +148,9 @@ function makeOverview(overrides: Record<string, unknown> = {}) {
   }
 }
 
-async function mountBilling() {
+async function mountBilling(page: typeof BillingPage | typeof CreditsPage = BillingPage) {
   document.body.innerHTML = '<div id="app"></div>'
-  app = createApp(BillingPage)
+  app = createApp(page)
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
   app.component('Spinner', Spinner)
   app.component('RouterLink', defineComponent({
@@ -157,6 +181,69 @@ describe('billing page race guards and error recovery', () => {
     app?.unmount()
     app = undefined
     document.body.innerHTML = ''
+  })
+
+  it('finalizes checkout once and loads one set of credit data per organization', async () => {
+    currentOrganization.value = null
+    routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
+    mocks.routerReplace.mockImplementationOnce(({ query }) => {
+      routeQuery.value = query
+    })
+    mocks.awaitInitialLoad.mockImplementationOnce(async () => {
+      currentOrganization.value = { gid: 'org-a' }
+      await nextTick()
+    })
+    mocks.ledger.mockResolvedValue({ data: [], error: null })
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const reads = [mocks.ledger, mocks.getCreditPricingSteps, mocks.getCreditAutoTopUp, mocks.getCreditQuote]
+    await mountBilling(CreditsPage)
+    expect(mocks.completeCreditTopUp.mock.calls).toEqual([['org-a', 'cs_example']])
+    expect(reads.map(read => read.mock.calls.length)).toEqual([1, 1, 1, 1])
+
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    expect(reads.map(read => read.mock.calls.length)).toEqual([2, 2, 2, 2])
+    expect(mocks.completeCreditTopUp).toHaveBeenCalledTimes(1)
+
+    document.querySelector<HTMLButtonElement>('[data-test="credits-table"] button[aria-label="Refresh"]')!.click()
+    await settle()
+    expect(reads.map(read => read.mock.calls.length)).toEqual([3, 2, 3, 3])
+  })
+
+  it('completes credits checkout without loading data when read permission is denied', async () => {
+    routeQuery.value = { creditCheckout: 'success', session_id: 'cs_example' }
+    mocks.checkPermissions.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await mountBilling(CreditsPage)
+    expect(mocks.completeCreditTopUp).toHaveBeenCalledOnce()
+    expect(mocks.checkPermissions.mock.calls.map(([permission]) => permission)).toEqual(['org.update_billing', 'org.read_billing'])
+    expect(mocks.ledger).not.toHaveBeenCalled()
+    expect(mocks.getCreditPricingSteps).not.toHaveBeenCalled()
+    expect(mocks.getCreditAutoTopUp).not.toHaveBeenCalled()
+    expect(mocks.getCreditQuote).not.toHaveBeenCalled()
+  })
+
+  it('loads one overview on cold start and one per subsequent organization switch', async () => {
+    currentOrganization.value = null
+    mocks.awaitInitialLoad.mockImplementationOnce(async () => {
+      currentOrganization.value = { gid: 'org-a' }
+      await nextTick()
+    })
+    await mountBilling()
+    expect([mocks.checkPermissions.mock.calls.length, mocks.getBillingOverview.mock.calls.length]).toEqual([1, 1])
+    expect(mocks.getBillingOverview.mock.calls).toEqual([['org-a']])
+
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    expect(mocks.getBillingOverview.mock.calls).toEqual([['org-a'], ['org-b']])
+  })
+
+  it('only loads the linked organization when opening a billing email', async () => {
+    routeQuery.value = { oid: 'org-b' }
+    mocks.setCurrentOrganization.mockImplementationOnce((gid: string) => {
+      currentOrganization.value = { gid }
+    })
+    await mountBilling()
+    expect(mocks.getBillingOverview.mock.calls).toEqual([['org-b']])
   })
 
   it('locks payNow before async permission check and prevents double payment calls', async () => {
@@ -262,6 +349,11 @@ describe('billing page race guards and error recovery', () => {
     await mountBilling()
     expect(document.querySelector('[data-test="billing-load-error"]')).not.toBeNull()
     expect(document.querySelector('output.inline-flex')).toBeNull()
+
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    expect(mocks.getBillingOverview.mock.calls).toEqual([['org-b']])
+    expect(document.querySelector('[data-test="billing-load-error"]')).toBeNull()
   })
 
   it('locks startTrialPlan and stopTrialPlan before permission check and pins target org', async () => {

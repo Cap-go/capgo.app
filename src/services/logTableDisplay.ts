@@ -76,3 +76,24 @@ export function extractLogOriginalMessage(metadata: LogMetadata): string | null 
 
   return null
 }
+
+// Only build enough of the pretty JSON to label a closed popover. In
+// particular, avoid serializing a whole stack trace for an 80-character label.
+export function logMetadataPreview(metadata: Record<string, string>): string {
+  const limit = 80
+  let preview = ''
+  for (const key of Object.keys(metadata)) {
+    const value = metadata[key]
+    // Unexpected nested values need the full JSON indentation rules.
+    if (typeof value !== 'string')
+      return JSON.stringify(metadata, null, 2).replace(/\s+/g, ' ').slice(0, limit)
+    const prefix = value.slice(0, limit * 2)
+    // If whitespace collapses too far, the remainder may still be visible.
+    const visible = prefix.length < value.length && prefix.replace(/\s+/g, ' ').length < limit ? value : prefix
+    const field = `${JSON.stringify(key)}: ${JSON.stringify(visible)}`
+    preview += (preview ? ', ' : '{ ') + field.replace(/\s+/g, ' ')
+    if (preview.length >= limit)
+      return preview.slice(0, limit)
+  }
+  return preview ? `${preview} }`.slice(0, limit) : '{}'
+}

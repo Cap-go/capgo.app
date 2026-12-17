@@ -1,6 +1,6 @@
 import type { LogMetadata } from '~/services/logTableDisplay'
 import { describe, expect, it } from 'vitest'
-import { extractLogOriginalMessage, logRowDisplayMetadata, parseLogVersionName } from '~/services/logTableDisplay'
+import { extractLogOriginalMessage, logMetadataPreview, logRowDisplayMetadata, parseLogVersionName } from '~/services/logTableDisplay'
 
 describe('parseLogVersionName', () => {
   it.concurrent('keeps a plain version unchanged', () => {
@@ -71,5 +71,17 @@ describe('extractLogOriginalMessage', () => {
     expect(extractLogOriginalMessage({ message: { text: 'boom' } } as unknown as LogMetadata)).toBeNull()
     expect(extractLogOriginalMessage({ error: 404 } as unknown as LogMetadata)).toBeNull()
     expect(extractLogOriginalMessage({ reason: 'ok', error: 404 } as unknown as LogMetadata)).toBe('ok')
+  })
+})
+
+describe('logMetadataPreview', () => {
+  it.each([
+    {},
+    { message: 'short', filename: 'main.js' },
+    { message: 'line\nbreak\t"quoted"  spaces', stack: 'trace'.repeat(5000) },
+    { message: ' '.repeat(159) + '🌞'.repeat(100) },
+    { nested: { error: 'failed' } },
+  ])('matches the original accessible label for case %#', (metadata) => {
+    expect(logMetadataPreview(metadata as Record<string, string>)).toBe(JSON.stringify(metadata, null, 2).replace(/\s+/g, ' ').slice(0, 80))
   })
 })

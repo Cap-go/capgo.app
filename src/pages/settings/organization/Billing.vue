@@ -407,7 +407,12 @@ async function onSubscriptionUpdated(sub: BillingSubscription | null) {
   await refreshOrganization()
 }
 
-watch(orgId, () => {
+// Let a single watcher handle startup and later switches, after resolving email links.
+const organizationLoad = ref<'pending' | 'ready' | 'failed'>('pending')
+watch([organizationLoad, orgId], ([state], [previousState]) => {
+  // Keep the error visible on failure, but recover on the next org switch.
+  if (state === 'pending' || (state === 'failed' && previousState === 'pending'))
+    return
   permissionModal.value = null
   trialPlanOfferOrgId.value = null
   showStartNowModal.value = false
@@ -427,6 +432,7 @@ onMounted(async () => {
   }
   catch (error) {
     console.error('Cannot load organizations for billing', error)
+    organizationLoad.value = 'failed'
     loadFailed.value = true
     isLoading.value = false
     return
@@ -435,14 +441,10 @@ onMounted(async () => {
   const linkedOrgId = route.query.oid
   if (typeof linkedOrgId === 'string' && linkedOrgId) {
     void router.replace({ query: { ...route.query, oid: undefined } })
-    if (linkedOrgId !== orgId.value) {
+    if (linkedOrgId !== orgId.value)
       organizationStore.setCurrentOrganization(linkedOrgId)
-      // The orgId watcher reloads when the switch happened.
-      if (linkedOrgId === orgId.value)
-        return
-    }
   }
-  await loadOverview()
+  organizationLoad.value = 'ready'
 })
 </script>
 

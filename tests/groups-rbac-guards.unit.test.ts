@@ -111,7 +111,7 @@ const DataTableStub = defineComponent({
   template: `
     <div data-test="groups-table" :data-loading="String(isLoading)">
       <div v-for="item in elementList" :key="item.id" :data-group-id="item.id">
-        <span>{{ item.name }}</span>
+        <span>{{ item.name || item.email }}</span>
         <button
           v-for="action in (columns.find(c => c.key === 'actions')?.actions || [])"
           :key="action.title"
@@ -199,6 +199,11 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     route.params = { id: groupAId }
     currentOrganization.value = { gid: 'org-current' }
 
+    let resolveMembers!: (result: unknown) => void
+    mocks.rpc.mockReturnValueOnce(new Promise((resolve) => {
+      resolveMembers = resolve
+    }))
+
     const events: string[] = []
     let resolveGroupA!: (value: { data: unknown, error: unknown }) => void
 
@@ -226,8 +231,10 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       }
       if (table === 'roles')
         return { data: [], error: null }
-      if (table === 'group_members')
-        return { data: [], error: null }
+      if (table === 'group_members') {
+        events.push(`member-ids:${String(filters.group_id)}`)
+        return { data: [{ user_id: 'user-b' }], error: null }
+      }
       return { data: [], error: null }
     }))
 
@@ -243,6 +250,11 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     route.params = { id: groupBId }
     await settle()
 
+    // Group IDs can arrive first, but their emails need the organization directory.
+    expect(events).toContain(`member-ids:${groupBId}`)
+    resolveMembers({ data: [{ user_id: 'user-b', email: 'b@example.com' }], error: null })
+    await settle()
+
     // Group B's org-scoped queries must run AFTER groups:B and use group B's org_id.
     expect(events.indexOf('groups:B')).toBeGreaterThan(-1)
     expect(events).toContain(`role_bindings:org-from-group-b:${groupBId}`)
@@ -251,6 +263,11 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(mocks.fetchSsoManagedAccess).toHaveBeenCalledWith('org-from-group-b')
     expect(mocks.setGroupName).toHaveBeenCalledWith(groupBId, 'Group B')
     expect(document.body.textContent).toContain('Group B')
+
+    const membersTab = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === messages.members)
+    membersTab!.click()
+    await settle()
+    expect(document.body.textContent).toContain('b@example.com')
 
     // Late Group A resolution must be dropped.
     resolveGroupA({

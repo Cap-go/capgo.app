@@ -869,6 +869,8 @@ function onWindowFocus() {
   void loadAutoTopUpSettings()
 }
 
+const organizationLoad = ref<'pending' | 'ready' | 'failed'>('pending')
+
 onMounted(async () => {
   if (isMobile) {
     await router.replace('/settings/organization/usage')
@@ -878,13 +880,14 @@ onMounted(async () => {
   window.addEventListener('keydown', onEscapeDismiss)
   window.addEventListener('focus', onWindowFocus)
   displayStore.NavTitle = t('credits')
-  await organizationStore.awaitInitialLoad()
-  // Finalize Stripe return before the read gate so update-billing holders can
-  // complete a top-up even when they temporarily lack org.read_billing.
-  await handleCreditCheckoutReturn()
-  if (!(await ensureReadBillingAccess()))
-    return
-  await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])
+  try {
+    await organizationStore.awaitInitialLoad()
+    organizationLoad.value = 'ready'
+  }
+  catch (error) {
+    console.error('Cannot load organizations for credits', error)
+    organizationLoad.value = 'failed'
+  }
 })
 
 onUnmounted(() => {
@@ -892,14 +895,14 @@ onUnmounted(() => {
   window.removeEventListener('focus', onWindowFocus)
 })
 
-watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined, oldOrgId: string | undefined) => {
-  if (isMobile)
+// A cold organization store can populate while awaitInitialLoad is still pending.
+watch([organizationLoad, () => currentOrganization.value?.gid], async ([state, newOrgId], [previousState]) => {
+  if (!newOrgId || state === 'pending' || (state === 'failed' && previousState === 'pending'))
     return
-
-  if (!newOrgId || newOrgId === oldOrgId)
-    return
+  // Finalize Stripe return before the read gate so update-billing holders can
+  // complete a top-up even when they temporarily lack org.read_billing.
   await handleCreditCheckoutReturn()
-  if (!(await ensureReadBillingAccess(newOrgId)))
+  if (currentOrganization.value?.gid !== newOrgId || !(await ensureReadBillingAccess(newOrgId)))
     return
   await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])
 })

@@ -293,7 +293,8 @@ async function loadAll(targetGroupId = groupId.value) {
       return
 
     const orgId = loadedGroup?.org_id ?? currentOrganization.value?.gid
-    await Promise.all([
+    const [memberIds] = await Promise.all([
+      fetchGroupMemberIds(loadedGroup?.id),
       fetchRoles(generation),
       fetchRoleBindings(orgId, targetGroupId, generation),
       fetchApps(orgId, generation),
@@ -311,8 +312,7 @@ async function loadAll(targetGroupId = groupId.value) {
     if (generation !== loadGeneration)
       return
 
-    // fetchGroupMembers needs orgMembers loaded first to resolve emails
-    await fetchGroupMembers(loadedGroup?.id, generation)
+    applyGroupMembers(memberIds)
   }
   catch (error) {
     if (generation !== loadGeneration)
@@ -440,9 +440,9 @@ async function fetchOrgMembers(explicitOrgId?: string, generation?: number) {
   orgMembers.value = ((data || []) as OrgMember[]).filter((m: OrgMember) => !m.is_tmp)
 }
 
-async function fetchGroupMembers(targetGroupId = group.value?.id, generation?: number) {
+async function fetchGroupMemberIds(targetGroupId?: string) {
   if (!targetGroupId)
-    return
+    return []
 
   const { data, error } = await capgo
     .from('group_members')
@@ -452,13 +452,21 @@ async function fetchGroupMembers(targetGroupId = group.value?.id, generation?: n
   if (error)
     throw error
 
-  if (generation !== undefined && generation !== loadGeneration)
-    return
+  return data || []
+}
 
+async function fetchGroupMembers() {
+  const generation = loadGeneration
+  const memberIds = await fetchGroupMemberIds(group.value?.id)
+  if (generation === loadGeneration)
+    applyGroupMembers(memberIds)
+}
+
+function applyGroupMembers(memberIds: { user_id: string }[]) {
   // users table RLS only allows selecting your own row, so we resolve
   // emails from the already-loaded orgMembers list instead of joining
   const emailMap = new Map(orgMembers.value.map((m: OrgMember) => [m.user_id, m.email]))
-  groupMembers.value = (data || []).map((row: { user_id: string }) => ({
+  groupMembers.value = memberIds.map(row => ({
     user_id: row.user_id,
     email: emailMap.get(row.user_id) || row.user_id,
   }))
