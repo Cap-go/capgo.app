@@ -33,9 +33,7 @@ describe('single-owner local Workers launcher', () => {
   })
 
   it('points the local GoTrue Worker at the local stack\'s gateway', () => {
-    expect(localGoTrueVars({ SUPABASE_URL: 'http://127.0.0.1:54329//', SUPABASE_SERVICE_ROLE_KEY: 'service' }))
-      .toBe('GOTRUE_LOCAL_URL=http://127.0.0.1:54329/auth/v1\nSUPABASE_SERVICE_ROLE_KEY=service\n')
-    expect(localGoTrueVars({ SUPABASE_URL: 'http://127.0.0.1:54329' }, '[{"kid":"k"}]')).toContain('GOTRUE_JWT_KEYS=\'[{"kid":"k"}]\'\n')
+    expect(localGoTrueVars({ SUPABASE_URL: 'http://127.0.0.1:54329//', SUPABASE_SERVICE_ROLE_KEY: 'service' })).toBe('GOTRUE_LOCAL_URL=http://127.0.0.1:54329/auth/v1\n')
     expect(() => localGoTrueVars({})).toThrow('no SUPABASE_URL')
   })
 
@@ -92,7 +90,7 @@ describe('single-owner local Workers launcher', () => {
           const config=JSON.parse(readFileSync(path,'utf8'))
           const secretPath=join(dirname(path),'.dev.vars')
           const secrets=parse(readFileSync(secretPath,'utf8'))
-          return {name:config.name,primary:secrets.SUPABASE_DB_URL==='postgres://synthetic.invalid/test',replica:secrets.LOCAL_READ_REPLICA_SUPABASE_DB_URL==='postgres://replica.invalid/test',kv:secrets.PLUGIN_STATE_KV,apiOnly:secrets.UPDATES_CACHE_LOCAL_PURGE_URL!==undefined,mode:statSync(secretPath).mode&0o777,secretInVars:JSON.stringify(config).includes('never-print-this'),gotrueUrl:secrets.GOTRUE_LOCAL_URL,gotrueKeys:secrets.GOTRUE_JWT_KEYS,serviceKey:secrets.SUPABASE_SERVICE_ROLE_KEY,synthetic:secrets.SYNTHETIC_SECRET!==undefined}
+          return {name:config.name,primary:secrets.SUPABASE_DB_URL==='postgres://synthetic.invalid/test',replica:secrets.LOCAL_READ_REPLICA_SUPABASE_DB_URL==='postgres://replica.invalid/test',kv:secrets.PLUGIN_STATE_KV,apiOnly:secrets.UPDATES_CACHE_LOCAL_PURGE_URL!==undefined,mode:statSync(secretPath).mode&0o777,secretInVars:JSON.stringify(config).includes('never-print-this'),gotrueUrl:secrets.GOTRUE_LOCAL_URL,serviceKey:secrets.SUPABASE_SERVICE_ROLE_KEY!==undefined,synthetic:secrets.SYNTHETIC_SECRET!==undefined}
         })
         console.log(JSON.stringify({configCount:configs.length,workers}))
         process.exit(42)
@@ -102,15 +100,15 @@ describe('single-owner local Workers launcher', () => {
       chmodSync(bunx, 0o755)
       const result = spawnSync('bun', [join(ROOT, 'scripts/local-cloudflare-workers.ts'), runtimeEnv, persist, '18731', '18732', '18733', '18734', '18735'], {
         cwd: ROOT, encoding: 'utf8', timeout: 10000,
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, SYNTHETIC_INSPECT_SCRIPT: stub, GOTRUE_JWT_KEYS: '[{"kty":"EC","kid":"k"}]' },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, SYNTHETIC_INSPECT_SCRIPT: stub },
       })
       expect(result.status).not.toBe(0)
       expect(result.stderr).toContain('Local Workers runtime exited with code 42')
       const output = JSON.parse(result.stdout.trim())
       expect(output.configCount).toBe(5)
-      expect(output.workers.slice(0, 3)).toEqual(['api', 'plugin', 'files'].map(kind => ({ name: `capgo_${kind}-local`, primary: true, replica: true, kv: 'on', apiOnly: kind === 'api', mode: 0o600, secretInVars: false, serviceKey: 'synthetic-service-key', synthetic: true })))
-      // The local GoTrue Worker gets only what it needs: where GoTrue is, the service key and GoTrue's signing key.
-      expect(output.workers[3]).toEqual({ name: LOCAL_GOTRUE_WORKER, primary: false, replica: false, apiOnly: false, mode: 0o600, secretInVars: false, gotrueUrl: 'http://127.0.0.1:54329/auth/v1', gotrueKeys: '[{"kty":"EC","kid":"k"}]', serviceKey: 'synthetic-service-key', synthetic: false })
+      expect(output.workers.slice(0, 3)).toEqual(['api', 'plugin', 'files'].map(kind => ({ name: `capgo_${kind}-local`, primary: true, replica: true, kv: 'on', apiOnly: kind === 'api', mode: 0o600, secretInVars: false, serviceKey: true, synthetic: true })))
+      // The local GoTrue Worker gets only where GoTrue is: no database URL, no key.
+      expect(output.workers[3]).toEqual({ name: LOCAL_GOTRUE_WORKER, primary: false, replica: false, apiOnly: false, mode: 0o600, secretInVars: false, gotrueUrl: 'http://127.0.0.1:54329/auth/v1', serviceKey: false, synthetic: false })
       expect(result.stdout + result.stderr).not.toContain('never-print-this')
       expect(readdirSync(persist)).toEqual([])
     }
