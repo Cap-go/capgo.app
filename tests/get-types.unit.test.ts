@@ -142,6 +142,20 @@ describe('prod.sql dump', () => {
     expect(env?.PGPASSWORD).toBe('s+@cret')
   })
 
+  it.concurrent('uses the password libpq would: the last query value over the userinfo', async () => {
+    let env: NodeJS.ProcessEnv | undefined
+    await dumpSchema({
+      execute: async (_file, _args, options) => {
+        env = options?.env
+        return { stderr: '', stdout: 'SELECT 1;\n' }
+      },
+      resolveDatabase: async () => ({ url: 'postgresql://reader:old@prod.example/db?password=older&password=current', local: false }),
+      write: noop,
+    })
+    expect(env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example/db')
+    expect(env?.PGPASSWORD).toBe('current')
+  })
+
   it.concurrent('leaves prod.sql untouched when pg_dump fails', async () => {
     const written: string[] = []
     await expect(dumpSchema({

@@ -91,12 +91,13 @@ pg_dump \\
  */
 export function getPgDumpCommand(databaseUrl) {
   const url = new URL(databaseUrl)
-  // libpq takes the password from the userinfo or from a `password` query parameter. The query is
-  // handled as raw text: URLSearchParams would read `+` as a space and re-encode the other options.
+  // libpq takes the password from the userinfo or a `password` query parameter; the last query value
+  // wins. The query is handled as raw text: URLSearchParams would read `+` as a space and re-encode
+  // the other options.
   const pairs = url.search.slice(1).split('&')
   const isPassword = (/** @type {string} */ pair) => pair.startsWith('password=')
-  const queryPassword = pairs.find(isPassword)?.slice('password='.length)
-  const password = decodeURIComponent(url.password) || decodeURIComponent(queryPassword ?? '')
+  const queryPassword = pairs.findLast(isPassword)?.slice('password='.length)
+  const password = decodeURIComponent(queryPassword ?? url.password)
   url.password = ''
   if (queryPassword !== undefined)
     url.search = pairs.filter(pair => !isPassword(pair)).join('&')
