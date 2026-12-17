@@ -14,7 +14,7 @@ import ChartBarIcon from '~/icons/chart-bar.svg?component'
 import InformationInfo from '~/icons/info.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getPlans } from '~/services/console'
-import { bytesToGb, getDaysBetweenDates } from '~/services/conversion'
+import { bytesToGb } from '~/services/conversion'
 import {
   CHART_REFRESH_POLL_MS,
   CHART_REFRESH_TIMEOUT_MS,
@@ -27,7 +27,7 @@ import {
   requestOrgChartRefresh,
   shouldAutoRequestChartRefresh,
 } from '~/services/dashboardRefresh'
-import { buildUsageByApp, createBillingProjector } from '~/services/dashboardUsageSeries'
+import { buildUsageByApp, createBillingProjector, createUsageDayIndex } from '~/services/dashboardUsageSeries'
 import { addUtcDays, formatLocalDate, formatLocalDateTime, formatUtcDateTimeAsLocal, normalizeToUtcStartOfDay } from '~/services/date'
 import { DEMO_APP_NAMES, generateDemoBandwidthData, generateDemoMauData, generateDemoStorageData } from '~/services/demoChartData'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
@@ -78,6 +78,7 @@ const reloadTrigger = ref(0) // Increment this to trigger reload in all charts
 
 // Per-org cache for 30-day data: Map<orgId, cachedData>
 const cacheByOrg = new Map<string, {
+  endDay: number
   mau: number[]
   storageByteHours: number[]
   bandwidth: number[]
@@ -534,7 +535,7 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   const cachedData = cacheByOrg.get(cacheKey) ?? null
   const cachedDataByApp = cacheByOrgByApp.get(cacheKey) ?? null
 
-  if (cachedData && !forceRefetch) {
+  if (cachedData?.endDay === todayUtc.getTime() && !forceRefetch) {
     // Filter data based on billing period mode
     if (useBillingPeriod.value) {
       // Show only data within billing period
@@ -592,14 +593,6 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   if (!isCurrent())
     return
 
-  const finalData = globalStats.map((item: any) => {
-    const itemDate = normalizeToUtcStartOfDay(new Date(item.date))
-    return {
-      ...item,
-      date: itemDate,
-    } as { mau: number, storage_byte_hours?: number, bandwidth: number, date: Date }
-  })
-
   // Create 30-day arrays
   const full30DayData = {
     mau: Array.from({ length: 30 }).fill(undefined) as number[],
@@ -608,8 +601,9 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   }
 
   // Populate with data from last 30 days
-  finalData.forEach((item) => {
-    const index = getDaysBetweenDates(last30DaysStart, item.date)
+  const dayIndex = createUsageDayIndex(last30DaysStart)
+  globalStats.forEach((item) => {
+    const index = dayIndex(item.date)
     if (index >= 0 && index < 30) {
       full30DayData.mau[index] = item.mau
       full30DayData.storageByteHours[index] = bytesToGb(item.storage_byte_hours ?? 0, 2)
@@ -618,7 +612,7 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   })
 
   // Store in per-org cache
-  cacheByOrg.set(cacheKey, full30DayData)
+  cacheByOrg.set(cacheKey, { ...full30DayData, endDay: todayUtc.getTime() })
 
   // Process by-app data if available
   appNames.value = appNamesMap

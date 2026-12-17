@@ -20,7 +20,10 @@ vi.mock('~/stores/main', () => ({
       dashboardFetched: true,
       dashboardOrgId: 'org-first' as string | null,
       dashboardPlanOrgId: 'org-first' as string | null,
-      dashboard: [{ date: '2026-10-29', mau: 5, storage: 0, storage_byte_hours: 0, bandwidth: 0 }],
+      dashboard: [
+        { date: '2026-10-29', mau: 5, storage: 0, storage_byte_hours: 0, bandwidth: 0 },
+        { date: '2026-09-29', mau: 99, storage: 0, storage_byte_hours: 0, bandwidth: 0 },
+      ],
       dashboardByapp: [],
       plans: [],
     }),
@@ -112,6 +115,23 @@ function mountUsage(ready = true, planReady = true, appId?: string) {
 }
 
 describe('independent global usage loading', () => {
+  it('excludes aggregate rows before the UTC window', async () => {
+    mountUsage()
+    await flush()
+    expect(container.querySelector('[data-test="usage-card"] span')?.textContent).not.toContain('99')
+  })
+
+  it('keeps yesterday in its UTC slot when changing periods across midnight', async () => {
+    mountUsage()
+    await flush()
+    const values = () => JSON.parse(container.querySelector('[data-test="usage-card"] span')!.textContent!)
+    expect(values().at(-1)).toBe(5)
+    vi.setSystemTime(new Date('2026-10-30T00:01:00Z'))
+    container.querySelector<HTMLButtonElement>('[aria-label="billing-period"]')!.click()
+    await flush()
+    expect(values().slice(-2)).toEqual([5, null])
+  })
+
   it('caps automatic refresh backoff and stops retrying after success', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

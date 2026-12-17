@@ -9,6 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import DataTable from '~/components/DataTable.vue'
+import EmptyState from '~/components/EmptyState.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import PageHeader from '~/components/PageHeader.vue'
@@ -1082,12 +1083,13 @@ async function removeMemberFromGroup(userId: string) {
 
           <!-- Members tab -->
           <div v-if="activeSection === 'members'">
-            <div v-if="membersUnavailable" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-5 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200" data-test="group-members-error">
-              <p>{{ t('error-loading-group-data') }}</p>
-              <button type="button" class="d-btn d-btn-sm d-btn-outline mt-3" :disabled="retryingMembers" @click="retryGroupMembers">
-                {{ t('retry') }}
-              </button>
-            </div>
+            <EmptyState v-if="membersUnavailable" compact role="alert" :title="t('error-loading-group-data')" data-test="group-members-error">
+              <template #action>
+                <button type="button" class="d-btn d-btn-sm d-btn-outline" :disabled="retryingMembers" @click="retryGroupMembers">
+                  {{ t('retry') }}
+                </button>
+              </template>
+            </EmptyState>
             <DataTable
               v-else
               v-model:columns="memberColumns"

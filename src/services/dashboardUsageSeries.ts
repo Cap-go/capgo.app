@@ -29,12 +29,17 @@ export function createBillingProjector(billingStart: Date, todayUtc: Date) {
   }
 }
 
+export function createUsageDayIndex(start: Date) {
+  const dayMs = 24 * 60 * 60 * 1000
+  const startDay = Math.floor(start.getTime() / dayMs)
+  return (date: string | Date) => Math.floor((typeof date === 'string' ? Date.parse(date) : date.getTime()) / dayMs) - startDay
+}
+
 export function buildUsageByApp(rows: AppUsageByApp[], last30DaysStart: Date) {
   const mau: Record<string, number[]> = {}
   const storageByteHours: Record<string, number[]> = {}
   const bandwidth: Record<string, number[]> = {}
-  const dayMs = 24 * 60 * 60 * 1000
-  const startDay = Math.floor(last30DaysStart.getTime() / dayMs)
+  const dayIndex = createUsageDayIndex(last30DaysStart)
   const indices = new Map<string, number>()
   for (const item of rows) {
     const { app_id: appId, date } = item
@@ -46,7 +51,7 @@ export function buildUsageByApp(rows: AppUsageByApp[], last30DaysStart: Date) {
     }
     let index = indices.get(date)
     if (index === undefined) {
-      index = Math.floor(Date.parse(date) / dayMs) - startDay
+      index = dayIndex(date)
       indices.set(date, index)
     }
     if (index >= 0 && index < 30) {
