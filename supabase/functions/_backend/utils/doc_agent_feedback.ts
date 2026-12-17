@@ -283,9 +283,67 @@ function findYamlPlainScalarEnd(text: string, valueStart: number, keyIndent: num
   return continuationEnd > lineEnd ? continuationEnd : firstLineEnd
 }
 
+/**
+ * Open flow collection depth (brackets not yet closed) before each index of the text. Quotes are
+ * not tracked, so an apostrophe in a plain scalar cannot hide the collection; a bracket inside a
+ * quoted value can only widen redaction. One linear pass, computed once per scrub.
+ */
+function flowDepths(text: string): Int32Array {
+  const depths = new Int32Array(text.length + 1)
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    depths[i] = depth
+    const char = text[i]
+    if (char === '{' || char === '[')
+      depth++
+    else if ((char === '}' || char === ']') && depth > 0)
+      depth--
+  }
+  depths[text.length] = depth
+  return depths
+}
+
+/**
+ * True when the assignment at `headIndex` is a `key: value` entry of a YAML flow mapping: the key
+ * directly follows `{` or `[`, or follows `,` while a flow collection is still open.
+ */
+function isYamlFlowMappingKey(text: string, headIndex: number, head: string, depths: Int32Array): boolean {
+  if (!head.trimEnd().endsWith(':'))
+    return false
+  let before = headIndex - 1
+  while (before >= 0 && /\s/.test(text[before]))
+    before--
+  if (before < 0)
+    return false
+  if (text[before] === '{' || text[before] === '[')
+    return true
+  return text[before] === ',' && depths[before] > 0
+}
+
+/**
+ * End index (exclusive) of a YAML plain scalar inside a flow collection: YAML allows spaces in it,
+ * and it runs to the next flow delimiter (`,`, `}`, `]`), line break or ` #` comment, with
+ * trailing spaces left outside the value.
+ */
+function findYamlFlowPlainScalarEnd(text: string, valueStart: number): number {
+  let end = valueStart
+  while (end < text.length) {
+    const char = text[end]
+    if (char === ',' || char === '}' || char === ']' || char === '\n' || char === '\r')
+      break
+    if (char === '#' && end > valueStart && (text[end - 1] === ' ' || text[end - 1] === '\t'))
+      break
+    end++
+  }
+  while (end > valueStart && (text[end - 1] === ' ' || text[end - 1] === '\t'))
+    end--
+  return end
+}
+
 function redactSecretAssignments(text: string): string {
   let output = ''
   let copiedUntil = 0
+  let depths: Int32Array | undefined
   ASSIGNMENT_HEAD.lastIndex = 0
   for (let head = ASSIGNMENT_HEAD.exec(text); head; head = ASSIGNMENT_HEAD.exec(text)) {
     const [whole, quote, field] = head
@@ -331,8 +389,16 @@ function redactSecretAssignments(text: string): string {
           // A YAML block mapping value is the whole plain scalar, not its first word: the rest of
           // the line (up to a comment) and any continuation lines indented deeper than the key.
           // Inline assignments in prose or env files keep ending at the first space.
-          if (isYamlBlockMappingKey(text, head.index, whole))
+          // A YAML flow mapping value (`{password: demo secret tail, name: x}`) may contain
+          // spaces too: it runs to the next flow delimiter, so sibling entries are kept.
+          if (isYamlBlockMappingKey(text, head.index, whole)) {
             valueEnd = findYamlPlainScalarEnd(text, valueStart, lineIndent(text, head.index))
+          }
+          else {
+            depths ??= flowDepths(text)
+            if (isYamlFlowMappingKey(text, head.index, whole, depths))
+              valueEnd = Math.max(valueEnd, findYamlFlowPlainScalarEnd(text, valueStart))
+          }
         }
       }
     }

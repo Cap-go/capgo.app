@@ -210,6 +210,37 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText(raw)).toBe(expected)
   })
 
+  it.concurrent.each([
+    ['first entry', '{password: demo secret tail, name: keep-me}', '{password: [redacted], name: keep-me}'],
+    ['last entry', '{name: keep-me, password: demo secret tail}', '{name: keep-me, password: [redacted]}'],
+    ['middle entry with trailing spaces', '{name: keep-me, token: demo secret tail   , other: keep-too}', '{name: keep-me, token: [redacted]   , other: keep-too}'],
+    ['nested mapping', '{db: {api_key: demo secret tail, host: keep-me}, name: keep-too}', '{db: {api_key: [redacted], host: keep-me}, name: keep-too}'],
+    ['mapping inside a sequence', '[{password: demo secret tail}, {name: keep-me}]', '[{password: [redacted]}, {name: keep-me}]'],
+    ['single pair in a sequence', '[password: demo secret tail, keep-me]', '[password: [redacted], keep-me]'],
+    ['apostrophe in a sibling value', "{note: don't, secret: demo secret tail}", "{note: don't, secret: [redacted]}"],
+    ['multi-line flow mapping', '{\n  name: keep-me,\n  password: demo secret tail\n}', '{\n  name: keep-me,\n  password: [redacted]\n}'],
+    ['comment after the value', '{password: demo secret tail # rotate\n}', '{password: [redacted] # rotate\n}'],
+    ['YAML block mapping holding a flow mapping', 'db: {password: demo secret tail, name: keep-me}', 'db: {password: [redacted], name: keep-me}'],
+  ])('redacts the whole plain value in a YAML flow mapping for %s', (_label, raw, expected) => {
+    expect(scrubDocFeedbackText(raw)).toBe(expected)
+  })
+
+  it.concurrent('keeps prose and quoted values unchanged around YAML flow mappings', () => {
+    expect(scrubDocFeedbackText('I set password: demo keep-this-prose')).toBe('I set password: [redacted] keep-this-prose')
+    expect(scrubDocFeedbackText('one, password: demo keep-this-prose')).toBe('one, password: [redacted] keep-this-prose')
+    expect(scrubDocFeedbackText('{PASSWORD=demo next, name: keep-me}')).toBe('{PASSWORD: [redacted] next, name: keep-me}')
+    expect(scrubDocFeedbackText('{"password": "demo secret", "name": "keep-me"}')).toBe('{"password": [redacted], "name": "keep-me"}')
+    expect(scrubDocFeedbackText('password: demo secret phrase\nname: keep-me')).toBe('password: [redacted]\nname: keep-me')
+  })
+
+  it.concurrent('scrubs many YAML flow mapping secrets in linear time', () => {
+    const message = `{password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, password: demo secret, }`
+    const started = performance.now()
+    const scrubbed = scrubDocFeedbackText(message)
+    expect(performance.now() - started).toBeLessThan(250)
+    expect(scrubbed).not.toContain('demo')
+  })
+
   it.concurrent('keeps text after an inline unquoted secret outside a YAML block mapping', () => {
     expect(scrubDocFeedbackText('I set password: demo and it failed')).toBe('I set password: [redacted] and it failed')
     expect(scrubDocFeedbackText('PASSWORD=demo next')).toBe('PASSWORD: [redacted] next')
