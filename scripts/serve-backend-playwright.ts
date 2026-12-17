@@ -197,6 +197,9 @@ for (const [key, value] of overriddenEnv) {
     : value
   triggersEnvContent = upsertEnvValue(triggersEnvContent, key, triggersValue)
 }
+// Passing --env-file skips supabase-worktree's buildFunctionsEnvFile, which sets this for
+// every other local `functions serve`. Without it, GoTrue calls refuse the local stack.
+triggersEnvContent = upsertEnvValue(triggersEnvContent, 'ENV_NAME', 'capgo_api-local')
 
 mkdirSync(dirname(generatedEnvPath), { recursive: true })
 writeFileSync(generatedEnvPath, envFileContent)
