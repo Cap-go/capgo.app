@@ -569,9 +569,9 @@ async function runReyloGenerate(dir: string, out: string, database: string) {
     throw new Error(`reylo generate -g typescript ${dir} failed:\n${result.stderr || result.stdout}`)
 }
 
-export const REYLO_DENO_RUNTIME_OUT = 'supabase/functions/_backend/utils/reylo_module.generated.js'
+export const REYLO_RUNTIME_OUT = 'supabase/functions/_backend/utils/reylo_module.generated.js'
 
-export function buildReyloDenoRuntime(): string {
+export function buildReyloRuntime(): string {
   const result = buildSync({
     stdin: { contents: REYLO_RUNTIME_ENTRY, resolveDir: process.cwd(), sourcefile: 'reylo-runtime-entry.js', loader: 'js' },
     bundle: true,
@@ -581,12 +581,12 @@ export function buildReyloDenoRuntime(): string {
     target: 'es2022',
     write: false,
     banner: {
-      js: '// @ts-nocheck\n// Generated from reylo/module and the reylo clause builders by `bun run db:generate-queries` for Supabase Edge Functions and `reylo_clauses.ts` (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
+      js: '// @ts-nocheck\n// Generated from reylo/module and the reylo clause builders by `bun run db:generate-queries` for `reylo_clauses.ts` (avoids bundling 43MB @reylosql/engine-* native binaries). Never edit by hand.',
     },
   })
   const output = result.outputFiles?.[0]?.text
   if (!output)
-    throw new Error('esbuild produced no output while bundling reylo/module and reylo clauses for Supabase Edge Functions')
+    throw new Error('esbuild produced no output while bundling reylo/module and reylo clauses')
   return output
 }
 
@@ -828,15 +828,15 @@ async function main() {
     }
   })
   if (writeMode) {
-    writeFileSync(REYLO_DENO_RUNTIME_OUT, buildReyloDenoRuntime())
+    writeFileSync(REYLO_RUNTIME_OUT, buildReyloRuntime())
   }
   else {
-    if (!existsSync(REYLO_DENO_RUNTIME_OUT))
-      throw new Error(`Missing generated Reylo Deno runtime ${REYLO_DENO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
-    const expectedRuntime = buildReyloDenoRuntime()
-    const committedRuntime = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
+    if (!existsSync(REYLO_RUNTIME_OUT))
+      throw new Error(`Missing generated Reylo runtime ${REYLO_RUNTIME_OUT}. Run bun run db:generate-queries.`)
+    const expectedRuntime = buildReyloRuntime()
+    const committedRuntime = readFileSync(REYLO_RUNTIME_OUT, 'utf8')
     if (committedRuntime !== expectedRuntime)
-      throw new Error(`${REYLO_DENO_RUNTIME_OUT} is out of date with reylo/module and reylo clauses. Run bun run db:generate-queries and commit the result.`)
+      throw new Error(`${REYLO_RUNTIME_OUT} is out of date with reylo/module and reylo clauses. Run bun run db:generate-queries and commit the result.`)
   }
   if (lintMode) {
     const reports = await runQueryModules(async module => ({ module, ...await runReylo(['lint', module.dir], database) }))

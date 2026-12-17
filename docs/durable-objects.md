@@ -125,6 +125,11 @@ clear in a `finally` block over `AbortSignal.timeout`. `withTimeout` in
       the reset?
 - [ ] Do the tests prove the cleanup? (`tests/queue-do*.test.ts`,
       `tests/do-request-scope*.test.ts`)
+- [ ] Does `tests/do-leak-workerd.unit.test.ts` still pass? It runs the queue
+      DOs in real workerd and fails if one still holds a socket, timer,
+      `AbortSignal.timeout`, subrequest or alarm after its call returns
+      (QueueMessage is checked without its reset). New code paths in a queue DO
+      get a case there.
 
 ## How to check a change after deploy
 

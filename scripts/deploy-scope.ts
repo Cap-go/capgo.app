@@ -23,11 +23,6 @@ const workerDependencyMatchers = [
   /^\.npmrc$/,
   /^bunfig\.toml$/,
   /^tsconfig\.json$/,
-  /^deno-env\.d\.ts$/,
-]
-
-const backendDependencyMatchers = [
-  /^supabase\/functions\/deno\.(json|lock)$/,
 ]
 
 const backendUtilityMatchers = [
@@ -116,7 +111,6 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   api: [
     ...workerDependencyMatchers,
     ...mcpCatalogMatchers,
-    ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
     /^cloudflare_workers\/mcp\//,
@@ -138,7 +132,6 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   ],
   files: [
     ...workerDependencyMatchers,
-    ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/files\//,
     /^supabase\/functions\/_backend\/files\//,
@@ -148,9 +141,8 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   ],
   plugins: [
     ...workerDependencyMatchers,
-    ...backendDependencyMatchers,
     // Isolated plugin tree only — do not match shared _backend/utils (API dual-use).
-    // Self-host-only shared/plugin_deno_stats_fallbacks.ts is not deployed by CF Cloud plugin or Supabase.
+    // Self-host-only shared/plugin_stats_fallbacks.ts is not deployed by CF Cloud plugin or Supabase.
     /^cloudflare_workers\/plugin\//,
     /^supabase\/functions\/_backend\/plugin_runtime\//,
     /^supabase\/functions\/(updates|stats|channel_self|updates_debug)\//,

@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import process from 'node:process'
-import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
+import { getSupabaseStatus } from './supabase-worktree-status'
 
-// The worktree API port is deterministic and ENV=local resolves the local publishable key
-// from configs.json, so CI can build the frontend while Supabase is still starting
-// instead of waiting for `status`.
-const supabaseUrl = process.env.SUPABASE_URL || `http://127.0.0.1:${getSupabaseWorktreeConfig().ports.api}`
+// The local stack's URL is deterministic (scripts/local-db.ts) and ENV=local resolves the
+// local publishable key from configs.json, so CI can build the frontend while the stack is
+// still starting.
+const supabaseUrl = process.env.SUPABASE_URL || getSupabaseStatus().API_URL!
 
 // The API is served by the local Cloudflare Workers (`bun run backend:playwright`).
 const apiDomain = `127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`

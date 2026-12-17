@@ -8,8 +8,8 @@ Every endpoint is a Cloudflare Worker, in production and locally (wrangler).
 All integration tests call the local workers; Supabase provides the database,
 auth and storage. pgmq queues run on the API worker's Queue Durable Objects,
 and `QUEUE_DO_ROUTING=on` routes the `plugin_state_sync` and
-`updates_cache_purge` wakeups straight to the API worker through `API_SELF`
-(no Deno `edge-runtime` or `supabase functions serve` is needed).
+`updates_cache_purge` wakeups straight to the API worker through `API_SELF`.
+The repo has no Supabase Edge Functions, so `supabase start` runs no edge runtime.
 
 ## Architecture
 
