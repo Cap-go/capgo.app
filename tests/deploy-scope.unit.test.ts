@@ -63,7 +63,10 @@ describe('deploy scope matching', () => {
     ['the Postgres error helper shared by utils/pg.ts deploys the API, MCP and plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/postgres_error.ts'], { api: true, plugins: true }],
     ['the alert webhook helper behind the shared error handler deploys the API, MCP and plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/alert_webhook.ts'], { api: true, plugins: true }],
     ['shared Hono utilities deploy to API/files workers but not isolated plugins or Supabase', ['supabase/functions/_backend/utils/hono.ts'], { api: true, files: true }],
-    ['plugin_runtime Hono changes deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { plugins: true }],
+    ['the plugin Hono helper also reaches the API through the file read cache', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { api: true, plugins: true }],
+    ['plugin update responses deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/update_response.ts'], { plugins: true }],
+    ['registration changes deploy only the API workers', ['supabase/functions/_backend/auth/register.ts'], { api: true }],
+    ['file read cache changes deploy the API and files workers', ['supabase/functions/_backend/files/file_read_cache.ts'], { api: true, files: true }],
     ['the Deno-only plugin stats bridge stays off Cloudflare and Supabase deploys', ['supabase/functions/shared/plugin_deno_stats_fallbacks.ts'], {}],
     ['the shared preview subdomain helper deploys only the files worker', ['supabase/functions/shared/preview-subdomain.ts'], { files: true }],
     ['the shared TUS file utility deploys API and files workers', ['supabase/functions/_backend/files/util.ts'], { api: true, files: true }],
@@ -119,10 +122,13 @@ describe('API worker dependencies in plugin_runtime', () => {
   })
 })
 
-it('deploys the API for each shared runtime dependency without selecting database migrations', () => {
+it('deploys the API for each backend runtime dependency without selecting database migrations', () => {
   const files = runtimeImports([join(ROOT, 'cloudflare_workers/api/index.ts'), join(ROOT, 'cloudflare_workers/mcp/index.ts')])
-    .filter(file => file.startsWith('supabase/functions/shared/'))
+    .filter(file => file.startsWith('supabase/functions/'))
   expect(files).toEqual(expect.arrayContaining([
+    'supabase/functions/_backend/auth/register.ts',
+    'supabase/functions/_backend/files/file_read_cache.ts',
+    'supabase/functions/_backend/plugin_runtime/utils/hono.ts',
     'supabase/functions/shared/bundle-columns.ts',
     'supabase/functions/shared/invite-name.ts',
     'supabase/functions/shared/signup-attribution.ts',
