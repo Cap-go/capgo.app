@@ -13,6 +13,8 @@ const admin = createClient(env.SUPABASE_URL!, env.SUPABASE_SERVICE_KEY!, options
 const owner = createClient(env.SUPABASE_URL!, env.SUPABASE_ANON_KEY!, options)
 const outsider = createClient(env.SUPABASE_URL!, env.SUPABASE_ANON_KEY!, options)
 const anonymous = createClient(env.SUPABASE_URL!, env.SUPABASE_ANON_KEY!, options)
+// The local stack: JWTs verify against its GoTrue only under a *-local ENV_NAME.
+const LOCAL_APP_ENV = { ENV_NAME: 'capgo_api-local', SUPABASE_URL: env.SUPABASE_URL!, SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY!, SUPABASE_DB_URL: POSTGRES_URL }
 const orgId = randomUUID()
 const users: string[] = []
 const apps: string[] = []
@@ -58,7 +60,7 @@ async function requestActivation(appId: string, client = owner, method = 'POST',
   return app.request(`http://local/${encodeURIComponent(appId)}/onboarding/${path}`, {
     method,
     headers: session ? { Authorization: `Bearer ${session.access_token}` } : {},
-  }, { SUPABASE_URL: env.SUPABASE_URL!, SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY!, SUPABASE_DB_URL: POSTGRES_URL })
+  }, LOCAL_APP_ENV)
 }
 
 async function activate(appId: string) {
@@ -197,7 +199,7 @@ describe('explicit OTA checklist activation', () => {
     const progress = await app.request(`http://local/${appId}`, {
       method: 'PUT', headers: { Authorization: `Bearer ${session!.access_token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ onboarding: { source: 'cli', steps: { add_code: { status: 'done' } } } }),
-    }, { SUPABASE_URL: env.SUPABASE_URL!, SUPABASE_ANON_KEY: env.SUPABASE_ANON_KEY!, SUPABASE_DB_URL: POSTGRES_URL })
+    }, LOCAL_APP_ENV)
     expect(progress.status).toBe(200)
     const after = (await admin.from('apps').select('onboarding').eq('app_id', appId).single()).data!.onboarding as any
     expect(after.setup.steps.ota.add_code.status).toBe('done')
