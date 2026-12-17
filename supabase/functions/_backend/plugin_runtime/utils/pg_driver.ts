@@ -82,6 +82,15 @@ const directTls: Transport = {
   },
 }
 
+// drizzle's workerd transport never closes the socket, which keeps a Durable
+// Object billed for up to 15 minutes per connection (see pg_cf_transport.ts).
+// Loaded on use: Node and Deno cannot load cloudflare:sockets.
+const isWorkerd = globalThis.navigator?.userAgent === 'Cloudflare-Workers'
+const closingWorkerdTransport: Transport = {
+  connect: async (target, signal) => (await import('./pg_cf_transport.ts')).closingCfTransport.connect(target, signal),
+  cancel: async (target, key, isQueryRunning) => (await import('./pg_cf_transport.ts')).closingCfTransport.cancel(target, key, isQueryRunning),
+}
+
 function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | 'host' | 'port' | 'user' | 'password'> & { params?: URLSearchParams } {
   if (!connectionString || (!connectionString.includes('?') && !/%2f|:\/\/\//i.test(connectionString) && !process.env.PGHOST?.startsWith('/')))
     return { url: connectionString, params: undefined }
@@ -157,7 +166,7 @@ export function postgresConnectionSettings(config: ClientConfig): ConnectConfig 
     ...urlConfig,
     ...(socketDir && { path: `${socketDir.replace(/\/$/, '')}/.s.PGSQL.${port || Number(process.env.PGPORT) || 5432}` }),
     ssl,
-    ...(negotiation === 'direct' && { transport: directTls }),
+    ...(negotiation === 'direct' ? { transport: directTls } : isWorkerd && { transport: closingWorkerdTransport }),
   }
 }
 
