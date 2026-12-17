@@ -225,7 +225,8 @@ backfill code, design for this scale:
   stack's proxy sends that path to the Workers). Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Every pgmq queue runs on
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`; the wakeups it routes to
+  `API_SELF` skip that check, since they never leave the Worker. Every pgmq queue runs on
   the Queue DOs (there is no `/sync` consumer); read
   [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
