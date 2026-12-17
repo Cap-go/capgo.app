@@ -54,7 +54,6 @@ jobs:
             echo "::error::Secret DATABASE_URL_PROD is required for schema/types sync"
             exit 1
           fi
-          bunx supabase --version
 
           generated_files=(
             supabase/schemas/prod.sql
@@ -85,8 +84,8 @@ jobs:
 
             git checkout --detach "$main_sha"
             bun install --frozen-lockfile
-            bunx supabase db dump --db-url "$TYPES_DB_URL" > supabase/schemas/prod.sql
-            BRANCH=main bun types
+            bun run schemas
+            bun types
 
             if git diff --quiet -- "${generated_files[@]}"; then
               echo "No schema/types drift detected."

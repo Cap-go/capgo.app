@@ -89,8 +89,11 @@ function createContext(options?: {
 }
 
 function createOrgRow(overrides: Partial<OrgRow> = {}): OrgRow {
-  const baseOrgRow: OrgRow = {
+  // The optional key lets this compile against the committed types and the production-generated
+  // ones, which have the column. Without it the schema sync defers: its types don't compile.
+  const baseOrgRow: OrgRow & { default_channels_enabled?: boolean } = {
     created_at: null,
+    default_channels_enabled: false,
     created_by: USER_ID,
     customer_id: 'cus_123',
     email_preferences: {},
