@@ -210,7 +210,7 @@ export const app = new Hono<MiddlewareKeyVariables>()
 
 app.all('/*', async (c) => {
   // Our GoTrue through the binding. Like gotrueFetch, only the local stack
-  // (ENV_NAME `*-local`, `supabase start`) relays to `${SUPABASE_URL}/auth/v1`;
+  // (ENV_NAME `*-local`, `bun run db:up -- --auth`) relays to `${SUPABASE_URL}/auth/v1`;
   // a deployed environment without the binding fails instead of asking hosted Supabase Auth.
   const goTrue = c.env?.GOTRUE
   if (!goTrue && !getEnv(c, 'ENV_NAME').endsWith('-local'))
