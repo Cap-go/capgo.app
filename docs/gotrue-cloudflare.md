@@ -169,10 +169,9 @@ that window may need to be requested again.
    - check that GoTrue's `health` reports the version in the `Dockerfile`: CI deploys
      `capgo_gotrue-prod` only on releases that touch `cloudflare_workers/gotrue/`, so it
      ships ahead in its own release, and the API must not switch to an older GoTrue;
-   - turn hosted sign-ups off before the copy: set `SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED`
-     in `private.settings` to `false` and let a release **before** this one apply it (its
-     `sync_hosted_auth_signups` job runs after the migration, so this release's own run is
-     too late). Check that job's log says hosted sign-ups are disabled.
+   - turn hosted sign-ups off before the copy. The release no longer touches the Supabase
+     project (its `sync_hosted_auth_signups` job was removed), so do it in the Supabase
+     dashboard (Authentication, sign-ups off).
 2. The release switches `sb.capgo.app/auth/v1/*` itself: `deploy_snippets` (its last job)
    uploads `legacy_cli_manifest_warning`, which now also relays `/auth/v1/*` to
    `https://api.capgo.app/private/console/auth/*` (same method, query and body), and adds
@@ -185,7 +184,7 @@ that window may need to be requested again.
    SSO providers, identities, MFA factors, sessions and refresh tokens of accounts present
    here), copies passwords changed there, ends copied sessions signed out there and refresh
    tokens revoked there, prints what it did, and re-enables nothing.
-4. Check again that hosted sign-ups are off (this release's `sync_hosted_auth_signups` log).
+4. Check again in the Supabase dashboard that hosted sign-ups are off.
 5. Check: row counts of `auth` vs `auth_cf` (users, identities, mfa_factors, sso_providers,
    sessions), a session from before the switch still refreshing, login with TOTP, a
    password reset link from the email, one SSO login per provider.

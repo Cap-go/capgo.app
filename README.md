@@ -540,9 +540,9 @@ Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 
 ### Deploy the `triggers` Supabase function (Capgo cloud)
 
-Capgo cloud (prod / preprod / alpha) publishes one Supabase Edge Function,
-`triggers` (`scripts/supabase-cloud-functions.ts`): the `QueueDispatcher` wakes
-the queue consumers there while the Queue DO rollout finishes.
+The release workflow no longer deploys anything to the Supabase project (it only
+pushes the migrations). The `triggers` Edge Function
+(`scripts/supabase-cloud-functions.ts`) can still be deployed by hand:
 
 ```bash
 bun run deploy:supabase:prod
