@@ -75,6 +75,26 @@ describe('extractLogOriginalMessage', () => {
 })
 
 describe('logMetadataPreview', () => {
+  it.each([
+    [80, 1],
+    [74, 1],
+    [72, 2],
+    [5, 2],
+  ])('stops at the remaining label budget for a %i-character key', (length, calls) => {
+    const metadata = { ['k'.repeat(length)]: ' '.repeat(250000) }
+    const expected = JSON.stringify(metadata, null, 2).replace(/\s+/g, ' ').slice(0, 80)
+    const stringify = vi.spyOn(JSON, 'stringify')
+    try {
+      const actual = logMetadataPreview(metadata)
+      const count = stringify.mock.calls.length
+      expect(actual).toBe(expected)
+      expect(count).toBeLessThanOrEqual(calls)
+    }
+    finally {
+      stringify.mockRestore()
+    }
+  })
+
   it.each(['\n', '\t', ' '])('bounds serialization after a whitespace prefix (case %#)', (space) => {
     const metadata = { message: space.repeat(160) + 'trace'.repeat(50000) }
     const expected = JSON.stringify(metadata, null, 2).replace(/\s+/g, ' ').slice(0, 80)

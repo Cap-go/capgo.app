@@ -80,19 +80,27 @@ export function extractLogOriginalMessage(metadata: LogMetadata): string | null 
 // JSON escapes newlines and tabs before whitespace is collapsed. Stop once
 // the escaped text fills the label, keeping surrogate pairs in the same chunk.
 function previewString(value: string, limit: number) {
-  if (value.length <= limit * 2)
+  if (limit <= 1)
+    return limit === 1 ? '"' : ''
+  const chunkSize = 160
+  if (value.length <= chunkSize)
     return JSON.stringify(value).replace(/\s+/g, ' ')
 
   let result = '"'
   let start = 0
   while (start < value.length && result.length < limit) {
-    let end = start + limit * 2
+    let end = start + chunkSize
     const last = value.charCodeAt(end - 1)
     if (last >= 0xD800 && last <= 0xDBFF)
       end++
     const chunk = JSON.stringify(value.slice(start, end)).slice(1, -1)
     result = (result + chunk).replace(/\s+/g, ' ')
     start = end
+    // A long run of literal spaces contributes only its first space.
+    if (result.length < limit && result.endsWith(' ')) {
+      while (value[start] === ' ')
+        start++
+    }
   }
   return `${result}"`
 }
@@ -103,11 +111,16 @@ export function logMetadataPreview(metadata: Record<string, string>): string {
   const limit = 80
   let preview = ''
   for (const key of Object.keys(metadata)) {
+    preview += preview ? ', ' : '{ '
+    preview += `${previewString(key, limit - preview.length)}: `
+    if (preview.length >= limit)
+      return preview.slice(0, limit)
+
     const value = metadata[key]
     // Unexpected nested values need the full JSON indentation rules.
     if (typeof value !== 'string')
       return JSON.stringify(metadata, null, 2).replace(/\s+/g, ' ').slice(0, limit)
-    preview += `${preview ? ', ' : '{ '}${previewString(key, limit)}: ${previewString(value, limit)}`
+    preview += previewString(value, limit - preview.length)
     if (preview.length >= limit)
       return preview.slice(0, limit)
   }
