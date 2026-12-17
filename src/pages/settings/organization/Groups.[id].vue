@@ -107,6 +107,8 @@ let loadGeneration = 0
 interface SaveTarget {
   id: string
   org_id: string
+  // Page load the save started in: a refresh from another load is dropped.
+  generation: number
 }
 
 const group = ref<Group | null>(null)
@@ -542,7 +544,7 @@ async function createGroup() {
       throw error
 
     group.value = data as Group
-    const target: SaveTarget = { id: data.id, org_id: data.org_id }
+    const target: SaveTarget = { id: data.id, org_id: data.org_id, generation: loadGeneration }
 
     try {
       await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
@@ -591,7 +593,7 @@ async function saveGroup() {
 
   // Everything below is pinned to the group being saved, not to whichever
   // group the page shows when a request finishes.
-  const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id }
+  const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id, generation: loadGeneration }
   const name = editName.value.trim()
   const description = editDescription.value.trim() || null
   const existingOrgBinding = groupOrgBinding.value
@@ -731,7 +733,7 @@ async function syncAppBindings(target: SaveTarget, existing: readonly RoleBindin
 async function reconcileRoleBindings(target: SaveTarget, keepPending: boolean) {
   if (group.value?.id !== target.id)
     return
-  await fetchRoleBindings(target.org_id, target.id, undefined, keepPending)
+  await fetchRoleBindings(target.org_id, target.id, target.generation, keepPending)
 }
 
 function openAddMembersModal() {
@@ -992,6 +994,7 @@ async function removeMemberFromGroup(userId: string) {
                         type="checkbox"
                         class="d-checkbox d-checkbox-sm d-checkbox-primary"
                         :checked="app.id in pendingAppBindings"
+                        :disabled="isSubmitting"
                         @change="toggleApp(app.id)"
                       >
                       <div>

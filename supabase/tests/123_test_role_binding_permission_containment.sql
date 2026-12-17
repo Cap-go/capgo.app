@@ -596,8 +596,10 @@ RESET ROLE;
 
 -- Pending invitation bindings: granted_by is the inviter that acceptance checks,
 -- so it can only be set to the requesting user, and a same-role save keeps it.
+-- The invite is org_billing_admin, which the saving org_admin does not fully
+-- hold, so a recheck of the unchanged role would fail the save.
 UPDATE public.role_bindings
-SET role_id = (SELECT id FROM public.roles WHERE name = public.rbac_role_org_member() AND scope_type = public.rbac_scope_org()),
+SET role_id = (SELECT id FROM public.roles WHERE name = public.rbac_role_org_billing_admin() AND scope_type = public.rbac_scope_org()),
     reason = 'Pending invitation',
     granted_by = (SELECT org_admin_id FROM containment_ctx),
     expires_at = now() - interval '1 second'
@@ -651,7 +653,7 @@ SELECT
     );
 
 UPDATE public.org_users
-SET is_invite = true, rbac_role_name = 'org_member'
+SET is_invite = true, rbac_role_name = 'org_billing_admin'
 WHERE user_id = (SELECT member_id FROM containment_ctx)
     AND org_id = (SELECT org_id FROM containment_ctx);
 
@@ -662,9 +664,9 @@ SELECT
         $$SELECT public.update_org_invite_role_rbac(
             (SELECT org_id FROM containment_ctx),
             (SELECT member_id FROM containment_ctx),
-            public.rbac_role_org_member()
+            public.rbac_role_org_billing_admin()
         )$$,
-        'org_admin can save a pending invitation without changing its role'
+        'org_admin can save a pending org_billing_admin invitation without changing its role'
     );
 
 SELECT tests.clear_authentication();
