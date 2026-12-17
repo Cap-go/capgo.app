@@ -145,8 +145,16 @@ const legacySnippet = {
     }
 
     const target = legacyFunctionTarget(url)
-    if (target)
-      return fetch(new Request(target, request))
+    if (target) {
+      const response = await fetch(new Request(target, request))
+      // Legacy readiness probes expect the Edge Function's exact text body.
+      if (request.method === 'GET' && url.pathname === `${LEGACY_FUNCTIONS_PREFIX}/triggers/health` && response.status === 200) {
+        const health = await response.clone().json().catch(() => null)
+        if (health?.status === 'ok')
+          return new Response('OK', { headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=UTF-8' } })
+      }
+      return response
+    }
 
     if (!isRestPath(url))
       return fetch(request)

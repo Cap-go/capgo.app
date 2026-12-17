@@ -60,6 +60,20 @@ it to the matching Cloudflare Worker (mirroring `selfhost/capgo-proxy/Caddyfile`
 - Every other `/functions/v1/*` path (including `/triggers/*`, `/bundle`,
   `/channel`, `/private/*`, `/ok`) goes to `api.capgo.app`.
 
+The Worker returns JSON for `GET /triggers/health`. The snippet translates
+a healthy response to plain-text `OK` for `GET /functions/v1/triggers/health`
+and passes failures through unchanged.
+
+### Retiring the preprod triggers function
+
+Preprod has a separate deployment and receives no traffic from the production
+snippet. Before retiring its Edge Function, run `bun run deploy:cloudflare:api:preprod`
+and confirm the deployed Worker has `QUEUE_DO_ROUTING=on`. Trace both
+`updates_cache_purge` and `plugin_state_sync` from the preprod dispatcher through
+`API_SELF` to successful handler completion. Verify the cache was purged and
+the updated plugin state propagated. Keep the preprod function in place until
+both paths are verified.
+
 ## PostgREST is closed to the public
 
 Hosted PostgREST answers only our own services, which call it with the secret

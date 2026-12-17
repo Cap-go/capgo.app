@@ -544,7 +544,7 @@ Capgo cloud no longer deploys Supabase Edge Functions, and CI no longer runs or
 type-checks Deno Edge Functions (`supabase/functions/triggers/` remains in the
 repository only as an unmaintained legacy entrypoint). Every Capgo Cloud
 endpoint runs on the Cloudflare Workers, pgmq queues run on Queue Durable
-Objects, trigger wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`), and
+Objects, purge and state-sync wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`), and
 the `legacy_cli_manifest_warning` snippet redirects every
 `sb.capgo.app/functions/v1/*` request to the matching Cloudflare Worker.
 

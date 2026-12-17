@@ -105,9 +105,11 @@ correct worker based on the endpoint path.
 
 ## `/functions/v1` paths
 
-The database's queue wakeup URLs use `<supabase url>/functions/v1/triggers/...`,
-which the `QueueDispatcher` intercepts and routes in-process to the API worker
-through `API_SELF` (`QUEUE_DO_ROUTING=on`). In production, the
+`QueueDispatcher` sends pgmq wakeups to the queue's Durable Object through
+`QUEUE_CONSUMER`. With `QUEUE_DO_ROUTING=on`, it sends `updates_cache_purge`
+and `plugin_state_sync` wakeups to the API Worker through `API_SELF`.
+
+In production, the
 `legacy_cli_manifest_warning` snippet forwards any external
 `sb.capgo.app/functions/v1/*` request to the matching Cloudflare Worker. The
 workers themselves do not mount `/functions/v1` prefixes.

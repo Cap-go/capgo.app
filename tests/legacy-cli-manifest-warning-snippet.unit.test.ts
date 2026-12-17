@@ -124,6 +124,22 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     expect(await response.json()).toEqual({ status: 'success' })
   })
 
+  it('preserves the legacy readiness body after checking the API Worker', async () => {
+    const origin = stubOrigin(Response.json({ status: 'ok' }))
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/triggers/health?probe=1'))
+    expect((origin.mock.calls[0][0] as Request).url).toBe('https://api.capgo.app/triggers/health?probe=1')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/plain')
+    expect(await response.text()).toBe('OK')
+  })
+
+  it('passes through readiness failures', async () => {
+    stubOrigin(new Response('unavailable', { status: 503 }))
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/triggers/health'))
+    expect(response.status).toBe(503)
+    expect(await response.text()).toBe('unavailable')
+  })
+
   it('rejects old-CLI private/upload_link in the snippet without forwarding', async () => {
     const origin = stubOrigin(new Response('should not be called'))
 
