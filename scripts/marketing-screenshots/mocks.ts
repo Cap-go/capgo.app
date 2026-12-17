@@ -47,6 +47,26 @@ function selectedColumns(query: ConsoleQuery) {
   return typeof select === 'string' ? select.replace(/\s+/g, '') : ''
 }
 
+/**
+ * Forward a console query to the local API worker. A forwarded response can send its headers
+ * and then never finish a compressed body (see playwright/support/consoleQuery.ts), so ask
+ * for an uncompressed body and retry a stalled read: the patched queries are all reads.
+ */
+async function fetchConsoleQuery(route: Route) {
+  const headers = { ...route.request().headers(), 'accept-encoding': 'identity' }
+  let lastError: unknown
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return await route.fetch({ headers, timeout: 10_000 })
+    }
+    catch (error) {
+      lastError = error
+      console.warn(`[marketing-screenshots] console query fetch attempt ${attempt}/3 failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`)
+    }
+  }
+  throw lastError
+}
+
 /** Answer like the console query endpoint: rows (or one row, or a bare count) wrapped in `{ data, error, count, status }`. */
 function queryRows(route: Route, query: ConsoleQuery, rows: unknown[]) {
   const head = query.operations.some(op => op.method === 'select' && op.args[1]?.head)
@@ -179,7 +199,7 @@ export async function installMocks(page: Page) {
     const patch = patchRows[query.name]
     if (!patch)
       return route.fallback()
-    const res = await route.fetch()
+    const res = await fetchConsoleQuery(route)
     let body: any
     try {
       body = await res.json()
