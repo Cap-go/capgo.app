@@ -2,7 +2,7 @@
 import type { Plan } from '~/services/console'
 import { storeToRefs } from 'pinia'
 import colors from 'tailwindcss/colors'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '~/components/PageHeader.vue'
@@ -57,7 +57,8 @@ const data = ref({
   bandwidth: [] as number[],
 })
 
-const dataByApp = ref({
+// Breakdowns are replaced as complete snapshots. Avoid tracking each app and day.
+const dataByApp = shallowRef({
   mau: {} as { [appId: string]: number[] },
   storageByteHours: {} as { [appId: string]: number[] },
   bandwidth: {} as { [appId: string]: number[] },
@@ -570,20 +571,8 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
         storageByteHours: [...cachedData.storageByteHours],
         bandwidth: [...cachedData.bandwidth],
       }
-      if (cachedDataByApp) {
-        // Deep copy the by-app data to ensure reactivity
-        const newDataByApp = {
-          mau: {} as { [appId: string]: number[] },
-          storageByteHours: {} as { [appId: string]: number[] },
-          bandwidth: {} as { [appId: string]: number[] },
-        }
-        Object.keys(cachedDataByApp.mau).forEach((appId) => {
-          newDataByApp.mau[appId] = [...cachedDataByApp.mau[appId]]
-          newDataByApp.storageByteHours[appId] = [...cachedDataByApp.storageByteHours[appId]]
-          newDataByApp.bandwidth[appId] = [...cachedDataByApp.bandwidth[appId]]
-        })
-        dataByApp.value = newDataByApp
-      }
+      if (cachedDataByApp)
+        dataByApp.value = cachedDataByApp
     }
 
     return

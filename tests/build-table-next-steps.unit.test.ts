@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h } from 'vue'
+import DataTable from '../src/components/DataTable.vue'
 import BuildTable from '../src/components/tables/BuildTable.vue'
 import { simulatorConfigured } from '../src/services/simulatorSessions'
 
-const mocks = vi.hoisted(() => ({ builds: [] as any[], listed: undefined as any[] | undefined, buildQueries: 0, failBuilds: false, gate: undefined as Promise<void> | undefined, sendEvent: vi.fn(), push: vi.fn() }))
+const mocks = vi.hoisted(() => ({ builds: [] as any[], listed: undefined as any[] | undefined, buildQueries: 0, reads: vi.fn(), failBuilds: false, gate: undefined as Promise<void> | undefined, sendEvent: vi.fn(), push: vi.fn() }))
 vi.mock('../src/services/capgoApi', () => ({ invokeCapgoApi: vi.fn(async () => ({ data: { canEnable: true }, error: null })) }))
 vi.mock('../src/services/tracking', () => ({ sendEvent: mocks.sendEvent }))
 vi.mock('../src/services/date', () => ({ formatDate: () => '' }))
@@ -44,7 +45,9 @@ vi.mock('../src/services/console', () => ({
           const data = table !== 'build_requests' ? [] : byId ? mocks.builds.find(build => build.id === byId) ?? null : mocks.listed ?? mocks.builds
           return (listing && mocks.gate ? mocks.gate : Promise.resolve()).then(() => listing && mocks.failBuilds ? { data: null, count: null, error: { message: 'down' } } : { data, count: mocks.builds.length, error: null }).then(resolve)
         },
-        select: (_columns: string, options?: { head?: boolean }) => {
+        select: (columns: string, options?: { head?: boolean }) => {
+          if (!options?.head)
+            mocks.reads(table, columns)
           head = options?.head === true
           return query
         },
@@ -104,6 +107,36 @@ afterEach(() => {
 })
 
 describe('builds table after a successful build', () => {
+  it('reads one lean build page on mount and still reloads on search and reset', async () => {
+    vi.useFakeTimers()
+    mocks.builds = Array.from({ length: 21 }, (_, i) => ({ ...succeeded, id: String(i) }))
+    mocks.listed = [succeeded]
+    const app = createApp(BuildTable, { appId: 'com.example.app' })
+    app.component('DataTable', DataTable)
+    app.component('StepsBuild', { render: () => null })
+    app.component('Spinner', { render: () => null })
+    const host = document.createElement('div')
+    app.mount(host)
+    cleanups.push(() => app.unmount())
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(mocks.reads.mock.calls.map(([table]) => table)).toEqual(['build_requests', 'build_logs'])
+    expect(mocks.buildQueries).toBe(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(mocks.reads).toHaveBeenCalledWith('build_requests', 'id, platform, build_mode, status, builder_job_id, created_at, updated_at, last_error')
+    const search = host.querySelector<HTMLInputElement>('input[placeholder="search-builds"]')!
+    search.value = 'ios'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(mocks.buildQueries).toBe(2)
+    const next = [...host.querySelectorAll<HTMLButtonElement>('nav button')].find(button => button.textContent?.trim() === 'next')
+    next!.click()
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(mocks.buildQueries).toBe(3)
+    host.querySelector<HTMLButtonElement>('[aria-label="reload"]')!.click()
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(mocks.buildQueries).toBe(4)
+  })
+
   it('opens a build row in the live progress view and tracks it', async () => {
     mocks.builds = [succeeded]
     const host = mount()
