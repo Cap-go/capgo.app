@@ -1,13 +1,19 @@
 # Local Postgres for `bun run db:up` / `db:provision`: the database only, without
-# the Supabase stack. Same image `supabase start` runs (it ships every extension
-# the migrations create), pinned to the tag Supabase CLI 2.109.1 uses.
+# the Supabase stack. Postgres 18 + pg_cron like production (supabase/local-db/Dockerfile),
+# with `postgres` as a non-superuser as on PlanetScale; supabase_admin is the superuser
+# bootstrap.sql runs as.
 # scripts/local-db.ts sets the compose project and port per worktree: one
 # container per worktree, because roles such as gotrue_cf are cluster-wide.
 services:
   db:
-    image: ${SUPABASE_INTERNAL_IMAGE_REGISTRY:-public.ecr.aws}/supabase/postgres:17.6.1.143
+    build: ./local-db
+    image: capgo-local-db:18
+    # Rebuilt (from cache) on every `up`, so a changed init script is never skipped.
+    pull_policy: build
     environment:
+      POSTGRES_USER: supabase_admin
       POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
     ports:
       - 127.0.0.1:${CAPGO_LOCAL_DB_PORT:?set by scripts/local-db.ts}:5432
     healthcheck:
