@@ -176,9 +176,9 @@ that window may need to be requested again.
 2. The release switches `sb.capgo.app/auth/v1/*` itself: `deploy_snippets` (its last job)
    uploads `legacy_cli_manifest_warning`, which now also relays `/auth/v1/*` to
    `https://api.capgo.app/private/console/auth/*` (same method, query and body), and adds
-   `/auth/v1/` to its rule, which is already on. To send auth back to hosted Auth without a
-   release, remove that clause from the rule's expression in the dashboard (turning the
-   rule off would also stop its legacy CLI handling).
+   `/auth/v1/` to its rule, which is already on. (The cutover is done: the rule now takes
+   the whole host, and hosted Auth is no longer a rollback target. See
+   `docs/snippets-deployment.md`.)
 3. Catch-up for what hosted Auth wrote in between, once the console and `sb.capgo.app` no
    longer reach it (after steps 1-2, so nothing writes there while it runs): paste
    `scripts/ops/auth_cf_catch_up.sql` into the SQL editor and run it. It adds what hosted Auth created since the copy (accounts,

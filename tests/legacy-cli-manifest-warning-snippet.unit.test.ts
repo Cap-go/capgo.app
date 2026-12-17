@@ -158,6 +158,8 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     ['GET', 'https://sb.capgo.app/realtime/v1/websocket'],
     ['POST', 'https://sb.capgo.app/functions/v2/bundle'],
     ['GET', 'https://sb.capgo.app/graphql/v1'],
+    ['GET', 'https://sb.capgo.app./storage/v1/object/public/images/a.png'],
+    ['GET', 'https://sb.capgo.app/auth/v1'],
   ])('answers %s %s itself: nothing reaches the old Supabase origin', async (method, url) => {
     const origin = stubOrigin(new Response('origin'))
 
@@ -224,6 +226,14 @@ describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => 
     expect(forwarded.method).toBe('POST')
     expect(await forwarded.text()).toBe('SAMLResponse=abc&RelayState=xyz')
     expect(response.status).toBe(302)
+  })
+
+  it('relays auth on the fully qualified host too', async () => {
+    const origin = stubOrigin(new Response('ok'))
+
+    await snippet.fetch(new Request('https://sb.capgo.app./auth/v1/health'))
+
+    expect((origin.mock.calls[0][0] as Request).url).toBe('https://api.capgo.app/private/console/auth/health')
   })
 
   it('leaves auth paths on other hosts alone', async () => {

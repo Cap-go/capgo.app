@@ -151,8 +151,9 @@ async function forwardLegacyFunction(request, url, target) {
 const legacySnippet = {
   async handle(request) {
     const url = new URL(request.url)
-    // The rule selects only this host; leave anything else untouched.
-    if (url.hostname !== LEGACY_HOST)
+    // The rule selects only this host; leave anything else untouched. A fully qualified
+    // `sb.capgo.app.` is the same host and must not fall through to the origin.
+    if (url.hostname.replace(/\.+$/, '') !== LEGACY_HOST)
       return fetch(request)
 
     const authTarget = authRelayTarget(url)
