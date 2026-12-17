@@ -413,7 +413,10 @@ BEGIN
     -- role grants at this scope (same rule as the API). Updates that keep the
     -- role and the target unchanged are not rechecked, except when expires_at
     -- moves later or is cleared, which extends or reactivates the binding, and
-    -- when a pending invitation changes grantor.
+    -- when a pending invitation changes grantor, and when a binding becomes a
+    -- pending invitation, since acceptance then grants its role on the sponsor's
+    -- behalf. Unrelated edits to an invitation that was already pending are not
+    -- rechecked.
     -- Shortening the lifetime stays allowed without a recheck.
     IF TG_OP = 'INSERT' THEN
       PERFORM public.assert_request_principal_holds_role_permissions(NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id);
@@ -428,6 +431,10 @@ BEGIN
       OR (
         NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
         AND NEW.granted_by IS DISTINCT FROM OLD.granted_by
+      )
+      OR (
+        NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+        AND NOT COALESCE(OLD.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac'), false)
       )
       OR (
         NEW.expires_at IS DISTINCT FROM OLD.expires_at
@@ -879,6 +886,55 @@ BEGIN
 
   IF caller_max_priority < role_priority THEN
     RETURN 'NO_RIGHTS';
+  END IF;
+
+  -- An API key must also hold every permission of the invited role itself, not
+  -- only the invite permission and the rank (same traversal and org_member
+  -- baseline exemption as assert_request_principal_holds_role_permissions).
+  -- Checked under the organization lock, before anything is written.
+  IF api_key_text IS NOT NULL AND EXISTS (
+    WITH RECURSIVE target_roles AS (
+      SELECT target_role.id AS target_role_id, target_role.scope_type AS target_scope
+      FROM public.roles AS target_role
+      WHERE target_role.id = role_id
+
+      UNION
+
+      SELECT role_hierarchy.child_role_id, target_roles.target_scope
+      FROM target_roles
+      INNER JOIN public.role_hierarchy
+        ON role_hierarchy.parent_role_id = target_roles.target_role_id
+      INNER JOIN public.roles AS child_role
+        ON child_role.id = role_hierarchy.child_role_id
+        AND child_role.scope_type = target_roles.target_scope
+    )
+    SELECT 1
+    FROM target_roles
+    INNER JOIN public.role_permissions
+      ON role_permissions.role_id = target_roles.target_role_id
+    INNER JOIN public.permissions
+      ON permissions.id = role_permissions.permission_id
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM public.role_permissions AS baseline_permission
+        INNER JOIN public.roles AS baseline_role
+          ON baseline_role.id = baseline_permission.role_id
+        WHERE baseline_role.name = public.rbac_role_org_member()
+          AND baseline_permission.permission_id = permissions.id
+      )
+      AND NOT public.rbac_check_permission_direct(
+        permissions.key, auth.uid(), invite_user_to_org_rbac.org_id, NULL, NULL, api_key_text
+      )
+  ) THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_APIKEY_PERMISSION_NOT_HELD',
+      pg_catalog.jsonb_build_object(
+        'org_id', invite_user_to_org_rbac.org_id,
+        'role_id', role_id
+      )
+    );
+    RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
+      USING ERRCODE = '42501';
   END IF;
 
   SELECT public.users.id INTO invited_user

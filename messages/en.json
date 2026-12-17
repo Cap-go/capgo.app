@@ -2092,6 +2092,7 @@
   "error-update-channel": "Cannot update channel",
   "error-updating-group": "Error updating group",
   "group-bindings-changed-refreshed": "This group's roles were changed by someone else. They have been refreshed: review them before saving again.",
+  "group-bindings-refresh-failed": "This group's roles were changed by someone else and could not be reloaded. Select Save to reload them before making changes.",
   "error-updating-api-key": "Error updating API key",
   "event": "Event",
   "events": "Events",

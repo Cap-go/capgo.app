@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(75);
+SELECT plan(79);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -161,15 +161,26 @@ SELECT
     is(
         (
             WITH RECURSIVE assignable_closure AS (
-                SELECT roles.id AS root_id, roles.id AS role_id
+                SELECT
+                    roles.id AS root_id,
+                    roles.id AS role_id,
+                    roles.scope_type AS root_scope_type
                 FROM public.roles
                 WHERE roles.is_assignable IS TRUE
 
                 UNION
 
-                SELECT assignable_closure.root_id, role_hierarchy.child_role_id
+                -- Same traversal as rbac_has_permission: only children in the
+                -- root role's scope are inherited.
+                SELECT
+                    assignable_closure.root_id,
+                    role_hierarchy.child_role_id,
+                    assignable_closure.root_scope_type
                 FROM assignable_closure
                 JOIN public.role_hierarchy ON role_hierarchy.parent_role_id = assignable_closure.role_id
+                JOIN public.roles AS child
+                    ON child.id = role_hierarchy.child_role_id
+                    AND child.scope_type = assignable_closure.root_scope_type
             )
             SELECT count(*)::integer
             FROM assignable_closure
@@ -1408,6 +1419,116 @@ SELECT
         'the refused invite role change left org_users unchanged'
     );
 
+
+-- A binding that becomes a pending invitation is rechecked even when granted_by
+-- stays the same: org_admin cannot turn an org_billing_admin binding it holds
+-- the grant for into an invitation, since it lacks those permissions.
+SELECT tests.create_supabase_user(
+    'containment_pending_entry', 'containment-pending-entry@test.local'
+);
+
+INSERT INTO public.role_bindings (
+    principal_type, principal_id, role_id, scope_type, org_id, granted_by,
+    reason, is_direct
+)
+SELECT
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('containment_pending_entry'),
+    ctx.billing_role_id,
+    public.rbac_scope_org(),
+    ctx.org_id,
+    ctx.org_admin_id,
+    'direct write',
+    true
+FROM containment_ctx AS ctx;
+
+SELECT tests.authenticate_as('test_user');
+RESET ROLE;
+
+SELECT
+    throws_ok(
+        $$UPDATE public.role_bindings SET reason = 'Pending invitation'
+          WHERE principal_id
+              = tests.get_supabase_uid('containment_pending_entry')
+            AND org_id = (SELECT org_id FROM containment_ctx)$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'a binding entering the pending invitation state is rechecked'
+    );
+
+SELECT tests.clear_authentication();
+
+SELECT
+    is(
+        (
+            SELECT reason FROM public.role_bindings
+            WHERE principal_id
+                = tests.get_supabase_uid('containment_pending_entry')
+                AND org_id = (SELECT org_id FROM containment_ctx)
+        ),
+        'direct write',
+        'the refused change left the binding as it was'
+    );
+
+
+-- invite_user_to_org_rbac rechecks the API key itself: the org_admin capgkey
+-- passes the invite permission and rank checks for org_billing_admin, and its
+-- owner (the super admin) would pass the sponsor check, but the key does not
+-- hold the billing permissions, so nothing is written.
+SELECT tests.create_supabase_user(
+    'containment_invitee3', 'containment-invitee3@test.local'
+);
+
+UPDATE auth.users
+SET email_confirmed_at = now()
+WHERE id = tests.get_supabase_uid('containment_invitee3');
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES (
+    tests.get_supabase_uid('containment_invitee3'),
+    'containment-invitee3@test.local',
+    now(),
+    now()
+)
+ON CONFLICT (id) DO NOTHING;
+
+SELECT
+    set_config(
+        'request.headers',
+        json_build_object(
+            'capgkey', (SELECT capgkey_value FROM containment_ctx)
+        )::text,
+        true
+    );
+
+SELECT
+    throws_ok(
+        $$SELECT public.invite_user_to_org_rbac(
+            'containment-invitee3@test.local',
+            (SELECT org_id FROM containment_ctx),
+            public.rbac_role_org_billing_admin()
+        )$$,
+        '42501',
+        'Cannot assign a role whose permissions exceed your own',
+        'invite_user_to_org_rbac refuses a key lacking the role permissions'
+    );
+
+SELECT set_config('request.headers', NULL, true);
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer FROM public.org_users
+            WHERE user_id = tests.get_supabase_uid('containment_invitee3')
+        ) + (
+            SELECT count(*)::integer FROM public.role_bindings
+            WHERE principal_type = public.rbac_principal_user()
+                AND principal_id
+                = tests.get_supabase_uid('containment_invitee3')
+        ),
+        0,
+        'the refused key invitation wrote no membership and no binding'
+    );
 
 SELECT * FROM finish();
 

@@ -106,6 +106,9 @@ const isLoading = ref(false)
 // re-enables the other's controls while it is still running.
 const isSaving = ref(false)
 const isUpdatingMembers = ref(false)
+// Set when bindings changed under a save and could not be reloaded: Save then
+// only reloads them, so a retry never diffs against a stale form.
+const bindingsStale = ref(false)
 const showAppDropdown = ref(false)
 let loadGeneration = 0
 
@@ -426,6 +429,7 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
     return
 
   selectedOrgRole.value = groupOrgBinding.value?.role_name ?? ''
+  bindingsStale.value = false
 
   // Reset pending app bindings to match current DB state
   const map: Record<string, string> = {}
@@ -650,6 +654,17 @@ async function saveGroup() {
   const orgRoleName = selectedOrgRole.value
   const pendingApps = { ...pendingAppBindings.value }
 
+  if (bindingsStale.value) {
+    isSaving.value = true
+    try {
+      await refreshAfterConflict(target)
+    }
+    finally {
+      isSaving.value = false
+    }
+    return
+  }
+
   isSaving.value = true
   try {
     // Save group info
@@ -678,10 +693,7 @@ async function saveGroup() {
   catch (error) {
     console.error('Error saving group:', error)
     if (error instanceof RoleBindingConflictError) {
-      // Another operator changed these bindings. The form is reset to what the
-      // server holds now, so a retry never treats their new grants as removals.
-      toast.error(t('group-bindings-changed-refreshed'))
-      await reconcileRoleBindings(target, false).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
+      await refreshAfterConflict(target)
     }
     else {
       toast.error(t('error-updating-group'))
@@ -689,6 +701,21 @@ async function saveGroup() {
   }
   finally {
     isSaving.value = false
+  }
+}
+
+// Another operator changed these bindings. The form is reset to what the server
+// holds now, so a retry never treats their new grants as removals. If that
+// reload fails, Save stays a reload until one succeeds.
+async function refreshAfterConflict(target: SaveTarget) {
+  try {
+    await reconcileRoleBindings(target, false)
+    toast.error(t('group-bindings-changed-refreshed'))
+  }
+  catch (reconcileError) {
+    console.error('Error refreshing role bindings:', reconcileError)
+    bindingsStale.value = true
+    toast.error(t('group-bindings-refresh-failed'))
   }
 }
 
@@ -793,6 +820,9 @@ async function syncAppBindings(target: SaveTarget, existing: readonly RoleBindin
     })
   }
   catch (error) {
+    // A conflict is reloaded by saveGroup, which resets the form to the server.
+    if (error instanceof RoleBindingConflictError)
+      throw error
     // Grants that already succeeded must be in the cache, or the next Save would
     // insert them again. The operator's pending selections stay as they are.
     await reconcileRoleBindings(target, true).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
