@@ -1,15 +1,85 @@
 import { describe, expect, it } from 'vitest'
+import { dumpSchema, EXCLUDED_SCHEMAS, PG_DUMP_IMAGE } from '../scripts/dumpSchema.mjs'
 import { generateTypes } from '../scripts/getTypes.mjs'
+import { resolveSchemaDbUrl } from '../scripts/schema-db.mjs'
+
+const LOCAL_URL = 'postgresql://postgres:postgres@127.0.0.1:54328/postgres'
+const localDatabase = async () => ({ url: LOCAL_URL, local: true })
+const noop = async () => {}
+
+describe('schema database resolution', () => {
+  it.concurrent('uses TYPES_DB_URL without asking for the local database', async () => {
+    const calls: string[][] = []
+    const resolved = await resolveSchemaDbUrl({
+      env: { TYPES_DB_URL: 'postgresql://prod.example/db' },
+      execute: async (file, args) => {
+        calls.push([file, ...args])
+        return { stdout: '', stderr: '' }
+      },
+    })
+    expect(resolved).toEqual({ url: 'postgresql://prod.example/db', local: false })
+    expect(calls).toEqual([])
+  })
+
+  it.concurrent('falls back to the db:up database with TLS disabled', async () => {
+    const calls: string[][] = []
+    const resolved = await resolveSchemaDbUrl({
+      env: {},
+      execute: async (file, args) => {
+        calls.push([file, ...args])
+        return { stdout: `${LOCAL_URL}\n`, stderr: '' }
+      },
+    })
+    expect(calls).toEqual([['bun', 'scripts/local-db.ts', 'url']])
+    expect(resolved).toEqual({ url: `${LOCAL_URL}?sslmode=disable`, local: true })
+  })
+
+  it.concurrent('fails when local-db prints no URL', async () => {
+    await expect(resolveSchemaDbUrl({ env: {}, execute: async () => ({ stdout: '\n', stderr: '' }) }))
+      .rejects
+      .toThrow('printed no database URL')
+  })
+})
 
 describe('Supabase type generation', () => {
+  it.concurrent('runs postgres-meta in Docker, with the URL only in the environment', async () => {
+    const written: string[] = []
+    let command: { file: string, args: string[], env?: NodeJS.ProcessEnv } | undefined
+    await generateTypes({
+      copy: noop,
+      execute: async (file, args, options) => {
+        command = { file, args, env: options?.env }
+        return { stderr: '', stdout: 'export interface Database {}' }
+      },
+      resolveDatabase: localDatabase,
+      write: async (file) => {
+        written.push(file)
+      },
+    })
+    expect(command?.file).toBe('docker')
+    expect(command?.args).toContain('public.ecr.aws/supabase/postgres-meta:v1.1.0')
+    expect(command?.args.join(' ')).not.toContain(LOCAL_URL)
+    expect(command?.env?.PG_META_DB_URL).toBe(`${LOCAL_URL}?sslmode=require`)
+    expect(written).toEqual(['src/types/database.types.ts'])
+  })
+
+  it.concurrent('points at db:up when a local run produces nothing', async () => {
+    await expect(generateTypes({
+      copy: noop,
+      execute: async () => ({ stderr: '', stdout: '' }),
+      resolveDatabase: localDatabase,
+      write: noop,
+    })).rejects.toThrow('bun run db:up')
+  })
+
   it.concurrent('propagates command generation failures', async () => {
     await expect(generateTypes({
-      copy: async () => {},
+      copy: noop,
       execute: async () => {
         throw new Error('generation failed')
       },
-      resolveTarget: async () => ['--local'],
-      write: async () => {},
+      resolveDatabase: localDatabase,
+      write: noop,
     })).rejects.toThrow('generation failed')
   })
 
@@ -19,8 +89,52 @@ describe('Supabase type generation', () => {
         throw new Error('copy failed')
       },
       execute: async () => ({ stderr: '', stdout: 'export interface Database {}' }),
-      resolveTarget: async () => ['--local'],
-      write: async () => {},
+      resolveDatabase: localDatabase,
+      write: noop,
     })).rejects.toThrow('copy failed')
+  })
+})
+
+describe('prod.sql dump', () => {
+  it.concurrent('runs pg_dump 18 in Docker with the Supabase CLI schema filters', async () => {
+    const written: Record<string, string> = {}
+    let command: { file: string, args: string[], env?: NodeJS.ProcessEnv } | undefined
+    await dumpSchema({
+      execute: async (file, args, options) => {
+        command = { file, args, env: options?.env }
+        return { stderr: '', stdout: 'CREATE TABLE IF NOT EXISTS "public"."apps" ();\n' }
+      },
+      resolveDatabase: async () => ({ url: 'postgresql://prod.example/db', local: false }),
+      write: async (file, contents) => {
+        written[file] = contents
+      },
+    })
+    expect(command?.file).toBe('docker')
+    expect(command?.args).toContain(PG_DUMP_IMAGE)
+    expect(PG_DUMP_IMAGE).toBe('postgres:18')
+    expect(command?.args.join(' ')).not.toContain('prod.example')
+    expect(command?.env?.DUMP_DB_URL).toBe('postgresql://prod.example/db')
+    expect(command?.args).toContain(`EXCLUDED_SCHEMAS=${EXCLUDED_SCHEMAS}`)
+    for (const schema of ['auth', 'storage', 'extensions', 'cron', 'graphql_public', 'supabase_migrations'])
+      expect(EXCLUDED_SCHEMAS.split('|')).toContain(schema)
+    const script = command?.args.at(-1) ?? ''
+    expect(script).toContain('--schema-only')
+    expect(script).toContain('--quote-all-identifier')
+    expect(script).toContain('sed -E \'/^--/d\'')
+    expect(written).toEqual({ 'supabase/schemas/prod.sql': 'CREATE TABLE IF NOT EXISTS "public"."apps" ();\n' })
+  })
+
+  it.concurrent('leaves prod.sql untouched when pg_dump fails', async () => {
+    const written: string[] = []
+    await expect(dumpSchema({
+      execute: async () => {
+        throw new Error('pg_dump: error: connection refused')
+      },
+      resolveDatabase: localDatabase,
+      write: async (file) => {
+        written.push(file)
+      },
+    })).rejects.toThrow('connection refused')
+    expect(written).toEqual([])
   })
 })

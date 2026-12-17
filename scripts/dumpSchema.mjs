@@ -1,0 +1,137 @@
+import { execFile as execFileCb } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+import util from 'node:util'
+import { LOCAL_DB_HINT, resolveSchemaDbUrl } from './schema-db.mjs'
+
+const execFile = util.promisify(execFileCb)
+
+// supabase/schemas/prod.sql, dumped by pg_dump in Docker instead of `supabase db dump`. Production
+// runs Postgres 18, and pg_dump refuses servers newer than itself, so the image is pinned to 18.
+export const PG_DUMP_IMAGE = 'postgres:18'
+export const SCHEMA_FILE = 'supabase/schemas/prod.sql'
+
+// Same output as `supabase db dump` (Supabase CLI v2.109.1, apps/cli-go/pkg/migration/dump.go
+// InternalSchemas and pkg/migration/scripts/dump_schema.sh): the same schemas are excluded and the
+// same lines rewritten, so prod.sql keeps its format.
+export const EXCLUDED_SCHEMAS = [
+  'information_schema',
+  'pg_*',
+  // Created by the supabase/postgres image
+  '_analytics',
+  '_realtime',
+  '_supavisor',
+  'auth',
+  'etl',
+  'extensions',
+  'pgbouncer',
+  'realtime',
+  'storage',
+  'supabase_functions',
+  'supabase_migrations',
+  // Owned by extensions
+  'cron',
+  'dbdev',
+  'graphql',
+  'graphql_public',
+  'net',
+  'pgmq',
+  'pgsodium',
+  'pgsodium_masks',
+  'pgtle',
+  'repack',
+  'tiger',
+  'tiger_data',
+  'timescaledb_*',
+  '_timescaledb_*',
+  'topology',
+  'vault',
+].join('|')
+
+// Runs inside the container. The URL and the schema list come from the environment, so the URL
+// never appears in a process listing. The final sed drops comments, as `supabase db dump` does.
+export const DUMP_SCRIPT = `set -euo pipefail
+pg_dump \\
+    --dbname "$DUMP_DB_URL" \\
+    --schema-only \\
+    --quote-all-identifier \\
+    --role "postgres" \\
+    --exclude-schema "$EXCLUDED_SCHEMAS" \\
+| sed -E 's/^\\\\(un)?restrict .*$/-- &/' \\
+| sed -E 's/^CREATE SCHEMA "/CREATE SCHEMA IF NOT EXISTS "/' \\
+| sed -E 's/^CREATE TABLE "/CREATE TABLE IF NOT EXISTS "/' \\
+| sed -E 's/^CREATE SEQUENCE "/CREATE SEQUENCE IF NOT EXISTS "/' \\
+| sed -E 's/^CREATE VIEW "/CREATE OR REPLACE VIEW "/' \\
+| sed -E 's/^CREATE FUNCTION "/CREATE OR REPLACE FUNCTION "/' \\
+| sed -E 's/^CREATE TRIGGER "/CREATE OR REPLACE TRIGGER "/' \\
+| sed -E 's/^CREATE PUBLICATION "supabase_realtime/-- &/' \\
+| sed -E 's/^CREATE EVENT TRIGGER /-- &/' \\
+| sed -E 's/^         WHEN TAG IN /-- &/' \\
+| sed -E 's/^   EXECUTE FUNCTION /-- &/' \\
+| sed -E 's/^ALTER EVENT TRIGGER /-- &/' \\
+| sed -E 's/^ALTER PUBLICATION "supabase_realtime_/-- &/' \\
+| sed -E 's/^ALTER FOREIGN DATA WRAPPER (.+) OWNER TO /-- &/' \\
+| sed -E 's/^ALTER DEFAULT PRIVILEGES FOR ROLE "supabase_admin"/-- &/' \\
+| sed -E 's/^GRANT ALL ON FOREIGN DATA WRAPPER (.+) TO "postgres" WITH GRANT OPTION/-- &/' \\
+| sed -E "s/^GRANT (.+) ON (.+) \\"($EXCLUDED_SCHEMAS)\\"/-- &/" \\
+| sed -E "s/^REVOKE (.+) ON (.+) \\"($EXCLUDED_SCHEMAS)\\"/-- &/" \\
+| sed -E 's/^(CREATE EXTENSION IF NOT EXISTS "pg_tle").+/\\1;/' \\
+| sed -E 's/^(CREATE EXTENSION IF NOT EXISTS "pgsodium").+/\\1;/' \\
+| sed -E 's/^(CREATE EXTENSION IF NOT EXISTS "pgmq").+/\\1;/' \\
+| sed -E 's/^COMMENT ON EXTENSION (.+)/-- &/' \\
+| sed -E 's/^CREATE POLICY "cron_job_/-- &/' \\
+| sed -E 's/^ALTER TABLE "cron"/-- &/' \\
+| sed -E 's/^SET transaction_timeout = 0;/-- &/' \\
+| sed -E '/^--/d'
+`
+
+/**
+ * @param {string} databaseUrl
+ * @returns {{ file: string, args: string[], options: import('node:child_process').ExecFileOptions }}
+ */
+export function getPgDumpCommand(databaseUrl) {
+  return {
+    file: 'docker',
+    args: [
+      'run',
+      '--rm',
+      '--network',
+      'host',
+      '-e',
+      'DUMP_DB_URL',
+      '-e',
+      `EXCLUDED_SCHEMAS=${EXCLUDED_SCHEMAS}`,
+      PG_DUMP_IMAGE,
+      'bash',
+      '-c',
+      DUMP_SCRIPT,
+    ],
+    options: { env: { ...process.env, DUMP_DB_URL: databaseUrl }, maxBuffer: 64 * 1024 * 1024 },
+  }
+}
+
+/**
+ * @typedef {object} SchemaDumpDependencies
+ * @property {(file: string, args: string[], options?: import('node:child_process').ExecFileOptions) => Promise<{ stdout: string, stderr: string }>} [execute]
+ * @property {() => Promise<{ url: string, local: boolean }>} [resolveDatabase]
+ * @property {(file: string, contents: string) => Promise<void>} [write]
+ */
+
+/**
+ * Writes prod.sql only after pg_dump succeeds, so a failed dump never leaves a truncated file.
+ * @param {SchemaDumpDependencies} [dependencies]
+ */
+export async function dumpSchema(dependencies = {}) {
+  const { execute = execFile, resolveDatabase = resolveSchemaDbUrl, write = writeFile } = dependencies
+  const { url, local } = await resolveDatabase()
+  const { file, args, options } = getPgDumpCommand(url)
+  const { stdout, stderr } = await execute(file, args, options)
+  if (!stdout.trim())
+    throw new Error(`pg_dump produced no output${stderr ? `: ${stderr}` : ''}${local ? `\n${LOCAL_DB_HINT}` : ''}`)
+  await write(SCHEMA_FILE, stdout)
+  if (stderr)
+    console.error(stderr)
+  console.log(`Schema dumped to ${SCHEMA_FILE} ✅`)
+}
+
+if (import.meta.main)
+  await dumpSchema()

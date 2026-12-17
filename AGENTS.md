@@ -430,7 +430,9 @@ indexed parent that provides the app or org scope.
   `supabase/functions/_backend/utils/console_query_allowlist.ts`;
   `tests/console-query-allowlist.unit.test.ts` enforces this.
 - Generated database types live in `src/types/database.types.ts` (copied to
-  the backend by `scripts/getTypes.mjs`).
+  the backend by `scripts/getTypes.mjs`). `bun types` regenerates them from the
+  local `bun run db:up` database (after `bun run db:provision`), or from
+  `TYPES_DB_URL` when set; it needs Docker, not the Supabase CLI.
 
 ## Frontend UI Components & Reuse
 
