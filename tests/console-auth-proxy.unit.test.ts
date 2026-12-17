@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { app, consoleAuthPath, requiresCaptcha } from '../supabase/functions/_backend/private/console_auth_proxy'
 
 const fetchMock = vi.fn()
-const BASE_ENV: Record<string, string> = { SUPABASE_URL: 'https://auth.example.co/', SUPABASE_ANON_KEY: 'anon-key' }
+// Only the local stack may relay to `${SUPABASE_URL}/auth/v1`; deployed environments need the GOTRUE binding.
+const BASE_ENV: Record<string, string> = { SUPABASE_URL: 'https://auth.example.co/', SUPABASE_ANON_KEY: 'anon-key', ENV_NAME: 'capgo_api-local' }
 const FORWARDING_ENV = { ...BASE_ENV, SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', CAPTCHA_SECRET_KEY: 'turnstile-secret' }
 const USER_JWT = 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.sig'
 const TURNSTILE_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
@@ -88,6 +89,20 @@ describe('console auth relay', () => {
       expect(response.status, path).toBe(404)
       expect(consoleAuthPath(`/private/console/auth/${path}`), path).toBeNull()
       expect(consoleAuthPath(`/private/console/auth/${path}`, true), path).toBe(path)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 503 on a deployed environment without the GOTRUE binding, never calling SUPABASE_URL', async () => {
+    for (const envName of ['capgo_api-prod', 'capgo_api-preprod', 'capgo_api-alpha', '']) {
+      env = { ...FORWARDING_ENV, ENV_NAME: envName }
+      const response = await app.request('https://api.example.com/private/console/auth/token?grant_type=password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.9' },
+        body: JSON.stringify({ email: 'a', password: 'b' }),
+      })
+      expect(response.status, envName).toBe(503)
+      expect(await response.json(), envName).toEqual({ error: 'gotrue_unavailable' })
     }
     expect(fetchMock).not.toHaveBeenCalled()
   })
