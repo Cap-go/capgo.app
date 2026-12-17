@@ -141,7 +141,8 @@ jobs:
           if [ "$state" != "OPEN" ]; then
             gh pr create --base main --head "$branch" \
               --title "chore(web): refresh console screenshots" \
-              --body "Weekly refresh of the console screenshots, captured from the Capgo demo stack with fake data by [scripts/marketing-screenshots](https://github.com/Cap-go/capgo.app/tree/main/scripts/marketing-screenshots). Check the images, then merge. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              --body "Weekly refresh of the console screenshots, captured from the Capgo demo stack with fake data by [scripts/marketing-screenshots](https://github.com/Cap-go/capgo.app/tree/main/scripts/marketing-screenshots). Check the images, then merge. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              || [ "$(gh pr view "$branch" --json state --jq '.state')" = "OPEN" ] # the lookup above failed but the PR already exists
           fi
       - name: Show service logs after failure
         if: failure()
