@@ -76,3 +76,52 @@ export function extractLogOriginalMessage(metadata: LogMetadata): string | null 
 
   return null
 }
+
+// JSON escapes newlines and tabs before whitespace is collapsed. Stop once
+// the escaped text fills the label, keeping surrogate pairs in the same chunk.
+function previewString(value: string, limit: number) {
+  if (limit <= 1)
+    return limit === 1 ? '"' : ''
+  const chunkSize = 160
+  if (value.length <= chunkSize)
+    return JSON.stringify(value).replace(/\s+/g, ' ')
+
+  let result = '"'
+  let start = 0
+  while (start < value.length && result.length < limit) {
+    let end = start + chunkSize
+    if ((value.codePointAt(end - 1) ?? 0) > 0xFFFF)
+      end++
+    const chunk = JSON.stringify(value.slice(start, end)).slice(1, -1)
+    result = (result + chunk).replace(/\s+/g, ' ')
+    start = end
+    // A long run of literal spaces contributes only its first space.
+    if (result.length < limit && result.endsWith(' ')) {
+      while (value[start] === ' ')
+        start++
+    }
+  }
+  return `${result}"`
+}
+
+// Only build enough of the pretty JSON to label a closed popover. In
+// particular, avoid serializing a whole stack trace for an 80-character label.
+export function logMetadataPreview(metadata: Record<string, string>): string {
+  const limit = 80
+  let preview = ''
+  for (const key of Object.keys(metadata)) {
+    preview += preview ? ', ' : '{ '
+    preview += `${previewString(key, limit - preview.length)}: `
+    if (preview.length >= limit)
+      return preview.slice(0, limit)
+
+    const value = metadata[key]
+    // Unexpected nested values need the full JSON indentation rules.
+    if (typeof value !== 'string')
+      return JSON.stringify(metadata, null, 2).replace(/\s+/g, ' ').slice(0, limit)
+    preview += previewString(value, limit - preview.length)
+    if (preview.length >= limit)
+      return preview.slice(0, limit)
+  }
+  return preview ? `${preview} }`.slice(0, limit) : '{}'
+}

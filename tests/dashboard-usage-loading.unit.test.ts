@@ -20,11 +20,14 @@ vi.mock('~/stores/main', () => ({
       dashboardFetched: true,
       dashboardOrgId: 'org-first' as string | null,
       dashboardPlanOrgId: 'org-first' as string | null,
-      dashboard: [{ date: '2026-10-29', mau: 5, storage: 0, storage_byte_hours: 0, bandwidth: 0 }],
+      dashboard: [
+        { date: '2026-10-29', mau: 5, storage: 0, storage_byte_hours: 0, bandwidth: 0 },
+        { date: '2026-09-29', mau: 99, storage: 0, storage_byte_hours: 0, bandwidth: 0 },
+      ],
       dashboardByapp: [],
       plans: [],
     }),
-    actions: { updateDashboard: () => mocks.updateDashboard(), filterDashboard: () => [] },
+    actions: { updateDashboard: () => mocks.updateDashboard(), filterDashboard() { return this.dashboard } },
   }),
 }))
 vi.mock('~/stores/organization', () => ({
@@ -93,7 +96,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function mountUsage(ready = true, planReady = true) {
+function mountUsage(ready = true, planReady = true, appId?: string) {
   const pinia = createPinia()
   const main = useMainStore(pinia)
   if (!planReady)
@@ -103,7 +106,7 @@ function mountUsage(ready = true, planReady = true) {
     main.dashboardOrgId = null
     main.dashboard = []
   }
-  mounted = createApp(Usage)
+  mounted = createApp(Usage, { appId, appStatsUpdatedAt: appId ? '2026-10-29T12:00:00Z' : null })
   mounted.use(pinia)
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: {} } }))
   mounted.component('BundleUploadsCard', { props: ['reloadTrigger'], template: '<div data-test="independent-uploads" :data-reload="reloadTrigger" />' })
@@ -112,6 +115,23 @@ function mountUsage(ready = true, planReady = true) {
 }
 
 describe('independent global usage loading', () => {
+  it('excludes aggregate rows before the UTC window', async () => {
+    mountUsage()
+    await flush()
+    expect(container.querySelector('[data-test="usage-card"] span')?.textContent).not.toContain('99')
+  })
+
+  it('keeps yesterday in its UTC slot when changing periods across midnight', async () => {
+    mountUsage()
+    await flush()
+    const values = () => JSON.parse(container.querySelector('[data-test="usage-card"] span')!.textContent!)
+    expect(values().at(-1)).toBe(5)
+    vi.setSystemTime(new Date('2026-10-30T00:01:00Z'))
+    container.querySelector<HTMLButtonElement>('[aria-label="billing-period"]')!.click()
+    await flush()
+    expect(values().slice(-2)).toEqual([5, null])
+  })
+
   it('caps automatic refresh backoff and stops retrying after success', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
@@ -184,12 +204,21 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it('leaves activity charts to the app page without mounting organization-wide copies', async () => {
+    mountUsage(true, true, 'com.example.app')
+    await flush()
+
+    expect(container.querySelectorAll('[data-test="usage-card"]')).toHaveLength(3)
+    expect(container.querySelectorAll('[data-test^="independent-"]')).toHaveLength(0)
+  })
+
   it('renders available usage without waiting for the plan request or an artificial delay', async () => {
     mountUsage()
     await flush()
 
     expect(container.querySelector('[data-test="usage-card"]')?.getAttribute('data-loading')).toBe('false')
     expect(container.querySelector('[data-test="usage-card"]')?.textContent).toContain('5')
+    expect(container.querySelector('[data-test="independent-uploads"]')).not.toBeNull()
     expect(container.querySelector('[data-test="independent-updates"]')).not.toBeNull()
     expect(container.querySelector('[data-test="independent-deployments"]')).not.toBeNull()
   })

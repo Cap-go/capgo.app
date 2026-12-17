@@ -321,6 +321,45 @@ describe('bundle manifest viewer client-side pagination', () => {
     expect(getRowFileNames()[0]).toBe('other/item-0001.js')
   })
 
+  it('reuses comparison snapshots until reload and discards them on a bundle switch', async () => {
+    let reads = 0
+    mocks.from.mockImplementation((table: string) => createQueryChain(async (filters) => {
+      if (table === 'app_versions')
+        return { data: { id: filters.id, name: '2.4.0', app_id: 'com.example.app' }, error: null }
+      if (filters.app_version_id === 20) {
+        reads++
+        return { data: makeManifest(3, 20, { changedEvery: reads }), error: null }
+      }
+      return { data: makeManifest(4, Number(filters.app_version_id)), error: null }
+    }))
+
+    async function pickComparison() {
+      document.querySelector<HTMLButtonElement>('[data-test="pick-compare-20"]')!.click()
+      await settle()
+    }
+    mountManifestPage()
+    await settle()
+    await pickComparison()
+    expect(getRowFileNames()).toHaveLength(4)
+    document.querySelector<HTMLButtonElement>('[data-test="clear-compare"]')!.click()
+    await settle()
+    await pickComparison()
+    expect(reads).toBe(1)
+    expect(getRowFileNames()).toHaveLength(4)
+
+    document.querySelector<HTMLButtonElement>('button[aria-label="Reload"], button[title="Reload"]')!.click()
+    await settle()
+    expect(reads).toBe(2)
+    // The second file changed and the fourth is absent from the older bundle.
+    expect(getRowFileNames()).toEqual(['assets/file-0002.js', 'assets/file-0004.js'])
+
+    route.params = { app: 'com.example.app', bundle: '11' }
+    await settle()
+    await pickComparison()
+    expect(reads).toBe(3)
+    expect(getRowFileNames()).toEqual(['assets/file-0003.js', 'assets/file-0004.js'])
+  })
+
   it('clamps currentPage when total shrinks on reload or when URL has an out-of-range page', async () => {
     window.history.replaceState({}, '', '/app/com.example.app/bundle/10/manifest?page=99')
     let currentManifest = makeManifest(250, 10)

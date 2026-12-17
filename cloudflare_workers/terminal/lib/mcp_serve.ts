@@ -1,4 +1,3 @@
-import type { ExecutionContext } from '@cloudflare/workers-types'
 import { TerminalSession, type TerminalEnv, type TerminalProps } from '../terminal_session.ts'
 import { wrapMcpStreamableNamespace } from './agent_routing.ts'
 import { terminalMcpSessionHeaderId } from './security.ts'

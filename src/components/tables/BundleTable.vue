@@ -43,6 +43,7 @@ const dialogStore = useDialogV2Store()
 const capgo = useConsole()
 const router = useRouter()
 const bundleUploadedEvent = useEventBus<string>('bundle-uploaded')
+let overallCountRequest = 0
 const total = ref(0)
 const totalAllBundles = ref<number | null>(null)
 // Every bundle the app has, active or soft-deleted, from one count (one snapshot).
@@ -203,73 +204,89 @@ async function enhanceVersionElems(dataVersions: BundleSummaryRow[]) {
   return newVersions
 }
 
-async function getData() {
-  isLoading.value = true
+async function findChannelVersions(term: string) {
+  const { data } = await capgo
+    .from('channels')
+    .select('id, version')
+    .eq('app_id', props.appId)
+    .ilike('name', `%${term}%`)
+
+  return data?.map(channel => channel.version) ?? []
+}
+
+function buildBundleQuery(channelsToSearch: Awaited<ReturnType<typeof findChannelVersions>>) {
+  // Same light projection as GET /bundle?fields=summary — never pull manifest /
+  // native_packages for the list page (those arrays can be megabytes per row).
+  let req = capgo
+    .from('app_versions')
+    .select(BUNDLE_SUMMARY_COLUMNS, { count: 'exact' })
+    .eq('app_id', props.appId)
+    .neq('storage_provider', 'revert_to_builtin')
+    .range(currentVersionsNumber.value, currentVersionsNumber.value + offset - 1)
+
+  if (search.value) {
+    if (channelsToSearch.length > 0) {
+      // Search by both version name or linked channel
+      req = req.or(`name.ilike.%${search.value}%,id.in.(${channelsToSearch.join(',')})`)
+    }
+    else {
+      // Search by version name only
+      req = req.like('name', `%${search.value}%`)
+    }
+  }
+
+  req = req.eq('deleted', filters.value.deleted)
+  if (filters.value['external-storage'])
+    req = req.neq('external_url', null)
+  if (filters.value.encrypted)
+    req = req.neq('session_key', null)
+  if (columns.value.length) {
+    columns.value.forEach((col) => {
+      if (col.sortable && typeof col.sortable === 'string')
+        req = req.order(col.key as any, { ascending: col.sortable === 'asc' })
+    })
+  }
+  return req
+}
+
+async function getData(request: number, usePageCount: boolean): Promise<void> {
   try {
-    let channelsToSearch = null
+    const channelsToSearch = search.value ? await findChannelVersions(search.value) : []
+    if (request !== overallCountRequest)
+      return
 
-    // If search term might be a channel name, find versions linked to channels with that name
-    if (search.value) {
-      const { data: channels } = await capgo
-        .from('channels')
-        .select('id, version')
-        .eq('app_id', props.appId)
-        .ilike('name', `%${search.value}%`)
-
-      if (channels && channels.length > 0) {
-        channelsToSearch = channels.map(c => c.version)
-      }
-    }
-
-    // Same light projection as GET /bundle?fields=summary — never pull manifest /
-    // native_packages for the list page (those arrays can be megabytes per row).
-    let req = capgo
-      .from('app_versions')
-      .select(BUNDLE_SUMMARY_COLUMNS, { count: 'exact' })
-      .eq('app_id', props.appId)
-      .neq('storage_provider', 'revert_to_builtin')
-      .range(currentVersionsNumber.value, currentVersionsNumber.value + offset - 1)
-
-    if (search.value) {
-      if (channelsToSearch && channelsToSearch.length > 0) {
-        // Search by both version name or linked channel
-        req = req.or(`name.ilike.%${search.value}%,id.in.(${channelsToSearch.join(',')})`)
-      }
-      else {
-        // Search by version name only
-        req = req.like('name', `%${search.value}%`)
-      }
-    }
-
-    req = req.eq('deleted', filters.value.deleted)
-    if (filters.value['external-storage'])
-      req = req.neq('external_url', null)
-    if (filters.value.encrypted)
-      req = req.neq('session_key', null)
-    if (columns.value.length) {
-      columns.value.forEach((col) => {
-        if (col.sortable && typeof col.sortable === 'string')
-          req = req.order(col.key as any, { ascending: col.sortable === 'asc' })
-      })
-    }
-    const { data: dataVersions, count } = await req
+    const { data: dataVersions, count, error } = await buildBundleQuery(channelsToSearch)
+    if (request !== overallCountRequest)
+      return
+    if (usePageCount)
+      totalAllBundles.value = error || !dataVersions ? null : count ?? null
     if (!dataVersions)
       return
     total.value = count ?? 0
-    if (await refetchIfPageOutOfRange(currentPage, total.value, offset, getData))
+    if (await refetchIfPageOutOfRange(currentPage, total.value, offset, () => getData(request, usePageCount)))
       return
-    const enhancedVersions = await enhanceVersionElems(dataVersions)
-    await fetchChannelsForVersions(enhancedVersions)
-    elements.value = enhancedVersions as any
+    if (request !== overallCountRequest)
+      return
+    if (!dataVersions.length) {
+      elements.value = []
+      return
+    }
+    const [enhancedVersions] = await Promise.all([
+      enhanceVersionElems(dataVersions),
+      fetchChannelsForVersions(dataVersions, request),
+    ])
+    if (request === overallCountRequest)
+      elements.value = enhancedVersions
   }
   catch (error) {
     console.error(error)
+    if (usePageCount && request === overallCountRequest)
+      totalAllBundles.value = null
   }
-  isLoading.value = false
 }
 
-async function fetchChannelsForVersions(versions: Element[]) {
-  const versionIds = versions.map(v => v.id)
+async function fetchChannelsForVersions(versions: BundleSummaryRow[], request: number) {
+  const versionIds = versions.filter(v => !v.deleted).map(v => v.id)
   if (versionIds.length === 0)
     return
 
@@ -285,6 +302,8 @@ async function fetchChannelsForVersions(versions: Element[]) {
       .eq('app_id', props.appId)
       .in('rollout_version', versionIds),
   ])
+  if (request !== overallCountRequest)
+    return
   const error = stableResult.error ?? rolloutResult.error
   if (error) {
     console.error('Error fetching channels:', error)
@@ -299,21 +318,10 @@ async function fetchChannelsForVersions(versions: Element[]) {
 }
 
 async function refreshData() {
-  isLoading.value = true
-  try {
-    currentPage.value = 1
-    elements.value.length = 0
-    selectedElements.value.length = 0
-    channelCache.value = {} // Clear cache on refresh
-    await Promise.all([getData(), updateOverallBundlesCount()])
-  }
-  catch (error) {
-    console.error(error)
-  }
-  finally {
-    // getData normally resets this, but guard against early failures
-    isLoading.value = false
-  }
+  currentPage.value = 1
+  selectedElements.value.length = 0
+  channelCache.value = {}
+  await reload()
 }
 
 async function unlinkChannels(_appId: string, unlink: LinkedChannel[]) {
@@ -478,17 +486,20 @@ columns.value = [
 ]
 
 async function reload() {
+  const request = ++overallCountRequest
+  // Only the default list counts exactly the same rows as the active total.
+  const usePageCount = !search.value && !filters.value.deleted && !filters.value['external-storage'] && !filters.value.encrypted
   isLoading.value = true
   elements.value.length = 0
   try {
-    await Promise.all([getData(), updateOverallBundlesCount()])
+    await Promise.all([getData(request, usePageCount), updateOverallBundlesCount(request, usePageCount)])
   }
   catch (error) {
     console.error(error)
   }
   finally {
-    // getData normally resets this, but guard against early failures
-    isLoading.value = false
+    if (request === overallCountRequest)
+      isLoading.value = false
   }
 }
 
@@ -604,10 +615,7 @@ async function openOne(one: Element) {
   router.push(`/app/${props.appId}/bundle/${one.id}`)
 }
 
-let overallCountRequest = 0
-
-async function updateOverallBundlesCount() {
-  const request = ++overallCountRequest
+async function updateOverallBundlesCount(request: number, usePageCount: boolean) {
   try {
     const countBundles = (deleted?: boolean) => {
       let query = capgo
@@ -619,22 +627,24 @@ async function updateOverallBundlesCount() {
         query = query.eq('deleted', deleted)
       return query
     }
-    const [active, any] = await Promise.all([countBundles(false), countBundles()])
+    const [active, any] = await Promise.all([usePageCount ? null : countBundles(false), countBundles()])
     // A newer count started after this one: its answer is the current one.
     if (request !== overallCountRequest)
       return
     // A failed count is unknown, not zero.
-    if (active.error)
+    if (active?.error)
       console.error(active.error)
     if (any.error)
       console.error(any.error)
-    totalAllBundles.value = active.error ? null : (active.count ?? 0)
-    totalAnyBundles.value = any.error ? null : (any.count ?? 0)
+    if (active)
+      totalAllBundles.value = active.error ? null : active.count ?? null
+    totalAnyBundles.value = any.error ? null : any.count ?? null
   }
   catch (error) {
     console.error(error)
     if (request === overallCountRequest) {
-      totalAllBundles.value = null
+      if (!usePageCount)
+        totalAllBundles.value = null
       totalAnyBundles.value = null
     }
   }

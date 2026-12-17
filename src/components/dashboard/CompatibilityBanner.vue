@@ -6,6 +6,7 @@ import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
 import { loadProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc } from '~/services/imageCache'
+import { useMainStore } from '~/stores/main'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
@@ -23,6 +24,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const { t } = useI18n()
 const capgo = useConsole()
+const main = useMainStore()
 
 const fetchedCount = ref(0)
 let loadSequence = 0
@@ -45,7 +47,7 @@ async function fetchUnresolvedCount() {
     // Count occurrences, not raw rows: one channel change is many per-platform
     // rows. Expected changes (the channel's update strategy keeps the bundle
     // off older store builds) are not problems, so they are not counted.
-    const nextCount = (await loadProblemOccurrences(capgo, appId)).length
+    const nextCount = (await loadProblemOccurrences(capgo, appId, main.authGeneration)).length
     if (seq === loadSequence)
       fetchedCount.value = nextCount
   }

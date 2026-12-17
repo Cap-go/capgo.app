@@ -75,3 +75,24 @@ describe('format locale helpers', () => {
     expect(us?.label).toContain(new Intl.DateTimeFormat('en-US').format(new Date(2026, 6, 13)))
   })
 })
+
+it('tracks account and fallback changes without mixing custom number options', () => {
+  setActivePinia(createPinia())
+  const main = useMainStore()
+  const original = i18n.global.locale.value
+  try {
+    for (const locale of ['de-DE', 'en-US', 'invalid-locale!', null]) {
+      main.user = { format_locale: locale } as typeof main.user
+      const expected = locale === 'de-DE' || locale === 'en-US' ? locale : 'en-GB'
+      expect(formatNumberValue(1234.56)).toBe(new Intl.NumberFormat(expected).format(1234.56))
+      const options = { maximumFractionDigits: 0 }
+      expect(formatNumberValue(1234.56, options)).toBe(new Intl.NumberFormat(expected, options).format(1234.56))
+    }
+    i18n.global.locale.value = 'fr' as any
+    expect(formatNumberValue(1234.56)).toBe(new Intl.NumberFormat('fr-FR').format(1234.56))
+  }
+  finally {
+    i18n.global.locale.value = original
+    setActivePinia(createPinia())
+  }
+})
