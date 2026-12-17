@@ -1,5 +1,5 @@
 import type { LogMetadata } from '~/services/logTableDisplay'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { extractLogOriginalMessage, logMetadataPreview, logRowDisplayMetadata, parseLogVersionName } from '~/services/logTableDisplay'
 
 describe('parseLogVersionName', () => {
@@ -75,6 +75,21 @@ describe('extractLogOriginalMessage', () => {
 })
 
 describe('logMetadataPreview', () => {
+  it.each(['\n', '\t', ' '])('bounds serialization after a whitespace prefix (case %#)', (space) => {
+    const metadata = { message: space.repeat(160) + 'trace'.repeat(50000) }
+    const expected = JSON.stringify(metadata, null, 2).replace(/\s+/g, ' ').slice(0, 80)
+    const stringify = vi.spyOn(JSON, 'stringify')
+    try {
+      const actual = logMetadataPreview(metadata)
+      const inputs = stringify.mock.calls.map(([value]) => value)
+      expect(actual).toBe(expected)
+      expect(inputs.every(value => typeof value === 'string' && value.length <= 161)).toBe(true)
+    }
+    finally {
+      stringify.mockRestore()
+    }
+  })
+
   it.each([
     {},
     { message: 'short', filename: 'main.js' },
