@@ -538,15 +538,11 @@ or run `bunx cf auth login` first), and upload its secrets with
 Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 `BENTO_SECRET_KEY`, `BENTO_SITE_UUID` in the API worker secrets).
 
-### Deploy the `triggers` Supabase function (Capgo cloud)
+### Supabase Edge Functions (Capgo cloud)
 
-The release workflow no longer deploys anything to the Supabase project (it only
-pushes the migrations). The `triggers` Edge Function
-(`scripts/supabase-cloud-functions.ts`) can still be deployed by hand:
-
-```bash
-bun run deploy:supabase:prod
-```
+Capgo cloud production no longer deploys anything to its old Supabase project:
+the database moved to PlanetScale on 2026-12-16, and the release workflow only
+pushes the migrations.
 
 Self-hosted installs run the Docker Compose stack instead: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
