@@ -2183,6 +2183,30 @@ export declare namespace lockOrgUserMembership {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "is_invite"; decode(value: string): boolean }, { readonly name: "rbac_role_name"; decode(value: string): string }] } }
 }
 
+export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE\n",
+  params: ["magicInviteString","userId"],
+  cardinality: "maybeOne",
+  text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
+  order: ["magicInviteString","userId"],
+  marks: [[69,71],[92,94]],
+  inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["future_uuid","text"]],
+  row: (v) => ({ "future_uuid": v[0] }),
+  outer: {"lock":true},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/lock_pending_invitation_for_user.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockPendingInvitationForUser.Params, lockPendingInvitationForUser.Row, "maybeOne", "postgres", lockPendingInvitationForUser.QueryError> & QueryColumns<lockPendingInvitationForUser.Row> & {
+  readonly source: string;
+  readonly "~standard": lockPendingInvitationForUser.StandardQuery;
+};
+export declare namespace lockPendingInvitationForUser {
+  type Params = { magicInviteString: string; userId: string };
+  type Row = { future_uuid: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "future_uuid"; decode(value: string): string }] } }
+}
+
 export const lockSsoProviderCheckUpdatedAt = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT updated_at = :expectedUpdatedAt::timestamptz AS unchanged,\n       updated_at::text AS updated_at\nFROM public.sso_providers\nWHERE id = :id\nFOR UPDATE\n",
   params: ["expectedUpdatedAt","id"],

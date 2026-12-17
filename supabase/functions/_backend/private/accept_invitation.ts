@@ -23,6 +23,7 @@ import {
   findTmpUserByMagicString,
   insertInvitedUser,
   insertInvitedUserLegacy,
+  lockPendingInvitationForUser,
 } from './auth_queries.generated.ts'
 import { orgById } from './identity_queries.ts'
 
@@ -87,20 +88,29 @@ function isMissingCreatedViaInviteColumnError(err: unknown): boolean {
 type UserRow = insertInvitedUser.Row
 type InvitationRow = findTmpUserByMagicString.Row
 
-async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string) {
+async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, invitation: InvitationRow) {
   // Best-effort rollback so users can retry the invite flow if something fails mid-way.
+  // This request only owns the account while the invitation is still pending. The row is
+  // locked like accept_tmp_user_invitation locks it, and a retry that adopted the account
+  // has consumed it, so nothing is deleted once the invitation is gone.
+  let owned = false
   try {
-    await deleteRoleBindingsForUser.run(pg, { principalType: 'user', principalId: userId })
+    owned = await withPgTransaction(pg, async (tx) => {
+      const pending = await lockPendingInvitationForUser.run(tx, {
+        magicInviteString: invitation.invite_magic_string,
+        userId,
+      })
+      if (!pending)
+        return false
+      await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
+      await deleteOrgUsersForUser.run(tx, { userId })
+      await deleteUserById.run(tx, { userId })
+      return true
+    })
   }
   catch {}
-  try {
-    await deleteOrgUsersForUser.run(pg, { userId })
-  }
-  catch {}
-  try {
-    await deleteUserById.run(pg, { userId })
-  }
-  catch {}
+  if (!owned)
+    return
   try {
     await gotrueAdmin(c).deleteUser(userId)
   }
@@ -494,7 +504,7 @@ app.post('/', async (c) => {
 
       if (userNormalTableError) {
         didRollback = true
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
         return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation insert', { error: userNormalTableError.message })
       }
 
@@ -514,14 +524,14 @@ app.post('/', async (c) => {
       if (sessionError) {
       // Rollback so retrying the same invitation does not get stuck on `createUser`.
         didRollback = true
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
         return quickError(400, 'sign_in_failed', 'Sign in failed, please retry', { error: sessionError.message })
       }
 
       const membershipError = await ensureOrgMembership(pg, user.user.id, invitation)
       if (membershipError) {
         didRollback = true
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
         return membershipError
       }
       membershipFinalized = true
@@ -541,7 +551,7 @@ app.post('/', async (c) => {
     }
     catch (e) {
       if (!didRollback && !membershipFinalized) {
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
       }
       throw e
     }

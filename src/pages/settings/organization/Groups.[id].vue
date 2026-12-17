@@ -729,7 +729,7 @@ async function syncAppBindings(target: SaveTarget, existing: readonly RoleBindin
 }
 
 async function reconcileRoleBindings(target: SaveTarget, keepPending: boolean) {
-  if (group.value?.id !== target.id)
+  if (group.value?.id !== target.id || groupId.value !== target.id)
     return
   // The load that is current now: a reload of the same group still gets the
   // refresh, and a load started after this request drops it.

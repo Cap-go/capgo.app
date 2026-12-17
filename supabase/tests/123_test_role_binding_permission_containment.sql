@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261216175800).
 BEGIN;
 
-SELECT plan(50);
+SELECT plan(52);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -634,6 +634,44 @@ SELECT
         'the key invitation is pending as org_admin and sponsored by the key owner'
     );
 
+-- Non-internal request role with no JWT user and the same key: the trigger runs the
+-- containment check against the key, which holds org_admin, so the write is allowed.
+SELECT set_config('request.jwt.claim.role', 'authenticated', true);
+
+SELECT
+    lives_ok(
+        $$INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
+          SELECT public.rbac_principal_group(), ctx.group_id, roles.id, public.rbac_scope_org(), ctx.org_id, ctx.org_admin_id, 'key-only write', true
+          FROM containment_ctx AS ctx
+          JOIN public.roles ON roles.name = public.rbac_role_org_admin() AND roles.scope_type = public.rbac_scope_org()$$,
+        'an org_admin API key can bind org_admin directly under a non-internal request role'
+    );
+
+SELECT set_config('request.jwt.claim.role', NULL, true);
+
+SELECT
+    is(
+        (
+            SELECT count(*)::integer
+            FROM public.role_bindings
+            JOIN public.roles ON roles.id = role_bindings.role_id AND roles.scope_type = role_bindings.scope_type
+            WHERE role_bindings.principal_type = public.rbac_principal_group()
+                AND role_bindings.principal_id = (SELECT group_id FROM containment_ctx)
+                AND role_bindings.org_id = (SELECT org_id FROM containment_ctx)
+                AND role_bindings.scope_type = public.rbac_scope_org()
+                AND role_bindings.reason = 'key-only write'
+                AND roles.name = public.rbac_role_org_admin()
+        ),
+        1,
+        'the key-only org_admin group binding was written'
+    );
+
+DELETE FROM public.role_bindings
+WHERE principal_type = public.rbac_principal_group()
+    AND principal_id = (SELECT group_id FROM containment_ctx)
+    AND org_id = (SELECT org_id FROM containment_ctx)
+    AND scope_type = public.rbac_scope_org();
+
 SELECT set_config('request.headers', NULL, true);
 RESET ROLE;
 
@@ -703,12 +741,13 @@ WHERE user_id = (SELECT member_id FROM containment_ctx)
 SELECT tests.authenticate_as('test_user');
 
 SELECT
-    lives_ok(
-        $$SELECT public.update_org_invite_role_rbac(
+    is(
+        public.update_org_invite_role_rbac(
             (SELECT org_id FROM containment_ctx),
             (SELECT member_id FROM containment_ctx),
             public.rbac_role_org_billing_admin()
-        )$$,
+        )::text,
+        'OK',
         'org_admin can save a pending org_billing_admin invitation without changing its role'
     );
 
@@ -770,12 +809,13 @@ SELECT
 SELECT tests.authenticate_as('test_user');
 
 SELECT
-    lives_ok(
-        $$SELECT public.update_tmp_invite_role_rbac(
+    is(
+        public.update_tmp_invite_role_rbac(
             (SELECT org_id FROM containment_ctx),
             'tmp-containment@capgo.app',
             public.rbac_role_org_admin()
-        )$$,
+        )::text,
+        'OK',
         'org_admin can still raise a pending tmp_users invite to org_admin'
     );
 
@@ -799,12 +839,13 @@ WHERE email = 'tmp-containment@capgo.app';
 SELECT tests.authenticate_as('test_user');
 
 SELECT
-    lives_ok(
-        $$SELECT public.update_tmp_invite_role_rbac(
+    is(
+        public.update_tmp_invite_role_rbac(
             (SELECT org_id FROM containment_ctx),
             'tmp-containment@capgo.app',
             public.rbac_role_org_billing_admin()
-        )$$,
+        )::text,
+        'OK',
         'org_admin can save a pending tmp_users invite without changing its role'
     );
 
