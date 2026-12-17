@@ -36,7 +36,7 @@ Options:
 Examples:
   scripts/reset_supabase_postgres_config_defaults.sh --dry-run
   scripts/reset_supabase_postgres_config_defaults.sh --yes
-  scripts/reset_supabase_postgres_config_defaults.sh --project-ref xvwzpoazmxkqosrdewyv --yes
+  scripts/reset_supabase_postgres_config_defaults.sh --project-ref <project-ref> --yes
 EOF
 }
 

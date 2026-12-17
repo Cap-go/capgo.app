@@ -193,9 +193,6 @@ If deployment is needed (exceptional cases):
 # Cloudflare Workers
 bun deploy:cloudflare:api:prod
 bun deploy:cloudflare:plugins:prod
-
-# Supabase Functions  
-bun deploy:supabase:prod
 ```
 
 ## Key Files Reference

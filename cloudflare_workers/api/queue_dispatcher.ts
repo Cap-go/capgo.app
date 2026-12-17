@@ -138,6 +138,7 @@ export class QueueDispatcher {
       http,
       this.env.API_SECRET!,
       dispatchAllowedOrigins([this.env.SUPABASE_URL, ...(this.env.HTTP_DISPATCH_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim())]),
+      url => this.selfTriggerUrl(url) !== null,
     )
     for (const row of rejected)
       logError('queue_dispatcher_url_rejected', new Error('dispatch URL origin is not allowed'), { target: row.target, url: row.url })
@@ -211,9 +212,10 @@ export class QueueDispatcher {
   }
 
   // Only where QUEUE_DO_ROUTING is "on" (prod, local). Preprod and self-host
-  // keep the outbox URL.
-  private selfTriggerUrl(request: HttpDispatchRequest) {
-    return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(request.url) : null
+  // keep the outbox URL. These calls skip the origin allowlist: they never
+  // leave the Worker, whatever host get_db_url() put in the outbox URL.
+  private selfTriggerUrl(url: string) {
+    return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(url) : null
   }
 
   private async send(request: HttpDispatchRequest) {
@@ -221,7 +223,7 @@ export class QueueDispatcher {
       const init = { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) }
       // Cache purge and plugin state sync run on this Worker: call it directly
       // instead of the Supabase Edge triggers function.
-      const selfUrl = this.selfTriggerUrl(request)
+      const selfUrl = this.selfTriggerUrl(request.url)
       const response = selfUrl ? await this.env.API_SELF!.fetch(selfUrl, init) : await fetch(request.url, init)
       // Drain the body so the connection is released.
       await response.arrayBuffer()
