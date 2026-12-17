@@ -512,6 +512,7 @@ async function goToNextLedgerPage() {
 }
 
 async function loadCreditQuote() {
+  const scope = creditsScope
   const orgId = currentOrganization.value?.gid
   creditQuote.value = null
   creditQuoteFailed.value = false
@@ -519,11 +520,11 @@ async function loadCreditQuote() {
     return
   try {
     const quote = await getCreditQuote(orgId)
-    if (currentOrganization.value?.gid === orgId)
+    if (scope === creditsScope && currentOrganization.value?.gid === orgId)
       creditQuote.value = quote
   }
   catch {
-    if (currentOrganization.value?.gid === orgId)
+    if (scope === creditsScope && currentOrganization.value?.gid === orgId)
       creditQuoteFailed.value = true
   }
 }
@@ -897,6 +898,8 @@ onUnmounted(() => {
 
 async function loadCredits(newOrgId?: string) {
   const scope = ++creditsScope
+  creditQuote.value = null
+  creditQuoteFailed.value = false
   // Checkout sessions and open forms belong only to the selection that opened them.
   embeddedCheckout.value = null
   isStartingCheckout.value = false

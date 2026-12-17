@@ -302,6 +302,28 @@ describe('billing page race guards and error recovery', () => {
     expect(ledger().textContent).toBe(visible)
   })
 
+  it.each(['success', 'failure'])('ignores a stale credit quote %s after returning to an organization', async (outcome) => {
+    mocks.ledger.mockResolvedValue({ data: [], error: null })
+    mocks.getCreditPricingSteps.mockResolvedValue([])
+    const first = Promise.withResolvers<{ currency: string, unitPrice: number }>()
+    mocks.getCreditQuote.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ currency: 'gbp', unitPrice: 1 })
+      .mockResolvedValueOnce({ currency: 'eur', unitPrice: 2 })
+    await mountBilling(CreditsPage)
+    currentOrganization.value = { gid: 'org-b' }
+    await settle()
+    currentOrganization.value = { gid: 'org-a' }
+    await settle()
+    expect(document.body.textContent).toContain('EUR')
+    if (outcome === 'success')
+      first.resolve({ currency: 'usd', unitPrice: 3 })
+    else
+      first.reject(new Error('stale quote'))
+    await settle()
+    expect(document.body.textContent).toContain('EUR')
+    expect(document.body.textContent).not.toContain(messages['credits-currency-error'])
+  })
+
   it.each(['open', 'pending'])('discards an %s embedded checkout when switching organizations', async (phase) => {
     mocks.ledger.mockResolvedValue({ data: [], error: null })
     mocks.getCreditPricingSteps.mockResolvedValue([])
