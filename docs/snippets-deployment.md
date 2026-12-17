@@ -83,9 +83,13 @@ host-wide rule: older versions pass unmatched paths to the Supabase origin.
 
 Once the Supabase project is gone, this rule is the only route for Auth links,
 SAML callbacks and legacy clients on the host. If it is ever found disabled or
-missing, a release does not repair it (a recreated rule starts disabled):
-re-enable it in the dashboard or with the snippet rules API, keep the DNS record
-proxied, and run the two checks above again before calling the incident resolved.
+missing, a release alone does not repair it:
+
+1. If the rule is missing, re-run **all jobs** of the latest stable release (or the
+   snippet deploy job): it recreates the rule from the catalog, disabled.
+2. Enable the rule in the dashboard or with the snippet rules API.
+3. Keep the DNS record proxied, and run the two checks above again before calling
+   the incident resolved.
 
 ## Edge Functions redirected to Cloudflare Workers
 
