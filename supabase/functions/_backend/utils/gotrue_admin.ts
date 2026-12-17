@@ -78,7 +78,7 @@ function weakPasswordReasons(value: unknown): string[] | undefined {
 // `path` is relative to the GoTrue root, e.g. `admin/users` or `.well-known/jwks.json`.
 // Every deployed environment must reach our GoTrue through the GOTRUE binding;
 // without it the call fails instead of asking hosted Supabase Auth. Only the
-// local stack (ENV_NAME `*-local`, `supabase start`) serves GoTrue at
+// local stack (ENV_NAME `*-local`, `bun run db:up -- --auth`) serves GoTrue at
 // `${SUPABASE_URL}/auth/v1`.
 export function gotrueFetch(c: Context, path: string, init?: RequestInit): Promise<Response> {
   const goTrue = (c.env as Partial<Bindings> | undefined)?.GOTRUE
