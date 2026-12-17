@@ -4,31 +4,21 @@
   "entries": {
     "supabase": {
       "success": {
-        "tag": "capgo-31.1.36",
-        "sha": "023d1f25333289c72439193c02f17ec7f095bd01",
-        "runId": "50002856007",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-31.1.37",
         "sha": "b28271deecec0d73b8e52019df35c3c1d32eaf8a",
         "runId": "50008186490",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "api": {
       "success": {
-        "tag": "capgo-31.1.36",
-        "sha": "023d1f25333289c72439193c02f17ec7f095bd01",
-        "runId": "50002856007",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-31.1.37",
         "sha": "b28271deecec0d73b8e52019df35c3c1d32eaf8a",
         "runId": "50008186490",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "files": {
       "success": {
