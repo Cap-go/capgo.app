@@ -134,11 +134,12 @@ describe('prod.sql dump', () => {
         env = options?.env
         return { stderr: '', stdout: '-- dump\nSELECT 1;\n' }
       },
-      resolveDatabase: async () => ({ url: 'postgresql://reader@prod.example/db?password=s%40cret&sslmode=require', local: false }),
+      resolveDatabase: async () => ({ url: 'postgresql://reader@prod.example/db?sslmode=require&password=s+%40cret&options=-c%20x%3D1', local: false }),
       write: noop,
     })
-    expect(env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example/db?sslmode=require')
-    expect(env?.PGPASSWORD).toBe('s@cret')
+    // libpq keeps `+` literal in a URI, and the other parameters keep their encoding.
+    expect(env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example/db?sslmode=require&options=-c%20x%3D1')
+    expect(env?.PGPASSWORD).toBe('s+@cret')
   })
 
   it.concurrent('leaves prod.sql untouched when pg_dump fails', async () => {

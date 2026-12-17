@@ -91,12 +91,15 @@ pg_dump \\
  */
 export function getPgDumpCommand(databaseUrl) {
   const url = new URL(databaseUrl)
-  // libpq takes the password from the userinfo or from a `password` query parameter.
-  const password = decodeURIComponent(url.password) || url.searchParams.get('password') || ''
+  // libpq takes the password from the userinfo or from a `password` query parameter. The query is
+  // handled as raw text: URLSearchParams would read `+` as a space and re-encode the other options.
+  const pairs = url.search.slice(1).split('&')
+  const isPassword = (/** @type {string} */ pair) => pair.startsWith('password=')
+  const queryPassword = pairs.find(isPassword)?.slice('password='.length)
+  const password = decodeURIComponent(url.password) || decodeURIComponent(queryPassword ?? '')
   url.password = ''
-  // Deleting rewrites the whole query (a space becomes `+`, which libpq doesn't decode), so only when needed.
-  if (url.searchParams.has('password'))
-    url.searchParams.delete('password')
+  if (queryPassword !== undefined)
+    url.search = pairs.filter(pair => !isPassword(pair)).join('&')
   return {
     file: 'docker',
     args: [
