@@ -9,7 +9,7 @@
  *
  * Env:
  *   BASE_URL     frontend URL (default http://localhost:5173)
- *   DB_URL       local Postgres, set by `supabase:with-env`; seeding is skipped without it
+ *   DB_URL       local Postgres, set by `db:with-env`; seeding is skipped without it
  *   WEBSITE_DIR  website repo root; webp files are written to apps/web/public/landing-demos
  *   OUT_DIR      raw png + webp output (default .context/marketing-screenshots)
  *

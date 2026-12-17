@@ -454,19 +454,18 @@ jobs:
             uses: actions/setup-node@v6
             with:
               node-version: 24.x
-          - name: Install Supabase CLI
-            uses: supabase/setup-cli@v2 # v2.0.0
-            with:
-              version: 2.109.1
-      - name: Use Docker Hub for Supabase images
-        run: echo 'SUPABASE_INTERNAL_IMAGE_REGISTRY=docker.io' >> "$GITHUB_ENV"
+          - name: Set up Docker Buildx
+            uses: docker/setup-buildx-action@v3
       - parallel:
-          - name: Pre-pull Supabase images
-            continue-on-error: true
-            run: |
-              supabase services --workdir . -o json \
-                | jq -r '.[] | select(.name | test("/(postgres|gotrue|postgrest|storage-api|kong)$")) | "\(.name):\(.local)"' \
-                | xargs -P 5 -n 1 docker pull -q
+          # Our GoTrue is built from source (a Go build); the layer cache keeps it to a pull.
+          - name: Build GoTrue image
+            uses: docker/build-push-action@v6
+            with:
+              context: cloudflare_workers/gotrue
+              load: true
+              tags: capgo-auth:local
+              cache-from: type=gha,scope=capgo-auth
+              cache-to: type=gha,mode=max,scope=capgo-auth
           - name: Setup bun and install dependencies
             run: |
               bash scripts/setup-bun.sh
@@ -481,8 +480,6 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-browsers-shell-${{ runner.os }}-${{ steps.playwright_version.outputs.version }}
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
       - id: resolve_shard
         name: Resolve shard specs
         run: |
@@ -510,7 +507,6 @@ jobs:
           nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/gha-backend.ready \
             SKIP_SUPABASE_DB_RESET=true \
             PLAYWRIGHT_QUIESCE_SCHEDULER=true \
-            PLAYWRIGHT_SUPABASE_EXCLUDE=imgproxy,studio,mailpit,realtime,postgres-meta,supavisor,logflare,vector,edge-runtime \
             ENV=local \
             STRIPE_SECRET_KEY=sk_test_emulator \
             STRIPE_API_BASE_URL=http://127.0.0.1:${stripe_port} \
@@ -535,7 +531,7 @@ jobs:
           fi
           bunx wait-on@8.0.1 "${targets[@]}" --timeout 420000 --interval 500 --log
       - name: Quiesce test scheduler
-        run: bun scripts/supabase-worktree.ts with-env bun scripts/quiesce-test-scheduler.ts
+        run: bun run db:with-env -- bun scripts/quiesce-test-scheduler.ts
       - name: Run Playwright tests
         env:
           SKIP_STRIPE_EMULATOR_START: 'true'
@@ -591,7 +587,7 @@ jobs:
             fi
           done
           if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
-            bun scripts/supabase-worktree.ts stop --no-backup || true
+            bun run db:down || true
           fi
 
   notifications_package:

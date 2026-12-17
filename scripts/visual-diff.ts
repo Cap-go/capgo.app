@@ -13,7 +13,6 @@ import type { VisualDiffRoute } from '../playwright/visual-diff.config'
 import { DEMO_USER_ID, dismissSupportPrompt } from '../playwright/support/dismissSupportPrompt'
 import { getSupabaseStatus } from './supabase-worktree-status'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
-import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
 import { installDefaultVisualDiffRoutes } from './visual-diff-routes'
 import { parseShard, shardRoutes } from './visual-diff-shards'
 import { signInWithPassword } from './gotrue_password_sign_in'
@@ -70,8 +69,6 @@ async function loadVisualDiffConfig(configPath = defaultVisualDiffConfigPath): P
 const outputRoot = resolve(repoRoot, '.context/visual-diff')
 const logRoot = resolve(outputRoot, 'logs')
 const frontendBaseUrl = process.env.VISUAL_DIFF_BASE_URL || 'http://127.0.0.1:5173'
-const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
-const localSupabaseUrl = `http://127.0.0.1:${supabaseConfig.ports.api}`
 // `bun run backend:playwright` serves the API from the local Cloudflare Workers.
 const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
 const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
@@ -467,9 +464,9 @@ async function ensureBackendStack(options: { force?: boolean } = {}) {
     await waitForFile(readyFile, 360_000, 'Cloudflare Workers')
   }
 
-  const status = getSupabaseStatus()
-  const supabaseUrl = status?.API_URL || localSupabaseUrl
-  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status?.ANON_KEY || status?.PUBLISHABLE_KEY
+  const status = getSupabaseStatus(repoRoot)
+  const supabaseUrl = status.API_URL!
+  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status.ANON_KEY
   if (!supabaseAnon)
     throw new Error('Unable to resolve the local Supabase anon key')
 
