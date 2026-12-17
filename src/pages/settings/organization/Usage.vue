@@ -3,7 +3,7 @@ import type { Plan } from '~/services/console'
 import type { Database } from '~/types/database.types'
 import dayjs from 'dayjs'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -29,7 +29,8 @@ type PlanUsageDetailed = Database['public']['Functions']['get_plan_usage_percent
 
 const { t } = useI18n()
 
-const isLoading = ref(false)
+const isLoading = ref(true)
+const ready = ref(false)
 const route = useRoute()
 const main = useMainStore()
 const organizationStore = useOrganizationStore()
@@ -447,33 +448,51 @@ function goToPlans() {
 }
 
 onMounted(async () => {
-  await loadData()
-})
-
-async function loadData() {
-  await Promise.all([organizationStore.awaitInitialLoad(), main.awaitInitialLoad()])
-  const org = organizationStore?.currentOrganization
-  const gid = org?.gid ?? ''
-
-  if (isLoading.value)
-    return
-
-  isLoading.value = true
-
-  // A failed request must end the loader: otherwise the page spins forever and
-  // the isLoading guard above blocks every retry.
   try {
-    const usageDetails = await getUsage(gid, org)
-    planUsageMap.value?.set(gid, usageDetails as any)
+    await Promise.all([organizationStore.awaitInitialLoad(), main.awaitInitialLoad()])
+    ready.value = true
   }
   catch (error) {
-    console.error('Failed to load organization usage', error)
+    isLoading.value = false
+    console.error('Failed to initialize organization usage', error)
     toast.error(t('error-loading-data'))
   }
-  finally {
-    isLoading.value = false
+})
+
+// The initial load can belong to a previous organization. The store publishes
+// the dashboard ID and rows together, and shares in-flight reads by scope.
+watch([ready, () => currentOrganization.value?.gid, () => main.dashboardOrgId], async ([initialized, gid, dashboardId], _, onCleanup) => {
+  if (!initialized)
+    return
+
+  let stale = false
+  onCleanup(() => { stale = true })
+  isLoading.value = Boolean(gid)
+  if (!gid)
+    return
+
+  try {
+    if (dashboardId !== gid) {
+      await main.updateDashboard(gid)
+      // The matching dashboard ID triggers this watcher again.
+      return
+    }
+
+    const usageDetails = await getUsage(gid, currentOrganization.value)
+    if (!stale)
+      planUsageMap.value.set(gid, usageDetails)
   }
-}
+  catch (error) {
+    if (!stale) {
+      console.error('Failed to load organization usage', error)
+      toast.error(t('error-loading-data'))
+    }
+  }
+  finally {
+    if (!stale)
+      isLoading.value = false
+  }
+})
 
 function lastRunDate() {
   const source = currentOrganization.value?.stats_updated_at

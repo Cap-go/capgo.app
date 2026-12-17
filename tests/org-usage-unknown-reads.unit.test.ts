@@ -35,6 +35,7 @@ const currentOrganization = ref<{
 
 const useMainStore = defineStore('org-usage-unknown-reads-main', {
   state: () => ({
+    dashboardOrgId: null as string | null,
     dashboard: [] as Array<{
       date: string
       mau?: number
@@ -50,6 +51,7 @@ const useMainStore = defineStore('org-usage-unknown-reads-main', {
   }),
   actions: {
     awaitInitialLoad: () => Promise.resolve(),
+    updateDashboard: vi.fn(),
   },
 })
 
@@ -182,6 +184,7 @@ function findCard(root: HTMLElement, title: string): HTMLElement {
 
 async function mountUsage(options: {
   orgId: string
+  dashboardOrgId?: string
   dashboard: Array<{
     date: string
     mau?: number
@@ -207,6 +210,7 @@ async function mountUsage(options: {
   const pinia = createPinia()
   setActivePinia(pinia)
   const main = useMainStore(pinia)
+  main.dashboardOrgId = options.dashboardOrgId ?? options.orgId
   main.dashboard = options.dashboard
   main.plans = PLANS
   main.bestPlan = options.bestPlan ?? 'Pro'
@@ -262,6 +266,31 @@ afterEach(() => {
 })
 
 describe('organization usage unknown billing reads', () => {
+  it('waits for the matching dashboard on entry and after switching organizations', async () => {
+    const root = await mountUsage({
+      orgId: 'org-b',
+      dashboardOrgId: 'org-a',
+      dashboard: [{ date: '2026-11-15', mau: 900000 }],
+    })
+    expect(mocks.calculateCreditCost).not.toHaveBeenCalled()
+    const main = useMainStore()
+    main.dashboard = [{ date: '2026-11-15', mau: 260000 }]
+    main.dashboardOrgId = 'org-b'
+    await flush()
+    expect(mocks.calculateCreditCost).toHaveBeenCalledWith(expect.objectContaining({ org_id: 'org-b', mau: 10000 }))
+    expect(root.textContent).toContain('260,000')
+
+    currentOrganization.value = { ...currentOrganization.value!, gid: 'org-c' }
+    await flush()
+    expect(root.textContent).not.toContain('260,000')
+    expect(mocks.calculateCreditCost).toHaveBeenCalledOnce()
+    main.dashboardOrgId = 'org-c'
+    main.dashboard = [{ date: '2026-11-15', mau: 275000 }]
+    await flush()
+    expect(mocks.calculateCreditCost).toHaveBeenLastCalledWith(expect.objectContaining({ org_id: 'org-c', mau: 25000 }))
+    expect(root.textContent).toContain('275,000')
+  })
+
   it('starts independent reads while the plan catalog is pending and waits to estimate overage', async () => {
     mocks.getPlans.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(PLANS), 100)))
     const orgId = 'org-overlap'

@@ -24,7 +24,8 @@ vi.mock('../src/components/lazyDatePicker', () => ({
 it('preserves external focus when the inline calendar loads after keyboard navigation', async () => {
   const host = document.createElement('div')
   const outside = document.createElement('button')
-  document.body.append(host, outside)
+  document.body.appendChild(host)
+  document.body.appendChild(outside)
   const app = createApp(DateRangePicker)
   app.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }))
   try {
