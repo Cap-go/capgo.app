@@ -8,12 +8,14 @@ import DataTable from '../src/components/DataTable.vue'
 import { useOrganizationStore } from '~/stores/organization'
 import Members from '../src/pages/settings/organization/Members.vue'
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn(), sso: vi.fn() }))
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), sso: vi.fn(), open: vi.fn(), permission: vi.fn(), error: vi.fn() }))
 vi.mock('vue-router', () => ({ useRouter: () => ({}), useRoute: () => ({}) }))
 vi.mock('~/services/console', () => ({ useConsole: () => ({ rpc: mocks.rpc }) }))
 vi.mock('~/services/runtimeConfig', () => ({ getRuntimeConfig: () => ({ captchaKey: '' }) }))
-vi.mock('~/services/permissions', () => ({ checkPermissions: async () => false }))
-vi.mock('~/services/ssoManaged', () => ({ fetchSsoManagedAccess: mocks.sso }))
+vi.mock('~/services/permissions', () => ({ checkPermissions: mocks.permission }))
+vi.mock('~/services/capgoApi', () => ({ invokeCapgoApi: mocks.sso }))
+vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({ openDialog: mocks.open, onDialogDismiss: async () => true }) }))
+vi.mock('vue-sonner', () => ({ toast: { error: mocks.error } }))
 vi.mock('~/services/storage', () => ({ getImmediateImageUrl: () => '' }))
 vi.mock('~/stores/main', () => ({ useMainStore: () => ({ user: { id: 'viewer' } }) }))
 vi.mock('~/stores/organization', () => ({
@@ -31,7 +33,7 @@ async function withMembers(check: (host: HTMLElement) => Promise<void>) {
   vi.stubGlobal('useDisplayStore', () => ({}))
   const rows = ['first', 'second'].map(user => ({ user_id: user, email: `${user}@example.com`, role_name: 'org_member' }))
   mocks.rpc.mockResolvedValue({ data: rows })
-  mocks.sso.mockResolvedValue(new Map())
+  mocks.sso.mockResolvedValue({ data: { users: {} } })
   const app = createApp(Members)
   app.use(createPinia())
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
@@ -45,6 +47,7 @@ async function withMembers(check: (host: HTMLElement) => Promise<void>) {
   finally {
     app.unmount()
     vi.useRealTimers()
+    mocks.permission.mockReset()
     vi.unstubAllGlobals()
   }
 }
@@ -85,5 +88,49 @@ it('discards a late refresh after switching organizations and returning', async 
     finish()
     await vi.advanceTimersByTimeAsync(1)
     expect(host.querySelectorAll('tbody tr')).toHaveLength(2)
+  })
+})
+
+it('checks current SSO ownership before opening editors and allows retry after a failed lookup', async () => {
+  mocks.permission.mockImplementation((key: string) => key === 'org.update_user_roles')
+  await withMembers(async (host) => {
+    const [role, access] = host.querySelectorAll<HTMLButtonElement>('tbody tr:first-child button')
+    mocks.sso.mockResolvedValueOnce({ error: new Error('offline') })
+    access!.click()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.error).toHaveBeenCalledOnce()
+    expect(mocks.open).not.toHaveBeenCalled()
+
+    mocks.sso.mockResolvedValueOnce({ data: { users: { first: { app_ids: [], group_ids: [] } } } })
+    role!.click()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(role!.disabled).toBe(true)
+    expect(mocks.open).not.toHaveBeenCalled()
+
+    host.querySelector<HTMLButtonElement>('tbody tr:nth-child(2) button')!.click()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.open).toHaveBeenCalledOnce()
+    expect(mocks.rpc).toHaveBeenCalledTimes(1)
+  })
+})
+
+it('ignores a pending editor lookup after switching organizations and returning', async () => {
+  mocks.permission.mockImplementation((key: string) => key === 'org.update_user_roles')
+  await withMembers(async (host) => {
+    const store = useOrganizationStore()
+    let finish!: () => void
+    mocks.sso.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ data: { users: {} } })
+    }))
+    host.querySelector<HTMLButtonElement>('tbody tr:first-child button')!.click()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.sso).toHaveBeenCalledTimes(2)
+    store.currentOrganization!.gid = 'other'
+    await vi.advanceTimersByTimeAsync(1)
+    store.currentOrganization!.gid = 'example'
+    await vi.advanceTimersByTimeAsync(1)
+    finish()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.open).not.toHaveBeenCalled()
   })
 })
