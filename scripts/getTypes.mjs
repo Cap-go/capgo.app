@@ -21,12 +21,15 @@ async function getTypeGenTarget() {
   if (branch === 'local')
     return ['--local']
 
+  // Production has no Supabase URL: its types come from TYPES_DB_URL or an explicit project ref.
   let hostname = ''
-  try {
-    hostname = new URL(configuredUrl).hostname
-  }
-  catch {
-    throw new Error(`Invalid Supabase URL: ${configuredUrl}`)
+  if (configuredUrl) {
+    try {
+      hostname = new URL(configuredUrl).hostname
+    }
+    catch {
+      throw new Error(`Invalid Supabase URL: ${configuredUrl}`)
+    }
   }
 
   if (['localhost', '127.0.0.1'].includes(hostname))
@@ -44,7 +47,7 @@ async function getTypeGenTarget() {
     return [`--project-id=${hostname.split('.')[0]}`]
 
   throw new Error(
-    `Unable to resolve Supabase project ref from ${configuredUrl}. Set SUPABASE_PROJECT_REF (or SUPABASE_PROJECT_ID) in the environment.`,
+    `Unable to resolve Supabase project ref from ${configuredUrl || 'an empty Supabase URL'}. Set TYPES_DB_URL, or SUPABASE_PROJECT_REF (or SUPABASE_PROJECT_ID), in the environment.`,
   )
 }
 

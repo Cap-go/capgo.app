@@ -46,6 +46,28 @@ live and only set the rule's name and expression. A new snippet without a
 catalog rule, or a live snippet missing from the catalog, still stops the
 deployment before any write.
 
+## `sb.capgo.app` never reaches Supabase
+
+`sb.capgo.app` was the hosted Supabase project's address. Nothing in Capgo Cloud
+uses that project any more, and the project can be deleted: the
+`legacy_cli_manifest_warning` rule selects every request on the host
+(`http.host eq "sb.capgo.app"`), and the snippet either answers it or sends it to
+our Workers. Nothing falls through to the Supabase origin:
+
+- `/functions/v1/*` goes to the Workers (below), for released CLIs, old plugin
+  clients and legacy trigger callers.
+- `/rest/v1/*` from CLIs older than 8.90.1 goes to the API; every other PostgREST
+  call, secret key included, gets a 403 (below).
+- `/auth/v1/*` goes to our GoTrue through the API auth relay. GoTrue's public URL
+  (`API_EXTERNAL_URL`) is still `https://sb.capgo.app/auth/v1`, because the SAML
+  entity ID and ACS URL in our SSO customers' IdPs use it
+  (`docs/gotrue-cloudflare.md`).
+- Anything else (`/storage/v1`, `/realtime/v1`, `/`, ...) gets a JSON 404 telling
+  the user to upgrade the CLI.
+
+The DNS record only has to stay proxied: no request is sent to its origin, so it
+can point at a dummy origin once the Supabase project is gone.
+
 ## Edge Functions redirected to Cloudflare Workers
 
 Capgo Cloud no longer deploys Supabase Edge Functions. On `sb.capgo.app`,
@@ -93,11 +115,10 @@ Repeat both checks above before declaring recovery complete.
 
 ## PostgREST is closed to the public
 
-Hosted PostgREST answers only our own services, which call it with the secret
-key (`service_role`). Two layers enforce it:
+No Capgo service calls hosted PostgREST any more. Two layers close it:
 
 - On `sb.capgo.app`, `legacy_cli_manifest_warning` takes every `/rest/v1/*`
-  request. Calls with an `sb_secret_` key pass to Supabase. CLIs older than
+  request; none reaches Supabase, whatever the key. CLIs older than
   8.90.1 call PostgREST with supabase-js; their calls (the tables and RPCs in
   `supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`, with a Capgo
   API key in `capgkey` and no separate user bearer) go to
@@ -120,23 +141,18 @@ The API route turns each PostgREST request into a console query, runs it as
 and answers in the PostgREST wire format. The allowlist is every
 `.from()` / `.rpc()` of the published CLIs 8.42.3 to 8.90.0;
 `tests/legacy-cli-rest.unit.test.ts` checks that the snippet source lists the
-same names, and its snippet tests cover the routing gate (secret key passes,
-allowlisted calls with `capgkey` go to the API, everything else gets the 403).
+same names, and its snippet tests cover the routing gate (allowlisted calls
+with `capgkey` go to the API, everything else, secret key included, gets the 403).
 `tests/cli-compat.test.ts` runs `MIN_CLI_VERSION` through a local proxy that
 sends every `/rest/v1/*` call straight to the API route. That proxy does not
 apply the snippet's header or allowlist checks: it proves the published CLI
 works against the API route, not the production routing gate.
 
-If an internal caller turns out to use a public key, give it the secret key
-(`sb_secret_...`, in both `apikey` and the bearer): that passes both layers. The
-two layers fail separately, so recovery differs:
-
-- Raw Supabase host: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`
-  reopens PostgREST there until `scripts/close-public-postgrest.sh` is run again.
-- `sb.capgo.app`: the snippet answers 403 before Supabase sees the request, so
-  the database rollback does not help. Move the caller to the secret key, or to
-  the raw host while the database layer is rolled back; never widen the
-  snippet to pass public keys.
+The raw host's layer can be reopened with
+`ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`
+until `scripts/close-public-postgrest.sh` is run again. `sb.capgo.app` has no
+such switch: the snippet answers before Supabase could see the request, and it
+must never pass anything to Supabase again.
 
 ## Files edge cache
 
