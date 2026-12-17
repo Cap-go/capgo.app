@@ -101,7 +101,10 @@ const canManage = computedAsync(async () => {
 }, false, { evaluating: isPermissionLoading })
 
 const isLoading = ref(false)
-const isSubmitting = ref(false)
+// Save and member changes keep separate busy flags, so one finishing never
+// re-enables the other's controls while it is still running.
+const isSaving = ref(false)
+const isUpdatingMembers = ref(false)
 const showAppDropdown = ref(false)
 let loadGeneration = 0
 
@@ -510,7 +513,7 @@ function onAppRoleChange(appId: string, event: Event) {
 }
 
 async function createGroup() {
-  if (isSubmitting.value)
+  if (isSaving.value)
     return
   if (!editName.value.trim()) {
     toast.error(t('please-enter-group-name'))
@@ -527,7 +530,7 @@ async function createGroup() {
   const orgRoleName = selectedOrgRole.value
   const pendingApps = { ...pendingAppBindings.value }
 
-  isSubmitting.value = true
+  isSaving.value = true
   try {
     const { data, error } = await capgo
       .from('groups')
@@ -568,7 +571,7 @@ async function createGroup() {
     return
   }
   finally {
-    isSubmitting.value = false
+    isSaving.value = false
   }
 
   toast.success(t('group-created'))
@@ -584,7 +587,7 @@ async function createGroup() {
 }
 
 async function saveGroup() {
-  if (isSubmitting.value)
+  if (isSaving.value)
     return
   if (!group.value || !editName.value.trim()) {
     toast.error(t('please-enter-group-name'))
@@ -601,7 +604,7 @@ async function saveGroup() {
   const orgRoleName = selectedOrgRole.value
   const pendingApps = { ...pendingAppBindings.value }
 
-  isSubmitting.value = true
+  isSaving.value = true
   try {
     // Save group info
     const { error: groupError } = await capgo
@@ -628,13 +631,18 @@ async function saveGroup() {
   }
   catch (error) {
     console.error('Error saving group:', error)
-    toast.error(t('error-updating-group'))
-    // Show what the other operator saved, keeping this operator's selections.
-    if (error instanceof RoleBindingConflictError)
-      await reconcileRoleBindings(target, true).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
+    if (error instanceof RoleBindingConflictError) {
+      // Another operator changed these bindings. The form is reset to what the
+      // server holds now, so a retry never treats their new grants as removals.
+      toast.error(t('group-bindings-changed-refreshed'))
+      await reconcileRoleBindings(target, false).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
+    }
+    else {
+      toast.error(t('error-updating-group'))
+    }
   }
   finally {
-    isSubmitting.value = false
+    isSaving.value = false
   }
 }
 
@@ -776,12 +784,14 @@ function openAddMembersModal() {
 }
 
 async function addSelectedMembersToGroup() {
+  if (isUpdatingMembers.value)
+    return false
   if (selectedMemberIds.value.length === 0) {
     toast.error(t('please-select-member'))
     return false
   }
 
-  isSubmitting.value = true
+  isUpdatingMembers.value = true
   try {
     const rows = selectedMemberIds.value.map((userId: string) => ({
       group_id: group.value!.id,
@@ -808,12 +818,14 @@ async function addSelectedMembersToGroup() {
     return false
   }
   finally {
-    isSubmitting.value = false
+    isUpdatingMembers.value = false
   }
 }
 
 async function removeMemberFromGroup(userId: string) {
-  isSubmitting.value = true
+  if (isUpdatingMembers.value)
+    return
+  isUpdatingMembers.value = true
   try {
     const { error } = await capgo
       .from('group_members')
@@ -832,7 +844,7 @@ async function removeMemberFromGroup(userId: string) {
     toast.error(t('cannot-delete-member'))
   }
   finally {
-    isSubmitting.value = false
+    isUpdatingMembers.value = false
   }
 }
 </script>
@@ -894,7 +906,7 @@ async function removeMemberFromGroup(userId: string) {
                   class="w-full d-input d-input-bordered"
                   :placeholder="t('group-name')"
                   :aria-label="t('name')"
-                  :disabled="isSubmitting"
+                  :disabled="isSaving"
                 >
               </div>
               <div>
@@ -908,7 +920,7 @@ async function removeMemberFromGroup(userId: string) {
                   class="w-full d-input d-input-bordered"
                   :placeholder="t('description')"
                   :aria-label="t('description')"
-                  :disabled="isSubmitting"
+                  :disabled="isSaving"
                 >
               </div>
             </div>
@@ -930,7 +942,7 @@ async function removeMemberFromGroup(userId: string) {
                   class="d-radio d-radio-primary d-radio-sm"
                   name="org-role"
                   value=""
-                  :disabled="isSubmitting"
+                  :disabled="isSaving"
                 >
                 <span class="text-sm text-slate-600 dark:text-slate-400">{{ t('none') }}</span>
               </label>
@@ -951,7 +963,7 @@ async function removeMemberFromGroup(userId: string) {
                     class="d-radio d-radio-primary d-radio-sm"
                     name="org-role"
                     :value="role.name"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                   >
                   <span class="text-sm font-medium dark:text-white text-slate-800">{{ role.description }}</span>
                 </label>
@@ -989,7 +1001,7 @@ async function removeMemberFromGroup(userId: string) {
                   <button
                     type="button"
                     class="d-btn d-btn-sm d-btn-outline gap-2"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                     @click="showAppDropdown = !showAppDropdown"
                   >
                     <IconPlus class="w-4 h-4" />
@@ -1013,7 +1025,7 @@ async function removeMemberFromGroup(userId: string) {
                         type="checkbox"
                         class="d-checkbox d-checkbox-sm d-checkbox-primary"
                         :checked="app.id in pendingAppBindings"
-                        :disabled="isSubmitting"
+                        :disabled="isSaving"
                         @change="toggleApp(app.id)"
                       >
                       <div>
@@ -1049,7 +1061,7 @@ async function removeMemberFromGroup(userId: string) {
                     class="d-select d-select-sm d-select-bordered"
                     :value="pendingAppBindings[appId] || ''"
                     :aria-label="t('select-role')"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                     @change="onAppRoleChange(appId, $event)"
                   >
                     <option value="">
@@ -1070,7 +1082,7 @@ async function removeMemberFromGroup(userId: string) {
                   <button
                     type="button"
                     class="d-btn d-btn-xs d-btn-ghost text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 shrink-0"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                     @click="toggleApp(appId)"
                   >
                     <IconTrash class="w-4 h-4" />
@@ -1102,10 +1114,10 @@ async function removeMemberFromGroup(userId: string) {
             <button
               type="button"
               class="d-btn d-btn-primary"
-              :disabled="isSubmitting || !editName.trim()"
+              :disabled="isSaving || !editName.trim()"
               @click="isCreateMode ? createGroup() : saveGroup()"
             >
-              <Spinner v-if="isSubmitting" inline class="size-4" />
+              <Spinner v-if="isSaving" inline class="size-4" />
               {{ isCreateMode ? t('create') : t('save') }}
             </button>
           </div>

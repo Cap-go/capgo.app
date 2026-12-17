@@ -1252,14 +1252,21 @@ RESET ROLE;
 SELECT
     is(
         (
-            SELECT count(*)::integer
+            SELECT
+                count(*)::text || ':' || count(*) FILTER (
+                    WHERE role_bindings.app_id = ctx.app_uuid
+                        AND roles.name = 'test_containment_app_transfer'
+                )::text
             FROM public.role_bindings
-            WHERE principal_type = public.rbac_principal_group()
-                AND principal_id = '3f5a6b7c-4d8e-4f9a-8b1c-2d3e4f5a6b7c'::uuid
-                AND scope_type = public.rbac_scope_app()
+            JOIN public.roles ON roles.id = role_bindings.role_id
+            CROSS JOIN containment_ctx AS ctx
+            WHERE role_bindings.principal_type = public.rbac_principal_group()
+                AND role_bindings.principal_id
+                = '3f5a6b7c-4d8e-4f9a-8b1c-2d3e4f5a6b7c'::uuid
+                AND role_bindings.scope_type = public.rbac_scope_app()
         ),
-        1,
-        'only the app A binding was written'
+        '1:1',
+        'only the app A binding was written, with the app.transfer role'
     );
 
 

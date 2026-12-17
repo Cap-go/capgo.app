@@ -2091,6 +2091,7 @@
   "error-syncing-app-bindings": "Group created but app role assignments failed",
   "error-update-channel": "Cannot update channel",
   "error-updating-group": "Error updating group",
+  "group-bindings-changed-refreshed": "This group's roles were changed by someone else. They have been refreshed: review them before saving again.",
   "error-updating-api-key": "Error updating API key",
   "event": "Event",
   "events": "Events",

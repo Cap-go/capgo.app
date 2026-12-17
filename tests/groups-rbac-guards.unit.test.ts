@@ -263,6 +263,65 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     expect(mocks.setGroupName).not.toHaveBeenCalledWith(groupAId, 'Stale Group A')
   })
 
+  it('resets the form to refreshed server bindings when a Groups save hits a conflict', async () => {
+    const groupId = '11111111-1111-1111-1111-111111111111'
+    route.params = { id: groupId }
+    const roles = [
+      { id: 'r-admin', name: 'org_admin', scope_type: 'org', description: 'Admin', priority_rank: 80 },
+      { id: 'r-billing', name: 'org_billing_admin', scope_type: 'org', description: 'Billing', priority_rank: 60 },
+      { id: 'r-member', name: 'org_member', scope_type: 'org', description: 'Member', priority_rank: 40 },
+    ]
+    let bindingLoads = 0
+    const updates: Record<string, unknown>[] = []
+
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ filters, op }) => {
+      if (table === 'groups' && op === 'update')
+        return { data: null, error: null }
+      if (table === 'groups')
+        return { data: { id: groupId, org_id: 'org-1', name: 'Group A', description: null, created_at: '2026-06-01T00:00:00Z' }, error: null }
+      if (table === 'roles')
+        return { data: roles, error: null }
+      if (table === 'role_bindings' && op === 'update') {
+        updates.push({ ...filters })
+        // Another operator changed the binding first: the conditional update matches nothing.
+        return { data: [], error: null }
+      }
+      if (table === 'role_bindings') {
+        bindingLoads++
+        const role = bindingLoads === 1 ? roles[2] : roles[1]
+        return {
+          data: [{ id: 'b-org', principal_type: 'group', principal_id: groupId, scope_type: 'org', app_id: null, role_id: role.id, roles: { name: role.name } }],
+          error: null,
+        }
+      }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+
+    const checkedRole = () => document.querySelector<HTMLInputElement>('input[name="org-role"]:checked')?.value
+    expect(checkedRole()).toBe('org_member')
+
+    const adminRadio = document.querySelector<HTMLInputElement>('input[name="org-role"][value="org_admin"]')!
+    adminRadio.checked = true
+    adminRadio.dispatchEvent(new Event('change'))
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('button.d-btn-primary')!.click()
+    await settle()
+
+    expect(updates).toEqual([{ id: 'b-org', role_id: 'r-member' }])
+    expect(mocks.toastError).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(bindingLoads).toBe(2)
+    expect(checkedRole()).toBe('org_billing_admin')
+  })
+
   it('guards GroupsRbacManager against stale org fetches and concurrent deleteGroup clicks', async () => {
     let resolveOrg1Groups!: (value: { data: unknown, error: unknown }) => void
     mocks.from.mockImplementation((table: string) => makeChain(async ({ filters }) => {

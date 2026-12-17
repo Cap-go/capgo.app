@@ -815,7 +815,11 @@ DECLARE
   v_principal_type text;
   v_principal_id uuid;
 BEGIN
-  SELECT * INTO org FROM public.orgs WHERE public.orgs.id = invite_user_to_org_rbac.org_id;
+  -- FOR KEY SHARE keeps the organization row from being deleted before the
+  -- organization lock below is taken, so this lookup cannot deadlock with an
+  -- organization delete.
+  SELECT * INTO org FROM public.orgs WHERE public.orgs.id = invite_user_to_org_rbac.org_id
+  FOR KEY SHARE;
   IF org IS NULL THEN
     RETURN 'NO_ORG';
   END IF;
