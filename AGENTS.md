@@ -305,7 +305,7 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
   - `{ isOnprem: true }` (from `/stats`), or
   - a batch `/stats` answer (HTTP 200) whose every result is `on_premise_app`, with the worker's `Cache-Control`: stored as the single event 429, and served to later batches in the batch shape (200, one result per event).
     The snippet stores cached responses using the worker's `Cache-Control` TTL and serves them before routing.
-- **Edge provider infrastructure block (Cloudflare Snippet)**: a `429` + `{ error: 'provider_infrastructure_request_blocked' }` on `/stats` or `/channel_self` from a provider network (`PROVIDER_ASNS`) is stored per app and client IP for 10 minutes. This provider-block cache skips requests with an `Origin` header (browser/WebView callers): they are never looked up or stored here, so their provider-blocked repeats reach the worker (other edge caches, such as on-prem answers, still apply to them). A store is also skipped when the snippet has no subrequest budget left, so that repeat reaches the worker too.
+- `/updates` never exposes the provider block: a blocked provider-network check gets the same body as an up-to-date device (`no_new_version_available`), with no stats or device rows written. Keep it indistinguishable.
 - Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.usecapgo.com`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.
@@ -486,16 +486,13 @@ Before creating a new `.vue` component in `src/components/`, read
 
 ### Replica Data Contract (CRITICAL)
 
-When backend code uses the plugin read-path (`/updates`, `/stats`, `/channel_self`), it must only query what exists in the read replicas.
+When backend code uses the plugin read-path (`/updates`, `/stats`, `/channel_self`), it reads from PlanetScale's read replicas (physical replicas of the primary).
 
-- Logical replication replicates **table data**, not derived objects like **views** and **SQL functions**.
-- Treat the read replica (what you see in Google Cloud SQL) as the source of truth for what is queryable from plugin endpoints.
 - Do **not** query credits ledger tables/views from the replica (e.g. `usage_credit_*` / `usage_credit_balances`). If plugin logic needs a “has credits” signal, **materialize it into a replicated column/table** (example: an org-level boolean flag that is refreshed by primary-side jobs).
 - `/updates`, `/stats`, and `/channel_self` are extremely hot paths and can be called hundreds of times per second.
 - Those endpoints must not call the primary Supabase/Postgres database in-request or through `backgroundTask()` side effects unless there is no other practical option.
 - Background work is not an exception: do not enqueue primary-DB RPCs, writes, or lookups from these plugin endpoints just because the response is returned first.
 - If an unavoidable primary write remains for one of these endpoints, keep it minimal, document the reason inline, and treat it as an exception that requires extra review.
-
 
 ## CLI Minimum Version
 

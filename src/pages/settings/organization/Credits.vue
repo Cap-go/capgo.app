@@ -88,7 +88,7 @@ const creditQuote = ref<{ currency: string, unitPrice: number } | null>(null)
 const creditQuoteFailed = ref(false)
 const isStartingCheckout = ref(false)
 const showBuyCreditsModal = ref(false)
-const embeddedCheckout = ref<{ clientSecret: string, publishableKey: string, sessionId: string } | null>(null)
+const embeddedCheckout = ref<{ orgId: string, clientSecret: string, publishableKey: string, sessionId: string } | null>(null)
 const showCardModal = ref(false)
 const showTrialPlanOffer = ref(false)
 const isCompletingTopUp = ref(false)
@@ -433,15 +433,19 @@ function metricsWithData(day: DailyLedgerRow) {
  * the oldest (possibly partial) day is held back so every shown day is complete;
  * the next batch starts below the oldest kept row and fetches that day in full.
  */
-async function fetchLedgerBatch(orgId: string, before?: string) {
+async function fetchLedgerBatch(orgId: string, before?: UsageCreditLedgerRow) {
   let query = capgo
     .from('usage_credit_ledger')
     .select('*')
     .eq('org_id', orgId)
     .order('occurred_at', { ascending: false })
+    .order('id', { ascending: false })
     .limit(LEDGER_BATCH_ROWS + 1)
-  if (before)
-    query = query.lt('occurred_at', before)
+  if (before) {
+    // A single day can span batches with many identical timestamps.
+    const { occurred_at: timestamp, id } = before
+    query = query.or(`occurred_at.lt.${timestamp},and(occurred_at.eq.${timestamp},id.lt.${id})`)
+  }
   const { data, error } = await query
   if (error)
     return { rows: [] as UsageCreditLedgerRow[], hasMore: false, error }
@@ -455,58 +459,61 @@ async function fetchLedgerBatch(orgId: string, before?: string) {
   return { rows: completeDays.length ? completeDays : batch, hasMore: true, error: null }
 }
 
-async function loadTransactions() {
+let creditsScope = 0
+let ledgerGeneration = 0
+
+async function loadTransactions(before?: UsageCreditLedgerRow) {
   const orgId = currentOrganization.value?.gid
-  if (!orgId) {
-    transactions.value = []
-    hasMoreTransactions.value = false
+  if (!orgId || !hasReadBillingAccess.value)
     return
+
+  // A refresh supersedes both the previous list and any pending older page.
+  if (!before) {
+    ledgerGeneration++
+    isLoadingMoreTransactions.value = false
+    loadError.value = null
   }
-
-  isLoadingTransactions.value = true
-  loadError.value = null
-
-  const { rows, hasMore, error } = await fetchLedgerBatch(orgId)
-
-  if (error) {
-    console.error('Failed to load usage credit ledger entries', error)
-    loadError.value = error.message
-    transactions.value = []
-    hasMoreTransactions.value = false
-  }
-  else {
-    transactions.value = rows
+  const generation = ledgerGeneration
+  const isCurrent = () => generation === ledgerGeneration && currentOrganization.value?.gid === orgId
+  const loading = before ? isLoadingMoreTransactions : isLoadingTransactions
+  loading.value = true
+  try {
+    const { rows, hasMore, error } = await fetchLedgerBatch(orgId, before)
+    if (!isCurrent())
+      return
+    if (error) {
+      console.error('Failed to load usage credit ledger entries', error)
+      if (before) {
+        toast.error(error.message)
+        return
+      }
+      loadError.value = error.message
+    }
+    transactions.value = before ? [...transactions.value, ...rows] : rows
     hasMoreTransactions.value = hasMore
-    currentPage.value = 1
+    currentPage.value = before ? Math.min(totalPages.value, currentPage.value + 1) : 1
   }
-
-  isLoadingTransactions.value = false
-}
-
-async function loadMoreTransactions() {
-  const orgId = currentOrganization.value?.gid
-  const oldest = transactions.value[transactions.value.length - 1]?.occurred_at
-  if (!orgId || !oldest || isLoadingMoreTransactions.value)
-    return
-  isLoadingMoreTransactions.value = true
-  const { rows, hasMore, error } = await fetchLedgerBatch(orgId, oldest)
-  isLoadingMoreTransactions.value = false
-  if (error) {
-    console.error('Failed to load older usage credit ledger entries', error)
-    toast.error(error.message)
-    return
+  finally {
+    if (isCurrent())
+      loading.value = false
   }
-  transactions.value = [...transactions.value, ...rows]
-  hasMoreTransactions.value = hasMore
 }
 
 async function goToNextLedgerPage() {
-  if (currentPage.value >= totalPages.value && hasMoreTransactions.value)
-    await loadMoreTransactions()
-  currentPage.value = Math.min(totalPages.value, currentPage.value + 1)
+  if (isLoadingTransactions.value || isLoadingMoreTransactions.value)
+    return
+  if (currentPage.value < totalPages.value) {
+    currentPage.value++
+    return
+  }
+  const oldest = transactions.value.at(-1)
+  if (hasMoreTransactions.value && oldest)
+    await loadTransactions(oldest)
 }
 
+let quoteRequest = 0
 async function loadCreditQuote() {
+  const request = ++quoteRequest
   const orgId = currentOrganization.value?.gid
   creditQuote.value = null
   creditQuoteFailed.value = false
@@ -514,17 +521,21 @@ async function loadCreditQuote() {
     return
   try {
     const quote = await getCreditQuote(orgId)
-    if (currentOrganization.value?.gid === orgId)
+    if (request === quoteRequest && currentOrganization.value?.gid === orgId)
       creditQuote.value = quote
   }
   catch {
-    if (currentOrganization.value?.gid === orgId)
+    if (request === quoteRequest && currentOrganization.value?.gid === orgId)
       creditQuoteFailed.value = true
   }
 }
 
 async function loadPricingSteps() {
-  pricingSteps.value = await getCreditPricingSteps(currentOrganization.value?.gid)
+  const scope = creditsScope
+  const orgId = currentOrganization.value?.gid
+  const steps = await getCreditPricingSteps(orgId)
+  if (scope === creditsScope && currentOrganization.value?.gid === orgId)
+    pricingSteps.value = steps
 }
 
 function applyAutoTopUpSettings(settings: { enabled?: boolean | null, threshold?: number | null, hasPaymentMethod?: boolean | null, monthlyLimit?: number | null, monthlyTotal?: number | null }) {
@@ -688,7 +699,8 @@ async function openCardForm() {
   const orgId = currentOrganization.value?.gid
   if (!orgId)
     return
-  if (!(await ensureUpdateBillingAccess()))
+  const scope = creditsScope
+  if (!(await ensureUpdateBillingAccess(orgId)) || scope !== creditsScope || currentOrganization.value?.gid !== orgId)
     return
   showCardModal.value = true
 }
@@ -704,23 +716,17 @@ async function onCardSaved() {
 async function onCreditCheckoutComplete() {
   const session = embeddedCheckout.value
   embeddedCheckout.value = null
-  if (!session)
+  if (!session || session.orgId !== currentOrganization.value?.gid)
     return
   await router.replace({ query: { ...route.query, creditCheckout: 'success', session_id: session.sessionId } })
-  await handleCreditCheckoutReturn()
+  await handleCreditCheckoutReturn(session.orgId)
 }
 
 // Page view requires org.read_billing; buy/checkout still requires org.update_billing.
-async function ensureReadBillingAccess(expectedOrgId?: string) {
-  const orgId = expectedOrgId ?? currentOrganization.value?.gid
-  // Hide previous org data immediately while the async permission check runs.
-  hasReadBillingAccess.value = false
-  if (!orgId)
-    return false
-
+async function ensureReadBillingAccess(orgId: string, scope: number) {
   const allowed = await checkPermissions('org.read_billing', { orgId })
-  // Ignore stale results if the user switched orgs mid-check.
-  if (currentOrganization.value?.gid !== orgId)
+  // Ignore stale results even after switching away and back.
+  if (scope !== creditsScope || currentOrganization.value?.gid !== orgId)
     return false
 
   if (allowed) {
@@ -750,10 +756,12 @@ function onEscapeDismiss(event: KeyboardEvent) {
   dismissUpdateBillingModal()
 }
 
-async function ensureUpdateBillingAccess() {
-  const orgId = currentOrganization.value?.gid
+async function ensureUpdateBillingAccess(orgId = currentOrganization.value?.gid) {
+  const scope = creditsScope
   if (orgId && await checkPermissions('org.update_billing', { orgId }))
     return true
+  if (scope !== creditsScope || orgId !== currentOrganization.value?.gid)
+    return false
   updateBillingFocusEl = document.activeElement instanceof HTMLElement
     ? document.activeElement
     : null
@@ -770,26 +778,31 @@ async function handleBuyCredits() {
     toast.error(t('credits-top-up-quantity-invalid'))
     return
   }
+  const orgId = currentOrganization.value?.gid
+  const scope = creditsScope
+  const isCurrent = () => scope === creditsScope && currentOrganization.value?.gid === orgId
   isStartingCheckout.value = true
   try {
-    if (!(await ensureUpdateBillingAccess()))
-      return
-    const orgId = currentOrganization.value?.gid
-    if (!orgId)
+    if (!orgId || !(await ensureUpdateBillingAccess(orgId)) || !isCurrent())
       return
     const session = await startCreditTopUp(orgId, quantity)
+    if (!isCurrent())
+      return
     showBuyCreditsModal.value = false
     if (session.kind === 'embedded')
-      embeddedCheckout.value = session
+      embeddedCheckout.value = { ...session, orgId }
     else if (session.kind === 'hosted')
       globalThis.location.href = session.url
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('Failed to initiate credit checkout', error)
     toast.error(t('billing-checkout-error'))
   }
   finally {
-    isStartingCheckout.value = false
+    if (isCurrent())
+      isStartingCheckout.value = false
   }
 }
 
@@ -801,7 +814,7 @@ function handleCreditPricingToggle(event: Event) {
   isCreditPricingOpen.value = (event.currentTarget as HTMLDetailsElement).open
 }
 
-async function handleCreditCheckoutReturn() {
+async function handleCreditCheckoutReturn(orgId: string) {
   if (isCompletingTopUp.value)
     return
   const checkoutStatusRaw = route.query.creditCheckout
@@ -810,8 +823,8 @@ async function handleCreditCheckoutReturn() {
     return
   }
 
-  const newQuery = { ...route.query }
   if (checkoutStatus !== 'success') {
+    const newQuery = { ...route.query }
     delete newQuery.creditCheckout
     delete newQuery.session_id
     await router.replace({ query: newQuery })
@@ -823,26 +836,26 @@ async function handleCreditCheckoutReturn() {
   const sessionId = typeof sessionIdParam === 'string'
     ? (sessionIdParam.match(/^cs_[\w-]+/)?.[0] ?? null)
     : null
-  if (!currentOrganization.value?.gid)
-    return
-
-  // Lock before any await so mount + org-switch cannot double-complete the same session.
+  // Keep the permission check and checkout on the same organization across switches.
+  const scope = creditsScope
+  const isCurrent = () => scope === creditsScope && currentOrganization.value?.gid === orgId
   isCompletingTopUp.value = true
   try {
-    // Completing a Stripe top-up is a billing mutation; require update access.
-    if (!(await ensureUpdateBillingAccess())) {
-      delete newQuery.creditCheckout
-      delete newQuery.session_id
-      await router.replace({ query: newQuery })
+    if (!(await ensureUpdateBillingAccess(orgId)))
       return
-    }
 
-    await completeCreditTopUp(currentOrganization.value.gid, sessionId)
-    toast.success(t('credits-top-up-success'))
-    const orgId = currentOrganization.value?.gid
+    try {
+      await completeCreditTopUp(orgId, sessionId)
+    }
+    catch (error) {
+      if (isCurrent())
+        toast.error('Cannot finalize credit checkout')
+      throw error
+    }
+    if (isCurrent())
+      toast.success(t('credits-top-up-success'))
+    // The store preserves the current selection even if it changed during checkout.
     await organizationStore.fetchOrganizations()
-    if (orgId)
-      organizationStore.setCurrentOrganization(orgId)
     // Do not load the ledger here: callers with org.update_billing but without
     // org.read_billing must still finalize checkout, then the read gate loads
     // transactions only when allowed.
@@ -851,10 +864,17 @@ async function handleCreditCheckoutReturn() {
     console.error('Failed to finalize credit top-up', error)
   }
   finally {
-    isCompletingTopUp.value = false
-    delete newQuery.creditCheckout
-    delete newQuery.session_id
-    await router.replace({ query: newQuery })
+    try {
+      if (route.query.session_id === sessionIdRaw && route.query.creditCheckout === checkoutStatusRaw) {
+        const query = { ...route.query }
+        delete query.creditCheckout
+        delete query.session_id
+        await router.replace({ query })
+      }
+    }
+    finally {
+      isCompletingTopUp.value = false
+    }
   }
 }
 
@@ -878,13 +898,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onEscapeDismiss)
   window.addEventListener('focus', onWindowFocus)
   displayStore.NavTitle = t('credits')
-  await organizationStore.awaitInitialLoad()
-  // Finalize Stripe return before the read gate so update-billing holders can
-  // complete a top-up even when they temporarily lack org.read_billing.
-  await handleCreditCheckoutReturn()
-  if (!(await ensureReadBillingAccess()))
-    return
-  await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])
+  watch(() => currentOrganization.value?.gid, loadCredits, { immediate: true })
 })
 
 onUnmounted(() => {
@@ -892,17 +906,40 @@ onUnmounted(() => {
   window.removeEventListener('focus', onWindowFocus)
 })
 
-watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined, oldOrgId: string | undefined) => {
-  if (isMobile)
+async function loadCredits(newOrgId?: string) {
+  const scope = ++creditsScope
+  quoteRequest++
+  creditQuote.value = null
+  creditQuoteFailed.value = false
+  // Checkout sessions and open forms belong only to the selection that opened them.
+  embeddedCheckout.value = null
+  isStartingCheckout.value = false
+  showBuyCreditsModal.value = false
+  topUpQuantityInput.value = String(DEFAULT_TOP_UP_QUANTITY)
+  showCardModal.value = false
+  showTrialPlanOffer.value = false
+  showAdminModal.value = false
+  updateBillingFocusEl = null
+  ledgerGeneration++
+  hasReadBillingAccess.value = false
+  transactions.value = []
+  pricingSteps.value = []
+  currentPage.value = 1
+  hasMoreTransactions.value = false
+  isLoadingTransactions.value = false
+  isLoadingMoreTransactions.value = false
+  loadError.value = null
+  if (!newOrgId)
     return
-
-  if (!newOrgId || newOrgId === oldOrgId)
+  // Finalize Stripe return before the read gate so update-billing holders can
+  // complete a top-up even when they temporarily lack org.read_billing.
+  await handleCreditCheckoutReturn(newOrgId)
+  if (scope !== creditsScope || currentOrganization.value?.gid !== newOrgId)
     return
-  await handleCreditCheckoutReturn()
-  if (!(await ensureReadBillingAccess(newOrgId)))
+  if (!(await ensureReadBillingAccess(newOrgId, scope)) || scope !== creditsScope)
     return
   await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])
-})
+}
 </script>
 
 <template>

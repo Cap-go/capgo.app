@@ -297,13 +297,15 @@ function getPaidAtUpdate(
   return eventOccurredAtIso
 }
 
+type NullableTimestamp = string | Date | null | undefined
+
 /**
  * paid_at moves from null to a value at most once per org. Decided under the
  * stripe_info row lock, so concurrent webhooks and Stripe retries report the
  * first payment once.
  */
 function resolveFirstPaidAt(
-  lockedPaidAt: string | Date | null | undefined,
+  lockedPaidAt: NullableTimestamp,
   nextPaidAt: string | null | undefined,
 ): string | null {
   if (lockedPaidAt || !nextPaidAt)
@@ -387,7 +389,7 @@ function decideInvoicePayment(
 
 function toStripeInfoUpdate(data: StripeData['data']): StripeInfoUpdate {
   const updateData = Object.fromEntries(
-    Object.entries(data).filter(([_, value]) => value !== undefined),
+    Object.entries(data).filter(([, value]) => value !== undefined),
   ) as StripeInfoUpdate
   if (data.status === 'past_due')
     updateData.status = 'succeeded'
@@ -396,7 +398,7 @@ function toStripeInfoUpdate(data: StripeData['data']): StripeInfoUpdate {
 
 function compactMetadata(metadata: Record<string, string | undefined>) {
   return Object.fromEntries(
-    Object.entries(metadata).filter(([_, value]) => value !== undefined),
+    Object.entries(metadata).filter(([, value]) => value !== undefined),
   ) as Record<string, string>
 }
 
@@ -425,23 +427,105 @@ export function shouldRecomputePlanStatusAfterStripeSubscriptionChange(
   return productChanged || priceChanged
 }
 
+type PriorStripeInfoForPlanRefresh = {
+  [K in 'product_id' | 'price_id' | 'status' | 'subscription_id' | 'subscription_anchor_start' | 'subscription_anchor_end' | 'extra_mau' | 'past_due_at']?: StripeInfoRow[K] | null
+}
+
+const NON_REFRESHABLE_SUBSCRIPTION_STATUSES = new Set<StripeWebhookStatus>([
+  'created',
+  'past_due',
+  'failed',
+  'canceled',
+  'deleted',
+])
+
+function parseTimestampMs(value: NullableTimestamp): number | null {
+  if (value instanceof Date)
+    return Number.isFinite(value.getTime()) ? value.getTime() : null
+  if (typeof value !== 'string' || !value.trim())
+    return null
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function isSameTimestamp(a: NullableTimestamp, b: NullableTimestamp): boolean {
+  const parsedA = parseTimestampMs(a)
+  const parsedB = parseTimestampMs(b)
+  if (parsedA !== null && parsedB !== null)
+    return parsedA === parsedB
+  return (a ?? null) === (b ?? null)
+}
+
+function isNonRefreshableSubscriptionStatus(
+  nextStatus: StripeWebhookStatus | null,
+  priorStripeInfo: PriorStripeInfoForPlanRefresh | null | undefined,
+  originalStatus: StripeWebhookStatus | null | undefined,
+): boolean {
+  if (originalStatus === 'past_due')
+    return true
+  if (nextStatus !== null && NON_REFRESHABLE_SUBSCRIPTION_STATUSES.has(nextStatus))
+    return true
+  return nextStatus === 'updated'
+    && priorStripeInfo?.status !== undefined
+    && priorStripeInfo.status !== 'succeeded'
+}
+
+function hasTruthyValueChanged<T>(nextValue: T | null | undefined, priorValue: T | null | undefined): boolean {
+  return Boolean(nextValue && priorValue !== undefined && priorValue !== nextValue)
+}
+
+function hasTimestampChanged(nextValue: NullableTimestamp, priorValue: NullableTimestamp): boolean {
+  return Boolean(nextValue && priorValue !== undefined && !isSameTimestamp(nextValue, priorValue))
+}
+
+function hasStoredBillingFieldChanged(
+  nextData: Pick<StripeData['data'], 'product_id' | 'price_id' | 'status' | 'subscription_id' | 'subscription_anchor_start' | 'subscription_anchor_end' | 'extra_mau'>,
+  priorStripeInfo: PriorStripeInfoForPlanRefresh,
+): boolean {
+  if (
+    hasTruthyValueChanged(nextData.product_id, priorStripeInfo.product_id)
+    || hasTruthyValueChanged(nextData.price_id, priorStripeInfo.price_id)
+    || hasTruthyValueChanged(nextData.subscription_id, priorStripeInfo.subscription_id)
+  ) {
+    return true
+  }
+
+  const statusBecameSucceeded = nextData.status === 'succeeded'
+    && priorStripeInfo.status !== undefined
+    && priorStripeInfo.status !== 'succeeded'
+  const recoveredFromPastDue = nextData.status === 'succeeded'
+    && Boolean(priorStripeInfo.past_due_at)
+  const extraMauChanged = nextData.extra_mau !== undefined
+    && priorStripeInfo.extra_mau !== undefined
+    && Number(priorStripeInfo.extra_mau ?? 0) !== Number(nextData.extra_mau ?? 0)
+
+  return statusBecameSucceeded
+    || recoveredFromPastDue
+    || hasTimestampChanged(nextData.subscription_anchor_start, priorStripeInfo.subscription_anchor_start)
+    || hasTimestampChanged(nextData.subscription_anchor_end, priorStripeInfo.subscription_anchor_end)
+    || extraMauChanged
+}
+
 export function shouldRefreshPlanStatusAfterStripeSubscriptionChange(
   stripeData: Pick<StripeData, 'data' | 'previousPriceId' | 'previousProductId'>,
-  priorStripeInfo?: Pick<StripeInfoRow, 'product_id' | 'price_id'> | null,
+  priorStripeInfo?: PriorStripeInfoForPlanRefresh | null,
+  originalStatus?: StripeWebhookStatus | null,
 ) {
+  const nextStatus = stripeData.data.status ?? null
+  if (isNonRefreshableSubscriptionStatus(nextStatus, priorStripeInfo, originalStatus))
+    return false
+
   if (shouldRecomputePlanStatusAfterStripeSubscriptionChange(stripeData))
     return true
 
-  const nextProductId = stripeData.data.product_id ?? null
-  const nextPriceId = stripeData.data.price_id ?? null
-  if (!nextProductId && !nextPriceId)
+  if (!stripeData.data.product_id && !stripeData.data.price_id && nextStatus !== 'succeeded')
     return false
 
-  const priorProductId = priorStripeInfo?.product_id ?? null
-  const priorPriceId = priorStripeInfo?.price_id ?? null
-  const productChanged = Boolean(nextProductId && priorProductId && nextProductId !== priorProductId)
-  const priceChanged = Boolean(nextPriceId && priorPriceId && nextPriceId !== priorPriceId)
-  return productChanged || priceChanged
+  // A new paid subscription (including webhook retries) always recomputes usage against the paid cycle.
+  if (originalStatus === 'created' && nextStatus === 'succeeded')
+    return true
+
+  return priorStripeInfo ? hasStoredBillingFieldChanged(stripeData.data, priorStripeInfo) : false
 }
 
 async function recomputeOrgPlanStatusAfterStripePlanChange(c: Context, orgId: string): Promise<void> {
@@ -519,46 +603,55 @@ async function queueOrgPlanStatusRecompute(c: Context, orgId: string, customerId
 
 type StripeSubscriptionPersistOutcome = 'applied' | 'duplicate' | 'stale' | 'missing'
 
-async function refreshPlanStatusAfterStripeSubscriptionChange(
+async function refreshOrgPlanStatusNow(
   c: Context,
-  org: Org,
-  stripeData: StripeData,
-  didPersist: StripeSubscriptionPersistOutcome,
-  priorStripeInfo?: Pick<StripeInfoRow, 'product_id' | 'price_id'> | null,
+  orgId: string,
+  customerId: string | null | undefined,
 ): Promise<void> {
-  if (!shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, priorStripeInfo))
-    return
-  if (didPersist !== 'applied' && didPersist !== 'duplicate' && didPersist !== 'stale')
-    return
-
   try {
-    await touchOrgPlanStatsRefreshRequested(c, org.id)
-    await recomputeOrgPlanStatusAfterStripePlanChange(c, org.id)
+    await touchOrgPlanStatsRefreshRequested(c, orgId)
+    await recomputeOrgPlanStatusAfterStripePlanChange(c, orgId)
   }
   catch (error) {
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'plan status recompute after Stripe plan change failed',
-      orgId: org.id,
-      customerId: stripeData.data.customer_id,
+      orgId,
+      customerId,
       error,
     })
-    const customerId = stripeData.data.customer_id
     if (!customerId)
       return
     try {
-      await queueOrgPlanStatusRecompute(c, org.id, customerId)
+      await queueOrgPlanStatusRecompute(c, orgId, customerId)
     }
     catch (queueError) {
       cloudlogErr({
         requestId: c.get('requestId'),
         message: 'queue cron_stat_org after plan recompute failure failed',
-        orgId: org.id,
+        orgId,
         customerId,
         error: queueError,
       })
     }
   }
+}
+
+async function refreshPlanStatusAfterStripeSubscriptionChange(
+  c: Context,
+  org: Org,
+  stripeData: StripeData,
+  didPersist: StripeSubscriptionPersistOutcome,
+  priorStripeInfo?: PriorStripeInfoForPlanRefresh | null,
+  originalStatus?: StripeWebhookStatus | null,
+): Promise<boolean> {
+  if (!shouldRefreshPlanStatusAfterStripeSubscriptionChange(stripeData, priorStripeInfo, originalStatus))
+    return false
+  if (didPersist !== 'applied' && didPersist !== 'duplicate' && didPersist !== 'stale')
+    return false
+
+  await refreshOrgPlanStatusNow(c, org.id, stripeData.data.customer_id)
+  return true
 }
 
 function getSubscriptionTrackingState(
@@ -1245,6 +1338,7 @@ interface InvoicePaymentResult {
   status: 'applied' | 'already_succeeded' | 'skipped' | 'missing'
   /** Set only when this write moved paid_at from null: the org's first payment. */
   firstPaidAt: string | null
+  clearedPastDue?: boolean
 }
 
 function hasNewerPastDueFailure(
@@ -1254,7 +1348,10 @@ function hasNewerPastDueFailure(
   return Boolean(current.past_due_at && new Date(current.past_due_at).getTime() > new Date(eventOccurredAtIso).getTime())
 }
 
-type LivePaidRenewalCheck = 'eligible' | 'fallback_to_persist' | 'ineligible'
+interface LivePaidRenewalCheck {
+  state: 'eligible' | 'fallback_to_persist' | 'ineligible'
+  clearedPastDue: boolean
+}
 
 // Validates live subscription/status/failure-timestamp on the renewal fast path and
 // clears past_due_at when eligible, via an uncached write-returning query so a stale
@@ -1269,17 +1366,18 @@ async function validateAndClearPastDueOnPaidInvoice(
   eventOccurredAtIso: string,
   needsRecoveryValidation: boolean,
 ): Promise<LivePaidRenewalCheck> {
-  const row = await withAdminPg(c, pg => validateAndClearPastDueOnPaidInvoiceQuery.run(pg, {
+  const rows = await withAdminPg(c, pg => validateAndClearPastDueOnPaidInvoiceQuery.run(pg, {
     occurredAt: eventOccurredAtIso,
     customerId,
     subscriptionId,
     needsRecoveryValidation,
   }))
+  const row = rows[0]
   if (!row)
-    return 'ineligible'
+    return { state: 'ineligible', clearedPastDue: false }
   if (row.status === 'failed')
-    return 'fallback_to_persist'
-  return 'eligible'
+    return { state: 'fallback_to_persist', clearedPastDue: false }
+  return { state: 'eligible', clearedPastDue: Boolean(row.cleared_past_due) }
 }
 
 /**
@@ -1306,12 +1404,12 @@ async function persistInvoicePayment(
     const lockedStripeInfo = await lockStripeInfoForInvoicePayment.run(pgClient, { customerId })
     if (!lockedStripeInfo) {
       await pgClient.query('ROLLBACK')
-      return { status: 'missing', firstPaidAt: null }
+      return { status: 'missing', firstPaidAt: null, clearedPastDue: false }
     }
     if (storedPlanConflictsWithPaidInvoice(lockedStripeInfo.price_id, invoicePlanPriceIds)) {
       cloudlog({ requestId: c.get('requestId'), message: 'Paid bank-transfer invoice does not match the locked plan', customerId, storedPriceId: lockedStripeInfo.price_id })
       await pgClient.query('ROLLBACK')
-      return { status: 'skipped', firstPaidAt: null }
+      return { status: 'skipped', firstPaidAt: null, clearedPastDue: false }
     }
     if (decideInvoicePayment(lockedStripeInfo, invoiceSubscriptionId, eventOccurredAtIso) === 'skip') {
       const canRecoverAlreadySucceeded = lockedStripeInfo.subscription_id === invoiceSubscriptionId
@@ -1323,10 +1421,10 @@ async function persistInvoicePayment(
           customerId,
         })
         await pgClient.query('COMMIT')
-        return { status: 'already_succeeded', firstPaidAt: null }
+        return { status: 'already_succeeded', firstPaidAt: null, clearedPastDue: true }
       }
       await pgClient.query('ROLLBACK')
-      return { status: canRecoverAlreadySucceeded ? 'already_succeeded' : 'skipped', firstPaidAt: null }
+      return { status: canRecoverAlreadySucceeded ? 'already_succeeded' : 'skipped', firstPaidAt: null, clearedPastDue: false }
     }
 
     const firstPaidAt = resolveFirstPaidAt(lockedStripeInfo.paid_at, eventOccurredAtIso)
@@ -1337,7 +1435,7 @@ async function persistInvoicePayment(
       customerId,
     })
     await pgClient.query('COMMIT')
-    return { status: 'applied', firstPaidAt }
+    return { status: 'applied', firstPaidAt, clearedPastDue: Boolean(lockedStripeInfo.past_due_at) }
   }
   catch (error) {
     try {
@@ -1759,6 +1857,22 @@ async function createdOrUpdated(
     const trackingState = getSubscriptionTrackingState(stripeData, status)
     statusName = trackingState.statusName
     const updateData = toStripeInfoUpdate(stripeData.data)
+    const shouldRefreshPlanStatus = shouldRefreshPlanStatusAfterStripeSubscriptionChange(
+      stripeData,
+      currentStripeInfo,
+      originalStatus,
+    )
+    const shouldResetExceededFlags = shouldRefreshPlanStatus
+      && stripeData.data.status === 'succeeded'
+      && status !== 'past_due'
+    if (shouldResetExceededFlags) {
+      updateData.is_good_plan = true
+      updateData.mau_exceeded = false
+      updateData.storage_exceeded = false
+      updateData.bandwidth_exceeded = false
+      updateData.build_time_exceeded = false
+      updateData.terminal_time_exceeded = false
+    }
     if (status === 'past_due') {
       updateData.past_due_at = currentStripeInfo?.past_due_at ?? eventOccurredAtIso
       updateData.churn_reason = null
@@ -1772,7 +1886,11 @@ async function createdOrUpdated(
       updateData.paid_at = paidAt
     const revenuePlans = await getRevenuePlans(c)
     const billingPlans = await getBillingPlans(c)
-    const revenueMovement = classifyRevenueMovement(currentStripeInfo, updateData, revenuePlans)
+    const revenueMovement = classifyRevenueMovement(
+      currentStripeInfo,
+      { ...updateData, is_good_plan: updateData.is_good_plan ?? currentStripeInfo?.is_good_plan },
+      revenuePlans,
+    )
     if (shouldTrackOrganizationUpgrade(stripeData.isUpgrade, revenueMovement))
       updateData.upgraded_at = eventOccurredAtIso
     const stripeEventId = c.get('stripeEvent')!.id
@@ -1794,7 +1912,7 @@ async function createdOrUpdated(
           stripeEventId: c.get('stripeEvent')!.id,
           subscriptionId: stripeData.data.subscription_id,
         })
-        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, originalStatus)
         return
       }
       if (didPersist === 'stale') {
@@ -1805,7 +1923,7 @@ async function createdOrUpdated(
           eventOccurredAtIso,
           subscriptionId: stripeData.data.subscription_id,
         })
-        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+        await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, originalStatus)
         return
       }
       if (didPersist === 'missing')
@@ -1813,7 +1931,7 @@ async function createdOrUpdated(
     }
 
     try {
-      await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo)
+      await refreshPlanStatusAfterStripeSubscriptionChange(c, org, stripeData, didPersist, currentStripeInfo, originalStatus)
 
       const openAIFirstPaymentAt = getOpenAIFirstPaymentAt({
       firstPaidAt,
@@ -1911,6 +2029,7 @@ async function createdOrUpdated(
     const shouldPurgePluginEdgeCaches = Boolean(paidAt)
       || status === 'created'
       || Boolean(stripeData.isUpgrade)
+      || shouldResetExceededFlags
       || recoveredFromPastDue
       || (
         (status === 'succeeded' || status === 'updated')
@@ -2312,13 +2431,13 @@ async function applyBankTransferPlanAfterPayment(
   subscriptionId: string,
   eventOccurredAtIso: string,
   invoice: Stripe.Invoice,
-): Promise<boolean> {
+): Promise<{ eligible: boolean, refreshedPlanStatus: boolean }> {
   if (!invoiceRecordsSelfServeBankTransfer(invoice))
-    return true
+    return { eligible: true, refreshedPlanStatus: false }
   const stripe = getStripe(c, getWebhookBillingAccount(c))
   const subscription = await stripe.subscriptions.retrieve(subscriptionId)
   if (!isSelfServeBankTransfer(subscription.metadata))
-    return false
+    return { eligible: false, refreshedPlanStatus: false }
   const rawLines = await paidInvoiceSubscriptionLines(stripe, invoice)
   const lines = invoiceBillLines(rawLines)
   const { priceId, productId } = parsePriceIds(c, subscription.items.data)
@@ -2332,14 +2451,21 @@ async function applyBankTransferPlanAfterPayment(
   const settles = bankTransferInvoiceSettlesUpgrade(lines, subscriptionItemPriceQuantities(subscription.items.data), { priceId: customer.price_id, extraMau: customer.extra_mau })
   const action = bankTransferAfterPaymentAction(settles, planAlreadyStored, !!period)
   if (action === 'ignore')
-    return false
+    return { eligible: false, refreshedPlanStatus: false }
   let writeStatus: PersistRevenueMovementStatus | undefined
+  let refreshedPlanStatus = false
   if (action === 'write') {
     const updateData: StripeInfoUpdate = {
       product_id: productId ?? customer.product_id ?? undefined,
       price_id: priceId ?? customer.price_id ?? undefined,
       extra_mau: extraMau,
       status: 'succeeded',
+      is_good_plan: true,
+      mau_exceeded: false,
+      storage_exceeded: false,
+      bandwidth_exceeded: false,
+      build_time_exceeded: false,
+      terminal_time_exceeded: false,
       ...(period?.start ? { subscription_anchor_start: period.start } : {}),
       ...(period?.end ? { subscription_anchor_end: period.end } : {}),
     }
@@ -2347,7 +2473,7 @@ async function applyBankTransferPlanAfterPayment(
     const movement = classifyRevenueMovement(customer, updateData, revenuePlans)
     const stripeEventId = c.get('stripeEvent')?.id
     if (!stripeEventId)
-      return false
+      return { eligible: false, refreshedPlanStatus: false }
     const { status: didPersist } = await persistStripeInfoAndRevenueMovement(c, customer.customer_id, stripeEventId, updateData, eventOccurredAtIso, movement, {
       preserveLaterPaidThrough: true,
       subscriptionId,
@@ -2361,13 +2487,16 @@ async function applyBankTransferPlanAfterPayment(
         customer_id: customer.customer_id,
         product_id: planProductId,
         status: 'succeeded',
+        extra_mau: extraMau,
+        ...(period?.start ? { subscription_anchor_start: period.start } : {}),
+        ...(period?.end ? { subscription_anchor_end: period.end } : {}),
       }
       if (priceId)
         refreshData.price_id = priceId
-      await refreshPlanStatusAfterStripeSubscriptionChange(c, org, {
+      refreshedPlanStatus = await refreshPlanStatusAfterStripeSubscriptionChange(c, org, {
         data: refreshData,
         isUpgrade: false,
-        // The refresh gate only compares product and price. Extra MAU still changes the allowance.
+        // Keep synthetic previousProductId when extra MAU changed in case customer.extra_mau was omitted.
         previousProductId: extraChanged && productId === customer.product_id ? 'stored-plan' : customer.product_id ?? undefined,
         previousPriceId: customer.price_id ?? undefined,
       }, didPersist, customer)
@@ -2379,7 +2508,10 @@ async function applyBankTransferPlanAfterPayment(
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
   ]))
-  return isBankTransferInvoiceRecoveryEligible(c, customer.customer_id, invoice.id, settles, writeStatus)
+  return {
+    eligible: await isBankTransferInvoiceRecoveryEligible(c, customer.customer_id, invoice.id, settles, writeStatus),
+    refreshedPlanStatus,
+  }
 }
 
 async function resolvePaidBankTransferInvoicePlan(
@@ -2429,7 +2561,7 @@ async function handlePaidSubscriptionRenewal(
   if (!isPaidSubscriptionUpdate(customer, subscriptionId))
     return null
   if (paidInvoice) {
-    const settledCurrentPlan = await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
+    const { eligible: settledCurrentPlan } = await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
     if (!settledCurrentPlan)
       return { response: c.json(BRES), canRecoverDunning: false }
   }
@@ -2443,11 +2575,18 @@ async function handlePaidSubscriptionRenewal(
     needsRecoveryValidation,
   )
   // Live row moved to failed since the cached SELECT *: run the locked persistInvoicePayment path.
-  if (liveCheck === 'fallback_to_persist')
+  if (liveCheck.state === 'fallback_to_persist')
     return null
+  if (liveCheck.clearedPastDue) {
+    await refreshOrgPlanStatusNow(c, org.id, customerId)
+    await backgroundTask(c, Promise.all([
+      purgePlanCacheForOrg(c, org.id),
+      purgeOnPremCacheForOrg(c, org.id),
+    ]))
+  }
   return {
     response: c.json(BRES),
-    canRecoverDunning: needsRecoveryValidation && liveCheck === 'eligible',
+    canRecoverDunning: needsRecoveryValidation && liveCheck.state === 'eligible',
   }
 }
 
@@ -2488,19 +2627,35 @@ async function invoicePaid(
     invoicePlanPriceIds = resolved.invoicePlanPriceIds
     invoiceExtraMau = resolved.invoiceExtraMau
   }
-  const { status, firstPaidAt } = await persistInvoicePayment(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso, invoicePlanPriceIds, invoiceExtraMau)
+  const { status, firstPaidAt, clearedPastDue } = await persistInvoicePayment(c, stripeData.data.customer_id, subscriptionId, eventOccurredAtIso, invoicePlanPriceIds, invoiceExtraMau)
   if (status === 'missing')
     return { response: quickError(404, 'succeeded_customer_id_not_found', 'succeeded: customer_id not found', { stripeData }), canRecoverDunning: false }
   if (status === 'skipped') {
     cloudlog({ requestId: c.get('requestId'), message: 'Paid invoice does not change the stored subscription', orgId: org.id, subscriptionId, storedSubscriptionId: customer.subscription_id, storedStatus: customer.status })
     return { response: c.json(BRES), canRecoverDunning: false }
   }
-  if (status === 'already_succeeded')
+  if (status === 'already_succeeded') {
+    if (clearedPastDue) {
+      await refreshOrgPlanStatusNow(c, org.id, stripeData.data.customer_id)
+      await backgroundTask(c, Promise.all([
+        purgePlanCacheForOrg(c, org.id),
+        purgeOnPremCacheForOrg(c, org.id),
+      ]))
+    }
     return { response: c.json(BRES), canRecoverDunning: true }
+  }
 
   // Sync can zero extra MAU while the first invoice is unpaid. Restore it once that invoice is paid.
-  if (paidInvoice)
-    await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
+  let bankTransferResult: { eligible: boolean, refreshedPlanStatus: boolean } | null = null
+  try {
+    bankTransferResult = paidInvoice
+      ? await applyBankTransferPlanAfterPayment(c, org, customer, subscriptionId, eventOccurredAtIso, paidInvoice)
+      : null
+  }
+  finally {
+    if (!bankTransferResult?.refreshedPlanStatus)
+      await refreshOrgPlanStatusNow(c, org.id, stripeData.data.customer_id)
+  }
 
   cloudlog({ requestId: c.get('requestId'), message: 'Paid subscription invoice granted paid access', orgId: org.id, subscriptionId })
   const plans = await getBillingPlans(c)
@@ -2856,7 +3011,11 @@ async function handleCanceledSubscriptionStripeEvent(
   }
   const updateData = toStripeInfoUpdate(stripeData.data)
   const revenuePlans = await getRevenuePlans(c)
-  const revenueMovement = classifyRevenueMovement(customer, updateData, revenuePlans)
+  const revenueMovement = classifyRevenueMovement(
+    customer,
+    { ...updateData, is_good_plan: updateData.is_good_plan ?? customer.is_good_plan },
+    revenuePlans,
+  )
   const { status: didPersist } = await persistStripeInfoAndRevenueMovement(
     c,
     stripeData.data.customer_id,

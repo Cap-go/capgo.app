@@ -674,9 +674,13 @@ in that same snapshot. A claim reserves a strictly increasing marker value
 in its primary control transaction after observing committed producer rows.
 The existing heartbeat preserves this ordering even if the primary clock moves
 backward. One marker write is needed per newly claimed payload batch, policy
-claim, or new inventory pass; deferrals reuse their durable barrier. All ten source tables must also
-be streaming in the marker's subscription; a heartbeat alone does not prove
-initial table-copy completion. Missing markers, unready subscriptions, replica
+claim, or new inventory pass; deferrals reuse their durable barrier. On a
+logical subscriber, all ten source tables must also be streaming in the
+marker's subscription; a heartbeat alone does not prove initial table-copy
+completion. A physical standby (`pg_is_in_recovery()`) replays the primary's
+WAL in commit order for every table, so a visible barrier there already
+implies every earlier commit, and no subscription check applies. Lag still
+defers: a trailing standby has not replayed the barrier yet. Missing markers, unready subscriptions, replica
 lag, connection errors, or missing EU bindings defer publication without a
 primary source fallback or completion ACK. Deferral preserves the exact barrier
 and cursor and refunds the unused publication attempt; actual publication
@@ -719,7 +723,7 @@ read helpers on their existing routes. Preprod has no EU
 publisher binding and fails closed because its legacy plugin read resource
 points to a development primary. Local/CI must explicitly configure
 `LOCAL_READ_REPLICA_SUPABASE_DB_URL` in a `*-local` runtime; only that fixture
-mode omits the logical-subscription readiness check. No request-path cache
+mode and physical standbys skip the logical-subscription readiness check. No request-path cache
 bypass or shared Hyperdrive cache change is involved.
 
 Timing logs have `message=plugin_state_request_timing`, the path, method,

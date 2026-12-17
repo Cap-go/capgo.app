@@ -1027,6 +1027,58 @@ export declare namespace getOwnedSimulatorSession {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "platform"; decode(value: string): "ios" | "android" }, { readonly name: "status"; decode(value: string): "new" | "queued" | "starting" | "in-progress" | "stopped" | "errored" }, { readonly name: "url"; decode(value: string): string }, { readonly name: "emulator_id"; decode(value: string): string }, { readonly name: "started_at"; decode(value: string): string }, { readonly name: "device_stopped_at"; decode(value: string): string }, { readonly name: "requested_by"; decode(value: string): string }, { readonly name: "max_duration_minutes"; decode(value: string): number }] } }
 }
 
+export const getPluginStateSyncBacklog = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH waiting AS (\n  -- source_commit_at is set on the first claim and kept across retries and\n  -- deferrals, so it measures how long a change has waited. due_at cannot:\n  -- every deferral moves it 1.1 s ahead. Cursor pages of a running full sync\n  -- (kind full, non-empty ref) inherit the first page's barrier and are skipped.\n  SELECT EXTRACT(EPOCH FROM (now() - COALESCE(pending.source_commit_at, pending.due_at))) AS age_seconds\n  FROM public.plugin_state_sync_pending pending\n  WHERE NOT (pending.kind = 'full' AND pending.ref <> '')\n)\nSELECT\n  (SELECT count(*) FROM public.plugin_state_sync_pending) AS pending_count,\n  (SELECT count(*) FROM waiting WHERE waiting.age_seconds > :staleAfterSeconds::numeric) AS stale_count,\n  (SELECT max(waiting.age_seconds) FROM waiting) AS oldest_age_seconds,\n  (SELECT count(*) FROM public.plugin_state_sync_failed) AS failed_count\n",
+  params: ["staleAfterSeconds"],
+  cardinality: "one",
+  readOnly: true,
+  text: "WITH waiting AS (\n  -- source_commit_at is set on the first claim and kept across retries and\n  -- deferrals, so it measures how long a change has waited. due_at cannot:\n  -- every deferral moves it 1.1 s ahead. Cursor pages of a running full sync\n  -- (kind full, non-empty ref) inherit the first page's barrier and are skipped.\n  SELECT EXTRACT(EPOCH FROM (now() - COALESCE(pending.source_commit_at, pending.due_at))) AS age_seconds\n  FROM public.plugin_state_sync_pending pending\n  WHERE NOT (pending.kind = 'full' AND pending.ref <> '')\n)\nSELECT\n  (SELECT count(*) FROM public.plugin_state_sync_pending) AS pending_count,\n  (SELECT count(*) FROM waiting WHERE waiting.age_seconds > $1::numeric) AS stale_count,\n  (SELECT max(waiting.age_seconds) FROM waiting) AS oldest_age_seconds,\n  (SELECT count(*) FROM public.plugin_state_sync_failed) AS failed_count",
+  order: ["staleAfterSeconds"],
+  marks: [[686,688]],
+  inputs: {"staleAfterSeconds":{"type":{"kind":"decimal","min_scale":0,"max_scale":16383,"exclusive_min":"-1e131072","exclusive_max":"1e131072","infinity":true,"nan":true,"label":"numeric"},"kind":"decimal","nullable":false}},
+  columns: [["pending_count","int8"],["stale_count","int8"],["oldest_age_seconds","decimal"],["failed_count","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "pending_count": v[0], "stale_count": v[1], "oldest_age_seconds": v[2], "failed_count": v[3] }),
+  valueChecks: { nonFinite: reylo.nonFiniteCheck },
+  outer: {},
+  source: "supabase/functions/_backend/public/queries/replication/get_plugin_state_sync_backlog.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getPluginStateSyncBacklog.Params, getPluginStateSyncBacklog.Row, "one", "postgres", getPluginStateSyncBacklog.QueryError> & QueryColumns<getPluginStateSyncBacklog.Row> & {
+  readonly source: string;
+  readonly "~standard": getPluginStateSyncBacklog.StandardQuery;
+};
+export declare namespace getPluginStateSyncBacklog {
+  type Params = { staleAfterSeconds: string };
+  type Row = { pending_count: bigint; stale_count: bigint; oldest_age_seconds: string | null; failed_count: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "pending_count"; decode(value: string): bigint }, { readonly name: "stale_count"; decode(value: string): bigint }, { readonly name: "oldest_age_seconds"; decode(value: string): string }, { readonly name: "failed_count"; decode(value: string): bigint }] } }
+}
+
+export const getReplicaFreshness = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  pg_is_in_recovery() AS in_recovery,\n  (\n    SELECT EXTRACT(EPOCH FROM (now() - marker.committed_at))\n    FROM public.read_replica_commit_marker marker\n    WHERE marker.id = 1\n  ) AS marker_age_seconds,\n  CASE\n    WHEN pg_is_in_recovery() THEN EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))\n  END AS replay_age_seconds\n",
+  params: [],
+  cardinality: "one",
+  text: "SELECT\n  pg_is_in_recovery() AS in_recovery,\n  (\n    SELECT EXTRACT(EPOCH FROM (now() - marker.committed_at))\n    FROM public.read_replica_commit_marker marker\n    WHERE marker.id = 1\n  ) AS marker_age_seconds,\n  CASE\n    WHEN pg_is_in_recovery() THEN EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))\n  END AS replay_age_seconds",
+  order: [],
+  marks: [],
+  inputs: {},
+  columns: [["in_recovery","bool"],["marker_age_seconds","decimal"],["replay_age_seconds","decimal"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "in_recovery": v[0], "marker_age_seconds": v[1], "replay_age_seconds": v[2] }),
+  outer: {},
+  source: "supabase/functions/_backend/public/queries/replication/get_replica_freshness.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getReplicaFreshness.Params, getReplicaFreshness.Row, "one", "postgres", getReplicaFreshness.QueryError> & QueryColumns<getReplicaFreshness.Row> & {
+  readonly source: string;
+  readonly "~standard": getReplicaFreshness.StandardQuery;
+};
+export declare namespace getReplicaFreshness {
+  type Params = Record<string, never>;
+  type Row = { in_recovery: boolean | null; marker_age_seconds: string | null; replay_age_seconds: string | null };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "in_recovery"; decode(value: string): boolean }, { readonly name: "marker_age_seconds"; decode(value: string): string }, { readonly name: "replay_age_seconds"; decode(value: string): string }] } }
+}
+
 export const getSubscriptionHealth = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT\n  s.subname,\n  s.subenabled,\n  COALESCE(bool_or(ss.pid IS NOT NULL), false) AS has_apply_worker,\n  COALESCE(bool_or(ss.last_msg_receipt_time IS NOT NULL), false) AS has_recent_receipt,\n  MAX(EXTRACT(EPOCH FROM (now() - ss.last_msg_receipt_time)))\n    FILTER (WHERE ss.last_msg_receipt_time IS NOT NULL) AS apply_lag_seconds,\n  MAX(ss.last_msg_receipt_time) AS last_msg_receipt_time\nFROM pg_subscription s\nLEFT JOIN pg_stat_subscription ss ON ss.subname = s.subname\nGROUP BY s.subname, s.subenabled\nORDER BY s.subname\n",
   params: [],
@@ -1052,6 +1104,33 @@ export declare namespace getSubscriptionHealth {
   type Row = { subname: string; subenabled: boolean; has_apply_worker: boolean; has_recent_receipt: boolean; apply_lag_seconds: string | null; last_msg_receipt_time: string | null };
   type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "subname"; decode(value: string): string }, { readonly name: "subenabled"; decode(value: string): boolean }, { readonly name: "has_apply_worker"; decode(value: string): boolean }, { readonly name: "has_recent_receipt"; decode(value: string): boolean }, { readonly name: "apply_lag_seconds"; decode(value: string): string }, { readonly name: "last_msg_receipt_time"; decode(value: string): string }] } }
+}
+
+export const getUpdatesCachePurgeBacklog = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH overdue AS (\n  SELECT EXTRACT(EPOCH FROM (now() - pending.due_at)) AS overdue_seconds\n  FROM public.updates_cache_purge_pending pending\n  WHERE pending.due_at <= now()\n    AND (pending.lease_token IS NULL OR pending.leased_until <= now())\n)\nSELECT\n  (SELECT count(*) FROM public.updates_cache_purge_pending) AS pending_count,\n  (SELECT count(*) FROM overdue WHERE overdue.overdue_seconds > :staleAfterSeconds::numeric) AS stale_count,\n  (SELECT max(overdue.overdue_seconds) FROM overdue) AS oldest_overdue_seconds\n",
+  params: ["staleAfterSeconds"],
+  cardinality: "one",
+  readOnly: true,
+  text: "WITH overdue AS (\n  SELECT EXTRACT(EPOCH FROM (now() - pending.due_at)) AS overdue_seconds\n  FROM public.updates_cache_purge_pending pending\n  WHERE pending.due_at <= now()\n    AND (pending.lease_token IS NULL OR pending.leased_until <= now())\n)\nSELECT\n  (SELECT count(*) FROM public.updates_cache_purge_pending) AS pending_count,\n  (SELECT count(*) FROM overdue WHERE overdue.overdue_seconds > $1::numeric) AS stale_count,\n  (SELECT max(overdue.overdue_seconds) FROM overdue) AS oldest_overdue_seconds",
+  order: ["staleAfterSeconds"],
+  marks: [[395,397]],
+  inputs: {"staleAfterSeconds":{"type":{"kind":"decimal","min_scale":0,"max_scale":16383,"exclusive_min":"-1e131072","exclusive_max":"1e131072","infinity":true,"nan":true,"label":"numeric"},"kind":"decimal","nullable":false}},
+  columns: [["pending_count","int8"],["stale_count","int8"],["oldest_overdue_seconds","decimal"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "pending_count": v[0], "stale_count": v[1], "oldest_overdue_seconds": v[2] }),
+  valueChecks: { nonFinite: reylo.nonFiniteCheck },
+  outer: {},
+  source: "supabase/functions/_backend/public/queries/replication/get_updates_cache_purge_backlog.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getUpdatesCachePurgeBacklog.Params, getUpdatesCachePurgeBacklog.Row, "one", "postgres", getUpdatesCachePurgeBacklog.QueryError> & QueryColumns<getUpdatesCachePurgeBacklog.Row> & {
+  readonly source: string;
+  readonly "~standard": getUpdatesCachePurgeBacklog.StandardQuery;
+};
+export declare namespace getUpdatesCachePurgeBacklog {
+  type Params = { staleAfterSeconds: string };
+  type Row = { pending_count: bigint; stale_count: bigint; oldest_overdue_seconds: string | null };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "pending_count"; decode(value: string): bigint }, { readonly name: "stale_count"; decode(value: string): bigint }, { readonly name: "oldest_overdue_seconds"; decode(value: string): string }] } }
 }
 
 export const getUserOrgIdsRpc = /*#__PURE__*/ reylo.definePostgresQuery({

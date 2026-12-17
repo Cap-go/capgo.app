@@ -1,4 +1,4 @@
-import type Stripe from 'stripe'
+import Stripe from 'stripe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CHECKOUT_SESSION_LOOKBACK_SECONDS, resolveCheckoutSession } from '../supabase/functions/_backend/private/credits.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
@@ -62,6 +62,32 @@ const c = { env: {}, get: () => undefined } as any
 beforeEach(() => {
   mocks.queries.length = 0
   mocks.processedRows = []
+})
+
+describe('resolveCheckoutSession with sessionId', () => {
+  it('returns a client error for a missing session without selecting another payment', async () => {
+    const { stripe, list } = fakeStripe([])
+    stripe.checkout.sessions.retrieve.mockRejectedValue(new Stripe.errors.StripeInvalidRequestError({
+      type: 'invalid_request_error',
+      code: 'resource_missing',
+      message: 'No such checkout.session: cs_test_missing',
+    }))
+
+    await expect(resolveCheckoutSession(c, stripe, db, ORG_ID, CUSTOMER_ID, 'cs_test_missing')).rejects.toMatchObject({
+      status: 400,
+      message: 'Checkout session not found',
+      cause: { error: 'session_not_found' },
+    })
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('propagates unexpected Stripe failures', async () => {
+    const { stripe } = fakeStripe([])
+    const error = new Stripe.errors.StripeInvalidRequestError({ type: 'invalid_request_error', code: 'parameter_unknown' })
+    stripe.checkout.sessions.retrieve.mockRejectedValue(error)
+
+    await expect(resolveCheckoutSession(c, stripe, db, ORG_ID, CUSTOMER_ID, 'cs_test_example')).rejects.toBe(error)
+  })
 })
 
 describe('resolveCheckoutSession without sessionId', () => {

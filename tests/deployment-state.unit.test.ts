@@ -54,8 +54,6 @@ function job(name: string, steps: string[], conclusion = 'success'): DeploymentJ
 }
 const apiJob = () => job('deploy_api', ['Deploy CF Worker API', 'Retire removed CF Workers'])
 const supabaseJob = () => job('Build code and deploy to Supabase', ['Apply Supabase Migrations'])
-const stableSupabaseJob = () => job('Build code and deploy to Supabase', ['Reconcile the Google subscriber through server-side Cloud SQL import', 'Apply Supabase Migrations'])
-const refreshJob = () => job('Refresh production read-replica subscription', ['Refresh subscription for newly published tables'])
 
 describe('cumulative deployment scope with real git history', () => {
   it('keeps changes from failed published tags pending on later unrelated tags', () => {
@@ -168,15 +166,13 @@ describe('operation evidence and attempt identity', () => {
     expect(completedDeploymentKeys([publishOnly], 'alpha')).toEqual(['api'])
   })
 
-  it('requires stable schema reconciliation, deployment and subscription refresh together; alpha only its applicable operations', () => {
-    expect(completedDeploymentKeys([stableSupabaseJob()], 'stable')).toEqual([])
-    const refresh = refreshJob()
-    refresh.steps[0].conclusion = 'failure'
-    expect(completedDeploymentKeys([stableSupabaseJob(), refresh], 'stable')).toEqual([])
-    expect(completedDeploymentKeys([supabaseJob(), refreshJob()], 'stable')).toEqual([])
-    expect(completedDeploymentKeys([stableSupabaseJob(), refreshJob()], 'stable')).toEqual(['supabase'])
+  it('records Supabase once migrations succeed, in stable and alpha', () => {
+    expect(completedDeploymentKeys([supabaseJob()], 'stable')).toEqual(['supabase'])
     expect(completedDeploymentKeys([supabaseJob()], 'alpha')).toEqual(['supabase'])
-    expect(completedDeploymentKeys([supabaseJob()], 'stable')).toEqual([])
+    const failedMigrations = supabaseJob()
+    failedMigrations.steps[0].conclusion = 'failure'
+    expect(completedDeploymentKeys([failedMigrations], 'stable')).toEqual([])
+    expect(completedDeploymentKeys([job('Build code and deploy to Supabase', ['Update functions'])], 'stable')).toEqual([])
   })
 
   // The fixtures above once named a job that the workflow did not have, so production never
@@ -190,7 +186,7 @@ describe('operation evidence and attempt identity', () => {
       const names = new Set((definition.steps ?? []).flatMap(step => [step, ...(step.parallel ?? [])]).map(step => step.name).filter((name): name is string => !!name))
       stepsByJob.set(definition.name ?? key, names)
     }
-    for (const fixture of [apiJob(), stableSupabaseJob(), refreshJob()]) {
+    for (const fixture of [apiJob(), supabaseJob()]) {
       expect(stepsByJob.has(fixture.name), `${fixture.name} job`).toBe(true)
       for (const step of fixture.steps)
         expect(stepsByJob.get(fixture.name)?.has(step.name), `${fixture.name} / ${step.name}`).toBe(true)
@@ -218,11 +214,13 @@ describe('operation evidence and attempt identity', () => {
     expect(completeDeployment(pending, current, ['api']).entries.api.success).toEqual(current)
   })
 
-  it('keeps refresh failures pending for subsequent tags, and rejects mismatched retargeted evidence', () => {
+  it('keeps migration failures pending for subsequent tags, and rejects mismatched retargeted evidence', () => {
     const old = '1'.repeat(40)
     const current = evidence('2'.repeat(40), 'capgo-1.2.0', '9', 2)
     const pending = beginDeployment(ready(old), current, ['supabase', 'api'], () => true)
-    const next = completeDeployment(pending, current, completedDeploymentKeys([supabaseJob(), apiJob()], 'stable'))
+    const failedMigrations = supabaseJob()
+    failedMigrations.steps[0].conclusion = 'failure'
+    const next = completeDeployment(pending, current, completedDeploymentKeys([failedMigrations, apiJob()], 'stable'))
     expect(next.entries.supabase.success?.sha).toBe(old)
     expect(next.entries.supabase.pending).toEqual(current)
     expect(next.entries.api.success).toEqual(current)

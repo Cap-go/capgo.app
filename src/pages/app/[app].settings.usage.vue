@@ -61,6 +61,7 @@ watch(id, async (appId) => {
       <div v-if="usageComponent" class="grid grid-cols-1 gap-6 mb-6 sm:grid-cols-12">
         <BundleUploadsCard
           :app-id="id"
+          :app-name="app?.app_id === id ? app.name ?? undefined : undefined"
           :use-billing-period="chartPeriodProps.useBillingPeriod"
           :accumulated="chartPeriodProps.accumulated"
           :reload-trigger="chartPeriodProps.reloadTrigger"

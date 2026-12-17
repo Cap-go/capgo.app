@@ -51,7 +51,6 @@ describe('deploy scope matching', () => {
     ['CLI-only lockfile changes deploy no backend target', ['bun.lock', 'cli/src/index.ts'], {}],
     ['database migrations run the Supabase deploy step', ['supabase/migrations/20260910000000_example.sql'], { supabase: true }],
     ['Supabase config changes run the Supabase deploy step', ['supabase/config.toml'], { supabase: true }],
-    ['replica schema code runs the subscriber reconciliation', ['read_replicate/direct_schema_sync.ts', 'scripts/check-read-replica-hyperdrive-schema.sh', 'cloudflare_workers/read-replica-schema-check/index.ts'], { supabase: true }],
     ['release migration push script runs the Supabase deploy step', ['scripts/push-release-migrations.sh'], { supabase: true }],
     ['legacy Supabase Edge Function entrypoints do not trigger a Supabase deploy', ['supabase/functions/triggers/index.ts'], {}],
     ['source messages deploy only the translation worker', ['messages/en.json'], { translation: true }],

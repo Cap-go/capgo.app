@@ -88,14 +88,11 @@ const apiPluginRuntimeFiles = [
 const apiPluginRuntimeMatchers = apiPluginRuntimeFiles.map(file => new RegExp('^supabase/functions/_backend/plugin_runtime/' + file.replaceAll('.', '\\.') + '$'))
 
 export const deployMatchers: Record<DeployTarget, RegExp[]> = {
-  // Database migrations and read-replica schema sync only — Capgo Cloud no longer deploys
+  // Database migrations and configuration only — Capgo Cloud no longer deploys
   // Supabase Edge Functions (all backend routes run on Cloudflare Workers).
   supabase: [
     /^supabase\/config\.toml$/,
     /^supabase\/migrations\//,
-    /^cloudflare_workers\/read-replica-schema-check\//,
-    /^read_replicate\//,
-    /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^scripts\/push-release-migrations\.sh$/,
   ],
   api: [

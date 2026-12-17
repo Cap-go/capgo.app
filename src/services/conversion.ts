@@ -1,4 +1,4 @@
-import { formatNumberValue } from '~/services/formatLocale'
+import { createNumberFormatter, formatNumberValue } from '~/services/formatLocale'
 
 export function toFixed(value: number, fixed: number) {
   if (fixed === 0)
@@ -9,6 +9,9 @@ export function toFixed(value: number, fixed: number) {
 export function bytesToGb(bytes: number, fixes = 0) {
   return toFixed(Math.round(((bytes / 1024.0 / 1024.0 / 1024.0) + Number.EPSILON) * 100) / 100, fixes)
 }
+
+const formatDefaultSize = createNumberFormatter({ maximumFractionDigits: 2 })
+
 /**
  * Formats bytes to a human-readable string with the appropriate unit (B, KB, MB, GB, TB).
  * Automatically picks the right unit based on the size.
@@ -26,7 +29,9 @@ export function formatBytes(bytes: number, decimals = 2): string {
   const i = Math.floor(Math.log(bytes) / Math.log(k))
   const index = Math.min(i, sizes.length - 1)
 
-  return `${formatNumberValue(toFixed(bytes / k ** index, dm), { maximumFractionDigits: dm })} ${sizes[index]}`
+  const value = toFixed(bytes / k ** index, dm)
+  const formatted = dm === 2 ? formatDefaultSize(value) : formatNumberValue(value, { maximumFractionDigits: dm })
+  return `${formatted} ${sizes[index]}`
 }
 
 export function getDaysBetweenDates(date1: string | Date, date2: string | Date) {
