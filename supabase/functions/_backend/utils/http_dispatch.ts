@@ -129,15 +129,21 @@ export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: Queu
   return { runs, http }
 }
 
+/**
+ * `staysInWorker` marks URLs the caller sends through its own service binding
+ * instead of fetch: the API secret never leaves the Worker for them, so their
+ * outbox origin (get_db_url()) needs no allowlist entry.
+ */
 export function buildHttpDispatchRequests(
   rows: readonly HttpDispatchRow[],
   apiSecret: string,
   allowedOrigins: readonly string[],
+  staysInWorker: (url: string) => boolean = () => false,
 ): { requests: HttpDispatchRequest[], rejected: HttpDispatchRow[] } {
   const requests: HttpDispatchRequest[] = []
   const rejected: HttpDispatchRow[] = []
   for (const row of coalesceHttpDispatchRows(rows)) {
-    if (!isAllowedDispatchUrl(row.url, allowedOrigins)) {
+    if (!staysInWorker(row.url) && !isAllowedDispatchUrl(row.url, allowedOrigins)) {
       rejected.push(row)
       continue
     }

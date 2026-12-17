@@ -464,11 +464,47 @@ describe('self-handled trigger wakeups', () => {
     expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('still rejects a matching path on an origin that is not allowed', async () => {
+  it('routes them to API_SELF even when the outbox origin is not in the allowlist', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const retiredHost = 'https://retired-project.supabase.co'
+    const rows = [{ ...purge, url: `${retiredHost}/functions/v1/triggers/updates_cache_purge` }, { ...sync, url: `${retiredHost}/functions/v1/triggers/plugin_state_sync` }]
+    const responses = [Response.json({ rows })]
+    const { dispatcher, apiSelf } = createDispatcher(async () => responses.shift() ?? new Response('{}'), { QUEUE_DO_ROUTING: 'on', HTTP_DISPATCH_ALLOWED_ORIGINS: undefined })
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(apiSelf.fetch).toHaveBeenCalledTimes(3))
+
+    expect((apiSelf.fetch.mock.calls as unknown as [string][]).slice(1).map(([url]) => url)).toEqual([
+      'https://api-self.capgo.internal/triggers/updates_cache_purge',
+      'https://api-self.capgo.internal/triggers/plugin_state_sync',
+    ])
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_url_rejected'))
+    errorSpy.mockRestore()
+  })
+
+  it('still rejects a matching path on an origin that is not allowed when routing is off', async () => {
     const fetchMock = vi.fn(async () => new Response('{}'))
     vi.stubGlobal('fetch', fetchMock)
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const foreign = { ...purge, url: 'https://attacker.example/functions/v1/triggers/updates_cache_purge' }
+    const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [foreign] }))
+
+    await dispatcher.alarm()
+
+    expect(apiSelf.fetch).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('queue_dispatcher_url_rejected'))
+    errorSpy.mockRestore()
+  })
+
+  it('still rejects other wakeups on an origin that is not allowed when routing is on', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const foreign = row({ target: 'cron_sync_sub', body: null, url: 'https://attacker.example/functions/v1/triggers/queue_consumer/sync' })
     const { dispatcher, apiSelf } = createDispatcher(async () => Response.json({ rows: [foreign] }), { QUEUE_DO_ROUTING: 'on' })
 
     await dispatcher.alarm()
