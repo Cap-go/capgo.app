@@ -12,7 +12,7 @@ import type { ParallelZipEntryInput } from '../shared/parallel-zip'
 import { Buffer } from 'node:buffer'
 import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
 import { readFile as readFileAsync, writeFile } from 'node:fs/promises'
-import { join, posix, resolve } from 'node:path'
+import { dirname, join, posix, resolve, sep } from 'node:path'
 import { buildZipBufferParallel } from '../shared/parallel-zip'
 import { defaultCpuConcurrency, runWorkerPool } from '../shared/worker-pool'
 import { getPlatformDirFromCapacitorConfig, normalizeNativeDependencyPathsInText } from './platform-paths'
@@ -31,6 +31,106 @@ export interface NativeDependencies {
 
 export interface ZipDirectoryOptions {
   nodeModules?: string
+}
+
+/** Reject package paths that escape node_modules via `..` or other traversal. */
+export function isSafeNodeModulesPackagePath(packagePath: string): boolean {
+  const normalized = posix.normalize(packagePath.replace(/\\/g, '/'))
+  if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized.includes('/../'))
+    return false
+  if (normalized.split('/').some(segment => segment === '..'))
+    return false
+  return true
+}
+
+/** Package path under node_modules from a Gradle `new File(...)` or apply-from literal tail. */
+export function gradleNodeModulesTailToPackagePath(tail: string, stripPlatformSuffix = true): string {
+  let fullPath = tail.replace(/\\/g, '/')
+  const lastNodeModulesIdx = fullPath.lastIndexOf('node_modules/')
+  if (lastNodeModulesIdx !== -1)
+    fullPath = fullPath.substring(lastNodeModulesIdx + 'node_modules/'.length)
+
+  if (!stripPlatformSuffix)
+    return fullPath
+
+  return fullPath.replace(/\/(android|capacitor)$/, '')
+}
+
+function parseSafeGradleNodeModulesTail(tail: string, stripPlatformSuffix = true): string | undefined {
+  const packagePath = gradleNodeModulesTailToPackagePath(tail, stripPlatformSuffix)
+  if (!isSafeNodeModulesPackagePath(packagePath))
+    return undefined
+  return packagePath
+}
+
+function androidGradleNewFileRelativePrefix(entryName: string, platformDir: string): string {
+  const normalizedPlatformDir = platformDir.replace(/\\/g, '/').replace(/\/+$/, '') || 'android'
+  const entryDir = entryName.includes('/') ? entryName.split('/').slice(0, -1).join('/') : ''
+  if (entryDir === normalizedPlatformDir || entryDir.startsWith(`${normalizedPlatformDir}/`)) {
+    const depth = entryDir.split('/').filter(Boolean).length
+    return '../'.repeat(Math.max(1, depth))
+  }
+  const platformDepth = normalizedPlatformDir.split('/').filter(Boolean).length
+  return '../'.repeat(Math.max(1, platformDepth))
+}
+
+/** Gradle resolves `apply from` relative to the applying subproject, not the applied script file. */
+function androidGradleApplyFromRelativePrefix(entryName: string, platformDir: string): string {
+  const normalizedPlatformDir = platformDir.replace(/\\/g, '/').replace(/\/+$/, '') || 'android'
+  const normalizedEntry = entryName.replace(/\\/g, '/')
+  const entryDir = normalizedEntry.includes('/') ? normalizedEntry.split('/').slice(0, -1).join('/') : ''
+  if (entryDir === normalizedPlatformDir || entryDir.startsWith(`${normalizedPlatformDir}/`)) {
+    const depth = entryDir.split('/').filter(Boolean).length
+    return '../'.repeat(Math.max(1, depth))
+  }
+  if (normalizedEntry.startsWith('node_modules/')) {
+    const entryDirParts = entryDir.split('/').filter(Boolean)
+    const leafDir = entryDirParts[entryDirParts.length - 1] ?? ''
+    if (leafDir === 'android' || leafDir === 'capacitor') {
+      return '../'.repeat(Math.max(1, entryDirParts.length))
+    }
+    const cordovaSubprojectDir = `${normalizedPlatformDir}/capacitor-cordova-android-plugins`
+    const depth = cordovaSubprojectDir.split('/').filter(Boolean).length
+    return '../'.repeat(Math.max(1, depth))
+  }
+  const platformDepth = normalizedPlatformDir.split('/').filter(Boolean).length
+  return '../'.repeat(Math.max(1, platformDepth))
+}
+
+function resolvePackageDirUnderNodeModules(nodeModulesPath: string, packagePath: string): string | undefined {
+  if (!isSafeNodeModulesPackagePath(packagePath))
+    return undefined
+
+  const root = resolve(nodeModulesPath)
+  const packageDir = resolve(root, ...packagePath.split('/'))
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`
+  if (packageDir !== root && !packageDir.startsWith(rootPrefix))
+    return undefined
+
+  if (!existsSync(packageDir))
+    return undefined
+  return packageDir
+}
+
+/** Walk upward from the Capacitor app dir and collect existing node_modules roots (nearest first). */
+export function findNodeModulesRootsUpward(startDir: string): string[] {
+  const roots: string[] = []
+  const seen = new Set<string>()
+  let dir = resolve(startDir)
+
+  while (true) {
+    const nodeModulesPath = join(dir, 'node_modules')
+    if (existsSync(nodeModulesPath) && !seen.has(nodeModulesPath)) {
+      roots.push(nodeModulesPath)
+      seen.add(nodeModulesPath)
+    }
+    const parent = dirname(dir)
+    if (parent === dir)
+      break
+    dir = parent
+  }
+
+  return roots
 }
 
 async function extractNativeDependencies(
@@ -99,20 +199,12 @@ async function extractNativeDependencies(
     if (existsSync(settingsGradlePath)) {
       const settingsContent = await readFileAsync(settingsGradlePath, 'utf-8')
       // Match lines like: project(':capacitor-app').projectDir = new File('../node_modules/@capacitor/app/android')
-      // Also matches pnpm paths: new File('../node_modules/.pnpm/@pkg@ver/node_modules/@scope/pkg/android')
-      const gradleMatches = settingsContent.matchAll(/new\s+File\s*\(\s*['"]\.\.[\\/]node_modules[\\/]([^'"]+)['"]\s*\)/g)
+      // Workspaces use deeper relatives (../../../node_modules/...) and isolated-linker store paths.
+      const gradleMatches = settingsContent.matchAll(/new\s+File\s*\(\s*['"](?:\.\.[\\/])+node_modules[\\/]([^'"]+)['"]\s*\)/g)
       for (const match of gradleMatches) {
-        let fullPath = match[1].replace(/\\/g, '/')
-
-        // Normalize pnpm paths: .pnpm/@pkg+name@ver/node_modules/@scope/pkg/android → @scope/pkg
-        const lastNodeModulesIdx = fullPath.lastIndexOf('node_modules/')
-        if (lastNodeModulesIdx !== -1) {
-          fullPath = fullPath.substring(lastNodeModulesIdx + 'node_modules/'.length)
-        }
-
-        // Strip platform directory suffixes (android, capacitor for @capacitor/android)
-        const packagePath = fullPath.replace(/\/(android|capacitor)$/, '')
-        packages.add(packagePath)
+        const packagePath = parseSafeGradleNodeModulesTail(match[1])
+        if (packagePath)
+          packages.add(packagePath)
       }
     }
 
@@ -128,11 +220,9 @@ async function extractNativeDependencies(
       // Match: apply from: "../../node_modules/<pkg>/..." (any depth of ../, single or double quotes)
       const applyFromMatches = cordovaContent.matchAll(/apply\s+from\s*:\s*["'](?:\.\.\/)+node_modules\/([^"']+)["']/g)
       for (const match of applyFromMatches) {
-        let fullPath = match[1]
-        // Normalize pnpm paths
-        const lastNodeModulesIdx = fullPath.lastIndexOf('node_modules/')
-        if (lastNodeModulesIdx !== -1)
-          fullPath = fullPath.substring(lastNodeModulesIdx + 'node_modules/'.length)
+        const fullPath = parseSafeGradleNodeModulesTail(match[1], false)
+        if (!fullPath)
+          continue
         // Extract package name: scoped (@scope/pkg) takes two segments, otherwise one
         const segments = fullPath.split('/')
         const packagePath = segments[0].startsWith('@') && segments.length >= 2
@@ -476,33 +566,47 @@ function getNativePackagePaths(platform: 'ios' | 'android', nativeDeps: NativeDe
   return packages
 }
 
-function findPackageInNodeModules(nodeModulesPath: string, packagePath: string): string | undefined {
-  const directPackageDir = join(nodeModulesPath, ...packagePath.split('/'))
-  if (existsSync(directPackageDir))
-    return directPackageDir
-
-  const pnpmStoreDir = join(nodeModulesPath, '.pnpm')
-  if (!existsSync(pnpmStoreDir))
+function findIsolatedLinkerPackageDir(
+  storeDir: string,
+  storeLabel: string,
+  packagePath: string,
+): string | undefined {
+  if (!existsSync(storeDir))
     return undefined
 
   const encodedPackageName = packagePath.replace('/', '+')
-  const pnpmEntries = readdirSync(pnpmStoreDir, { withFileTypes: true })
+  const storeEntries = readdirSync(storeDir, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name)
     .filter(name => name.startsWith(`${encodedPackageName}@`))
     .sort()
 
-  if (pnpmEntries.length > 1) {
-    throw new Error(`Multiple pnpm store entries found for ${packagePath} in ${pnpmStoreDir}; provide the app-specific node_modules path so the native build archive can use the exact resolved package.`)
+  if (storeEntries.length > 1) {
+    throw new Error(`Multiple ${storeLabel} store entries found for ${packagePath} in ${storeDir}; provide the app-specific node_modules path so the native build archive can use the exact resolved package.`)
   }
 
-  for (const entry of pnpmEntries) {
-    const packageDir = join(pnpmStoreDir, entry, 'node_modules', ...packagePath.split('/'))
-    if (existsSync(packageDir))
+  if (!isSafeNodeModulesPackagePath(packagePath))
+    return undefined
+
+  for (const entry of storeEntries) {
+    const packageDir = resolvePackageDirUnderNodeModules(join(storeDir, entry, 'node_modules'), packagePath)
+    if (packageDir)
       return packageDir
   }
 
   return undefined
+}
+
+function findPackageInNodeModules(nodeModulesPath: string, packagePath: string): string | undefined {
+  const directPackageDir = resolvePackageDirUnderNodeModules(nodeModulesPath, packagePath)
+  if (directPackageDir)
+    return directPackageDir
+
+  const pnpmDir = findIsolatedLinkerPackageDir(join(nodeModulesPath, '.pnpm'), 'pnpm', packagePath)
+  if (pnpmDir)
+    return pnpmDir
+
+  return findIsolatedLinkerPackageDir(join(nodeModulesPath, '.bun'), 'bun', packagePath)
 }
 
 function addNativePackagesFromNodeModules(
@@ -519,8 +623,12 @@ function addNativePackagesFromNodeModules(
   if (missingPaths.length > 0)
     throw new Error(`Missing node_modules folder at ${missingPaths.join(', ')}`)
 
-  for (const nodeModulesPath of nodeModulesPaths) {
-    for (const packagePath of getNativePackagePaths(platform, nativeDeps)) {
+  // Resolve each native package from the first root that has it (explicit --node-modules first,
+  // then nearest ancestor). Later roots are skipped so another version never merges into the archive.
+  for (const packagePath of getNativePackagePaths(platform, nativeDeps)) {
+    if (!isSafeNodeModulesPackagePath(packagePath))
+      continue
+    for (const nodeModulesPath of nodeModulesPaths) {
       const packageDir = findPackageInNodeModules(nodeModulesPath, packagePath)
       if (!packageDir)
         continue
@@ -533,6 +641,7 @@ function addNativePackagesFromNodeModules(
         nativeDeps,
         platformDir,
       )
+      break
     }
   }
 }
@@ -554,7 +663,12 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
 
   // Add files with filtering
   addDirectoryToZip(entries, projectDir, '', platform, nativeDeps, platformDir)
-  addNativePackagesFromNodeModules(entries, parseNodeModulesPaths(options.nodeModules), platform, nativeDeps, platformDir)
+
+  const nodeModulesPaths = [...new Set([
+    ...parseNodeModulesPaths(options.nodeModules),
+    ...findNodeModulesRootsUpward(projectDir),
+  ])]
+  addNativePackagesFromNodeModules(entries, nodeModulesPaths, platform, nativeDeps, platformDir)
 
   // Rewrite isolated-linker store paths to standard flat paths (node_modules/@scope/pkg).
   // Both pnpm (node_modules/.pnpm/…/node_modules/@scope/pkg) and bun's isolated linker
@@ -613,6 +727,28 @@ export async function zipDirectory(projectDir: string, outputPath: string, platf
       rewritten = rewritten.replace(
         /(?:\.\.\/){4,}(ios\/|node_modules\/)/g,
         (_match, rootPath: string) => `${rootRelativePrefix}${rootPath}`,
+      )
+    }
+    else if (platform === 'android') {
+      const applyFromRelativePrefix = androidGradleApplyFromRelativePrefix(entry.name, platformDir)
+      const newFileRelativePrefix = androidGradleNewFileRelativePrefix(entry.name, platformDir)
+      rewritten = rewritten.replace(
+        /new\s+File\s*\(\s*(['"])(?:\.\.\/)+node_modules\/([^'"]+)\1\s*\)/g,
+        (_match, quote: string, tail: string) => {
+          const safeTail = parseSafeGradleNodeModulesTail(tail, false)
+          if (!safeTail)
+            return _match
+          return `new File(${quote}${newFileRelativePrefix}node_modules/${safeTail}${quote})`
+        },
+      )
+      rewritten = rewritten.replace(
+        /apply\s+from\s*:\s*(["'])(?:\.\.\/)+node_modules\/([^"']+)\1/g,
+        (_match, quote: string, tail: string) => {
+          const safeTail = parseSafeGradleNodeModulesTail(tail, false)
+          if (!safeTail)
+            return _match
+          return `apply from: ${quote}${applyFromRelativePrefix}node_modules/${safeTail}${quote}`
+        },
       )
     }
 
