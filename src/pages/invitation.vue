@@ -123,7 +123,14 @@ onMounted(async () => {
   }
 })
 
-// Submit function
+async function invitationPasswordError(error: Error): Promise<string | null> {
+  if (!(error instanceof FunctionsHttpError) || error.context.status !== 400)
+    return null
+
+  const body = await error.context.clone().json().catch(() => null) as { error?: unknown, message?: unknown } | null
+  return body?.error === 'invalid_password' && typeof body.message === 'string' ? body.message : null
+}
+
 async function submitForm() {
   if (isLoading.value || !isPasswordValid.value)
     return
@@ -154,12 +161,10 @@ async function submitForm() {
 
     if (error) {
       resetInviteCaptcha()
-      if (error instanceof FunctionsHttpError && error.context.status === 400) {
-        const body = await error.context.clone().json().catch(() => null) as { error?: unknown, message?: unknown } | null
-        if (body?.error === 'invalid_password' && typeof body.message === 'string' && body.message) {
-          isError.value = body.message
-          return
-        }
+      const passwordError = await invitationPasswordError(error)
+      if (passwordError) {
+        isError.value = passwordError
+        return
       }
       throw new Error(error.message || 'Failed to accept invitation')
     }
