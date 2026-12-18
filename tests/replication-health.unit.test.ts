@@ -3,11 +3,14 @@ import {
   combineBacklogs,
   evaluatePluginStateSyncBacklog,
   evaluateReplicaFreshness,
+  evaluateReplicaRouting,
   evaluateSlotStatus,
   evaluateUpdatesCachePurgeBacklog,
   failedBacklog,
+  isRoutedToPrimary,
   PLUGIN_STATE_SYNC_STALE_SECONDS,
   REPLICA_FRESHNESS_THRESHOLD_SECONDS,
+  summarizeReplicationProblems,
   UPDATES_CACHE_PURGE_STALE_SECONDS,
 } from '../supabase/functions/_backend/public/replication_health.ts'
 import { resolveSubscriptionCheck } from '../supabase/functions/_backend/public/replication.ts'
@@ -166,5 +169,76 @@ describe('subscription check on a physical replica', () => {
       status: 'ko',
       reasons: ['replica_check_failed'],
     })
+  })
+})
+
+describe('replica binding routed to the primary', () => {
+  const primary = { in_recovery: false, server_addr: '10.206.6.45/32', started_at: '2026-12-18 11:51:23.546654+00' }
+  const standby = { in_recovery: true, server_addr: '10.206.129.1/32', started_at: '2026-12-18 11:52:26.188936+00' }
+  const subscriber = { in_recovery: false, server_addr: '10.1.2.3/32', started_at: '2026-12-01 00:00:00+00' }
+  const noSubscription = {
+    status: 'ko' as const,
+    checked_at: '2026-12-18T12:09:35.263Z',
+    threshold_seconds: 180,
+    subscriptions: [],
+    reasons: ['no_subscription'],
+  }
+
+  it('detects a replica session that runs on the primary', () => {
+    expect(isRoutedToPrimary(primary, primary)).toBe(true)
+  })
+
+  it('does not flag a physical standby or a separate logical subscriber', () => {
+    expect(isRoutedToPrimary(standby, primary)).toBe(false)
+    expect(isRoutedToPrimary(subscriber, primary)).toBe(false)
+  })
+
+  it('does not flag a server restarted at another time on the same address', () => {
+    expect(isRoutedToPrimary({ ...primary, started_at: '2026-12-01 00:00:00+00' }, primary)).toBe(false)
+  })
+
+  it('does not decide without both identities', () => {
+    expect(isRoutedToPrimary(null, primary)).toBe(false)
+    expect(isRoutedToPrimary(primary, null)).toBe(false)
+    expect(isRoutedToPrimary({ ...primary, server_addr: null }, { ...primary, server_addr: null })).toBe(false)
+  })
+
+  it('skips the subscription check instead of failing with no_subscription', () => {
+    expect(resolveSubscriptionCheck(false, { status: 'fulfilled', value: noSubscription }, true)).toMatchObject({
+      status: 'skipped',
+      reasons: ['replica_routed_to_primary'],
+    })
+  })
+
+  it('reports misrouting as a warning that does not fail the probe', () => {
+    expect(evaluateReplicaRouting(true, true, true)).toEqual({
+      status: 'warning',
+      routed_to_primary: true,
+      healed: true,
+      reasons: ['replica_routed_to_primary'],
+    })
+    expect(evaluateReplicaRouting(false, false, true).status).toBe('ok')
+    expect(evaluateReplicaRouting(false, false, false).status).toBe('skipped')
+  })
+})
+
+describe('replication problem summary for Discord', () => {
+  it('lists failing checks with their reasons and skips healthy ones', () => {
+    expect(summarizeReplicationProblems({
+      slots: { status: 'skipped', reasons: [] },
+      subscription: { status: 'ko', reasons: ['no_subscription'] },
+      data_canary: { status: 'ok', reasons: [] },
+      updates_cache_purge: { status: 'ko', reasons: ['updates_cache_purge_stale'] },
+      replica_routing: { status: 'warning', reasons: ['replica_routed_to_primary'] },
+      missing: undefined,
+    })).toEqual([
+      'subscription: no_subscription',
+      'updates_cache_purge: updates_cache_purge_stale',
+      'replica_routing (warning): replica_routed_to_primary',
+    ])
+  })
+
+  it('returns nothing when every check passes', () => {
+    expect(summarizeReplicationProblems({ subscription: { status: 'skipped', reasons: ['physical_replica'] } })).toEqual([])
   })
 })
