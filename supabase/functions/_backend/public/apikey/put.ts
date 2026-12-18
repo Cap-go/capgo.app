@@ -5,18 +5,19 @@ import type { PgClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
+import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings, roleBindingGrantKey } from '../../private/role_bindings.ts'
 import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
-import { checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
+import { checkPermissionsBatch, checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { validateExpirationAgainstOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import {
   deleteApikeyRoleBindings,
   getOwnedApikeyPublic,
+  listApikeyRoleBindingGrants,
   regenerateHashedApikeyForUser,
   regeneratePlainApikey,
   updateOwnedApikeyFields,
@@ -138,6 +139,14 @@ async function replaceApiKeyBindings(
         }
       }
 
+      // Bindings the key already holds are not new grants: resending one unchanged
+      // (for example with a shorter expiry) must not need the caller to hold its
+      // permissions again.
+      // Only non-expiring bindings count: the replacement re-creates a binding without
+      // an expiry, so a time-limited one would be extended and must be rechecked.
+      const heldGrants = await listApikeyRoleBindingGrants.run(tx, { apikeyRbacId: apikey.rbac_id })
+      const unchangedGrantKeys = new Set(heldGrants.map(grant => roleBindingGrantKey(grant.role_name, grant.org_id, grant.app_id || null, grant.channel_id || null)))
+
       await deleteApikeyRoleBindings.run(tx, { apikeyRbacId: apikey.rbac_id })
 
       // Resolve every role once for the whole binding set.
@@ -162,7 +171,7 @@ async function replaceApiKeyBindings(
           auth.userId,
           'jwt',
           auth.userId,
-          { skipOrgLock: true, batchCache },
+          { skipOrgLock: true, batchCache, callerApikey: getRequestApikeyString(c), unchangedGrantKeys },
         )
 
         if (!result.ok) {

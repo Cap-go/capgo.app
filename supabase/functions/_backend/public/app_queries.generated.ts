@@ -1537,6 +1537,31 @@ export declare namespace listApikeyOrgRoleBindings {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_name"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
+export const listApikeyRoleBindingGrants = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  AND rb.org_id IS NOT NULL\n  AND rb.expires_at IS NULL\n",
+  params: ["apikeyRbacId"],
+  cardinality: "many",
+  text: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  AND rb.org_id IS NOT NULL\n  AND rb.expires_at IS NULL",
+  order: ["apikeyRbacId"],
+  marks: [[304,306]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["role_name","text"],["org_id","text"],["app_id","text"],["channel_id","text"]],
+  row: (v) => ({ "role_name": v[0], "org_id": v[1], "app_id": v[2], "channel_id": v[3] }),
+  key: ["role_name","org_id","app_id","channel_id"],
+  outer: {},
+  source: "supabase/functions/_backend/public/app_queries/apikey/list_apikey_role_binding_grants.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyRoleBindingGrants.Params, listApikeyRoleBindingGrants.Row, "many", "postgres", listApikeyRoleBindingGrants.QueryError> & QueryColumns<listApikeyRoleBindingGrants.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyRoleBindingGrants.StandardQuery;
+};
+export declare namespace listApikeyRoleBindingGrants {
+  type Params = { apikeyRbacId: string };
+  type Row = { role_name: string; org_id: string; app_id: string; channel_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_name"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "channel_id"; decode(value: string): string }] } }
+}
+
 export const listAppsByUuids = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id::text AS id, app_id, owner_org::text AS owner_org\nFROM public.apps\nWHERE id = ANY(:appUuids::uuid[])\n",
   params: ["appUuids"],
