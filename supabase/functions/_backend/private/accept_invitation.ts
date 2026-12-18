@@ -441,6 +441,8 @@ app.post('/', async (c) => {
         })
       }
       creationError = { status: userError?.status ?? 0, code: userError?.code }
+      if (userError?.status === 422 && userError.code === 'weak_password')
+        return simpleError('invalid_password', 'Password does not meet requirements')
       return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation createUser', { error: userError?.message ?? 'Unknown error' })
     }
 
