@@ -99,7 +99,7 @@ describe('http dispatch requests', () => {
   })
 
   it.concurrent('builds the allowlist from configured origins', () => {
-    expect(dispatchAllowedOrigins(['https://sb.capgo.app', undefined, ' ', `${ORIGIN}/rest/v1`, ORIGIN, 'bad'])).toEqual(['https://sb.capgo.app', ORIGIN])
+    expect(dispatchAllowedOrigins(['https://example.supabase.co', undefined, ' ', `${ORIGIN}/rest/v1`, ORIGIN, 'bad'])).toEqual(['https://example.supabase.co', ORIGIN])
     expect(isAllowedDispatchUrl(`${ORIGIN}.evil.example/x`, [ORIGIN])).toBe(false)
   })
 })
@@ -146,7 +146,7 @@ function createDispatcher(claimResponse: () => Promise<Response>, env: Record<st
   const apiSelf = { fetch: vi.fn(claimResponse) }
   const dispatcher = new QueueDispatcher(
     { storage } as never,
-    { API_SECRET: 'secret', SUPABASE_URL: 'https://sb.capgo.app', HTTP_DISPATCH_ALLOWED_ORIGINS: ORIGIN, API_SELF: apiSelf, QUEUE_DISPATCHER: {}, ...env } as never,
+    { API_SECRET: 'secret', SUPABASE_URL: 'https://example.supabase.co', HTTP_DISPATCH_ALLOWED_ORIGINS: ORIGIN, API_SELF: apiSelf, QUEUE_DISPATCHER: {}, ...env } as never,
   )
   return { dispatcher, storage, apiSelf, alarms }
 }

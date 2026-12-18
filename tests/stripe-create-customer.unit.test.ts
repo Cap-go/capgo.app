@@ -41,7 +41,7 @@ afterEach(() => {
 
 describe('Stripe customer metadata', () => {
   it('creates the customer in one call, without a Supabase dashboard link', async () => {
-    mockedEnv.SUPABASE_URL = 'https://sb.capgo.app'
+    mockedEnv.SUPABASE_URL = 'https://example.supabase.co'
     const create = vi.fn().mockResolvedValue({ id: 'cus_no_link' })
     const update = vi.fn().mockResolvedValue({ id: 'cus_no_link' })
     vi.mocked(Stripe).mockImplementation(function () {
