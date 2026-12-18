@@ -948,7 +948,7 @@ function createMcpServer(era: ProtocolEra): McpServer {
   server.registerTool(
     'capgo_doctor',
     {
-      description: 'Run diagnostics on the Capgo installation and get system information',
+      description: 'Diagnose a Capacitor app folder (pass projectDir: the absolute app path). Returns app info, installed and latest versions of @capgo/*, @capawesome/* and capacitor-* packages (not @capacitor/*), outdatedDependencies and installCommands: run each command in its cwd.',
       inputSchema: mcpDoctorInputSchema,
     },
     async ({ packageJson }) => {
