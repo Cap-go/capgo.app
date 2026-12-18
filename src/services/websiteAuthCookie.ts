@@ -68,12 +68,22 @@ function clearWebsiteCookie(name: string, domain?: string | null) {
     writeWebsiteCookie(name, '', 0)
 }
 
+export function getCapgoSharedCookieDomain() {
+  return getWebsiteCookieDomain()
+}
+
+export function clearCapgoSharedCookie(name: string) {
+  if (typeof document === 'undefined')
+    return
+
+  clearWebsiteCookie(name, getWebsiteCookieDomain())
+}
+
 export function clearWebsitePaidUserCookie() {
   if (typeof document === 'undefined')
     return
 
-  const domain = getWebsiteCookieDomain()
-  clearWebsiteCookie(WEBSITE_PAID_USER_COOKIE_NAME, domain)
+  clearCapgoSharedCookie(WEBSITE_PAID_USER_COOKIE_NAME)
 }
 
 export function setWebsitePaidUserCookie(isPaidUser: boolean) {

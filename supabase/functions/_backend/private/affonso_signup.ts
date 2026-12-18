@@ -17,7 +17,5 @@ app.post('/', middlewareAuth, async (c) => {
     throw simpleError('not_authorized', 'Not authorized')
   // Only new accounts count as affiliate signups, like the pixel that ran at registration.
   const result = await trackAffonsoSignup(c, body.clickId, userId, { requireRecentAccount: true })
-  if (result === 'invalid_click')
-    throw simpleError('invalid_click_id', 'Invalid Affonso click id')
   return c.json({ status: result })
 })
