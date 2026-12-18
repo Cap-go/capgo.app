@@ -765,7 +765,7 @@ bun run check:plugin-worker-size
 Start this worktree's local services and enable strict KV reads:
 
 ```sh
-bun run supabase:start
+bun run db:up -- --auth && bun run db:provision
 PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=true \
   ./scripts/start-cloudflare-workers.sh
 ```
@@ -773,9 +773,9 @@ PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=tru
 In another terminal:
 
 ```sh
-bun run supabase:with-env -- bun run test:cloudflare:plugin:kv
+bun run db:with-env -- bun run test:cloudflare:plugin:kv
 PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
-  bun run supabase:with-env -- bun scripts/benchmark-plugin-state.ts
+  bun run db:with-env -- bun scripts/benchmark-plugin-state.ts
 ```
 
 The existing plugin suite runs against both modes in separate CI jobs. The KV

@@ -20,7 +20,7 @@
  *                                                     (default http://127.0.0.1:18788)
  * - API_URL:  API worker from this branch (serves triggers/updates_cache_purge)
  *                                                     (default http://127.0.0.1:18787)
- * - DB_URL:   local Supabase Postgres URL (bun run supabase:status -- -o env)
+ * - DB_URL:   local Postgres URL (bun run db:url)
  *
  * - BENCH_DOCKER_NETWORK: docker network of the local Supabase stack
  * - SUPABASE_API_URL: local Supabase API (kong) URL, receives the other triggers

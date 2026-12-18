@@ -85,10 +85,10 @@ SQL editor with a SCRAM verifier, never the plaintext (statements are logged):
 
 ## Local run
 
-Needs Docker and a running local Supabase (`bun run supabase:start`).
+Needs Docker and the local database (`bun run db:up && bun run db:provision`).
 
 1. Give `gotrue_cf` a local password:
-   `docker exec <supabase_db container> psql -U postgres -c "alter role gotrue_cf password 'local-only'"`
+   `docker exec <capgo-db-…-db-1 container> psql -h 127.0.0.1 -U postgres -c "alter role gotrue_cf password 'local-only'"`
 2. Create `cloudflare_workers/gotrue/.dev.vars` (git-ignored):
    ```
    DATABASE_URL=postgres://gotrue_cf:local-only@host.docker.internal:<db port>/postgres?sslmode=disable

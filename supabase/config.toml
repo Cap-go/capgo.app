@@ -329,7 +329,8 @@ enabled = false
 # Capgo has no Supabase Edge Functions: the API, queues and triggers run on the
 # Cloudflare Workers (`bun backend` starts them with wrangler).
 enabled = false
-# Kept so per-worktree port shifting (scripts/supabase-worktree.ts) stays stable.
+# Unused: local dev runs no Supabase stack (bun run db:up -- --auth); the release's
+# `supabase db push` still reads this file.
 inspector_port = 8083
 
 [analytics]

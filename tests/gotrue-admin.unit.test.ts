@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { gotrueAdmin, GotrueAdminError, gotrueFetch } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 
-// The local stack (`supabase start`) is the only environment without the GOTRUE binding.
+// The local stack (`bun run db:up -- --auth`) is the only environment without the GOTRUE binding.
 const LOCAL_ENV_NAME = 'capgo_api-local'
 const ENV: Record<string, string> = { SUPABASE_URL: 'http://127.0.0.1:54321/', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', ENV_NAME: LOCAL_ENV_NAME }
 const USER_ID = '11111111-1111-4111-8111-111111111111'

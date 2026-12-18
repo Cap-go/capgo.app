@@ -5,11 +5,13 @@ This guide explains how the tests run against the local Cloudflare Workers.
 ## Overview
 
 Every endpoint is a Cloudflare Worker, in production and locally (wrangler).
-All integration tests call the local workers; Supabase provides the database,
-auth and storage. pgmq queues run on the API worker's Queue Durable Objects,
-and `QUEUE_DO_ROUTING=on` routes the `plugin_state_sync` and
-`updates_cache_purge` wakeups straight to the API worker through `API_SELF`.
-The repo has no Supabase Edge Functions, so `supabase start` runs no edge runtime.
+All integration tests call the local workers. The local stack
+(`bun run db:up -- --auth`) provides the database (Postgres 18 with pg_cron, like
+production) and auth (our GoTrue behind `<SUPABASE_URL>/auth/v1`); the workers'
+S3 calls go to a local S3 front over their R2 bucket. pgmq queues run on the API
+worker's Queue Durable Objects, and the API worker takes the `plugin_state_sync`
+and `updates_cache_purge` wakeups itself, so no Supabase Edge Function runs
+locally.
 
 ## Architecture
 
@@ -33,10 +35,10 @@ The application has three Cloudflare Workers:
 
 ## Prerequisites
 
-1. Supabase must be running: `supabase start`
-2. Database must be seeded: `supabase db reset`
+1. The local stack must be running: `bun run db:up -- --auth` (Postgres 18 and our GoTrue)
+2. Database must be provisioned and seeded: `bun run db:provision`
 3. Environment variables must be configured in `cloudflare_workers/.env.local`
-   Note: `./scripts/start-cloudflare-workers.sh` overrides the Supabase keys at runtime using `supabase status` to match your local instance, and also sets Cloudflare-local defaults like `CLOUDFLARE_FUNCTION_URL`.
+   Note: `./scripts/start-cloudflare-workers.sh` takes the stack URLs and keys from `bun run db:env` to match your local instance, and also sets Cloudflare-local defaults like `CLOUDFLARE_FUNCTION_URL`. Values already exported in your shell (`SUPABASE_URL`, `SUPABASE_DB_URL`, the keys) win over `db:env`; unset stale ones, or run the tests through `bun run db:with-env -- <command>` so the Workers and the tests use the same stack.
 ## Running Tests
 
 ### Option 1: Manual Setup (Recommended for Development)
@@ -130,7 +132,7 @@ pkill -f "wrangler dev"
 
 ### Tests timeout
 
-- Ensure Supabase is running: `supabase status`
+- Ensure the local stack is running: `docker ps` shows `capgo-db-…-db-1`, `-auth-1` and `-gateway-1`
 - Check workers are responding:
   ```bash
   curl http://127.0.0.1:8787/ok
@@ -140,15 +142,15 @@ pkill -f "wrangler dev"
 ### Database connection issues
 
 - Verify `internal/cloudflare/.env.local` has correct database credentials
-- Reset database: `supabase db reset`
+- Reset database: `bun run reset`
 
 ## CI/CD Integration
 
 To run Cloudflare Worker tests in CI:
 
 ```yaml
-- name: Start Supabase
-  run: supabase start
+- name: Start the local stack
+  run: bun run db:up -- --auth && bun run db:provision
 
 - name: Start Cloudflare Workers
   run: ./scripts/start-cloudflare-workers.sh &

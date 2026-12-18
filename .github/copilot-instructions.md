@@ -71,21 +71,22 @@ Use `cloudlog({ requestId: c.get('requestId'), message: '...' })` for structured
 ### Local Development Setup
 
 ```bash
-# Start Supabase (required for all development)
-bun run supabase:start
+# Start the local stack (required for all development): Postgres 18 + our GoTrue
+bun run db:up -- --auth
+bun run db:provision   # migrations + seed
 
-# Seed database with fresh test data
-bun run supabase:db:reset
+# Start again from a fresh seeded database
+bun run reset
 
 # Start frontend (localhost:5173)
 bun serve:local  # Uses local env
 bun serve:dev    # Uses development branch env
 
-# Start the backend: Supabase (DB/Auth/Storage) + local Cloudflare Workers
+# Start the backend: the local stack + local Cloudflare Workers
 bun backend  # API :8787, plugin :8788, files :8789, plus the local queue dispatcher by default
 ```
 
-Test accounts (after `bun run supabase:db:reset`):
+Test accounts (after `bun run reset`):
 - `test@capgo.app` / `testtest` (demo user with data)
 - `admin@capgo.app` / `adminadmin` (admin user)
 
@@ -126,7 +127,7 @@ bun types         # Generate Supabase types (after migrations)
 
 1. Create migration: `supabase migration new <feature_slug>`
 2. Edit the **single migration file** until feature ships
-3. Test locally: `bun run supabase:db:reset` (applies all migrations + seed)
+3. Test locally: `bun run reset` (applies all migrations + seed)
 4. Update `supabase/seed.sql` for new/changed test fixtures
 5. The release workflow applies migrations to the configured database.
 
