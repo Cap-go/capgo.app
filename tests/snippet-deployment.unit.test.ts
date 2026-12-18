@@ -304,11 +304,9 @@ describe('catalog routing rules', () => {
     expect(f.fetcher).not.toHaveBeenCalled()
   })
 
-  it.concurrent('sets the legacy CLI rule from the catalog: every PostgREST, Edge Function, and auth path on sb.capgo.app', () => {
+  it.concurrent('sets the legacy CLI rule from the catalog: every request on sb.capgo.app', () => {
     const legacy = SNIPPETS.find(snippet => snippet.name === 'legacy_cli_manifest_warning')
-    expect(legacy?.rule?.expression).toMatch(/^\(http\.host eq "sb\.capgo\.app" and starts_with\(http\.request\.uri\.path, "\/rest\/v1\/"\)\) or /)
-    expect(legacy?.rule?.expression).toContain('(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/functions/v1/"))')
-    expect(legacy?.rule?.expression).toContain('(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/auth/v1/"))')
+    expect(legacy?.rule?.expression).toBe('(http.host eq "sb.capgo.app")')
     expect(SNIPPETS.filter(snippet => snippet.rule).map(snippet => snippet.name)).toEqual(['legacy_cli_manifest_warning', 'files_edge_cache'])
   })
 })
