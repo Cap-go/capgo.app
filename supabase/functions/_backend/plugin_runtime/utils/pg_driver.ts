@@ -5,7 +5,9 @@ import { isIP } from 'node:net'
 import { connect as connectTls } from 'node:tls'
 import { connect, createPool } from 'drizzle-orm/postgres/client'
 import { connect as connectWithTransport, createPool as createPoolWithTransport } from 'drizzle-orm/postgres/client/core'
+import { closingCfTransport } from './pg_cf_transport.ts'
 
+export type { PostgresSocket, Transport, TransportTarget } from 'drizzle-orm/postgres/client'
 export type { QueryResult }
 export type QueryResultRow = Record<string, any>
 
@@ -82,6 +84,12 @@ const directTls: Transport = {
   },
 }
 
+// drizzle's workerd transport never closes the socket, which keeps a Durable
+// Object billed for up to 15 minutes per connection (see pg_cf_transport.ts).
+// TODO: drop closingCfTransport once a drizzle-orm release fixes
+// https://github.com/drizzle-team/drizzle-orm/issues/6729.
+const isWorkerd = globalThis.navigator?.userAgent === 'Cloudflare-Workers'
+
 function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | 'host' | 'port' | 'user' | 'password'> & { params?: URLSearchParams } {
   if (!connectionString || (!connectionString.includes('?') && !/%2f|:\/\/\//i.test(connectionString) && !process.env.PGHOST?.startsWith('/')))
     return { url: connectionString, params: undefined }
@@ -157,7 +165,7 @@ export function postgresConnectionSettings(config: ClientConfig): ConnectConfig 
     ...urlConfig,
     ...(socketDir && { path: `${socketDir.replace(/\/$/, '')}/.s.PGSQL.${port || Number(process.env.PGPORT) || 5432}` }),
     ssl,
-    ...(negotiation === 'direct' && { transport: directTls }),
+    ...(negotiation === 'direct' ? { transport: directTls } : isWorkerd && { transport: closingCfTransport }),
   }
 }
 

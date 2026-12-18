@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import type { DashboardTab } from '~/constants/dashboardTabs'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import DeliveryLatencyPanel from '~/components/dashboard/DeliveryLatencyPanel.vue'
-import OrgNativeBuildStatsPanel from '~/components/dashboard/OrgNativeBuildStatsPanel.vue'
-import OrgNotificationStatsPanel from '~/components/dashboard/OrgNotificationStatsPanel.vue'
 import { dashboardTabs, getDashboardTabFromRoute } from '~/constants/dashboardTabs'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
+
+const DeliveryLatencyPanel = defineAsyncComponent(() => import('~/components/dashboard/DeliveryLatencyPanel.vue'))
+const OrgNativeBuildStatsPanel = defineAsyncComponent(() => import('~/components/dashboard/OrgNativeBuildStatsPanel.vue'))
+const OrgNotificationStatsPanel = defineAsyncComponent(() => import('~/components/dashboard/OrgNotificationStatsPanel.vue'))
 
 const organizationStore = useOrganizationStore()
 const dashboardApps = useDashboardAppsStore()

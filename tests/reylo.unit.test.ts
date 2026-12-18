@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { buildReyloDenoRuntime, checkConsoleRpcs, checkGeneratedModule, checkSharedBaseGuardrails, checkSqlModuleCoverage, compactGeneratedModule, countReyloDefineCalls, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_DENO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
+import { buildReyloRuntime, checkConsoleRpcs, checkGeneratedModule, checkSharedBaseGuardrails, checkSqlModuleCoverage, compactGeneratedModule, countReyloDefineCalls, extractQueries, isNonPostgresSqlModule, QUERY_MODULES, REYLO_RUNTIME_OUT, runQueryModules, uniqueSlots } from '../scripts/reylo.ts'
 import { listChannelsByApp } from '../supabase/functions/_backend/plugin_runtime/queries.generated.ts'
 import { count, limit, offset, orderBy, sql, where } from '../supabase/functions/_backend/utils/reylo_clauses.ts'
 import { sharedExtendProfiles } from '../supabase/functions/_backend/utils/shared_queries/extend_profiles.ts'
@@ -8,18 +8,11 @@ import { findUserByEmail, getAppOwnerOrg, getOrgCustomerId, getPlanByName, getUs
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 describe('Reylo query verification', () => {
-  it('bundles reylo/module for Supabase Edge Functions without npm:reylo native engine binaries', () => {
-    const denoJson = JSON.parse(readFileSync('supabase/functions/deno.json', 'utf8')) as { imports?: Record<string, string> }
-    const imports = denoJson.imports ?? {}
-    for (const [specifier, target] of Object.entries(imports)) {
-      expect(target, `deno.json import ${specifier} must not pull npm:reylo native binaries`).not.toMatch(/^npm:\/?reylo(?:@|\/|$)/)
-    }
-    expect(imports['reylo/module']).toBe('./_backend/utils/reylo_module.generated.js')
-    expect(imports.reylo).toBe('./_backend/utils/reylo_module.generated.js')
-    const committed = readFileSync(REYLO_DENO_RUNTIME_OUT, 'utf8')
+  it('commits a pure-JS reylo/module runtime without the native engine binaries', () => {
+    const committed = readFileSync(REYLO_RUNTIME_OUT, 'utf8')
     const codeBody = committed.replace(/^(?:\/\/[^\n]*\n)+/, '')
     expect(codeBody).not.toContain('@reylosql/engine')
-    expect(committed).toBe(buildReyloDenoRuntime())
+    expect(committed).toBe(buildReyloRuntime())
   })
 
   it('excludes non-Postgres D1, Analytics Engine, and Durable Object SQLite modules', () => {
@@ -308,7 +301,7 @@ describe('compactGeneratedModule', () => {
 
 describe('Reylo clause runtime', () => {
   it('bundles the clause builders into the lean generated runtime', async () => {
-    const runtime = buildReyloDenoRuntime()
+    const runtime = buildReyloRuntime()
     const exported = runtime.slice(runtime.lastIndexOf('export{'))
     for (const name of ['where', 'orderBy', 'limit', 'offset', 'count', 'sql', 'definePostgresQuery', 'drizzlePostgresDriver'])
       expect(exported, name).toMatch(new RegExp(`\\bas ${name}\\b`))

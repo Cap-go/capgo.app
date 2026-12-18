@@ -4,7 +4,8 @@ import { isCaptchaFailedError } from '../supabase/functions/_backend/utils/accou
 import { GotrueAdminError } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 import { gotrueAuth } from '../supabase/functions/_backend/utils/gotrue_auth.ts'
 
-const ENV: Record<string, string> = { SUPABASE_URL: 'https://project.supabase.co/', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }
+// The local stack: the only environment that reaches GoTrue without the GOTRUE binding.
+const ENV: Record<string, string> = { SUPABASE_URL: 'http://127.0.0.1:54321/', ENV_NAME: 'capgo_api-local', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }
 const USER = { id: '11111111-1111-4111-8111-111111111111', email: 'a@b.co', app_metadata: {}, user_metadata: {} }
 const SESSION = { access_token: 'access', refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user: USER }
 const fetchMock = vi.fn()
@@ -50,7 +51,7 @@ describe('gotrueAuth requests', () => {
     expect(data.session?.refresh_token).toBe('refresh')
     expect(data.session?.expires_at).toBeGreaterThan(Date.now() / 1000)
     const call = lastCall()
-    expect(call.url).toBe('https://project.supabase.co/auth/v1/token?grant_type=password')
+    expect(call.url).toBe('http://127.0.0.1:54321/auth/v1/token?grant_type=password')
     expect(call.init.method).toBe('POST')
     expect(call.body).toEqual({ email: 'a@b.co', password: 'pw', gotrue_meta_security: { captcha_token: 'cap' } })
     expect(call.headers.get('apikey')).toBe('anon-key')
@@ -71,7 +72,7 @@ describe('gotrueAuth requests', () => {
     expect(error).toBeNull()
     expect(data.user?.id).toBe(USER.id)
     const call = lastCall()
-    expect(call.url).toBe('https://project.supabase.co/auth/v1/signup')
+    expect(call.url).toBe('http://127.0.0.1:54321/auth/v1/signup')
     expect(call.body).toEqual({ email: 'a@b.co', password: 'pw', data: { first_name: 'A' }, gotrue_meta_security: { captcha_token: 'cap' } })
     expect(call.headers.get('x-forwarded-for')).toBe('203.0.113.10')
   })
@@ -102,7 +103,7 @@ describe('gotrueAuth requests', () => {
     const byHash = await auth.verifyOtp({ token_hash: 'hash', type: 'email' })
     expect(byHash.data.session?.access_token).toBe('access')
     let call = lastCall()
-    expect(call.url).toBe('https://project.supabase.co/auth/v1/verify')
+    expect(call.url).toBe('http://127.0.0.1:54321/auth/v1/verify')
     expect(call.body).toEqual({ token_hash: 'hash', type: 'email', gotrue_meta_security: {} })
 
     await auth.verifyOtp({ email: 'a@b.co', token: '123456', type: 'magiclink' })

@@ -9,6 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import DataTable from '~/components/DataTable.vue'
+import EmptyState from '~/components/EmptyState.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import PageHeader from '~/components/PageHeader.vue'
@@ -112,6 +113,8 @@ const roleBindings = ref<RoleBinding[]>([])
 const apps = ref<OrgApp[]>([])
 const orgMembers = ref<OrgMember[]>([])
 const groupMembers = ref<GroupMember[]>([])
+const membersUnavailable = ref(false)
+const retryingMembers = ref(false)
 
 const selectedOrgRole = ref('')
 const selectedMemberIds = ref<string[]>([])
@@ -280,6 +283,8 @@ watch(groupId, async (id: string) => {
 }, { immediate: true })
 
 async function loadAll(targetGroupId = groupId.value) {
+  retryingMembers.value = false
+  membersUnavailable.value = false
   const generation = ++loadGeneration
   isLoading.value = true
   try {
@@ -293,7 +298,15 @@ async function loadAll(targetGroupId = groupId.value) {
       return
 
     const orgId = loadedGroup?.org_id ?? currentOrganization.value?.gid
-    await Promise.all([
+    const [memberIds] = await Promise.all([
+      // A membership failure must not unlock the editor before the new roles arrive.
+      fetchGroupMemberIds(loadedGroup?.id).catch((error) => {
+        if (generation === loadGeneration) {
+          console.error('Error loading group members:', error)
+          toast.error(t('error-loading-group-data'))
+        }
+        return null
+      }),
       fetchRoles(generation),
       fetchRoleBindings(orgId, targetGroupId, generation),
       fetchApps(orgId, generation),
@@ -311,12 +324,17 @@ async function loadAll(targetGroupId = groupId.value) {
     if (generation !== loadGeneration)
       return
 
-    // fetchGroupMembers needs orgMembers loaded first to resolve emails
-    await fetchGroupMembers(loadedGroup?.id, generation)
+    membersUnavailable.value = memberIds === null
+    if (memberIds)
+      applyGroupMembers(memberIds)
+    else
+      groupMembers.value = []
   }
   catch (error) {
     if (generation !== loadGeneration)
       return
+    // Never expose partial role selections or the previous group after a failed switch.
+    group.value = null
     console.error('Error loading group data:', error)
     toast.error(t('error-loading-group-data'))
   }
@@ -440,9 +458,9 @@ async function fetchOrgMembers(explicitOrgId?: string, generation?: number) {
   orgMembers.value = ((data || []) as OrgMember[]).filter((m: OrgMember) => !m.is_tmp)
 }
 
-async function fetchGroupMembers(targetGroupId = group.value?.id, generation?: number) {
+async function fetchGroupMemberIds(targetGroupId?: string) {
   if (!targetGroupId)
-    return
+    return []
 
   const { data, error } = await capgo
     .from('group_members')
@@ -452,13 +470,41 @@ async function fetchGroupMembers(targetGroupId = group.value?.id, generation?: n
   if (error)
     throw error
 
-  if (generation !== undefined && generation !== loadGeneration)
-    return
+  return data || []
+}
 
+async function fetchGroupMembers() {
+  const generation = loadGeneration
+  const memberIds = await fetchGroupMemberIds(group.value?.id)
+  if (generation === loadGeneration)
+    applyGroupMembers(memberIds)
+}
+
+async function retryGroupMembers() {
+  if (retryingMembers.value)
+    return
+  const generation = loadGeneration
+  retryingMembers.value = true
+  try {
+    await fetchGroupMembers()
+    if (generation === loadGeneration)
+      membersUnavailable.value = false
+  }
+  catch {
+    if (generation === loadGeneration)
+      toast.error(t('error-loading-group-data'))
+  }
+  finally {
+    if (generation === loadGeneration)
+      retryingMembers.value = false
+  }
+}
+
+function applyGroupMembers(memberIds: { user_id: string }[]) {
   // users table RLS only allows selecting your own row, so we resolve
   // emails from the already-loaded orgMembers list instead of joining
   const emailMap = new Map(orgMembers.value.map((m: OrgMember) => [m.user_id, m.email]))
-  groupMembers.value = (data || []).map((row: { user_id: string }) => ({
+  groupMembers.value = memberIds.map(row => ({
     user_id: row.user_id,
     email: emailMap.get(row.user_id) || row.user_id,
   }))
@@ -1037,7 +1083,15 @@ async function removeMemberFromGroup(userId: string) {
 
           <!-- Members tab -->
           <div v-if="activeSection === 'members'">
+            <EmptyState v-if="membersUnavailable" compact role="alert" :title="t('error-loading-group-data')" data-test="group-members-error">
+              <template #action>
+                <button type="button" class="d-btn d-btn-sm d-btn-outline" :disabled="retryingMembers" @click="retryGroupMembers">
+                  {{ t('retry') }}
+                </button>
+              </template>
+            </EmptyState>
             <DataTable
+              v-else
               v-model:columns="memberColumns"
               v-model:current-page="memberCurrentPage"
               v-model:search="memberSearch"
@@ -1047,7 +1101,7 @@ async function removeMemberFromGroup(userId: string) {
               :search-placeholder="t('search-members')"
               :is-loading="isLoading"
               :auto-reload="false"
-              @reload="() => fetchGroupMembers()"
+              @reload="retryGroupMembers"
               @add="openAddMembersModal"
             />
           </div>

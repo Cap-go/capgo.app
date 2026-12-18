@@ -1,7 +1,6 @@
 .context/
 cloudflare_workers/migrations_moved/store_apps.sql
 planetscale/schema_replicate.sql
-read_replicate/schema_replicate.sql
 scripts/replicate_existing_data.sql
 sql/find_foreign_key_add_cascade.sql
 supabase/schemas/prod.sql

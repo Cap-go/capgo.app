@@ -15,6 +15,7 @@ interface WorkflowStep {
 }
 
 interface WorkflowJob {
+  name?: string
   if?: string
   needs?: string[] | string
   permissions?: Record<string, string>
@@ -165,7 +166,6 @@ describe('native-aware Capgo release workflow', () => {
     expect(completion?.needs).toEqual(expect.arrayContaining([
       'changes',
       'supabase_deploy',
-      'read_replica_subscription',
       'deploy_api',
       'deploy_translation_worker',
       'deploy_files',
@@ -184,6 +184,14 @@ describe('native-aware Capgo release workflow', () => {
     expect(source).toContain('matrix: ${{ fromJSON(needs.changes.outputs.plugin_matrix) }}')
     expect(source).toContain('plugin_matrix: ${{ steps.scope.outputs.plugin_matrix }}')
     expect(jobs.deploy_gotrue_worker?.needs).toEqual(['changes'])
+  })
+
+  // The Google Cloud SQL read replica is retired: a release must not authenticate to Google
+  // Cloud or wait on a replica job again.
+  it.concurrent('never touches the retired Google Cloud SQL read replica', async () => {
+    const source = await readWorkflow(workflowPaths.deploy)
+    for (const retired of ['gcloud', 'setup-gcloud', 'GOOGLE_SERVICE_ACCOUNT', 'read_replica_subscription', 'sync-read-replica-schema'])
+      expect(source, retired).not.toContain(retired)
   })
 
   it.concurrent('keeps post-merge tests and publishes release refs atomically', async () => {
@@ -218,8 +226,8 @@ describe('native-aware Capgo release workflow', () => {
     expect(bumpSource).not.toContain('sync_schema_types:')
     expect(bumpSource).not.toContain('has_migration_changes')
     expect(bumpSource).not.toContain('migration_scope')
-    // The ~4 minute regeneration runs in its own workflow, dispatched once both the replica
-    // reconciliation and the primary migrations succeeded, so it never holds the deploy open.
+    // The ~4 minute regeneration runs in its own workflow, dispatched once the primary
+    // migrations succeeded, so it never holds the deploy open.
     expect(deploy.jobs?.sync_schema_types).toBeUndefined()
     // A rejected dispatch must not fail supabase_deploy and skip the publishing jobs.
     expect(dispatchJob?.needs).toEqual(['changes', 'supabase_deploy'])
@@ -229,8 +237,7 @@ describe('native-aware Capgo release workflow', () => {
     expect(dispatchJob?.permissions).toEqual({ actions: 'write' })
     expect(dispatch?.run).toContain('gh workflow run sync_schema_types.yml')
     expect(dispatch?.run).toContain('deploy_tag="${{ needs.changes.outputs.deploy_tag }}"')
-    expect(stepIndex('Reconcile the Google subscriber through server-side Cloud SQL import')).toBeGreaterThan(-1)
-    expect(stepIndex('Apply Supabase Migrations')).toBeGreaterThan(stepIndex('Reconcile the Google subscriber through server-side Cloud SQL import'))
+    expect(stepIndex('Apply Supabase Migrations')).toBeGreaterThan(-1)
     expect(deploy.jobs?.supabase_deploy?.permissions?.actions).toBeUndefined()
     for (const [name, job] of Object.entries(deploy.jobs ?? {}))
       expect(job.needs ?? [], `${name} must not wait for the schema/types dispatch`).not.toContain('dispatch_schema_types_sync')
@@ -245,8 +252,11 @@ describe('native-aware Capgo release workflow', () => {
     expect(syncStep?.env?.TYPES_DB_URL).toBe('${{ secrets.DATABASE_URL_PROD }}')
     expect(syncSource).not.toContain('supabase link')
     expect(syncStep?.run).toContain('src/types/database.types.ts')
-    expect(syncStep?.run).toContain('supabase db dump --db-url "$TYPES_DB_URL" > supabase/schemas/prod.sql')
-    expect(syncStep?.run).toContain('BRANCH=main bun types')
+    // prod.sql and the types come from containers (pg_dump 18, postgres-meta), not the Supabase CLI,
+    // whose pg_dump 17 refuses the Postgres 18 production server.
+    expect(syncStep?.run).toContain('bun run schemas')
+    expect(syncStep?.run).toContain('bun types')
+    expect(syncSource).not.toContain('supabase db dump')
     expect(syncStep?.run).toContain('bun typecheck')
     expect(syncStep?.run).toContain('scripts/publish-schema-types.ts main "$main_sha"')
     expect(syncStep?.run).not.toContain('git pull')
@@ -347,7 +357,7 @@ describe('native-aware Capgo release workflow', () => {
       expect(request).toContain('--sync-android-version')
   })
 
-  it.concurrent('deploys Supabase migrations and functions with CLI v3 without supabase link', async () => {
+  it.concurrent('pushes migrations with CLI v3 and never calls the Supabase project', async () => {
     const [deploySource, pushScript] = await Promise.all([
       readWorkflow(workflowPaths.deploy),
       readFile(new URL('../scripts/push-release-migrations.sh', import.meta.url), 'utf8'),
@@ -355,15 +365,16 @@ describe('native-aware Capgo release workflow', () => {
     const deploy = parseWorkflow(deploySource)
     const supabaseSteps = (deploy.jobs?.supabase_deploy?.steps ?? []).flatMap(step => [step, ...((step as { parallel?: WorkflowStep[] }).parallel ?? [])])
     const setupCli = supabaseSteps.find(step => step.name === 'Install Supabase CLI')
-    const updateFunctions = supabaseSteps.find(step => step.name === 'Update functions')
 
     expect(setupCli?.uses).toBe('supabase/setup-cli@v3')
     expect(setupCli?.with?.version).toBe('3.x')
     expect(supabaseSteps.map(step => step.run ?? '').join('\n')).not.toContain('supabase link')
-    expect(updateFunctions?.run).toContain('bun scripts/bundle-supabase-edge-functions.ts --out "$STAGE_DIR"')
-    expect(updateFunctions?.run).toContain('supabase functions deploy --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes --use-api --workdir "$STAGE_DIR"')
-    expect(updateFunctions?.run).toContain('supabase functions list --remote="${{ env.SUPABASE_PROJECT_ID }}" -o json')
-    expect(updateFunctions?.run).toContain('supabase functions delete --remote="${{ env.SUPABASE_PROJECT_ID }}" --yes "$fn"')
+    expect(deploy.jobs?.supabase_deploy?.name).toBe('Apply database migrations')
+    expect(supabaseSteps.map(step => step.name)).not.toContain('Update functions')
+    // The release deploys nothing to the Supabase project: no Edge Functions, no Management API.
+    for (const call of ['supabase functions', 'SUPABASE_PROJECT_ID', 'SUPABASE_TOKEN', 'SUPABASE_DB_PASS', 'api.supabase.com', 'hosted-auth-signups'])
+      expect(deploySource, call).not.toContain(call)
+    expect(deploy.jobs?.sync_hosted_auth_signups).toBeUndefined()
     expect(pushScript).toContain('supabase db push --remote="$db_url" --dry-run')
     expect(pushScript).toContain('supabase db push --remote="$db_url" --yes')
     expect(pushScript).toContain('supabase db push --remote="$db_url" --include-all --yes')

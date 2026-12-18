@@ -17,7 +17,7 @@ import { backgroundTask, isInternalVersionName } from './utils.ts'
 /**
  * Plugin hot-path stats writers (CF Analytics Engine first).
  *
- * Never statically imports supabase-js. Deno/local Supabase function entrypoints
+ * Never statically imports supabase-js. The self-hosted plugin worker entry
  * call `registerPluginStatsSupabaseFallbacks()` once at boot so missing AE
  * bindings can fall back to Postgres writers without pulling those deps into
  * the Cloudflare plugin isolate.
@@ -62,7 +62,7 @@ export interface PluginStatsSupabaseFallbacks {
 
 let supabaseFallbacks: PluginStatsSupabaseFallbacks | null = null
 
-/** Deno/local boot only — must not be called from the CF plugin worker entry. */
+/** Self-host boot only: must not be called from the CF plugin worker entry. */
 export function registerPluginStatsSupabaseFallbacks(fallbacks: PluginStatsSupabaseFallbacks) {
   supabaseFallbacks = fallbacks
 }

@@ -204,7 +204,7 @@ describe('new-user A/B test assignment', () => {
     vi.restoreAllMocks()
   })
 
-  it('declares the JSON import type required by the Supabase Deno runtime', async () => {
+  it('declares the JSON import attribute on the A/B test config import', async () => {
     const source = await readFile(new URL('../supabase/functions/_backend/utils/ab_tests.ts', import.meta.url), 'utf8')
 
     expect(source).toContain('from \'./ab_tests.json\' with { type: \'json\' }')

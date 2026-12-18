@@ -15,17 +15,18 @@ Never ping a human while the PR is draft, CI is red/pending, AI review is unfini
 
 Capgo is a live update platform for Capacitor apps, consisting of:
 - **Frontend**: Vue 3 SPA built with Vite, Tailwind CSS, and DaisyUI
-- **Backend**: Cloudflare Workers (API, plugin, files); Supabase provides Postgres, Auth and Storage, plus the `triggers` Edge Function where the QueueDispatcher wakes the queue consumers
-- **Database**: PostgreSQL via Supabase, with Cloudflare read path
+- **Backend**: Cloudflare Workers serve all endpoints, including triggers
+- **Database**: PostgreSQL on PlanetScale in production
 - **Mobile**: Capacitor iOS/Android apps with OTA update capabilities
 
 ## Critical Architecture Patterns
 
-### Multi-Platform Backend Deployment
+### Backend deployment
 
-The backend runs on:
-1. **Cloudflare Workers** (every endpoint, ports 8787/8788/8789 locally)
-2. **Supabase Edge Functions**: only `triggers`, where the QueueDispatcher wakes the queue consumers while the Queue DO rollout finishes
+QueueDispatcher sends pgmq wakeups to Queue Durable Objects via `QUEUE_CONSUMER`.
+In prod, preprod and local development, `QUEUE_DO_ROUTING=on` routes cache
+purges and plugin state sync through `API_SELF`. Self-hosted Compose uses
+`capgo-proxy`. Capgo Cloud no longer deploys Supabase Edge Functions.
 
 Code lives in `supabase/functions/_backend/`. Workers are split:
 - **API Worker** (8787): `/bundle`, `/app`, `/device`, `/channel`, `/private/*`, `/triggers`
@@ -36,7 +37,7 @@ Use `cloudflare_workers/{api,plugin,files}/index.ts` to see routing. All routes 
 
 ### Database Layer: Postgres
 
-Primary data stays in Postgres via Supabase, with read paths using region replicas and Cloudflare bindings.
+Primary data stays in PostgreSQL, with read paths using region replicas and Cloudflare bindings.
 - **functions**: `pg.ts` - `getPgClient()`, `getPgExecutor()` using Drizzle's standalone PostgreSQL driver (`plugin_runtime/utils/pg_driver.ts`, `pg_sql.ts`, `pg_executor.ts`)
 - Static PostgreSQL queries live in `.sql` files compiled with Reylo (`bun run db:generate-queries`, `bun run db:check-queries`; see `docs/reylo.md`)
 
@@ -81,7 +82,7 @@ bun serve:local  # Uses local env
 bun serve:dev    # Uses development branch env
 
 # Start the backend: Supabase (DB/Auth/Storage) + local Cloudflare Workers
-bun backend  # API :8787, plugin :8788, files :8789, plus the `triggers` Edge Function
+bun backend  # API :8787, plugin :8788, files :8789, plus the local queue dispatcher by default
 ```
 
 Test accounts (after `bun run supabase:db:reset`):
@@ -127,7 +128,7 @@ bun types         # Generate Supabase types (after migrations)
 2. Edit the **single migration file** until feature ships
 3. Test locally: `bun run supabase:db:reset` (applies all migrations + seed)
 4. Update `supabase/seed.sql` for new/changed test fixtures
-5. Push to cloud: `supabase db push --linked` (prod only)
+5. The release workflow applies migrations to the configured database.
 
 **Critical rules:**
 - One migration per feature, edit until merged
@@ -186,16 +187,13 @@ Routes auto-generated from `src/pages/` via `unplugin-vue-router`:
 **Do not manually deploy or commit version bumps.** CI/CD handles:
 - Version bumping in `package.json`
 - `CHANGELOG.md` generation (semantic-release)
-- Deployment to Cloudflare/Supabase after merge to `main`
+- Cloudflare deployment and database migrations through the release workflow
 
 If deployment is needed (exceptional cases):
 ```bash
 # Cloudflare Workers
 bun deploy:cloudflare:api:prod
 bun deploy:cloudflare:plugins:prod
-
-# Supabase Functions  
-bun deploy:supabase:prod
 ```
 
 ## Key Files Reference

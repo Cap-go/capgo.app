@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -72,7 +73,7 @@ describe('single-owner local Workers launcher', () => {
       writeFileSync(stub, `
         import {readFileSync,statSync} from 'node:fs'
         import {dirname,join} from 'node:path'
-        import {parse} from ${JSON.stringify(join(ROOT, 'node_modules/dotenv/lib/main.js'))}
+        import {parse} from ${JSON.stringify(createRequire(import.meta.url).resolve('dotenv'))}
         const configs=[]
         for(let i=2;i<process.argv.length;i++)if(process.argv[i]==='-c')configs.push(process.argv[++i])
         const workers=configs.slice(1).map(path=>{

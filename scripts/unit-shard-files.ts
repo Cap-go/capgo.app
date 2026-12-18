@@ -25,7 +25,6 @@ const weights: Record<string, number> = {
   'retry-transient-ci-run': 1200,
   'resend-email-page': 1200,
   'scan-scanner-lifecycle': 1100,
-  'hosted-auth-signups': 1100,
   'plugin-worker-size': 1100,
   'ios-signing-setup': 1100,
   'read-replica-schema-new-table': 1100,

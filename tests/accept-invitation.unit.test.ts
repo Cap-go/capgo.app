@@ -153,6 +153,18 @@ describe('accept invitation logging', () => {
     })
   })
 
+  it('distinguishes provider rejection from membership failure without tracking the message', async () => {
+    createUserMock.mockResolvedValue({ data: { user: null }, error: { status: 422, code: 'validation_failed', message: 'private detail' } })
+    const response = await acceptRequest({ captchaToken: 'captcha-secret' })
+    expect(response.status).toBe(500)
+    expect(captureInvitationEventMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      event: 'organization_membership_invitation_failed',
+      failureReason: 'account_creation_failed',
+      creationError: { status: 422, code: 'validation_failed' },
+    }))
+    expect(signInMock).not.toHaveBeenCalled()
+  })
+
   it('redacts invitation bearer token from raw and validated body logs', async () => {
     const response = await acceptRequest({ captchaToken: 'captcha-secret' })
 

@@ -17,8 +17,14 @@ if (!outputPath) {
   process.exit(1)
 }
 
-const supabaseUrl = keys.supa_url[branch] || keys.supa_url.preprod
-const supabaseAnon = keys.supa_anon[branch] || keys.supa_anon.preprod
+// Never mix environments: a branch without its own auth URL (production has none) must not
+// send this branch's key and credentials to another environment.
+if (!keys.supa_url[branch] || !keys.supa_anon[branch]) {
+  console.error(`No auth URL configured for BRANCH=${branch}; this script supports: ${Object.keys(keys.supa_url).join(', ')}`)
+  process.exit(1)
+}
+const supabaseUrl = keys.supa_url[branch]
+const supabaseAnon = keys.supa_anon[branch]
 const supabaseId = supabaseUrl.split('//')[1].split('.')[0].split(':')[0]
 const storageKey = `sb-${supabaseId}-auth-token`
 
