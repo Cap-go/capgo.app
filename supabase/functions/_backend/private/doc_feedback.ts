@@ -57,7 +57,7 @@ async function resolveIdentity(c: Context<MiddlewareKeyVariables>, input: DocFee
   if (input.orgId) {
     if (!(await checkPermission(c, 'org.read', { orgId: input.orgId })))
       throw quickError(403, 'no_permission', 'You cannot send doc feedback for this organization')
-    orgId = input.orgId
+    orgId = input.orgId.toLowerCase()
   }
   return { userId: apikey.user_id, orgId, apikeyId: Number(apikey.id) }
 }

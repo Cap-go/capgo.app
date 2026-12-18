@@ -62,6 +62,39 @@ await check('human mode keeps the Clack error and prints no JSON, exit 1', async
   assert.throws(() => JSON.parse(all.trim()))
 })
 
+await check('--json prints a JSON error when --message is missing', async () => {
+  const result = spawnSync(process.execPath, [
+    cliEntry,
+    'docs',
+    'feedback',
+    '--page',
+    '/docs/cli/reference/mcp/',
+    '--json',
+  ], { encoding: 'utf8', cwd: path.dirname(cliEntry) })
+  assert.equal(result.status, 1)
+  const parsed = JSON.parse(result.stdout)
+  assert.equal(parsed.error, 'doc_feedback_failed')
+  assert.match(parsed.message, /message|required/i)
+})
+
+await check('--json stays parseable when --capacitor-config is missing', async () => {
+  const result = spawnSync(process.execPath, [
+    cliEntry,
+    'docs',
+    'feedback',
+    '--page',
+    '/docs/cli/reference/mcp/',
+    '--message',
+    'json config path test',
+    '--capacitor-config',
+    '/tmp/does-not-exist-capgo-doc-feedback.json',
+    '--json',
+  ], { encoding: 'utf8', cwd: path.dirname(cliEntry) })
+  assert.equal(result.status, 1)
+  const parsed = JSON.parse(result.stdout)
+  assert.equal(parsed.error, 'doc_feedback_failed')
+})
+
 await check('--json prints a JSON error for invalid --api-host before the handler runs', async () => {
   const result = spawnSync(process.execPath, [
     cliEntry,

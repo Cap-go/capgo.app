@@ -12,6 +12,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 const cacheStore = new Map<string, unknown>()
 const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number, timeoutMs?: number }> = []
 const quotaCacheUnavailable = { active: false }
+const quotaCacheWriteFails = { active: false }
 vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
   const CACHE_QUOTA_READ_UNAVAILABLE = Symbol('cache-quota-read-unavailable')
   return {
@@ -34,8 +35,11 @@ vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
       }
 
       async putJson(key: Request, payload: unknown, ttlSeconds: number, options?: { timeoutMs?: number }) {
+        if (quotaCacheWriteFails.active)
+          return false
         cacheStore.set(key.url, payload)
         cachePuts.push({ key: key.url, payload, ttlSeconds, timeoutMs: options?.timeoutMs })
+        return true
       }
     },
   }
@@ -192,12 +196,16 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText('password: user@example.test demo tail')).toBe('password: [redacted]')
     const pem = 'private_key=-----BEGIN PRIVATE KEY-----\nAAA\n-----END CERTIFICATE-----\n-----END PRIVATE KEY----- after'
     expect(scrubDocFeedbackText(pem)).toBe('private_key: [redacted] after')
-    expect(scrubDocFeedbackText('credentials: {] "demo secret"} keep')).toBe('credentials: [redacted] keep')
+    expect(scrubDocFeedbackText('credentials: {] "demo secret"} keep')).toBe('credentials: [redacted]')
     expect(scrubDocFeedbackText('{password: demo\n  secret tail, name: keep-me}')).toBe('{password: [redacted], name: keep-me}')
     expect(scrubDocFeedbackText('- password: demo\n  name: keep-me')).toBe('- password: [redacted]\n  name: keep-me')
     expect(scrubDocFeedbackText("password: 'abc\\'demo tail' keep")).toBe('password: [redacted] keep')
     expect(scrubDocFeedbackText('token=Bearer opaque-credential tail')).toBe('token: [redacted] tail')
     expect(scrubDocFeedbackText('password:\ntoken: demo')).toBe('password: [redacted]\ntoken: [redacted]')
+    expect(scrubDocFeedbackText('{password:\n  demo phrase, name: keep-me}')).toBe('{password: [redacted], name: keep-me}')
+    expect(scrubDocFeedbackText('{\n  password: demo\n  phrase, name: keep-me\n}')).toBe('{\n  password: [redacted], name: keep-me\n}')
+    expect(scrubDocFeedbackText('password: Bearer demo\n  phrase')).toBe('password: [redacted]')
+    expect(scrubDocFeedbackText('credentials: {"password": ] demo] secret-tail')).toBe('credentials: [redacted]')
   })
 
   it.concurrent('redacts a single-quoted YAML secret that contains a doubled apostrophe', () => {
@@ -230,7 +238,7 @@ describe('doc agent feedback helpers', () => {
     ['mapping inside a sequence', '[{password: demo secret tail}, {name: keep-me}]', '[{password: [redacted]}, {name: keep-me}]'],
     ['single pair in a sequence', '[password: demo secret tail, keep-me]', '[password: [redacted], keep-me]'],
     ['apostrophe in a sibling value', "{note: don't, secret: demo secret tail}", "{note: don't, secret: [redacted]}"],
-    ['multi-line flow mapping', '{\n  name: keep-me,\n  password: demo secret tail\n}', '{\n  name: keep-me,\n  password: [redacted]\n}'],
+    ['multi-line flow mapping', '{\n  name: keep-me,\n  password: demo secret tail\n}', '{\n  name: keep-me,\n  password: [redacted]}'],
     ['comment after the value', '{password: demo secret tail # rotate\n}', '{password: [redacted] # rotate\n}'],
     ['YAML block mapping holding a flow mapping', 'db: {password: demo secret tail, name: keep-me}', 'db: {password: [redacted], name: keep-me}'],
   ])('redacts the whole plain value in a YAML flow mapping for %s', (_label, raw, expected) => {
@@ -419,6 +427,19 @@ describe('doc feedback rate limit', () => {
     const put = cachePuts.find(entry => entry.key.includes('bounded-write'))
     expect(put?.timeoutMs).toBeGreaterThan(0)
     expect(put?.timeoutMs).toBeLessThanOrEqual(1000)
+  })
+
+  it('fails closed when the rate-limit counter write is not confirmed', async () => {
+    const params = { ip: 'write-fail-test' }
+    const start = 8_000_000
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/write-fail', params, { max: 30, ttlSeconds: 60 }, start)).toBe(false)
+    quotaCacheWriteFails.active = true
+    try {
+      expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/write-fail', params, { max: 30, ttlSeconds: 60 }, start + 1000)).toBe(true)
+    }
+    finally {
+      quotaCacheWriteFails.active = false
+    }
   })
 
   it('fails closed when the quota cache cannot be read and does not reset the bucket', async () => {

@@ -148,28 +148,29 @@ export class CacheHelper {
    * Pass `timeoutMs` for best-effort waitUntil caches (device/MAU). Omit it for
    * rate-limit counters that must finish the write before treating it as recorded.
    */
-  async putJson(key: Request, payload: unknown, ttlSeconds: number, options?: { timeoutMs?: number }) {
+  async putJson(key: Request, payload: unknown, ttlSeconds: number, options?: { timeoutMs?: number }): Promise<boolean> {
     if (options?.timeoutMs == null)
       return this.putJsonUnbound(key, payload, ttlSeconds)
     const result = await withTimeout(this.putJsonUnbound(key, payload, ttlSeconds), options.timeoutMs)
-    if (result === TIMEOUT)
-      return
+    return result !== TIMEOUT && result === true
   }
 
-  private async putJsonUnbound(key: Request, payload: unknown, ttlSeconds: number) {
+  private async putJsonUnbound(key: Request, payload: unknown, ttlSeconds: number): Promise<boolean> {
     try {
       const cache = await this.ensureCache()
       if (!cache)
-        return
+        return false
       const headers = new Headers({
         'Content-Type': 'application/json',
         'Cache-Control': this.buildCacheControl(ttlSeconds),
       })
       const response = new Response(JSON.stringify(payload), { headers })
       await cache.put(key, response.clone())
+      return true
     }
     catch (error) {
       this.logCacheError('Error writing cached response', error)
+      return false
     }
   }
 

@@ -115,6 +115,29 @@ program
   .version(pack.version, '-v, --version', `output the current version`)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
 
+function isDocsFeedbackJsonArgv(argv: string[]): boolean {
+  return argv.includes('--json') && isDocsFeedbackArgv(argv)
+}
+
+function isDocsFeedbackArgv(argv: string[]): boolean {
+  const args = argv.slice(2)
+  const docs = args.indexOf('docs')
+  return docs !== -1 && args[docs + 1] === 'feedback'
+}
+
+program.exitOverride()
+program.configureOutput({
+  writeErr: (str) => {
+    if (!isDocsFeedbackJsonArgv(process.argv))
+      process.stderr.write(str)
+  },
+  outputError: (str, write) => {
+    if (isDocsFeedbackJsonArgv(process.argv))
+      return
+    write(str)
+  },
+})
+
 // Turn on client-side API perf tracking for the CLI. (Off by default so
 // the SDK bundle, which transitively imports invokeCapgoCliApi, stays clean.)
 enableApiInstrumentation()
@@ -136,7 +159,9 @@ program.hook('preAction', (_thisCommand, actionCommand) => {
   currentCommandPath = getCommandPath(actionCommand)
   currentActionCommand = actionCommand
   applyHostOptions(actionCommand)
-  setConfigWriteTarget(resolveCapacitorConfigTargetPath(actionCommand.optsWithGlobals().capacitorConfig, cwd(), { logError: true }))
+  setConfigWriteTarget(resolveCapacitorConfigTargetPath(actionCommand.optsWithGlobals().capacitorConfig, cwd(), {
+    logError: currentCommandPath !== 'docs feedback' || !process.argv.includes('--json'),
+  }))
   setNoticeOutputOptions(actionCommand.optsWithGlobals())
   setCurrentCliCommand(currentCommandPath)
   applyCommandAnalyticsOptOut(currentCommandPath, actionCommand.opts())
@@ -2213,12 +2238,6 @@ Examples:
       throw new CliUserError('Migration apply completed with errors.')
   })
 
-program.exitOverride()
-program.configureOutput({
-  writeErr: (_str) => {
-    // Suppress Commander's default error output since we handle it in catch
-  },
-})
 applyRawCommandAnalyticsOptOut(process.argv)
 
 void (async () => {
@@ -2232,7 +2251,7 @@ void (async () => {
       await waitForOnboardingChecks(currentActionCommand, currentCommandPath, analyticsStarted)
   }
   catch (error: unknown) {
-    if (currentCommandPath === 'docs feedback' && process.argv.includes('--json')) {
+    if (isDocsFeedbackJsonArgv(process.argv)) {
       console.log(JSON.stringify({ error: 'doc_feedback_failed', message: formatError(error) }, null, 2))
       trackCommandFailed(currentCommandPath, { errorCategory: categorizeCliError(error), exitCode: 1 })
       await Promise.all([flushAnalytics(), finishActiveCliReplay().catch(() => {})])
@@ -2255,6 +2274,12 @@ void (async () => {
         : Promise.resolve(false)
       // For actual errors, show just the message without the full stack trace
       if (commanderError.message) {
+        if (isDocsFeedbackJsonArgv(process.argv)) {
+          console.log(JSON.stringify({ error: 'doc_feedback_failed', message: commanderError.message }, null, 2))
+          trackCommandFailed('docs feedback', { errorCategory: categorizeCliError(error), exitCode: commanderError.exitCode ?? 1 })
+          await Promise.all([flushAnalytics(), finishActiveCliReplay().catch(() => {})])
+          exit(commanderError.exitCode ?? 1)
+        }
         if (isCredentialsExportInvocation(process.argv))
           await writeCredentialsExportStderr(`${sanitizeCredentialsExportTerminalText(commanderError.message)}\n`).catch(() => {})
         else

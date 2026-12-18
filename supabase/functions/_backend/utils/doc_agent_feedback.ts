@@ -197,13 +197,8 @@ function findContainerEnd(text: string, start: number): number {
     }
     else if (char === '}' || char === ']') {
       const expected = expectedClosers[expectedClosers.length - 1]
-      if (char !== expected) {
-        for (let j = i + 1; j < text.length; j++) {
-          if (text[j] === '}' || text[j] === ']')
-            return j + 1
-        }
+      if (char !== expected)
         return text.length
-      }
       expectedClosers.pop()
       if (expectedClosers.length === 0)
         return i + 1
@@ -475,8 +470,16 @@ function findUnquotedSecretValueEnd(
   let start = valueStart
   while (start < text.length && (text[start] === ' ' || text[start] === '\t'))
     start++
+  const isFlow = Boolean(depths && isYamlFlowMappingKey(text, headIndex, whole, depths))
+  const isBlock = !isFlow && isYamlBlockMappingKey(text, headIndex, whole)
   if (start >= text.length || text[start] === '\n' || text[start] === '\r') {
-    if (!isYamlBlockMappingKey(text, headIndex, whole))
+    if (isFlow) {
+      let pos = start
+      while (pos < text.length && (text[pos] === '\n' || text[pos] === '\r' || text[pos] === ' ' || text[pos] === '\t'))
+        pos++
+      return pos < text.length ? findYamlFlowPlainScalarEnd(text, pos) : start
+    }
+    if (!isBlock)
       return start
     const keyIndent = yamlMappingKeyIndent(text, headIndex)
     const lineBreak = text.indexOf('\n', valueStart)
@@ -484,18 +487,20 @@ function findUnquotedSecretValueEnd(
     const continuation = findBlockScalarEnd(text, lineEnd, keyIndent)
     return continuation > lineEnd ? continuation : lineEnd
   }
-  const bearer = text.slice(start).match(PLAIN_BEARER_PREFIX)
-  if (bearer)
-    return start + bearer[0].length
+  if (!isBlock && !isFlow) {
+    const bearer = PLAIN_BEARER_PREFIX.exec(text.slice(start))
+    if (bearer)
+      return start + bearer[0].length
+  }
   PLAIN_VALUE.lastIndex = start
   const value = PLAIN_VALUE.exec(text)
   if (!value)
     return start
   let valueEnd = start + value[0].length
   const keyIndent = yamlMappingKeyIndent(text, headIndex)
-  if (isYamlBlockMappingKey(text, headIndex, whole))
+  if (isBlock)
     valueEnd = findYamlPlainScalarEnd(text, start, keyIndent)
-  else if (depths && isYamlFlowMappingKey(text, headIndex, whole, depths))
+  else if (isFlow)
     valueEnd = Math.max(valueEnd, findYamlFlowPlainScalarEnd(text, start))
   return valueEnd
 }
@@ -653,7 +658,9 @@ export async function bumpDocFeedbackRateLimit(
   const resetAt = active?.resetAt ?? now + limit.ttlSeconds * 1000
   const count = (active?.count ?? 0) + 1
   const remainingSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
-  await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
+  const stored = await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
+  if (stored === false)
+    return true
   return false
 }
 
@@ -729,7 +736,7 @@ export async function submitAgentDocFeedback(
   try {
     return await withPgTransaction(pg, async (tx) => {
       await consumeDocFeedbackQuota(tx, identity, ipHash)
-      const dedupeScope = identity.orgId ?? 'none'
+      const dedupeScope = identity.orgId?.toLowerCase() ?? 'none'
       await lockDocFeedbackDedupe.run(tx, { lockKey: `agent_doc_feedback:${dedupeScope}:${pagePath}:${messageHash}` })
       const row = await findRecentDocFeedback.run(tx, {
         pagePath,
