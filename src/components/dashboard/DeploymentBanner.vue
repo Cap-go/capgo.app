@@ -34,6 +34,7 @@ import { BUNDLE_PICKER_COLUMNS } from '~/services/bundleColumns'
 import { useConsole } from '~/services/console'
 import { checkPermissionsBatch } from '~/services/permissions'
 import { useDialogV2Store } from '~/stores/dialogv2'
+import { useDismissedAlertsStore } from '~/stores/dismissedAlerts'
 
 /**
  * Component props interface
@@ -58,6 +59,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const capgo = useConsole()
 const dialogStore = useDialogV2Store()
+const dismissedAlerts = useDismissedAlertsStore()
 
 // Component state
 /** Indicates if initial data is being loaded */
@@ -133,8 +135,17 @@ const showBanner = computed(() => {
   if (!deployTargets.value.length)
     return false
 
-  return deployTargets.value.some(target => target.needsDeploy)
+  if (!deployTargets.value.some(target => target.needsDeploy))
+    return false
+
+  return !dismissedAlerts.isDismissed(dismissedAlerts.deployKey(props.appId), String(latestBundle.value.id))
 })
+
+/** Hide the banner until a newer bundle becomes the latest one. */
+function dismiss() {
+  if (showBanner.value && latestBundle.value)
+    dismissedAlerts.dismiss(dismissedAlerts.deployKey(props.appId), String(latestBundle.value.id))
+}
 
 /**
  * Loads necessary data for the deployment banner.
@@ -493,6 +504,7 @@ watch(
  */
 defineExpose({
   refresh: () => loadData({ background: true }),
+  dismiss,
 })
 </script>
 

@@ -15,6 +15,7 @@ import IconBell from '~/icons/notifications.svg?component'
 import { loadOrgProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc } from '~/services/imageCache'
+import { useDismissedAlertsStore } from '~/stores/dismissedAlerts'
 
 interface OrgAlertApp {
   app_id: string
@@ -56,6 +57,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const route = useRoute()
 const capgo = useConsole()
+const dismissedAlerts = useDismissedAlertsStore()
 const open = ref(false)
 const appAlertCount = ref(0)
 const orgAlerts = ref<OrgCompatibilityAlert[]>([])
@@ -67,6 +69,7 @@ const panel = useTemplateRef<HTMLElement>('panel')
 const stack = useTemplateRef<HTMLElement>('stack')
 const compatibilityBanner = useTemplateRef<InstanceType<typeof CompatibilityBanner>>('compatibilityBanner')
 const deploymentBanner = useTemplateRef<InstanceType<typeof DeploymentBanner>>('deploymentBanner')
+const releaseBanner = useTemplateRef<InstanceType<typeof ReleaseBanner>>('releaseBanner')
 let orgLoadSequence = 0
 
 const isAppScope = computed(() => Boolean(props.appId))
@@ -96,7 +99,9 @@ const orgAppById = computed(() => {
 
 const orgAppIdsKey = computed(() => props.organizationApps.map(app => app.app_id).sort().join(','))
 
-const orgAlertsWithMeta = computed(() => orgAlerts.value.map((alert) => {
+const visibleOrgAlerts = computed(() => orgAlerts.value.filter(alert => !dismissedAlerts.isCompatDismissed(alert.appId, alert.latestAt)))
+
+const orgAlertsWithMeta = computed(() => visibleOrgAlerts.value.map((alert) => {
   const app = orgAppById.value.get(alert.appId)
   const name = app?.name?.trim() || alert.appId
   return {
@@ -108,7 +113,7 @@ const orgAlertsWithMeta = computed(() => orgAlerts.value.map((alert) => {
   }
 }))
 
-const alertCount = computed(() => (isAppScope.value ? appAlertCount.value : orgAlerts.value.length))
+const alertCount = computed(() => (isAppScope.value ? appAlertCount.value : visibleOrgAlerts.value.length))
 
 const toggleAriaLabel = computed(() => {
   const contextLabel = isAppScope.value ? displayAppName.value : orgHeaderTitle.value
@@ -150,6 +155,19 @@ async function refreshOrgAlerts() {
   finally {
     if (seq === orgLoadSequence)
       orgLoading.value = false
+  }
+}
+
+// Hides what is shown now; each alert comes back when something newer happens.
+function clearAll() {
+  if (isAppScope.value) {
+    compatibilityBanner.value?.dismiss()
+    deploymentBanner.value?.dismiss()
+    releaseBanner.value?.dismiss()
+  }
+  else {
+    for (const alert of visibleOrgAlerts.value)
+      dismissedAlerts.dismissCompat(alert.appId, alert.latestAt)
   }
 }
 
@@ -322,12 +340,21 @@ onKeyStroke('Escape', (event) => {
               {{ orgHeaderTitle }}
             </span>
           </div>
-          <span
-            v-if="alertCount > 0"
-            class="d-badge d-badge-xs shrink-0 border-0 bg-azure-500/15 text-[10px] font-semibold tabular-nums text-azure-700 dark:bg-azure-500/20 dark:text-azure-200"
-          >
-            {{ alertCount }}
-          </span>
+          <div v-if="alertCount > 0" class="flex shrink-0 items-center gap-2">
+            <span
+              class="d-badge d-badge-xs border-0 bg-azure-500/15 text-[10px] font-semibold tabular-nums text-azure-700 dark:bg-azure-500/20 dark:text-azure-200"
+            >
+              {{ alertCount }}
+            </span>
+            <button
+              type="button"
+              class="d-btn d-btn-ghost d-btn-xs text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              data-testid="alerts-menu-clear-all"
+              @click="clearAll"
+            >
+              {{ t('clear-all-notifications') }}
+            </button>
+          </div>
         </div>
 
         <!-- App-scoped banners stay mounted while in an app so each banner refreshes its own count -->
@@ -339,7 +366,7 @@ onKeyStroke('Escape', (event) => {
           <template v-if="isAppScope">
             <CompatibilityBanner :key="`compat:${props.appId}`" ref="compatibilityBanner" :app-id="props.appId" @navigate="close(false)" />
             <DeploymentBanner :key="`deploy:${props.appId}`" ref="deploymentBanner" :app-id="props.appId" @open-dialog="close(true)" @deployed="emit('deployed')" />
-            <ReleaseBanner :key="`release:${props.appId}`" :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
+            <ReleaseBanner :key="`release:${props.appId}`" ref="releaseBanner" :app-id="props.appId" :release="props.release" :adoption-percent="props.adoptionPercent" :rollout="props.rollout" />
           </template>
         </div>
 
@@ -354,6 +381,7 @@ onKeyStroke('Escape', (event) => {
             :key="item.appId"
             :app-id="item.appId"
             :preloaded-count="item.count"
+            :preloaded-latest-at="item.latestAt"
             :app-name="item.appName"
             :app-icon-url="item.appIconUrl"
             :app-acronym="item.appAcronym"

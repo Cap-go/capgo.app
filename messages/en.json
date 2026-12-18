@@ -1563,6 +1563,7 @@
   "cli": "CLI",
   "cli-version": "CLI version",
   "click-to-copy": "Click to copy",
+  "clear-all-notifications": "Clear all",
   "clear-filters": "Clear filters",
   "data-table-empty-filtered": "Nothing matches your search or filters.",
   "clear-selection": "Clear selection",
