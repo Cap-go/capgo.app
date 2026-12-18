@@ -4,17 +4,12 @@
   "entries": {
     "supabase": {
       "success": {
-        "tag": "capgo-32.0.0",
-        "sha": "f114b8d0a1fed37e917bc5045cfb8be3beba4032",
-        "runId": "50090337083",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.0.4",
         "sha": "2e294d163aa643f21b16593a744174048e8c1025",
         "runId": "50318689982",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "api": {
       "success": {
@@ -27,17 +22,12 @@
     },
     "files": {
       "success": {
-        "tag": "capgo-32.0.2",
-        "sha": "500e91e4f63cec252d892797b3b8cc5dba462a6a",
-        "runId": "50241714306",
-        "attempt": 1
-      },
-      "pending": {
         "tag": "capgo-32.0.4",
         "sha": "2e294d163aa643f21b16593a744174048e8c1025",
         "runId": "50318689982",
         "attempt": 1
-      }
+      },
+      "pending": null
     },
     "translation": {
       "success": {
