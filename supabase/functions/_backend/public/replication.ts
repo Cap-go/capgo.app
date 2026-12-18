@@ -2,15 +2,20 @@ import type { Context } from 'hono'
 import { sql } from '../plugin_runtime/utils/pg_sql.ts'
 import { CacheHelper } from '../utils/cache.ts'
 import { honoFactory, useCors } from '../utils/hono.ts'
-import { cloudlogErr } from '../utils/logging.ts'
+import { sendDiscordAlert } from '../utils/discord.ts'
+import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, logPgError } from '../utils/pg.ts'
 import { validatePlatformAdminOrApiSecret } from '../utils/platform_admin_access.ts'
+import { backgroundTask } from '../utils/utils.ts'
 import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { count as countRows } from '../utils/reylo_clauses.ts'
 import { getPluginStateSyncBacklog, getReplicaFreshness, getSubscriptionHealth, getUpdatesCachePurgeBacklog } from './queries.generated.ts'
-import type { BacklogResult, BacklogsResult, CheckStatus, PluginStateSyncBacklogRow, ReplicaFreshnessResult, ReplicaFreshnessRow, UpdatesCachePurgeBacklogRow } from './replication_health.ts'
+import type { BacklogResult, BacklogsResult, CheckStatus, PluginStateSyncBacklogRow, ReplicaFreshnessResult, ReplicaFreshnessRow, ServerIdentityRow, UpdatesCachePurgeBacklogRow } from './replication_health.ts'
 import {
   combineBacklogs,
+  evaluateReplicaRouting,
+  isRoutedToPrimary,
+  summarizeReplicationProblems,
   evaluatePluginStateSyncBacklog,
   evaluateReplicaFreshness,
   evaluateSlotStatus,
@@ -351,6 +356,59 @@ async function queryFreshnessRow(pgDb: ReturnType<typeof getPgExecutor>): Promis
   }
 }
 
+/**
+ * One statement, so all three values come from the same origin connection
+ * (Hyperdrive may run each statement of a Client on a different one).
+ */
+async function queryServerIdentity(pgDb: ReturnType<typeof getPgExecutor>): Promise<ServerIdentityRow> {
+  const result = await pgDb.execute<Record<string, unknown>>(sql`
+    SELECT
+      pg_is_in_recovery() AS in_recovery,
+      inet_server_addr()::text AS server_addr,
+      pg_postmaster_start_time()::text AS started_at,
+      now() AS checked_at
+  `)
+  const row = (result.rows as Record<string, unknown>[])[0] ?? {}
+  return {
+    in_recovery: Boolean(row.in_recovery),
+    server_addr: row.server_addr == null ? null : String(row.server_addr),
+    started_at: row.started_at == null ? null : String(row.started_at),
+  }
+}
+
+/**
+ * Ends the replica binding's origin connection when it runs on the primary, so
+ * Hyperdrive drops it and its next connection goes through `|replica` again.
+ * The check and the termination are one statement, so only that misrouted
+ * connection can end. Ending our own backend fails the statement with
+ * admin_shutdown (57P01): only that error confirms the termination.
+ */
+async function terminateIfOnPrimary(
+  c: Context,
+  replicaPgSession: ReturnType<typeof getPgExecutor>,
+  primary: ServerIdentityRow,
+): Promise<boolean> {
+  try {
+    const result = await replicaPgSession.execute<Record<string, unknown>>(sql`
+      SELECT pg_terminate_backend(pg_backend_pid()) AS terminated
+      WHERE NOT pg_is_in_recovery()
+        AND inet_server_addr()::text = ${primary.server_addr}
+        AND pg_postmaster_start_time()::text = ${primary.started_at}
+    `)
+    return (result.rows as unknown[]).length > 0
+  }
+  catch (error) {
+    const code = (error as { code?: unknown } | null)?.code
+    const message = error instanceof Error ? error.message : String(error)
+    const terminated = code === '57P01' || message.includes('terminating connection due to administrator command')
+    if (terminated)
+      cloudlog({ requestId: c.get('requestId'), message: 'replication_misrouted_replica_session_terminated' })
+    else
+      cloudlogErr({ requestId: c.get('requestId'), message: 'replication_misrouted_replica_session_termination_failed', error })
+    return terminated
+  }
+}
+
 async function queryPluginStateSyncBacklog(pgDb: ReturnType<typeof getPgExecutor>): Promise<BacklogResult<PluginStateSyncBacklogRow>> {
   const row = await getPluginStateSyncBacklog.run(pgDb, { staleAfterSeconds: String(PLUGIN_STATE_SYNC_STALE_SECONDS) })
   return evaluatePluginStateSyncBacklog({
@@ -527,12 +585,46 @@ function skippedDataCanary(reason: string): DataCanaryResult {
 export function resolveSubscriptionCheck(
   inRecovery: boolean | null,
   settled: PromiseSettledResult<SubscriptionHealthResult>,
+  routedToPrimary = false,
 ): SubscriptionHealthResult {
+  if (routedToPrimary)
+    return skippedSubscription('replica_routed_to_primary')
   if (inRecovery)
     return skippedSubscription('physical_replica')
   if (settled.status === 'fulfilled')
     return settled.value
   return { ...skippedSubscription('replica_check_failed'), status: 'ko' }
+}
+
+const PROBLEM_ALERT_COOLDOWN_SECONDS = 600
+
+/**
+ * Posts the failing checks and their reasons to Discord: the OpenStatus alert
+ * only says "503". The same set of problems is posted at most once per
+ * PROBLEM_ALERT_COOLDOWN_SECONDS per data center, so a 30 s probe does not
+ * repeat it.
+ */
+async function alertReplicationProblems(c: Context, lines: string[], failing: boolean) {
+  const signature = lines.join('|')
+  const cacheHelper = new CacheHelper(c)
+  const cacheRequest = cacheHelper.buildRequest('/cache/replication-problem-alert', { signature })
+  if (await cacheHelper.matchJson<{ sent: boolean }>(cacheRequest, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS }))
+    return
+  // Reserve the cooldown before posting, so neither Discord nor the alert agent
+  // gets the same problem set again within the cooldown, even if a post
+  // fails: the OpenStatus alert still fires on its own. Best effort: two
+  // concurrent probes may both post once.
+  await cacheHelper.putJson(cacheRequest, { sent: true }, PROBLEM_ALERT_COOLDOWN_SECONDS, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
+  await sendDiscordAlert(c, {
+    content: failing ? '🚨 **/replication is failing**' : '⚠️ **/replication warning**',
+    embeds: [{
+      title: failing ? 'Verify replication: failing checks' : 'Verify replication: warnings',
+      description: lines.map(line => `• ${line}`).join('\n').slice(0, 3900),
+      color: failing ? 0xFF0000 : 0xFFA500,
+      timestamp: new Date().toISOString(),
+      fields: [{ name: 'Request ID', value: String(c.get('requestId') ?? 'unknown'), inline: true }],
+    }],
+  })
 }
 
 export const app = honoFactory.createApp()
@@ -614,6 +706,8 @@ app.get('/', async (c) => {
     let dataCanary = skippedDataCanary('no_replica_connection')
     let replicaFreshnessRow: ReplicaFreshnessRow | null = null
     let freshness: ReplicaFreshnessResult = skippedReplicaFreshness('no_replica_connection')
+    let routedToPrimary = false
+    let replicaRouting = evaluateReplicaRouting(false, false, false)
 
     try {
       replicaPgClient = await getPgClient(c, selectReplicaAccess(c.env))
@@ -624,11 +718,18 @@ app.get('/', async (c) => {
       }
       else {
         const replicaPgSession = getPgExecutor(replicaPgClient)
-        const [subscriptionSettled, canarySettled, freshnessSettled] = await Promise.allSettled([
+        const [subscriptionSettled, canarySettled, freshnessSettled, replicaIdentitySettled, primaryIdentitySettled] = await Promise.allSettled([
           querySubscriptionHealth(replicaPgSession, thresholdSeconds),
           getCachedDataCanary(c, pgDb, replicaPgSession, replicaSource),
           queryFreshnessRow(replicaPgSession),
+          queryServerIdentity(replicaPgSession),
+          queryServerIdentity(pgDb),
         ])
+        const replicaIdentity = replicaIdentitySettled.status === 'fulfilled' ? replicaIdentitySettled.value : null
+        const primaryIdentity = primaryIdentitySettled.status === 'fulfilled' ? primaryIdentitySettled.value : null
+        if (replicaIdentitySettled.status === 'rejected' || primaryIdentitySettled.status === 'rejected')
+          cloudlogErr({ requestId: c.get('requestId'), message: 'replication_identity_check_failed', replica: replicaIdentitySettled.status, primary: primaryIdentitySettled.status })
+        routedToPrimary = isRoutedToPrimary(replicaIdentity, primaryIdentity)
         if (freshnessSettled.status === 'fulfilled') {
           replicaFreshnessRow = freshnessSettled.value
         }
@@ -638,7 +739,7 @@ app.get('/', async (c) => {
         }
         if (subscriptionSettled.status === 'rejected')
           cloudlogErr({ requestId: c.get('requestId'), message: 'replication_subscription_check_failed', error: subscriptionSettled.reason })
-        subscription = resolveSubscriptionCheck(replicaFreshnessRow?.in_recovery ?? null, subscriptionSettled)
+        subscription = resolveSubscriptionCheck(replicaIdentity?.in_recovery ?? replicaFreshnessRow?.in_recovery ?? null, subscriptionSettled, routedToPrimary)
         if (canarySettled.status === 'fulfilled') {
           dataCanary = canarySettled.value
         }
@@ -649,6 +750,13 @@ app.get('/', async (c) => {
             status: 'ko',
           }
         }
+        // Last replica statement: terminating the session ends this Client.
+        // Only the internal API-secret caller (the uptime probe) may end a
+        // session; a platform-admin JWT keeps /replication read-only.
+        const healed = routedToPrimary && primaryIdentity && Boolean(c.get('APISecret'))
+          ? await terminateIfOnPrimary(c, replicaPgSession, primaryIdentity)
+          : false
+        replicaRouting = evaluateReplicaRouting(routedToPrimary, healed, replicaIdentity !== null && primaryIdentity !== null)
       }
     }
     catch (error) {
@@ -665,8 +773,12 @@ app.get('/', async (c) => {
     }
 
     const { primaryMarkerAgeSeconds, backlogs } = await primaryChecks
-    if (replicaFreshnessRow)
+    // The freshness row carries its own in_recovery: a row read on a standby is
+    // always evaluated, even when the identity statement landed on the primary.
+    if (replicaFreshnessRow && (replicaFreshnessRow.in_recovery || !routedToPrimary))
       freshness = evaluateReplicaFreshness(replicaFreshnessRow, primaryMarkerAgeSeconds)
+    else if (replicaFreshnessRow)
+      freshness = skippedReplicaFreshness('replica_routed_to_primary')
 
     const slotStatus: CheckStatus = evaluateSlotStatus(slots.map(slot => slot.status))
     const failingChecks = [
@@ -697,7 +809,23 @@ app.get('/', async (c) => {
       subscription,
       data_canary: dataCanary,
       replica_freshness: freshness,
+      replica_routing: replicaRouting,
       backlogs,
+    }
+
+    const problems = summarizeReplicationProblems({
+      slots: { status: slotStatus, reasons: slots.flatMap(slot => slot.reasons.map(reason => `${slot.slot_name}=${reason}`)) },
+      subscription,
+      data_canary: dataCanary,
+      replica_freshness: freshness,
+      replica_routing: replicaRouting,
+      plugin_state_sync: backlogs.plugin_state_sync,
+      updates_cache_purge: backlogs.updates_cache_purge,
+    })
+    if (problems.length > 0) {
+      await backgroundTask(c, alertReplicationProblems(c, problems, overallStatus === 'ko').catch((error) => {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'replication_problem_alert_failed', error })
+      }))
     }
 
     return c.json(response, overallStatus === 'ok' ? 200 : 503)
