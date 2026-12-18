@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { PreviewDeviceId, PreviewOrientation } from '~/services/previewDevices'
 import { Capacitor } from '@capacitor/core'
 import { useElementSize, useWindowSize } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
@@ -7,7 +8,10 @@ import { useRouter } from 'vue-router'
 import IconExternalLink from '~/icons/external-link.svg?component'
 import IconInfo from '~/icons/info.svg?component'
 import IconPlay from '~/icons/play.svg?component'
+import IconRotateCcw from '~/icons/rotate-ccw.svg?component'
 import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconTablet from '~/icons/tablet.svg?component'
+import { getOrientedSize, getPreviewDevice, getPreviewDevicesByGroup, loadPreviewSelection, savePreviewSelection, toggleOrientation } from '~/services/previewDevices'
 import { buildBundlePreviewDeepLink, buildChannelPreviewDeepLink, resolvePreviewLinkOrigin } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 import { buildPreviewQrCodeDataUrl } from '~/services/previewQrCode'
@@ -32,26 +36,12 @@ const { t } = useI18n()
 const router = useRouter()
 const isNativePlatform = Capacitor.isNativePlatform()
 
-// Device configurations
-const devices = {
-  iphone: {
-    name: 'iPhone',
-    width: 375,
-    height: 812,
-    frameClass: 'rounded-[40px]',
-    screenClass: 'rounded-[28px] [clip-path:inset(0_round_28px)]',
-  },
-  pixel: {
-    name: 'Google Pixel',
-    width: 412,
-    height: 915,
-    frameClass: 'rounded-[30px]',
-    screenClass: 'rounded-[18px] [clip-path:inset(0_round_18px)]',
-  },
-}
-
-type DeviceType = keyof typeof devices
-const selectedDevice = ref<DeviceType>('iphone')
+// Device frames live in previewDevices.ts; the last device and orientation are remembered per app.
+const initialSelection = loadPreviewSelection(props.appId)
+const selectedDevice = ref<PreviewDeviceId>(initialSelection.device)
+const orientation = ref<PreviewOrientation>(initialSelection.orientation)
+const phoneDevices = getPreviewDevicesByGroup('phone')
+const tabletDevices = getPreviewDevicesByGroup('tablet')
 const qrCodeDataUrl = ref('')
 const isMobile = ref(false)
 
@@ -69,13 +59,24 @@ function checkMobile() {
   isMobile.value = window.innerWidth < 768
 }
 
-const currentDevice = computed(() => devices[selectedDevice.value])
+watch(() => props.appId, (appId) => {
+  const selection = loadPreviewSelection(appId)
+  selectedDevice.value = selection.device
+  orientation.value = selection.orientation
+})
+watch([selectedDevice, orientation], () => {
+  savePreviewSelection(props.appId, { device: selectedDevice.value, orientation: orientation.value })
+})
+
+const currentDevice = computed(() => getPreviewDevice(selectedDevice.value))
+const screenSize = computed(() => getOrientedSize(currentDevice.value, orientation.value))
+const isLandscape = computed(() => orientation.value === 'landscape')
 const phoneStageRef = useTemplateRef<HTMLDivElement>('phoneStageRef')
 const { width: stageWidth } = useElementSize(phoneStageRef)
 const { height: windowHeight } = useWindowSize()
 const FRAME_PADDING = 24
-const phoneFrameWidth = computed(() => currentDevice.value.width + FRAME_PADDING)
-const phoneFrameHeight = computed(() => currentDevice.value.height + FRAME_PADDING)
+const phoneFrameWidth = computed(() => screenSize.value.width + FRAME_PADDING)
+const phoneFrameHeight = computed(() => screenSize.value.height + FRAME_PADDING)
 const phoneScale = computed(() => {
   const maxHeight = Math.max(460, Math.min(phoneFrameHeight.value, windowHeight.value - 130))
   const maxWidth = stageWidth.value > 0 ? stageWidth.value : phoneFrameWidth.value
@@ -323,7 +324,7 @@ async function startPreview() {
             }"
           >
             <div
-              v-if="selectedDevice === 'iphone'"
+              v-if="currentDevice.notch && !isLandscape"
               class="absolute top-3 left-1/2 z-10 h-7 w-32 -translate-x-1/2 rounded-b-2xl bg-gray-900"
             />
 
@@ -336,8 +337,8 @@ async function startPreview() {
                 :src="previewUrl || 'about:blank'"
                 class="border-0"
                 :style="{
-                  width: `${currentDevice.width}px`,
-                  height: `${currentDevice.height}px`,
+                  width: `${screenSize.width}px`,
+                  height: `${screenSize.height}px`,
                 }"
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
                 allow="accelerometer; camera; encrypted-media; geolocation; gyroscope; microphone"
@@ -356,30 +357,55 @@ async function startPreview() {
           v-if="showBrowserPreview"
           class="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm dark:border-white/10 dark:bg-slate-800/60"
         >
+          <p class="px-1 text-xs font-semibold text-gray-500 dark:text-gray-400">
+            {{ t('device-group-phone') }}
+          </p>
           <div class="grid grid-cols-2 gap-1 rounded-lg bg-gray-200 p-1 dark:bg-gray-800">
             <button
+              v-for="device in phoneDevices"
+              :key="device.id"
               type="button"
               class="d-btn d-btn-ghost d-btn-sm [--size:2.25rem] h-9 min-h-9 gap-1.5 rounded-md border-none px-2.5 text-xs font-medium shadow-none"
-              :class="selectedDevice === 'iphone'
+              :class="selectedDevice === device.id
                 ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
                 : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
-              @click="selectedDevice = 'iphone'"
+              :aria-pressed="selectedDevice === device.id"
+              @click="selectedDevice = device.id"
             >
               <IconSmartphone class="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span class="truncate">{{ t('device-iphone') }}</span>
-            </button>
-            <button
-              type="button"
-              class="d-btn d-btn-ghost d-btn-sm [--size:2.25rem] h-9 min-h-9 gap-1.5 rounded-md border-none px-2.5 text-xs font-medium shadow-none"
-              :class="selectedDevice === 'pixel'
-                ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
-                : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
-              @click="selectedDevice = 'pixel'"
-            >
-              <IconSmartphone class="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span class="truncate">{{ t('device-pixel') }}</span>
+              <span class="truncate">{{ t(device.labelKey) }}</span>
             </button>
           </div>
+          <p class="px-1 text-xs font-semibold text-gray-500 dark:text-gray-400">
+            {{ t('device-group-tablet') }}
+          </p>
+          <div class="grid grid-cols-2 gap-1 rounded-lg bg-gray-200 p-1 dark:bg-gray-800">
+            <button
+              v-for="device in tabletDevices"
+              :key="device.id"
+              type="button"
+              class="d-btn d-btn-ghost d-btn-sm [--size:2.25rem] h-9 min-h-9 gap-1.5 rounded-md border-none px-2.5 text-xs font-medium shadow-none"
+              :class="selectedDevice === device.id
+                ? 'bg-white text-gray-900 shadow-sm hover:bg-white dark:bg-gray-700 dark:text-white dark:hover:bg-gray-700'
+                : 'bg-transparent text-gray-600 hover:bg-gray-300/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700/60 dark:hover:text-white'"
+              :aria-pressed="selectedDevice === device.id"
+              @click="selectedDevice = device.id"
+            >
+              <IconTablet class="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span class="truncate">{{ t(device.labelKey) }}</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            data-test="rotate-device"
+            class="d-btn d-btn-ghost d-btn-sm [--size:2.25rem] h-9 min-h-9 w-full gap-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white"
+            :aria-label="t('rotate-device')"
+            :title="isLandscape ? t('device-orientation-landscape') : t('device-orientation-portrait')"
+            @click="orientation = toggleOrientation(orientation)"
+          >
+            <IconRotateCcw class="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{{ t('rotate-device') }}</span>
+          </button>
           <button
             type="button"
             class="d-btn d-btn-ghost d-btn-sm [--size:2.25rem] h-9 min-h-9 w-full gap-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white"
