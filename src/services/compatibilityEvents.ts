@@ -206,6 +206,14 @@ function buildEventGroup<T extends GroupableEvent>(members: T[]): CompatibilityE
 }
 
 /**
+ * Stable identity of one occurrence: its oldest event row. Rows that join the
+ * occurrence later (another platform) get higher ids, so the identity holds.
+ */
+export function occurrenceId(group: Pick<CompatibilityEventGroup<GroupableEvent>, 'events'>) {
+  return String(Math.min(...group.events.map(event => event.id)))
+}
+
+/**
  * Group per-platform compatibility rows into one entry per channel change.
  * Shared by the history page and the dashboard banner so both count and render
  * occurrences identically.
@@ -302,6 +310,8 @@ export interface OrgCompatibilityAlert {
   appId: string
   count: number
   latestAt: string
+  /** occurrenceId() of each open problem occurrence, so a cleared alert can tell new ones apart. */
+  occurrenceIds: string[]
 }
 
 const ORG_COMPATIBILITY_PAGE_SIZE = 200
@@ -419,6 +429,7 @@ export async function loadOrgProblemOccurrences(
         appId,
         count: groups.length,
         latestAt: groups[0].representative.created_at,
+        occurrenceIds: groups.map(occurrenceId),
       })
     }
   }

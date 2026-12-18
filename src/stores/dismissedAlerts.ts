@@ -31,18 +31,21 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     return markers.value[key] === marker
   }
 
-  // Compatibility alerts compare by time so resolving the newest event does not
-  // bring back older events that were already cleared.
-  function isCompatDismissed(appId: string, latestAt: string | null | undefined) {
+  // Compatibility alerts remember which occurrences were cleared, not a time:
+  // resolving one does not bring back the others, and any problem the user has
+  // not cleared shows again, even one older than those cleared (an event the
+  // channel strategy made a problem later, or a row committed after the clear).
+  function isCompatDismissed(appId: string, occurrenceIds: readonly string[]) {
     const cleared = markers.value[compatKey(appId)]
-    if (!cleared || !latestAt)
+    if (!cleared || occurrenceIds.length === 0)
       return false
-    return Date.parse(latestAt) <= Date.parse(cleared)
+    const clearedIds = new Set(cleared.split(','))
+    return occurrenceIds.every(id => clearedIds.has(id))
   }
 
-  function dismissCompat(appId: string, latestAt: string | null | undefined) {
-    if (latestAt)
-      dismiss(compatKey(appId), latestAt)
+  function dismissCompat(appId: string, occurrenceIds: readonly string[]) {
+    if (occurrenceIds.length > 0)
+      dismiss(compatKey(appId), [...occurrenceIds].sort().join(','))
   }
 
   return {

@@ -99,7 +99,7 @@ const orgAppById = computed(() => {
 
 const orgAppIdsKey = computed(() => props.organizationApps.map(app => app.app_id).sort().join(','))
 
-const visibleOrgAlerts = computed(() => orgAlerts.value.filter(alert => !dismissedAlerts.isCompatDismissed(alert.appId, alert.latestAt)))
+const visibleOrgAlerts = computed(() => orgAlerts.value.filter(alert => !dismissedAlerts.isCompatDismissed(alert.appId, alert.occurrenceIds)))
 
 const orgAlertsWithMeta = computed(() => visibleOrgAlerts.value.map((alert) => {
   const app = orgAppById.value.get(alert.appId)
@@ -167,7 +167,7 @@ function clearAll() {
   }
   else {
     for (const alert of visibleOrgAlerts.value)
-      dismissedAlerts.dismissCompat(alert.appId, alert.latestAt)
+      dismissedAlerts.dismissCompat(alert.appId, alert.occurrenceIds)
   }
 }
 
@@ -381,7 +381,7 @@ onKeyStroke('Escape', (event) => {
             :key="item.appId"
             :app-id="item.appId"
             :preloaded-count="item.count"
-            :preloaded-latest-at="item.latestAt"
+            :preloaded-occurrence-ids="item.occurrenceIds"
             :app-name="item.appName"
             :app-icon-url="item.appIconUrl"
             :app-acronym="item.appAcronym"

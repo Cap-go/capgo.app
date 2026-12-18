@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
-import { loadProblemOccurrences } from '~/services/compatibilityEvents'
+import { loadProblemOccurrences, occurrenceId } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc } from '~/services/imageCache'
 import { useDismissedAlertsStore } from '~/stores/dismissedAlerts'
@@ -13,8 +13,8 @@ import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink
 const props = defineProps<{
   appId: string
   preloadedCount?: number
-  // Newest open event time when preloaded, used to remember a cleared alert.
-  preloadedLatestAt?: string
+  // Open occurrences when preloaded, used to remember a cleared alert.
+  preloadedOccurrenceIds?: string[]
   appName?: string
   appIconUrl?: string | null
   appAcronym?: string
@@ -31,22 +31,22 @@ const main = useMainStore()
 const dismissedAlerts = useDismissedAlertsStore()
 
 const fetchedCount = ref(0)
-const fetchedLatestAt = ref<string | null>(null)
+const fetchedOccurrenceIds = ref<string[]>([])
 let loadSequence = 0
 
 const unresolvedCount = computed(() => (
   props.preloadedCount !== undefined ? props.preloadedCount : fetchedCount.value
 ))
 
-const latestAt = computed(() => (
-  props.preloadedCount !== undefined ? (props.preloadedLatestAt ?? null) : fetchedLatestAt.value
+const occurrenceIds = computed(() => (
+  props.preloadedCount !== undefined ? (props.preloadedOccurrenceIds ?? []) : fetchedOccurrenceIds.value
 ))
 
-const visible = computed(() => unresolvedCount.value > 0 && !dismissedAlerts.isCompatDismissed(props.appId, latestAt.value))
+const visible = computed(() => unresolvedCount.value > 0 && !dismissedAlerts.isCompatDismissed(props.appId, occurrenceIds.value))
 
 function dismiss() {
   if (visible.value)
-    dismissedAlerts.dismissCompat(props.appId, latestAt.value)
+    dismissedAlerts.dismissCompat(props.appId, occurrenceIds.value)
 }
 
 const compatibilityLocation = computed(() => `/app/${encodeURIComponent(props.appId)}/observe/compatibility`)
@@ -56,7 +56,7 @@ async function fetchUnresolvedCount() {
   const seq = ++loadSequence
   if (props.preloadedCount !== undefined || !appId) {
     fetchedCount.value = 0
-    fetchedLatestAt.value = null
+    fetchedOccurrenceIds.value = []
     return
   }
 
@@ -65,18 +65,16 @@ async function fetchUnresolvedCount() {
     // rows. Expected changes (the channel's update strategy keeps the bundle
     // off older store builds) are not problems, so they are not counted.
     const occurrences = await loadProblemOccurrences(capgo, appId, main.authGeneration)
-    // Occurrences come newest first, matching the org-wide latestAt.
-    const nextLatestAt = occurrences[0]?.representative.created_at ?? null
     if (seq === loadSequence) {
       fetchedCount.value = occurrences.length
-      fetchedLatestAt.value = nextLatestAt
+      fetchedOccurrenceIds.value = occurrences.map(occurrenceId)
     }
   }
   catch (error) {
     console.error('[CompatibilityBanner] Error fetching unresolved count:', error)
     if (seq === loadSequence) {
       fetchedCount.value = 0
-      fetchedLatestAt.value = null
+      fetchedOccurrenceIds.value = []
     }
   }
 }
