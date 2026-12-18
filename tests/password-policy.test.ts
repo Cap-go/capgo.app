@@ -477,6 +477,64 @@ describe('[POST] /private/validate_password_compliance', () => {
     }
   })
 
+  it('keeps not_member for a pending invite to a 2FA-enforced org', async () => {
+    const inviteOrgId = randomUUID()
+    const inviteCustomerId = `cus_pwd_2fa_invite_${inviteOrgId}`
+    const capgo = getSupabaseClient()
+
+    const { error: stripeError } = await capgo.from('stripe_info').insert({
+      customer_id: inviteCustomerId,
+      status: 'succeeded',
+      product_id: 'prod_LQIregjtNduh4q',
+      subscription_id: `sub_${inviteOrgId}`,
+      trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
+      is_good_plan: true,
+    })
+    if (stripeError)
+      throw stripeError
+
+    const { error: orgError } = await capgo.from('orgs').insert({
+      id: inviteOrgId,
+      name: `Pwd Policy 2FA Invite Org ${inviteOrgId}`,
+      management_email: TEST_EMAIL,
+      created_by: USER_ID_2,
+      customer_id: inviteCustomerId,
+      enforcing_2fa: true,
+      password_policy_config: {
+        enabled: true,
+        min_length: 10,
+        require_uppercase: true,
+        require_number: true,
+        require_special: true,
+      },
+    })
+    if (orgError)
+      throw orgError
+
+    await executeSQL(
+      `INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+       VALUES ($1, $2, 'org_member', true)`,
+      [USER_ID, inviteOrgId],
+    )
+
+    try {
+      const response = await postCompliance({
+        email: USER_EMAIL,
+        password: USER_PASSWORD,
+        org_id: inviteOrgId,
+      })
+
+      expect(response.status).toBe(403)
+      const responseData = await response.json() as { error: string }
+      expect(responseData.error).toBe('not_member')
+    }
+    finally {
+      await executeSQL('DELETE FROM public.org_users WHERE org_id = $1', [inviteOrgId])
+      await capgo.from('orgs').delete().eq('id', inviteOrgId)
+      await capgo.from('stripe_info').delete().eq('customer_id', inviteCustomerId)
+    }
+  })
+
   it('reject request with invalid JSON', async () => {
     const response = await fetch(`${BASE_URL}/private/validate_password_compliance`, {
       headers,
