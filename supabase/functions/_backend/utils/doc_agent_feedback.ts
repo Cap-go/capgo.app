@@ -100,11 +100,17 @@ export interface DocFeedbackAck {
 }
 
 export function scrubDocFeedbackText(value: string): string {
-  return redactSecretAssignments(redactPrivateKeyBlocks(value)
+  // Secret field values are parsed from the original text before standalone email or token
+  // markers run, so an email inside `password: user@example.test demo tail` is not split early.
+  return redactStandaloneCredentials(redactSecretAssignments(value))
+}
+
+function redactStandaloneCredentials(text: string): string {
+  return redactPrivateKeyBlocks(text)
     .replace(CAPGO_API_KEY, '[redacted-api-key]')
     .replace(BEARER_TOKEN, 'Bearer [redacted-token]')
     .replace(GENERIC_JWT, '[redacted-jwt]')
-    .replace(EMAIL_PATTERN, '[redacted-email]'))
+    .replace(EMAIL_PATTERN, '[redacted-email]')
 }
 
 const PEM_BEGIN = '-----BEGIN'
@@ -114,12 +120,27 @@ const PEM_END = '-----END'
  * End index (exclusive) of the PEM block starting at `start`: through the matching `-----END ...-----`
  * marker, or to the end of the text when the marker is missing. Uses indexOf, so it stays linear.
  */
+function pemHeaderLabel(text: string, begin: number): string {
+  const labelStart = begin + PEM_BEGIN.length
+  const headerEnd = text.indexOf('-----', labelStart)
+  return headerEnd === -1 ? '' : text.slice(labelStart, headerEnd).trim()
+}
+
 function findPemEnd(text: string, start: number): number {
-  const endMarker = text.indexOf(PEM_END, start + PEM_BEGIN.length)
-  if (endMarker === -1)
-    return text.length
-  const markerClose = text.indexOf('-----', endMarker + PEM_END.length)
-  return markerClose === -1 ? text.length : markerClose + 5
+  const label = pemHeaderLabel(text, start)
+  let searchFrom = start + PEM_BEGIN.length
+  while (searchFrom < text.length) {
+    const endMarker = text.indexOf(PEM_END, searchFrom)
+    if (endMarker === -1)
+      return text.length
+    const endLabelStart = endMarker + PEM_END.length
+    const markerClose = text.indexOf('-----', endLabelStart)
+    const endLabel = text.slice(endLabelStart, markerClose === -1 ? text.length : markerClose).trim()
+    if (endLabel === label)
+      return markerClose === -1 ? text.length : markerClose + 5
+    searchFrom = endMarker + PEM_END.length
+  }
+  return text.length
 }
 
 /** PEM private keys pasted anywhere, not only after a field name. */
@@ -147,26 +168,42 @@ function redactPrivateKeyBlocks(text: string): string {
  * which redacts everything after the secret field rather than leaving part of it.
  */
 function findContainerEnd(text: string, start: number): number {
-  let depth = 0
+  const open = text[start]
+  if (open !== '{' && open !== '[')
+    return start + 1
+  const expectedClosers: string[] = [open === '{' ? '}' : ']']
   let quote: string | null = null
-  for (let i = start; i < text.length; i++) {
+  for (let i = start + 1; i < text.length; i++) {
     const char = text[i]
     if (quote) {
-      if (char === '\\')
+      if (char === '\\' && quote === '"')
         i++
-      else if (char === quote)
+      else if (char === quote) {
+        if (quote === '\'' && text[i + 1] === '\'') {
+          i++
+          continue
+        }
         quote = null
+      }
       continue
     }
     if (char === '"' || char === '\'') {
       quote = char
     }
     else if (char === '{' || char === '[') {
-      depth++
+      expectedClosers.push(char === '{' ? '}' : ']')
     }
     else if (char === '}' || char === ']') {
-      depth--
-      if (depth === 0)
+      const expected = expectedClosers[expectedClosers.length - 1]
+      if (char !== expected) {
+        for (let j = i + 1; j < text.length; j++) {
+          if (text[j] === '}' || text[j] === ']')
+            return j + 1
+        }
+        return text.length
+      }
+      expectedClosers.pop()
+      if (expectedClosers.length === 0)
         return i + 1
     }
   }
@@ -209,6 +246,15 @@ function lineIndent(text: string, index: number): number {
   while (end < index && (text[end] === ' ' || text[end] === '\t'))
     end++
   return end - lineStart
+}
+
+/**
+ * Column of a YAML mapping key on its line, used for continuation boundaries. Sequence entries
+ * (`- password:`) use the key column, not the dash column, so a sibling at the same indent is kept.
+ */
+function yamlMappingKeyIndent(text: string, keyIndex: number): number {
+  const lineStart = text.lastIndexOf('\n', keyIndex - 1) + 1
+  return keyIndex - lineStart
 }
 
 /**
@@ -264,7 +310,7 @@ function isYamlBlockMappingKey(text: string, headIndex: number, head: string): b
     return false
   // `password:` with its value on the next line: only a deeper indented line belongs to it.
   const valueStart = headIndex + head.length
-  return !head.includes('\n') || lineIndent(text, valueStart) > lineIndent(text, headIndex)
+  return !head.includes('\n') || lineIndent(text, valueStart) > yamlMappingKeyIndent(text, headIndex)
 }
 
 /**
@@ -316,6 +362,22 @@ function findYamlQuotedScalarEnd(text: string, start: number): number {
     }
   }
   return -1
+}
+
+/** Last closing single quote on the same line (YAML block secrets with literal `\'` inside). */
+function findYamlBlockSingleQuotedEnd(text: string, valueStart: number): number {
+  const lineBreak = text.indexOf('\n', valueStart)
+  const lineEnd = lineBreak === -1 ? text.length : lineBreak
+  let end = -1
+  for (let i = valueStart + 1; i < lineEnd; i++) {
+    if (text[i] === '\'' && text[i + 1] === '\'') {
+      i++
+      continue
+    }
+    if (text[i] === '\'')
+      end = i + 1
+  }
+  return end === -1 ? findYamlQuotedScalarEnd(text, valueStart) : end
 }
 
 /**
@@ -386,7 +448,7 @@ function findYamlFlowPlainScalarEnd(text: string, valueStart: number): number {
   let end = valueStart
   while (end < text.length) {
     const char = text[end]
-    if (char === ',' || char === '}' || char === ']' || char === '\n' || char === '\r')
+    if (char === ',' || char === '}' || char === ']')
       break
     if (char === '#' && end > valueStart && (text[end - 1] === ' ' || text[end - 1] === '\t'))
       break
@@ -422,14 +484,19 @@ function redactSecretAssignments(text: string): string {
     }
     else if (blockScalarHeaderEnd(text, valueStart) !== -1) {
       // `password: |` followed by indented lines: the whole block is the secret, not just the `|`.
-      valueEnd = findBlockScalarEnd(text, blockScalarHeaderEnd(text, valueStart), lineIndent(text, head.index))
+      valueEnd = findBlockScalarEnd(text, blockScalarHeaderEnd(text, valueStart), yamlMappingKeyIndent(text, head.index))
     }
     else {
       const opening = text[valueStart]
       if (opening === '"' || opening === '\'') {
-        // One delimiter scan decides both where the value ends and whether it is closed.
-        // A quoted value with no closing quote is redacted to the end, not cut at the first space.
-        const quotedEnd = findQuotedEnd(text, valueStart)
+        depths ??= flowDepths(text)
+        const yamlBlock = isYamlBlockMappingKey(text, head.index, whole)
+        const yamlFlow = isYamlFlowMappingKey(text, head.index, whole, depths)
+        const quotedEnd = yamlBlock && opening === '\''
+          ? findYamlBlockSingleQuotedEnd(text, valueStart)
+          : (yamlBlock || yamlFlow)
+              ? findYamlQuotedScalarEnd(text, valueStart)
+              : findQuotedEnd(text, valueStart)
         valueEnd = quotedEnd === -1 ? text.length : quotedEnd
       }
       else {
@@ -443,13 +510,14 @@ function redactSecretAssignments(text: string): string {
         }
         else {
           valueEnd = valueStart + value[0].length
+          const keyIndent = yamlMappingKeyIndent(text, head.index)
           // A YAML block mapping value is the whole plain scalar, not its first word: the rest of
           // the line (up to a comment) and any continuation lines indented deeper than the key.
           // Inline assignments in prose or env files keep ending at the first space.
           // A YAML flow mapping value (`{password: demo secret tail, name: x}`) may contain
           // spaces too: it runs to the next flow delimiter, so sibling entries are kept.
           if (isYamlBlockMappingKey(text, head.index, whole)) {
-            valueEnd = findYamlPlainScalarEnd(text, valueStart, lineIndent(text, head.index))
+            valueEnd = findYamlPlainScalarEnd(text, valueStart, keyIndent)
           }
           else {
             depths ??= flowDepths(text)

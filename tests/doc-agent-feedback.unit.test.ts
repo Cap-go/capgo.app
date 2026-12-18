@@ -188,6 +188,16 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText('title: |\n  plain text')).toContain('plain text')
   })
 
+  it.concurrent('CodeRabbit scrub regression guards', () => {
+    expect(scrubDocFeedbackText('password: user@example.test demo tail')).toBe('password: [redacted]')
+    const pem = 'private_key=-----BEGIN PRIVATE KEY-----\nAAA\n-----END CERTIFICATE-----\n-----END PRIVATE KEY----- after'
+    expect(scrubDocFeedbackText(pem)).toBe('private_key: [redacted] after')
+    expect(scrubDocFeedbackText('credentials: {] "demo secret"} keep')).toBe('credentials: [redacted] keep')
+    expect(scrubDocFeedbackText('{password: demo\n  secret tail, name: keep-me}')).toBe('{password: [redacted], name: keep-me}')
+    expect(scrubDocFeedbackText('- password: demo\n  name: keep-me')).toBe('- password: [redacted]\n  name: keep-me')
+    expect(scrubDocFeedbackText("password: 'abc\\'demo tail' keep")).toBe('password: [redacted] keep')
+  })
+
   it.concurrent('redacts a single-quoted YAML secret that contains a doubled apostrophe', () => {
     // YAML writes an apostrophe inside a single-quoted scalar as two apostrophes.
     const scrubbed = scrubDocFeedbackText("password: 'demo''secret tail' then keep-me")
