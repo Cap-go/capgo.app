@@ -375,8 +375,6 @@ export async function fanOutDiscordAndAgentAlert(
 ): Promise<boolean> {
   const webhookUrl = getEnv(c, 'DISCORD_ALERT')
   const tasks: Promise<void>[] = []
-  // False only when Discord is configured and did not accept the message.
-  let discordDelivered = true
 
   if (webhookUrl) {
     tasks.push((async () => {
@@ -390,13 +388,11 @@ export async function fanOutDiscordAndAgentAlert(
         })
 
         if (!response.ok) {
-          discordDelivered = false
           await response.text() // Consume body to prevent resource leak
           cloudlogErr({ requestId: c.get('requestId'), message: 'Discord webhook failed', status: response.status })
         }
       }
       catch (error) {
-        discordDelivered = false
         cloudlogErr({ requestId: c.get('requestId'), message: 'Discord webhook error', error })
       }
     })())
@@ -409,5 +405,5 @@ export async function fanOutDiscordAndAgentAlert(
   if (tasks.length > 0)
     await Promise.allSettled(tasks)
 
-  return discordDelivered
+  return true
 }

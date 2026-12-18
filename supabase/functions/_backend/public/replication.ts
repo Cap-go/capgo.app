@@ -381,7 +381,7 @@ async function queryServerIdentity(pgDb: ReturnType<typeof getPgExecutor>): Prom
  * Hyperdrive drops it and its next connection goes through `|replica` again.
  * The check and the termination are one statement, so only that misrouted
  * connection can end. Ending our own backend fails the statement with
- * admin_shutdown (57P01) or a dropped connection: only those mean it worked.
+ * admin_shutdown (57P01): only that error confirms the termination.
  */
 async function terminateIfOnPrimary(
   c: Context,
@@ -400,7 +400,7 @@ async function terminateIfOnPrimary(
   catch (error) {
     const code = (error as { code?: unknown } | null)?.code
     const message = error instanceof Error ? error.message : String(error)
-    const terminated = code === '57P01' || /(terminated|terminating) connection|connection terminated/i.test(message)
+    const terminated = code === '57P01' || message.includes('terminating connection due to administrator command')
     if (terminated)
       cloudlog({ requestId: c.get('requestId'), message: 'replication_misrouted_replica_session_terminated' })
     else
@@ -610,9 +610,12 @@ async function alertReplicationProblems(c: Context, lines: string[], failing: bo
   const cacheRequest = cacheHelper.buildRequest('/cache/replication-problem-alert', { signature })
   if (await cacheHelper.matchJson<{ sent: boolean }>(cacheRequest, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS }))
     return
-  // Best effort: two concurrent probes may both post once. The marker is
-  // written only after Discord accepts, so a failed post is retried.
-  const delivered = await sendDiscordAlert(c, {
+  // Reserve the cooldown before posting, so neither Discord nor the alert agent
+  // gets the same problem set again within the cooldown, even if a post
+  // fails: the OpenStatus alert still fires on its own. Best effort: two
+  // concurrent probes may both post once.
+  await cacheHelper.putJson(cacheRequest, { sent: true }, PROBLEM_ALERT_COOLDOWN_SECONDS, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
+  await sendDiscordAlert(c, {
     content: failing ? '🚨 **/replication is failing**' : '⚠️ **/replication warning**',
     embeds: [{
       title: failing ? 'Verify replication: failing checks' : 'Verify replication: warnings',
@@ -622,8 +625,6 @@ async function alertReplicationProblems(c: Context, lines: string[], failing: bo
       fields: [{ name: 'Request ID', value: String(c.get('requestId') ?? 'unknown'), inline: true }],
     }],
   })
-  if (delivered)
-    await cacheHelper.putJson(cacheRequest, { sent: true }, PROBLEM_ALERT_COOLDOWN_SECONDS, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
 }
 
 export const app = honoFactory.createApp()
