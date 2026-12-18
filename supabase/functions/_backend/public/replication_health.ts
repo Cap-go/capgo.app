@@ -169,3 +169,67 @@ export function evaluateSlotStatus(slotStatuses: ReadonlyArray<'ok' | 'ko'>): Ch
     return 'skipped'
   return slotStatuses.includes('ko') ? 'ko' : 'ok'
 }
+
+/** Which Postgres server a session runs on: the same statement answers all three. */
+export interface ServerIdentityRow {
+  in_recovery: boolean
+  server_addr: string | null
+  started_at: string | null
+}
+
+export interface ReplicaRoutingResult {
+  status: 'ok' | 'warning' | 'skipped'
+  routed_to_primary: boolean
+  healed: boolean
+  reasons: string[]
+}
+
+/**
+ * True when the replica binding's session runs on the primary itself.
+ * PlanetScale sends `|replica` logins to the primary while no replica is up
+ * (failover, restart), and Hyperdrive keeps those pooled connections after
+ * the replicas return. Such a session is not a logical subscriber: it has
+ * no subscription and the same server address and start time as the primary.
+ */
+export function isRoutedToPrimary(replica: ServerIdentityRow | null, primary: ServerIdentityRow | null): boolean {
+  if (!replica || !primary || replica.in_recovery || primary.in_recovery)
+    return false
+  return replica.server_addr !== null
+    && replica.server_addr === primary.server_addr
+    && replica.started_at !== null
+    && replica.started_at === primary.started_at
+}
+
+/**
+ * Reads still return primary data, so a misrouted session is a warning, not a
+ * replication failure; for the internal API-secret caller, /replication
+ * terminates that session so Hyperdrive reconnects through `|replica`.
+ */
+export function evaluateReplicaRouting(routedToPrimary: boolean, healed: boolean, identityKnown: boolean): ReplicaRoutingResult {
+  if (!identityKnown)
+    return { status: 'skipped', routed_to_primary: false, healed: false, reasons: ['identity_unknown'] }
+  if (!routedToPrimary)
+    return { status: 'ok', routed_to_primary: false, healed: false, reasons: [] }
+  return { status: 'warning', routed_to_primary: true, healed, reasons: ['replica_routed_to_primary'] }
+}
+
+interface CheckSummary {
+  status: string
+  reasons?: string[]
+}
+
+/**
+ * One line per failing check with its reasons ("subscription: no_subscription"),
+ * plus misrouting warnings. OpenStatus alerts show only the HTTP status of a
+ * 503, so /replication posts these lines to Discord itself.
+ */
+export function summarizeReplicationProblems(checks: Record<string, CheckSummary | undefined>): string[] {
+  const lines: string[] = []
+  for (const [name, check] of Object.entries(checks)) {
+    if (!check || (check.status !== 'ko' && check.status !== 'warning'))
+      continue
+    const reasons = check.reasons?.length ? check.reasons.join(', ') : 'failed'
+    lines.push(`${name}${check.status === 'warning' ? ' (warning)' : ''}: ${reasons}`)
+  }
+  return lines
+}
