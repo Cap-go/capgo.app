@@ -29,6 +29,24 @@ describe('organization invitation PostHog events', () => {
     trackPosthogEventMock.mockResolvedValue(true)
   })
 
+  it.each([
+    ['weak_password', 'weak_password'],
+    ['private-detail', 'unknown'],
+  ])('allowlists account creation error codes (%s)', async (code, expected) => {
+    await captureOrganizationInvitationPosthogEvent(context, {
+      event: 'organization_membership_invitation_failed',
+      flow: 'new_user_magic_link',
+      userId: 'test-user',
+      failureReason: 'account_creation_failed',
+      creationError: { status: 422, code },
+    })
+    expect(trackPosthogEventMock.mock.calls[0][1].nonPersonTags).toMatchObject({
+      auth_status: 422,
+      auth_error_code: expected,
+      failure_reason: 'account_creation_failed',
+    })
+  })
+
   it('builds deterministic, opaque insert ids for successful membership changes', async () => {
     const input = {
       event: 'organization_membership_invitation_accepted' as const,
