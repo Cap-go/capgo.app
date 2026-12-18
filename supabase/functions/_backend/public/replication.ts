@@ -741,7 +741,9 @@ app.get('/', async (c) => {
           }
         }
         // Last replica statement: terminating the session ends this Client.
-        const healed = routedToPrimary && primaryIdentity
+        // Only the internal API-secret caller (the uptime probe) may end a
+        // session; a platform-admin JWT keeps /replication read-only.
+        const healed = routedToPrimary && primaryIdentity && Boolean(c.get('APISecret'))
           ? await terminateIfOnPrimary(c, replicaPgSession, primaryIdentity)
           : false
         replicaRouting = evaluateReplicaRouting(routedToPrimary, healed, replicaIdentity !== null && primaryIdentity !== null)

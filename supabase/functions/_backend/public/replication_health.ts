@@ -202,8 +202,8 @@ export function isRoutedToPrimary(replica: ServerIdentityRow | null, primary: Se
 
 /**
  * Reads still return primary data, so a misrouted session is a warning, not a
- * replication failure; /replication terminates that session so Hyperdrive
- * reconnects through `|replica`.
+ * replication failure; for the internal API-secret caller, /replication
+ * terminates that session so Hyperdrive reconnects through `|replica`.
  */
 export function evaluateReplicaRouting(routedToPrimary: boolean, healed: boolean, identityKnown: boolean): ReplicaRoutingResult {
   if (!identityKnown)
