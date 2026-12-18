@@ -10,6 +10,7 @@ import IconShield from '~/icons/shield-check.svg?component'
 import IconX from '~/icons/x.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { FunctionsHttpError } from '~/services/consoleClient'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { safeResetTurnstile } from '~/utils/turnstile'
@@ -153,6 +154,13 @@ async function submitForm() {
 
     if (error) {
       resetInviteCaptcha()
+      if (error instanceof FunctionsHttpError && error.context.status === 400) {
+        const body = await error.context.clone().json().catch(() => null) as { error?: unknown, message?: unknown } | null
+        if (body?.error === 'invalid_password' && typeof body.message === 'string' && body.message) {
+          isError.value = body.message
+          return
+        }
+      }
       throw new Error(error.message || 'Failed to accept invitation')
     }
 

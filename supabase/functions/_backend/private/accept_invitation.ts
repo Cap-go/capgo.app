@@ -3,6 +3,7 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
+import { isLeakedPasswordError, isWeakPasswordError, LEAKED_PASSWORD_MESSAGE } from '../utils/accountProvisioning.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
@@ -441,8 +442,8 @@ app.post('/', async (c) => {
         })
       }
       creationError = { status: userError?.status ?? 0, code: userError?.code }
-      if (userError?.status === 422 && userError.code === 'weak_password')
-        return simpleError('invalid_password', 'Password does not meet requirements')
+      if (userError?.status === 422 && isWeakPasswordError(userError))
+        return simpleError('invalid_password', isLeakedPasswordError(userError) ? LEAKED_PASSWORD_MESSAGE : 'Password does not meet requirements')
       return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation createUser', { error: userError?.message ?? 'Unknown error' })
     }
 

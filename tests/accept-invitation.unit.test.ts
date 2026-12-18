@@ -166,6 +166,15 @@ describe('accept invitation logging', () => {
     expect(signInMock).not.toHaveBeenCalled()
   })
 
+  it('explains a breached password without exposing the provider message', async () => {
+    createUserMock.mockResolvedValue({ data: null, error: { status: 422, code: 'weak_password', reasons: ['pwned'], message: 'private detail' } })
+    const response = await acceptRequest({ captchaToken: 'captcha-secret' })
+
+    expect(response.status).toBe(400)
+    expect(await response.text()).toBe('This password appeared in a data breach. Choose a different one.')
+    expect(signInMock).not.toHaveBeenCalled()
+  })
+
   it('distinguishes provider rejection from membership failure without tracking the message', async () => {
     createUserMock.mockResolvedValue({ data: { user: null }, error: { status: 422, code: 'validation_failed', message: 'private detail' } })
     const response = await acceptRequest({ captchaToken: 'captcha-secret' })
