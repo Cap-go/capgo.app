@@ -377,11 +377,9 @@ function getDeviceIdsFilterBody() {
   }
 }
 
-/** Device count for the current filters, or null when the request failed. */
-async function countDevices(options?: { includeDateRange?: boolean }): Promise<number | null> {
-  // Snapshot the filters before awaiting, so the body matches the filters the
-  // caller saw (and the count cache key it computed).
-  const body = JSON.stringify({
+/** Request body for a device count with the current filters, captured synchronously. */
+function buildCountBody(options?: { includeDateRange?: boolean }): string {
+  return JSON.stringify({
     count: true,
     appId: props.appId,
     ...getDevicesFilterBody(),
@@ -391,6 +389,10 @@ async function countDevices(options?: { includeDateRange?: boolean }): Promise<n
     customIdMode: filters.value.CustomId,
     ...(options?.includeDateRange === false ? {} : getDateRangePayload()),
   })
+}
+
+/** Device count for a body built by buildCountBody, or null when the request failed. */
+async function countDevices(body: string): Promise<number | null> {
   const { data: currentSession } = await capgo.auth.getSession()!
   if (!currentSession.session)
     return null
@@ -434,10 +436,14 @@ async function recountDevices(loadId: number) {
   // date range change (or a filter set seen before) reuses it.
   const unfilteredKey = getUnfilteredCountKey()
   const cachedAllCount = unfilteredCountCache.get(unfilteredKey)
-  const [filteredCount, allCount] = await Promise.all([
-    countDevices(),
-    cachedAllCount ?? countDevices({ includeDateRange: false }),
-  ])
+  // Capture both bodies before the first await, so the second count matches the
+  // filters of the key it is cached under even if a filter changes meanwhile.
+  const filteredBody = buildCountBody()
+  const unfilteredBody = cachedAllCount === undefined ? buildCountBody({ includeDateRange: false }) : undefined
+  const filteredCount = await countDevices(filteredBody)
+  if (loadId !== activeLoadId.value)
+    return false
+  const allCount = cachedAllCount ?? await countDevices(unfilteredBody!)
   if (loadId !== activeLoadId.value)
     return
   // Cache successful counts only (a zero included), so a failure is retried.

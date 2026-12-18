@@ -568,6 +568,30 @@ export class CloudflareAnalyticsHttpError extends Error {
   }
 }
 
+export function analyticsEngineErrorPreview(error: CloudflareAnalyticsHttpError): string {
+  return error.message.replace(/^runQueryToCFA HTTP \d+: /, '').slice(0, 200)
+}
+
+export function serializeCloudflareAnalyticsCause(cause: unknown): Record<string, unknown> | undefined {
+  if (cause === undefined)
+    return undefined
+  if (cause instanceof CloudflareAnalyticsHttpError) {
+    return {
+      name: cause.name,
+      message: cause.message,
+      status: cause.status,
+      ...(cause.retryAfterSeconds !== undefined ? { retryAfterSeconds: cause.retryAfterSeconds } : {}),
+    }
+  }
+  if (cause instanceof Error) {
+    return {
+      name: cause.name,
+      message: cause.message.slice(0, 500),
+    }
+  }
+  return { message: String(cause).slice(0, 500) }
+}
+
 export function parseCfaRetryAfterMs(retryAfter: string | null | undefined, nowMs = Date.now()): number | null {
   if (!retryAfter)
     return null

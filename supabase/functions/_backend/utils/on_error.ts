@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { SimpleErrorResponse } from './hono.ts'
+import { serializeCloudflareAnalyticsCause } from './cloudflare.ts'
 import { sendDiscordAlert500 } from './discord.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { isTransientDatabaseError, readPgErrorCode, readQuickErrorOriginalCause } from './pg_errors.ts'
@@ -257,6 +258,7 @@ export function onError(functionName: string) {
       // Single, structured log entry. 4xx are expected client errors (invalid
       // app id, no access, ...): log them without the error console or a stack
       // trace so Cloudflare Workers Issues only groups real backend failures.
+      const upstreamCause = serializeCloudflareAnalyticsCause(readQuickErrorOriginalCause(e))
       const httpExceptionLog = {
         requestId: c.get('requestId'),
         functionName,
@@ -267,6 +269,7 @@ export function onError(functionName: string) {
         errorCode: res.error,
         errorMessage: res.message,
         moreInfo: res.moreInfo,
+        ...(upstreamCause ? { upstreamCause } : {}),
       }
       if (e.status >= 500)
         cloudlogErr({ ...httpExceptionLog, stack: serializeError(e)?.stack ?? 'N/A' })
