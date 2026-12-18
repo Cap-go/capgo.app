@@ -34,6 +34,13 @@ export interface OnboardingBuilderOptions extends NoticeOutputOptions {
   analytics?: boolean
   /** Exact app selected by a caller handing off an assigned Builder checklist. */
   appId?: string
+  /**
+   * Record this journey (terminal replay + `start_setup`) even though the
+   * wizard was reached as a sub-step. Set by `bundle upload`'s Builder CTA so
+   * its drop-offs are observable. Unlike `appId` it does not turn the run into
+   * a `build init` entrypoint (no closing setup notice, no Builder app label).
+   */
+  journeyAnalytics?: boolean
   apikey?: string
   platform?: string
   // Capgo API gateway override (--api-host), threaded to the wizard so its
@@ -348,7 +355,7 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
   // A verified Builder-only init handoff uses the same progress events, while
   // leaving self-update disabled so it cannot re-execute the wrapping init.
   const buildInitEntrypoint = options.enableSelfUpdate === true || options.appId !== undefined
-  const analyticsEnabled = buildInitEntrypoint && options.analytics !== false
+  const analyticsEnabled = (buildInitEntrypoint || options.journeyAnalytics === true) && options.analytics !== false
   const candidateApiKey = resolveBuilderCandidateKey(options.apikey)
   const loginServices = createBuilderLoginServices({ apiHost: options.apiHost })
   const appSelectionServices = createBuilderAppSelectionServices({ apiHost: options.apiHost })

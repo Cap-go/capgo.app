@@ -226,6 +226,18 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
       onStep?.('app-selection')
   }, [authenticatedKey, selectedAppId, switchingKey, onStep])
 
+  // The platform picker and the Appflow question sit between app selection and
+  // the first wizard step. Report them so a quit there is not booked against
+  // `app-selection`. A pre-resolved platform skips both screens.
+  useEffect(() => {
+    if (!authenticatedKey || !selectedAppId || switchingKey || ready || loadError)
+      return
+    if (migrationGate)
+      onStep?.('appflow-migration-gate')
+    else if (!initialPlatform && !checklistPlatform)
+      onStep?.('platform-select')
+  }, [authenticatedKey, selectedAppId, switchingKey, ready, loadError, migrationGate, initialPlatform, checklistPlatform, onStep])
+
   // Progress load failed (corrupt/unreadable saved state) — show why and exit,
   // rather than hanging on a frozen picker. The exit is scheduled in the .catch.
   if (loadError) {
