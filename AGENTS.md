@@ -427,9 +427,11 @@ indexed parent that provides the app or org scope.
   client (`src/services/consoleAuth.ts`) keeps the session in localStorage under
   `capgo.console.auth` and mirrors the previous SDK surface (`getSession`,
   `signInWithPassword`, `mfa.*`, `onAuthStateChange`, ...).
-- The relay forwards the browser address in `X-Forwarded-For` and
-  `Sb-Forwarded-For`, so the auth provider's per-IP rate limits, CAPTCHA checks
-  and audit log keep working. Do not drop those headers.
+- The relay reaches GoTrue only through the `GOTRUE` service binding, in every
+  environment (locally: the local GoTrue Worker, `scripts/local-gotrue-worker.ts`).
+  It forwards the browser address (`cf-connecting-ip`) in `X-Forwarded-For`, so
+  GoTrue's per-IP rate limits, CAPTCHA checks and audit log keep working. Do not
+  drop that header.
 - Any new table or RPC used from `src/` must be added to
   `supabase/functions/_backend/utils/console_query_allowlist.ts`;
   `tests/console-query-allowlist.unit.test.ts` enforces this.

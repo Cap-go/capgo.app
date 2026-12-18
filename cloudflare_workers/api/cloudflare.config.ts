@@ -146,6 +146,8 @@ export const modes = {
       // Same routing as prod, see there.
       QUEUE_DO_ROUTING: bindings.text('on'),
       AI: bindings.ai({}),
+      // The local GoTrue Worker (scripts/local-gotrue-worker.ts), started next to this one.
+      GOTRUE: bindings.worker({ worker: 'capgo_gotrue-local' }),
     },
   },
   // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.
