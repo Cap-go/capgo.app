@@ -120,7 +120,7 @@ describe('console auth relay', () => {
   })
 
   it('answers 503 without the GOTRUE binding in every environment, the local stack included', async () => {
-    for (const envName of ['capgo_api-local', 'capgo_api-prod', 'capgo_api-preprod', 'capgo_api-alpha', '']) {
+    for (const envName of ['capgo_api-local', 'capgo_api-prod', 'capgo_api-preprod', '']) {
       env = { ...ENV, ENV_NAME: envName }
       const response = await app.request('https://api.example.com/private/console/auth/token?grant_type=password', {
         method: 'POST',

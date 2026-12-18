@@ -57,8 +57,8 @@ function mockApi(initial: QueueInfo[] = [], messages: unknown[] = []) {
 }
 function existingQueues() {
   return [
-    { queue_id: 'main', queue_name: 'capgo-posthog-events-alpha', settings: { message_retention_period: POSTHOG_RETENTION_SECONDS } },
-    { queue_id: 'dlq', queue_name: 'capgo-posthog-events-alpha-dlq', settings: { message_retention_period: POSTHOG_RETENTION_SECONDS }, consumers: [{ type: 'http_pull', settings: { max_retries: 5 } }] },
+    { queue_id: 'main', queue_name: 'capgo-posthog-events-preprod', settings: { message_retention_period: POSTHOG_RETENTION_SECONDS } },
+    { queue_id: 'dlq', queue_name: 'capgo-posthog-events-preprod-dlq', settings: { message_retention_period: POSTHOG_RETENTION_SECONDS }, consumers: [{ type: 'http_pull', settings: { max_retries: 5 } }] },
   ]
 }
 
@@ -70,7 +70,7 @@ afterEach(() => {
 })
 
 describe('resource provisioning', () => {
-  it.each(['alpha', 'preprod', 'prod'] as const)('creates the DLQ before main, sets fourteen days and verifies idempotently for %s', async (environment) => {
+  it.each(['preprod', 'prod'] as const)('creates the DLQ before main, sets fourteen days and verifies idempotently for %s', async (environment) => {
     const { api, request, queues } = mockApi()
     await ensurePostHogQueues(api, environment)
     const creation = request.mock.calls.filter(([path, method]) => !path && method === 'POST')
@@ -86,24 +86,24 @@ describe('resource provisioning', () => {
     const fixtures = existingQueues()
     fixtures[0].settings.message_retention_period = 86400
     const { api, request } = mockApi(fixtures)
-    await expect(ensurePostHogQueues(api, 'alpha', true)).rejects.toThrow('retention')
+    await expect(ensurePostHogQueues(api, 'preprod', true)).rejects.toThrow('retention')
     expect(request.mock.calls.every(([, method]) => method !== 'POST' && method !== 'PATCH')).toBe(true)
-    await ensurePostHogQueues(api, 'alpha')
+    await ensurePostHogQueues(api, 'preprod')
     expect(request).toHaveBeenCalledWith('/main', 'PATCH', { settings: { message_retention_period: 1209600 } })
   })
 
   it('refuses a deployment when resources remain missing or retention verification fails', async () => {
     const { api } = mockApi()
-    await expect(ensurePostHogQueues(api, 'alpha', true)).rejects.toThrow('does not exist')
+    await expect(ensurePostHogQueues(api, 'preprod', true)).rejects.toThrow('does not exist')
     const request = vi.fn(async (path: string) => path.startsWith('?') ? existingQueues() : { ...existingQueues()[1], settings: { message_retention_period: 86400 } }) as QueueApi
-    await expect(ensurePostHogQueues(request, 'alpha')).rejects.toThrow('retention')
+    await expect(ensurePostHogQueues(request, 'preprod')).rejects.toThrow('retention')
   })
 
   it('refuses an automatic DLQ consumer or excess retries', async () => {
     for (const consumer of [{ type: 'worker', settings: { max_retries: 5 } }, { type: 'http_pull', settings: { max_retries: 6 } }]) {
       const fixtures = existingQueues()
       fixtures[1].consumers = [consumer]
-      await expect(ensurePostHogQueues(mockApi(fixtures).api, 'alpha')).rejects.toThrow(/unexpected|exactly five/)
+      await expect(ensurePostHogQueues(mockApi(fixtures).api, 'preprod')).rejects.toThrow(/unexpected|exactly five/)
     }
   })
 
@@ -118,7 +118,7 @@ describe('resource provisioning', () => {
 describe('bounded DLQ replay', () => {
   it('defaults to a dry run without leasing, sending or acknowledging any messages', async () => {
     const { api, request } = mockApi(existingQueues(), [leased(message)])
-    await replayPostHogDlq(api, 'alpha')
+    await replayPostHogDlq(api, 'preprod')
     expect(request.mock.calls.every(([, method]) => method === undefined || method === 'GET')).toBe(true)
     expect(console.log).toHaveBeenCalledWith(JSON.stringify({ mode: 'dry_run', backlog_count: 1, limit: 10 }))
   })
@@ -133,7 +133,7 @@ describe('bounded DLQ replay', () => {
         await new Promise<void>((resolve) => { publish = resolve })
       return api(path, method, payload)
     }) as QueueApi
-    const result = replayPostHogDlq(gated, 'alpha', true, 1)
+    const result = replayPostHogDlq(gated, 'preprod', true, 1)
     await vi.waitFor(() => expect(operations).toContain('/main/messages'))
     expect(operations).not.toContain('/dlq/messages/ack')
     publish()
@@ -150,34 +150,34 @@ describe('bounded DLQ replay', () => {
         throw new Error('unavailable')
       return api(path, method, body)
     }) as QueueApi
-    await expect(replayPostHogDlq(failing, 'alpha', true, 1)).rejects.toThrow('unavailable')
+    await expect(replayPostHogDlq(failing, 'preprod', true, 1)).rejects.toThrow('unavailable')
     expect(request.mock.calls.some(([path]) => path.endsWith('/ack'))).toBe(false)
   })
 
   it.each([leased({ version: 9 }), leased(message, 'lease', 4), { ...leased(message), metadata: { 'CF-Content-Type': 'v8' } }])('refuses invalid or near-exhaustion messages before leasing without deleting them', async (invalid) => {
     const { api, request } = mockApi(existingQueues(), [invalid])
-    expect(await replayPostHogDlq(api, 'alpha', true, 1)).toEqual({ published: 0, refused: 1 })
+    expect(await replayPostHogDlq(api, 'preprod', true, 1)).toEqual({ published: 0, refused: 1 })
     expect(request.mock.calls.some(([path]) => path.endsWith('/pull') || path.endsWith('/ack') || path.endsWith('/purge') || path === '/main/messages')).toBe(false)
   })
 
   it('refuses a changed invalid pull body even after a valid preview and leaves the lease untouched', async () => {
     const { api, request } = mockApi(existingQueues(), [leased(message)])
     const changed = (async (path: string, method?: string, body?: unknown) => path.endsWith('/pull') ? { messages: [leased({ invalid: true })] } : api(path, method, body)) as QueueApi
-    expect(await replayPostHogDlq(changed, 'alpha', true, 1)).toEqual({ published: 0, refused: 1 })
+    expect(await replayPostHogDlq(changed, 'preprod', true, 1)).toEqual({ published: 0, refused: 1 })
     expect(request.mock.calls.some(([path]) => path.endsWith('/ack') || path === '/main/messages')).toBe(false)
   })
 
   it('limits execution to the requested message count and checks ack confirmation', async () => {
     const { api, request } = mockApi(existingQueues(), [leased(message), leased(message)])
-    expect(await replayPostHogDlq(api, 'alpha', true, 1)).toEqual({ published: 1, refused: 0 })
+    expect(await replayPostHogDlq(api, 'preprod', true, 1)).toEqual({ published: 1, refused: 0 })
     expect(request.mock.calls.filter(([path]) => path === '/main/messages')).toHaveLength(1)
     const badAck = (async (path: string, method?: string, body?: unknown) => path.endsWith('/ack') ? { ackCount: 0 } : api(path, method, body)) as QueueApi
-    await expect(replayPostHogDlq(badAck, 'alpha', true, 1)).rejects.toThrow('not confirmed')
+    await expect(replayPostHogDlq(badAck, 'preprod', true, 1)).rejects.toThrow('not confirmed')
   })
 
   it.each([0, 101, 1.5])('rejects an unsafe replay limit %s without API calls', async (limit) => {
     const { api, request } = mockApi(existingQueues())
-    await expect(replayPostHogDlq(api, 'alpha', true, limit)).rejects.toThrow('Replay limit')
+    await expect(replayPostHogDlq(api, 'preprod', true, limit)).rejects.toThrow('Replay limit')
     expect(request).not.toHaveBeenCalled()
   })
 })

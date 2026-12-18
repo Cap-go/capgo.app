@@ -43,12 +43,10 @@ function git(args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8' })
 }
 
-function getPreviousTag(channel: string): string {
-  const match = channel === 'production'
-    ? ['--match', 'capgo-*', '--exclude', '*-alpha.*']
-    : ['--match', 'capgo-*-alpha.*']
+function getPreviousTag(): string {
   try {
-    return git(['describe', '--tags', ...match, '--abbrev=0']).trim()
+    // Old prerelease (alpha) tags stay in the repository; only stable tags count.
+    return git(['describe', '--tags', '--match', 'capgo-*', '--exclude', '*-alpha.*', '--abbrev=0']).trim()
   }
   catch {
     return ''
@@ -111,8 +109,8 @@ function writeOutputs(outputs: Record<string, string>): void {
 
 if (import.meta.main) {
   const [mode, channel] = process.argv.slice(2)
-  if ((mode !== 'bump' && mode !== 'deploy') || (channel !== 'production' && channel !== 'dev')) {
-    console.error('Usage: bun scripts/native-release.ts <bump|deploy> <production|dev>')
+  if ((mode !== 'bump' && mode !== 'deploy') || channel !== 'production') {
+    console.error('Usage: bun scripts/native-release.ts <bump|deploy> production')
     process.exit(1)
   }
 
@@ -123,7 +121,7 @@ if (import.meta.main) {
     const requested = process.env.DEFAULT_RELEASE_AS
     if (requested !== 'patch' && requested !== 'minor' && requested !== 'major')
       throw new Error('DEFAULT_RELEASE_AS must be patch, minor or major')
-    const previousTag = getPreviousTag(channel)
+    const previousTag = getPreviousTag()
     const capacitorMajorChanged = previousTag !== ''
       && getCapacitorMajor(git(['show', `${previousTag}:package.json`])) !== getCapacitorMajor(packageJson)
     writeOutputs({

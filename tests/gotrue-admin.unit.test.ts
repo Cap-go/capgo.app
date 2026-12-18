@@ -57,7 +57,7 @@ describe('gotrueAdmin requests', () => {
   })
 
   it('fails without the GOTRUE binding in every environment, the local stack included', async () => {
-    for (const envName of [LOCAL_ENV_NAME, 'capgo_files-local', 'capgo_files-prod', 'capgo_api-preprod', 'capgo_api-alpha']) {
+    for (const envName of [LOCAL_ENV_NAME, 'capgo_files-local', 'capgo_files-prod', 'capgo_api-preprod']) {
       ENV.ENV_NAME = envName
       const { data, error } = await gotrueAdmin(context({})).getUserById(USER_ID)
       expect(data.user).toBeNull()

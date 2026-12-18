@@ -20,7 +20,6 @@ After merge to `main`, the normal release test gate creates a stable `capgo-*`
 tag. The **Deploy Cloudflare snippets** job in `build_and_deploy.yml` checks out
 that release's resolved immutable SHA and runs after the database, API, files,
 regional plugin and GoTrue jobs succeed (or are skipped because unchanged).
-Alpha releases never publish snippets to the production zone.
 
 Every stable release reconciles the entire catalog, including releases that do
 not touch snippet files. This also recovers a missed or partially failed snippet

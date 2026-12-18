@@ -17,9 +17,7 @@ export function getRightKey(keyname) {
 
   if (!keys || !keys[keyname])
     return ''
-  if (branch === 'alpha')
-    return keys[keyname].development
-  else if (branch === 'local')
+  if (branch === 'local')
     return keys[keyname].local
   else if (branch in keys[keyname])
     return keys[keyname][branch]

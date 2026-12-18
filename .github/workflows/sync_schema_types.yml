@@ -20,7 +20,7 @@ permissions: {}
 
 jobs:
   sync_schema_types:
-    if: ${{ startsWith(inputs.deploy_tag, 'capgo-') && !contains(inputs.deploy_tag, '-alpha.') }}
+    if: ${{ startsWith(inputs.deploy_tag, 'capgo-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     name: Sync production schema and generated types

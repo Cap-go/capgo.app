@@ -569,7 +569,7 @@ BENTO_SITE_UUID=your-bento-site-uuid
 
 The configuration system (`scripts/utils.mjs`) checks for environment variables first:
 1. If an uppercase environment variable exists (e.g., `API_DOMAIN`), it uses that value
-2. Otherwise, it falls back to the appropriate value from `configs.json` based on the branch (`prod`, `preprod`, `development`, or `local`)
+2. Otherwise, it falls back to the appropriate value from `configs.json` based on the branch (`prod`, `preprod`, or `local`)
 
 **Important:** Without setting these environment variables, your self-hosted instance will attempt to connect to Capgo's production infrastructure, which will fail.
 

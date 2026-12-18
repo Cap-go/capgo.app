@@ -80,7 +80,6 @@ bun run reset
 
 # Start frontend (localhost:5173)
 bun serve:local  # Uses local env
-bun serve:dev    # Uses development branch env
 
 # Start the backend: the local stack + local Cloudflare Workers
 bun backend  # API :8787, plugin :8788, files :8789, plus the local queue dispatcher by default
@@ -221,8 +220,7 @@ bun deploy:cloudflare:plugins:prod
 ## Environment Variables
 
 Managed in `configs.json` (local) and `internal/cloudflare/.env.*` (deployed):
-- `BRANCH=local|development|main` selects config environment
+- `BRANCH=local|preprod|main` selects config environment
 - Local: `bun serve:local` (localhost Supabase)
-- Dev: `bun serve:dev` (development branch config)
 
 Use `getRightKey(keyname)` to access environment-specific values.

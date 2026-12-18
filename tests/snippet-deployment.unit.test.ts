@@ -142,8 +142,7 @@ describe('snippet release deployment', () => {
   it.concurrent('deploys only stable tested release code after backend success with the CI credential', () => {
     const workflow = parse(readFileSync('.github/workflows/build_and_deploy.yml', 'utf8'))
     const job = workflow.jobs.deploy_snippets
-    expect(workflow.on.push.tags).toEqual(['capgo-[0-9]*'])
-    expect(job.if).toContain("needs.changes.outputs.is_alpha != 'true'")
+    expect(workflow.on.push.tags).toEqual(['capgo-[0-9]*', '!capgo-*-*'])
     expect(job.if).toContain("needs.changes.result == 'success'")
     expect(job.if).toContain("!contains(needs.*.result, 'failure')")
     expect(job.if).toContain("!contains(needs.*.result, 'cancelled')")
