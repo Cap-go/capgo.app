@@ -156,7 +156,11 @@ export async function submitDocFeedbackCommand(options: DocFeedbackCliOptions): 
     return 0
   }
   catch (error) {
-    log.error(formatError(error))
+    // Thrown errors (for example a failed strict /private/config probe) must stay machine readable in JSON mode.
+    if (options.json)
+      console.log(JSON.stringify({ error: 'doc_feedback_failed', message: formatError(error) }, null, 2))
+    else
+      log.error(formatError(error))
     return 1
   }
 }

@@ -284,20 +284,77 @@ function findYamlPlainScalarEnd(text: string, valueStart: number, keyIndent: num
 }
 
 /**
- * Open flow collection depth (brackets not yet closed) before each index of the text. Quotes are
- * not tracked, so an apostrophe in a plain scalar cannot hide the collection; a bracket inside a
- * quoted value can only widen redaction. One linear pass, computed once per scrub.
+ * True when a quote at `index` can open a quoted scalar: at the start of the text or right after
+ * whitespace or a YAML indicator (comma, colon, brackets, braces, and the like). A quote right
+ * after a plain scalar character, such as the apostrophe in `don't`, is part of that
+ * plain scalar.
+ */
+function isYamlScalarStart(text: string, index: number): boolean {
+  if (index === 0)
+    return true
+  const prev = text[index - 1]
+  return /\s/.test(prev) || ',:[]{}?-'.includes(prev)
+}
+
+/**
+ * End index (exclusive) of the quoted scalar that opens at `start`, or -1 when it is not closed.
+ * Double-quoted scalars honor backslash escapes, single-quoted ones the doubled apostrophe.
+ */
+function findYamlQuotedScalarEnd(text: string, start: number): number {
+  const quote = text[start]
+  for (let i = start + 1; i < text.length; i++) {
+    const char = text[i]
+    if (quote === '"' && char === '\\') {
+      i++
+    }
+    else if (char === quote) {
+      if (quote === "'" && text[i + 1] === "'") {
+        i++
+        continue
+      }
+      return i + 1
+    }
+  }
+  return -1
+}
+
+/**
+ * Open flow collection depth (brackets not yet closed) before each index of the text. Brackets
+ * inside a closed quoted scalar are scalar content and do not change the depth. A quote only
+ * opens a scalar at a scalar start, so an apostrophe in a plain scalar cannot hide the
+ * collection, and an unclosed quote is treated as a plain character. Computed once per scrub.
  */
 function flowDepths(text: string): Int32Array {
   const depths = new Int32Array(text.length + 1)
   let depth = 0
-  for (let i = 0; i < text.length; i++) {
+  // After a failed search, no later opener of that quote style can close either.
+  let noDoubleClose = false
+  let noSingleClose = false
+  let i = 0
+  while (i < text.length) {
     depths[i] = depth
     const char = text[i]
+    if ((char === '"' || char === "'") && isYamlScalarStart(text, i)) {
+      const double = char === '"'
+      if (!(double ? noDoubleClose : noSingleClose)) {
+        const end = findYamlQuotedScalarEnd(text, i)
+        if (end !== -1) {
+          for (let j = i + 1; j < end; j++)
+            depths[j] = depth
+          i = end
+          continue
+        }
+        if (double)
+          noDoubleClose = true
+        else
+          noSingleClose = true
+      }
+    }
     if (char === '{' || char === '[')
       depth++
     else if ((char === '}' || char === ']') && depth > 0)
       depth--
+    i++
   }
   depths[text.length] = depth
   return depths

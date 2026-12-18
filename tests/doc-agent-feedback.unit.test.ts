@@ -225,6 +225,30 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText(raw)).toBe(expected)
   })
 
+  it.concurrent.each([
+    ['double-quoted closing brace', '{note: "}", password: demo secret tail}', '{note: "}", password: [redacted]}'],
+    ['single-quoted closing brace', "{note: '}', password: demo secret tail}", "{note: '}', password: [redacted]}"],
+    ['escaped double quote before a brace', '{note: "escaped \\"}", password: demo secret tail}', '{note: "escaped \\"}", password: [redacted]}'],
+    ['doubled apostrophe before a brace', "{note: 'it''s }', password: demo secret tail}", "{note: 'it''s }', password: [redacted]}"],
+    ['apostrophe in a plain sibling value', "{note: don't, password: demo secret tail}", "{note: don't, password: [redacted]}"],
+    ['apostrophe inside a double-quoted value', "{note: \"don't }\", password: demo secret tail}", "{note: \"don't }\", password: [redacted]}"],
+    ['comma and colon inside a double-quoted value', '{note: "a, b: c", password: demo secret tail}', '{note: "a, b: c", password: [redacted]}'],
+    ['escaped backslash before the closing quote', '{note: "back\\\\slash", password: demo secret tail}', '{note: "back\\\\slash", password: [redacted]}'],
+    ['quoted brace inside a nested mapping', '{outer: {note: "}"}, password: demo secret tail}', '{outer: {note: "}"}, password: [redacted]}'],
+    ['quoted brace inside a flow sequence', '[{note: "}"}, {password: demo secret tail}]', '[{note: "}"}, {password: [redacted]}]'],
+    ['double-quoted closing bracket', '{note: "]", password: demo secret tail}', '{note: "]", password: [redacted]}'],
+  ])('ignores brackets inside quoted YAML flow scalars for %s', (_label, raw, expected) => {
+    expect(scrubDocFeedbackText(raw)).toBe(expected)
+  })
+
+  it.concurrent('stops treating entries as YAML flow mapping keys once the flow collection is closed', () => {
+    // The closing brace is a real delimiter here, so the password is an inline assignment and
+    // keeps the inline behavior of ending at the first space.
+    expect(scrubDocFeedbackText('{note: "ok"} password: not-flow')).toBe('{note: "ok"} password: [redacted]')
+    expect(scrubDocFeedbackText('{note: ok} password: not-flow')).toBe('{note: ok} password: [redacted]')
+    expect(scrubDocFeedbackText('{note: "}"} password: not-flow tail')).toBe('{note: "}"} password: [redacted] tail')
+  })
+
   it.concurrent('keeps prose and quoted values unchanged around YAML flow mappings', () => {
     expect(scrubDocFeedbackText('I set password: demo keep-this-prose')).toBe('I set password: [redacted] keep-this-prose')
     expect(scrubDocFeedbackText('one, password: demo keep-this-prose')).toBe('one, password: [redacted] keep-this-prose')
