@@ -18,7 +18,12 @@
         "runId": "50093485322",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-32.0.2",
+        "sha": "500e91e4f63cec252d892797b3b8cc5dba462a6a",
+        "runId": "50241714306",
+        "attempt": 1
+      }
     },
     "files": {
       "success": {
@@ -27,7 +32,12 @@
         "runId": "50093485322",
         "attempt": 1
       },
-      "pending": null
+      "pending": {
+        "tag": "capgo-32.0.2",
+        "sha": "500e91e4f63cec252d892797b3b8cc5dba462a6a",
+        "runId": "50241714306",
+        "attempt": 1
+      }
     },
     "translation": {
       "success": {
