@@ -196,6 +196,8 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText('{password: demo\n  secret tail, name: keep-me}')).toBe('{password: [redacted], name: keep-me}')
     expect(scrubDocFeedbackText('- password: demo\n  name: keep-me')).toBe('- password: [redacted]\n  name: keep-me')
     expect(scrubDocFeedbackText("password: 'abc\\'demo tail' keep")).toBe('password: [redacted] keep')
+    expect(scrubDocFeedbackText('token=Bearer opaque-credential tail')).toBe('token: [redacted] tail')
+    expect(scrubDocFeedbackText('password:\ntoken: demo')).toBe('password: [redacted]\ntoken: [redacted]')
   })
 
   it.concurrent('redacts a single-quoted YAML secret that contains a doubled apostrophe', () => {
@@ -524,8 +526,10 @@ describe('POST /private/docs/feedback identity and errors', () => {
     }
     if (sql.includes('DELETE FROM public.agent_doc_feedback_quota'))
       return { rows: [] }
-    if (sql.includes('SELECT id, repeat_count') && String(params[1]) === dedupeHash)
+    if (sql.includes('SELECT id, repeat_count') && String(params[1]) === dedupeHash && params[2] == null)
       return { rows: [{ id: '55555555-5555-4555-8555-555555555555', repeat_count: 2 }] }
+    if (sql.includes('SELECT id, repeat_count') && String(params[1]) === dedupeHash && params[2] === ALLOWED_ORG)
+      return { rows: [] }
     if (sql.includes('INSERT INTO public.agent_doc_feedback')) {
       if (String(params[3]).includes('storage boom'))
         throw new Error('connection reset')
@@ -571,6 +575,17 @@ describe('POST /private/docs/feedback identity and errors', () => {
   it('routes storage failures through quickError as a 500', async () => {
     const response = await post({ message: 'storage boom' }, { 'cf-connecting-ip': '198.51.100.2' })
     expect(response.status).toBe(500)
+  })
+
+  it('does not dedupe the same message across different org scopes', async () => {
+    const message = 'cross org dedupe note'
+    dedupeHash = await hashDocFeedbackMessage(message)
+    const anonymous = await post({ message }, { 'cf-connecting-ip': '198.51.100.50' })
+    expect(anonymous.status).toBe(200)
+    expect(await anonymous.json()).toMatchObject({ deduplicated: true, repeatCount: 3 })
+    const orgScoped = await post({ message, orgId: ALLOWED_ORG }, { capgkey: VALID_KEY })
+    expect(orgScoped.status).toBe(200)
+    expect(await orgScoped.json()).toMatchObject({ deduplicated: false, repeatCount: 1 })
   })
 
   it('counts deduplicated submissions in the Postgres quota', async () => {

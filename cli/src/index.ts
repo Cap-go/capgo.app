@@ -133,10 +133,10 @@ let currentCommandPath = 'unknown'
 let currentActionCommand: Command | undefined
 
 program.hook('preAction', (_thisCommand, actionCommand) => {
-  applyHostOptions(actionCommand)
-  setConfigWriteTarget(resolveCapacitorConfigTargetPath(actionCommand.optsWithGlobals().capacitorConfig, cwd(), { logError: true }))
   currentCommandPath = getCommandPath(actionCommand)
   currentActionCommand = actionCommand
+  applyHostOptions(actionCommand)
+  setConfigWriteTarget(resolveCapacitorConfigTargetPath(actionCommand.optsWithGlobals().capacitorConfig, cwd(), { logError: true }))
   setNoticeOutputOptions(actionCommand.optsWithGlobals())
   setCurrentCliCommand(currentCommandPath)
   applyCommandAnalyticsOptOut(currentCommandPath, actionCommand.opts())
@@ -2232,6 +2232,12 @@ void (async () => {
       await waitForOnboardingChecks(currentActionCommand, currentCommandPath, analyticsStarted)
   }
   catch (error: unknown) {
+    if (currentCommandPath === 'docs feedback' && process.argv.includes('--json')) {
+      console.log(JSON.stringify({ error: 'doc_feedback_failed', message: formatError(error) }, null, 2))
+      trackCommandFailed(currentCommandPath, { errorCategory: categorizeCliError(error), exitCode: 1 })
+      await Promise.all([flushAnalytics(), finishActiveCliReplay().catch(() => {})])
+      exit(1)
+    }
     if (typeof error === 'object' && error !== null && 'code' in error) {
       const commanderError = error as { code: string, exitCode?: number, message?: string }
       // These are normal Commander.js exits (help, version, etc.) - exit silently

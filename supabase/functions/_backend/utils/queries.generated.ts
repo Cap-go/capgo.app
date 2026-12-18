@@ -863,14 +863,14 @@ export declare namespace findChannelDeviceByTriple {
 }
 
 export const findRecentDocFeedback = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, repeat_count\nFROM public.agent_doc_feedback\nWHERE page_path = :pagePath\n  AND message_hash = :messageHash\n  AND last_seen_at > clock_timestamp() - make_interval(secs => :dedupeWindowSeconds::integer)\nORDER BY last_seen_at DESC\nLIMIT 1",
-  params: ["pagePath","messageHash","dedupeWindowSeconds"],
+  sql: "SELECT id, repeat_count\nFROM public.agent_doc_feedback\nWHERE page_path = :pagePath\n  AND message_hash = :messageHash\n  AND org_id IS NOT DISTINCT FROM :orgId::nullable(uuid)\n  AND last_seen_at > clock_timestamp() - make_interval(secs => :dedupeWindowSeconds::integer)\nORDER BY last_seen_at DESC\nLIMIT 1",
+  params: ["pagePath","messageHash","orgId","dedupeWindowSeconds"],
   cardinality: "maybeOne",
   readOnly: true,
-  text: "SELECT id, repeat_count\nFROM public.agent_doc_feedback\nWHERE page_path = $1\n  AND message_hash = $2\n  AND last_seen_at > clock_timestamp() - make_interval(secs => $3::integer)\nORDER BY last_seen_at DESC\nLIMIT 1",
-  order: ["pagePath","messageHash","dedupeWindowSeconds"],
-  marks: [[73,75],[97,99],[163,165]],
-  inputs: {"pagePath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"messageHash":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"dedupeWindowSeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  text: "SELECT id, repeat_count\nFROM public.agent_doc_feedback\nWHERE page_path = $1\n  AND message_hash = $2\n  AND org_id IS NOT DISTINCT FROM $3::uuid\n  AND last_seen_at > clock_timestamp() - make_interval(secs => $4::integer)\nORDER BY last_seen_at DESC\nLIMIT 1",
+  order: ["pagePath","messageHash","orgId","dedupeWindowSeconds"],
+  marks: [[73,75],[97,99],[134,136],[206,208]],
+  inputs: {"pagePath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"messageHash":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"dedupeWindowSeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
   columns: [["id","text"],["repeat_count","int"]],
   readers: { int: reylo.readNumber },
   row: (v) => ({ "id": v[0], "repeat_count": v[1] }),
@@ -882,7 +882,7 @@ export const findRecentDocFeedback = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": findRecentDocFeedback.StandardQuery;
 };
 export declare namespace findRecentDocFeedback {
-  type Params = { pagePath: string; messageHash: string; dedupeWindowSeconds: number };
+  type Params = { pagePath: string; messageHash: string; orgId?: string | null; dedupeWindowSeconds: number };
   type Row = { id: string; repeat_count: number };
   type QueryError = import("reylo").PostgresQueryError<{}>;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "repeat_count"; decode(value: string): number }] } }

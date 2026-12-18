@@ -29,7 +29,7 @@ ALTER TABLE "public"."agent_doc_feedback" OWNER TO "postgres";
 
 COMMENT ON TABLE "public"."agent_doc_feedback" IS 'Doc feedback from AI agents (CLI or hosted MCP). Service role only; deduplicated in the API worker.';
 
-CREATE INDEX "agent_doc_feedback_dedupe_idx" ON "public"."agent_doc_feedback" ("page_path", "message_hash", "last_seen_at" DESC);
+CREATE INDEX "agent_doc_feedback_dedupe_idx" ON "public"."agent_doc_feedback" ("page_path", "message_hash", "org_id", "last_seen_at" DESC);
 CREATE INDEX "agent_doc_feedback_ip_hash_created_at_idx" ON "public"."agent_doc_feedback" ("ip_hash", "created_at") WHERE "ip_hash" IS NOT NULL;
 CREATE INDEX "agent_doc_feedback_created_at_idx" ON "public"."agent_doc_feedback" ("created_at" DESC);
 

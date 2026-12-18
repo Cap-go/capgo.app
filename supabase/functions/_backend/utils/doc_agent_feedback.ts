@@ -50,10 +50,12 @@ const EMAIL_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi
 // character precedes it, so a long run such as 'token'.repeat(800) is scanned in linear time.
 // The field name is then checked for a secret keyword, instead of nesting repeated prefixes and
 // suffixes around the keyword (which backtracked catastrophically).
-const ASSIGNMENT_HEAD = /(?<![\w-])(["']?)([\w-]+)\1\s*[:=]\s*/g
+// Only horizontal whitespace may follow `:` or `=`, so a newline starts a YAML value on the next line.
+const ASSIGNMENT_HEAD = /(?<![\w-])(["']?)([\w-]+)\1\s*[:=][ \t]*/g
 const SECRET_FIELD_NAME = /password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|token|credential/i
 // Unquoted values run to the next space or separator. Quoted values use findQuotedEnd instead.
 const PLAIN_VALUE = /[^\s,;}]+/y
+const PLAIN_BEARER_PREFIX = /^Bearer\s+[\w.~+/=-]+/i
 // YAML block scalar header (`|`, `>`, `|-`, `>+`, `|2`, optionally followed by a comment).
 const BLOCK_SCALAR_HEADER = /[|>](?:[+-]?\d?|\d[+-])[ \t]*(?:#[^\r\n]*)?(?=\r?\n|$)/y
 // Only plain heading anchors are kept in the stored page URL.
@@ -459,6 +461,45 @@ function findYamlFlowPlainScalarEnd(text: string, valueStart: number): number {
   return end
 }
 
+/**
+ * End index (exclusive) of an unquoted secret assignment value. Empty YAML block values stop at the
+ * end of the line (plus deeper-indented continuation). Bearer credentials are redacted whole.
+ */
+function findUnquotedSecretValueEnd(
+  text: string,
+  valueStart: number,
+  headIndex: number,
+  whole: string,
+  depths: Int32Array | undefined,
+): number {
+  let start = valueStart
+  while (start < text.length && (text[start] === ' ' || text[start] === '\t'))
+    start++
+  if (start >= text.length || text[start] === '\n' || text[start] === '\r') {
+    if (!isYamlBlockMappingKey(text, headIndex, whole))
+      return start
+    const keyIndent = yamlMappingKeyIndent(text, headIndex)
+    const lineBreak = text.indexOf('\n', valueStart)
+    const lineEnd = lineBreak === -1 ? text.length : lineBreak
+    const continuation = findBlockScalarEnd(text, lineEnd, keyIndent)
+    return continuation > lineEnd ? continuation : lineEnd
+  }
+  const bearer = text.slice(start).match(PLAIN_BEARER_PREFIX)
+  if (bearer)
+    return start + bearer[0].length
+  PLAIN_VALUE.lastIndex = start
+  const value = PLAIN_VALUE.exec(text)
+  if (!value)
+    return start
+  let valueEnd = start + value[0].length
+  const keyIndent = yamlMappingKeyIndent(text, headIndex)
+  if (isYamlBlockMappingKey(text, headIndex, whole))
+    valueEnd = findYamlPlainScalarEnd(text, start, keyIndent)
+  else if (depths && isYamlFlowMappingKey(text, headIndex, whole, depths))
+    valueEnd = Math.max(valueEnd, findYamlFlowPlainScalarEnd(text, start))
+  return valueEnd
+}
+
 function redactSecretAssignments(text: string): string {
   let output = ''
   let copiedUntil = 0
@@ -500,31 +541,10 @@ function redactSecretAssignments(text: string): string {
         valueEnd = quotedEnd === -1 ? text.length : quotedEnd
       }
       else {
-        PLAIN_VALUE.lastIndex = valueStart
-        const value = PLAIN_VALUE.exec(text)
-        if (!value) {
-          if (!hasProperties)
-            continue
-          // Only a tag or anchor follows the field: redact it rather than leave it behind.
-          valueEnd = valueStart
-        }
-        else {
-          valueEnd = valueStart + value[0].length
-          const keyIndent = yamlMappingKeyIndent(text, head.index)
-          // A YAML block mapping value is the whole plain scalar, not its first word: the rest of
-          // the line (up to a comment) and any continuation lines indented deeper than the key.
-          // Inline assignments in prose or env files keep ending at the first space.
-          // A YAML flow mapping value (`{password: demo secret tail, name: x}`) may contain
-          // spaces too: it runs to the next flow delimiter, so sibling entries are kept.
-          if (isYamlBlockMappingKey(text, head.index, whole)) {
-            valueEnd = findYamlPlainScalarEnd(text, valueStart, keyIndent)
-          }
-          else {
-            depths ??= flowDepths(text)
-            if (isYamlFlowMappingKey(text, head.index, whole, depths))
-              valueEnd = Math.max(valueEnd, findYamlFlowPlainScalarEnd(text, valueStart))
-          }
-        }
+        depths ??= flowDepths(text)
+        valueEnd = findUnquotedSecretValueEnd(text, valueStart, head.index, whole, depths)
+        if (valueEnd <= valueStart && !hasProperties && !isYamlBlockMappingKey(text, head.index, whole))
+          continue
       }
     }
     output += `${text.slice(copiedUntil, head.index)}${quote}${field}${quote}: [redacted]`
@@ -709,10 +729,12 @@ export async function submitAgentDocFeedback(
   try {
     return await withPgTransaction(pg, async (tx) => {
       await consumeDocFeedbackQuota(tx, identity, ipHash)
-      await lockDocFeedbackDedupe.run(tx, { lockKey: `agent_doc_feedback:${pagePath}:${messageHash}` })
+      const dedupeScope = identity.orgId ?? 'none'
+      await lockDocFeedbackDedupe.run(tx, { lockKey: `agent_doc_feedback:${dedupeScope}:${pagePath}:${messageHash}` })
       const row = await findRecentDocFeedback.run(tx, {
         pagePath,
         messageHash,
+        orgId: identity.orgId,
         dedupeWindowSeconds: DOC_FEEDBACK_DEDUPE_WINDOW_SECONDS,
       })
       if (row) {

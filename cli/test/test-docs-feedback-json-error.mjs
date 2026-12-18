@@ -5,6 +5,11 @@
  * and exit with status 1 in both modes.
  */
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const cliEntry = path.join(path.dirname(fileURLToPath(import.meta.url)), '../dist/index.js')
 
 const requests = []
 globalThis.fetch = async (input) => {
@@ -55,6 +60,26 @@ await check('human mode keeps the Clack error and prints no JSON, exit 1', async
   const all = out + err
   assert.match(all, /Could not verify minimum Capgo CLI version/)
   assert.throws(() => JSON.parse(all.trim()))
+})
+
+await check('--json prints a JSON error for invalid --api-host before the handler runs', async () => {
+  const result = spawnSync(process.execPath, [
+    cliEntry,
+    'docs',
+    'feedback',
+    '--page',
+    '/docs/cli/reference/mcp/',
+    '--message',
+    'json host error test',
+    '--api-host',
+    'bad-url',
+    '--json',
+  ], { encoding: 'utf8', cwd: path.dirname(cliEntry) })
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /"error": "doc_feedback_failed"/)
+  const parsed = JSON.parse(result.stdout)
+  assert.equal(parsed.error, 'doc_feedback_failed')
+  assert.match(parsed.message, /URL|host|HTTPS|Invalid/i)
 })
 
 process.stdout.write = realOut
