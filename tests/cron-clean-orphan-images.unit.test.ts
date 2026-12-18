@@ -4,8 +4,8 @@ import { getStaleOrgLogoPaths, runWithDeadline } from '../supabase/functions/_ba
 describe('getStaleOrgLogoPaths', () => {
   it.concurrent.each([
     ['keeps the linked org logo file and skips folders', 'org/org-123/logo/current.png', [{ name: 'current.png', isFolder: false }, { name: 'older.png', isFolder: false }, { name: 'nested-folder', isFolder: true }], ['older.png']],
-    ['treats signed logo URLs as the linked file path', 'https://sb.capgo.app/storage/v1/object/sign/images/org/org-123/logo/facebook.com.png?token=abc', [{ name: 'facebook.com.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
-    ['decodes signed logo URLs before comparing file names', 'https://sb.capgo.app/storage/v1/object/sign/images/org/org-123/logo/company%20logo.png?token=abc', [{ name: 'company logo.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
+    ['treats signed logo URLs as the linked file path', 'https://example.supabase.co/storage/v1/object/sign/images/org/org-123/logo/facebook.com.png?token=abc', [{ name: 'facebook.com.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
+    ['decodes signed logo URLs before comparing file names', 'https://example.supabase.co/storage/v1/object/sign/images/org/org-123/logo/company%20logo.png?token=abc', [{ name: 'company logo.png', isFolder: false }, { name: 'fallback.png', isFolder: false }], ['fallback.png']],
     ['treats raw logo paths with a leading /images prefix as the linked file path', '/images/org/org-123/logo/current.png', [{ name: 'current.png', isFolder: false }, { name: 'older.png', isFolder: false }], ['older.png']],
     ['deletes all org logo files when no linked logo remains', null, [{ name: 'first.png', isFolder: false }, { name: 'second.png', isFolder: false }], ['first.png', 'second.png']],
   ] as const)('%s', (_name, linkedLogo, files, stale) => {

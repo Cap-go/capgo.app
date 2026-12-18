@@ -23,29 +23,28 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     vi.unstubAllGlobals()
   })
 
-  it('marks passthrough responses and keeps status, headers and body', async () => {
+  it('marks forwarded responses and keeps status, headers and body', async () => {
     const origin = stubOrigin(new Response('bundle-body', {
       status: 201,
       statusText: 'Created',
-      headers: { 'content-type': 'text/plain', 'x-origin': 'supabase' },
+      headers: { 'content-type': 'text/plain', 'x-origin': 'api' },
     }))
-    const request = new Request('https://sb.capgo.app/storage/v1/object/images/b.png', { method: 'POST', body: '{}' })
 
-    const response = await snippet.fetch(request)
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/bundle', { method: 'POST', body: '{}' }))
 
-    expect(origin).toHaveBeenCalledWith(request)
+    expect(origin).toHaveBeenCalledTimes(1)
     expect(response.status).toBe(201)
     expect(response.statusText).toBe('Created')
-    expect(response.headers.get('x-origin')).toBe('supabase')
+    expect(response.headers.get('x-origin')).toBe('api')
     expect(response.headers.get('content-type')).toBe('text/plain')
     expect(response.headers.get(MARKER)).toBe('legacy')
     expect(await response.text()).toBe('bundle-body')
   })
 
-  it('marks error responses from the origin', async () => {
+  it('marks error responses from the Workers', async () => {
     stubOrigin(new Response('{"message":"no"}', { status: 401 }))
 
-    const response = await snippet.fetch(new Request('https://sb.capgo.app/storage/v1/object/images/a.png'))
+    const response = await snippet.fetch(new Request('https://sb.capgo.app/functions/v1/channel'))
 
     expect(response.status).toBe(401)
     expect(response.headers.get(MARKER)).toBe('legacy')
@@ -153,12 +152,29 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
   })
 
   it.each([
-    'https://sb.capgo.app/storage/v1/object/images/a.png',
-    'https://sb.capgo.app/functions/v2/bundle',
-    'https://other.capgo.app/functions/v1/bundle',
-  ])('passes %s through unchanged', async (url) => {
+    ['GET', 'https://sb.capgo.app/'],
+    ['GET', 'https://sb.capgo.app/storage/v1/object/public/images/a.png'],
+    ['POST', 'https://sb.capgo.app/storage/v1/object/images/a.png'],
+    ['GET', 'https://sb.capgo.app/realtime/v1/websocket'],
+    ['POST', 'https://sb.capgo.app/functions/v2/bundle'],
+    ['GET', 'https://sb.capgo.app/graphql/v1'],
+    ['GET', 'https://sb.capgo.app./storage/v1/object/public/images/a.png'],
+    ['GET', 'https://sb.capgo.app/auth/v1'],
+  ])('answers %s %s itself: nothing reaches the old Supabase origin', async (method, url) => {
     const origin = stubOrigin(new Response('origin'))
-    const request = new Request(url, { method: 'POST', body: '{}' })
+
+    const response = await snippet.fetch(new Request(url, { method, ...(method === 'GET' ? {} : { body: '{}' }) }))
+
+    expect(origin).not.toHaveBeenCalled()
+    expect(response.status).toBe(404)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get(MARKER)).toBe('legacy')
+    expect(await response.json()).toMatchObject({ error: 'not_found', message: expect.stringContaining('npx @capgo/cli@latest') })
+  })
+
+  it('leaves other hosts untouched', async () => {
+    const origin = stubOrigin(new Response('origin'))
+    const request = new Request('https://other.capgo.app/functions/v1/bundle', { method: 'POST', body: '{}' })
 
     const response = await snippet.fetch(request)
 
@@ -170,7 +186,7 @@ describe('legacy_cli_manifest_warning snippet marker', () => {
     const upgrade = { status: 101, headers: new Headers({ upgrade: 'websocket' }) }
     stubOrigin(upgrade)
 
-    const response = await snippet.fetch(new Request('https://sb.capgo.app/realtime/v1/websocket'))
+    const response = await snippet.fetch(new Request('https://other.capgo.app/realtime/v1/websocket'))
 
     expect(response).toBe(upgrade)
     expect(upgrade.headers.get(MARKER)).toBeNull()
@@ -210,6 +226,14 @@ describe('legacy_cli_manifest_warning snippet: auth relay to our GoTrue', () => 
     expect(forwarded.method).toBe('POST')
     expect(await forwarded.text()).toBe('SAMLResponse=abc&RelayState=xyz')
     expect(response.status).toBe(302)
+  })
+
+  it('relays auth on the fully qualified host too', async () => {
+    const origin = stubOrigin(new Response('ok'))
+
+    await snippet.fetch(new Request('https://sb.capgo.app./auth/v1/health'))
+
+    expect((origin.mock.calls[0][0] as Request).url).toBe('https://api.capgo.app/private/console/auth/health')
   })
 
   it('leaves auth paths on other hosts alone', async () => {
