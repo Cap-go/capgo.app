@@ -8,6 +8,8 @@ on:
   push:
     tags:
       - "capgo-[0-9]*"
+      # Prerelease tags (old alpha tags) never deploy or join the production concurrency group.
+      - "!capgo-*-*"
 
 permissions: {}
 

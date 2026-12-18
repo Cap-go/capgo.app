@@ -56,6 +56,18 @@ function getStep(workflow: string, name: string): string {
 }
 
 describe('native-aware Capgo release workflow', () => {
+  it.concurrent('never starts deploy or npm publish runs for prerelease tags', async () => {
+    const triggers = {
+      'build_and_deploy.yml': ['capgo-[0-9]*', '!capgo-*-*'],
+      'publish_cli.yml': ['cli-[0-9]*', '!cli-*-*'],
+      'publish_notifications.yml': ['notifications-[0-9]*', '!notifications-*-*'],
+    }
+    for (const [file, tags] of Object.entries(triggers)) {
+      const workflow = parse(await readWorkflow(new URL(`../.github/workflows/${file}`, import.meta.url))) as { on?: { push?: { tags?: string[] } } }
+      expect(workflow.on?.push?.tags, file).toEqual(tags)
+    }
+  })
+
   it.concurrent('cancels superseded source pushes without letting re-runs or bot commits cancel release work', async () => {
     const workflowSource = await readWorkflow(workflowPaths.bump)
     const workflow = parseWorkflow(workflowSource)

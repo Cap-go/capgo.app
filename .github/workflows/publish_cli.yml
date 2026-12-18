@@ -8,6 +8,8 @@ on:
   push:
     tags:
       - "cli-[0-9]*"
+      # Prerelease tags never reach npm staging.
+      - "!cli-*-*"
 
 permissions: {}
 

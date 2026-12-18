@@ -8,6 +8,8 @@ on:
   push:
     tags:
       - "notifications-[0-9]*"
+      # Prerelease tags never reach npm staging.
+      - "!notifications-*-*"
 
 permissions: {}
 
