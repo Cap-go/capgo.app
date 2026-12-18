@@ -380,8 +380,8 @@ async function queryServerIdentity(pgDb: ReturnType<typeof getPgExecutor>): Prom
  * Ends the replica binding's origin connection when it runs on the primary, so
  * Hyperdrive drops it and its next connection goes through `|replica` again.
  * The check and the termination are one statement, so only that misrouted
- * connection can end. Ending our own backend fails the statement: that error
- * means it worked.
+ * connection can end. Ending our own backend fails the statement with
+ * admin_shutdown (57P01) or a dropped connection: only those mean it worked.
  */
 async function terminateIfOnPrimary(
   c: Context,
@@ -398,8 +398,14 @@ async function terminateIfOnPrimary(
     return (result.rows as unknown[]).length > 0
   }
   catch (error) {
-    cloudlog({ requestId: c.get('requestId'), message: 'replication_misrouted_replica_session_terminated', error: String(error) })
-    return true
+    const code = (error as { code?: unknown } | null)?.code
+    const message = error instanceof Error ? error.message : String(error)
+    const terminated = code === '57P01' || /terminat(ed|ing) connection|connection terminated/i.test(message)
+    if (terminated)
+      cloudlog({ requestId: c.get('requestId'), message: 'replication_misrouted_replica_session_terminated' })
+    else
+      cloudlogErr({ requestId: c.get('requestId'), message: 'replication_misrouted_replica_session_termination_failed', error })
+    return terminated
   }
 }
 
@@ -604,8 +610,9 @@ async function alertReplicationProblems(c: Context, lines: string[], failing: bo
   const cacheRequest = cacheHelper.buildRequest('/cache/replication-problem-alert', { signature })
   if (await cacheHelper.matchJson<{ sent: boolean }>(cacheRequest, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS }))
     return
-  await cacheHelper.putJson(cacheRequest, { sent: true }, PROBLEM_ALERT_COOLDOWN_SECONDS, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
-  await sendDiscordAlert(c, {
+  // Best effort: two concurrent probes may both post once. The marker is
+  // written only after Discord accepts, so a failed post is retried.
+  const delivered = await sendDiscordAlert(c, {
     content: failing ? '🚨 **/replication is failing**' : '⚠️ **/replication warning**',
     embeds: [{
       title: failing ? 'Verify replication: failing checks' : 'Verify replication: warnings',
@@ -615,6 +622,8 @@ async function alertReplicationProblems(c: Context, lines: string[], failing: bo
       fields: [{ name: 'Request ID', value: String(c.get('requestId') ?? 'unknown'), inline: true }],
     }],
   })
+  if (delivered)
+    await cacheHelper.putJson(cacheRequest, { sent: true }, PROBLEM_ALERT_COOLDOWN_SECONDS, { timeoutMs: DATA_CANARY_CACHE_TIMEOUT_MS })
 }
 
 export const app = honoFactory.createApp()
@@ -763,10 +772,12 @@ app.get('/', async (c) => {
     }
 
     const { primaryMarkerAgeSeconds, backlogs } = await primaryChecks
-    if (routedToPrimary)
-      freshness = skippedReplicaFreshness('replica_routed_to_primary')
-    else if (replicaFreshnessRow)
+    // The freshness row carries its own in_recovery: a row read on a standby is
+    // always evaluated, even when the identity statement landed on the primary.
+    if (replicaFreshnessRow && (replicaFreshnessRow.in_recovery || !routedToPrimary))
       freshness = evaluateReplicaFreshness(replicaFreshnessRow, primaryMarkerAgeSeconds)
+    else if (replicaFreshnessRow)
+      freshness = skippedReplicaFreshness('replica_routed_to_primary')
 
     const slotStatus: CheckStatus = evaluateSlotStatus(slots.map(slot => slot.status))
     const failingChecks = [
