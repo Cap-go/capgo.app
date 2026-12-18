@@ -425,6 +425,58 @@ describe('[POST] /private/validate_password_compliance', () => {
     }
   })
 
+  it('asks for 2FA instead of not_member when the org enforces 2FA', async () => {
+    const twoFaOrgId = randomUUID()
+    const twoFaCustomerId = `cus_pwd_2fa_${twoFaOrgId}`
+    const capgo = getSupabaseClient()
+
+    const { error: stripeError } = await capgo.from('stripe_info').insert({
+      customer_id: twoFaCustomerId,
+      status: 'succeeded',
+      product_id: 'prod_LQIregjtNduh4q',
+      subscription_id: `sub_${twoFaOrgId}`,
+      trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
+      is_good_plan: true,
+    })
+    if (stripeError)
+      throw stripeError
+
+    // USER_ID creates the org, so it is a member, and it has no 2FA factor.
+    const { error: orgError } = await capgo.from('orgs').insert({
+      id: twoFaOrgId,
+      name: `Pwd Policy 2FA Org ${twoFaOrgId}`,
+      management_email: TEST_EMAIL,
+      created_by: USER_ID,
+      customer_id: twoFaCustomerId,
+      enforcing_2fa: true,
+      password_policy_config: {
+        enabled: true,
+        min_length: 10,
+        require_uppercase: true,
+        require_number: true,
+        require_special: true,
+      },
+    })
+    if (orgError)
+      throw orgError
+
+    try {
+      const response = await postCompliance({
+        email: USER_EMAIL,
+        password: USER_PASSWORD,
+        org_id: twoFaOrgId,
+      })
+
+      expect(response.status).toBe(403)
+      const responseData = await response.json() as { error: string }
+      expect(responseData.error).toBe('2fa_required')
+    }
+    finally {
+      await capgo.from('orgs').delete().eq('id', twoFaOrgId)
+      await capgo.from('stripe_info').delete().eq('customer_id', twoFaCustomerId)
+    }
+  })
+
   it('reject request with invalid JSON', async () => {
     const response = await fetch(`${BASE_URL}/private/validate_password_compliance`, {
       headers,
