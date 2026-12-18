@@ -39,10 +39,12 @@ The following tags are automatically synced to Bento when users update their ema
 Bento ignores a field update whose value is an empty string: the old value stays. Capgo never sends `""` to clear a field. It writes `none` instead (`BENTO_EMPTY_FIELD_VALUE` in `supabase/functions/_backend/utils/bento.ts`; `trackBentoEvents` rewrites any blank string field to it). Every flow condition, subject, snippet and template that reads a `visitor.*` field Capgo writes must treat `none` as empty, for example:
 
 ```liquid
-{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name | escape }}
+{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name | escape }}
 ```
 
 Fields Capgo clears this way: `capgo_open_invites` and the pre-org onboarding fields `preorg_app_id`, `preorg_app_name`, `preorg_app_name_followup_at` and `preorg_intent`. A flow that waits on `preorg_app_name_followup_at` must skip a subscriber whose value is `none`.
+
+A user can name their app `none` (or start the name with `none:`). To keep that real name apart from the cleared placeholder, `preorg_app_name` is stored with a `none:` prefix when it is `none` or starts with `none:` (in `supabase/functions/_backend/utils/user_bento_events.ts`). The templates above strip that one prefix, and only when what follows is `none` or starts with `none:`, so a stored `none:none` shows as `none`.
 
 ## Bento Automation Configuration
 

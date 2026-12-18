@@ -76,6 +76,19 @@ describe('cli user Bento event registry', () => {
     })).toEqual(expected)
   })
 
+  it.each([
+    ['none', 'none:none'],
+    ['none:cloud', 'none:none:cloud'],
+    ['None', 'None'],
+    ['Test App', 'Test App'],
+  ])('stores the app name %s as %s so a real name is never read as cleared', (appName, stored) => {
+    expect(buildUserBentoFieldUpdate({
+      sourceEvent: 'onboarding_step_completed',
+      observedAt: '2026-08-23T12:00:00.000Z',
+      tags: { flow: 'pre_org', step: 'app_name', app_name: appName },
+    })?.preorg_app_name).toBe(stored)
+  })
+
   it('ignores other flows, missing values, and malformed timestamps', () => {
     expect(buildUserBentoFieldUpdate({
       sourceEvent: 'onboarding_step_completed',

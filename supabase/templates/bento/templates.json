@@ -703,63 +703,63 @@
     "id": 112394,
     "workflow": "Org not created recovery",
     "file": "112394_finish_setting_up.html",
-    "subject": "Finish setting up {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }}",
+    "subject": "Finish setting up {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }}",
     "inbox_snippet": "Continue where you left off. You do not need to start over."
   },
   {
     "id": 112397,
     "workflow": "Org not created recovery",
     "file": "112397_give_a_faster_recovery_path.html",
-    "subject": "Give {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }} a faster recovery path",
+    "subject": "Give {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }} a faster recovery path",
     "inbox_snippet": "Send your next fix in minutes, without a new store release."
   },
   {
     "id": 112408,
     "workflow": "Org not created recovery",
     "file": "112408_build_in_the_cloud.html",
-    "subject": "Build {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }} in the cloud",
+    "subject": "Build {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }} in the cloud",
     "inbox_snippet": "Configure once, then create signed iOS and Android builds whenever you need."
   },
   {
     "id": 112410,
     "workflow": "Org not created recovery",
     "file": "112410_build_and_update_faster.html",
-    "subject": "Build and update {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }} faster",
+    "subject": "Build and update {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }} faster",
     "inbox_snippet": "Build in the cloud, then ship fixes without another store release."
   },
   {
     "id": 112413,
     "workflow": "Org not created recovery",
     "file": "112413_see_what_capgo_can_do_for.html",
-    "subject": "See what Capgo can do for {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }}",
+    "subject": "See what Capgo can do for {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }}",
     "inbox_snippet": "Cloud builds and live updates: see which one fits your app."
   },
   {
     "id": 112431,
     "workflow": "Org not created recovery",
     "file": "112431_if_breaks_how_fast_can_you_fix_it.html",
-    "subject": "If {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }} breaks, how fast can you fix it?",
+    "subject": "If {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }} breaks, how fast can you fix it?",
     "inbox_snippet": "Set up live updates now, before a broken release forces a store resubmission."
   },
   {
     "id": 112433,
     "workflow": "Org not created recovery",
     "file": "112433_skip_the_build_setup_for.html",
-    "subject": "Skip the build setup for {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }}",
+    "subject": "Skip the build setup for {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }}",
     "inbox_snippet": "Capgo handles certificates and signing so builds do not eat your afternoon."
   },
   {
     "id": 112434,
     "workflow": "Org not created recovery",
     "file": "112434_if_breaks_how_fast_can_you_respond.html",
-    "subject": "If {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }} breaks, how fast can you respond?",
+    "subject": "If {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }} breaks, how fast can you respond?",
     "inbox_snippet": "Fix production issues without waiting for a build and a store review."
   },
   {
     "id": 112440,
     "workflow": "Org not created recovery",
     "file": "112440_what_could_slow_down_the_next_release_for.html",
-    "subject": "What could slow down the next release for {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}{{ app_name }}?",
+    "subject": "What could slow down the next release for {% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name }}?",
     "inbox_snippet": "Signing, builds and store reviews: see how Capgo removes each blocker."
   },
   {

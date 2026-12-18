@@ -299,7 +299,7 @@ Do:
   field. `trackBentoEvents`, and so `updateBentoFields`, already rewrite any
   blank string field to it; keep every field write going through them
 - Make every Bento check treat `none` as empty, e.g.
-  `{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% endif %}`
+  `{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}`
   or, for a space-separated id list, `split: " "` then `contains` (an id is
   never `none`)
 - When adding or editing a Bento template under `supabase/templates/bento/`,
