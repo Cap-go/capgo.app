@@ -400,7 +400,7 @@ async function terminateIfOnPrimary(
   catch (error) {
     const code = (error as { code?: unknown } | null)?.code
     const message = error instanceof Error ? error.message : String(error)
-    const terminated = code === '57P01' || /terminat(ed|ing) connection|connection terminated/i.test(message)
+    const terminated = code === '57P01' || /(terminated|terminating) connection|connection terminated/i.test(message)
     if (terminated)
       cloudlog({ requestId: c.get('requestId'), message: 'replication_misrouted_replica_session_terminated' })
     else
