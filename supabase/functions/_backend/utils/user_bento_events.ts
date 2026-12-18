@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
-import { isBentoConfigured, trackBentoEvents, updateBentoFields } from './bento.ts'
+import { BENTO_EMPTY_FIELD_VALUE, isBentoConfigured, trackBentoEvents, updateBentoFields } from './bento.ts'
 import {
   getUserBentoEventsState,
   lockUserBentoEventsState,
@@ -115,11 +115,12 @@ export function buildUserBentoFieldUpdate(input: {
     return undefined
 
   if (input.sourceEvent === 'onboarding_resume_restarted') {
+    // Bento ignores "" field values, so reset with its empty placeholder.
     return {
-      preorg_app_id: '',
-      preorg_app_name: '',
-      preorg_app_name_followup_at: '',
-      preorg_intent: '',
+      preorg_app_id: BENTO_EMPTY_FIELD_VALUE,
+      preorg_app_name: BENTO_EMPTY_FIELD_VALUE,
+      preorg_app_name_followup_at: BENTO_EMPTY_FIELD_VALUE,
+      preorg_intent: BENTO_EMPTY_FIELD_VALUE,
     }
   }
 

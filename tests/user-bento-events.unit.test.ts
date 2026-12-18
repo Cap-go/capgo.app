@@ -50,10 +50,10 @@ describe('cli user Bento event registry', () => {
         total_steps: 4,
       },
     })).toEqual({
-      preorg_app_id: '',
-      preorg_app_name: '',
-      preorg_app_name_followup_at: '',
-      preorg_intent: '',
+      preorg_app_id: 'none',
+      preorg_app_name: 'none',
+      preorg_app_name_followup_at: 'none',
+      preorg_intent: 'none',
     })
   })
 
