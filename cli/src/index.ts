@@ -126,16 +126,11 @@ function isDocsFeedbackArgv(argv: string[]): boolean {
 }
 
 program.exitOverride()
+// exitOverride turns parse errors into throws; suppress Commander's default stderr write so the
+// catch block can route stdout/stderr (credentials export sanitization, docs feedback JSON, etc.).
 program.configureOutput({
-  writeErr: (str) => {
-    if (!isDocsFeedbackJsonArgv(process.argv))
-      process.stderr.write(str)
-  },
-  outputError: (str, write) => {
-    if (isDocsFeedbackJsonArgv(process.argv))
-      return
-    write(str)
-  },
+  writeErr: () => {},
+  outputError: () => {},
 })
 
 // Turn on client-side API perf tracking for the CLI. (Off by default so
@@ -2283,7 +2278,7 @@ void (async () => {
         if (isCredentialsExportInvocation(process.argv))
           await writeCredentialsExportStderr(`${sanitizeCredentialsExportTerminalText(commanderError.message)}\n`).catch(() => {})
         else
-          log.error(commanderError.message)
+          process.stdout.write(`${commanderError.message}\n`)
       }
       const exitCode = commanderError.exitCode ?? 1
       // Track the failure for usage analytics regardless of exception-capture
