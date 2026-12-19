@@ -349,7 +349,7 @@ describe('send_email queue handler', () => {
     mockInvitation({}, [])
     const response = await postSendEmail({ org_invitation_bento_sync: { email: 'member@example.com' } }, false)
     expect(response.status).toBe(200)
-    expect(updateBentoFieldsMock).toHaveBeenCalledWith(expect.anything(), 'member@example.com', { capgo_open_invites: '' }, expect.any(AbortSignal))
+    expect(updateBentoFieldsMock).toHaveBeenCalledWith(expect.anything(), 'member@example.com', { capgo_open_invites: 'none' }, expect.any(AbortSignal))
   })
 
   it.each([false, undefined])('retries a field sync without confirmed Bento acceptance (%s)', async (result) => {

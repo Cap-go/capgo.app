@@ -282,6 +282,29 @@ Do:
 - Re-enqueue unfinished work via sweepers (e.g. deleted-manifest cleanup)
 - Keep `/queue_health` green: no visible `read_ct=0` stale msgs, no `read_ct > 5`
 
+### Bento fields: never write an empty value (HARD RULE)
+
+**Bento silently ignores a field update whose value is `""`**: the API answers
+success and the old value stays. Writing `""` to clear a field does nothing.
+Invitation reminders kept going to people who had accepted because the
+"no open invite" update was `""`.
+
+Do **not**:
+- Send `""` (or whitespace) as a Bento field value to clear or reset a field
+- Write a Bento check (Liquid in a template, subject, snippet or flow
+  condition) that treats only a missing or blank field as empty
+
+Do:
+- Write `BENTO_EMPTY_FIELD_VALUE` (`'none'`, from `utils/bento.ts`) to clear a
+  field. `trackBentoEvents`, and so `updateBentoFields`, already rewrite any
+  blank string field to it; keep every field write going through them
+- Make every Bento check treat `none` as empty, e.g.
+  `{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}`
+  or, for a space-separated id list, `split: " "` then `contains` (an id is
+  never `none`)
+- When adding or editing a Bento template under `supabase/templates/bento/`,
+  update the live template in Bento in the same change
+
 
 ### HTTP Response Conventions
 
