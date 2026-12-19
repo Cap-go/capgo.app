@@ -7925,6 +7925,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
+      update_app_versions_retention_slot: {
+        Args: { p_slot: number }
+        Returns: undefined
+      }
       update_org_invite_role_rbac: {
         Args: { p_new_role_name: string; p_org_id: string; p_user_id: string }
         Returns: string

@@ -1,7 +1,7 @@
 BEGIN;
 
 
-SELECT plan(15);
+SELECT plan(19);
 
 CREATE OR REPLACE FUNCTION my_tests() RETURNS SETOF TEXT AS $$
 DECLARE
@@ -10,6 +10,7 @@ DECLARE
   test_app_id TEXT := 'com.demo.retention.test';
   test_app_id_2year TEXT := 'com.demo.retention.2year';
   test_app_id_minimal TEXT := 'com.demo.retention.minimal';
+  slot_id integer := (abs(hashtext(test_app_id)::bigint) % 12)::integer;
   version_id_old BIGINT;
   version_id_linked BIGINT;
   version_id_recent BIGINT;
@@ -238,6 +239,27 @@ RETURN NEXT IS (
     true,
     'unknown version should never be hard-deleted'
 );
+
+INSERT INTO public.app_versions (app_id, name, storage_provider, created_at)
+VALUES (test_app_id, '1.0.slot', 'r2', '2020-01-01 00:00:00'::timestamp)
+RETURNING id INTO version_id_old;
+
+RETURN NEXT IS (
+    (SELECT count(*) FROM generate_series(0, 11) AS slots(i)
+     JOIN public.cron_tasks t ON t.target = format('public.update_app_versions_retention_slot(%s)', i)
+     WHERE t.enabled AND t.run_at_hour * 60 + t.run_at_minute = 40 + i * 5),
+    12::bigint, 'Retention runs one app group every five minutes across the hour boundary'
+);
+RETURN NEXT IS (
+    (SELECT count(*) FROM public.cron_tasks WHERE enabled AND target = 'public.update_app_versions_retention()'),
+    0::bigint, 'No full sweep runs alongside scheduled groups'
+);
+PERFORM public.update_app_versions_retention_slot((slot_id + 1) % 12);
+RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
+                false, 'A different slot leaves the expired version alone');
+PERFORM public.update_app_versions_retention_slot(slot_id);
+RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
+                true, 'The assigned slot expires the old version');
 
 END;
 $$ LANGUAGE plpgsql;
