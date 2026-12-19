@@ -68,6 +68,15 @@ native builds, and stats:
 
 Per-agent setup instructions are at [capgo.app/agents](https://capgo.app/agents/).
 
+### Tell us when the docs fall short
+
+Agents (and humans) can report a confusing, missing, or wrong docs page straight to the Capgo docs team while implementing:
+
+- MCP tool: `capgo_submit_doc_feedback` (hosted `https://api.capgo.app/mcp` and local `npx @capgo/cli@latest mcp`)
+- CLI: `npx @capgo/cli@latest docs feedback --page /docs/cli/reference/mcp/ --kind question --message "Where is the OAuth callback URL documented?"`
+
+Kinds are `question`, `frustration`, `bug`, and `suggestion`. Known secret shapes (Capgo API keys, JWTs, emails, `password=` style values) are scrubbed before storage, duplicates are merged per page for 7 days, and submissions are rate limited per API key or client IP.
+
 ### Hosted MCP: accurate tool hints and read-only build status
 
 OpenAI and other remote MCP clients rely on tool annotations (`readOnlyHint`, `destructiveHint`) to decide when to ask for confirmation. The hosted server at `https://api.capgo.app/mcp` now documents bundle upload and credentials upload as destructive, and polls native cloud build status through a read-only path that does not sync `build_requests`, record build minutes, cancel timed-out jobs, or emit webhooks. HTTP `/build/status` and the CLI still persist on every poll.

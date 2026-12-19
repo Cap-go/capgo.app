@@ -459,6 +459,32 @@ export declare namespace claimHttpDispatchOutbox {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "target"; decode(value: string): string }, { readonly name: "url"; decode(value: string): string }, { readonly name: "body"; decode(value: string): Json }, { readonly name: "timeout_ms"; decode(value: string): number }, { readonly name: "calls"; decode(value: string): number }] } }
 }
 
+export const cleanupIdleDocFeedbackQuota = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.agent_doc_feedback_quota\nWHERE identity_key IN (\n  SELECT identity_key FROM public.agent_doc_feedback_quota\n  WHERE window_started_at < now() - interval '1 day'\n  LIMIT 1000\n  FOR UPDATE SKIP LOCKED\n)",
+  params: [],
+  cardinality: "none",
+  text: "DELETE FROM public.agent_doc_feedback_quota\nWHERE identity_key IN (\n  SELECT identity_key FROM public.agent_doc_feedback_quota\n  WHERE window_started_at < now() - interval '1 day'\n  LIMIT 1000\n  FOR UPDATE SKIP LOCKED\n)",
+  order: [],
+  marks: [],
+  inputs: {},
+  columns: [],
+  source: "supabase/functions/_backend/utils/queries/doc_agent_feedback/cleanup_idle_doc_feedback_quota.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<cleanupIdleDocFeedbackQuota.Params, cleanupIdleDocFeedbackQuota.Row, "none", "postgres", cleanupIdleDocFeedbackQuota.QueryError> & QueryColumns<cleanupIdleDocFeedbackQuota.Row> & {
+  readonly source: string;
+  readonly "~standard": cleanupIdleDocFeedbackQuota.StandardQuery;
+};
+export declare namespace cleanupIdleDocFeedbackQuota {
+  type Params = Record<string, never>;
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "identity_key" | "request_count" | "window_started_at"; table: "agent_doc_feedback_quota" };
+    "23505": { constraint: "agent_doc_feedback_quota_pkey"; table: "agent_doc_feedback_quota" };
+    "23514": { constraint: "agent_doc_feedback_quota_request_count_check"; table: "agent_doc_feedback_quota" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
 export const clearAppVersionLegacyManifest = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.app_versions\nSET manifest = NULL\nWHERE id = :versionId\n",
   params: ["versionId"],
@@ -834,6 +860,32 @@ export declare namespace findChannelDeviceByTriple {
   };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "channel_id"; decode(value: string): bigint }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "device_id"; decode(value: string): string }, { readonly name: "id"; decode(value: string): bigint }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "is_self_set"; decode(value: string): boolean }] } }
+}
+
+export const findRecentDocFeedback = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, repeat_count\nFROM public.agent_doc_feedback\nWHERE page_path = :pagePath\n  AND message_hash = :messageHash\n  AND org_id IS NOT DISTINCT FROM :orgId::nullable(uuid)\n  AND last_seen_at > clock_timestamp() - make_interval(secs => :dedupeWindowSeconds::integer)\nORDER BY last_seen_at DESC\nLIMIT 1",
+  params: ["pagePath","messageHash","orgId","dedupeWindowSeconds"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT id, repeat_count\nFROM public.agent_doc_feedback\nWHERE page_path = $1\n  AND message_hash = $2\n  AND org_id IS NOT DISTINCT FROM $3::uuid\n  AND last_seen_at > clock_timestamp() - make_interval(secs => $4::integer)\nORDER BY last_seen_at DESC\nLIMIT 1",
+  order: ["pagePath","messageHash","orgId","dedupeWindowSeconds"],
+  marks: [[73,75],[97,99],[134,136],[206,208]],
+  inputs: {"pagePath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"messageHash":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"dedupeWindowSeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["id","text"],["repeat_count","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "id": v[0], "repeat_count": v[1] }),
+  outer: {"order":true,"limit":true},
+  source: "supabase/functions/_backend/utils/queries/doc_agent_feedback/find_recent_doc_feedback.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<findRecentDocFeedback.Params, findRecentDocFeedback.Row, "maybeOne", "postgres", findRecentDocFeedback.QueryError> & QueryColumns<findRecentDocFeedback.Row> & {
+  readonly source: string;
+  readonly "~standard": findRecentDocFeedback.StandardQuery;
+};
+export declare namespace findRecentDocFeedback {
+  type Params = { pagePath: string; messageHash: string; orgId?: string | null; dedupeWindowSeconds: number };
+  type Row = { id: string; repeat_count: number };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "repeat_count"; decode(value: string): number }] } }
 }
 
 export const getAppOwner = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1466,6 +1518,35 @@ export declare namespace insertDeviceUsage {
     "23514": { table: "device_usage" };
   }>;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const insertDocFeedback = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.agent_doc_feedback (\n  page_path, page_url, kind, message, message_hash, context,\n  user_id, org_id, apikey_id, ip_hash, source, first_seen_at, last_seen_at\n) VALUES (\n  :pagePath, :pageUrl, :kind, :message, :messageHash, :context::nullable(jsonb),\n  :userId::nullable(uuid), :orgId::nullable(uuid), :apikeyId::nullable(int8), :ipHash::nullable(text), :source,\n  clock_timestamp(), clock_timestamp()\n)\nRETURNING id",
+  params: ["pagePath","pageUrl","kind","message","messageHash","context","userId","orgId","apikeyId","ipHash","source"],
+  cardinality: "one",
+  text: "INSERT INTO public.agent_doc_feedback (\n  page_path, page_url, kind, message, message_hash, context,\n  user_id, org_id, apikey_id, ip_hash, source, first_seen_at, last_seen_at\n) VALUES (\n  $1, $2, $3, $4, $5, $6::jsonb,\n  $7::uuid, $8::uuid, $9::int8, $10::text, $11,\n  clock_timestamp(), clock_timestamp()\n)\nRETURNING id",
+  order: ["pagePath","pageUrl","kind","message","messageHash","context","userId","orgId","apikeyId","ipHash","source"],
+  marks: [[189,191],[193,195],[197,199],[201,203],[205,207],[209,211],[222,224],[232,234],[242,244],[252,255],[263,266]],
+  inputs: {"pagePath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"pageUrl":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"kind":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"question"},{"value":"frustration"},{"value":"bug"},{"value":"suggestion"}]},"kind":"text","nullable":false},"message":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"messageHash":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"context":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"ipHash":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"source":{"type":{"kind":"enum","type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"values":[{"value":"mcp"},{"value":"cli"}]},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "supabase/functions/_backend/utils/queries/doc_agent_feedback/insert_doc_feedback.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<insertDocFeedback.Params, insertDocFeedback.Row, "one", "postgres", insertDocFeedback.QueryError> & QueryColumns<insertDocFeedback.Row> & {
+  readonly source: string;
+  readonly "~standard": insertDocFeedback.StandardQuery;
+};
+export declare namespace insertDocFeedback {
+  type Params = { pagePath: string; pageUrl: string; kind: "question" | "frustration" | "bug" | "suggestion"; message: string; messageHash: string; context?: JsonInput; userId?: string | null; orgId?: string | null; apikeyId?: number | bigint | string | null; ipHash?: string | null; source: "mcp" | "cli" };
+  type Row = { id: string };
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "created_at" | "first_seen_at" | "id" | "kind" | "last_seen_at" | "message" | "message_hash" | "page_path" | "page_url" | "repeat_count" | "source"; table: "agent_doc_feedback" };
+    "23503": { constraint: "agent_doc_feedback_apikey_id_fkey" | "agent_doc_feedback_org_id_fkey"; table: "agent_doc_feedback" | "apikeys" | "orgs" };
+    "23505": { constraint: "agent_doc_feedback_pkey"; table: "agent_doc_feedback" };
+    "23514": { constraint: "agent_doc_feedback_kind_check" | "agent_doc_feedback_source_check"; table: "agent_doc_feedback" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const insertMcpSubscription = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2223,6 +2304,31 @@ export declare namespace lockDeltaGcShared {
   type Row = string | null;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "pg_advisory_xact_lock_shared"; decode(value: string): string }] } }
+}
+
+export const lockDocFeedbackDedupe = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT pg_advisory_xact_lock(hashtextextended(:lockKey, 0))",
+  params: ["lockKey"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+  order: ["lockKey"],
+  marks: [[46,48]],
+  inputs: {"lockKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["pg_advisory_xact_lock","text"]],
+  row: (v) => ({ "pg_advisory_xact_lock": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/utils/queries/doc_agent_feedback/lock_doc_feedback_dedupe.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockDocFeedbackDedupe.Params, lockDocFeedbackDedupe.Row, "one", "postgres", lockDocFeedbackDedupe.QueryError> & QueryColumns<lockDocFeedbackDedupe.Row> & {
+  readonly source: string;
+  readonly "~standard": lockDocFeedbackDedupe.StandardQuery;
+};
+export declare namespace lockDocFeedbackDedupe {
+  type Params = { lockKey: string };
+  type Row = string | null;
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "pg_advisory_xact_lock"; decode(value: string): string }] } }
 }
 
 export const lockNextActiveBundles = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3120,6 +3226,33 @@ export declare namespace updateBuildLogCreatedAt {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const updateDocFeedbackRepeat = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.agent_doc_feedback\nSET repeat_count = :repeatCount::integer, last_seen_at = GREATEST(last_seen_at, clock_timestamp())\nWHERE id = :id",
+  params: ["repeatCount","id"],
+  cardinality: "none",
+  text: "UPDATE public.agent_doc_feedback\nSET repeat_count = $1::integer, last_seen_at = GREATEST(last_seen_at, clock_timestamp())\nWHERE id = $2",
+  order: ["repeatCount","id"],
+  marks: [[52,54],[133,135]],
+  inputs: {"repeatCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "supabase/functions/_backend/utils/queries/doc_agent_feedback/update_doc_feedback_repeat.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateDocFeedbackRepeat.Params, updateDocFeedbackRepeat.Row, "none", "postgres", updateDocFeedbackRepeat.QueryError> & QueryColumns<updateDocFeedbackRepeat.Row> & {
+  readonly source: string;
+  readonly "~standard": updateDocFeedbackRepeat.StandardQuery;
+};
+export declare namespace updateDocFeedbackRepeat {
+  type Params = { repeatCount: number; id: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "created_at" | "first_seen_at" | "id" | "kind" | "last_seen_at" | "message" | "message_hash" | "page_path" | "page_url" | "repeat_count" | "source"; table: "agent_doc_feedback" };
+    "23503": { constraint: "agent_doc_feedback_apikey_id_fkey" | "agent_doc_feedback_org_id_fkey"; table: "agent_doc_feedback" | "apikeys" | "orgs" };
+    "23505": { constraint: "agent_doc_feedback_pkey"; table: "agent_doc_feedback" };
+    "23514": { constraint: "agent_doc_feedback_kind_check" | "agent_doc_feedback_source_check"; table: "agent_doc_feedback" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
 export const updateMcpSubscription = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.webhooks\nSET secret = COALESCE(:secret::nullable(text), secret),\n    expires_at = :expiresAt::timestamptz,\n    enabled = true,\n    name = :name,\n    events = ARRAY[:eventName]::text[],\n    delivery_version = 'standard',\n    updated_at = now()\nWHERE id = :id\nRETURNING id, secret, xmin::text AS revision\n",
   params: ["secret","expiresAt","name","eventName","id"],
@@ -3262,6 +3395,34 @@ export declare namespace upsertDeltaFiles {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const upsertDocFeedbackQuota = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.agent_doc_feedback_quota AS q (identity_key, window_started_at, request_count)\nVALUES (:identityKey, now(), 1)\nON CONFLICT (identity_key) DO UPDATE SET\n  window_started_at = CASE WHEN q.window_started_at <= now() - make_interval(secs => :ttlSeconds::integer) THEN now() ELSE q.window_started_at END,\n  request_count = CASE WHEN q.window_started_at <= now() - make_interval(secs => :ttlSeconds::integer) THEN 1 ELSE q.request_count + 1 END\nRETURNING request_count",
+  params: ["identityKey","ttlSeconds"],
+  cardinality: "one",
+  text: "INSERT INTO public.agent_doc_feedback_quota AS q (identity_key, window_started_at, request_count)\nVALUES ($1, now(), 1)\nON CONFLICT (identity_key) DO UPDATE SET\n  window_started_at = CASE WHEN q.window_started_at <= now() - make_interval(secs => $2::integer) THEN now() ELSE q.window_started_at END,\n  request_count = CASE WHEN q.window_started_at <= now() - make_interval(secs => $2::integer) THEN 1 ELSE q.request_count + 1 END\nRETURNING request_count",
+  order: ["identityKey","ttlSeconds"],
+  marks: [[106,108],[246,248],[381,383]],
+  inputs: {"identityKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ttlSeconds":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [["request_count","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "request_count": v[0] }),
+  source: "supabase/functions/_backend/utils/queries/doc_agent_feedback/upsert_doc_feedback_quota.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<upsertDocFeedbackQuota.Params, upsertDocFeedbackQuota.Row, "one", "postgres", upsertDocFeedbackQuota.QueryError> & QueryColumns<upsertDocFeedbackQuota.Row> & {
+  readonly source: string;
+  readonly "~standard": upsertDocFeedbackQuota.StandardQuery;
+};
+export declare namespace upsertDocFeedbackQuota {
+  type Params = { identityKey: string; ttlSeconds: number };
+  type Row = { request_count: number };
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "identity_key" | "request_count" | "window_started_at"; table: "agent_doc_feedback_quota" };
+    "23505": { constraint: "agent_doc_feedback_quota_pkey"; table: "agent_doc_feedback_quota" };
+    "23514": { constraint: "agent_doc_feedback_quota_request_count_check"; table: "agent_doc_feedback_quota" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "request_count"; decode(value: string): number }] } }
 }
 
 export const upsertVersionMeta = /*#__PURE__*/ reylo.definePostgresQuery({
