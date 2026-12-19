@@ -1,7 +1,7 @@
 -- Test RLS policies for RBAC tables
 BEGIN;
 
-SELECT plan(10);
+SELECT plan(18);
 
 -- Test admin user: 'test_admin' maps to c591b04e-cf29-4945-b9a0-776d0672061a (admin@capgo.app)
 -- Test regular org member: 'test_user2' maps to 6f0d1a2e-59ed-4769-b9d7-4d9615b28fe5 (test2@capgo.app)
@@ -260,7 +260,64 @@ ON CONFLICT DO NOTHING;
 
 RESET ROLE;
 SELECT tests.clear_authentication();
+SELECT
+    is(
+        pg_catalog.has_table_privilege('authenticated', 'public.org_users', 'INSERT'),
+        false,
+        'authenticated cannot INSERT org_users directly'
+    );
+
+SELECT
+    is(
+        pg_catalog.has_table_privilege('authenticated', 'public.org_users', 'UPDATE'),
+        false,
+        'authenticated cannot UPDATE org_users directly'
+    );
+
+SELECT
+    is(
+        pg_catalog.has_table_privilege('anon', 'public.org_users', 'INSERT'),
+        false,
+        'anon cannot INSERT org_users directly'
+    );
+
+SELECT
+    is(
+        pg_catalog.has_table_privilege('anon', 'public.org_users', 'UPDATE'),
+        false,
+        'anon cannot UPDATE org_users directly'
+    );
+
+SELECT
+    is(
+        pg_catalog.has_table_privilege('authenticated', 'public.org_users', 'SELECT'),
+        true,
+        'authenticated can still SELECT org_users'
+    );
+
+SELECT
+    is(
+        pg_catalog.has_table_privilege('authenticated', 'public.org_users', 'DELETE'),
+        true,
+        'authenticated can still DELETE org_users for self-delete flows'
+    );
+
 SELECT tests.authenticate_as('org_users_escalation_admin');
+
+SELECT
+    throws_ok(
+        $$INSERT INTO public.org_users (
+          user_id, org_id, rbac_role_name, is_invite
+        ) VALUES (
+          tests.get_supabase_uid('org_users_escalation_member'),
+          '70000000-0000-4000-8000-000000000034',
+          public.rbac_role_org_member(),
+          true
+        )$$,
+        '42501',
+        'permission denied for table org_users',
+        'org_admin cannot INSERT org_users rows directly'
+    );
 
 SELECT
     throws_ok(
@@ -268,9 +325,9 @@ SELECT
           SET rbac_role_name = public.rbac_role_org_super_admin()
           WHERE org_id = '70000000-0000-4000-8000-000000000034'
             AND user_id = tests.get_supabase_uid('org_users_escalation_member')$$,
-        'P0001',
-        'Admins cannot elevate privileges!',
-        'org_admin cannot promote org_users metadata to org_super_admin through direct RLS update'
+        '42501',
+        'permission denied for table org_users',
+        'org_admin cannot UPDATE org_users rows directly'
     );
 
 SELECT tests.authenticate_as_service_role();
@@ -285,6 +342,64 @@ SELECT
         ),
         public.rbac_role_org_member(),
         'blocked org_users promotion should leave target role unchanged'
+    );
+
+SELECT tests.create_supabase_user(
+    'org_users_rls_invitee', 'org-users-rls-invitee@test.local'
+);
+
+UPDATE auth.users
+SET email_confirmed_at = now()
+WHERE id = tests.get_supabase_uid('org_users_rls_invitee');
+
+SET LOCAL ROLE service_role;
+SET LOCAL "request.jwt.claim.role" = 'service_role';
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES (
+    tests.get_supabase_uid('org_users_rls_invitee'),
+    'org-users-rls-invitee@test.local',
+    now(),
+    now()
+)
+ON CONFLICT (id) DO NOTHING;
+
+RESET ROLE;
+SELECT tests.clear_authentication();
+SELECT tests.authenticate_as('org_users_escalation_admin');
+
+SELECT
+    is(
+        public.invite_user_to_org_rbac(
+            'org-users-rls-invitee@test.local',
+            '70000000-0000-4000-8000-000000000034',
+            public.rbac_role_org_member()
+        )::text,
+        'OK',
+        'org admin can invite through invite_user_to_org_rbac after client writes are revoked'
+    );
+
+SELECT
+    is(
+        public.update_org_invite_role_rbac(
+            '70000000-0000-4000-8000-000000000034',
+            tests.get_supabase_uid('org_users_rls_invitee'),
+            public.rbac_role_org_admin()
+        )::text,
+        'OK',
+        'org admin can change pending invite role through update_org_invite_role_rbac'
+    );
+
+SELECT tests.clear_authentication();
+SELECT tests.authenticate_as('org_users_rls_invitee');
+
+SELECT
+    is(
+        public.accept_invitation_to_org(
+            '70000000-0000-4000-8000-000000000034'
+        )::text,
+        'OK',
+        'invitee can still accept through accept_invitation_to_org'
     );
 
 SELECT *
