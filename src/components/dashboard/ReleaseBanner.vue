@@ -7,6 +7,7 @@ import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconTrendingUp from '~/icons/trending-up.svg?component'
 import { formatDistanceToNow } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
+import { useDismissedAlertsStore } from '~/stores/dismissedAlerts'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 // Fed by the overview's release_live data so the banner, the KPI tile and the
@@ -22,6 +23,7 @@ const props = defineProps<{
 
 const router = useRouter()
 const { t } = useI18n()
+const dismissedAlerts = useDismissedAlertsStore()
 
 const RECENT_RELEASE_MS = 48 * 60 * 60 * 1000
 
@@ -58,6 +60,23 @@ const liveLocation = computed(() => {
   }
 })
 
+// A new release changes the marker, so it shows again once cleared.
+const dismissMarker = computed(() => {
+  if (!props.release)
+    return ''
+  return [props.release.version_name, props.release.channel_id ?? '', props.release.deployed_at].join('|')
+})
+
+const visible = computed(() => Boolean(hasRecentRelease.value && liveLocation.value)
+  && !dismissedAlerts.isDismissed(dismissedAlerts.releaseKey(props.appId, props.release?.version_name ?? ''), dismissMarker.value))
+
+function dismiss() {
+  if (visible.value)
+    dismissedAlerts.dismiss(dismissedAlerts.releaseKey(props.appId, props.release?.version_name ?? ''), dismissMarker.value)
+}
+
+defineExpose({ dismiss })
+
 function viewLive() {
   if (!liveLocation.value)
     return
@@ -67,7 +86,7 @@ function viewLive() {
 
 <template>
   <a
-    v-if="hasRecentRelease && liveLocation"
+    v-if="visible && liveLocation"
     :href="resolveRouterHref(router, liveLocation)"
     data-test="release-banner"
     class="flex items-center justify-between w-full gap-3 px-4 py-2 mb-4 text-left transition-colors border rounded-lg cursor-pointer min-h-11 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:bg-emerald-900/20 dark:border-emerald-800 dark:hover:bg-emerald-900/30"

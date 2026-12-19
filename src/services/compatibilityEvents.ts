@@ -206,6 +206,15 @@ function buildEventGroup<T extends GroupableEvent>(members: T[]): CompatibilityE
 }
 
 /**
+ * Identity of one occurrence: the ids of its event rows, sorted and joined with
+ * "+". A cleared occurrence is matched by any shared row, so it stays cleared
+ * when another platform row joins it or when some of its rows resolve.
+ */
+export function occurrenceId(group: Pick<CompatibilityEventGroup<GroupableEvent>, 'events'>) {
+  return group.events.map(event => event.id).sort((a, b) => a - b).join('+')
+}
+
+/**
  * Group per-platform compatibility rows into one entry per channel change.
  * Shared by the history page and the dashboard banner so both count and render
  * occurrences identically.
@@ -302,6 +311,8 @@ export interface OrgCompatibilityAlert {
   appId: string
   count: number
   latestAt: string
+  /** occurrenceId() of each open problem occurrence (its open row ids), so a cleared alert can tell new ones apart. */
+  occurrenceIds: string[]
 }
 
 const ORG_COMPATIBILITY_PAGE_SIZE = 200
@@ -419,6 +430,7 @@ export async function loadOrgProblemOccurrences(
         appId,
         count: groups.length,
         latestAt: groups[0].representative.created_at,
+        occurrenceIds: groups.map(occurrenceId),
       })
     }
   }

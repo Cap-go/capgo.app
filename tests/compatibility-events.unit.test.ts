@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { describe, expect, it, vi } from 'vitest'
-import { dependencyDiffPath, expectedEventIds, isEventGatedByChannelStrategy, isResolved, loadOrgProblemOccurrences, loadProblemOccurrences, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -221,6 +221,17 @@ describe('loadProblemOccurrences', () => {
   })
 })
 
+describe('occurrenceId', () => {
+  it('lists every row of the occurrence', () => {
+    const ios = makeRow({ id: 40, platform: 'ios', change_occurred_at: '2026-06-09T12:00:00.000Z' })
+    const android = makeRow({ id: 41, platform: 'android', change_occurred_at: '2026-06-09T12:00:01.000Z' })
+    const [before] = groupCompatibilityEvents([ios])
+    const [after] = groupCompatibilityEvents([ios, android])
+    expect(occurrenceId(before)).toBe('40')
+    expect(occurrenceId(after)).toBe('40+41')
+  })
+})
+
 describe('loadOrgProblemOccurrences', () => {
   it.concurrent('paginates past expected strategy-gated events to surface older genuine problems', async () => {
     // 200 recent unresolved events that are expected under channel 10 (`major` strategy)
@@ -297,7 +308,7 @@ describe('loadOrgProblemOccurrences', () => {
 
     const alerts = await loadOrgProblemOccurrences(client, ['com.demo.expected', 'com.demo.problem'])
     expect(alerts).toEqual([
-      { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z' },
+      { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z', occurrenceIds: ['500'] },
     ])
   })
 })

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import type { App } from 'vue'
+import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -9,7 +10,10 @@ import AlertsMenu from '../src/components/dashboard/AlertsMenu.vue'
 const mocks = vi.hoisted(() => ({
   refreshDeployment: vi.fn(),
   refreshCompatibility: vi.fn(),
-  loadOrgProblemOccurrences: vi.fn(async () => [] as { appId: string, count: number, latestAt: string }[]),
+  dismissDeployment: vi.fn(),
+  dismissCompatibility: vi.fn(),
+  dismissRelease: vi.fn(),
+  loadOrgProblemOccurrences: vi.fn(async () => [] as { appId: string, count: number, latestAt: string, occurrenceIds: string[] }[]),
   routerPush: vi.fn(),
   route: { path: '/app/com.example.app/bundles/new', fullPath: '/app/com.example.app/bundles/new' },
 }))
@@ -19,6 +23,10 @@ const reactiveRoute = reactive(mocks.route)
 vi.mock('vue-router', () => ({
   useRoute: () => reactiveRoute,
   useRouter: () => ({ push: mocks.routerPush }),
+}))
+
+vi.mock('~/stores/main', () => ({
+  useMainStore: () => ({ auth: { id: 'user-1' }, user: undefined }),
 }))
 
 vi.mock('~/services/console', () => ({
@@ -35,7 +43,7 @@ vi.mock('~/components/dashboard/DeploymentBanner.vue', () => ({
     props: { appId: { type: String, required: true } },
     emits: ['openDialog', 'deployed'],
     setup(_props, { emit, expose }) {
-      expose({ refresh: mocks.refreshDeployment })
+      expose({ refresh: mocks.refreshDeployment, dismiss: mocks.dismissDeployment })
       return () => h('button', {
         'type': 'button',
         'data-test': 'stub-deployment-banner',
@@ -51,13 +59,14 @@ vi.mock('~/components/dashboard/CompatibilityBanner.vue', () => ({
     props: {
       appId: { type: String, required: true },
       preloadedCount: { type: Number, default: undefined },
+      preloadedOccurrenceIds: { type: Array, default: undefined },
       appName: { type: String, default: undefined },
       appIconUrl: { type: String, default: null },
       appAcronym: { type: String, default: undefined },
     },
     emits: ['navigate'],
     setup(props, { emit, expose }) {
-      expose({ refresh: mocks.refreshCompatibility })
+      expose({ refresh: mocks.refreshCompatibility, dismiss: mocks.dismissCompatibility })
       return () => h('button', {
         'type': 'button',
         'data-test': 'stub-compatibility-banner',
@@ -81,7 +90,8 @@ vi.mock('~/components/dashboard/ReleaseBanner.vue', () => ({
       adoptionPercent: { type: Number, default: null },
       rollout: { type: Object, default: null },
     },
-    setup() {
+    setup(_props, { expose }) {
+      expose({ dismiss: mocks.dismissRelease })
       return () => null
     },
   }),
@@ -96,6 +106,7 @@ let container: HTMLDivElement
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   reactiveRoute.path = '/app/com.example.app/bundles/new'
   reactiveRoute.fullPath = '/app/com.example.app/bundles/new'
   container = document.createElement('div')
@@ -118,6 +129,7 @@ async function mountAlertsMenu(props: Record<string, unknown> = {}) {
     adoptionPercent: null,
     ...props,
   })
+  mountedApp.use(createPinia())
   mountedApp.use(createI18n({
     legacy: false,
     locale: 'en',
@@ -129,6 +141,7 @@ async function mountAlertsMenu(props: Record<string, unknown> = {}) {
         'no-notifications': 'No notifications',
         'loading': 'Loading',
         'retry': 'Retry',
+        'clear-all-notifications': 'Clear all',
         'error-loading-data': 'Error loading data',
         'compatibility-unresolved-banner': 'You have {count} unresolved compatibility event(s).',
         'compatibility-view-details': 'View details',
@@ -179,7 +192,7 @@ describe('AlertsMenu refresh behavior', () => {
     reactiveRoute.path = '/apps'
     reactiveRoute.fullPath = '/apps'
     mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
-      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['1', '2'] },
     ])
 
     await mountAlertsMenu({
@@ -200,7 +213,7 @@ describe('AlertsMenu refresh behavior', () => {
     expect(container.querySelector('[data-testid="alerts-menu-badge"]')?.textContent?.trim()).toBe('1')
 
     mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
-      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['1', '2'] },
     ])
     toggle.click()
     await Promise.resolve()
@@ -246,7 +259,7 @@ describe('AlertsMenu refresh behavior', () => {
   it('shows loading state while pending and separates lookup errors with retry from empty results', async () => {
     reactiveRoute.path = '/apps'
     reactiveRoute.fullPath = '/apps'
-    let resolvePending: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    let resolvePending: (value: { appId: string, count: number, latestAt: string, occurrenceIds: string[] }[]) => void = () => {}
     mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
       resolvePending = resolve
     }))
@@ -270,7 +283,7 @@ describe('AlertsMenu refresh behavior', () => {
     expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
 
     // Resolve with one alert.
-    resolvePending([{ appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z' }])
+    resolvePending([{ appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['1'] }])
     await Promise.resolve()
     await nextTick()
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
@@ -291,7 +304,7 @@ describe('AlertsMenu refresh behavior', () => {
     expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
 
     // Clicking retry clears the error immediately while pending and reloads.
-    let resolveRetry: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    let resolveRetry: (value: { appId: string, count: number, latestAt: string, occurrenceIds: string[] }[]) => void = () => {}
     mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
       resolveRetry = resolve
     }))
@@ -310,5 +323,132 @@ describe('AlertsMenu refresh behavior', () => {
     expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeNull()
     expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
     errorSpy.mockRestore()
+  })
+
+  it('clears every app banner from the header button', async () => {
+    await mountAlertsMenu()
+
+    container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!.click()
+    await nextTick()
+
+    const clearAll = document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!
+    expect(clearAll.textContent?.trim()).toBe('Clear all')
+    clearAll.click()
+    await nextTick()
+
+    expect(mocks.dismissCompatibility).toHaveBeenCalledTimes(1)
+    expect(mocks.dismissDeployment).toHaveBeenCalledTimes(1)
+    expect(mocks.dismissRelease).toHaveBeenCalledTimes(1)
+  })
+
+  async function mountOrgMenu() {
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    await mountAlertsMenu({
+      appId: '',
+      appName: '',
+      organizationName: 'Acme Studio',
+      organizationApps: [{ app_id: 'com.example.alpha', name: 'Alpha Wallet', icon_url: null }],
+    })
+    await Promise.resolve()
+    await nextTick()
+    return container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+  }
+
+  async function reopen(toggle: HTMLButtonElement) {
+    toggle.click()
+    await nextTick()
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+  }
+
+  it('clears org-wide alerts until a newer event arrives', async () => {
+    const alert = { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['10', '11'] }
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
+    const toggle = await mountOrgMenu()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
+
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-clear-all"]')).toBeNull()
+    expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
+
+    // Resolving a cleared occurrence does not bring back the other cleared one.
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 1, occurrenceIds: ['10'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+
+    // A newer event shows the alert again.
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 3, latestAt: '2026-12-11T10:00:00Z', occurrenceIds: ['10', '11', '12'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')?.textContent).toContain('Alpha Wallet (3)')
+  })
+
+  it('keeps a cleared occurrence hidden when some of its platform rows resolve', async () => {
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['40+41'] }
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
+    const toggle = await mountOrgMenu()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['41'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+  })
+
+  it('remembers earlier cleared occurrences after clearing a new one', async () => {
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['10'] }
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
+    const toggle = await mountOrgMenu()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['20'] }])
+    await reopen(toggle)
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['10'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+  })
+
+  // Regression (found by model checking): clearing remembered only the newest
+  // event time, so a problem older than it stayed hidden. That happens when a
+  // channel strategy change turns an old expected event into a problem, or when
+  // an event's transaction (created_at = start time) commits after the clear.
+  it('shows a problem the user never cleared even when it is older than the cleared ones', async () => {
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['20'] }
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
+    const toggle = await mountOrgMenu()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+
+    // Occurrence 5 is older (created 2026-12-09) and was not a problem when cleared;
+    // the newest event time is unchanged.
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 2, occurrenceIds: ['20', '5'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')?.textContent).toContain('Alpha Wallet (2)')
   })
 })
