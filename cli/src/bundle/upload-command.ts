@@ -33,7 +33,7 @@ export async function handleBundleUploadCommand(appId: string, options: OptionsU
     return
 
   if (result.builderAction === 'launch-onboarding')
-    await onboardingBuilderCommand({ apikey: options.apikey })
+    await onboardingBuilderCommand({ apikey: options.apikey, journeyAnalytics: true })
   else
     // Don't forward options.path — for `bundle upload` it's the web asset dir,
     // but `build request` treats `path` as the Capacitor project root.
