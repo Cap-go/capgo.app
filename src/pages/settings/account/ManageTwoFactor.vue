@@ -20,11 +20,13 @@ import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { useOrganizationStore } from '~/stores/organization'
 import { safeResetTurnstile } from '~/utils/turnstile'
 
 const { t } = useI18n()
 const capgo = useConsole()
 const main = useMainStore()
+const organizationStore = useOrganizationStore()
 const dialogStore = useDialogV2Store()
 const displayStore = useDisplayStore()
 const route = useRoute()
@@ -268,6 +270,9 @@ async function verifyAndEnable() {
     mfaFactorId.value = enrolledFactorId.value
     mfaSetupDate.value = new Date().toISOString()
     resetWizard()
+    // Orgs that enforce 2FA unlock now: refresh their access flags so the
+    // next step (such as a password update) shows without a reload.
+    await organizationStore.fetchOrganizations()
   }
   catch (error) {
     toast.error(t('mfa-fail'))

@@ -3675,6 +3675,7 @@
   "password-change-then-verify": "Used in Capgo web console areas: pages/settings/account. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "password-colon": "Used in Capgo web console areas: pages. Role: short UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "password-confirmatio": "Used in Capgo web console areas: pages, pages/onboarding, pages/settings/account. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "password-compliance-2fa-required": "Used in Capgo web console areas: pages/settings/account. Role: form validation or error message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "password-does-not-meet-requirements": "Used in Capgo web console areas: pages/settings/account. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "password-heading": "Used in Capgo web console areas: pages/onboarding. Role: section or dialog title. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "password-if-meets": "Used in Capgo web console areas: pages/settings/account. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",

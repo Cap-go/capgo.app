@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
@@ -31,6 +32,7 @@ const turnstileToken = ref('')
 const captchaKey = ref(getRuntimeConfig().captchaKey)
 const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
 const { t } = useI18n()
+const router = useRouter()
 const AUTH_MAX_PASSWORD_LENGTH = 72
 
 function resetCaptcha() {
@@ -168,6 +170,12 @@ async function verifyPassword(form: { current_password: string }) {
       }
       else if (result.error === 'password_does_not_meet_policy') {
         verifyFormErrors.value = [t('password-does-not-meet-requirements')]
+      }
+      else if (result.error === '2fa_required') {
+        verifyFormErrors.value = [t('password-compliance-2fa-required')]
+        resetCaptcha()
+        toast.error(t('password-compliance-2fa-required'))
+        await router.push('/settings/account?setup2fa=true')
       }
       else {
         verifyFormErrors.value = [result.message || t('verification-failed')]

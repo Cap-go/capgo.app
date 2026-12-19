@@ -3065,6 +3065,7 @@
   "password-change-then-verify": "change it first, then verify.",
   "password-colon": "Password:",
   "password-confirmatio": "Password confirmation",
+  "password-compliance-2fa-required": "This organization requires two-factor authentication. Enable 2FA on your account first, then update your password.",
   "password-does-not-meet-requirements": "Your password does not meet the organization's requirements. Please change your password.",
   "password-heading": "Create password",
   "password-if-meets": "If your password already meets these requirements:",
