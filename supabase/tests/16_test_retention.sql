@@ -1,7 +1,7 @@
 BEGIN;
 
 
-SELECT plan(19);
+SELECT plan(21);
 
 CREATE OR REPLACE FUNCTION my_tests() RETURNS SETOF TEXT AS $$
 DECLARE
@@ -10,6 +10,7 @@ DECLARE
   test_app_id TEXT := 'com.demo.retention.test';
   test_app_id_2year TEXT := 'com.demo.retention.2year';
   test_app_id_minimal TEXT := 'com.demo.retention.minimal';
+  slot_started_at timestamptz;
   slot_id integer := (abs(hashtext(test_app_id)::bigint) % 12)::integer;
   version_id_old BIGINT;
   version_id_linked BIGINT;
@@ -245,21 +246,31 @@ VALUES (test_app_id, '1.0.slot', 'r2', '2020-01-01 00:00:00'::timestamp)
 RETURNING id INTO version_id_old;
 
 RETURN NEXT IS (
-    (SELECT count(*) FROM generate_series(0, 11) AS slots(i)
-     JOIN public.cron_tasks t ON t.target = format('public.update_app_versions_retention_slot(%s)', i)
-     WHERE t.enabled AND t.run_at_hour * 60 + t.run_at_minute = 40 + i * 5),
-    12::bigint, 'Retention runs one app group every five minutes across the hour boundary'
+    (SELECT minute_interval FROM public.cron_tasks WHERE name = 'version_retention'
+     AND enabled AND target = 'public.update_app_versions_retention_slot()'),
+    1, 'A single minute tick resumes retention after scheduler outages'
 );
-RETURN NEXT IS (
-    (SELECT count(*) FROM public.cron_tasks WHERE enabled AND target = 'public.update_app_versions_retention()'),
-    0::bigint, 'No full sweep runs alongside scheduled groups'
-);
-PERFORM public.update_app_versions_retention_slot((slot_id + 1) % 12);
+-- Simulate an outage longer than the scheduler's 15-minute catch-up window.
+UPDATE public.cron_tasks SET payload = jsonb_build_object(
+    'slot', (slot_id + 11) % 12, 'due_at', clock_timestamp() - interval '20 minutes')
+WHERE name = 'version_retention';
+PERFORM public.update_app_versions_retention_slot();
 RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
                 false, 'A different slot leaves the expired version alone');
-PERFORM public.update_app_versions_retention_slot(slot_id);
+RETURN NEXT IS ((SELECT (payload->>'slot')::integer FROM public.cron_tasks WHERE name = 'version_retention'),
+                slot_id, 'Recovery advances exactly one slot');
+PERFORM public.update_app_versions_retention_slot();
 RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
-                true, 'The assigned slot expires the old version');
+                false, 'An immediate catch-up tick cannot release a second group');
+slot_started_at := clock_timestamp();
+UPDATE public.cron_tasks SET payload = jsonb_build_object('slot', slot_id, 'due_at', slot_started_at)
+WHERE name = 'version_retention';
+PERFORM public.update_app_versions_retention_slot();
+RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
+                true, 'The assigned slot expires the old version once due');
+RETURN NEXT OK ((SELECT (payload->>'due_at')::timestamptz >= slot_started_at + interval '5 minutes'
+                 FROM public.cron_tasks WHERE name = 'version_retention'),
+                'Next slot waits five minutes from actual completion');
 
 END;
 $$ LANGUAGE plpgsql;

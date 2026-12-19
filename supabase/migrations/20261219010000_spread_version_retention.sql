@@ -3,16 +3,36 @@
 -- Keep each app together for tag coalescing, with five minutes between
 -- groups so the last scheduled repeat (+180s) can drain before the next.
 -- Leave the existing no-argument RPC available for explicit full sweeps.
-CREATE FUNCTION public.update_app_versions_retention_slot(p_slot integer)
+CREATE FUNCTION public.update_app_versions_retention_slot()
 RETURNS void
-LANGUAGE sql
+LANGUAGE plpgsql
 SET search_path = ''
 AS $$
+DECLARE
+  v_slot integer;
+  v_due timestamptz;
+  v_finished timestamptz;
+  v_next_daily timestamptz;
+BEGIN
+  -- One durable cursor, even when the scheduler coalesces missed minutes
+  -- or discards its catch-up window. A failed update rolls back the cursor.
+  SELECT (payload->>'slot')::integer, (payload->>'due_at')::timestamptz
+  INTO v_slot, v_due
+  FROM public.cron_tasks
+  WHERE name = 'version_retention' AND enabled
+    AND target = 'public.update_app_versions_retention_slot()'
+  FOR UPDATE;
+
+  IF v_slot IS NULL OR v_slot NOT BETWEEN 0 AND 11 OR v_due IS NULL
+     OR v_due > pg_catalog.clock_timestamp() THEN
+    RETURN;
+  END IF;
+
   UPDATE public.app_versions AS av
   SET deleted = true
   FROM public.apps AS a
   WHERE a.app_id = av.app_id
-    AND pg_catalog.mod(pg_catalog.abs(pg_catalog.hashtext(a.app_id)::bigint), 12) = p_slot
+    AND pg_catalog.mod(pg_catalog.abs(pg_catalog.hashtext(a.app_id)::bigint), 12) = v_slot
     AND a.retention >= 0 AND a.retention < 63113904
     AND av.deleted = false
     AND av.name NOT IN ('builtin', 'unknown')
@@ -21,24 +41,37 @@ AS $$
       SELECT 1 FROM public.channels AS c
       WHERE c.app_id = av.app_id AND (c.version = av.id OR c.rollout_version = av.id)
     );
+
+  v_finished := pg_catalog.clock_timestamp();
+  v_next_daily := ((v_finished AT TIME ZONE 'UTC')::date + time '00:40') AT TIME ZONE 'UTC';
+  IF v_next_daily <= v_finished THEN
+    v_next_daily := v_next_daily + interval '24 hours';
+  END IF;
+
+  UPDATE public.cron_tasks
+  SET payload = pg_catalog.jsonb_build_object(
+    'slot', (v_slot + 1) % 12,
+    'due_at', CASE WHEN v_slot = 11 THEN GREATEST(v_next_daily, v_finished + interval '5 minutes')
+                   ELSE v_finished + interval '5 minutes' END
+  )
+  WHERE name = 'version_retention';
+END;
 $$;
 
-REVOKE ALL ON FUNCTION public.update_app_versions_retention_slot(integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.update_app_versions_retention_slot(integer) TO service_role;
+REVOKE ALL ON FUNCTION public.update_app_versions_retention_slot() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_app_versions_retention_slot() TO service_role;
 
--- Explicit daily tasks let the scheduler catch up missed minutes. Preserve
--- the original start time and enabled state, including disabled installs.
-WITH original AS (
-  UPDATE public.cron_tasks
-  SET target = 'public.update_app_versions_retention_slot(0)'
-  WHERE name = 'version_retention' AND target = 'public.update_app_versions_retention()'
-    AND task_type = 'function' AND run_at_hour = 0 AND run_at_minute = 40
-    AND second_interval IS NULL AND minute_interval IS NULL AND hour_interval IS NULL
-    AND run_on_dow IS NULL AND run_on_day IS NULL
-  RETURNING name, description, enabled
-)
-INSERT INTO public.cron_tasks (name, description, target, enabled, run_at_hour, run_at_minute)
-SELECT name || '_' || slot, description,
-       pg_catalog.format('public.update_app_versions_retention_slot(%s)', slot),
-       enabled, (40 + slot * 5) / 60, (40 + slot * 5) % 60
-FROM original CROSS JOIN pg_catalog.generate_series(1, 11) AS slots(slot);
+-- Poll once a minute, starting the first cycle at the next 00:40 UTC.
+-- Keep the existing enable switch and leave customized schedules alone.
+UPDATE public.cron_tasks
+SET target = 'public.update_app_versions_retention_slot()',
+    minute_interval = 1, run_at_hour = NULL, run_at_minute = NULL,
+    payload = pg_catalog.jsonb_build_object(
+      'slot', 0,
+      'due_at', (((pg_catalog.now() AT TIME ZONE 'UTC' - interval '40 minutes')::date + 1)
+                 + time '00:40') AT TIME ZONE 'UTC'
+    )
+WHERE name = 'version_retention' AND target = 'public.update_app_versions_retention()'
+  AND task_type = 'function' AND run_at_hour = 0 AND run_at_minute = 40
+  AND second_interval IS NULL AND minute_interval IS NULL AND hour_interval IS NULL
+  AND run_on_dow IS NULL AND run_on_day IS NULL AND payload IS NULL;
