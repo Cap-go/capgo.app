@@ -68,11 +68,11 @@ const dismissMarker = computed(() => {
 })
 
 const visible = computed(() => Boolean(hasRecentRelease.value && liveLocation.value)
-  && !dismissedAlerts.isDismissed(dismissedAlerts.releaseKey(props.appId, props.release?.version_name ?? ''), dismissMarker.value))
+  && !dismissedAlerts.isDismissed(dismissedAlerts.releaseKey(props.appId, String(props.release?.channel_id ?? ''), props.release?.version_name ?? ''), dismissMarker.value))
 
 function dismiss() {
   if (visible.value)
-    dismissedAlerts.dismiss(dismissedAlerts.releaseKey(props.appId, props.release?.version_name ?? ''), dismissMarker.value)
+    dismissedAlerts.dismiss(dismissedAlerts.releaseKey(props.appId, String(props.release?.channel_id ?? ''), props.release?.version_name ?? ''), dismissMarker.value)
 }
 
 defineExpose({ dismiss })

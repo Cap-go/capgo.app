@@ -101,6 +101,11 @@ const orgAppIdsKey = computed(() => props.organizationApps.map(app => app.app_id
 
 const visibleOrgAlerts = computed(() => orgAlerts.value.filter(alert => !dismissedAlerts.isCompatDismissed(alert.appId, alert.occurrenceIds)))
 
+watch(orgAlerts, (alerts) => {
+  for (const alert of alerts)
+    dismissedAlerts.rememberClearedRows(alert.appId, alert.occurrenceIds)
+})
+
 const orgAlertsWithMeta = computed(() => visibleOrgAlerts.value.map((alert) => {
   const app = orgAppById.value.get(alert.appId)
   const name = app?.name?.trim() || alert.appId

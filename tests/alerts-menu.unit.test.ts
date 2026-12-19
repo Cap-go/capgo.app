@@ -408,6 +408,26 @@ describe('AlertsMenu refresh behavior', () => {
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
   })
 
+  it('keeps a cleared occurrence hidden after a joined row stays and the cleared row resolves', async () => {
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['40'] }
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
+    const toggle = await mountOrgMenu()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['40+41'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['41'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+  })
+
   it('remembers earlier cleared occurrences after clearing a new one', async () => {
     const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['10'] }
     mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])

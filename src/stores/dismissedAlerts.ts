@@ -5,6 +5,23 @@ import { useMainStore } from '~/stores/main'
 
 type Markers = Record<string, string>
 
+function compatKey(appId: string) {
+  return `compat:${appId}`
+}
+
+function deployKey(appId: string) {
+  return `deploy:${appId}`
+}
+
+// One marker per channel and version, so clearing one does not overwrite another.
+function releaseKey(appId: string, channelId: string, versionName: string) {
+  return `release:${appId}:${channelId}:${versionName}`
+}
+
+function compareRowIds(a: string, b: string) {
+  return Number(a) - Number(b) || a.localeCompare(b)
+}
+
 /**
  * Bell-menu notifications are derived from live state (open compatibility
  * events, a bundle waiting to be deployed, a recent release), so "clear" cannot
@@ -19,18 +36,6 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
   const byUser = useLocalStorage<Record<string, Markers>>('capgo-dismissed-alerts-v2', {})
   const userId = computed(() => main.auth?.id ?? main.user?.id ?? '')
   const markers = computed<Markers>(() => (userId.value ? byUser.value[userId.value] ?? {} : {}))
-
-  function compatKey(appId: string) {
-    return `compat:${appId}`
-  }
-
-  function deployKey(appId: string) {
-    return `deploy:${appId}`
-  }
-
-  function releaseKey(appId: string, versionName: string) {
-    return `release:${appId}:${versionName}`
-  }
 
   function dismiss(key: string, marker: string) {
     if (!userId.value)
@@ -84,11 +89,35 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
           rows.add(row)
       }
     }
-    dismiss(compatKey(appId), [...rows].sort().join(','))
+    dismiss(compatKey(appId), [...rows].sort(compareRowIds).join(','))
+  }
+
+  // A row that joins a cleared occurrence later (another platform) is hidden by
+  // the shared-row match; remember it too, so resolving the originally cleared
+  // rows does not bring the occurrence back.
+  function rememberClearedRows(appId: string, occurrenceIds: readonly string[]) {
+    const rows = clearedRows(appId)
+    if (rows.size === 0)
+      return
+    let changed = false
+    for (const id of occurrenceIds) {
+      const ids = id.split('+').filter(Boolean)
+      if (!ids.some(row => rows.has(row)))
+        continue
+      for (const row of ids) {
+        if (!rows.has(row)) {
+          rows.add(row)
+          changed = true
+        }
+      }
+    }
+    if (changed)
+      dismiss(compatKey(appId), [...rows].sort(compareRowIds).join(','))
   }
 
   return {
     deployKey,
+    rememberClearedRows,
     releaseKey,
     dismiss,
     isDismissed,
