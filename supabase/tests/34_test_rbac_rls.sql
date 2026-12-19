@@ -1,7 +1,7 @@
 -- Test RLS policies for RBAC tables
 BEGIN;
 
-SELECT plan(18);
+SELECT plan(20);
 
 -- Test admin user: 'test_admin' maps to c591b04e-cf29-4945-b9a0-776d0672061a (admin@capgo.app)
 -- Test regular org member: 'test_user2' maps to 6f0d1a2e-59ed-4769-b9d7-4d9615b28fe5 (test2@capgo.app)
