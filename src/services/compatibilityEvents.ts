@@ -206,11 +206,12 @@ function buildEventGroup<T extends GroupableEvent>(members: T[]): CompatibilityE
 }
 
 /**
- * Stable identity of one occurrence: its oldest event row. Rows that join the
- * occurrence later (another platform) get higher ids, so the identity holds.
+ * Identity of one occurrence: the ids of its event rows, sorted and joined with
+ * "+". A cleared occurrence is matched by any shared row, so it stays cleared
+ * when another platform row joins it or when some of its rows resolve.
  */
 export function occurrenceId(group: Pick<CompatibilityEventGroup<GroupableEvent>, 'events'>) {
-  return String(Math.min(...group.events.map(event => event.id)))
+  return group.events.map(event => event.id).sort((a, b) => a - b).join('+')
 }
 
 /**
@@ -310,7 +311,7 @@ export interface OrgCompatibilityAlert {
   appId: string
   count: number
   latestAt: string
-  /** occurrenceId() of each open problem occurrence, so a cleared alert can tell new ones apart. */
+  /** occurrenceId() of each open problem occurrence (its open row ids), so a cleared alert can tell new ones apart. */
   occurrenceIds: string[]
 }
 

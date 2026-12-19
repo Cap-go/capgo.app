@@ -222,13 +222,13 @@ describe('loadProblemOccurrences', () => {
 })
 
 describe('occurrenceId', () => {
-  it('keeps an occurrence id when another platform row joins it later', () => {
+  it('lists every row of the occurrence', () => {
     const ios = makeRow({ id: 40, platform: 'ios', change_occurred_at: '2026-06-09T12:00:00.000Z' })
     const android = makeRow({ id: 41, platform: 'android', change_occurred_at: '2026-06-09T12:00:01.000Z' })
     const [before] = groupCompatibilityEvents([ios])
     const [after] = groupCompatibilityEvents([ios, android])
     expect(occurrenceId(before)).toBe('40')
-    expect(occurrenceId(after)).toBe('40')
+    expect(occurrenceId(after)).toBe('40+41')
   })
 })
 

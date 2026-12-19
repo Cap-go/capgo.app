@@ -138,13 +138,13 @@ const showBanner = computed(() => {
   if (!deployTargets.value.some(target => target.needsDeploy))
     return false
 
-  return !dismissedAlerts.isDismissed(dismissedAlerts.deployKey(props.appId), String(latestBundle.value.id))
+  return !dismissedAlerts.isDismissedUntilNewer(dismissedAlerts.deployKey(props.appId), latestBundle.value.created_at ?? '')
 })
 
 /** Hide the banner until a newer bundle becomes the latest one. */
 function dismiss() {
-  if (showBanner.value && latestBundle.value)
-    dismissedAlerts.dismiss(dismissedAlerts.deployKey(props.appId), String(latestBundle.value.id))
+  if (showBanner.value && latestBundle.value?.created_at)
+    dismissedAlerts.dismiss(dismissedAlerts.deployKey(props.appId), latestBundle.value.created_at)
 }
 
 /**

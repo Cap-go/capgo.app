@@ -1,15 +1,24 @@
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
+import { computed } from 'vue'
+import { useMainStore } from '~/stores/main'
+
+type Markers = Record<string, string>
 
 /**
  * Bell-menu notifications are derived from live state (open compatibility
  * events, a bundle waiting to be deployed, a recent release), so "clear" cannot
  * delete anything server-side. Instead each alert records a marker of what it
- * showed when cleared; it stays hidden until that marker changes, so a newer
- * event, bundle or release shows again.
+ * showed when cleared; it stays hidden until something newer happens.
+ *
+ * Markers are kept per signed-in user, so clearing on a shared browser profile
+ * does not hide notifications from another account.
  */
 export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
-  const markers = useLocalStorage<Record<string, string>>('capgo-dismissed-alerts', {})
+  const main = useMainStore()
+  const byUser = useLocalStorage<Record<string, Markers>>('capgo-dismissed-alerts-v2', {})
+  const userId = computed(() => main.auth?.id ?? main.user?.id ?? '')
+  const markers = computed<Markers>(() => (userId.value ? byUser.value[userId.value] ?? {} : {}))
 
   function compatKey(appId: string) {
     return `compat:${appId}`
@@ -19,33 +28,63 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     return `deploy:${appId}`
   }
 
-  function releaseKey(appId: string) {
-    return `release:${appId}`
+  function releaseKey(appId: string, versionName: string) {
+    return `release:${appId}:${versionName}`
   }
 
   function dismiss(key: string, marker: string) {
-    markers.value = { ...markers.value, [key]: marker }
+    if (!userId.value)
+      return
+    byUser.value = { ...byUser.value, [userId.value]: { ...markers.value, [key]: marker } }
   }
 
   function isDismissed(key: string, marker: string) {
     return markers.value[key] === marker
   }
 
-  // Compatibility alerts remember which occurrences were cleared, not a time:
-  // resolving one does not bring back the others, and any problem the user has
-  // not cleared shows again, even one older than those cleared (an event the
-  // channel strategy made a problem later, or a row committed after the clear).
-  function isCompatDismissed(appId: string, occurrenceIds: readonly string[]) {
-    const cleared = markers.value[compatKey(appId)]
-    if (!cleared || occurrenceIds.length === 0)
+  // Hidden while the current item is not newer than the one cleared.
+  function isDismissedUntilNewer(key: string, createdAt: string) {
+    const cleared = markers.value[key]
+    if (!cleared)
       return false
-    const clearedIds = new Set(cleared.split(','))
-    return occurrenceIds.every(id => clearedIds.has(id))
+    const clearedTime = Date.parse(cleared)
+    const currentTime = Date.parse(createdAt)
+    if (Number.isNaN(clearedTime) || Number.isNaN(currentTime))
+      return false
+    return currentTime <= clearedTime
   }
 
+  // Compatibility alerts remember the event rows that were cleared, not a time.
+  // Each occurrence id lists its open rows ("40+41", see occurrenceId()). An
+  // occurrence stays cleared while any of its rows was cleared, so resolving
+  // some platforms of a cleared occurrence does not bring it back, while a new
+  // occurrence (only new rows) shows again.
+  function clearedRows(appId: string) {
+    const cleared = markers.value[compatKey(appId)]
+    return new Set(cleared ? cleared.split(',').filter(Boolean) : [])
+  }
+
+  function isCompatDismissed(appId: string, occurrenceIds: readonly string[]) {
+    if (occurrenceIds.length === 0)
+      return false
+    const rows = clearedRows(appId)
+    if (rows.size === 0)
+      return false
+    return occurrenceIds.every(id => id.split('+').some(row => rows.has(row)))
+  }
+
+  // Adds to what was cleared before, so earlier cleared occurrences stay hidden.
   function dismissCompat(appId: string, occurrenceIds: readonly string[]) {
-    if (occurrenceIds.length > 0)
-      dismiss(compatKey(appId), [...occurrenceIds].sort().join(','))
+    if (occurrenceIds.length === 0)
+      return
+    const rows = clearedRows(appId)
+    for (const id of occurrenceIds) {
+      for (const row of id.split('+')) {
+        if (row)
+          rows.add(row)
+      }
+    }
+    dismiss(compatKey(appId), [...rows].sort().join(','))
   }
 
   return {
@@ -53,6 +92,7 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     releaseKey,
     dismiss,
     isDismissed,
+    isDismissedUntilNewer,
     isCompatDismissed,
     dismissCompat,
   }

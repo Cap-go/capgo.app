@@ -25,6 +25,10 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mocks.routerPush }),
 }))
 
+vi.mock('~/stores/main', () => ({
+  useMainStore: () => ({ auth: { id: 'user-1' }, user: undefined }),
+}))
+
 vi.mock('~/services/console', () => ({
   useConsole: () => ({}),
 }))
@@ -188,7 +192,7 @@ describe('AlertsMenu refresh behavior', () => {
     reactiveRoute.path = '/apps'
     reactiveRoute.fullPath = '/apps'
     mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
-      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['1', '2'] },
     ])
 
     await mountAlertsMenu({
@@ -209,7 +213,7 @@ describe('AlertsMenu refresh behavior', () => {
     expect(container.querySelector('[data-testid="alerts-menu-badge"]')?.textContent?.trim()).toBe('1')
 
     mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
-      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['1', '2'] },
     ])
     toggle.click()
     await Promise.resolve()
@@ -255,7 +259,7 @@ describe('AlertsMenu refresh behavior', () => {
   it('shows loading state while pending and separates lookup errors with retry from empty results', async () => {
     reactiveRoute.path = '/apps'
     reactiveRoute.fullPath = '/apps'
-    let resolvePending: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    let resolvePending: (value: { appId: string, count: number, latestAt: string, occurrenceIds: string[] }[]) => void = () => {}
     mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
       resolvePending = resolve
     }))
@@ -279,7 +283,7 @@ describe('AlertsMenu refresh behavior', () => {
     expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
 
     // Resolve with one alert.
-    resolvePending([{ appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z' }])
+    resolvePending([{ appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['1'] }])
     await Promise.resolve()
     await nextTick()
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
@@ -300,7 +304,7 @@ describe('AlertsMenu refresh behavior', () => {
     expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
 
     // Clicking retry clears the error immediately while pending and reloads.
-    let resolveRetry: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    let resolveRetry: (value: { appId: string, count: number, latestAt: string, occurrenceIds: string[] }[]) => void = () => {}
     mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
       resolveRetry = resolve
     }))
@@ -386,6 +390,43 @@ describe('AlertsMenu refresh behavior', () => {
     mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 3, latestAt: '2026-12-11T10:00:00Z', occurrenceIds: ['10', '11', '12'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')?.textContent).toContain('Alpha Wallet (3)')
+  })
+
+  it('keeps a cleared occurrence hidden when some of its platform rows resolve', async () => {
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['40+41'] }
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
+    const toggle = await mountOrgMenu()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['41'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
+  })
+
+  it('remembers earlier cleared occurrences after clearing a new one', async () => {
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['10'] }
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
+    const toggle = await mountOrgMenu()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['20'] }])
+    await reopen(toggle)
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
+    await nextTick()
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['10'] }])
+    await reopen(toggle)
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
   })
 
   // Regression (found by model checking): clearing remembered only the newest
