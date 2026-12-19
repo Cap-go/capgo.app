@@ -13,8 +13,9 @@ console → API relay /private/console/auth/* → GOTRUE service binding
 
 - Worker: `cloudflare_workers/gotrue/` (Dockerfile, `index.ts`, `cloudflare.config.ts`).
 - Non-secret settings: the string values of `env` in `cloudflare_workers/gotrue/cloudflare.config.ts`, mirroring the hosted Auth config.
-- Relay: `supabase/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue when the `GOTRUE` binding exists, otherwise to hosted Supabase (unchanged).
-- Backend calls (JWKS and `/user` for JWT checks, admin API): `gotrueFetch` in `supabase/functions/_backend/utils/gotrue_admin.ts`. The prod API, files and MCP Workers bind `GOTRUE`. Any other environment without it (preprod and alpha today) fails instead of calling Supabase Auth; only the local stack (`ENV_NAME` `*-local`) uses `${SUPABASE_URL}/auth/v1`.
+- Relay: `supabase/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue through the `GOTRUE` binding; without it, it answers 503.
+- Backend calls (JWKS and `/user` for JWT checks, admin API): `gotrueFetch` in `supabase/functions/_backend/utils/gotrue_admin.ts`. The binding is the only way to GoTrue: an environment without it (preprod today) fails instead of calling a URL.
+- Bindings: the prod API, files and MCP Workers bind `GOTRUE` to `capgo_gotrue-prod`. The local api and files Workers bind it to `capgo_gotrue-local` (`scripts/local-gotrue-worker.ts`), which `scripts/start-cloudflare-workers.sh` starts with them. It forwards to the GoTrue of `bun run db:up -- --auth` without the prod Worker's service-key swap: the local service key is an HS256 JWT that GoTrue accepts. A single `bun run api:dev` does not start it, so auth there answers 503.
 - Grants: `supabase/migrations/20261113163729_gotrue_cf_auth_hooks.sql` lets `gotrue_cf` call the two Postgres auth hooks.
 
 GoTrue reads its database namespace from `DB_NAMESPACE` (not `GOTRUE_DB_NAMESPACE`).
@@ -85,10 +86,10 @@ SQL editor with a SCRAM verifier, never the plaintext (statements are logged):
 
 ## Local run
 
-Needs Docker and a running local Supabase (`bun run supabase:start`).
+Needs Docker and the local database (`bun run db:up && bun run db:provision`).
 
 1. Give `gotrue_cf` a local password:
-   `docker exec <supabase_db container> psql -U postgres -c "alter role gotrue_cf password 'local-only'"`
+   `docker exec <capgo-db-…-db-1 container> psql -h 127.0.0.1 -U postgres -c "alter role gotrue_cf password 'local-only'"`
 2. Create `cloudflare_workers/gotrue/.dev.vars` (git-ignored):
    ```
    DATABASE_URL=postgres://gotrue_cf:local-only@host.docker.internal:<db port>/postgres?sslmode=disable

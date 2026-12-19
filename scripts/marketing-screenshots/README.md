@@ -3,7 +3,7 @@
 Regenerates the console screenshots shown on capgo.app ([Cap-go/website](https://github.com/Cap-go/website), `apps/web/public/landing-demos/`).
 
 ```bash
-bun run supabase:start
+bun run db:up -- --auth && bun run db:provision && bun run backend:workers   # keep running
 bun run serve:worktree        # keep running; note the port if it is not 5173
 WEBSITE_DIR=../website BASE_URL=http://localhost:5173 bun run screenshots:marketing
 ```

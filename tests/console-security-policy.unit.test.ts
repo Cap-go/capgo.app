@@ -68,7 +68,6 @@ describe('console content security policy', () => {
   it.each([
     ['prod', 'https://plugin.eu.capgo.app'],
     ['preprod', 'https://plugin.preprod.capgo.app'],
-    ['development', 'https://plugin.dev.capgo.app'],
     ['local', 'http://localhost:8788'],
   ] as const)('allows only the configured %s policy gateway origin', (environment, origin) => {
     vi.stubEnv('PLUGIN_REGION_TARGETS', configs.plugin_region_targets[environment])

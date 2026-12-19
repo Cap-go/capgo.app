@@ -20,8 +20,6 @@ interface Env {
   API_SELF?: { fetch: (input: string, init?: RequestInit) => Promise<Response> }
   // The object sees the Worker's bindings: without its own binding the
   // environment no longer runs a dispatcher, so an alarm armed earlier stops.
-  // Only environments that own their database bind it: alpha uses the prod
-  // database, so a dispatcher there would run prod queues on alpha code.
   QUEUE_DISPATCHER?: unknown
   // Queue Durable Objects (queue_do.ts): every pgmq queue wakeup runs there.
   QUEUE_CONSUMER?: DurableObjectNamespace

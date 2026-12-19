@@ -38,10 +38,10 @@ function repository() {
   return { root, source, git, commit, sha }
 }
 const evidence = (sha: string, tag = 'capgo-1.0.0', runId = '10', attempt = 1): Evidence => ({ sha, tag, runId, attempt })
-function ready(sha: string, environment: 'stable' | 'alpha' = 'stable'): DeploymentState {
-  const state = emptyState(environment)
-  for (const key of keysForEnvironment(environment))
-    state.entries[key] = { success: evidence(sha, environment === 'alpha' ? 'capgo-1.0.0-alpha.1' : 'capgo-1.0.0'), pending: null }
+function ready(sha: string): DeploymentState {
+  const state = emptyState('stable')
+  for (const key of keysForEnvironment('stable'))
+    state.entries[key] = { success: evidence(sha), pending: null }
   return state
 }
 function job(name: string, steps: string[], conclusion = 'success'): DeploymentJob {
@@ -85,15 +85,13 @@ describe('cumulative deployment scope with real git history', () => {
     expect(resolveDeployScopeFromGit(head, pending, repo.git).scope.plugins).toBe(true)
   })
 
-  it('keeps stable and alpha baselines separate and GoTrue folder-only', () => {
+  it('keeps GoTrue folder-only', () => {
     const repo = repository()
     const head = repo.commit('cloudflare_workers/api/index.ts', 'api')
     expect(resolveDeployScopeFromGit(head, ready(repo.sha), repo.git).scope.gotrue).toBe(false)
-    expect(resolveDeployScopeFromGit(head, ready(head, 'alpha'), repo.git).scope.api).toBe(false)
     expect(resolveDeployScopeFromGit(head, ready(repo.sha), repo.git).scope.api).toBe(true)
     const auth = repo.commit('cloudflare_workers/gotrue/index.ts', 'auth')
     expect(resolveDeployScopeFromGit(auth, ready(head), repo.git).scope.gotrue).toBe(true)
-    expect(resolveDeployScopeFromGit(auth, ready(head, 'alpha'), repo.git).scope.gotrue).toBe(false)
   })
 
   it.each([
@@ -159,16 +157,14 @@ describe('operation evidence and attempt identity', () => {
     expect(completedDeploymentKeys([apiJob()], 'stable')).toEqual(['api'])
   })
 
-  it('requires production API retirement while accepting the alpha publish without that production-only step', () => {
+  it('requires production API retirement', () => {
     const publishOnly = job('deploy_api', ['Deploy CF Worker API'])
 
     expect(completedDeploymentKeys([publishOnly], 'stable')).toEqual([])
-    expect(completedDeploymentKeys([publishOnly], 'alpha')).toEqual(['api'])
   })
 
-  it('records Supabase once the migrations succeeded, in stable and alpha', () => {
+  it('records Supabase once the migrations succeeded', () => {
     expect(completedDeploymentKeys([supabaseJob()], 'stable')).toEqual(['supabase'])
-    expect(completedDeploymentKeys([supabaseJob()], 'alpha')).toEqual(['supabase'])
     const failedMigrations = supabaseJob()
     failedMigrations.steps[0].conclusion = 'failure'
     expect(completedDeploymentKeys([failedMigrations], 'stable')).toEqual([])
@@ -195,17 +191,14 @@ describe('operation evidence and attempt identity', () => {
     }
   })
 
-  it('uses nine real stable plugin destinations and one independent alpha destination', () => {
+  it('uses nine real stable plugin destinations', () => {
     expect(pluginMatrix('stable').include.map(item => item.region)).toEqual(['eu', 'as', 'us', 'sa', 'oc', 'af', 'me', 'hk', 'jp'])
-    expect(pluginMatrix('alpha').include).toEqual([{ region: 'alpha', region_label: 'alpha', cf_target: 'plugin' }])
     expect(pluginMatrix('stable').include.find(item => item.region === 'us')?.cf_target).toBe('plugin_na')
   })
 
-  it('captures partial matrix successes and models alpha as its single actual destination', () => {
+  it('captures partial matrix successes', () => {
     const jobs = [job('Deploy CF Worker Plugin (Europe (EU))', ['Deploy CF Worker Plugin']), job('Deploy CF Worker Plugin (Asia (AS))', [])]
     expect(completedDeploymentKeys(jobs, 'stable')).toEqual(['plugins_eu'])
-    expect(completedDeploymentKeys(jobs, 'alpha')).toEqual([])
-    expect(completedDeploymentKeys([job('Deploy CF Worker Plugin (alpha)', ['Deploy CF Worker Plugin'])], 'alpha')).toEqual(['plugins_alpha'])
   })
 
   it('accepts an old-created ALL rerun resolving a newer source target without ordering by run ID', () => {
@@ -249,7 +242,6 @@ describe('durable manifest CAS in a local bare remote', () => {
     writeState(snapshot, next, repo.git)
     expect(() => writeState(snapshot, pending, repo.git)).toThrow()
     expect(readState('stable', repo.git).state.entries.files).toEqual(pending.entries.files)
-    expect(readState('alpha', repo.git).oid).toBeNull()
   })
 
   it('runs begin/completion with the resolved retry identity instead of the original event SHA', () => {
@@ -301,6 +293,7 @@ describe('durable manifest CAS in a local bare remote', () => {
   it('rejects damaged manifests, wrong environments and moved evidence tags', () => {
     expect(() => stateSchema.parse({ version: 2, environment: 'stable', entries: {} })).toThrow()
     expect(() => stateSchema.parse({ version: 1, environment: 'alpha', entries: ready('1'.repeat(40)).entries })).toThrow()
+    expect(() => stateSchema.parse({ version: 1, environment: 'stable', entries: { plugins_alpha: { success: null, pending: null } } })).toThrow()
     const repo = repository()
     expect(() => validateStateTargets(ready('a'.repeat(40)), repo.git)).toThrow('tag/SHA mismatch')
     const blob = repo.git(['hash-object', '-w', '--stdin'], 'not JSON')
@@ -342,7 +335,6 @@ describe('bounded validated historical bootstrap', () => {
     const repo = repository()
     const api: ActionsApi = () => ({ total_count: 1, workflow_runs: [historyRun(10, repo.sha, 'capgo-1.0.0', 2)] })
     expect(bootstrapState('stable', 'example/project', '11', api, repo.git).entries).toEqual({})
-    expect(bootstrapState('alpha', 'example/project', '11', () => ({ total_count: 0, workflow_runs: [] }), repo.git).entries).toEqual({})
     expect(() => bootstrapState('stable', 'example/project', '11', () => ({ workflow_runs: 'damaged' }), repo.git)).toThrow()
   })
 

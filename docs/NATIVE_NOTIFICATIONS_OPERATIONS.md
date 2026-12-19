@@ -15,7 +15,6 @@ bun run deploy:cloudflare:notifications:queues
 To create only one environment:
 
 ```bash
-bun scripts/ensure-native-notification-queues.ts alpha
 bun scripts/ensure-native-notification-queues.ts preprod
 bun scripts/ensure-native-notification-queues.ts prod
 ```

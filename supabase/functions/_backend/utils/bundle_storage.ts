@@ -5,7 +5,7 @@ import { assertServedEtag, s3 } from './s3.ts'
 import { getEnv } from './utils.ts'
 
 // Server-side object access for bundle upload sessions. On Cloudflare Workers where
-// ATTACHMENT_BUCKET is bound (prod/preprod/alpha), stat/put/remove use the direct R2
+// ATTACHMENT_BUCKET is bound (prod/preprod), stat/put/remove use the direct R2
 // binding instead of external S3 HTTPS fetches. Local/selfhost/S3-only deployments
 // without ATTACHMENT_BUCKET fall back to the S3 API. When the S3 endpoint is Supabase
 // Storage's S3 gateway (local stacks), the Supabase runtime uses the Storage REST API

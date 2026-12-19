@@ -8,7 +8,6 @@ export const PLUGIN_ROUTE_HOSTS: readonly string[] = [
   'plugin.af.capgo.app',
   'plugin.as.capgo.app',
   'plugin.capgo.app',
-  'plugin.dev.capgo.app',
   'plugin.eu.capgo.app',
   'plugin.hk.capgo.app',
   'plugin.jp.capgo.app',

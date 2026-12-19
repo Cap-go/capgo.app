@@ -1,7 +1,7 @@
 BEGIN;
 
 
-SELECT plan(15);
+SELECT plan(18);
 
 CREATE OR REPLACE FUNCTION my_tests() RETURNS SETOF TEXT AS $$
 DECLARE
@@ -237,6 +237,42 @@ RETURN NEXT IS (
     (SELECT COUNT(*) FROM app_versions WHERE name = 'unknown' AND app_id = test_app_id) > 0,
     true,
     'unknown version should never be hard-deleted'
+);
+
+-- Tests 16-18: one run soft-deletes at most 100 bundles per app (300 in
+-- total), oldest first; later runs (every 10 minutes) take the rest.
+INSERT INTO app_versions (app_id, name, storage_provider, created_at)
+SELECT test_app_id, '0.0.cap-' || i, 'r2', '2000-01-01 00:00:00'::timestamp + make_interval(secs => i)
+FROM generate_series(1, 305) AS i;
+
+PERFORM update_app_versions_retention();
+
+RETURN NEXT IS (
+    (SELECT count(*)::int FROM app_versions WHERE app_id = test_app_id AND name LIKE '0.0.cap-%' AND deleted),
+    100,
+    'One retention run soft-deletes at most 100 bundles of one app'
+);
+
+RETURN NEXT IS (
+    (
+        SELECT count(*)::int
+        FROM app_versions
+        WHERE app_id = test_app_id
+          AND name LIKE '0.0.cap-%'
+          AND deleted = (substring(name FROM 9)::int <= 100)
+    ),
+    305,
+    'Retention soft-deletes the oldest bundles first'
+);
+
+PERFORM update_app_versions_retention();
+PERFORM update_app_versions_retention();
+PERFORM update_app_versions_retention();
+
+RETURN NEXT IS (
+    (SELECT count(*)::int FROM app_versions WHERE app_id = test_app_id AND name LIKE '0.0.cap-%' AND deleted),
+    305,
+    'Later retention runs soft-delete the remaining bundles'
 );
 
 END;

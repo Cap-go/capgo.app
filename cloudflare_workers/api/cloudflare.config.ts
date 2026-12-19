@@ -28,15 +28,11 @@ function consoleEvents(worker: string) {
  * Durable Objects of the worker itself, plus the QueueDispatcher and the binding it calls the
  * triggers through. Without the dispatcher nothing claims queue wakeups from the outbox.
  */
-function selfBindings(worker: string, dispatcher = true) {
+function selfBindings(worker: string) {
   return {
     ...consoleEvents(worker),
-    ...(dispatcher
-      ? {
-          QUEUE_DISPATCHER: bindings.durableObject({ worker, exportName: 'QueueDispatcher' }),
-          API_SELF: bindings.worker({ worker }),
-        }
-      : {}),
+    QUEUE_DISPATCHER: bindings.durableObject({ worker, exportName: 'QueueDispatcher' }),
+    API_SELF: bindings.worker({ worker }),
     QUEUE_CONSUMER: bindings.durableObject({ worker, exportName: 'QueueConsumer' }),
     QUEUE_MESSAGE: bindings.durableObject({ worker, exportName: 'QueueMessage' }),
   }
@@ -61,7 +57,7 @@ function posthogQueue(environment: string) {
 }
 
 /** What every API Worker running on Cloudflare has, whatever its environment. */
-function cloud(environment: 'prod' | 'preprod' | 'alpha') {
+function cloud(environment: 'prod' | 'preprod') {
   return {
     triggers: [
       everyMinute,
@@ -69,9 +65,7 @@ function cloud(environment: 'prod' | 'preprod' | 'alpha') {
       consume(`capgo-posthog-events-${environment}`),
     ],
     env: {
-      // No QUEUE_DISPATCHER on alpha: it uses the prod database (HYPERDRIVE_CAPGO_DIRECT_EU),
-      // so a dispatcher there would claim prod queue wakeups and run them on alpha code.
-      ...selfBindings(`capgo_api-${environment}`, environment !== 'alpha'),
+      ...selfBindings(`capgo_api-${environment}`),
       ...datasets(API_DATASETS, environment === 'prod' ? '' : `_${environment}`),
       ...pluginStores(environment),
       ...posthogQueue(environment),
@@ -87,7 +81,6 @@ function cloud(environment: 'prod' | 'preprod' | 'alpha') {
 
 const prod = cloud('prod')
 const preprod = cloud('preprod')
-const alpha = cloud('alpha')
 
 export const modes = {
   prod: {
@@ -122,18 +115,6 @@ export const modes = {
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('preprod'),
     },
   },
-  alpha: {
-    ...base,
-    name: 'capgo_api-alpha',
-    observability: { enabled: true, issues: { enabled: true } },
-    domains: ['api.dev.capgo.app', 'api.dev.usecapgo.com'],
-    triggers: alpha.triggers,
-    env: {
-      ...alpha.env,
-      HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),
-      HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU: hyperdrive('readEu'),
-    },
-  },
   local: {
     ...base,
     name: 'capgo_api-local',
@@ -146,6 +127,8 @@ export const modes = {
       // Same routing as prod, see there.
       QUEUE_DO_ROUTING: bindings.text('on'),
       AI: bindings.ai({}),
+      // The local GoTrue Worker (scripts/local-gotrue-worker.ts), started next to this one.
+      GOTRUE: bindings.worker({ worker: 'capgo_gotrue-local' }),
     },
   },
   // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.

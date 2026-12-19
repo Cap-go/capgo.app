@@ -389,7 +389,7 @@ share rather than sampling an entire app as one device.
 
 Both the `PLUGIN_STATE` KV namespace and the `PLUGIN_STATE_POINTERS` R2 bucket
 must match between API and plugin workers in each environment. The pointer
-buckets are provisioned and bound for production, preproduction, and alpha;
+buckets are provisioned and bound for production and preproduction;
 local workers share a local pointer bucket. Provisioning those bindings does
 not enable reads or sync. Rollout remains off until the controls above are
 explicitly enabled. The sync endpoint requires the existing internal API secret.
@@ -716,7 +716,7 @@ serializes this check with claims; an already claimed or source-deferred job kee
 its durable barrier and cannot absorb a newer repair request. Archived exact-key
 restoration still runs when a fresh full job is reused.
 
-The API worker's prod and alpha environments reuse the existing
+The API worker's prod environment reuses the existing
 `HYPERDRIVE_CAPGO_READ_EU` resource used by plugin workers, under the dedicated
 `HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU` binding. This leaves unrelated API
 read helpers on their existing routes. Preprod has no EU
@@ -765,7 +765,7 @@ bun run check:plugin-worker-size
 Start this worktree's local services and enable strict KV reads:
 
 ```sh
-bun run supabase:start
+bun run db:up -- --auth && bun run db:provision
 PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=true \
   ./scripts/start-cloudflare-workers.sh
 ```
@@ -773,9 +773,9 @@ PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=tru
 In another terminal:
 
 ```sh
-bun run supabase:with-env -- bun run test:cloudflare:plugin:kv
+bun run db:with-env -- bun run test:cloudflare:plugin:kv
 PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
-  bun run supabase:with-env -- bun scripts/benchmark-plugin-state.ts
+  bun run db:with-env -- bun scripts/benchmark-plugin-state.ts
 ```
 
 The existing plugin suite runs against both modes in separate CI jobs. The KV

@@ -132,23 +132,6 @@ export const modes = {
       HYPERDRIVE_CAPGO_READ_EU: hyperdrive('preprod'),
     },
   },
-  alpha: {
-    ...base,
-    name: 'capgo_plugin-alpha',
-    observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
-    placement: EU_PLACEMENT,
-    domains: ['plugin.dev.capgo.app'],
-    exports: regionStateDoExports,
-    env: {
-      ...datasets(PLUGIN_DATASETS, '_alpha'),
-      ...pluginStores('alpha'),
-      ...storeAppsDatabase,
-      ...regionStateDoBinding('capgo_plugin-alpha'),
-      ENV_NAME: bindings.text('capgo_plugin-alpha'),
-      PLUGIN_FILE_DOWNLOAD_BASE_URL: bindings.text('https://plugin.dev.capgo.app/files/read/attachments/'),
-      HYPERDRIVE_CAPGO_READ_EU: hyperdrive('readEu'),
-    },
-  },
   // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.
   // ENV_NAME carries the EU region: plugin reads need a replica binding of that region,
   // which the generated config provides (HYPERDRIVE_CAPGO_READ_EU as {connectionString}).

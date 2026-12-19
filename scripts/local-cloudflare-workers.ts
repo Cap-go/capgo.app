@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { parse } from 'dotenv'
 import { z } from 'zod'
 import { localCompatibilityDate, readRelocatableConfig, ROOT, writeWranglerConfig } from './lib/cloudflare-config.ts'
+import { LOCAL_GOTRUE_WORKER } from './lib/local-gotrue.ts'
 import { LOCAL_URL_HEADER, LOCAL_WORKER_HEADER } from './local-cloudflare-proxy-headers.ts'
 
 // Bun-only APIs, typed here: the unit test compiles this file with the
@@ -44,6 +45,14 @@ export function localAttachmentBucket(config: Pick<WranglerConfig, 'r2_buckets'>
   if (!bucket)
     throw new Error('The local mode of the files worker has no ATTACHMENT_BUCKET binding')
   return bucket.bucket_name
+}
+
+/** .dev.vars of the local GoTrue Worker (scripts/local-gotrue-worker.ts): the local stack's GoTrue. */
+export function localGoTrueVars(runtimeEnv: Record<string, string>): string {
+  const supabaseUrl = runtimeEnv.SUPABASE_URL?.replace(/\/+$/, '')
+  if (!supabaseUrl)
+    throw new Error('The Cloudflare env file has no SUPABASE_URL: the local GoTrue Worker cannot reach GoTrue')
+  return `GOTRUE_LOCAL_URL=${supabaseUrl}/auth/v1\n`
 }
 
 export function forwardLocalWorkerRequest(request: Request, target: 'plugin' | 'files' | 's3', apiPort: number) {
@@ -129,6 +138,13 @@ export async function runLocalCloudflareWorkers(options: LocalWorkerOptions) {
       if (kind === 'files')
         attachmentBucket = localAttachmentBucket(config)
     }
+    const goTrueConfig = writeWranglerConfig(join(temporary, 'gotrue'), {
+      name: LOCAL_GOTRUE_WORKER,
+      main: join(ROOT, 'scripts/local-gotrue-worker.ts'),
+      compatibility_date: compatibilityDate,
+    })
+    writePrivate(join(dirname(goTrueConfig), '.dev.vars'), localGoTrueVars(parse(runtimeEnv)))
+    configPaths.push(goTrueConfig)
     // A signal received while the configs loaded found no child to stop.
     if (stopping)
       return

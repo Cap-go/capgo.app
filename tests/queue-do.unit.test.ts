@@ -212,9 +212,9 @@ describe('queue Durable Object config', () => {
     }
   })
 
-  it('runs no queue dispatcher in alpha: it shares the prod database, so it would run prod queues on alpha code', async () => {
-    const { alpha } = await readWorkerConfigs('api')
-    expect(alpha?.durable_objects?.bindings?.map(binding => binding.name)).not.toContain('QUEUE_DISPATCHER')
+  it('defines no alpha environment in any deployed Worker', async () => {
+    for (const worker of ['api', 'files', 'plugin', 'translation', 'console'] as const)
+      expect(Object.keys(await readWorkerConfigs(worker)), worker).not.toContain('alpha')
   })
 
   it('routes the cache purge and plugin state sync wakeups to the API worker in prod, preprod, and local (leaving selfhost unchanged)', async () => {
