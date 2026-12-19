@@ -11,20 +11,38 @@ AS $$
 DECLARE
   v_slot integer;
   v_due timestamptz;
+  v_writer text;
   v_finished timestamptz;
   v_next_daily timestamptz;
 BEGIN
   -- One durable cursor, even when the scheduler coalesces missed minutes
   -- or discards its catch-up window. A failed update rolls back the cursor.
-  SELECT (payload->>'slot')::integer, (payload->>'due_at')::timestamptz
-  INTO v_slot, v_due
+  SELECT (payload->>'slot')::integer, (payload->>'due_at')::timestamptz, payload->>'writer_xid'
+  INTO v_slot, v_due, v_writer
   FROM public.cron_tasks
   WHERE name = 'version_retention' AND enabled
     AND target = 'public.update_app_versions_retention_slot()'
   FOR UPDATE;
 
-  IF v_slot IS NULL OR v_slot NOT BETWEEN 0 AND 11 OR v_due IS NULL
-     OR v_due > pg_catalog.clock_timestamp() THEN
+  IF v_slot IS NULL OR v_slot NOT BETWEEN 0 AND 11 OR v_due IS NULL THEN
+    RETURN;
+  END IF;
+
+  -- Other tasks can keep the scheduler transaction open indefinitely.
+  -- Start the cooldown only once a different transaction sees its commit.
+  IF v_writer IS NOT NULL THEN
+    IF v_writer <> pg_catalog.pg_current_xact_id()::text THEN
+      UPDATE public.cron_tasks
+      SET payload = pg_catalog.jsonb_build_object(
+        'slot', v_slot,
+        'due_at', GREATEST(v_due, pg_catalog.clock_timestamp() + interval '5 minutes')
+      )
+      WHERE name = 'version_retention';
+    END IF;
+    RETURN;
+  END IF;
+
+  IF v_due > pg_catalog.clock_timestamp() THEN
     RETURN;
   END IF;
 
@@ -51,8 +69,8 @@ BEGIN
   UPDATE public.cron_tasks
   SET payload = pg_catalog.jsonb_build_object(
     'slot', (v_slot + 1) % 12,
-    'due_at', CASE WHEN v_slot = 11 THEN GREATEST(v_next_daily, v_finished + interval '5 minutes')
-                   ELSE v_finished + interval '5 minutes' END
+    'writer_xid', pg_catalog.pg_current_xact_id()::text,
+    'due_at', CASE WHEN v_slot = 11 THEN v_next_daily ELSE v_finished END
   )
   WHERE name = 'version_retention';
 END;

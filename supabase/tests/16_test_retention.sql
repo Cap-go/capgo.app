@@ -1,7 +1,7 @@
 BEGIN;
 
 
-SELECT plan(21);
+SELECT plan(23);
 
 CREATE OR REPLACE FUNCTION my_tests() RETURNS SETOF TEXT AS $$
 DECLARE
@@ -262,15 +262,26 @@ RETURN NEXT IS ((SELECT (payload->>'slot')::integer FROM public.cron_tasks WHERE
 PERFORM public.update_app_versions_retention_slot();
 RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
                 false, 'An immediate catch-up tick cannot release a second group');
+RETURN NEXT IS ((SELECT payload->>'writer_xid' FROM public.cron_tasks WHERE name = 'version_retention'),
+                pg_current_xact_id()::text, 'Same transaction cannot start the cooldown');
+-- Model the first tick observing a different, committed writer, even if
+-- its scheduler transaction stayed open past the original five minutes.
+UPDATE public.cron_tasks SET payload = jsonb_build_object(
+    'slot', slot_id, 'writer_xid', '1', 'due_at', clock_timestamp() - interval '20 minutes')
+WHERE name = 'version_retention';
 slot_started_at := clock_timestamp();
+PERFORM public.update_app_versions_retention_slot();
+RETURN NEXT OK ((SELECT (payload->>'due_at')::timestamptz >= slot_started_at + interval '5 minutes'
+                        AND NOT (payload ? 'writer_xid')
+                 FROM public.cron_tasks WHERE name = 'version_retention'),
+                'A delayed commit starts a fresh cooldown on observation');
+RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
+                false, 'Observing a committed group cannot release the next one');
 UPDATE public.cron_tasks SET payload = jsonb_build_object('slot', slot_id, 'due_at', slot_started_at)
 WHERE name = 'version_retention';
 PERFORM public.update_app_versions_retention_slot();
 RETURN NEXT IS ((SELECT deleted FROM public.app_versions WHERE id = version_id_old),
                 true, 'The assigned slot expires the old version once due');
-RETURN NEXT OK ((SELECT (payload->>'due_at')::timestamptz >= slot_started_at + interval '5 minutes'
-                 FROM public.cron_tasks WHERE name = 'version_retention'),
-                'Next slot waits five minutes from actual completion');
 
 END;
 $$ LANGUAGE plpgsql;
