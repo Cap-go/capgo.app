@@ -164,7 +164,7 @@ describe.each(['new', 'existing'] as const)('%s-account invitation delivery with
       expect(jobs[0]!.count).toBe('1')
       expect((await fixture.sync()).status).toBe(200)
       expect(bentoEvents.filter(event => event.type === '$update_fields' && event.email === fixture.email).at(-1)?.fields)
-        .toEqual({ capgo_open_invites: '' })
+        .toEqual({ capgo_open_invites: 'none' })
     }
     finally {
       await fixture.cleanup()
@@ -210,7 +210,7 @@ describe.each(['new', 'existing'] as const)('%s-account invitation delivery with
       expect((await sending).status).toBe(200)
       expect((await fixture.sync()).status).toBe(200)
       expect(bentoEvents.filter(event => event.type === '$update_fields' && event.email === fixture.email).at(-1)?.fields)
-        .toEqual({ capgo_open_invites: '' })
+        .toEqual({ capgo_open_invites: 'none' })
     }
     finally {
       releaseBento()
@@ -308,7 +308,7 @@ it('clears the original Bento subscriber after an account email changes and the 
     expect(jobs[0]!.count).toBe('1')
     expect((await fixture.sync()).status).toBe(200)
     expect(bentoEvents.filter(event => event.type === '$update_fields' && event.email === fixture.email).at(-1)?.fields)
-      .toEqual({ capgo_open_invites: '' })
+      .toEqual({ capgo_open_invites: 'none' })
   }
   finally {
     await fixture.cleanup()

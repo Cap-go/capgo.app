@@ -208,6 +208,19 @@ function acceptedBentoCommandResult(result: unknown, expectedResults: number) {
   return (result as { results?: unknown }).results === expectedResults
 }
 
+// Bento silently ignores a field update whose value is an empty string: the
+// old value stays. Never send "" to clear a field; write this placeholder and
+// make every Bento check treat it as empty.
+export const BENTO_EMPTY_FIELD_VALUE = 'none'
+
+function bentoFieldValue(value: unknown): unknown {
+  return typeof value === 'string' && value.trim() === '' ? BENTO_EMPTY_FIELD_VALUE : value
+}
+
+function bentoFields(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, bentoFieldValue(value)]))
+}
+
 export interface BentoBatchEvent {
   data?: Record<string, unknown>
   event: string
@@ -253,7 +266,7 @@ export async function trackBentoEvents(
         type: item.event,
         email,
         ...(item.data ? { details: item.data } : {}),
-        ...(item.fields ? { fields: item.fields } : {}),
+        ...(item.fields ? { fields: bentoFields(item.fields) } : {}),
       })),
     }
     const res = await bentoFetch(c, 'batch/events', siteUuid, payload, signal)
