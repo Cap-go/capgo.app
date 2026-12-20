@@ -1,15 +1,19 @@
 import type { Database } from '../../utils/supabase.types.ts'
 import type { CreateDemoApp } from './demo.ts'
 import type { CreateApp } from './post.ts'
+import type { SaveStoreListingsBody } from './store_listing_lookup.ts'
 import type { FetchStoreMetadataBody } from './store_metadata.ts'
-import { getBodyOrQuery, honoFactory, useCors } from '../../utils/hono.ts'
+import { getBodyOrQuery, honoFactory, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
 import { deleteApp } from './delete.ts'
 import { createDemoApp } from './demo.ts'
 import { enableAppOnboarding, getBuilderOnboardingAccess } from './enable_onboarding.ts'
 import { get, getAll } from './get.ts'
+import { deleteOtaKeyVault, getOtaKeyVault, putOtaKeyVault } from './ota_key_vault.ts'
 import { post } from './post.ts'
+import { prewarm } from './prewarm.ts'
 import { put } from './put.ts'
+import { getStoreListings, saveStoreListings } from './store_listing_lookup.ts'
 import { fetchStoreMetadata } from './store_metadata.ts'
 
 export const app = honoFactory.createApp()
@@ -49,9 +53,22 @@ app.post('/:id/onboarding/builder', middlewareAuth({ preferApiKey: true }), c =>
 app.post('/:id/onboarding/ota', middlewareAuth({ preferApiKey: true }), c => enableAppOnboarding(c, c.req.param('id'), 'ota'))
 app.get('/:id/onboarding/builder', middlewareAuth({ preferApiKey: true }), c => getBuilderOnboardingAccess(c, c.req.param('id')))
 
+app.get('/:id/store-listings', middlewareAuth({ preferApiKey: true }), c => getStoreListings(c, c.req.param('id')))
+app.post('/:id/store-listings', middlewareAuth({ preferApiKey: true }), async (c) => {
+  const body = await getBodyOrQuery<SaveStoreListingsBody>(c)
+  return saveStoreListings(c, c.req.param('id'), body)
+})
+
+app.post('/:id/prewarm', middlewareKey(), c => prewarm(c, c.req.param('id')))
+
+// Optional customer-encrypted OTA private key (beta). Capgo stores ciphertext only. See ota_key_vault.ts.
+app.get('/:id/ota-key-vault', middlewareAuth({ preferApiKey: true }), c => getOtaKeyVault(c, c.req.param('id')))
+app.put('/:id/ota-key-vault', middlewareAuth({ preferApiKey: true }), c => putOtaKeyVault(c, c.req.param('id')))
+app.delete('/:id/ota-key-vault', middlewareAuth({ preferApiKey: true }), c => deleteOtaKeyVault(c, c.req.param('id')))
+
 app.put('/:id', middlewareAuth({ preferApiKey: true }), async (c) => {
   const id = c.req.param('id')
-  const body = await getBodyOrQuery<{
+  interface PutAppBody {
     name?: string
     icon?: string
     retention?: number
@@ -68,7 +85,25 @@ app.put('/:id', middlewareAuth({ preferApiKey: true }), async (c) => {
     ios_store_url?: string | null
     android_store_url?: string | null
     onboarding?: unknown
-  }>(c)
+  }
+  let fromQuery = false
+  let body: PutAppBody
+  try {
+    body = await c.req.json<PutAppBody>()
+  }
+  catch {
+    body = c.req.query() as unknown as PutAppBody
+    fromQuery = true
+  }
+  if (!body || Object.keys(body).length === 0) {
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
+  }
+  const rawRetention: unknown = body.retention
+  if (fromQuery && typeof rawRetention === 'string') {
+    const trimmedRetention = rawRetention.trim()
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmedRetention))
+      body.retention = Number(trimmedRetention)
+  }
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   const subkey = c.get('subkey') as Database['public']['Tables']['apikeys']['Row'] | undefined
   const keyToUse = subkey || apikey

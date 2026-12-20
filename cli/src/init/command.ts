@@ -7,7 +7,7 @@ import type { InitCodeDiff, InitEncryptionPhase, InitEncryptionSummary } from '.
 import type { PackageInstallState } from './updater'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path, { dirname, join } from 'node:path'
-import { chdir, cwd, env, exit, platform, stderr, stdin, stdout } from 'node:process'
+import process, { cwd, env, exit, platform, stderr, stdin, stdout } from 'node:process'
 import { canParse, format, increment, lessThan, parse } from '@std/semver'
 import open from 'open'
 import tmp from 'tmp'
@@ -38,7 +38,7 @@ import { copyToClipboard, revealInFinder } from '../support/clipboard'
 import { contactSupport } from '../support/contact-support'
 import { appendInternalLog, getInternalLogPath, startInternalLog } from '../support/internal-log'
 import { uploadSupportLogs } from '../support/support-upload'
-import { canPromptInteractively, consoleWebUrl, createCapgoClient, defaultApiHost, fetchOrganizations, findBuildCommandForProjectType, findMainFile, findMainFileForProjectType, findProjectRoot, findProjectType, findRoot, findSavedKeySilent, formatError, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getConfigForWrite, getLocalConfig, getNativeProjectResetAdvice, getOrganizationListWithPermission, getPackageScripts, getPMAndCommand, PACKNAME, projectIsMonorepo, resolveUserIdFromApiKey, setPMAndCommand, updateConfigbyKey, updateConfigUpdater, validateIosUpdaterSync } from '../utils'
+import { canPromptInteractively, consoleWebUrl, createCapgoClient, fetchOrganizations, findBuildCommandForProjectType, findMainFile, findMainFileForProjectType, findProjectRoot, findProjectType, findRoot, findSavedKeySilent, formatError, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getConfigForWrite, getLocalConfig, getNativeProjectResetAdvice, getOrganizationListWithPermission, getPackageScripts, getPMAndCommand, PACKNAME, projectIsMonorepo, resolveUserIdFromApiKey, setPMAndCommand, updateConfigbyKey, updateConfigUpdater, validateIosUpdaterSync } from '../utils'
 import { buildAppIdConflictSuggestions, isAppAlreadyExistsError } from './app-conflict'
 import { readBuilderOnlyInitAssignment, tryBuilderOnlyInit } from './builder-setup'
 import { loginInitInBrowser, shouldStartInitBrowserLogin } from './browser-login'
@@ -53,7 +53,7 @@ import { appendInitStreamingLine, clearInitStreamingOutput, INIT_CANCEL, pushIni
 import { createInitTelemetry, mergeInitProgressTelemetry, parseInitProgressTelemetry } from './telemetry'
 import { formatInitResumeMessage, initOnboardingSteps, renderInitOnboardingComplete, renderInitOnboardingFrame, renderInitOnboardingWelcome } from './ui'
 import { formatBundleUploadRunnerCommand, getBundleUploadFailureRecoveryOptions, mergeMonorepoRootUploadPaths, MONOREPO_ROOT_PATHS_NOTE } from './upload-recovery'
-import { CAPACITOR_SPLASH_SCREEN_PACKAGE, CAPGO_UPDATER_PACKAGE, getSplashScreenInstallState, getUpdaterInstallState } from './updater'
+import { CAPACITOR_SPLASH_SCREEN_PACKAGE, CAPGO_UPDATER_PACKAGE, getSplashScreenInstallState, getUpdaterInstallState, getUpdaterVersionForCapacitorMajor, LATEST_CAPACITOR_MAJOR } from './updater'
 
 interface SuperOptions extends Options {
   analytics?: boolean
@@ -284,11 +284,11 @@ export function getNativePlatformAvailability(config?: CapacitorConfigSnapshot, 
 async function withTemporaryCwd<T>(targetDir: string, action: () => Promise<T>): Promise<T> {
   const previousCwd = cwd()
   try {
-    chdir(targetDir)
+    process.chdir(targetDir)
     return await action()
   }
   finally {
-    chdir(previousCwd)
+    process.chdir(previousCwd)
   }
 }
 
@@ -721,7 +721,7 @@ async function runInitContactSupport(failureText: string, supportPlatform?: Plat
         return null
       const spinner = pSpinner()
       spinner.start('Uploading your logs to Capgo support…')
-      const r = await uploadSupportLogs({ apiHost: globalApiHost ?? defaultApiHost, apikey: key, appId: globalAppId, platform: supportPlatform, gzPath })
+      const r = await uploadSupportLogs({ apiHost: globalApiHost, apikey: key, appId: globalAppId, platform: supportPlatform, gzPath })
       spinner.stop(r ? 'Logs uploaded.' : 'Logs upload unavailable — falling back to attaching the file.')
       return r
     },
@@ -1856,7 +1856,7 @@ async function warnIfNotInCapacitorRoot() {
     }
 
     if (choice === 'switch') {
-      chdir(nearest.dir)
+      process.chdir(nearest.dir)
       pLog.info(`Switched to ${nearest.dir}`)
       return
     }
@@ -1889,10 +1889,14 @@ async function markStep(orgId: string, apikey: string, step: string, appId: stri
 /**
  * Save the app ID to the CapacitorUpdater plugin config.
  */
-async function saveAppIdToCapacitorConfig(appId: string) {
+async function saveAppIdToCapacitorConfig(appId: string, projectDir?: string) {
   try {
-    await updateConfigUpdater({ appId })
-    pLog.info(`💾 Saved new app ID "${appId}" to CapacitorUpdater config`)
+    const write = () => updateConfigUpdater({ appId })
+    if (projectDir)
+      await withTemporaryCwd(getInitConfigLoadDir(projectDir), write)
+    else
+      await write()
+    pLog.info(`💾 Saved "${appId}" to plugins.CapacitorUpdater.appId. Native bundle ID was not changed.`)
   }
   catch (err) {
     pLog.warn(`⚠️  Could not save app ID to capacitor config: ${err}`)
@@ -2105,9 +2109,10 @@ async function ensureCapacitorProjectReady(
   apikey: string,
   appId: string,
   pendingApp?: PendingOnboardingApp,
+  projectDir = cwd(),
 ) {
-  const nearestConfig = findNearestCapacitorConfig(cwd())
-  if (nearestConfig?.dir === cwd()) {
+  const nearestConfig = findNearestCapacitorConfig(projectDir)
+  if (nearestConfig?.dir === projectDir) {
     return
   }
 
@@ -2133,7 +2138,7 @@ async function ensureCapacitorProjectReady(
       const spinner = pSpinner()
       spinner.start(`Running: ${pm.runner} cap init "${appName}" "${appId}"`)
       try {
-        const initResult = runPackageRunnerSync(pm.runner, ['cap', 'init', appName, appId], { stdio: 'pipe' as const })
+        const initResult = runPackageRunnerSync(pm.runner, ['cap', 'init', appName, appId], { cwd: projectDir, stdio: 'pipe' as const })
         if (initResult.error)
           throw initResult.error
         if (initResult.status !== 0) {
@@ -2142,7 +2147,7 @@ async function ensureCapacitorProjectReady(
           throw new Error(stderr || stdout || `cap init exited with code ${initResult.status}`)
         }
         spinner.stop('Capacitor init done ✅')
-        await saveAppIdToCapacitorConfig(appId)
+        await saveAppIdToCapacitorConfig(appId, projectDir)
         return
       }
       catch (error) {
@@ -2435,6 +2440,7 @@ async function resolveExistingAppConflict(
   apikey: string,
   appId: string,
   options: SuperOptions,
+  projectDir?: string,
 ): Promise<ExistingAppConflictResolution> {
   const existingApp: ExistingOrganizationApp | null = await findAppInOrganization(apikey, organization.gid, appId, {
     apiHost: options.apiHost,
@@ -2456,7 +2462,7 @@ async function resolveExistingAppConflict(
     if (existingApp.need_onboarding)
       await completeExistingAppPendingOnboarding(client, organization, appId, apikey, options)
 
-    await saveAppIdToCapacitorConfig(appId)
+    await saveAppIdToCapacitorConfig(appId, projectDir)
     return 'use-existing'
   }
 
@@ -2496,24 +2502,29 @@ async function askForReplacementAppId(
   const existingResults = await checkAppIdsExist(apikey, rawSuggestions, hostOptions)
   const suggestions = rawSuggestions.filter((_, idx) => !existingResults[idx].exists).slice(0, 4)
 
+  pLog.info(`Capgo app ID "${baseAppId}" is already used.`)
+  pLog.info('Your native bundle ID stays the same. Nothing is written until you pick an option.')
+  pLog.info('The new ID is saved only in plugins.CapacitorUpdater.appId.')
+
   if (suggestions.length === 0) {
-    pLog.warn('No available suggestions found. Please enter a custom app ID.')
-    return askForAppId('Enter your custom app ID (e.g., com.example.myapp):')
+    pLog.warn('No available suggestions found.')
+    return askForAppId('Enter a Capgo app ID (e.g., com.example.myapp). This does not change your native bundle ID:')
   }
 
-  pLog.info('💡 Here are some available suggestions:')
+  pLog.info('Available Capgo app IDs:')
   suggestions.forEach((suggestion, idx) => {
     pLog.info(`   ${idx + 1}. ${suggestion}`)
   })
 
   const choice = await pSelect({
-    message: 'What would you like to do?',
+    message: 'Which Capgo app ID should we register? Native bundle ID stays unchanged.',
     options: [
       ...suggestions.map((suggestion, idx) => ({
         value: `suggest-${idx}`,
-        label: `Use ${suggestion}`,
+        label: suggestion,
+        hint: 'Capgo only. Native bundle ID stays the same.',
       })),
-      { value: 'custom', label: 'Enter a custom app ID' },
+      { value: 'custom', label: 'Enter a Capgo app ID' },
       { value: 'cancel', label: 'Exit onboarding' },
     ],
   })
@@ -2527,13 +2538,13 @@ async function askForReplacementAppId(
   }
 
   if (choice === 'custom')
-    return askForAppId('Enter your custom app ID (e.g., com.example.myapp):')
+    return askForAppId('Enter a Capgo app ID (e.g., com.example.myapp). This does not change your native bundle ID:')
 
   const suggestionIndex = Number.parseInt((choice as string).replace('suggest-', ''), 10)
   return suggestions[suggestionIndex]
 }
 
-async function addAppStep(organization: Organization, apikey: string, appId: string, options: SuperOptions): Promise<string> {
+async function addAppStep(organization: Organization, apikey: string, appId: string, options: SuperOptions, projectDir?: string): Promise<string> {
   const pm = getPMAndCommand()
   let currentAppId = appId
   let confirmedAppId: string | undefined
@@ -2541,10 +2552,12 @@ async function addAppStep(organization: Organization, apikey: string, appId: str
   while (true) {
     if (confirmedAppId !== currentAppId) {
       const addChoice = await pSelect({
-        message: `Add ${currentAppId} to Capgo?`,
+        message: currentAppId === appId
+          ? `Add ${currentAppId} to Capgo?`
+          : `Register Capgo app ID ${currentAppId}? Native bundle ID stays unchanged.`,
         options: [
           { value: 'yes', label: '✅ Yes, add it' },
-          { value: 'change', label: '✏️ Use a different app ID' },
+          { value: 'change', label: '✏️ Use a different Capgo app ID' },
         ],
       })
       await cancelCommand(addChoice, organization.gid, apikey)
@@ -2563,7 +2576,7 @@ async function addAppStep(organization: Organization, apikey: string, appId: str
       s.start(`Running: ${pm.runner} @capgo/cli@latest app add ${currentAppId}`)
       try {
         await addAppInternal(currentAppId, options, organization, true, 'onboarding')
-        await saveAppIdToCapacitorConfig(currentAppId)
+        await saveAppIdToCapacitorConfig(currentAppId, projectDir)
       }
       catch (innerError) {
         s.stop(`App add failed ❌`)
@@ -2577,7 +2590,7 @@ async function addAppStep(organization: Organization, apikey: string, appId: str
       if (isAppAlreadyExistsError(error)) {
         const client = await createCapgoClient(options.apikey ?? apikey, options.apiHost)
 
-        const conflictResolution = await resolveExistingAppConflict(client, organization, apikey, currentAppId, options)
+        const conflictResolution = await resolveExistingAppConflict(client, organization, apikey, currentAppId, options, projectDir)
         if (conflictResolution === 'use-existing') {
           await markStep(organization.gid, apikey, 'add-app', currentAppId)
           return currentAppId
@@ -2589,13 +2602,13 @@ async function addAppStep(organization: Organization, apikey: string, appId: str
         }
 
         if (conflictResolution === 'not-owned')
-          pLog.error(`❌ App ID "${currentAppId}" is already taken`)
+          pLog.error(`❌ Capgo app ID "${currentAppId}" is already used by another organization`)
 
         currentAppId = await askForReplacementAppId(client, organization, apikey, currentAppId, {
           apiHost: options.apiHost,
         })
         confirmedAppId = undefined
-        pLog.info(`🔄 Trying with new app ID: ${currentAppId}`)
+        pLog.info(`Registering Capgo app ID "${currentAppId}". Native bundle ID is unchanged.`)
         continue
       }
 
@@ -2782,6 +2795,7 @@ const urlMigrateV5 = 'https://capacitorjs.com/docs/updating/5-0'
 const urlMigrateV6 = 'https://capacitorjs.com/docs/updating/6-0'
 const urlMigrateV7 = 'https://capacitorjs.com/docs/updating/7-0'
 const urlMigrateV8 = 'https://capacitorjs.com/docs/updating/8-0'
+const urlMigrateV9 = 'https://capacitorjs.com/docs/updating/9-0'
 
 function getUpdaterInstallBlocker(dependencies: Map<string, string>, packageManager: ReturnType<typeof getPMAndCommand>): string | undefined {
   if (!dependencies.has('@capacitor/core'))
@@ -2801,46 +2815,52 @@ function getUpdaterInstallBlocker(dependencies: Map<string, string>, packageMana
   return undefined
 }
 
-function getUpdaterVersionToInstall(coreVersion: string, logSelection = true): { versionToInstall: string, shouldOfferDirectInstall: boolean } {
-  if (lessThan(parse(coreVersion), parse('6.0.0'))) {
-    if (logSelection) {
-      pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v5`)
-      pLog.warn(`Consider upgrading to Capacitor v6 or higher to support the latest mobile OS features: ${urlMigrateV6}`)
-    }
-    return { versionToInstall: '^5.0.0', shouldOfferDirectInstall: false }
-  }
-  if (lessThan(parse(coreVersion), parse('7.0.0'))) {
-    if (logSelection) {
-      pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v6`)
-      pLog.warn(`Consider upgrading to Capacitor v7 or higher to support the latest mobile OS features: ${urlMigrateV7}`)
-    }
-    return { versionToInstall: '^6.0.0', shouldOfferDirectInstall: false }
-  }
-  if (lessThan(parse(coreVersion), parse('8.0.0'))) {
-    if (logSelection) {
-      pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v7`)
-      pLog.warn(`Consider upgrading to Capacitor v8 to support the latest mobile OS features: ${urlMigrateV8}`)
-    }
-    return { versionToInstall: '^7.0.0', shouldOfferDirectInstall: false }
-  }
-
-  if (logSelection)
-    pLog.info(`@capacitor/core version is ${coreVersion}, installing latest capacitor-updater`)
-  return { versionToInstall: 'latest', shouldOfferDirectInstall: true }
+const capacitorMigrationUrls: Record<number, string> = {
+  6: urlMigrateV6,
+  7: urlMigrateV7,
+  8: urlMigrateV8,
+  9: urlMigrateV9,
 }
 
-function getPackageInstallCommand(pm: PackageManagerInfo, packageName: string, versionToInstall: string, force = false): string {
+/**
+ * Updater release line for the project's Capacitor major. Capgo publishes one
+ * updater major per Capacitor major, so an older Capacitor gets `^<major>.0.0`
+ * and only the newest supported Capacitor gets `latest`.
+ */
+export function getUpdaterVersionToInstall(coreVersion: string, logSelection = true): { versionToInstall: string, shouldOfferDirectInstall: boolean } {
+  const major = parse(coreVersion).major
+  const versionToInstall = getUpdaterVersionForCapacitorMajor(major)
+  if (major >= LATEST_CAPACITOR_MAJOR) {
+    if (logSelection)
+      pLog.info(`@capacitor/core version is ${coreVersion}, installing latest capacitor-updater`)
+    return { versionToInstall, shouldOfferDirectInstall: true }
+  }
+
+  if (logSelection) {
+    pLog.info(`@capacitor/core version is ${coreVersion}, installing compatible capacitor-updater v${major}`)
+    const nextMajor = major + 1
+    const upgradeTarget = nextMajor >= LATEST_CAPACITOR_MAJOR ? `v${nextMajor}` : `v${nextMajor} or higher`
+    pLog.warn(`Consider upgrading to Capacitor ${upgradeTarget} to support the latest mobile OS features: ${capacitorMigrationUrls[nextMajor] ?? urlMigrateV9}`)
+  }
+  // Instant updates are offered from Capacitor 8 on, matching the previous `latest`-only behavior.
+  return { versionToInstall, shouldOfferDirectInstall: major >= 8 }
+}
+
+// npm fails with ERESOLVE when the updater's peer range lags a new Capacitor major; the
+// automatic install already passes --force, so the manual command must too.
+function getPackageInstallCommand(pm: PackageManagerInfo, packageName: string, versionToInstall: string, force = pm.pm === 'npm' && packageName === CAPGO_UPDATER_PACKAGE): string {
   const forceFlag = force ? ' --force' : ''
   return `${pm.installCommand}${forceFlag} ${packageName}@${versionToInstall}`
 }
 
-function getUpdaterInstallCommand(pm: PackageManagerInfo, versionToInstall: string, force = false): string {
-  return getPackageInstallCommand(pm, CAPGO_UPDATER_PACKAGE, versionToInstall, force)
+function getUpdaterInstallCommand(pm: PackageManagerInfo, versionToInstall: string): string {
+  return getPackageInstallCommand(pm, CAPGO_UPDATER_PACKAGE, versionToInstall)
 }
 
 export function getSplashScreenVersionToInstall(coreVersion: string): string {
-  if (lessThan(parse(coreVersion), parse('8.0.0')))
-    return `^${parse(coreVersion).major}.0.0`
+  const major = parse(coreVersion).major
+  if (major < LATEST_CAPACITOR_MAJOR)
+    return `^${major}.0.0`
   return 'latest'
 }
 
@@ -5109,7 +5129,7 @@ async function uploadStep(orgId: string, apikey: string, appId: string, newVersi
         })
         const previousCwd = cwd()
         try {
-          chdir(selectedProjectDir)
+          process.chdir(selectedProjectDir)
           uploadRes = await uploadBundleInternal(appId, {
             channel: globalChannelName,
             apikey,
@@ -5123,7 +5143,7 @@ async function uploadStep(orgId: string, apikey: string, appId: string, newVersi
           }, true, uploadReporter)
         }
         finally {
-          chdir(previousCwd)
+          process.chdir(previousCwd)
         }
         if (uploadRes?.success) {
           updateInitStreamingStatus('success', 'Upload complete')
@@ -5738,7 +5758,7 @@ export async function initApp(apikeyCommand: string, appId: string, options: Sup
   activeInitTelemetry?.setScope(appId)
   if (pendingOnboardingSelection.builderOnly && await handoffBuilderOnlySetup(appId, selectedProjectDir, true))
     return
-  await ensureCapacitorProjectReady(orgId, options.apikey, appId, pendingOnboardingSelection.pendingApp)
+  await ensureCapacitorProjectReady(orgId, options.apikey, appId, pendingOnboardingSelection.pendingApp, selectedProjectDir)
   selectedPackageJsonPath = path.resolve(globalPathToPackageJson ?? join(findProjectRoot(), PACKNAME))
   selectedProjectDir = dirname(selectedPackageJsonPath)
 
@@ -5768,7 +5788,7 @@ export async function initApp(apikeyCommand: string, appId: string, options: Sup
     if (stepToSkip < 1) {
       renderCurrentStep(1)
       await checkPrerequisitesStep(orgId, options.apikey, nativePlatforms)
-      appId = await addAppStep(organization, options.apikey, appId, options)
+      appId = await addAppStep(organization, options.apikey, appId, options, selectedProjectDir)
       globalAppId = appId
       activeInitTelemetry?.setScope(appId)
       if (await handoffBuilderOnlySetup(appId, selectedProjectDir))

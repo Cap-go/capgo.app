@@ -146,3 +146,60 @@ describe('console client transport', () => {
     expect(() => client().storage.from('other')).toThrow('Unsupported console storage bucket')
   })
 })
+
+describe('console client events', () => {
+  class FakeWebSocket extends EventTarget {
+    static OPEN = 1
+    static instances: FakeWebSocket[] = []
+    readyState = 0
+    sent: string[] = []
+    constructor(public url: string, public protocols: string[]) {
+      super()
+      FakeWebSocket.instances.push(this)
+    }
+
+    send(message: string) {
+      this.sent.push(message)
+    }
+
+    open() {
+      this.readyState = FakeWebSocket.OPEN
+      this.dispatchEvent(new Event('open'))
+    }
+
+    message(data: string) {
+      this.dispatchEvent(Object.assign(new Event('message'), { data }))
+    }
+
+    close(code = 1000) {
+      this.readyState = 3
+      this.dispatchEvent(Object.assign(new Event('close'), { code }))
+    }
+  }
+
+  it('subscribes over a WebSocket carrying the session as a subprotocol and delivers events', async () => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const token = fakeJwt({ sub: 'user-1' })
+    const statuses: string[] = []
+    const payloads: unknown[] = []
+    const channel = client(token).channel('cli-events:org:00000000-0000-4000-8000-000000000001')
+    channel.on('broadcast', { event: 'cli-activity' }, message => payloads.push(message.payload)).subscribe(status => statuses.push(status))
+
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
+    const socket = FakeWebSocket.instances[0]
+    expect(socket.url).toBe('wss://api.example.com/private/console/events?org_id=00000000-0000-4000-8000-000000000001')
+    expect(socket.protocols).toEqual(['capgo-console-events', `bearer.${token}`])
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    socket.open()
+    socket.message('pong')
+    socket.message('{"event":"upload"}')
+    expect(statuses).toEqual(['SUBSCRIBED'])
+    expect(payloads).toEqual([{ event: 'upload' }])
+
+    await channel.unsubscribe()
+    await vi.waitFor(() => expect(statuses).toContain('CLOSED'))
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+})

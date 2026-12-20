@@ -27,13 +27,20 @@ concurrency:
   group: marketing-screenshots
   cancel-in-progress: true
 
+env:
+  # Keep Supabase ports below Linux's ephemeral range (32768-60999). The runner's own
+  # outbound sockets can already hold a port in it, and `docker` then fails to bind it.
+  SUPABASE_WORKTREE_PORT_BASE: '20321'
+
 jobs:
   capture:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       SUPABASE_WORKTREE_INSTANCE: marketing-screenshots-${{ github.run_id }}
-      WEBSITE_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+      # Only whether the token exists; the token itself goes to the website checkout and PR steps,
+      # so the local backend and capture processes never see it.
+      HAS_WEBSITE_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN != '' }}
     steps:
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -57,25 +64,42 @@ jobs:
       - name: Install Playwright browser
         if: steps.playwright_browser_cache.outputs.cache-hit != 'true'
         run: bunx playwright install --with-deps --only-shell chromium
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      # Our GoTrue for the local stack (scripts/local-db.ts); the layer cache keeps the Go build to a pull.
+      - name: Build GoTrue image
+        uses: docker/build-push-action@v6
         with:
-          version: 2.109.1
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
+          context: cloudflare_workers/gotrue
+          load: true
+          tags: capgo-auth:local
+          cache-from: type=gha,scope=capgo-auth
+          cache-to: type=gha,mode=max,scope=capgo-auth
       - name: Start frontend build in background
         run: nohup bun scripts/playwright-frontend-preview.ts > "${RUNNER_TEMP}/frontend.log" 2>&1 &
-      - name: Start Supabase
-        run: bun run supabase:start
-      - name: Wait for frontend
-        run: bunx wait-on@8.0.1 http-get://localhost:5173 --timeout 600000 --interval 1000
+      # The console reads data and signs in through the API worker (/private/console/*), so
+      # start the local stack and the local Cloudflare workers together, as the Playwright e2e job does.
+      - name: Start backend in background
+        run: |
+          mkdir -p .context/playwright
+          nohup bash -c "PLAYWRIGHT_READY_FILE=.context/playwright/marketing-backend.ready \
+            SKIP_SUPABASE_DB_RESET=true \
+            PLAYWRIGHT_QUIESCE_SCHEDULER=true \
+            ENV=local \
+            WEBAPP_URL=http://localhost:5173 \
+            bun run backend:playwright" \
+            > "${RUNNER_TEMP}/backend.log" 2>&1 &
+      - name: Wait for backend and frontend
+        run: bunx wait-on@8.0.1 "file:${{ github.workspace }}/.context/playwright/marketing-backend.ready" http-get://localhost:5173 --timeout 600000 --interval 1000
       - name: Checkout website
-        if: env.WEBSITE_TOKEN != ''
+        if: env.HAS_WEBSITE_TOKEN == 'true'
         uses: actions/checkout@v6
         with:
           repository: Cap-go/website
-          token: ${{ env.WEBSITE_TOKEN }}
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           path: website
+          # Keep the token out of website/.git/config while the capture runs; the PR step sets up git auth.
+          persist-credentials: false
       - name: Install ffmpeg
         if: inputs.videos
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
@@ -83,7 +107,7 @@ jobs:
         env:
           BASE_URL: http://localhost:5173
           OUT_DIR: ${{ runner.temp }}/marketing-screenshots
-          WEBSITE_DIR: ${{ env.WEBSITE_TOKEN != '' && format('{0}/website', github.workspace) || '' }}
+          WEBSITE_DIR: ${{ env.HAS_WEBSITE_TOKEN == 'true' && format('{0}/website', github.workspace) || '' }}
           # Passed through env, not interpolated into the script, so the input cannot inject shell.
           FILTER: ${{ inputs.filter }}
           VIDEOS: ${{ inputs.videos && 'true' || 'false' }}
@@ -100,9 +124,9 @@ jobs:
           path: ${{ runner.temp }}/marketing-screenshots
           retention-days: 14
       - name: Open website pull request
-        if: env.WEBSITE_TOKEN != ''
+        if: env.HAS_WEBSITE_TOKEN == 'true'
         env:
-          GH_TOKEN: ${{ env.WEBSITE_TOKEN }}
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
         working-directory: website
         run: |
           if git diff --quiet -- apps/web/public/landing-demos && [ -z "$(git status --porcelain -- apps/web/public/landing-demos)" ]; then
@@ -112,15 +136,24 @@ jobs:
           branch=chore/refresh-console-screenshots
           git config user.name "capgo-bot"
           git config user.email "bot@capgo.app"
+          gh auth setup-git
           git switch -C "$branch"
           git add apps/web/public/landing-demos
           git commit -m "chore(web): refresh console screenshots" -m "Generated by Cap-go/capgo.app scripts/marketing-screenshots (run ${{ github.run_id }})."
           git push --force origin "$branch"
-          if ! gh pr view "$branch" --json state --jq '.state' 2>/dev/null | grep -q OPEN; then
+          state="$(gh pr view "$branch" --json state --jq '.state' 2>/dev/null || true)"
+          if [ "$state" != "OPEN" ]; then
             gh pr create --base main --head "$branch" \
               --title "chore(web): refresh console screenshots" \
-              --body "Weekly refresh of the console screenshots, captured from the Capgo demo stack with fake data by [scripts/marketing-screenshots](https://github.com/Cap-go/capgo.app/tree/main/scripts/marketing-screenshots). Check the images, then merge. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              --body "Weekly refresh of the console screenshots, captured from the Capgo demo stack with fake data by [scripts/marketing-screenshots](https://github.com/Cap-go/capgo.app/tree/main/scripts/marketing-screenshots). Check the images, then merge. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              || [ "$(gh pr view "$branch" --json state --jq '.state')" = "OPEN" ] # the lookup above failed but the PR already exists
           fi
-      - name: Show frontend log after failure
+      - name: Show service logs after failure
         if: failure()
-        run: tail -n 200 "${RUNNER_TEMP}/frontend.log" || true
+        run: |
+          echo "::group::Backend log"
+          tail -n 300 "${RUNNER_TEMP}/backend.log" || true
+          echo "::endgroup::"
+          echo "::group::Frontend log"
+          tail -n 200 "${RUNNER_TEMP}/frontend.log" || true
+          echo "::endgroup::"

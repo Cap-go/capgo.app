@@ -1,27 +1,31 @@
 <script setup lang="ts">
 import type { NativePackage } from '~/services/bundleCompatibility'
 import type { CompatibilityEventGroup, CompatibilityEventRow } from '~/services/compatibilityEvents'
+import type { CompatibilityRollbackTarget } from '~/services/compatibilityRollback'
 import type { Database } from '~/types/database.types'
 import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconAlertCircle from '~icons/lucide/alert-circle'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheckCircle from '~icons/lucide/check-circle'
-import IconChevronRight from '~icons/lucide/chevron-right'
-import IconExternalLink from '~icons/lucide/external-link'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
+import ObserveViewSwitch from '~/components/observe/ObserveViewSwitch.vue'
 import PluginAdoptionPanel from '~/components/observe/PluginAdoptionPanel.vue'
+import PageHeader from '~/components/PageHeader.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconChevronRight from '~/icons/chevron-right.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
 import { comparePackages, hasPlatformChecksumMetadataDrift } from '~/services/bundleCompatibility'
-import { dependencyDiffPath, groupCompatibilityEvents, platformLabel } from '~/services/compatibilityEvents'
+import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, loadStrategyGateContext, platformLabel } from '~/services/compatibilityEvents'
+import { executeCompatibilityRollbacks, getPermittedRollbackChannelIds } from '~/services/compatibilityRollback'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { formatLocalDateTime } from '~/services/date'
-import { checkPermissions } from '~/services/permissions'
 import { pushEvent } from '~/services/posthog'
 import { createSignedImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationAuxClick, handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 // The router does not yet generate a typed route for this new page, so use the
@@ -90,15 +94,29 @@ watch(acceptDialogOpen, async (open) => {
 // shows one entry per change, with the platforms as chips.
 const groupedEvents = computed<CompatibilityEventGroup[]>(() => groupCompatibilityEvents(events.value))
 
+// Open events the channel's current update strategy makes expected: the bundle
+// stays off store builds made for the previous one, so they are not problems.
+// Read from the live channel settings, so a looser strategy shows them again.
+const expectedIds = ref<Set<number>>(new Set())
+
+function isExpected(group: CompatibilityEventGroup) {
+  return !group.resolved && group.unresolvedEvents.every(event => expectedIds.value.has(event.id))
+}
+
+// Real problems: open and not expected.
+function isProblem(group: CompatibilityEventGroup) {
+  return !group.resolved && !isExpected(group)
+}
+
 const visibleGroups = computed<CompatibilityEventGroup[]>(() => {
   if (showUnresolvedOnly.value)
-    return groupedEvents.value.filter(group => !group.resolved)
+    return groupedEvents.value.filter(isProblem)
   return groupedEvents.value
 })
 
 // Whether the app currently has any live incompatibility, which is when the
 // "what this means / how to fix it" guidance + Capgo Builder CTA are relevant.
-const hasUnresolved = computed(() => groupedEvents.value.some(group => !group.resolved))
+const hasUnresolved = computed(() => groupedEvents.value.some(isProblem))
 
 // Only show the CLI checksum tip when an unresolved event's version pair actually
 // has one-sided iOS/Android checksum metadata (not for every native incompatibility).
@@ -106,7 +124,7 @@ const showCliChecksumTip = computed(() => {
   if (!hasUnresolved.value)
     return false
   for (const group of groupedEvents.value) {
-    if (group.resolved)
+    if (!isProblem(group))
       continue
     const event = group.representative
     if (event.current_version_id == null || event.previous_version_id == null)
@@ -127,16 +145,12 @@ const compatDocsUrl = 'https://capgo.app/docs/live-updates/compatibility/'
 
 // Send the user to the in-app native build flow (Builds tab), tracking the click
 // so this Builder entry point can be compared with the banner / upload CTAs.
-function openBuilder() {
+function trackOpenBuilder() {
   pushEvent('builder_cta_compatibility_clicked', config.apiHost, { app_id: id.value })
-  router.push(`/app/${encodeURIComponent(id.value)}/builds`)
 }
 
-interface RollbackTarget {
-  channelId: number
-  channelName: string
-  versionId: number
-  versionName: string
+function openBuilder() {
+  router.push(`/app/${encodeURIComponent(id.value)}/builds`)
 }
 
 // One rollback per affected channel: the most recent unresolved event per channel
@@ -144,11 +158,11 @@ interface RollbackTarget {
 // the incompatible change. When several incompatible updates stacked up, each
 // rollback unwinds one step (the next step is offered after the events refresh).
 // Channels or previous bundles that no longer exist (deleted) cannot be rolled back.
-const rollbackTargets = computed<RollbackTarget[]>(() => {
+const rollbackTargets = computed<CompatibilityRollbackTarget[]>(() => {
   const seen = new Set<number>()
-  const targets: RollbackTarget[] = []
+  const targets: CompatibilityRollbackTarget[] = []
   for (const group of groupedEvents.value) {
-    if (group.resolved)
+    if (!isProblem(group))
       continue
     const event = group.representative
     if (event.channel_id === null || seen.has(event.channel_id))
@@ -181,14 +195,9 @@ watch(rollbackTargets, async (targets) => {
     permittedChannelIds.value = new Set()
     return
   }
-  const permitted = new Set<number>()
-  for (const target of targets) {
-    const allowed = await checkPermissions('channel.promote_bundle', { channelId: target.channelId })
-    if (requestId !== permissionsRequestId)
-      return
-    if (allowed)
-      permitted.add(target.channelId)
-  }
+  const permitted = await getPermittedRollbackChannelIds(targets)
+  if (requestId !== permissionsRequestId)
+    return
   permittedChannelIds.value = permitted
 }, { immediate: true })
 
@@ -217,33 +226,16 @@ function scheduleDelayedRefreshes() {
 
 onUnmounted(clearDelayedRefreshes)
 
-async function rollbackChannels(targets: readonly RollbackTarget[]) {
+async function rollbackChannels(targets: readonly CompatibilityRollbackTarget[]) {
   if (targets.length === 0)
     return
-  const failedChannels: string[] = []
-  const rolledBackChannels: string[] = []
-  for (const target of targets) {
-    // Targets are permission-filtered before the dialog opens; this re-check
-    // only catches a revocation in between. Skip just that channel (it is
-    // named in the outcome toast) instead of aborting the whole batch.
-    const allowed = await checkPermissions('channel.promote_bundle', { channelId: target.channelId })
-    if (!allowed) {
-      console.error('[Compatibility] No permission to roll back channel', target.channelName)
-      failedChannels.push(target.channelName)
-      continue
-    }
-    const { error } = await capgo
+  const { rolledBackChannels, failedChannels } = await executeCompatibilityRollbacks(
+    targets,
+    async target => capgo
       .from('channels')
       .update({ version: target.versionId })
-      .eq('id', target.channelId)
-    if (error) {
-      console.error('[Compatibility] Error rolling back channel', target.channelName, error)
-      failedChannels.push(target.channelName)
-    }
-    else {
-      rolledBackChannels.push(target.channelName)
-    }
-  }
+      .eq('id', target.channelId),
+  )
   if (failedChannels.length === 0)
     toast.success(t('compat-fix-rollback-done'))
   else if (rolledBackChannels.length === 0)
@@ -324,8 +316,11 @@ async function loadAppInfo() {
 }
 
 const COMPATIBILITY_EVENTS_LIMIT = 500
+const eventsLoadFailed = ref(false)
+let latestEventsRequestId = 0
 
 async function loadEvents() {
+  const requestId = ++latestEventsRequestId
   try {
     // Newest events only: older ones are history, and every row also drives
     // channel and bundle lookups below.
@@ -336,17 +331,27 @@ async function loadEvents() {
       .order('created_at', { ascending: false })
       .limit(COMPATIBILITY_EVENTS_LIMIT)
 
+    if (requestId !== latestEventsRequestId)
+      return
+
     if (error) {
       console.error('[Compatibility] Error loading events:', error)
+      eventsLoadFailed.value = true
       events.value = []
+      toast.error(t('something-went-wrong-try-again-later'))
       return
     }
 
+    eventsLoadFailed.value = false
     events.value = (data ?? []) as CompatibilityEventRow[]
   }
   catch (error) {
+    if (requestId !== latestEventsRequestId)
+      return
     console.error('[Compatibility] Error loading events:', error)
+    eventsLoadFailed.value = true
     events.value = []
+    toast.error(t('something-went-wrong-try-again-later'))
   }
 }
 
@@ -415,7 +420,9 @@ async function loadExistingVersions() {
   ]))
 }
 
-function openBundle(versionId: number) {
+function openBundle(versionId: number | null) {
+  if (versionId === null)
+    return
   router.push(`/app/${encodeURIComponent(id.value)}/bundle/${versionId}`)
 }
 
@@ -456,20 +463,49 @@ async function loadMemberEmails() {
 
 // The three lookups only need `events` (and `app` for the member emails), so
 // they run in parallel after the events query.
-async function loadLookups() {
-  await Promise.all([loadExistingChannels(), loadExistingVersions(), loadMemberEmails()])
+// Refreshes can overlap: only the newest lookup may set the expected events,
+// so an older read of a stricter strategy never hides a problem a newer read
+// already shows.
+let expectedRequestId = 0
+
+async function loadExpectedEvents() {
+  const requestId = ++expectedRequestId
+  const loadedEvents = events.value
+  let next: Set<number>
+  try {
+    next = expectedEventIds(loadedEvents, await loadStrategyGateContext(capgo, id.value, loadedEvents))
+  }
+  catch (error) {
+    // Never hide a problem because the channel settings could not be read.
+    console.error('[Compatibility] Error loading channel strategies:', error)
+    next = new Set()
+  }
+  if (requestId === expectedRequestId)
+    expectedIds.value = next
 }
 
+async function loadLookups() {
+  await Promise.all([loadExistingChannels(), loadExistingVersions(), loadMemberEmails(), loadExpectedEvents()])
+}
+
+let latestRefreshId = 0
+
 async function refreshData() {
+  const refreshId = ++latestRefreshId
   isLoading.value = true
   try {
     await Promise.all([loadAppInfo(), loadEvents()])
+    if (refreshId !== latestRefreshId)
+      return
     await loadLookups()
   }
   catch (error) {
     console.error(error)
   }
-  isLoading.value = false
+  finally {
+    if (refreshId === latestRefreshId)
+      isLoading.value = false
+  }
 }
 
 function bundleLabel(name: string | null | undefined): string {
@@ -492,6 +528,11 @@ function resolutionLabel(event: CompatibilityEventRow): string {
   }
 
   return note.length > 0 ? note : t('compatibility-status-resolved')
+}
+
+function dependencyDiffHref(event: CompatibilityEventRow): string {
+  const path = dependencyDiffPath(id.value, event)
+  return path ? resolveRouterHref(router, path) : '#'
 }
 
 function openDependencyDiff(event: CompatibilityEventRow) {
@@ -610,21 +651,24 @@ watchEffect(async () => {
 
 <template>
   <div>
-    <div v-if="app || isLoading">
+    <div v-if="app || isLoading || eventsLoadFailed">
       <div>
         <div class="w-full h-full px-4 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
-          <div class="flex flex-col gap-4">
-            <div v-if="compatibilityView === 'events'" class="flex flex-wrap items-center justify-end gap-3">
-              <label class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-                <input
-                  v-model="showUnresolvedOnly"
-                  data-test="compatibility-filter-unresolved"
-                  type="checkbox"
-                  class="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-800"
-                >
-                {{ t('compatibility-filter-unresolved') }}
-              </label>
-            </div>
+          <div class="flex flex-col gap-5">
+            <PageHeader :title="t('compatibility')" :help="t('compat-fix-explanation')" :docs-url="compatDocsUrl">
+              <template #actions>
+                <label v-if="compatibilityView === 'events'" class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+                  <input
+                    v-model="showUnresolvedOnly"
+                    data-test="compatibility-filter-unresolved"
+                    type="checkbox"
+                    class="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-800"
+                  >
+                  {{ t('compatibility-filter-unresolved') }}
+                </label>
+                <ObserveViewSwitch v-if="app" page="compatibility" :model-value="compatibilityView" />
+              </template>
+            </PageHeader>
 
             <!-- Fix guidance + Capgo Builder CTA, shown while the app has live incompatibilities -->
             <section
@@ -672,15 +716,16 @@ watchEffect(async () => {
                     <p class="flex-1 mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                       {{ t('compat-fix-rebuild-detail') }}
                     </p>
-                    <button
-                      type="button"
+                    <a
+                      :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/builds`)"
                       data-test="compatibility-rebuild-cta"
                       class="self-start mt-4 text-white d-btn d-btn-primary d-btn-sm"
-                      @click="openBuilder"
+                      @click="handleNavigationClick($event, openBuilder, trackOpenBuilder)"
+                      @auxclick="handleNavigationAuxClick($event, trackOpenBuilder)"
                     >
                       {{ t('compat-fix-rebuild-cta') }}
                       <IconArrowRight class="w-4 h-4" />
-                    </button>
+                    </a>
                   </div>
                   <div class="flex flex-col p-4 border rounded-lg border-slate-200 dark:border-slate-700">
                     <h4 class="text-sm font-semibold text-slate-900 dark:text-white">
@@ -700,14 +745,14 @@ watchEffect(async () => {
                         {{ t('compat-fix-rollback-cta') }}
                         <IconArrowRight class="w-4 h-4" />
                       </button>
-                      <button
-                        type="button"
+                      <a
+                        :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/channels`)"
                         class="d-btn d-btn-outline d-btn-sm"
-                        @click="router.push(`/app/${encodeURIComponent(id)}/channels`)"
+                        @click="handleNavigationClick($event, () => router.push(`/app/${encodeURIComponent(id)}/channels`))"
                       >
                         {{ t('compat-fix-manage-channels') }}
                         <IconArrowRight class="w-4 h-4" />
-                      </button>
+                      </a>
                     </div>
                   </div>
                 </div>
@@ -736,9 +781,32 @@ watchEffect(async () => {
               </div>
             </section>
 
+            <!-- Load error state -->
+            <div
+              v-if="(compatibilityView === 'events' || !app) && !isLoading && eventsLoadFailed"
+              role="alert"
+              class="flex flex-col items-center justify-center gap-3 py-16 text-center border rounded-xl border-rose-200 bg-white shadow-sm dark:border-rose-900/60 dark:bg-slate-800/60"
+            >
+              <p class="text-base font-semibold text-slate-900 dark:text-white">
+                {{ t('something-went-wrong-try-again-later') }}
+              </p>
+              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="refreshData">
+                {{ t('retry') }}
+              </button>
+            </div>
+
+            <!-- Loading state (plugins view before app loads) -->
+            <output
+              v-else-if="compatibilityView === 'plugins' && !app && isLoading"
+              class="flex items-center justify-center gap-2 py-16 text-sm text-slate-500 border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400"
+            >
+              <Spinner inline class="size-5" aria-hidden="true" />
+              <span>{{ t('loading') }}</span>
+            </output>
+
             <!-- Empty state -->
             <div
-              v-if="compatibilityView === 'events' && !isLoading && visibleGroups.length === 0"
+              v-else-if="compatibilityView === 'events' && !isLoading && visibleGroups.length === 0"
               class="flex flex-col items-center justify-center py-16 text-center border rounded-xl border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60"
             >
               <IconCheckCircle class="w-12 h-12 mb-4 text-emerald-500" />
@@ -753,7 +821,7 @@ watchEffect(async () => {
             <!-- Events table -->
             <div
               v-else-if="compatibilityView === 'events'"
-              class="overflow-x-auto border rounded-lg border-slate-200 dark:border-slate-700"
+              class="overflow-x-auto bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
             >
               <table class="w-full text-sm text-left">
                 <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
@@ -802,39 +870,39 @@ watchEffect(async () => {
                       </div>
                     </td>
                     <td class="px-4 py-3 text-slate-700 dark:text-slate-200">
-                      <button
+                      <a
                         v-if="group.representative.channel_id !== null && existingChannelIds.has(group.representative.channel_id)"
-                        type="button"
+                        :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/channel/${group.representative.channel_id}`)"
                         class="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
                         data-test="compatibility-channel-link"
-                        @click="openChannel(group.representative)"
+                        @click="handleNavigationClick($event, () => openChannel(group.representative))"
                       >
                         {{ group.representative.channel_name }}
-                      </button>
+                      </a>
                       <span v-else>{{ group.representative.channel_name }}</span>
                     </td>
                     <td class="px-4 py-3 font-mono text-xs text-slate-700 dark:text-slate-200">
                       <div class="inline-flex flex-wrap items-center max-w-56 gap-x-1.5 gap-y-0.5 px-3 py-1 rounded-2xl bg-slate-100 wrap-anywhere dark:bg-slate-800">
-                        <button
+                        <a
                           v-if="group.representative.previous_version_id !== null && existingVersionIds.has(group.representative.previous_version_id)"
-                          type="button"
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/bundle/${group.representative.previous_version_id}`)"
                           class="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
                           data-test="compatibility-previous-bundle-link"
-                          @click="openBundle(group.representative.previous_version_id)"
+                          @click="handleNavigationClick($event, () => openBundle(group.representative.previous_version_id))"
                         >
                           {{ bundleLabel(group.representative.previous_version_name) }}
-                        </button>
+                        </a>
                         <span v-else>{{ bundleLabel(group.representative.previous_version_name) }}</span>
                         <IconArrowRight aria-hidden="true" class="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                        <button
+                        <a
                           v-if="group.representative.current_version_id !== null && existingVersionIds.has(group.representative.current_version_id)"
-                          type="button"
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/bundle/${group.representative.current_version_id}`)"
                           class="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
                           data-test="compatibility-current-bundle-link"
-                          @click="openBundle(group.representative.current_version_id)"
+                          @click="handleNavigationClick($event, () => openBundle(group.representative.current_version_id))"
                         >
                           {{ bundleLabel(group.representative.current_version_name) }}
-                        </button>
+                        </a>
                         <span v-else>{{ bundleLabel(group.representative.current_version_name) }}</span>
                       </div>
                     </td>
@@ -861,7 +929,15 @@ watchEffect(async () => {
                     </td>
                     <td class="px-4 py-3">
                       <span
-                        v-if="!group.resolved"
+                        v-if="isExpected(group)"
+                        class="px-2 py-0.5 text-xs font-medium rounded-full bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200"
+                        :title="t('compatibility-expected-detail', { previous: group.representative.previous_version_name })"
+                        data-test="compatibility-expected"
+                      >
+                        {{ t('compatibility-status-expected') }}
+                      </span>
+                      <span
+                        v-else-if="!group.resolved"
                         class="px-2 py-0.5 text-xs font-medium rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
                       >
                         {{ t('compatibility-status-unresolved') }}
@@ -883,18 +959,18 @@ watchEffect(async () => {
                     </td>
                     <td class="px-4 py-3 text-right whitespace-nowrap">
                       <div class="flex flex-col items-end gap-1.5">
-                        <button
+                        <a
                           v-if="dependencyDiffPath(id, group.representative)"
-                          type="button"
+                          :href="dependencyDiffHref(group.representative)"
                           data-test="compatibility-diff-link"
                           class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-blue-600 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-900/30"
-                          @click="openDependencyDiff(group.representative)"
+                          @click="handleNavigationClick($event, () => openDependencyDiff(group.representative))"
                         >
                           <IconExternalLink class="w-3.5 h-3.5" />
                           {{ t('compatibility-view-dependency-diff') }}
-                        </button>
+                        </a>
                         <button
-                          v-if="!group.resolved"
+                          v-if="isProblem(group)"
                           type="button"
                           data-test="compatibility-accept"
                           class="d-btn d-btn-primary d-btn-xs"

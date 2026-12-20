@@ -1,14 +1,18 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
+import { scheduleAffonsoSignup } from '../utils/affonso.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
-import { createCheckout, EXTRA_MAU_UNIT, MAX_EXTRA_MAU } from '../utils/stripe.ts'
+import { createBankTransferSubscription, createCheckout, EXTRA_MAU_UNIT, isStripeProductId, MAX_EXTRA_MAU } from '../utils/stripe.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { plansFull } from '../utils/shared_queries/billing.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 
 interface CheckoutData {
   priceId: string
@@ -25,6 +29,8 @@ interface CheckoutData {
   extraMau?: number
   // Request an in-app embedded Checkout session instead of a hosted page URL.
   embedded?: boolean
+  // Yearly plans can be invoiced and paid by bank transfer.
+  paymentMethod?: 'card' | 'bank_transfer'
   // One of the plan price's Stripe currencies (see private/plan_prices).
   currency?: string
   // Skip the regional discount and buy the full price (see private/plan_prices).
@@ -39,6 +45,12 @@ function parseExtraMau(value: unknown) {
   return value
 }
 
+function parsePlanId(value: unknown): string {
+  if (!isStripeProductId(value))
+    throw simpleError('invalid_stripe_product_id', 'Invalid Stripe product ID')
+  return value
+}
+
 // Only Enterprise sells extra MAU.
 async function getExtraMauCheckout(c: Context, planId: string, extraMau: number) {
   if (extraMau <= 0)
@@ -46,7 +58,8 @@ async function getExtraMauCheckout(c: Context, planId: string, extraMau: number)
   let plan: { name: string, mau: number } | null = null
   const pg = await getPgClient(c)
   try {
-    plan = await queryJsonOne<{ name: string, mau: number }>(pg, 'SELECT name, mau FROM public.plans WHERE stripe_id = $1', [planId])
+    const [row] = await plansFull.extend(where`${plansFull.$stripe_id} = ${planId}`, limit(1)).run(pg)
+    plan = row ? { name: row.name, mau: Number(row.mau) } : null
   }
   catch {}
   finally {
@@ -64,9 +77,11 @@ app.use('/', useCors)
 app.post('/', middlewareAuth, async (c) => {
   const body = await parseBody<CheckoutData>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post stripe checkout body', body })
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw simpleError('invalid_json_body', 'Invalid JSON body')
   const extraMau = parseExtraMau(body.extraMau)
 
-  if (!body.orgId)
+  if (typeof body.orgId !== 'string' || !body.orgId)
     throw simpleError('no_org_id_provided', 'No org_id provided')
 
   const authorization = c.get('authorization')
@@ -82,11 +97,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated context - RLS will enforce access based on JWT
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
-      client,
-      'SELECT customer_id FROM public.orgs WHERE id = $1',
-      [body.orgId],
-    ))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(body.orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)
@@ -98,9 +109,10 @@ app.post('/', middlewareAuth, async (c) => {
     throw simpleError('not_authorize', 'Not authorize')
 
   cloudlog({ requestId: c.get('requestId'), message: 'user', org })
-  const planId = body.priceId ?? 'price_1KkINoGH46eYKnWwwEi97h1B'
+  const planId = parsePlanId(body.priceId)
   const extraMauCheckout = await getExtraMauCheckout(c, planId, extraMau)
-  const checkout = await createCheckout(c, org.customer_id, body.recurrence ?? 'month', planId, body.successUrl ?? `${getEnv(c, 'WEBAPP_URL')}/app/usage`, body.cancelUrl ?? `${getEnv(c, 'WEBAPP_URL')}/app/usage`, {
+  scheduleAffonsoSignup(c, body.affonsoReferral)
+  const checkoutOptions = {
     clientReferenceId: body.clientReferenceId,
     attributionId: body.attributionId,
     datafastAttribution: {
@@ -112,6 +124,12 @@ app.post('/', middlewareAuth, async (c) => {
     embedded: body.embedded === true,
     currency: typeof body.currency === 'string' ? body.currency : undefined,
     standardPrice: body.standardPrice === true,
-  })
+  }
+  if (body.paymentMethod === 'bank_transfer') {
+    if ((body.recurrence ?? 'month') !== 'year')
+      throw simpleError('bank_transfer_yearly_only', 'Bank transfer is only available on yearly plans')
+    return c.json(await createBankTransferSubscription(c, org.customer_id, planId, checkoutOptions))
+  }
+  const checkout = await createCheckout(c, org.customer_id, body.recurrence ?? 'month', planId, body.successUrl ?? `${getEnv(c, 'WEBAPP_URL')}/app/usage`, body.cancelUrl ?? `${getEnv(c, 'WEBAPP_URL')}/app/usage`, checkoutOptions)
   return c.json(checkout)
 })

@@ -57,8 +57,13 @@ test('accepts the upstream Device Hub patch even when the package version stays 
   expect(fixture({ source: 'open(`devices://device/open?id=${udid}`)' }).check().kind).toBe('supported')
 })
 
-test('does not invent a fixed version for an unverified newer release', () => {
-  expect(fixture({ nativeRunVersion: '99.0.0', source: null }).check().kind).toBe('unknown')
+test('treats native-run 2.1.0 and newer as Device Hub capable even when the implementation cannot be read', () => {
+  expect(fixture({ nativeRunVersion: '2.1.0', source: null }).check().kind).toBe('supported')
+  expect(fixture({ nativeRunVersion: '3.0.0', source: null }).check().kind).toBe('supported')
+})
+
+test('leaves an unverified pre-2.1.0 release unknown', () => {
+  expect(fixture({ nativeRunVersion: '2.0.4', source: null }).check().kind).toBe('unknown')
 })
 
 test('still detects a known broken version when its implementation cannot be read', () => {
@@ -99,12 +104,12 @@ test('missing or invalid dependency metadata leaves compatibility unverified', (
   expect(app.check().kind).toBe('unknown')
 })
 
-test('gives a manual baseline launch and explains why updating Capacitor alone is insufficient', () => {
+test('gives a manual baseline launch and the native-run update path', () => {
   const result = fixture().check()
   const guidance = formatIosSimulatorGuidance(result)
   expect(guidance).toContain('npx cap open ios')
   expect(guidance).toContain('Product > Run')
-  expect(guidance).toContain('no released minimum Capacitor version')
+  expect(guidance).toContain('native-run 2.1.0 adds Device Hub support')
   expect(guidance).toContain('lockfile')
   expect(guidance).toContain('same major')
   expect(guidance).toContain('npx @capgo/cli@latest doctor')
@@ -160,7 +165,7 @@ test.skipIf(process.platform !== 'darwin')('the built doctor fails with actionab
   const output = `${result.stdout}\n${result.stderr}`
   expect(result.status).toBe(1)
   expect(output).toContain('native-run 2.0.3 cannot launch simulators')
-  expect(output).toContain('no released minimum Capacitor version')
+  expect(output).toContain('native-run 2.1.0 adds Device Hub support')
   expect(output).toContain('cap open ios')
   expect(output).not.toContain('All dependencies are up to date')
 })

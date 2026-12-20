@@ -18,7 +18,7 @@ const statusLabel = computed(() => props.label || t('loading'))
 <template>
   <output :aria-label="statusLabel" aria-live="polite" class="flex min-h-[calc(100dvh-8rem)] w-full flex-col items-center justify-center px-4 py-10 text-center">
     <CapgoLoader :size="size" />
-    <p v-if="label" class="mt-4 text-sm font-medium text-gray-500 dark:text-gray-400">
+    <p v-if="label" class="mt-4 text-sm font-medium text-slate-600 dark:text-slate-300">
       {{ label }}
     </p>
   </output>

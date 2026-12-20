@@ -1,6 +1,6 @@
 // src/build/cwd.ts
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { chdir, cwd } from 'node:process'
+import process from 'node:process'
 import { appendInternalLog } from '../support/internal-log.js'
 
 /**
@@ -12,6 +12,11 @@ import { appendInternalLog } from '../support/internal-log.js'
 const cwdQueue = { pending: Promise.resolve<unknown>(undefined) }
 const cwdScope = new AsyncLocalStorage<{ pending: Promise<unknown>, active: boolean }>()
 
+// Always change directory through `process.chdir` and read it back through `process.cwd()`.
+// The named `chdir` export of `node:process` is the raw binding: it does not clear the
+// value `process.cwd()` caches (Capacitor's `loadConfig` reads that one), so a server that
+// had already called `process.cwd()` kept resolving config from its spawn dir.
+
 /**
  * Run an async function with the process working directory temporarily set to `dir`.
  *
@@ -22,9 +27,9 @@ export async function withCwd<T>(dir: string, fn: () => Promise<T>): Promise<T> 
   const parent = cwdScope.getStore()
   const queue = parent?.active ? parent : cwdQueue
   const run = async () => {
-    const previous = cwd()
+    const previous = process.cwd()
     try {
-      chdir(dir)
+      process.chdir(dir)
     }
     catch (error) {
       throw new Error(`Failed to change working directory to "${dir}": ${(error as Error).message}`)
@@ -39,7 +44,7 @@ export async function withCwd<T>(dir: string, fn: () => Promise<T>): Promise<T> 
         await scope.pending
         scope.active = false
         try {
-          chdir(previous)
+          process.chdir(previous)
         }
         catch (err) {
           appendInternalLog(`cwd restore failed (ignored): ${err instanceof Error ? err.message : String(err)}`)

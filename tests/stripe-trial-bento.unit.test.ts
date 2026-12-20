@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
 import { app as eeApp } from '../supabase/functions/_backend/triggers/stripe_event.ts'
 import { app as usApp } from '../supabase/functions/_backend/triggers/stripe_event_us.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   table: vi.fn(),
@@ -32,13 +33,13 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal =
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
   closeClient: () => undefined,
-  getPgClient: async () => ({ query: mocks.query }),
+  getPgClient: async () => mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [])),
 }))
 // pg.ts is part of an import cycle, so modules loaded while it initializes keep the real
 // getPgClient; route RLS-context queries to the same fake explicitly.
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, drizzle: unknown) => unknown) => run({ query: mocks.query }, null),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [], 'rls')), null),
 }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
@@ -53,10 +54,49 @@ vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', async
 const stripe = new Stripe('sk_test_synthetic')
 const org = {
   id: '11111111-1111-4111-8111-111111111111',
-  name: 'Synthetic organization',
-  created_by: '22222222-2222-4222-8222-222222222222',
   management_email: 'billing@example.com',
+  created_by: '22222222-2222-4222-8222-222222222222',
+  name: 'Synthetic organization',
   customer_id: 'cus_synthetic_trial',
+  signup_plugin: null,
+}
+
+function fullStripeInfoRow(overrides: Record<string, unknown> = {}) {
+  return {
+    created_at: '2025-01-01T00:00:00.000Z',
+    updated_at: '2025-01-01T00:00:00.000Z',
+    subscription_id: null,
+    customer_id: org.customer_id,
+    status: null,
+    product_id: '',
+    trial_at: '2025-01-01T00:00:00.000Z',
+    price_id: null,
+    is_good_plan: null,
+    plan_usage: null,
+    subscription_anchor_start: '2025-01-01T00:00:00.000Z',
+    subscription_anchor_end: '2025-02-01T00:00:00.000Z',
+    canceled_at: null,
+    mau_exceeded: null,
+    storage_exceeded: null,
+    bandwidth_exceeded: null,
+    id: 1,
+    plan_calculated_at: null,
+    build_time_exceeded: null,
+    upgraded_at: null,
+    paid_at: null,
+    customer_country: null,
+    last_stripe_event_at: null,
+    past_due_at: null,
+    churn_reason: null,
+    is_above_plan: null,
+    extra_mau: 0,
+    billing_account: 'ee',
+    billing_address: null,
+    billing_currency: null,
+    terminal_time_exceeded: null,
+    dunning_emails: [],
+    ...overrides,
+  }
 }
 
 function environment(): Record<string, string> {
@@ -90,7 +130,7 @@ function customerEvent(type: 'customer.created' | 'customer.updated' = 'customer
 }
 
 function database(account: BillingAccount, linked = true, storedAccount: BillingAccount = account) {
-  mocks.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+  mocks.query.mockImplementation(async (text: string, values: unknown[] = [], via?: 'rls') => {
     const table = /(?:FROM|UPDATE|INTO)\s+public\.(\w+)/.exec(text)?.[1]
     if (!table)
       return { rows: [] }
@@ -103,11 +143,13 @@ function database(account: BillingAccount, linked = true, storedAccount: Billing
     else if (table === 'orgs') {
       rows = linked ? [org] : []
     }
-    else if (table === 'stripe_info' && text.includes('SELECT billing_account')) {
-      rows = [{ billing_account: storedAccount }]
+    else if (table === 'stripe_info' && text.includes(') reylo_query') && !text.includes('SELECT *')) {
+      // The lean stripe_info lookup: getBillingAccountForCustomer reads it through withRlsContext; the
+      // Bento plan-tag sync reads it on the admin connection, where these fixtures store no plan ids.
+      rows = via === 'rls' ? [{ billing_account: storedAccount }] : []
     }
     else if (table === 'stripe_info' && text.includes('SELECT *')) {
-      rows = [{ customer_id: org.customer_id, billing_account: storedAccount }]
+      rows = [fullStripeInfoRow({ billing_account: storedAccount })]
     }
     return { rows: text.includes('to_json(q.*)') ? rows.map(row => ({ row })) : rows }
   })

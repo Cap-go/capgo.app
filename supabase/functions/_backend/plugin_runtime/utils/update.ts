@@ -1,9 +1,10 @@
-import { enforceServingPolicy, requestServingPolicy } from './servingPolicy.ts'
+import { enforceServingPolicy, requestServingPolicy, SERVING_REGIONS_HEADER } from './servingPolicy.ts'
 import type { SemVer } from '@std/semver'
 import type { Context } from 'hono'
 import type { ManifestEntry } from './downloadUrl.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { LazyPgClient } from './pg.ts'
+import type { SnippetBlockedAction } from './snippetEdgeAnswer.ts'
 import type { Database } from './supabase.types.ts'
 import type { AppInfos, VersionUsageChannel } from './types.ts'
 import {
@@ -14,14 +15,14 @@ import {
   tryParse,
 } from '@std/semver'
 import { getRuntimeKey } from 'hono/adapter'
-import { getAppStatus, setAppStatus } from './appStatus.ts'
+import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
-import { getBundleUrl, getManifestUrl } from './downloadUrl.ts'
+import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
 import { BRES, simpleError200 } from './hono.ts'
 import { cloudlog } from './logging.ts'
 import { sendNotifOrgCached } from './notifications.ts'
 import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
-import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getDrizzleClient, getReadReplicaBinding, getLazyPgQueryCount, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
+import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getPgExecutor, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
 import { usesCurrentEncryptionKeyIdFormat } from './plugin_compatibility.ts'
 import { makeDevice } from './plugin_parser.ts'
 import { createStatsBandwidth, createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from './plugin_stats.ts'
@@ -31,14 +32,17 @@ import { pluginStateQueriesFor } from './pluginStateRegistry.ts'
 import { getClientIP } from './rate_limit.ts'
 import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
+import { servingRegionReaderEpoch } from './servingRegionRollout.js'
+import { sanitizeRolloutPercentageBps } from './rollout.ts'
 import { s3 } from './s3.ts'
-import { getSnippetEdgeAnswerBps, getSnippetEdgeReplay, setSnippetUpdatesFill } from './snippetEdgeAnswer.ts'
+import { getSnippetEdgeAnswerBps, getSnippetEdgeOfferAnswerBps, getSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetOfferFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
 import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerationLimitedResponse } from './updateOracleGuard.ts'
 import { canServeUpToDateFromCache, getUpdateReadCache, setUpdateReadCache } from './updateReadCache.ts'
 import { getCachedDefaultChannel, planValidUntilMs, shouldUseUpdatesEdgeCache } from './updatesEdgeCache.ts'
 import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, fixSemver, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
+import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
 export { getUpdateResponseKind, resToVersion, type UpdateResponseKind } from './update_response.ts'
 
@@ -105,7 +109,8 @@ export async function recordUpdatesVersionGetStatsOnce(
   await Promise.all(tasks)
 }
 
-const PLAN_LIMIT: Array<'mau' | 'bandwidth' | 'storage'> = ['mau', 'bandwidth']
+// Bandwidth is unlimited on every plan, so only MAU limits /updates.
+const PLAN_LIMIT: Array<'mau' | 'storage'> = ['mau']
 // Bound speculative channel prefetch wait so a hung second Hyperdrive client
 // cannot stall /updates after owner is already ready.
 const CHANNEL_PREFETCH_WAIT_MS = 50
@@ -157,7 +162,7 @@ function notifyAutoUpdateVersionBlocked(
         args.appId,
         '0 0 * * 0',
         // Unused on the queued path; avoid borrowing the request-scoped client.
-        null as unknown as ReturnType<typeof getDrizzleClient>,
+        null as unknown as ReturnType<typeof getPgExecutor>,
       )
       return
     }
@@ -165,7 +170,7 @@ function notifyAutoUpdateVersionBlocked(
     // Non-queued fallback (local/Supabase): own a short-lived client so the request
     // pool can close without cancelling the Bento send.
     const pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient, { logger: false })
+    const pgDb = getPgExecutor(pgClient, { logger: false })
     try {
       await sendNotifToOrgMembersCached(
         c,
@@ -175,7 +180,7 @@ function notifyAutoUpdateVersionBlocked(
         args.orgId,
         args.appId,
         '0 0 * * 0',
-        drizzleClient,
+        pgDb,
       )
     }
     finally {
@@ -189,11 +194,33 @@ interface InvalidIpInfo {
   provider: 'google' | 'apple' | null
 }
 
-let loadInvalidIpInfo: Promise<((ip: string, context?: Context) => Promise<InvalidIpInfo>)> | null = null
+interface ProviderBlockContext {
+  platform?: string
+  versionName?: string
+  versionBuild?: string
+}
 
-function getInvalidIpInfo(): Promise<(ip: string, context?: Context) => Promise<InvalidIpInfo>> {
+let loadInvalidIpInfo: Promise<((ip: string, context?: Context, options?: { platform?: string }) => Promise<InvalidIpInfo>)> | null = null
+
+function getInvalidIpInfo(): Promise<(ip: string, context?: Context, options?: { platform?: string }) => Promise<InvalidIpInfo>> {
   loadInvalidIpInfo ??= import('./invalids_ip.ts').then(module => module.invalidIpInfo)
   return loadInvalidIpInfo
+}
+
+function hasDeviceDependentOfferUrl(res: ReturnType<typeof resToVersion>): boolean {
+  const isDeviceUrl = (raw: string | null | undefined) => {
+    if (!raw || !raw.includes('device_id='))
+      return false
+    try {
+      return new URL(raw).searchParams.has('device_id')
+    }
+    catch {
+      return true
+    }
+  }
+  if (isDeviceUrl(res.url))
+    return true
+  return Array.isArray(res.manifest) && res.manifest.some(entry => isDeviceUrl(entry?.download_url))
 }
 
 function updateError200(c: Context, errorCode: string, message: string, moreInfo: Record<string, unknown> = {}) {
@@ -203,16 +230,22 @@ function updateError200(c: Context, errorCode: string, message: string, moreInfo
   })
 }
 
-async function getProviderInfrastructureInfo(c: Context) {
+async function getProviderInfrastructureInfo(c: Context, target: ProviderBlockContext) {
   // The snippet answered only devices outside the provider networks.
   if (getSnippetEdgeReplay(c))
+    return null
+  // Store reviewers always launch the submitted store binary (builtin). Once
+  // blocked on builtin they never receive an OTA bundle, so a device already
+  // running an OTA bundle is a real user (e.g. an employee on corporate Wi-Fi)
+  // and should keep getting updates.
+  if (target.versionName && target.versionBuild && !isOnBuiltinVersion(target.versionName, target.versionBuild))
     return null
   const requestIp = getClientIP(c)
   if (requestIp === 'unknown')
     return null
 
   const invalidIpInfo = await getInvalidIpInfo()
-  const providerInfo = await invalidIpInfo(requestIp, c)
+  const providerInfo = await invalidIpInfo(requestIp, c, { platform: target.platform })
   return { requestIp, providerInfo }
 }
 
@@ -223,28 +256,28 @@ function providerInfrastructureBlockedResponse(c: Context, requestIp: string, pr
     ip: requestIp,
     provider: providerInfo.provider,
   })
-  return updateError200(c, 'provider_infrastructure_request_blocked', 'Update requests from known provider infrastructure are blocked', {
-    provider: providerInfo.provider,
-  })
+  // Answer exactly like a device that is already up to date: the block must
+  // not be visible to the caller (store review sees an ordinary "no update").
+  return updateError200(c, 'no_new_version_available', 'No new version available')
 }
 
-async function providerInfrastructureBlockResponse(c: Context, blockProviderInfraRequests: boolean, knownProviderInfo?: Awaited<ReturnType<typeof getProviderInfrastructureInfo>>) {
+async function providerInfrastructureBlockResponse(c: Context, blockProviderInfraRequests: boolean, target: ProviderBlockContext, knownProviderInfo?: Awaited<ReturnType<typeof getProviderInfrastructureInfo>>) {
   if (!blockProviderInfraRequests)
     return null
 
-  const providerInfo = knownProviderInfo ?? await getProviderInfrastructureInfo(c)
+  const providerInfo = knownProviderInfo ?? await getProviderInfrastructureInfo(c, target)
   if (!providerInfo?.providerInfo.blocked)
     return null
 
   return providerInfrastructureBlockedResponse(c, providerInfo.requestIp, providerInfo.providerInfo)
 }
 
-async function providerInfrastructureColdCacheBlockResponse(c: Context, appId: string, drizzleClient: ReturnType<typeof getDrizzleClient>) {
-  const providerInfo = await getProviderInfrastructureInfo(c)
+async function providerInfrastructureColdCacheBlockResponse(c: Context, appId: string, target: ProviderBlockContext, pgDb: ReturnType<typeof getPgExecutor>) {
+  const providerInfo = await getProviderInfrastructureInfo(c, target)
   if (!providerInfo?.providerInfo.blocked)
     return null
 
-  const blockProviderInfraRequests = await getAppBlockProviderInfraRequestsPostgres(c, appId, drizzleClient)
+  const blockProviderInfraRequests = await getAppBlockProviderInfraRequestsPostgres(c, appId, pgDb)
   if (blockProviderInfraRequests.status === 'error')
     return null
   if (blockProviderInfraRequests.status === 'found' && !blockProviderInfraRequests.blockProviderInfraRequests)
@@ -299,11 +332,11 @@ const UPDATES_OWNER_PG_OPTIONS = { rethrowReadOnlyConnectionErrors: true } as co
 async function getAppOwnerFromEdgeCache(
   c: Context,
   appId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   pathTiming?: UpdatePathTiming,
 ) {
   // A connect failure is rethrown (never classified as on-prem), see pluginEdgeCacheReads.ts.
-  const owner = await getAppOwnerWithEdgeCache(c, appId, drizzleClient, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
+  const owner = await getAppOwnerWithEdgeCache(c, appId, pgDb, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
   if (pathTiming)
     pathTiming.ownerCacheHit = owner.hit
   return owner.value
@@ -312,7 +345,7 @@ async function getAppOwnerFromEdgeCache(
 export async function updateWithPG(
   c: Context,
   body: AppInfos,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   appStatus?: Awaited<ReturnType<typeof getAppStatus>>,
   pathTiming?: UpdatePathTiming,
 ) {
@@ -349,8 +382,13 @@ export async function updateWithPG(
   if (existingUpdateEnumerationLimit.limited)
     return updateEnumerationLimitedResponse(c, existingUpdateEnumerationLimit.resetAt)
 
+  const providerTarget: ProviderBlockContext = {
+    platform,
+    versionName: version_name,
+    versionBuild: version_build,
+  }
   if (!cachedAppStatus.cacheHit) {
-    const providerBlockedResponse = await providerInfrastructureColdCacheBlockResponse(c, app_id, drizzleClient)
+    const providerBlockedResponse = await providerInfrastructureColdCacheBlockResponse(c, app_id, providerTarget, pgDb)
     if (providerBlockedResponse)
       return providerBlockedResponse
   }
@@ -372,28 +410,28 @@ export async function updateWithPG(
   const startOwner = performance.now()
   const edgeCache = shouldUseUpdatesEdgeCache(c, app_id, device_id)
   const ownerPromise = edgeCache
-    ? getAppOwnerFromEdgeCache(c, app_id, drizzleClient, pathTiming)
+    ? getAppOwnerFromEdgeCache(c, app_id, pgDb, pathTiming)
     // Snippet fills must not outlive a trial: they need its end date.
-    : getAppOwnerPostgres(c, app_id, drizzleClient, PLAN_LIMIT, { ...UPDATES_OWNER_PG_OPTIONS, includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 })
+    : getAppOwnerPostgres(c, app_id, pgDb, PLAN_LIMIT, { ...UPDATES_OWNER_PG_OPTIONS, includeTrialAt: getSnippetEdgeAnswerBps(c) > 0 })
   // Answered by the KV plugin state: the same client, no second connection.
-  const servedFromState = pluginStateQueriesFor(drizzleClient, app_id) !== null
+  const servedFromState = pluginStateQueriesFor(pgDb, app_id) !== null
   const channelPrefetchPromise = cachedStatus === 'cloud' && coerce
     ? (async () => {
         try {
           if (servedFromState)
-            return await requestInfosChannelPostgres(c, platform, app_id, defaultChannel, drizzleClient, false, false) ?? null
+            return await requestInfosChannelPostgres(c, platform, app_id, defaultChannel, pgDb, false, false) ?? null
           if (edgeCache) {
             // Lazy client: an edge cache hit answers without any connection.
             const prefetchClient = createLazyPgClient(c, true)
             try {
-              const drizzlePrefetch = getDrizzleClient(prefetchClient.client, { logger: false })
+              const pgPrefetch = getPgExecutor(prefetchClient.client, { logger: false })
               const cached = await getCachedDefaultChannel(c, {
                 appId: app_id,
                 platform,
                 defaultChannel: defaultChannel ?? '',
                 mode: 'standard',
                 includeMetadata: false,
-              }, () => requestInfosChannelPostgres(c, platform, app_id, defaultChannel, drizzlePrefetch, false, false))
+              }, () => requestInfosChannelPostgres(c, platform, app_id, defaultChannel, pgPrefetch, false, false))
               return cached.value ?? null
             }
             finally {
@@ -402,13 +440,13 @@ export async function updateWithPG(
           }
           const prefetchClient = await getPgClient(c, true)
           try {
-            const drizzlePrefetch = getDrizzleClient(prefetchClient, { logger: false })
+            const pgPrefetch = getPgExecutor(prefetchClient, { logger: false })
             return await requestInfosChannelPostgres(
               c,
               platform,
               app_id,
               defaultChannel,
-              drizzlePrefetch,
+              pgPrefetch,
               false,
               false,
             )
@@ -434,15 +472,15 @@ export async function updateWithPG(
     if (updateEnumerationLimit.limited)
       return updateEnumerationLimitedResponse(c, updateEnumerationLimit.resetAt)
 
-    await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection)
+    await setAppStatus(c, app_id, 'onprem', true, cachedAppStatus.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
     return onPremStats(c, app_id, 'get', device)
   }
-  const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appOwner.block_provider_infra_requests)
+  const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appOwner.block_provider_infra_requests, providerTarget)
   if (providerBlockedResponse)
     return providerBlockedResponse
 
   if (!appOwner.plan_valid) {
-    await setAppStatus(c, app_id, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection)
+    await setAppStatus(c, app_id, 'cancelled', appOwner.allow_device_custom_id, appOwner.block_provider_infra_requests, deviceDataCollection, cachedAppStatus)
     cloudlog({ requestId: c.get('requestId'), message: 'Cannot update, upgrade plan to continue to update', id: app_id })
     await sendStatsAndDevice(c, device, [{ action: 'needPlanUpgrade' }])
     // Send weekly notification about missing payment (not configurable - payment related)
@@ -450,7 +488,7 @@ export async function updateWithPG(
       app_id,
       device_id,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient)) // Weekly on Monday
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb)) // Weekly on Monday
     return onPremiseAppResponse(c)
   }
   await setAppStatus(
@@ -460,6 +498,7 @@ export async function updateWithPG(
     appOwner.allow_device_custom_id,
     appOwner.block_provider_infra_requests,
     deviceDataCollection,
+    cachedAppStatus,
   )
   const pluginVersion = parse(plugin_version)
   const shouldUseChannelSelfStore = usesLegacyChannelSelfStoreVersion(pluginVersion) && hasChannelSelfStoreBinding(c)
@@ -482,7 +521,7 @@ export async function updateWithPG(
       device_id,
       version_id: version_build,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient))
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb))
     return updateError200(c, 'semver_error', `Native version: ${body.version_build} doesn't follow semver convention, please check https://capgo.app/semver_tester/ to learn more about semver usage in Capgo`)
   }
   // Reject v4 completely - it's no longer supported
@@ -493,7 +532,7 @@ export async function updateWithPG(
       device_id,
       version_id: version_build,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient))
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb))
     await sendStatsAndDevice(c, device, [{ action: 'backend_refusal' }])
     return updateError200(c, 'unsupported_plugin_version', `Plugin version ${plugin_version} (v4) is no longer supported. Please upgrade to v5.10.0 or later.`)
   }
@@ -505,7 +544,7 @@ export async function updateWithPG(
       device_id,
       version_id: version_build,
       app_id_url: app_id,
-    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, drizzleClient))
+    }, appOwner.owner_org, app_id, '0 0 * * 1', appOwner.orgs.management_email, pgDb))
   }
   await recordUpdatesMauOnce(c, device_id, app_id, appOwner.owner_org, mauPlatformForCollection(platform, deviceDataCollection), mauVersionBuildForCollection(version_build, deviceDataCollection))
 
@@ -533,7 +572,8 @@ export async function updateWithPG(
   }
 
   const startRequestInfos = performance.now()
-  const isPausedRolloutVersion = Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.includes(version_name)
+  const hasPausedRolloutVersions = Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.length > 0
+  const isPausedRolloutVersion = hasPausedRolloutVersions && rolloutPausedVersionNames.includes(version_name)
   const shouldUseRolloutPath = (rolloutChannelCount ?? 0) > 0 || isPausedRolloutVersion
   const canUseChannelPrefetch = Boolean(
     prefetchedChannel
@@ -549,7 +589,7 @@ export async function updateWithPG(
         c,
         app_id,
         device_id,
-        drizzleClient,
+        pgDb,
         false,
         false,
       ) ?? null
@@ -565,7 +605,7 @@ export async function updateWithPG(
       app_id,
       device_id,
       defaultChannel,
-      drizzleClient,
+      pgDb,
       channelDeviceCount: effectiveChannelDeviceCount,
       manifestBundleCount,
       // Skip channel-query json_agg (P999 on up-to-date). New-version path loads
@@ -666,12 +706,21 @@ export async function updateWithPG(
     })
   }
 
-  // Do not write while an override or rollout is already active.
+  // Devices off the bundle may get a strategy block (v7 fill): tells the
+  // snippet to look for one. Changing the strategy purges the app's entries.
+  const autoUpdateStrategy = Boolean(channelData && (channelData.channels.disable_auto_update !== 'none' || channelData.channels.disable_auto_update_under_native))
+  const channelRolloutVersion = (channelData as { rolloutVersion?: { id?: number | null, name?: string | null } }).rolloutVersion
+  const channelHasActiveRollout = Boolean(channelData.channels.rollout_enabled && channelData.channels.rollout_version && channelRolloutVersion?.id)
+  const channelRolloutPaused = Boolean(channelData.channels.rollout_paused_at)
+  const channelRolloutPercentageBps = channelHasActiveRollout ? sanitizeRolloutPercentageBps(channelData.channels.rollout_percentage_bps) : 0
+  const isFullUnpausedRollout = !hasPausedRolloutVersions && channelHasActiveRollout && !channelRolloutPaused && channelRolloutPercentageBps >= 10_000
+  const rolloutAllowsNormalFill = !shouldUseRolloutPath || (!hasPausedRolloutVersions && (!channelHasActiveRollout || isFullUnpausedRollout))
+  // Do not write while an override or partial/paused rollout is active.
   // A change created after this write shows up within the 60s TTL.
   const readCachePayload = (
     !channelOverride
     && !channelSelfOverride
-    && !shouldUseRolloutPath
+    && rolloutAllowsNormalFill
     && appOwner.plan_valid
     && (appOwner.channel_device_count ?? 0) === 0
     && version?.name
@@ -683,8 +732,40 @@ export async function updateWithPG(
         versionName: version.name,
         keyId: version.key_id ?? null,
         planValidUntil: planValidUntilMs(appOwner),
+        autoUpdateStrategy,
       }
     : null
+  // Snippet fills only (never the read cache): the same answer holds for every
+  // device of this (app, platform, defaultChannel) but the app's few overridden
+  // ones, which the fill lists (snippetEdgeAnswer.ts, v6).
+  const edgeFillPayload = readCachePayload ?? (
+    !channelOverride
+    && !channelSelfOverride
+    && rolloutAllowsNormalFill
+    && appOwner.plan_valid
+    && channelDeviceCount > 0
+    && channelDeviceCount <= SNIPPET_EDGE_MAX_EXCLUDED_DEVICES
+    && version?.name
+    && (isInternalVersionName(version.name) || !isVersionDeleted(version))
+  )
+    ? {
+        ownerOrg: appOwner.owner_org,
+        allowDeviceCustomId: Boolean(appOwner.allow_device_custom_id),
+        versionName: version.name,
+        keyId: version.key_id ?? null,
+        planValidUntil: planValidUntilMs(appOwner),
+        autoUpdateStrategy,
+      }
+    : null
+  // undefined: no override in the app; null: they cannot be listed, or snippet
+  // answers are off (no fill either way, so no read).
+  const edgeFillExclusions = () => {
+    if (channelDeviceCount === 0)
+      return Promise.resolve(undefined)
+    if (getSnippetEdgeAnswerBps(c) <= 0)
+      return Promise.resolve(null)
+    return getOverriddenDeviceIdsPg(c, app_id, pgDb, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES)
+  }
   if (readCachePayload) {
     void setUpdateReadCache(c, {
       appId: app_id,
@@ -710,11 +791,15 @@ export async function updateWithPG(
     await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: version.name }])
     // Same contract as the read cache: the answer holds for every device of
     // this (app, platform, defaultChannel) already on this bundle.
-    if (readCachePayload) {
-      await setSnippetUpdatesFill(c, app_id, readCachePayload, {
-        blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
-        legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
-      })
+    if (edgeFillPayload) {
+      const excludedDevices = await edgeFillExclusions()
+      if (excludedDevices !== null) {
+        await setSnippetUpdatesFill(c, app_id, edgeFillPayload, {
+          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          excludedDevices,
+        })
+      }
     }
     return updateError200(c, 'no_new_version_available', 'No new version available')
   }
@@ -741,6 +826,23 @@ export async function updateWithPG(
       versionBuild: version_build,
       versionName: version_name,
     })
+    // An auto-update strategy block depends on this device's version_build
+    // (and, through the bundle checks above, on plugin_version and store-binary
+    // state), never on its id: the snippet repeats it for those exact values.
+    // A paused rollout version would send another version_name elsewhere.
+    const teachBlocked = async (action: SnippetBlockedAction) => {
+      if (!edgeFillPayload || channelOverride || (Array.isArray(rolloutPausedVersionNames) && rolloutPausedVersionNames.length > 0))
+        return
+      const excludedDevices = await edgeFillExclusions()
+      if (excludedDevices === null)
+        return
+      await setSnippetBlockedFill(c, app_id, edgeFillPayload, {
+        blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+        legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+        excludedDevices,
+        rule: { a: action, vb: version_build, pv: plugin_version, ob: isOnBuiltinVersion(version_name, version_build) },
+      })
+    }
     // cloudlog(c.get('requestId'), 'check disableAutoUpdateToMajor', device_id)
     if (!channelData.channels.ios && platform === 'ios') {
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot update, ios is disabled', id: device_id, date: new Date().toISOString() })
@@ -771,6 +873,7 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade major version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateToMajor', versionName: version.name }])
       await notifyVersionBlocked('upgrade', 'major')
+      await teachBlocked('disableAutoUpdateToMajor')
       return updateError200(c, 'disable_auto_update_to_major', 'Cannot upgrade major version', {
         major: true,
         version: version.name,
@@ -794,6 +897,7 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade minor version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateToMinor', versionName: version.name }])
       await notifyVersionBlocked('upgrade', 'minor')
+      await teachBlocked('disableAutoUpdateToMinor')
       return updateError200(c, 'disable_auto_update_to_minor', 'Cannot upgrade minor version', {
         major: true,
         version: version.name,
@@ -810,6 +914,7 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade patch version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateToPatch', versionName: version.name }])
       await notifyVersionBlocked('upgrade', 'patch')
+      await teachBlocked('disableAutoUpdateToPatch')
       return updateError200(c, 'disable_auto_update_to_patch', 'Cannot upgrade patch version', {
         major: true,
         version: version.name,
@@ -835,6 +940,7 @@ export async function updateWithPG(
         cloudlog({ requestId: c.get('requestId'), message: 'Cannot upgrade, metadata > current version', id: device_id, min: minUpdateVersion, old: version_name, date: new Date().toISOString() })
         await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateMetadata', versionName: version.name }])
         await notifyVersionBlocked('upgrade', 'metadata')
+        await teachBlocked('disableAutoUpdateMetadata')
         return updateError200(c, 'disable_auto_update_to_metadata', 'Cannot upgrade version, min update version > current version', {
           major: true,
           version: version.name,
@@ -848,6 +954,10 @@ export async function updateWithPG(
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot revert under native version', id: device_id, date: new Date().toISOString() })
       await sendStatsAndDevice(c, device, [{ action: 'disableAutoUpdateUnderNative', versionName: version.name }])
       await notifyVersionBlocked('downgrade', 'under_native')
+      // For store-binary devices (`ob: true`), `old` equals `version_build`, so
+      // the snippet's v7 answer is byte-for-byte identical for every matching device.
+      if (isOnBuiltinVersion(version_name, version_build))
+        await teachBlocked('disableAutoUpdateUnderNative')
       return updateError200(c, 'disable_auto_update_under_native', 'Cannot revert under native version', {
         version: version.name,
         old: version_name,
@@ -892,6 +1002,23 @@ export async function updateWithPG(
     // compare version_name === "builtin" here. Store binary => names match build;
     // OTA bundle => version_name is the live bundle and differs from version_build.
     if (version_name === version_build) {
+      // Same contract as the up-to-date fill: the answer holds for every device
+      // of this (app, platform, defaultChannel) on its store binary that the
+      // channel switches checked above let through.
+      const excludedDevices = edgeFillPayload && channelData ? await edgeFillExclusions() : null
+      if (edgeFillPayload && channelData && excludedDevices !== null) {
+        await setSnippetBuiltinFill(c, app_id, edgeFillPayload, {
+          blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+          legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+          excludedDevices,
+          rule: {
+            prod: Boolean(channelData.channels.allow_prod),
+            dev: Boolean(channelData.channels.allow_dev),
+            device: Boolean(channelData.channels.allow_device),
+            emulator: Boolean(channelData.channels.allow_emulator),
+          },
+        })
+      }
       return updateError200(c, 'already_on_builtin', 'Already on builtin')
     }
     // Kill-switch: tell plugin to reset to the store binary (no error/kind).
@@ -917,7 +1044,7 @@ export async function updateWithPG(
     // Single Promise from .execute() — do NOT await the builder twice (re-runs SQL).
     const startManifestFetch = needsDeferredManifest ? performance.now() : 0
     const deferredManifestPromise = needsDeferredManifest
-      ? requestManifestEntriesPostgres(c, version.id, drizzleClient, app_id).then((rows) => {
+      ? requestManifestEntriesPostgres(c, version.id, pgDb, app_id).then((rows) => {
           manifestFetchMs = Math.round(performance.now() - startManifestFetch)
           return rows
         })
@@ -933,7 +1060,8 @@ export async function updateWithPG(
     if (url) {
       // only count the size of the bundle if it's not external and zip for now
       signedURL = url
-      if (getRuntimeKey() !== 'workerd') {
+      // Zone analytics count downloads on the hosted deployment (zoneBandwidthConfig.ts).
+      if (getRuntimeKey() !== 'workerd' && !usesZoneBandwidth(c)) {
         await backgroundTask(c, async () => {
           const size = await s3.getSize(c, version.r2_path)
           await createStatsBandwidth(c, device_id, app_id, size ?? 0)
@@ -945,8 +1073,11 @@ export async function updateWithPG(
       await sendStatsAndDevice(c, device, [{ action: 'missingBundle', versionName: version.name }])
       return updateError200(c, 'no_bundle', 'Cannot get bundle')
     }
-    if (serveDelta)
-      manifest = getManifestUrl(c, version.id, manifestEntries, device_id)
+    if (serveDelta) {
+      // Enforcing builds sign the already-checked policy once for every file URL.
+      const grant = servingRegionReaderEpoch ? await servingDownloadGrant(c) : null
+      manifest = getManifestUrl(c, version.id, manifestEntries, device_id, grant)
+    }
   }
   const endBundleUrl = performance.now()
   const bundleUrlMs = Math.round(endBundleUrl - startBundleUrl)
@@ -990,6 +1121,63 @@ export async function updateWithPG(
     cloudlog({ requestId: c.get('requestId'), message: 'No url or manifest', id: app_id, version: version.name, date: new Date().toISOString() })
     return updateError200(c, 'no_url_or_manifest', 'No url or manifest')
   }
+  const canTryOfferFill = (
+    getSnippetEdgeOfferAnswerBps(c) > 0
+    && getSnippetEdgeAnswerBps(c) > 0
+    && Boolean(channelData)
+    && !channelOverride
+    && !channelSelfOverride
+    && rolloutAllowsNormalFill
+    && pluginSupportsManifest
+    && channelData.channels.update_package !== 'zip_from_builtin'
+    && channelData.channels.update_package !== 'delta_from_builtin'
+    && manifest.length <= SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES
+    && !version.external_url
+    && !servingPolicy
+    && !c.res.headers.has(SERVING_REGIONS_HEADER)
+    && !hasPausedRolloutVersions
+    && !needsMetadata
+    && !appOwner.expose_metadata
+    && channelData.channels.disable_auto_update === 'none'
+    && !channelData.channels.disable_auto_update_under_native
+    && typeof channelData.channels.id === 'number'
+    && Number.isSafeInteger(channelData.channels.id)
+    && channelData.channels.id > 0
+    && typeof channelData.channels.name === 'string'
+    && channelData.channels.name.length > 0
+    && channelData.channels.name.length <= 128
+    && Boolean(version?.name)
+    && !isInternalVersionName(version.name)
+    && !isVersionDeleted(version)
+    && Boolean(appOwner.plan_valid)
+    && channelDeviceCount <= SNIPPET_EDGE_MAX_EXCLUDED_DEVICES
+    && !hasDeviceDependentOfferUrl(res)
+  )
+  if (canTryOfferFill) {
+    const excludedDevices = await edgeFillExclusions()
+    if (excludedDevices !== null) {
+      await setSnippetOfferFill(c, app_id, {
+        versionName: version.name,
+        keyId: version.key_id ?? null,
+        planValidUntil: planValidUntilMs(appOwner),
+      }, {
+        blockProviderInfraRequests: Boolean(appOwner.block_provider_infra_requests),
+        legacyChannelSelfStore: hasChannelSelfStoreBinding(c),
+        excludedDevices,
+        offer: {
+          ver: version.name,
+          pkg: updatePackage,
+          key: version.key_id ?? null,
+          prod: Boolean(channelData.channels.allow_prod),
+          dev: Boolean(channelData.channels.allow_dev),
+          device: Boolean(channelData.channels.allow_device),
+          emulator: Boolean(channelData.channels.allow_emulator),
+          chId: channelData.channels.id,
+          chName: channelData.channels.name,
+        },
+      })
+    }
+  }
   return c.json(res, 200)
 }
 
@@ -1030,30 +1218,54 @@ async function upToDateFromReadCache(c: Context, body: AppInfos, appStatus: Awai
 }
 
 /**
- * Stats of an up-to-date answer the Cloudflare Snippet served without a
- * worker (snippetEdgeAnswer.ts), replayed from Logpush. Writes what
- * upToDateFromReadCache writes for the same answer; the decision itself was
+ * Stats of an up-to-date, `already_on_builtin` or auto-update blocked
+ * (`answer.action`) answer the Cloudflare Snippet served without a worker
+ * (snippetEdgeAnswer.ts), replayed from
+ * Logpush. Writes what the worker writes for the same answer; the decision itself was
  * made by the snippet and is not recomputed. The owner comes from the owner
  * cache, not from the snippet header (the device can read that header).
  */
-export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: { versionName: string }) {
+export async function recordSnippetUpToDate(
+  c: Context,
+  body: AppInfos,
+  answer: { versionName: string, action?: SnippetBlockedAction, kind?: 'offer', channelId?: number, channelName?: string },
+) {
   await enforceServingPolicy(c, body.app_id)
   const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
   const stateDatabase = pluginState ? createPluginStateDatabase(c, pluginState) : null
   const lazyClient = stateDatabase ? stateDatabase.lazy : createLazyPgClient(c, true)
   try {
     const owner = stateDatabase
-      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.drizzle, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS), hit: false, lookupFailed: false }
-      : await getAppOwnerWithEdgeCache(c, body.app_id, getDrizzleClient(lazyClient.client, { logger: false }), PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
+      ? { value: await getAppOwnerPostgres(c, body.app_id, stateDatabase.pgSession, PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS), hit: false, lookupFailed: false }
+      : await getAppOwnerWithEdgeCache(c, body.app_id, getPgExecutor(lazyClient.client, { logger: false }), PLAN_LIMIT, UPDATES_OWNER_PG_OPTIONS)
     // Deleted or no longer a cloud app: nothing to attribute the answer to.
     if (!owner.value) {
       if (owner.lookupFailed)
         throw new Error('snippet edge replay owner lookup failed')
       return c.json(BRES)
     }
+    // The app's collection opt-outs, as the worker applies them to a live answer.
+    const deviceDataCollection = parseDeviceDataCollection(owner.value.device_data_collection)
+    c.set('deviceDataCollection', deviceDataCollection)
+    await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, mauPlatformForCollection(body.platform, deviceDataCollection), mauVersionBuildForCollection(body.version_build, deviceDataCollection)))
+    if (answer.kind === 'offer') {
+      const device = makeDevice(body, owner.value.allow_device_custom_id)
+      const channel = typeof answer.channelId === 'number' && answer.channelName
+        ? { id: answer.channelId, name: answer.channelName }
+        : null
+      await Promise.all([
+        createStatsVersion(c, answer.versionName, body.app_id, 'get', channel),
+        sendStatsAndDevice(c, device, [{ action: 'get', versionName: answer.versionName }], false, deviceDataCollection),
+      ])
+      return c.json(BRES)
+    }
+    // `already_on_builtin` (v5 fill: the channel serves `builtin`, never an
+    // up-to-date bundle name) writes the MAU only, like updateWithPG.
+    if (answer.versionName === 'builtin')
+      return c.json(BRES)
     const device = makeDevice(body, owner.value.allow_device_custom_id)
-    await backgroundTask(c, createStatsMau(c, body.device_id, body.app_id, owner.value.owner_org, body.platform, body.version_build))
-    await sendStatsAndDevice(c, device, [{ action: 'noNew', versionName: answer.versionName }])
+    // A v7 answer: the auto-update strategy block the worker wrote for it.
+    await sendStatsAndDevice(c, device, [{ action: answer.action ?? 'noNew', versionName: answer.versionName }], false, deviceDataCollection)
     return c.json(BRES)
   }
   finally {
@@ -1064,23 +1276,31 @@ export async function recordSnippetUpToDate(c: Context, body: AppInfos, answer: 
 export async function update(c: Context, body: AppInfos) {
   await enforceServingPolicy(c, body.app_id)
   const startUpdate = performance.now()
+  const usePluginState = shouldUsePluginState(c, body.app_id, body.device_id ?? '')
+  if (usePluginState) {
+    const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
+    if (pluginState) {
+      const stateResponse = await updateWithPluginState(c, body, defaultAppStatusMiss(), pluginState, startUpdate)
+      if (stateResponse)
+        return stateResponse
+    }
+  }
+  const startAppStatus = performance.now()
   const appStatus = await getAppStatus(c, body.app_id)
-  const appStatusMs = Math.round(performance.now() - startUpdate)
+  const appStatusMs = Math.round(performance.now() - startAppStatus)
   if (appStatus.cacheHit) {
-    const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appStatus.block_provider_infra_requests)
+    const providerBlockedResponse = await providerInfrastructureBlockResponse(c, appStatus.block_provider_infra_requests, {
+      platform: body.platform,
+      versionName: body.version_name,
+      versionBuild: body.version_build,
+    })
     if (providerBlockedResponse)
       return providerBlockedResponse
   }
-  if (appStatus.cacheHit && appStatus.status === 'cloud' && !shouldUsePluginState(c, body.app_id, body.device_id ?? '')) {
+  if (appStatus.cacheHit && appStatus.status === 'cloud' && !usePluginState) {
     const upToDateResponse = await upToDateFromReadCache(c, body, appStatus)
     if (upToDateResponse)
       return upToDateResponse
-  }
-  const pluginState = await startPluginStateRequest(c, body.app_id, body.device_id ?? '')
-  if (pluginState) {
-    const stateResponse = await updateWithPluginState(c, body, appStatus, pluginState, startUpdate)
-    if (stateResponse)
-      return stateResponse
   }
   return updateWithDatabase(c, body, appStatus, startUpdate, appStatusMs)
 }
@@ -1098,9 +1318,9 @@ async function updateWithPluginState(
   startUpdate: number,
 ) {
   const pathTiming: UpdatePathTiming = {}
-  const { drizzle, lazy } = createPluginStateDatabase(c, pluginState)
+  const { pgSession, lazy } = createPluginStateDatabase(c, pluginState)
   try {
-    const response = await updateWithPG(c, body, drizzle, appStatus, pathTiming)
+    const response = await updateWithPG(c, body, pgSession, appStatus, pathTiming)
     markPluginStateResponse(response, lazy.isConnected() ? 'kv-escaped' : 'kv')
     const totalMs = Math.round(performance.now() - startUpdate)
     if (totalMs >= 100) {
@@ -1150,14 +1370,14 @@ async function updateWithDatabase(
       pgClientMs = Math.round(performance.now() - startPgClient)
     return {
       pgClient,
-      drizzle: getDrizzleClient(pgClient, { logger: false }),
+      pgSession: getPgExecutor(pgClient, { logger: false }),
       cleanup: () => closeClient(c, pgClient),
     }
   }, async (session) => {
     const startLag = performance.now()
     await setReplicationLagHeader(c, session.pgClient)
     replicationLagMs = Math.round(performance.now() - startLag)
-    return updateWithPG(c, body, session.drizzle, appStatus, pathTiming)
+    return updateWithPG(c, body, session.pgSession, appStatus, pathTiming)
   })
   const totalMs = Math.round(performance.now() - startUpdate)
   if (totalMs >= 100) {
@@ -1207,7 +1427,7 @@ async function updateWithEdgeCache(
       lazyClient = createLazyPgClient(c, true)
       return {
         pgClient: lazyClient.client,
-        drizzle: getDrizzleClient(lazyClient.client, { logger: false }),
+        pgSession: getPgExecutor(lazyClient.client, { logger: false }),
         keepOpenAfterSuccess: true,
         cleanup: async () => {
           await lazyClient.close()
@@ -1215,7 +1435,7 @@ async function updateWithEdgeCache(
       }
     }, async (session) => {
       await setReplicationLagHeader(c, session.pgClient, { probeOnMiss: false })
-      return updateWithPG(c, body, session.drizzle, appStatus, pathTiming)
+      return updateWithPG(c, body, session.pgSession, appStatus, pathTiming)
     }) as Awaited<ReturnType<typeof updateWithPG>>
 
     const dbQueries = getLazyPgQueryCount(c)

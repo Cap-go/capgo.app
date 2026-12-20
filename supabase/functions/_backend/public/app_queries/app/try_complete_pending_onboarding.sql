@@ -1,0 +1,1 @@
+SELECT public.try_complete_pending_onboarding_if_setup_done(:appId) AS completed

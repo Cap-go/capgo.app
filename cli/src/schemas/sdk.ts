@@ -99,6 +99,9 @@ export const uploadOptionsSchema = z.object({
   external: z.string().optional(),
   encrypt: z.boolean().optional(),
   encryptionKey: z.string().optional(),
+  // Sign with the OTA private key stored in the Capgo key vault (needs CAPGO_KEY_VAULT_SECRET or vaultSecretFile).
+  useKeyVault: z.boolean().optional(),
+  vaultSecretFile: z.string().optional(),
   apiHost: z.string().optional(),
   filesHost: z.string().optional(),
   timeout: z.number().optional(),
@@ -206,6 +209,7 @@ export const addChannelOptionsSchema = z.object({
   appId: z.string(),
   default: z.boolean().optional(),
   selfAssign: z.boolean().optional(),
+  createOnly: z.boolean().optional(),
   apikey: z.string().optional(),
   apiHost: z.string().optional(),
   filesHost: z.string().optional(),
@@ -449,6 +453,9 @@ export const zipBundleOptionsSchema = z.object({
   // `true` or a private key path (path only applies with forUpload).
   keyV2: z.union([z.string(), z.boolean()]).optional(),
   keyDataV2: z.string().optional(),
+  // With forUpload: sign with the OTA private key stored in the Capgo key vault.
+  keyVault: z.boolean().optional(),
+  vaultSecretFile: z.string().optional(),
   // Set to false to skip encryption (CLI --no-key).
   key: z.boolean().optional(),
   packageJson: z.string().optional(),
@@ -486,7 +493,13 @@ export const requestBuildOptionsSchema = z.object({
   nodeModules: z.string().optional(),
   platform: z.enum(['ios', 'android']),
   credentials: buildCredentialsSchema.optional(),
-  /** Use the signing credentials stored on Capgo for this app (needs app admin rights); `credentials` still take precedence. */
+  /**
+   * Signing credentials stored on Capgo (`build credentials push`, needs app admin rights).
+   * Unset: used automatically when neither `credentials` nor env vars give a signing credential,
+   * falling back to the local saved file when none are stored or the key lacks the right.
+   * true: require them. false: never use them (local saved file only).
+   * Precedence per key: `credentials` > env vars > stored > local saved file.
+   */
   useStoredCredentials: z.boolean().optional(),
   /** iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1). */
   xcodeVersion: z.string().min(1).optional(),

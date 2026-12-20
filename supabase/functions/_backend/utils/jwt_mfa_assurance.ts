@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { AuthInfo, JWTClaims, MiddlewareKeyVariables } from './hono.ts'
 import { quickError } from './hono.ts'
 import { closeClient, getPgClient } from './pg.ts'
+import { checkActivePlatformImpersonation, checkUserHasVerifiedMfa } from './queries.generated.ts'
 
 const SESSION_ID_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -25,18 +26,8 @@ async function userHasVerifiedMfaFactors(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c, true)
-    const result = await pgClient.query<{ has_verified_mfa: boolean }>(
-      `
-      SELECT EXISTS (
-        SELECT 1
-        FROM auth.mfa_factors
-        WHERE user_id = $1::uuid
-          AND status = 'verified'
-      ) AS has_verified_mfa
-      `,
-      [userId],
-    )
-    return result.rows[0]?.has_verified_mfa === true
+    const row = await checkUserHasVerifiedMfa.run(pgClient, { userId })
+    return row.has_verified_mfa === true
   }
   finally {
     if (pgClient) {
@@ -57,19 +48,8 @@ async function isActivePlatformImpersonation(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c, true)
-    const result = await pgClient.query<{ is_active: boolean }>(
-      `
-      SELECT EXISTS (
-        SELECT 1
-        FROM public.platform_impersonation_sessions AS s
-        WHERE s.target_user_id = $1::uuid
-          AND s.expires_at > now()
-          AND s.session_id = $2::uuid
-      ) AS is_active
-      `,
-      [userId, sessionId],
-    )
-    return result.rows[0]?.is_active === true
+    const row = await checkActivePlatformImpersonation.run(pgClient, { userId, sessionId })
+    return row.is_active === true
   }
   finally {
     if (pgClient) {

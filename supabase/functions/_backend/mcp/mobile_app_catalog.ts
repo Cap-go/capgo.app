@@ -989,7 +989,7 @@ export const CHECKLIST: readonly ChecklistSpec[] = [
     title: 'Tested on real devices',
     rule: 'Simulators do not prove camera, push, biometrics, Bluetooth, NFC, purchases or performance. Test each native feature on a physical iPhone and Android phone.',
     check: ['Run the critical flows on a device: login, logout, purchase/restore, offline, background/resume, kill and relaunch.'],
-    fix: 'Use npx cap run ios/android with a connected device or a Capgo Cloud build installed through TestFlight / internal testing.',
+    fix: 'Use npx cap run ios/android with a connected device, or a Capgo Cloud build installed from a link on the phone (capgo_get_build_install_link; iPhones registered with capgo_get_ios_device_registration_link), TestFlight or internal testing.',
     skill: 'capacitor-testing',
   },
   {

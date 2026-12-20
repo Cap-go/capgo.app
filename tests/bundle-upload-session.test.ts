@@ -5,6 +5,7 @@ import AdmZip from 'adm-zip'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { parseCiCdSetupState } from '../src/utils/cicdSetupState.ts'
 import { BASE_URL, getBaseData, getSupabaseClient, headers, postUpdate, resetAndSeedAppData, resetAppData } from './test-utils.ts'
+import { localS3Get } from './local-s3.ts'
 
 const id = randomUUID()
 const APPNAME = `com.upload.session.${id}`
@@ -52,9 +53,9 @@ function sha256(bytes: Uint8Array) {
 /** Hash of the live bundle object, read straight from storage. */
 async function liveBundleHash(name: string) {
   const row = await versionRow(name)
-  const { data, error } = await getSupabaseClient().storage.from('capgo').download(`orgs/${row!.owner_org}/apps/${APPNAME}/${name}.zip`)
-  expect(error).toBeNull()
-  return sha256(new Uint8Array(await data!.arrayBuffer()))
+  const response = await localS3Get(`orgs/${row!.owner_org}/apps/${APPNAME}/${name}.zip`)
+  expect(response.status).toBe(200)
+  return sha256(new Uint8Array(await response.arrayBuffer()))
 }
 
 beforeAll(async () => {
@@ -225,7 +226,7 @@ describe('bundle upload sessions', () => {
   })
 
   // Delta is a Workers-only feature, like the files config advertises to the CLI.
-  it.skipIf(process.env.USE_CLOUDFLARE_WORKERS !== 'true')('builds the delta manifest from the uploaded zip', async () => {
+  it('builds the delta manifest from the uploaded zip', async () => {
     const big = 'notifyAppReady(); '.repeat(1000)
     const prepared = await prepare('9.0.0', { delta: true, channel: 'upload-session-delta' })
     expect(prepared.status).toBe(200)
@@ -252,15 +253,14 @@ describe('bundle upload sessions', () => {
     expect(json.version).toBe('9.0.0')
     const served = json.manifest?.find(entry => entry.file_name === 'app.js.br')
     expect(served?.download_url).toContain('/delta/')
-    // Locally the plugin worker reads its own R2 emulation, not the S3 gateway the API writes
-    // to (in production both are the same bucket), so check the stored bytes in storage directly.
+    // The stored bytes, read from the bucket the files worker serves.
     const storedPath = decodeURIComponent(new URL(served!.download_url).pathname.split('/files/read/attachments/')[1])
-    const { data: stored, error } = await getSupabaseClient().storage.from('capgo').download(storedPath)
-    expect(error).toBeNull()
-    expect(brotliDecompressSync(Buffer.from(await stored!.arrayBuffer())).toString()).toBe(big)
+    const stored = await localS3Get(storedPath)
+    expect(stored.status).toBe(200)
+    expect(brotliDecompressSync(Buffer.from(await stored.arrayBuffer())).toString()).toBe(big)
   })
 
-  it.skipIf(process.env.USE_CLOUDFLARE_WORKERS !== 'true')('publishes a delta pack and rejects tampered blobs', async () => {
+  it('publishes a delta pack and rejects tampered blobs', async () => {
     const files = { 'index.html': '<html></html>', 'app.js': 'notifyAppReady()' }
     function pack(tamper = false) {
       const zip = new AdmZip()
@@ -365,6 +365,24 @@ describe('bundle upload sessions', () => {
     expect(await versionRow('11.0.1')).toBeNull()
     const { data: channelRow } = await getSupabaseClient().from('channels').select('version').eq('app_id', APPNAME).eq('name', channel).single()
     expect(channelRow?.version).toBe((await versionRow('11.0.2'))?.id)
+  })
+
+  it('accepts a new plugin version with the same native fingerprint', async () => {
+    const channel = 'upload-session-fingerprint'
+    const camera = { name: '@capacitor/camera', version: '6.0.0', native_fingerprint: `v1:${'a'.repeat(64)}` }
+
+    const first = await prepare('21.0.0', { channel, native_packages: [camera] })
+    expect(first.status).toBe(200)
+    await putZip(first.data.bundle_upload.url, bundleZip('notifyAppReady(); // 21'))
+    expect((await api('complete', { upload_token: first.data.upload_token })).status).toBe(200)
+    expect((await versionRow('21.0.0'))?.native_packages).toEqual([camera])
+
+    const changed = await prepare('21.0.1', { channel, fail_on_incompatible: true, native_packages: [{ ...camera, version: '6.0.1', native_fingerprint: `v1:${'b'.repeat(64)}` }] })
+    expect(changed.data.error).toBe('incompatible_bundle')
+
+    const same = await prepare('21.0.1', { channel, fail_on_incompatible: true, native_packages: [{ ...camera, version: '6.0.1' }] })
+    expect(same.status).toBe(200)
+    expect((await api('abort', { upload_token: same.data.upload_token })).status).toBe(200)
   })
 
   it('sets a progressive rollout on a channel with a stable bundle', async () => {

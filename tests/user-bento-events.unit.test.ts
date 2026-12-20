@@ -50,10 +50,10 @@ describe('cli user Bento event registry', () => {
         total_steps: 4,
       },
     })).toEqual({
-      preorg_app_id: '',
-      preorg_app_name: '',
-      preorg_app_name_followup_at: '',
-      preorg_intent: '',
+      preorg_app_id: 'none',
+      preorg_app_name: 'none',
+      preorg_app_name_followup_at: 'none',
+      preorg_intent: 'none',
     })
   })
 
@@ -74,6 +74,19 @@ describe('cli user Bento event registry', () => {
       observedAt: '2026-08-23T12:00:00.000Z',
       tags: { flow: 'pre_org', step, ...tags },
     })).toEqual(expected)
+  })
+
+  it.each([
+    ['none', 'none:none'],
+    ['none:cloud', 'none:none:cloud'],
+    ['None', 'None'],
+    ['Test App', 'Test App'],
+  ])('stores the app name %s as %s so a real name is never read as cleared', (appName, stored) => {
+    expect(buildUserBentoFieldUpdate({
+      sourceEvent: 'onboarding_step_completed',
+      observedAt: '2026-08-23T12:00:00.000Z',
+      tags: { flow: 'pre_org', step: 'app_name', app_name: appName },
+    })?.preorg_app_name).toBe(stored)
   })
 
   it('ignores other flows, missing values, and malformed timestamps', () => {

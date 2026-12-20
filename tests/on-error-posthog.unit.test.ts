@@ -387,6 +387,53 @@ describe('onError PostHog capture', () => {
     })
   })
 
+  it('suppresses Drizzle backend alerts on intermediate queue retries and alerts on the final attempt', async () => {
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const drizzleErr = Object.assign(new Error('Failed query: UPDATE public.stripe_info'), {
+      name: 'DrizzleQueryError',
+      cause: Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' }),
+    })
+
+    const retryResponse = await onError('api')(drizzleErr, createContext(new Request('https://api.capgo.app/triggers/cron_stat_org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-capgo-queue-max-reads': '5',
+        'x-capgo-queue-name': 'cron_stat_org',
+        'x-capgo-queue-read-count': '1',
+      },
+      body: JSON.stringify({ orgId: 'org-id' }),
+    })))
+
+    expect(retryResponse.status).toBe(500)
+    expect(backgroundTaskMock).not.toHaveBeenCalled()
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+    expect(capturePosthogExceptionMock).not.toHaveBeenCalled()
+    expect(cloudlogErrMock).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'drizzle_error',
+    }))
+
+    const finalResponse = await onError('api')(drizzleErr, createContext(new Request('https://api.capgo.app/triggers/cron_stat_org', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-capgo-queue-max-reads': '5',
+        'x-capgo-queue-name': 'cron_stat_org',
+        'x-capgo-queue-read-count': '5',
+      },
+      body: JSON.stringify({ orgId: 'org-id' }),
+    })))
+
+    expect(finalResponse.status).toBe(500)
+    expect(backgroundTaskMock).toHaveBeenCalledTimes(2)
+    expect(sendDiscordAlert500Mock).toHaveBeenCalledOnce()
+    expect(capturePosthogExceptionMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      functionName: 'api',
+      kind: 'drizzle_error',
+      status: 500,
+    }))
+  })
+
   const pgTerminated = () => Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
   const notificationsRequest = () => new Request('https://api.capgo.app/notifications/settings?app_id=com.demo.app')
 
@@ -406,6 +453,15 @@ describe('onError PostHog capture', () => {
       makeRequest: notificationsRequest,
     },
     { name: 'transient native pg errors', error: pgTerminated, makeRequest: notificationsRequest, logsPgCode: true },
+    {
+      name: 'pgbouncer cached server login connect failures',
+      error: () => Object.assign(new Error('server login has been failing, cached error: connect failed (server_login_retry)'), {
+        code: '08P01',
+        name: 'error',
+        severity: 'ERROR',
+      }),
+      makeRequest: () => new Request('https://api.capgo.app/private/console/events?org_id=00000000-0000-4000-8000-000000000001'),
+    },
     {
       name: 'transient database errors wrapped in quickError',
       error: () => new HTTPException(500, {
@@ -458,6 +514,20 @@ describe('onError PostHog capture', () => {
       message: 'Unknown error',
       moreInfo: {},
     })
+    expect(sendDiscordAlert500Mock).toHaveBeenCalledOnce()
+    expect(capturePosthogExceptionMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps 500 alerts for pgbouncer cached authentication failures', async () => {
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+
+    const response = await onError('api')(Object.assign(new Error('server login has been failing, cached error: password authentication failed for user "postgres" (server_login_retry)'), {
+      code: '08P01',
+      name: 'error',
+      severity: 'ERROR',
+    }), createContext(new Request('https://api.capgo.app/private/console/events?org_id=00000000-0000-4000-8000-000000000001')))
+
+    expect(response.status).toBe(500)
     expect(sendDiscordAlert500Mock).toHaveBeenCalledOnce()
     expect(capturePosthogExceptionMock).toHaveBeenCalledOnce()
   })

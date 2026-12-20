@@ -5,20 +5,25 @@ import type { McpApiRequest, McpApiResponse, McpCaller, McpToolContext } from '.
 import { accepts } from 'hono/accepts'
 import { cors } from 'hono/cors'
 import { Hono } from 'hono/tiny'
+import { markHostedMcpConnected } from '../utils/ai_onboarding_agent.ts'
 import { CLI_CI_HEADER, readCliCiProvider } from '../utils/cicdDetection.ts'
 import { setApiKeyAuthContext } from '../utils/hono_middleware.ts'
 import { markInternalRequestVerified } from '../utils/internal_dispatch_auth.ts'
 import { cloudlog } from '../utils/logging.ts'
-import { trackPosthogEvent } from '../utils/posthog.ts'
+import { trackPosthogEvent, trackPosthogEventBatch } from '../utils/posthog.ts'
 import { isIPRateLimited, recordFailedAuth } from '../utils/rate_limit.ts'
 import { checkKey } from '../utils/supabase.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { backgroundTask } from '../utils/utils.ts'
+import { mcpToolCallEvent, newMcpSessionId } from './analytics.ts'
 import { createMcpDiscoveryApp, mcpSetupPage } from './discovery.ts'
 import { isModernRequest, modernErrorStatus, record, validateModernHttpRequest } from './modern_protocol.ts'
-import { getProtectedResourceMetadataUrl, MCP_PATH, app as oauthApp } from './oauth.ts'
+import { getProtectedResourceMetadataUrl, getResourceUrl, MCP_PATH, app as oauthApp } from './oauth.ts'
 import { withPg } from './oauth_shared.ts'
 import { handleJsonRpcMessage, JSON_RPC_ERRORS, jsonRpcError } from './protocol.ts'
+import { getMcpOauthClientNameByApikey } from './queries.generated.ts'
+import { TERMINAL_REQUEST_MAX_BYTES } from '../public/build/terminal.ts'
+import { MCP_TOOLS_BY_NAME } from './tools.ts'
 
 /**
  * Hosted Capgo MCP server (Streamable HTTP, stateless, JSON responses).
@@ -32,7 +37,9 @@ import { handleJsonRpcMessage, JSON_RPC_ERRORS, jsonRpcError } from './protocol.
 
 export type McpDispatch = (request: Request, c: Context<MiddlewareKeyVariables>) => Response | Promise<Response>
 
-const MAX_BODY_BYTES = 1024 * 1024
+// capgo_terminal_write_file accepts 1 MiB of UTF-8 content; JSON escaping can grow it up
+// to 6x (\u00XX control characters), so the envelope uses the same budget as /build/terminal.
+export const MAX_BODY_BYTES = TERMINAL_REQUEST_MAX_BYTES
 // Batching was removed in MCP 2025-06-18; keep legacy batches small so one request cannot fan out.
 const MAX_BATCH_MESSAGES = 20
 // Messages of one batch run at most this many at a time, so a batch cannot open 20 DB connections at once.
@@ -63,6 +70,40 @@ function unauthorized(c: Context<MiddlewareKeyVariables>, description: string, i
     params.unshift('error="invalid_token"', `error_description="${description}"`)
   c.header('WWW-Authenticate', `Bearer ${params.join(', ')}`)
   return c.json(transportError(c, -32001, description), 401)
+}
+
+/**
+ * Reads a request body as UTF-8 text, or returns null once it passes maxBytes. A declared
+ * Content-Length over the limit is refused without reading; otherwise every chunk is counted,
+ * whatever the header says, and reading stops at the first byte past the limit.
+ */
+export async function readBodyWithinBytes(request: Request, maxBytes: number): Promise<string | null> {
+  const declared = Number(request.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > maxBytes)
+    return null
+  if (!request.body)
+    return ''
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done)
+      break
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      return null
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
 }
 
 function transportError(c: Context, code: number, message: string): JsonRpcResponse {
@@ -186,20 +227,45 @@ export function hostedMcpToolEvent(message: unknown, response: JsonRpcResponse |
 
 /** Client name from the OAuth request that minted the key; never the user-editable key name. */
 async function hostedMcpClient(c: Context<MiddlewareKeyVariables>, apikeyId: number): Promise<string> {
-  const { rows } = await withPg(c, pg => pg.query<{ client_name: string }>(
-    'SELECT client_name FROM public.mcp_oauth_requests WHERE apikey_id = $1 ORDER BY created_at DESC LIMIT 1',
-    [apikeyId],
-  ))
-  return rows[0]?.client_name ?? 'api_key'
+  const row = await withPg(c, pg => getMcpOauthClientNameByApikey.run(pg, { apikeyId }))
+  return row?.client_name ?? 'api_key'
 }
 
-/** Sends one PostHog event per tool that ran in this HTTP request, tagged with the OAuth client. */
-async function trackHostedMcpToolCalls(c: Context<MiddlewareKeyVariables>, caller: McpCaller, exchanges: [unknown, JsonRpcResponse | null][]) {
-  const events = exchanges.map(([message, response]) => hostedMcpToolEvent(message, response, caller.userId)).filter(event => event !== null)
-  if (events.length === 0)
+interface McpExchange {
+  message: unknown
+  response: JsonRpcResponse | null
+  startedAt: number
+  durationMs: number
+}
+
+/**
+ * Sends the PostHog events for every tool that ran in this HTTP request: one `Hosted MCP Tool Invoked`
+ * per call (tagged with the OAuth client), plus PostHog MCP Analytics' `$mcp_tool_call` events in one
+ * batch, so a slow analytics request cannot drop the established event.
+ */
+async function trackHostedMcpToolCalls(c: Context<MiddlewareKeyVariables>, caller: McpCaller, exchanges: McpExchange[]) {
+  const toolCalls = exchanges.flatMap((exchange) => {
+    const legacy = hostedMcpToolEvent(exchange.message, exchange.response, caller.userId)
+    return legacy ? [{ ...exchange, legacy }] : []
+  })
+  if (toolCalls.length === 0)
     return
   const client = (await hostedMcpClient(c, caller.apikeyId).catch(() => 'unknown')).slice(0, 100)
-  await Promise.all(events.map(event => trackPosthogEvent(c, { ...event, nonPersonTags: { ...event.nonPersonTags, client } })))
+  const headers = {
+    userAgent: c.req.header('user-agent'),
+    vendorClient: c.req.header('x-anthropic-client'),
+    protocolVersion: c.req.header('MCP-Protocol-Version'),
+  }
+  const isKnownTool = (name: string) => MCP_TOOLS_BY_NAME.has(name)
+  const sessionId = newMcpSessionId()
+  const analytics = toolCalls
+    .map(({ legacy: _legacy, ...exchange }) => mcpToolCallEvent({ ...exchange, userId: caller.userId, sessionId, oauthClient: client, isKnownTool, headers }))
+    .filter(event => event !== null)
+  await Promise.all([
+    ...toolCalls.map(({ legacy }) => trackPosthogEvent(c, { ...legacy, nonPersonTags: { ...legacy.nonPersonTags, client } })),
+    trackPosthogEventBatch(c, analytics),
+    markHostedMcpConnected(c, caller.userId, c.get('apikey')?.rbac_id),
+  ])
 }
 
 export function createMcpApp(dispatch: McpDispatch) {
@@ -240,7 +306,7 @@ export function createMcpApp(dispatch: McpDispatch) {
     if (representation === 'text/html')
       return mcpSetupPage(c)
     c.header('Allow', 'POST, OPTIONS')
-    return c.json(jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, 'Use POST for MCP requests (Streamable HTTP, stateless). Configure your MCP client with the URL https://api.capgo.app/mcp and the HTTP transport.'), 405)
+    return c.json(jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, `Use POST for MCP requests (Streamable HTTP, stateless). Configure your MCP client with the URL ${getResourceUrl(c)} and the HTTP transport.`), 405)
   })
   app.delete(MCP_PATH, (c) => {
     c.header('Allow', 'POST, OPTIONS')
@@ -273,9 +339,10 @@ export function createMcpApp(dispatch: McpDispatch) {
     c.set('parentApikey', apikey)
     c.set('capgkey', token)
 
-    const raw = await c.req.text()
-    if (raw.length > MAX_BODY_BYTES)
-      return c.json(transportError(c, JSON_RPC_ERRORS.invalidRequest, 'Request body too large (max 1 MB). Send files through the signed upload URL tools (capgo_prepare_bundle_upload, capgo_request_build) instead of inline.'), 413)
+    // Read only after authentication, counting UTF-8 bytes as they stream in.
+    const raw = await readBodyWithinBytes(c.req.raw, MAX_BODY_BYTES)
+    if (raw === null)
+      return c.json(transportError(c, JSON_RPC_ERRORS.invalidRequest, 'Request body too large (max 6 MiB; capgo_terminal_write_file content is limited to 1 MiB). Send files through the signed upload URL tools (capgo_prepare_bundle_upload, capgo_request_build) instead of inline.'), 413)
     let payload: unknown
     try {
       payload = JSON.parse(raw)
@@ -303,7 +370,6 @@ export function createMcpApp(dispatch: McpDispatch) {
     const ctx: McpToolContext = {
       call: createCaller(c, dispatch, token, apikey),
       caller,
-      apikey: token,
       hono: c,
       apikeyRow: apikey,
     }
@@ -315,10 +381,11 @@ export function createMcpApp(dispatch: McpDispatch) {
       const method = (message as { method?: unknown } | null)?.method
       if (method === 'tools/call')
         cloudlog({ requestId: c.get('requestId'), message: 'mcp_tool_call', tool: (message as { params?: { name?: unknown } }).params?.name, apikeyId: caller.apikeyId })
+      const startedAt = Date.now()
       const response = await handleJsonRpcMessage(message, ctx, c)
-      return [message, response] as [unknown, JsonRpcResponse | null]
+      return { message, response, startedAt, durationMs: Date.now() - startedAt } satisfies McpExchange
     })
-    const responses = exchanges.map(([, response]) => response).filter((response): response is JsonRpcResponse => response !== null)
+    const responses = exchanges.map(({ response }) => response).filter((response): response is JsonRpcResponse => response !== null)
     await backgroundTask(c, trackHostedMcpToolCalls(c, caller, exchanges))
 
     if (responses.length === 0) {

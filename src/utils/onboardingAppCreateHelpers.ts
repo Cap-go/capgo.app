@@ -32,7 +32,7 @@ export type OnboardingAppCreateResult
   }
   | {
     ok: false
-    reason: 'all_conflicts'
+    reason: 'conflict'
     originalAppId: string
     suggestions: string[]
   }
@@ -59,15 +59,16 @@ export function buildAlternativeAppIds(
   options?: { orgName?: string, fallbackBaseId?: string },
 ) {
   const normalized = trimTrailingDots(baseId) || options?.fallbackBaseId || baseId
+  const lowerNormalized = normalized.toLowerCase()
   const orgSlug = options?.orgName
     ? slugifyOnboardingSegment(options.orgName, 'prod')
     : 'prod'
 
+  const suffixes = ['app', 'mobile', 'capgo', orgSlug]
   const proposals = [
-    `${normalized}.app`,
-    `${normalized}.mobile`,
-    `${normalized}.capgo`,
-    `${normalized}.${orgSlug}`,
+    ...suffixes
+      .filter(suffix => !lowerNormalized.endsWith(`.${suffix.toLowerCase()}`))
+      .map(suffix => `${normalized}.${suffix}`),
     `${normalized}.${crypto.randomUUID().slice(0, 4)}`,
   ]
 
@@ -118,54 +119,49 @@ export async function createOnboardingAppWithFallbackIds(
     orgName: input.orgName,
     fallbackBaseId: input.fallbackBaseId,
   }
-  const candidateIds = [input.baseAppId, ...buildAlternativeAppIds(input.baseAppId, alternativeOptions)]
+  const { data, error } = await invokeCapgoApi('app', {
+    client: capgo,
+    method: 'POST',
+    body: {
+      owner_org: input.ownerOrgId,
+      app_id: input.baseAppId,
+      name: input.appName,
+      need_onboarding: true,
+      existing_app: input.existingApp,
+      ios_store_url: input.iosStoreUrl,
+      android_store_url: input.androidStoreUrl,
+    },
+  })
 
-  for (const candidateId of candidateIds) {
-    const { data, error } = await invokeCapgoApi('app', {
-      client: capgo,
-      method: 'POST',
-      body: {
-        owner_org: input.ownerOrgId,
-        app_id: candidateId,
-        name: input.appName,
-        need_onboarding: true,
-        existing_app: input.existingApp,
-        ios_store_url: input.iosStoreUrl,
-        android_store_url: input.androidStoreUrl,
-      },
-    })
-
-    if (!error && data?.app_id) {
-      return {
-        ok: true,
-        app: data as AppRow,
-        usedAppId: candidateId,
-        originalAppId: candidateIds[0],
-        wasRetried: candidateId !== candidateIds[0],
-      }
+  if (!error && data?.app_id) {
+    return {
+      ok: true,
+      app: data as AppRow,
+      usedAppId: input.baseAppId,
+      originalAppId: input.baseAppId,
+      wasRetried: false,
     }
+  }
 
-    const functionError = await readOnboardingAppFunctionError(error, messages)
-    const isConflict = isAppIdConflict({
-      status: functionError?.status ?? (error as { status?: number } | null | undefined)?.status,
-      message: `${functionError?.code ?? ''} ${functionError?.message ?? (error as { message?: string } | null | undefined)?.message ?? ''}`,
-    })
+  const functionError = await readOnboardingAppFunctionError(error, messages)
+  const isConflict = isAppIdConflict({
+    status: functionError?.status ?? (error as { status?: number } | null | undefined)?.status,
+    message: `${functionError?.code ?? ''} ${functionError?.message ?? (error as { message?: string } | null | undefined)?.message ?? ''}`,
+  })
 
-    if (isConflict)
-      continue
-
+  if (isConflict) {
     return {
       ok: false,
-      reason: 'error',
-      message: functionError?.message ?? messages?.defaultMessage ?? 'Failed to create app',
-      error: error ?? new Error(functionError?.message ?? 'Failed to create app'),
+      reason: 'conflict',
+      originalAppId: input.baseAppId,
+      suggestions: buildAlternativeAppIds(input.baseAppId, alternativeOptions),
     }
   }
 
   return {
     ok: false,
-    reason: 'all_conflicts',
-    originalAppId: candidateIds[0],
-    suggestions: buildAlternativeAppIds(candidateIds[0], alternativeOptions),
+    reason: 'error',
+    message: functionError?.message ?? messages?.defaultMessage ?? 'Failed to create app',
+    error: error ?? new Error(functionError?.message ?? 'Failed to create app'),
   }
 }

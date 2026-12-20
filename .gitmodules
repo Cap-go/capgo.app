@@ -1,3 +1,7 @@
 [submodule "private/cli-mcp-tests"]
 	path = private/cli-mcp-tests
 	url = https://github.com/Cap-go/cli-mcp-tests.git
+[submodule "fastlane/store-assets"]
+	path = fastlane/store-assets
+	url = https://github.com/Cap-go/capgo-store-assets.git
+	shallow = true

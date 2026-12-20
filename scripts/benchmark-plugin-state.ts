@@ -146,7 +146,10 @@ export async function comparePluginState(probe: PluginStateProbe, kvFirst = fals
 const syncResult = z.object({ claims: z.number(), failed: z.number() })
 
 export async function syncPluginState(appIds: string[] = []) {
+  const bypassTestCooldown = process.env.PLUGIN_STATE_KV_TESTS === 'true'
   for (let round = 0; round < 100; round++) {
+    if (bypassTestCooldown)
+      await executeSQL('DELETE FROM public.plugin_state_sync_cooldowns')
     await executeSQL('SELECT public.touch_read_replica_commit_marker()')
     const response = await localRequest(CLOUDFLARE_API_URL, '/triggers/plugin_state_sync', 'POST', {
       drain: true,
@@ -155,15 +158,14 @@ export async function syncPluginState(appIds: string[] = []) {
     strictEqual(response.status, 200, 'State sync HTTP status')
     const result = syncResult.parse(response.body)
     strictEqual(result.failed, 0, 'State sync failures')
-    if (result.claims === 0) {
-      // A rate-limited or leased item can be pending without being due yet.
-      // Do not mistake a zero-claim drain for a completed synchronization.
-      const [pending] = await executeSQL<{ count: string }>('SELECT count(*)::text AS count FROM public.plugin_state_sync_pending')
-      if (Number(pending?.count ?? 0) === 0)
-        return
-    }
-    // KV permits at most one write per key per second.
-    await setTimeout(1100)
+    // Check immediately whether all pending work drained instead of sleeping
+    // unconditionally after a round that claimed and finished every item.
+    const [pending] = await executeSQL<{ count: string }>('SELECT count(*)::text AS count FROM public.plugin_state_sync_pending')
+    if (Number(pending?.count ?? 0) === 0)
+      return
+    // KV permits at most one write per key per second in production; local
+    // SQLite KV in CI tests clears cooldowns above so a brief yield suffices.
+    await setTimeout(bypassTestCooldown ? 50 : 1100)
   }
   throw new Error('State sync failed to settle within 100 drains')
 }

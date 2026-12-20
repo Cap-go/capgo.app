@@ -9,6 +9,16 @@ the relevant section before making your contribution. It will make it a lot
 easier for us maintainers and smooth out the experience for all involved. The
 community looks forward to your contributions. 🎉
 
+## Forks and branding
+
+You are welcome to fork the source code under the [GNU Affero General Public
+License v3.0 (AGPL-3.0)](./LICENSE), which covers all code in this repository.
+That license covers the code only, not the **Capgo** name, wordmark, logos, or
+branding. Any public fork, hosted service presented to others, or derivative
+project must use its own name and branding and make it clear that it is not
+Capgo and not endorsed by Capgo. Private internal self-hosting is fine.
+Truthful, plain-text attribution is fine; see [TRADEMARK.md](./TRADEMARK.md).
+
 ## Admin dashboard changes
 
 The admin dashboard lives in the private
@@ -46,9 +56,11 @@ This project uses a custom test runner located in
 [tests_backend](https://github.com/Cap-go/capgo/tree/main/tests_backend). There
 exists some requirements to run the tests:
 
-- Having `bun` installed (Only for CLI tests)
-- Having the [supabase cli](https://supabase.com/docs/guides/cli) installed
-- Having a running supabase (`bun run supabase:start`)
+- Having `bun` and Docker installed
+- Having the local stack running (`bun run db:up -- --auth && bun run db:provision`:
+  Postgres 18 and our GoTrue)
+- Having the local Cloudflare Workers running (`bun run backend:workers`, or
+  `bun backend` to start the local stack and the workers together).
 
 The tests can be run with the following commands:
 

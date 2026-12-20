@@ -1,5 +1,10 @@
-import { PgDialect } from 'drizzle-orm/pg-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+interface ExecutedQuery {
+  sql: string
+  params: unknown[]
+}
 
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -7,23 +12,43 @@ const mocks = vi.hoisted(() => ({
   restoreFromTrashIfMissing: vi.fn(),
   listObjectPage: vi.fn(),
   copyObjectToTrash: vi.fn(),
+  deleteObjectKeysBounded: vi.fn(),
   deleteObjectKey: vi.fn(),
 }))
 
+function createMockPg() {
+  return mockPgClient(async (sql: string, values?: readonly unknown[]) => {
+    const query: ExecutedQuery = { sql, params: values ? [...values] : [] }
+    if (sql.includes('delta_gc_claim_unsettled'))
+      return { rows: mocks.unsettled }
+    const res = await mocks.execute(query)
+    if (res?.rows?.length)
+      return res
+    if (
+      sql.includes('delta_gc_end_delete')
+      || sql.includes('delta_gc_confirm_deleted')
+      || sql.includes('delta_gc_settle')
+      || sql.includes('delta_gc_finish')
+      || sql.includes('delta_gc_end_orphan_delete')
+      || sql.includes('delta_gc_begin_orphan_delete')
+    )
+      return { rows: [{ paths: null }] }
+    return res ?? { rows: [] }
+  })
+}
+
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({})),
+  getPgClient: vi.fn(async () => createMockPg()),
   closeClient: vi.fn(async () => {}),
-  // Unsettled-delete claims are routed separately so each test opts in.
-  getDrizzleClient: () => ({
-    execute: (query: { queryChunks?: unknown[] }) => JSON.stringify(query.queryChunks ?? query).includes('delta_gc_claim_unsettled')
-      ? Promise.resolve({ rows: mocks.unsettled })
-      : mocks.execute(query),
-  }),
+  withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
+  getPgExecutor: () => createMockPg(),
 }))
 vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
   s3: {
     listObjectPage: mocks.listObjectPage,
     copyObjectToTrash: mocks.copyObjectToTrash,
+    deleteObjectKeysBounded: mocks.deleteObjectKeysBounded,
+    // Single-key deletes must never be used by GC.
     deleteObjectKey: mocks.deleteObjectKey,
     restoreFromTrashIfMissing: mocks.restoreFromTrashIfMissing,
   },
@@ -33,13 +58,29 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => 
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-const { app, DELTA_GC_BUDGET_MS, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, deltaPrefix, selectAgedKeys } = await import('../supabase/functions/_backend/triggers/cron_delta_storage_gc.ts')
+const { app, DELTA_GC_BUDGET_MS, DELTA_GC_DELETE_BATCH, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, deltaPrefix, selectAgedKeys } = await import('../supabase/functions/_backend/triggers/cron_delta_storage_gc.ts')
 
 const DAY = 24 * 60 * 60 * 1000
 const prefix = deltaPrefix('org-1', 'com.example.gc')
 
-function sqlText(query: { queryChunks?: unknown[] }) {
-  return JSON.stringify(query.queryChunks ?? query)
+function sqlText(query: ExecutedQuery) {
+  return JSON.stringify(query)
+}
+
+function compileSql(query: ExecutedQuery) {
+  return query
+}
+
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => part.replace(/^"|"$/g, ''))
+  }
+  return []
 }
 
 describe('delta storage GC worker', () => {
@@ -47,7 +88,7 @@ describe('delta storage GC worker', () => {
     vi.clearAllMocks()
     mocks.unsettled = []
     mocks.copyObjectToTrash.mockResolvedValue(true)
-    mocks.deleteObjectKey.mockResolvedValue(true)
+    mocks.deleteObjectKeysBounded.mockResolvedValue({ failed: [] })
   })
 
   it.concurrent('skips objects younger than a day and unparseable dates', () => {
@@ -70,7 +111,7 @@ describe('delta storage GC worker', () => {
       nextToken: 'next-page',
     })
     const calls: string[] = []
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -106,9 +147,9 @@ describe('delta storage GC worker', () => {
       calls.push(`copy:${key.slice(prefix.length)}`)
       return true
     })
-    mocks.deleteObjectKey.mockImplementation(async (_c: unknown, key: string) => {
-      calls.push(`delete:${key.slice(prefix.length)}`)
-      return true
+    mocks.deleteObjectKeysBounded.mockImplementation(async (_c: unknown, keys: string[]) => {
+      calls.push(`delete:${keys.map(key => key.slice(prefix.length)).join(',')}`)
+      return { failed: [] }
     })
 
     const response = await app.request('/', { method: 'POST' })
@@ -135,7 +176,7 @@ describe('delta storage GC worker', () => {
     mocks.listObjectPage.mockResolvedValue({ objects: [], nextToken: 'more' })
     let claims = 0
     const finishes: string[] = []
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes') || text.includes('delta_gc_claim_unsettled'))
         return { rows: [] }
@@ -169,7 +210,7 @@ describe('delta storage GC worker', () => {
     const orphanPrefix = 'orgs/former-org/apps/com.example.gone/'
     mocks.listObjectPage.mockResolvedValue({ objects: [], nextToken: null })
     let claims = 0
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [{ prefix: orphanPrefix, list_cursor: null }] }
@@ -194,7 +235,7 @@ describe('delta storage GC worker', () => {
     const old = new Date(Date.now() - 2 * DAY)
     const keys = [`${prefix}a.js`, `${prefix}b.js`]
     mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: null })
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -207,14 +248,13 @@ describe('delta storage GC worker', () => {
 
     await app.request('/', { method: 'POST' })
 
-    const dialect = new PgDialect()
     const rendered = mocks.execute.mock.calls
-      .map(([query]) => dialect.sqlToQuery(query))
+      .map(([query]) => compileSql(query))
       .filter(query => query.sql.includes('delta_gc_unreferenced_paths') || query.sql.includes('delta_gc_begin_delete'))
     expect(rendered).toHaveLength(2)
     for (const query of rendered) {
       expect(query.sql).toMatch(/\$\d+::text\[\]/)
-      expect(query.params.some(param => Array.isArray(param) && param.length === 2)).toBe(true)
+      expect(query.params.some(param => (Array.isArray(param) && param.length === 2) || (typeof param === 'string' && param.startsWith('{') && param.includes('a.js') && param.includes('b.js')))).toBe(true)
     }
   })
 
@@ -227,11 +267,11 @@ describe('delta storage GC worker', () => {
       calls.push('copy')
       return true
     })
-    mocks.deleteObjectKey.mockImplementation(async () => {
+    mocks.deleteObjectKeysBounded.mockImplementation(async () => {
       calls.push('delete')
-      return true
+      return { failed: [] }
     })
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [{ prefix: orphanPrefix, list_cursor: null }] }
@@ -249,7 +289,7 @@ describe('delta storage GC worker', () => {
     expect(response.status).toBe(200)
     expect(mocks.listObjectPage).toHaveBeenCalledWith(expect.anything(), orphanPrefix, null, 1000)
     expect(calls).toEqual(['copy', 'begin', 'delete', 'end'])
-    expect(mocks.deleteObjectKey).toHaveBeenCalledWith(expect.anything(), key, DELTA_GC_DELETE_TIMEOUT_MS)
+    expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledWith(expect.anything(), [key], { startBy: expect.any(Number), timeoutMs: DELTA_GC_DELETE_TIMEOUT_MS })
     expect(DELTA_GC_BUDGET_MS + DELTA_GC_STORAGE_TIMEOUT_MS).toBeLessThan(15_000 - 2_000)
     const finish = mocks.execute.mock.calls.map(([query]) => sqlText(query)).find(text => text.includes('delta_gc_finish_orphan_prefix'))
     expect(finish).toContain('more')
@@ -258,7 +298,7 @@ describe('delta storage GC worker', () => {
   it('lists an orphan page again when the prefix cannot be drained now', async () => {
     const orphanPrefix = 'orgs/former-org/apps/com.example.gone/'
     mocks.listObjectPage.mockResolvedValue({ objects: [{ key: `${orphanPrefix}delta/a.js`, lastModified: new Date() }], nextToken: 'more' })
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [{ prefix: orphanPrefix, list_cursor: 'here' }] }
@@ -269,9 +309,9 @@ describe('delta storage GC worker', () => {
 
     await app.request('/', { method: 'POST' })
 
-    expect(mocks.deleteObjectKey).not.toHaveBeenCalled()
+    expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
     const finish = mocks.execute.mock.calls
-      .map(([query]) => new PgDialect().sqlToQuery(query))
+      .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish_orphan_prefix'))
     expect(finish?.params).toEqual([orphanPrefix, 'here', false])
   })
@@ -281,7 +321,7 @@ describe('delta storage GC worker', () => {
     const keys = [`${prefix}a.js`, `${prefix}b.js`]
     mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: 'next' })
     mocks.copyObjectToTrash.mockImplementation(async (_c: unknown, key: string) => key !== `${prefix}b.js`)
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -297,16 +337,16 @@ describe('delta storage GC worker', () => {
     await app.request('/', { method: 'POST' })
 
     const finish = mocks.execute.mock.calls
-      .map(([query]) => new PgDialect().sqlToQuery(query))
+      .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish('))
-    expect(finish?.params).toEqual(['com.example.gc', 'token', false])
+    expect(finish?.params).toEqual(['com.example.gc', 'token', null, false])
   })
 
   it('lists a page again when an allowed delete fails', async () => {
     const old = new Date(Date.now() - 2 * DAY)
     mocks.listObjectPage.mockResolvedValue({ objects: [{ key: `${prefix}a.js`, lastModified: old }], nextToken: null })
-    mocks.deleteObjectKey.mockResolvedValue(false)
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.deleteObjectKeysBounded.mockResolvedValue(null)
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -320,16 +360,16 @@ describe('delta storage GC worker', () => {
     await app.request('/', { method: 'POST' })
 
     const finish = mocks.execute.mock.calls
-      .map(([query]) => new PgDialect().sqlToQuery(query))
+      .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish('))
-    expect(finish?.params).toEqual(['com.example.gc', 'token', false])
+    expect(finish?.params).toEqual(['com.example.gc', 'token', null, false])
   })
 
   it('keeps an orphan prefix task when a delete of its page fails', async () => {
     const orphanPrefix = 'orgs/former-org/apps/com.example.gone/'
     mocks.listObjectPage.mockResolvedValue({ objects: [{ key: `${orphanPrefix}delta/a.js`, lastModified: new Date() }], nextToken: null })
-    mocks.deleteObjectKey.mockResolvedValue(false)
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.deleteObjectKeysBounded.mockResolvedValue(null)
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       if (sqlText(query).includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [{ prefix: orphanPrefix, list_cursor: null }] }
       return { rows: [] }
@@ -337,9 +377,8 @@ describe('delta storage GC worker', () => {
 
     await app.request('/', { method: 'POST' })
 
-    const dialect = new PgDialect()
     const finish = mocks.execute.mock.calls
-      .map(([query]) => dialect.sqlToQuery(query))
+      .map(([query]) => compileSql(query))
       .find(query => query.sql.includes('delta_gc_finish_orphan_prefix'))
     expect(finish?.params).toEqual([orphanPrefix, null, false])
   })
@@ -347,8 +386,8 @@ describe('delta storage GC worker', () => {
   it('confirms only acknowledged deletes and restores a reused, missing object later', async () => {
     const old = new Date(Date.now() - 2 * DAY)
     mocks.listObjectPage.mockResolvedValue({ objects: [{ key: `${prefix}a.js`, lastModified: old }], nextToken: null })
-    mocks.deleteObjectKey.mockResolvedValue(false)
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.deleteObjectKeysBounded.mockResolvedValue(null)
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -370,7 +409,7 @@ describe('delta storage GC worker', () => {
     mocks.unsettled = [{ path: `${prefix}a.js`, referenced: true }, { path: `${prefix}b.js`, referenced: false }]
     mocks.restoreFromTrashIfMissing.mockResolvedValue('restored')
     // b.js is unreferenced.
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_unreferenced_paths'))
         return { rows: [{ paths: [`${prefix}b.js`] }] }
@@ -381,7 +420,7 @@ describe('delta storage GC worker', () => {
     expect(mocks.restoreFromTrashIfMissing).toHaveBeenCalledOnce()
     expect(mocks.restoreFromTrashIfMissing).toHaveBeenCalledWith(expect.anything(), `${prefix}a.js`)
     const settled = mocks.execute.mock.calls
-      .map(([query]) => new PgDialect().sqlToQuery(query))
+      .map(([query]) => compileSql(query))
       .filter(query => query.sql.includes('delta_gc_settle'))
     // The restored object stays recorded for later checks; the unreferenced one goes.
     expect(settled.map(query => query.params)).toEqual([[`${prefix}a.js`, true], [`${prefix}b.js`, false]])
@@ -389,11 +428,11 @@ describe('delta storage GC worker', () => {
 
   it('stops an app page after an unconfirmed delete so no later batch releases the lease', async () => {
     const old = new Date(Date.now() - 2 * DAY)
-    const keys = Array.from({ length: 150 }, (_, index) => `${prefix}f${index}.js`)
+    const keys = Array.from({ length: DELTA_GC_DELETE_BATCH * 2 + 50 }, (_, index) => `${prefix}f${index}.js`)
     mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: null })
-    mocks.deleteObjectKey.mockImplementation(async (_c: unknown, key: string) => key !== `${prefix}f0.js`)
+    mocks.deleteObjectKeysBounded.mockResolvedValue({ failed: [`${prefix}f0.js`] })
     const begins: unknown[] = []
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -402,9 +441,9 @@ describe('delta storage GC worker', () => {
       if (text.includes('delta_gc_unreferenced_paths'))
         return { rows: [{ paths: keys }] }
       if (text.includes('delta_gc_begin_delete')) {
-        const params = new PgDialect().sqlToQuery(query as never).params
+        const params = compileSql(query as never).params
         begins.push(params)
-        return { rows: [{ paths: params[1] }] }
+        return { rows: [{ paths: parsePgTextArray(params[1]) }] }
       }
       return { rows: [] }
     })
@@ -418,7 +457,7 @@ describe('delta storage GC worker', () => {
 
   it('never deletes when the database refuses the lease', async () => {
     mocks.listObjectPage.mockResolvedValue({ objects: [{ key: `${prefix}a.js`, lastModified: new Date(Date.now() - 2 * DAY) }], nextToken: null })
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -436,14 +475,14 @@ describe('delta storage GC worker', () => {
     expect(response.status).toBe(200)
     expect(mocks.listObjectPage).toHaveBeenCalledWith(expect.anything(), prefix, 'token', 1000)
     expect(mocks.copyObjectToTrash).toHaveBeenCalledOnce()
-    expect(mocks.deleteObjectKey).not.toHaveBeenCalled()
+    expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
   })
 
   it('bounds every delete and keeps the lease when a delete is not confirmed', async () => {
     const old = new Date(Date.now() - 2 * DAY)
     mocks.listObjectPage.mockResolvedValue({ objects: [{ key: `${prefix}a.js`, lastModified: old }], nextToken: null })
     const queries: string[] = []
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       const text = sqlText(query)
       if (text.includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
@@ -454,15 +493,83 @@ describe('delta storage GC worker', () => {
         return { rows: [{ paths: [`${prefix}a.js`] }] }
       return { rows: [] }
     })
-    mocks.deleteObjectKey.mockRejectedValue(new Error('network'))
+    // Aborted, failed or unreadable: the outcome is unknown.
+    mocks.deleteObjectKeysBounded.mockResolvedValue(null)
 
     const response = await app.request('/', { method: 'POST' })
 
     expect(response.status).toBe(200)
-    expect(mocks.deleteObjectKey).toHaveBeenCalledWith(expect.anything(), `${prefix}a.js`, DELTA_GC_DELETE_TIMEOUT_MS)
+    expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledWith(expect.anything(), [`${prefix}a.js`], { startBy: expect.any(Number), timeoutMs: DELTA_GC_DELETE_TIMEOUT_MS })
+    expect(queries.some(text => text.includes('delta_gc_confirm_deleted'))).toBe(false)
     expect(DELTA_GC_DELETE_START_WINDOW_MS + DELTA_GC_DELETE_TIMEOUT_MS).toBeLessThan(DELTA_GC_LEASE_MS)
     // The lease runs to its end: an unconfirmed delete may still be applied.
     expect(queries.some(text => text.includes('delta_gc_end_delete'))).toBe(false)
+  })
+
+  it('deletes each batch with one bulk request started inside the window, never key by key', async () => {
+    const old = new Date(Date.now() - 2 * DAY)
+    const keys = Array.from({ length: DELTA_GC_DELETE_BATCH + 50 }, (_, index) => `${prefix}f${index}.js`)
+    mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: 'next' })
+    const beganAt: number[] = []
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
+      const text = sqlText(query)
+      if (text.includes('delta_gc_claim_orphan_prefixes'))
+        return { rows: [] }
+      if (text.includes('delta_gc_claim'))
+        return { rows: [{ app_id: 'com.example.gc', list_org: 'org-1', list_cursor: null }] }
+      if (text.includes('delta_gc_unreferenced_paths'))
+        return { rows: [{ paths: keys }] }
+      if (text.includes('delta_gc_begin_delete')) {
+        beganAt.push(Date.now())
+        return { rows: [{ paths: parsePgTextArray(compileSql(query as never).params[1]) }] }
+      }
+      return { rows: [] }
+    })
+
+    await app.request('/', { method: 'POST' })
+
+    const deletes = mocks.deleteObjectKeysBounded.mock.calls
+    expect(deletes.map(([, paths]) => paths.length)).toEqual([DELTA_GC_DELETE_BATCH, 50])
+    expect(deletes.flatMap(([, paths]) => paths)).toEqual(keys)
+    deletes.forEach(([, , options], index) => {
+      // The window is measured from before the lease was requested.
+      expect(options.startBy - DELTA_GC_DELETE_START_WINDOW_MS).toBeLessThanOrEqual(beganAt[index])
+      expect(options.timeoutMs).toBe(DELTA_GC_DELETE_TIMEOUT_MS)
+    })
+    expect(mocks.deleteObjectKey).not.toHaveBeenCalled()
+
+    const rendered = mocks.execute.mock.calls.map(([query]) => compileSql(query))
+    const confirms = rendered.filter(query => query.sql.includes('delta_gc_confirm_deleted'))
+    expect(confirms.map(query => parsePgTextArray(query.params[0]).length)).toEqual([DELTA_GC_DELETE_BATCH, 50])
+    expect(rendered.filter(query => query.sql.includes('delta_gc_end_delete'))).toHaveLength(2)
+    expect(rendered.find(query => query.sql.includes('delta_gc_finish('))?.params).toEqual(['com.example.gc', 'next', null, true])
+  })
+
+  it('confirms only the keys the bulk response did not report as errors', async () => {
+    const old = new Date(Date.now() - 2 * DAY)
+    const keys = [`${prefix}a.js`, `${prefix}b.js`, `${prefix}c.js`]
+    mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: 'next' })
+    mocks.deleteObjectKeysBounded.mockResolvedValue({ failed: [`${prefix}b.js`] })
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
+      const text = sqlText(query)
+      if (text.includes('delta_gc_claim_orphan_prefixes'))
+        return { rows: [] }
+      if (text.includes('delta_gc_claim'))
+        return { rows: [{ app_id: 'com.example.gc', list_org: 'org-1', list_cursor: 'token' }] }
+      if (text.includes('delta_gc_unreferenced_paths') || text.includes('delta_gc_begin_delete'))
+        return { rows: [{ paths: keys }] }
+      return { rows: [] }
+    })
+
+    await app.request('/', { method: 'POST' })
+
+    expect(mocks.deleteObjectKeysBounded).toHaveBeenCalledOnce()
+    expect(mocks.deleteObjectKey).not.toHaveBeenCalled()
+    const rendered = mocks.execute.mock.calls.map(([query]) => compileSql(query))
+    expect(rendered.filter(query => query.sql.includes('delta_gc_confirm_deleted')).map(query => [parsePgTextArray(query.params[0])])).toEqual([[[`${prefix}a.js`, `${prefix}c.js`]]])
+    // b.js may still be deleted late: the lease runs to its end, the page is listed again.
+    expect(rendered.some(query => query.sql.includes('delta_gc_end_delete'))).toBe(false)
+    expect(rendered.find(query => query.sql.includes('delta_gc_finish('))?.params).toEqual(['com.example.gc', 'token', null, false])
   })
 
   it('stops starting storage work for the whole run after a copy times out', async () => {
@@ -470,10 +577,10 @@ describe('delta storage GC worker', () => {
     try {
       const old = new Date(Date.now() - 2 * DAY)
       // More than one delete batch, and a second claimed app plus an orphan prefix.
-      const keys = Array.from({ length: 150 }, (_, index) => `${prefix}f${index}.js`)
+      const keys = Array.from({ length: DELTA_GC_DELETE_BATCH + 50 }, (_, index) => `${prefix}f${index}.js`)
       mocks.listObjectPage.mockResolvedValue({ objects: keys.map(key => ({ key, lastModified: old })), nextToken: null })
       mocks.copyObjectToTrash.mockReturnValue(new Promise(() => {}))
-      mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+      mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
         const text = sqlText(query)
         if (text.includes('delta_gc_claim_orphan_prefixes'))
           return { rows: [{ prefix: 'orgs/former/apps/gone/', list_cursor: null }] }
@@ -492,7 +599,7 @@ describe('delta storage GC worker', () => {
       // no second batch, no second app, no orphan prefix.
       expect(mocks.copyObjectToTrash).toHaveBeenCalledTimes(DELTA_GC_STORAGE_CONCURRENCY)
       expect(mocks.listObjectPage).toHaveBeenCalledOnce()
-      expect(mocks.deleteObjectKey).not.toHaveBeenCalled()
+      expect(mocks.deleteObjectKeysBounded).not.toHaveBeenCalled()
     }
     finally {
       vi.useRealTimers()
@@ -503,7 +610,7 @@ describe('delta storage GC worker', () => {
     vi.useFakeTimers()
     try {
       mocks.listObjectPage.mockReturnValue(new Promise(() => {}))
-      mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+      mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
         const text = sqlText(query)
         if (text.includes('delta_gc_claim_orphan_prefixes'))
           return { rows: [] }
@@ -527,7 +634,7 @@ describe('delta storage GC worker', () => {
 
   it('restarts the listing after a storage error', async () => {
     mocks.listObjectPage.mockRejectedValue(new Error('list failed'))
-    mocks.execute.mockImplementation(async (query: { queryChunks?: unknown[] }) => {
+    mocks.execute.mockImplementation(async (query: ExecutedQuery) => {
       if (sqlText(query).includes('delta_gc_claim_orphan_prefixes'))
         return { rows: [] }
       if (sqlText(query).includes('delta_gc_claim'))

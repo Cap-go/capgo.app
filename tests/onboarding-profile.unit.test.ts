@@ -1,14 +1,16 @@
 import type { Json } from '../src/types/database.types'
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, shallowReactive } from 'vue'
+import { createApp, isProxy, nextTick, reactive } from 'vue'
 import OnboardingProfile from '../src/components/OnboardingProfile.vue'
 import { mergeUserOnboardingProgress, serializeUserOnboardingWrite } from '../src/services/userOnboardingWriteQueue'
 import { resolveOnboardingAnalyticsVersion } from '../src/utils/onboardingABTests'
+import { isCurrentBrowserPhone, isPhoneOnboarding } from '../src/utils/onboardingProfile'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 
 const mocks = vi.hoisted(() => ({ single: vi.fn(), update: vi.fn(), draftWrite: vi.fn(), latest: vi.fn(), setUser: vi.fn(), toast: vi.fn() }))
-const state = shallowReactive({ authGeneration: 0, user: { id: 'profile-user', email: 'profile@example.com', first_name: '', last_name: '', onboarding: { abtests: { new_channel: { branch: 'A', assigned_at: '2026-10-19T11:00:00.000Z' } }, version: 6 } as Json, image_url: null } })
+const createDeepState = reactive as <T extends object>(value: T) => T
+const state = createDeepState({ authGeneration: 0, user: { id: 'profile-user', email: 'profile@example.com', first_name: '', last_name: '', onboarding: { abtests: { new_channel: { branch: 'A', assigned_at: '2026-10-19T11:00:00.000Z' } }, version: 6 } as Json, image_url: null } })
 vi.mock('~/stores/main', () => ({ useMainStore: () => state }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('vue-sonner', () => ({ toast: { error: mocks.toast } }))
@@ -31,11 +33,11 @@ vi.mock('~/services/console', () => ({
 }))
 
 let app: ReturnType<typeof createApp> | undefined
-function mount(initial = false) {
+function mount(initial = false, fastMode = false) {
   const container = document.createElement('div')
   const fields = vi.fn()
-  app = createApp(OnboardingProfile, { onFieldInput: fields, initial })
-  const profile = app.mount(container) as unknown as { isValid: boolean, save: () => Promise<boolean>, resetDraft: () => Promise<boolean> }
+  app = createApp(OnboardingProfile, { onFieldInput: fields, initial, fastMode })
+  const profile = app.mount(container) as unknown as { isFastProfileMode: boolean, isValid: boolean, save: () => Promise<boolean>, resetDraft: () => Promise<boolean> }
   return { container, profile, fields }
 }
 async function enter(container: HTMLElement, field: string, value: string) {
@@ -68,6 +70,20 @@ describe('profile onboarding', () => {
     const { container, profile } = mount()
     expect(container.querySelectorAll('input')).toHaveLength(2)
     expect(profile.isValid).toBe(false)
+  })
+
+  it('explains why a too-short company name keeps Continue disabled', async () => {
+    const { container, profile } = mount(true)
+    await enter(container, 'first-name', 'Example')
+    await enter(container, 'last-name', 'User')
+    expect(container.querySelector('[data-test="onboarding-company-name-hint"]')).toBeNull()
+    await enter(container, 'company-name', 'Ab')
+    expect(profile.isValid).toBe(false)
+    expect(container.querySelector('[data-test="onboarding-company-name-hint"]')?.textContent?.trim()).toBe('onboarding-company-name-min-length')
+    expect(container.querySelector('[data-test="onboarding-company-name"]')?.getAttribute('aria-invalid')).toBe('true')
+    await enter(container, 'company-name', 'Abc')
+    expect(profile.isValid).toBe(true)
+    expect(container.querySelector('[data-test="onboarding-company-name-hint"]')).toBeNull()
   })
 
   it('autosaves both draft fields after 500 ms and restores them after remounting', async () => {
@@ -328,4 +344,189 @@ it('restores company drafts after refresh and preserves a deliberately cleared c
   const cleared = mount(true)
   expect(cleared.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
   expect(cleared.profile.isValid).toBe(false)
+})
+
+describe('isPhoneOnboarding', () => {
+  it('detects phones by user agent or a narrow touch screen, not tablets or desktops', () => {
+    expect(isPhoneOnboarding('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148', false)).toBe(true)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/131.0 Mobile Safari/537.36', false)).toBe(true)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Linux; Android 15; SM-X910) Chrome/131.0 Safari/537.36', false)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Linux; Android 15; SM-X910) Chrome/131.0 Safari/537.36', true)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', false)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', true)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0', false)).toBe(false)
+    // iPadOS in desktop-site mode sends a Macintosh UA; keep split-screen iPads on the normal flow.
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true)).toBe(false)
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true, { minScreenSide: 768 })).toBe(false)
+    // iPhone in desktop-site mode still has a phone-sized physical screen.
+    expect(isPhoneOnboarding('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', true, { minScreenSide: 390 })).toBe(true)
+    // Masked non-Mac phone browser on a narrow touch screen still gets the phone path.
+    expect(isPhoneOnboarding('Mozilla/5.0 (X11; Linux x86_64)', true)).toBe(true)
+  })
+
+  it('detects phones in the current browser via isCurrentBrowserPhone', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    expect(isCurrentBrowserPhone()).toBe(true)
+
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0' })
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+    vi.stubGlobal('screen', { width: 768, height: 1024 })
+    expect(isCurrentBrowserPhone()).toBe(false)
+
+    vi.stubGlobal('screen', { width: 390, height: 844 })
+    expect(isCurrentBrowserPhone()).toBe(true)
+  })
+})
+
+it('enables single-field fast profile mode when fastMode prop is passed for control users', async () => {
+  state.user = {
+    id: 'profile-user',
+    email: 'alex@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests: {
+        fast_first_app_onboarding: { branch: 'B', assigned_at: '2026-12-13T10:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true, true)
+  expect(profile.isFastProfileMode).toBe(true)
+  expect(container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  expect(profile.isValid).toBe(false)
+
+  await enter(container, 'first-name', 'Alex')
+  expect(profile.isValid).toBe(true)
+
+  mocks.single.mockResolvedValueOnce({
+    data: { id: 'profile-user', first_name: 'Alex', last_name: '' },
+    error: null,
+  })
+  expect(await profile.save()).toBe(true)
+  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Alex', last_name: '' })
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Alex\'s Workspace', profile_fast_mode: true })
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+
+  // Even before name.vue confirms profile_completed_at, switching to desktop keeps fast mode active.
+  app?.unmount()
+  const desktopRemount = mount(true, false)
+  expect(desktopRemount.profile.isFastProfileMode).toBe(true)
+  expect(desktopRemount.container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  expect(await desktopRemount.profile.resetDraft()).toBe(true)
+  expect(state.user.onboarding).not.toHaveProperty('profile_fast_mode')
+})
+
+it('clears profile_fast_mode when restarting profile onboarding', () => {
+  const merged = mergeUserOnboardingProgress(
+    { onboarding_attempt_id: 'new-attempt' },
+    { profile_draft: { first_name: 'Alex' }, profile_completed_at: '2026-12-13T10:00:00.000Z', profile_fast_mode: true, version: 6 },
+    { clearProfileDraft: true },
+  )
+  expect(merged).toMatchObject({ onboarding_attempt_id: 'new-attempt', version: 6 })
+  expect(merged).not.toHaveProperty('profile_draft')
+  expect(merged).not.toHaveProperty('profile_completed_at')
+  expect(merged).not.toHaveProperty('profile_fast_mode')
+})
+
+it('reconciles resolved fast-profile draft before user update so retry succeeds after reload when draft reset fails', async () => {
+  vi.useFakeTimers()
+  state.user = {
+    id: 'profile-user',
+    email: 'ada@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests_enrolled: ['fast_first_app_onboarding'],
+      abtests: {
+        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true)
+  await enter(container, 'first-name', 'Ada Lovelace')
+  await vi.advanceTimersByTimeAsync(500)
+  expect(state.user.onboarding).toMatchObject({
+    profile_draft: { first_name: 'Ada Lovelace', last_name: '', company_name: '' },
+  })
+
+  mocks.single.mockResolvedValueOnce({
+    data: { id: 'profile-user', first_name: 'Ada', last_name: 'Lovelace' },
+    error: null,
+  })
+  mocks.draftWrite
+    .mockImplementationOnce(async (onboarding: Json) => ({ data: { onboarding }, error: null }))
+    .mockResolvedValueOnce({ data: null, error: new Error('draft reset offline') })
+
+  expect(await profile.save()).toBe(false)
+  expect(state.user.first_name).toBe('Ada')
+  expect(state.user.last_name).toBe('Lovelace')
+  expect(state.user.onboarding).toMatchObject({
+    profile_draft: { first_name: 'Ada', last_name: 'Lovelace', company_name: 'Ada\'s Workspace' },
+  })
+
+  app?.unmount()
+  const remounted = mount(true)
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada')
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-last-name"]')?.value).toBe('Lovelace')
+  expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('Ada\'s Workspace')
+  expect(remounted.profile.isValid).toBe(true)
+
+  expect(await remounted.profile.save()).toBe(true)
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Ada\'s Workspace' })
+})
+
+it('preserves full-name fast-mode editing state when user update fails after draft reconciliation', async () => {
+  state.user = {
+    id: 'profile-user',
+    email: 'ada@gmail.com',
+    first_name: '',
+    last_name: '',
+    onboarding: {
+      abtests_enrolled: ['fast_first_app_onboarding'],
+      abtests: {
+        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
+      },
+      version: 6,
+    } as Json,
+    image_url: null,
+  }
+  const { container, profile } = mount(true)
+  await enter(container, 'first-name', 'Ada Lovelace')
+
+  mocks.single
+    .mockResolvedValueOnce({ data: null, error: new Error('users update offline') })
+    .mockResolvedValueOnce({
+      data: { id: 'profile-user', first_name: 'Grace', last_name: 'Hopper' },
+      error: null,
+    })
+
+  expect(await profile.save()).toBe(false)
+  await nextTick()
+  expect(isProxy(state.user.onboarding)).toBe(true)
+  expect(state.user.last_name).toBe('')
+  expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')
+  expect(container.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
+
+  const reloadContainer = document.createElement('div')
+  const reloadApp = createApp(OnboardingProfile, { initial: true })
+  try {
+    reloadApp.mount(reloadContainer)
+    expect(reloadContainer.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')
+    expect(reloadContainer.querySelector('[data-test="onboarding-last-name"]')).toBeNull()
+  }
+  finally {
+    reloadApp.unmount()
+  }
+
+  await enter(container, 'first-name', 'Grace Hopper')
+  expect(await profile.save()).toBe(true)
+  expect(mocks.update).toHaveBeenCalledWith({ first_name: 'Grace', last_name: 'Hopper' })
+  expect(state.user.onboarding).toMatchObject({ org_name: 'Grace\'s Workspace' })
+  expect(state.user.onboarding).not.toHaveProperty('profile_draft')
 })

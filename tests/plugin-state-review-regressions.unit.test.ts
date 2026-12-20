@@ -1,37 +1,63 @@
-import type { SQL } from 'drizzle-orm'
 import type { Context } from 'hono'
 import type { PluginStateChannelRow } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { createPluginStateSourceReader, createPluginStateSyncStore, drainPluginStateSync, drainServingPolicies, syncPluginStateManifestPage } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
 import { getPgClient } from '../supabase/functions/_backend/utils/pg.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 interface Connection { route: 'primary' | 'eu' }
 interface Statement { sql: string, params: unknown[] }
 type Job = { kind: 'app' | 'full' | 'device' | 'version' | 'manifest', ref: string }
 
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => part.replace(/^"|"$/g, ''))
+  }
+  return []
+}
+
 const provider = vi.hoisted(() => ({
   connect: vi.fn(), execute: vi.fn(), marker: vi.fn(), inventory: vi.fn(),
   owner: vi.fn(), channels: vi.fn(), channelListIds: vi.fn(), log: vi.fn(),
 }))
-const dialect = new PgDialect()
+
 const barrier = '2026-11-18 12:00:00.123456+00'
 const fixtureOrg = '00000000-0000-4000-8000-000000000001'
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: provider.connect,
-  getDrizzleClient: (client: Connection) => ({ execute: async (query: SQL) => {
-    const statement = dialect.sqlToQuery(query)
+function wrapClient(client: Connection) {
+  return Object.assign(client, mockPgClient(async (sql: string, values?: readonly unknown[]) => {
+    const statement: Statement = { sql, params: values ? [...values] : [] }
     if (statement.sql.includes('FROM public.read_replica_commit_marker'))
       return provider.marker(client, statement)
     if (statement.sql.includes('prepare_plugin_state_inventory'))
       return provider.inventory(client, statement)
-    return provider.execute(client, statement)
-  } }),
+    const result = await provider.execute(client, statement)
+    if (
+      (!result?.rows || result.rows.length === 0)
+      && (statement.sql.includes('ack_plugin_state_sync_progress')
+        || statement.sql.includes('ack_serving_policy_sync')
+        || statement.sql.includes('defer_serving_policy_sync')
+        || statement.sql.includes('ack_plugin_state_gc')
+        || statement.sql.includes('enqueue_plugin_state_full_sync')
+        || statement.sql.includes('commit_plugin_state_inventory'))
+    )
+      return { rows: [{ ok: null }] }
+    return result
+  }))
+}
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async (...args: unknown[]) => wrapClient(await provider.connect(...args)),
+  getPgExecutor: (client: Connection) => wrapClient(client),
   withPgTransaction: async <T>(client: Connection, run: (client: Connection) => Promise<T>) => run(client),
   closeClient: vi.fn(),
 }))
@@ -59,10 +85,11 @@ afterEach(() => {
 })
 
 function argument(statement: Statement, name: string) {
-  const match = new RegExp(`${name}\\s*=>\\s*\\$(\\d+)`).exec(statement.sql)
+  const match = new RegExp(`${name}\\s*=>\\s*\\$(\\d+)(::text\\[\\])?`).exec(statement.sql)
   if (!match)
     throw new Error(`Missing SQL argument ${name}`)
-  return statement.params[Number(match[1]) - 1]
+  const raw = statement.params[Number(match[1]) - 1]
+  return match[2] ? parsePgTextArray(raw) : raw
 }
 
 function claimed(appId: string, jobs: Job[], attempts = 1) {
@@ -457,6 +484,6 @@ describe('queued policy work and inventory isolation', () => {
     expect(result).toEqual({ claims: 1, apps: 0, failed: 1 })
     expect(storage.pointers.get).toHaveBeenCalledTimes(1)
     expect(statements.some(statement => statement.sql.includes('defer_serving_policy_sync'))).toBe(false)
-    expect(statements.find(statement => statement.sql.includes('ack_serving_policy_sync'))?.params).toEqual(['provider-policy', false])
+    expect(statements.find(statement => statement.sql.includes('ack_serving_policy_sync'))?.params).toEqual(['provider-policy', false, false])
   })
 })

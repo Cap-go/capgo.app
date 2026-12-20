@@ -3,22 +3,21 @@ import { storeToRefs } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconCompass from '~icons/lucide/compass'
-import IconGlobe from '~icons/lucide/globe-2'
-import IconLayers from '~icons/lucide/layers'
-import IconLoader from '~icons/lucide/loader-2'
-import IconPencil from '~icons/lucide/pencil-line'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconUpload from '~icons/lucide/upload-cloud'
-import IconUsers from '~icons/lucide/users-round'
-import IconBack from '~icons/material-symbols/arrow-back-ios-rounded'
 import BillingRegionChoice from '~/components/dashboard/BillingRegionChoice.vue'
 import OnboardingSupportUsernames from '~/components/dashboard/OnboardingSupportUsernames.vue'
 import OrganizationOnboardingInvite from '~/components/dashboard/OrganizationOnboardingInvite.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconBack from '~/icons/chevron-left.svg?component'
+import IconCompass from '~/icons/compass.svg?component'
+import IconGlobe from '~/icons/globe.svg?component'
+import IconLayers from '~/icons/layers.svg?component'
+import IconPencil from '~/icons/pencil.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconUpload from '~/icons/upload-cloud.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
@@ -28,9 +27,11 @@ import { uploadOrgLogoFile } from '~/services/photos'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
 import { clearOnboardingAppDraft, loadOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
 type OnboardingStep = 'details' | 'logo' | 'invite'
@@ -436,6 +437,11 @@ async function createOrganization() {
       ? websitePreview.value?.website
       : undefined
 
+    if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+      toast.error(t('cannot-create-org'))
+      return
+    }
+
     const { data, error } = await invokeCapgoApi('organization', {
       method: 'POST',
       body: {
@@ -444,7 +450,7 @@ async function createOrganization() {
         estimatedMau: selectedUserCountStop.value.value,
         website: normalizedWebsite,
         intent: selectedIntent.value,
-        developmentEnvironment: 'skipped',
+        developmentEnvironment: readProfileDevelopmentEnvironment(main.user?.onboarding) ?? 'skipped',
         billingAccount: billingAccount.value,
       },
     })
@@ -534,16 +540,11 @@ async function useImportedLogo() {
 
   try {
     if (importedLogoUrl.value.startsWith('data:')) {
-      const [header, payload = ''] = importedLogoUrl.value.split(',', 2)
-      const contentType = header.match(/^data:([^;]+)/)?.[1] ?? ''
-      if (!contentType.startsWith('image/') || !payload) {
+      const blob = decodeImageDataUrlToBlob(importedLogoUrl.value)
+      if (!blob) {
         toast.error(t('organization-onboarding-imported-logo-failed'))
         return false
       }
-
-      const binary = atob(payload)
-      const bytes = Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
-      const blob = new Blob([bytes], { type: contentType })
       return await uploadLogoBlob(blob, `${websiteHostname.value || 'website-logo'}.png`)
     }
 
@@ -618,6 +619,11 @@ async function finishOnboarding() {
     }
     catch (error) {
       console.error('Failed to create app from onboarding draft', error)
+      if (error instanceof Error && error.name === 'OnboardingAppIdConflictError') {
+        toast.error(t('app-onboarding-appid-taken-pick-another', { appId: draft.appId }))
+        await router.push({ path: '/app/new', query: { mode: 'manual', appIdConflict: '1' } })
+        return
+      }
       toast.error(t('app-onboarding-toast-create-error'))
       return
     }
@@ -703,7 +709,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-4 text-slate-950 sm:px-5 sm:py-6 lg:px-6 dark:bg-slate-950 dark:text-slate-50">
+  <section data-native-scroll class="h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-4 text-slate-950 sm:px-5 sm:py-6 lg:px-6 dark:bg-slate-950 dark:text-slate-50">
     <div class="relative mx-auto flex w-full max-w-3xl flex-col gap-4">
       <input
         id="org-logo-input"
@@ -735,7 +741,7 @@ onUnmounted(() => {
           :disabled="isLoggingOut"
           @click="logoutFromOnboarding"
         >
-          <IconLoader v-if="isLoggingOut" class="h-4 w-4 animate-spin" />
+          <Spinner v-if="isLoggingOut" inline class="h-4 w-4" />
           <span :class="{ 'sr-only': isLoggingOut }">{{ t('logout') }}</span>
         </button>
       </div>
@@ -782,7 +788,7 @@ onUnmounted(() => {
               </li>
             </ol>
             <div class="mt-3 h-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" aria-hidden="true">
-              <div class="h-full rounded-full bg-primary-500 transition-all duration-300" :style="{ width: stepProgress }" />
+              <div class="h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out" :style="{ width: stepProgress }" />
             </div>
           </nav>
         </header>
@@ -790,15 +796,15 @@ onUnmounted(() => {
         <div v-if="step === 'details'" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 dark:border-white/15 dark:bg-slate-900/95">
           <div class="space-y-6">
             <div>
-              <h2 class="text-lg font-semibold text-slate-950 dark:text-white">
-                {{ t('organization-onboarding-intent-question') }}
+              <h2 id="organization-intent-label" class="text-lg font-semibold text-slate-950 dark:text-white">
+                {{ t('organization-onboarding-intent-question') }} <span class="text-red-500" aria-hidden="true">*</span><span class="sr-only"> ({{ t('onboarding-required-legend') }})</span>
               </h2>
               <p class="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
                 {{ t('organization-onboarding-intent-hint') }}
               </p>
             </div>
 
-            <div class="grid gap-3 sm:grid-cols-2">
+            <div class="grid gap-3 sm:grid-cols-2" role="group" aria-labelledby="organization-intent-label">
               <button
                 v-for="option in intentOptions"
                 :key="option.value"
@@ -925,7 +931,7 @@ onUnmounted(() => {
                       :disabled="isLoadingWebsitePreview || !websiteInput.trim()"
                       @click="fetchWebsitePreview"
                     >
-                      <IconLoader v-if="isLoadingWebsitePreview" class="h-4 w-4 animate-spin" />
+                      <Spinner v-if="isLoadingWebsitePreview" inline class="h-4 w-4" />
                       <IconSparkles v-else class="h-4 w-4" />
                       <span>{{ t('organization-onboarding-import-website') }}</span>
                     </button>
@@ -965,7 +971,7 @@ onUnmounted(() => {
 
                 <div v-if="!profileCompanyName">
                   <label for="onboarding-org-name-input" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-                    {{ t('company-name') }}
+                    {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
                   </label>
                   <input
                     id="onboarding-org-name-input"
@@ -973,6 +979,7 @@ onUnmounted(() => {
                     type="text"
                     :placeholder="t('company-name')"
                     data-test="onboarding-org-name"
+                    required
                     class="mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 sm:text-sm dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
                   >
                   <p v-if="mode === 'website'" class="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
@@ -985,7 +992,7 @@ onUnmounted(() => {
                 <div>
                   <p id="estimated-users-label" class="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
                     <IconUsers class="h-4 w-4 text-primary-500" />
-                    {{ t('organization-onboarding-existing-users-label') }}
+                    <span>{{ t('organization-onboarding-existing-users-label') }} <span class="text-red-500" aria-hidden="true">*</span></span>
                   </p>
                   <p id="estimated-users-help" class="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
                     {{ t('organization-onboarding-existing-users-helper') }}
@@ -995,6 +1002,7 @@ onUnmounted(() => {
                     id="estimated-users"
                     class="mt-3 grid gap-2 sm:grid-cols-2"
                     role="radiogroup"
+                    aria-required="true"
                     aria-labelledby="estimated-users-label"
                     aria-describedby="estimated-users-help"
                     data-test="onboarding-estimated-users"
@@ -1044,6 +1052,10 @@ onUnmounted(() => {
 
                 <OnboardingSupportUsernames v-model:discord-username="discordUsername" :is-new-user-onboarding="!isAdditionalOrgFlow" />
 
+                <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+                  <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+                </p>
+
                 <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:justify-between dark:border-white/15">
                   <button type="button" class="d-btn min-h-11" :class="whiteCardSecondaryButtonClass()" @click="goBack">
                     {{ t('cancel') }}
@@ -1064,7 +1076,7 @@ onUnmounted(() => {
                           : t('organization-onboarding-continue-logo') }}
                     </span>
                     <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
-                    <IconLoader v-else class="h-4 w-4 animate-spin" />
+                    <Spinner v-else inline class="h-4 w-4" />
                   </button>
                 </div>
               </template>

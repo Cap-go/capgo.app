@@ -1,14 +1,16 @@
 import type { Context } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
 import type { EmulatorSessionData } from './simulator_host.ts'
 import { recordBuildTime } from '../../utils/supabase.ts'
-import { backgroundTask } from '../../utils/utils.ts'
+import { backgroundTask, getEnv } from '../../utils/utils.ts'
+import { getOwnedSimulatorSession, listAppSimulatorSessions, updateSimulatorSessionStatus } from '../queries.generated.ts'
 import { expireSimulatorSessions, reserveSimulatorSlot } from './concurrency.ts'
 import { savedOutputsForJobs } from './outputs.ts'
 import { ensureBuildPermission, ensureBuildTimePlanAllowed, getBuildOwnerOrg } from './request.ts'
-import { deviceStopTime, postEmulator, queryRead, queryWrite, rememberDeviceStop, SIMULATOR_HOST_TIMEOUT_MS, SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES, SimulatorHostError, simulatorConfig } from './simulator_host.ts'
+import { deviceStopTime, postEmulator, rememberDeviceStop, SIMULATOR_HOST_TIMEOUT_MS, SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES, SimulatorHostError, simulatorConfig, withSimulatorRead, withSimulatorWrite } from './simulator_host.ts'
 
 export { SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES } from './simulator_host.ts'
 
@@ -113,8 +115,8 @@ export async function readCappedBytes(stream: ReadableStream<Uint8Array>, maxByt
 const SIMULATOR_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const SAVED_IPA_MAX_BYTES = 512 * 1024 * 1024
 const SAVED_IPA_TRANSFER_MS = 60_000
-// Upload, install and first launch of the app on an emulated device.
-const SAVED_IPA_INSTALL_MS = 180_000
+// Allow a cold device to finish its three-minute boot window before the install and launch window.
+const SAVED_IPA_INSTALL_MS = 360_000
 
 export function savedIpaContentLength(header: string | null): number | undefined {
   if (!header)
@@ -226,23 +228,19 @@ interface SimulatorRow {
   emulator_id: string | null
   started_at: string | null
   device_stopped_at: string | null
-  requested_by: string
+  requested_by: string | null
   max_duration_minutes: number
 }
 
 async function markSession(c: Context, id: string, status: 'in-progress' | 'stopped' | 'errored', extra?: { url?: string, emulatorId?: string, finishedAt?: string }) {
-  const rows = await queryWrite<{ id: string }>(c, `
-    UPDATE public.simulator_sessions
-    SET status = $2,
-        url = COALESCE($3, url),
-        emulator_id = COALESCE($4, emulator_id),
-        started_at = CASE WHEN $2 = 'in-progress' AND started_at IS NULL THEN now() ELSE started_at END,
-        finished_at = CASE WHEN $2 IN ('stopped', 'errored') THEN COALESCE($5::timestamptz, now()) ELSE finished_at END,
-        updated_at = now()
-    WHERE id = $1::uuid
-    RETURNING id
-  `, [id, status, extra?.url ?? null, extra?.emulatorId ?? null, extra?.finishedAt ?? null])
-  if (rows.length !== 1)
+  const row = await withSimulatorWrite(c, client => updateSimulatorSessionStatus.run(client, {
+    id,
+    status,
+    url: extra?.url ?? null,
+    emulatorId: extra?.emulatorId ?? null,
+    finishedAt: extra?.finishedAt ?? null,
+  }))
+  if (!row)
     throw simpleError('not_found', 'Simulator session not found.')
 }
 
@@ -257,7 +255,7 @@ export function startupFailureKeepsSlot(emulatorId: string, deviceStopped: boole
 export function simulatorCreateWasInterrupted(error: unknown): boolean {
   if (error instanceof SimulatorHostError)
     return false
-  if (error instanceof Error && error.name === 'HTTPException')
+  if (error instanceof HTTPException)
     return false
   if (error instanceof Error && error.message === 'Simulator did not return a session URL.')
     return false
@@ -273,11 +271,22 @@ export function canFinishSimulatorStop(input: { remoteStatus: number | null, bil
   return true
 }
 
+export function simulatorArtifactUrl(publicUrl: string, builderUrl: string) {
+  const url = new URL(publicUrl)
+  // Worker subrequests to the API hostname do not traverse its public builder route.
+  if (/^\/builder_download_direct_artefact\/[^/]+$/.test(url.pathname)) {
+    const direct = new URL(url.pathname + url.search, builderUrl)
+    direct.searchParams.set('target', 'simulator')
+    return direct.href
+  }
+  return publicUrl
+}
+
 async function installSavedIpa(c: Context, principal: RlsPrincipal, appId: string, ownerOrg: string, jobId: string, sessionUrl: string, accessKey: string) {
   const saved = (await savedOutputsForJobs(c, principal, appId, ownerOrg, [jobId]))[jobId]
   if (saved?.kind !== 'ios_ipa')
     throw new Error('This build has no saved iOS app.')
-  const file = await fetch(saved.url, { signal: AbortSignal.timeout(SAVED_IPA_TRANSFER_MS) })
+  const file = await fetch(simulatorArtifactUrl(saved.url, getEnv(c, 'BUILDER_URL')), { signal: AbortSignal.timeout(SAVED_IPA_TRANSFER_MS) })
   if (!file.ok || !file.body) {
     await file.body?.cancel()
     throw new Error('The saved build could not be downloaded.')
@@ -318,12 +327,11 @@ async function ownedSession(c: Context, principal: RlsPrincipal, userId: string,
     throw simpleError('not_found', 'Simulator session not found.')
   await ensureBuildPermission(c, appId, userId)
   const orgId = await getBuildOwnerOrg(c, principal, appId)
-  const rows = await queryRead<SimulatorRow>(c, `
-    SELECT id, app_id, platform, status, url, emulator_id, started_at, device_stopped_at, requested_by, max_duration_minutes
-    FROM public.simulator_sessions
-    WHERE id = $1::uuid AND owner_org = $2 AND app_id = $3
-  `, [sessionId, orgId, appId])
-  const row = rows[0]
+  const row = await withSimulatorRead(c, client => getOwnedSimulatorSession.run(client, {
+    sessionId,
+    orgId,
+    appId,
+  }))
   if (!row)
     throw simpleError('not_found', 'Simulator session not found.')
   return { orgId, row }
@@ -346,7 +354,7 @@ async function savedBuildInstallError(input: {
     return null
   }
   catch (error) {
-    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+    if (isSimulatorTimeoutError(error))
       return 'The saved build took too long to install.'
     return error instanceof Error ? error.message : 'The saved build could not be installed.'
   }
@@ -363,7 +371,7 @@ async function failSimulatorStartup(c: Context, slotId: string, emulatorId: stri
   const deviceId = emulatorId || (interrupted ? slotId : '')
   const deviceStopped = deviceId === '' || await createdDeviceStopped(c, deviceId, interrupted)
   await recordStartupFailure(c, slotId, deviceStopped ? '' : deviceId, deviceStopped)
-  if (error instanceof Error && error.name === 'HTTPException')
+  if (error instanceof HTTPException)
     throw error
   throw quickError(502, 'simulator_unavailable', error instanceof Error ? error.message : 'Simulator did not start.', { app_id: appId }, error, { alert: false })
 }
@@ -489,6 +497,36 @@ function bytesToBase64(bytes: Uint8Array) {
   return btoa(binary)
 }
 
+const SIMULATOR_COMMAND_TIMEOUT_MESSAGE = 'The simulator did not answer in time. If it just started, wait a moment and try again.'
+const SIMULATOR_SCREENSHOT_TIMEOUT_MESSAGE = 'The simulator took too long to return a screenshot. Retry in a moment.'
+
+export function isSimulatorTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('name' in error))
+    return false
+  const name = (error as { name?: unknown }).name
+  return name === 'TimeoutError' || name === 'AbortError'
+}
+
+async function fetchSimulatorDevice(
+  url: string,
+  init: RequestInit,
+  appId: string,
+  timeoutMessage: string,
+  unavailableMessage: string,
+): Promise<Response> {
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(SIMULATOR_HOST_TIMEOUT_MS),
+    })
+  }
+  catch (error) {
+    if (isSimulatorTimeoutError(error))
+      throw quickError(504, 'simulator_timeout', timeoutMessage, { app_id: appId }, error, { alert: false })
+    throw quickError(502, 'simulator_unavailable', unavailableMessage, { app_id: appId }, error, { alert: false })
+  }
+}
+
 export async function commandSimulator(c: Context, sessionId: string, body: SimulatorBody, userId: string, principal: RlsPrincipal) {
   const appId = requireAppId(body.app_id)
   const rpc = simulatorCommandRpc({
@@ -501,21 +539,37 @@ export async function commandSimulator(c: Context, sessionId: string, body: Simu
   if (row.status !== 'in-progress' || !row.url)
     throw simpleError('invalid_request', SIMULATOR_STOPPED_MESSAGE)
   const { accessKey } = simulatorConfig(c)
-  const response = await fetch(simulatorDeviceUrl(row.url, 'agent-device/rpc'), {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${accessKey}`,
-      'Content-Type': 'application/json',
+  const response = await fetchSimulatorDevice(
+    simulatorDeviceUrl(row.url, 'agent-device/rpc'),
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(rpc),
     },
-    body: JSON.stringify(rpc),
-    signal: AbortSignal.timeout(SIMULATOR_HOST_TIMEOUT_MS),
-  })
-  const payload = await response.json().catch(() => undefined) as { result?: { data?: unknown }, error?: { message?: string } } | undefined
+    appId,
+    SIMULATOR_COMMAND_TIMEOUT_MESSAGE,
+    'The simulator could not be reached. Retry in a moment.',
+  )
+  let payload: { result?: { data?: unknown }, error?: { message?: string } } | undefined
+  let bodyTimeout: unknown
+  try {
+    payload = await response.json() as { result?: { data?: unknown }, error?: { message?: string } }
+  }
+  catch (error) {
+    if (isSimulatorTimeoutError(error))
+      bodyTimeout = error
+    payload = undefined
+  }
   // 409: the host already ended this session, most often after a few minutes without input.
   if (response.status === 409 && await settleIfDeviceStopped(c, orgId, row, await runningDevice(c, row)))
     throw simpleError('invalid_request', SIMULATOR_STOPPED_MESSAGE)
-  if (!response.ok || !payload || payload.error || !('result' in payload)) {
-    throw quickError(502, 'simulator_unavailable', payload?.error?.message || `Simulator request failed (${response.status})`, { app_id: appId }, undefined, { alert: false })
+  if (bodyTimeout)
+    throw quickError(504, 'simulator_timeout', SIMULATOR_COMMAND_TIMEOUT_MESSAGE, { app_id: appId }, bodyTimeout, { alert: false })
+  if (!response.ok || !payload || typeof payload !== 'object' || payload.error || !('result' in payload)) {
+    throw quickError(502, 'simulator_unavailable', (payload && typeof payload === 'object' ? payload.error?.message : undefined) || `Simulator request failed (${response.status})`, { app_id: appId }, undefined, { alert: false })
   }
   let image: string | undefined
   if (rpc.params.command === 'screenshot')
@@ -531,10 +585,13 @@ export async function commandSimulator(c: Context, sessionId: string, body: Simu
 }
 
 async function simulatorScreenshot(sessionUrl: string, accessKey: string, appId: string) {
-  const shot = await fetch(simulatorDeviceUrl(sessionUrl, 'agent-device/artifacts/screen.jpg'), {
-    headers: { Authorization: `Bearer ${accessKey}` },
-    signal: AbortSignal.timeout(SIMULATOR_HOST_TIMEOUT_MS),
-  })
+  const shot = await fetchSimulatorDevice(
+    simulatorDeviceUrl(sessionUrl, 'agent-device/artifacts/screen.jpg'),
+    { headers: { Authorization: `Bearer ${accessKey}` } },
+    appId,
+    SIMULATOR_SCREENSHOT_TIMEOUT_MESSAGE,
+    'The simulator did not return a screenshot.',
+  )
   const length = Number(shot.headers.get('content-length'))
   if (!shot.ok || !shot.body) {
     await shot.body?.cancel()
@@ -548,6 +605,8 @@ async function simulatorScreenshot(sessionUrl: string, accessKey: string, appId:
     return bytesToBase64(await readCappedBytes(shot.body, SIMULATOR_SCREENSHOT_MAX_BYTES))
   }
   catch (error) {
+    if (isSimulatorTimeoutError(error))
+      throw quickError(504, 'simulator_timeout', SIMULATOR_SCREENSHOT_TIMEOUT_MESSAGE, { app_id: appId }, error, { alert: false })
     const tooLarge = error instanceof Error && error.message === 'too-large'
     throw quickError(502, 'simulator_unavailable', tooLarge ? 'The screenshot is too large.' : 'The simulator did not return a screenshot.', { app_id: appId }, error, { alert: false })
   }
@@ -608,13 +667,13 @@ interface SimulatorListRow {
   url: string | null
   started_at: string | null
   finished_at: string | null
-  build_time_unit: number | string | null
-  billable_seconds: number | string | null
+  build_time_unit: number | bigint | string | null
+  billable_seconds: number | bigint | string | null
 }
 
 export function simulatorListItem(row: SimulatorListRow) {
   const running = row.status === 'in-progress'
-  const seconds = (value: number | string | null) => value == null ? null : Number(value)
+  const seconds = (value: number | bigint | string | null) => value == null ? null : Number(value)
   return {
     id: row.id,
     platform: row.platform,
@@ -642,18 +701,12 @@ export async function listSimulators(c: Context, body: SimulatorBody, userId: st
   }
   // A cached read (up to a minute old): the console polls this list, and a row settled just now
   // shows up stopped on a later poll.
-  const rows = await queryRead<SimulatorListRow>(c, `
-    SELECT s.id, s.platform, s.status, s.url, s.started_at, s.finished_at,
-           l.build_time_unit, l.billable_seconds
-    FROM public.simulator_sessions s
-    LEFT JOIN public.build_logs l ON l.build_id = s.id::varchar AND l.org_id = s.owner_org
-    WHERE s.owner_org = $1 AND s.app_id = $2
-    ORDER BY s.created_at DESC
-    LIMIT 10
-  `, [orgId, appId])
+  const rows = await withSimulatorRead(c, client => listAppSimulatorSessions.run(client, { orgId, appId }))
   return c.json({
     data: rows.map(simulatorListItem),
     idle_minutes: SIMULATOR_IDLE_MINUTES,
     max_minutes: SIMULATOR_MAX_MINUTES,
+    // The console hides start buttons that would only answer simulator_not_configured.
+    configured: !!getEnv(c, 'SIMULATOR_ACCESS_KEY'),
   })
 }

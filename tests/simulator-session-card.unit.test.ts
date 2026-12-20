@@ -1,14 +1,31 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp } from 'vue'
+import { createApp, defineComponent, h } from 'vue'
 import SimulatorSessionCard from '../src/components/dashboard/SimulatorSessionCard.vue'
-import { clearSimulatorSessions, rememberSimulator, runningSimulators } from '../src/services/simulatorSessions'
+import { clearSimulatorSessions, rememberSimulator, runningSimulators, simulatorConfigured } from '../src/services/simulatorSessions'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('~icons/lucide/smartphone', () => ({ default: { name: 'IconSmartphone', setup: () => () => null } }))
+vi.mock('~/icons/play.svg?component', () => ({ default: { name: 'IconPlay', setup: () => () => null } }))
 vi.mock('~/services/date', () => ({ formatLocalDateTime: (value: string | null) => value ?? '' }))
+// The DataTable is covered elsewhere: this stub shows toolbar actions and each row the card hands it, plus a stop button for running ones.
+vi.mock('../src/components/dashboard/SimulatorSessionTable.vue', () => ({
+  default: defineComponent({
+    props: { rows: { type: Array, default: () => [] }, isLoading: Boolean, busy: Boolean, stoppingId: { type: String, default: '' }, search: { type: String, default: '' } },
+    emits: ['stop', 'reload', 'update:search'],
+    setup(props, { emit, slots }) {
+      return () => h('div', [
+        slots['toolbar-actions'] ? h('div', { 'data-toolbar-actions': true }, slots['toolbar-actions']()) : null,
+        ...(props.rows as Array<{ id: string, running: boolean, build_time_seconds: number | null }>).map(row => h('div', { 'data-row': row.id }, [
+          `row:${row.id}`,
+          row.build_time_seconds != null ? ` ran:${row.build_time_seconds}` : '',
+          row.running ? h('button', { onClick: () => emit('stop', row.id) }, 'stop-simulator') : null,
+        ])),
+      ])
+    },
+  }),
+}))
 vi.mock('~/services/console', () => ({
-  defaultApiHost: 'https://api.example.test',
+  getConsoleApiHost: () => 'https://api.example.test',
   useConsole: () => ({
     auth: {
       getSession: async () => ({ data: { session: { access_token: 'token' } } }),
@@ -25,6 +42,7 @@ const offline = '9d302f51-4e72-41bd-af66-3ea1805d44f7'
 describe('simulator card refresh', () => {
   afterEach(() => {
     clearSimulatorSessions()
+    simulatorConfigured.value = null
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -52,7 +70,7 @@ describe('simulator card refresh', () => {
     app.unmount()
   })
 
-  it('lists recent simulators with the build time they counted and drops one that stopped by itself', async () => {
+  it('lists simulators in the table with the build time they counted and drops one that stopped by itself', async () => {
     const idle = 'ae413062-5f83-42ce-b077-4fb2916e5508'
     rememberSimulator(appId, { id: idle, url: 'https://ios-emulator.capgo.app/s/idle/' })
     const fetchMock = vi.fn(async (url: string) => {
@@ -69,11 +87,71 @@ describe('simulator card refresh', () => {
     const app = createApp(SimulatorSessionCard, { appId })
     app.mount(container)
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('simulator-recent')
+      expect(container.textContent).toContain(`row:${idle} ran:420`)
     })
     expect(runningSimulators(appId)).toHaveLength(0)
     expect(container.textContent).toContain('simulator-auto-stop')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    app.unmount()
+  })
+
+  it('explains instead of offering start buttons when the server has no simulator host', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [], idle_minutes: 5, max_minutes: 40, configured: false }), { status: 200 })))
+    const container = document.createElement('div')
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(container)
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-test="simulator-not-configured"]')).not.toBeNull()
+    })
+    expect(container.textContent).not.toContain('start-ios-simulator')
+    app.unmount()
+  })
+
+  it('shows only the explanation when a start is refused for a missing simulator host', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST'
+      ? new Response(JSON.stringify({ error: 'simulator_not_configured', message: 'Simulator host missing' }), { status: 503 })
+      : new Response(JSON.stringify({ data: [], idle_minutes: 5, max_minutes: 40, configured: true }), { status: 200 })))
+    const container = document.createElement('div')
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(container)
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('start-ios-simulator')
+    })
+    ;(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('start-ios-simulator')) as HTMLButtonElement).click()
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-test="simulator-not-configured"]')).not.toBeNull()
+    })
+    expect(container.textContent).not.toContain('Simulator host missing')
+    app.unmount()
+  })
+
+  it('keeps the explanation when an older list answer arrives after the refusal', async () => {
+    let answerFirstList: (() => void) | undefined
+    let lists = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST')
+        return new Response(JSON.stringify({ error: 'simulator_not_configured', message: 'Simulator host missing' }), { status: 503 })
+      const list = new Response(JSON.stringify({ data: [], idle_minutes: 5, max_minutes: 40, configured: true }), { status: 200 })
+      if (++lists > 1)
+        return list
+      // The first list answers only after the start was refused.
+      await new Promise<void>((resolve) => {
+        answerFirstList = resolve
+      })
+      return list
+    }))
+    const container = document.createElement('div')
+    const app = createApp(SimulatorSessionCard, { appId })
+    app.mount(container)
+    await vi.waitFor(() => expect(answerFirstList).toBeDefined())
+    ;(Array.from(container.querySelectorAll('button')).find(button => button.textContent?.includes('start-ios-simulator')) as HTMLButtonElement).click()
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-test="simulator-not-configured"]')).not.toBeNull()
+    })
+    answerFirstList?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(container.querySelector('[data-test="simulator-not-configured"]')).not.toBeNull()
     app.unmount()
   })
 
@@ -102,9 +180,9 @@ describe('simulator card refresh', () => {
     stop?.click()
     await vi.waitFor(() => expect(lists).toBe(2))
     expect(runningSimulators(appId)).toHaveLength(0)
-    expect(container.textContent).not.toContain('simulator-ran-for')
+    expect(container.textContent).not.toContain('ran:420')
     vi.advanceTimersByTime(30_000)
-    await vi.waitFor(() => expect(container.textContent).toContain('simulator-ran-for'))
+    await vi.waitFor(() => expect(container.textContent).toContain('ran:420'))
     expect(runningSimulators(appId)).toHaveLength(0)
     app.unmount()
   })
@@ -129,11 +207,11 @@ describe('simulator card refresh', () => {
     await vi.waitFor(() => expect(answers).toHaveLength(2))
     // The newer request answers first: the session stopped. The older one still says running.
     answers[1]!(new Response(JSON.stringify({ data: [settled] }), { status: 200 }))
-    await vi.waitFor(() => expect(container.textContent).toContain('simulator-ran-for'))
+    await vi.waitFor(() => expect(container.textContent).toContain('ran:420'))
     answers[0]!(new Response(JSON.stringify({ data: [running] }), { status: 200 }))
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(runningSimulators(appId)).toHaveLength(0)
-    expect(container.textContent).toContain('simulator-ran-for')
+    expect(container.textContent).toContain('ran:420')
     app.unmount()
   })
 })

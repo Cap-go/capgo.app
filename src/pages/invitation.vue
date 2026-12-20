@@ -2,15 +2,15 @@
 import type { Database } from '~/types/database.types'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconCheck from '~icons/lucide/check'
-import IconLoader from '~icons/lucide/loader-2'
-import IconShield from '~icons/lucide/shield-check'
-import IconX from '~icons/lucide/x'
 import { authGhostButtonClass, authInsetCardClass, authPrimaryButtonClass, authSecondaryButtonClass } from '~/components/auth/pageStyles'
 import Toggle from '~/components/Toggle.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconCheck from '~/icons/check.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { safeResetTurnstile } from '~/utils/turnstile'
 
@@ -18,7 +18,7 @@ const { t } = useI18n()
 const route = useRoute('/invitation')
 const router = useRouter()
 const turnstileToken = ref('')
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
 
 // Form data
@@ -76,45 +76,55 @@ const organizationInitials = computed(() => {
     .join('')
 })
 
+function resetInviteCaptcha() {
+  turnstileToken.value = ''
+  safeResetTurnstile(captchaComponent.value)
+}
+
 onMounted(async () => {
-  const capgo = useConsole()
-  // Sign out any existing session before the form is usable so a later
-  // sign-out cannot wipe the session established after invite accept.
-  const { data: claimsData } = await capgo.auth.getClaims()
-  if (claimsData?.claims?.sub)
-    await capgo.auth.signOut()
+  try {
+    const capgo = useConsole()
+    // Sign out any existing session before the form is usable so a later
+    // sign-out cannot wipe the session established after invite accept.
+    const { data: claimsData } = await capgo.auth.getClaims()
+    if (claimsData?.claims?.sub)
+      await capgo.auth.signOut()
 
-  if (route.query.invite_magic_string) {
-    inviteMagicString.value = route.query.invite_magic_string as string
-    const { data, error } = await invokeCapgoApi<Database['public']['Functions']['get_invite_by_magic_lookup']['Returns'][number]>(
-      'private/organization_invitation/magic-lookup',
-      {
-        allowAnonymous: true,
-        body: {
-          magic_invite_string: inviteMagicString.value,
+    if (route.query.invite_magic_string) {
+      inviteMagicString.value = route.query.invite_magic_string as string
+      const { data, error } = await invokeCapgoApi<Database['public']['Functions']['get_invite_by_magic_lookup']['Returns'][number]>(
+        'private/organization_invitation/magic-lookup',
+        {
+          allowAnonymous: true,
+          body: {
+            magic_invite_string: inviteMagicString.value,
+          },
         },
-      },
-    )
+      )
 
-    if (error || !data) {
-      safeResetTurnstile(captchaComponent.value)
-      console.error('Error fetching invite:', error)
-      isError.value = error?.message ?? t('invitation-failed')
-      isFetchingInvite.value = false
-    }
-    else {
-      inviteRow.value = data
-      isFetchingInvite.value = false
+      if (error || !data) {
+        resetInviteCaptcha()
+        console.error('Error fetching invite:', error)
+        isError.value = error?.message ?? t('invitation-failed')
+      }
+      else {
+        inviteRow.value = data
+      }
     }
   }
-  else {
+  catch (error: unknown) {
+    resetInviteCaptcha()
+    console.error('Error initializing invitation page:', error)
+    isError.value = error instanceof Error ? error.message : t('invitation-failed')
+  }
+  finally {
     isFetchingInvite.value = false
   }
 })
 
 // Submit function
 async function submitForm() {
-  if (!isPasswordValid.value)
+  if (isLoading.value || !isPasswordValid.value)
     return
 
   // Check if terms are accepted
@@ -124,6 +134,7 @@ async function submitForm() {
   }
 
   showTermsError.value = false
+  isError.value = null
 
   try {
     // Show loading indicator
@@ -141,7 +152,7 @@ async function submitForm() {
     })
 
     if (error) {
-      safeResetTurnstile(captchaComponent.value)
+      resetInviteCaptcha()
       throw new Error(error.message || 'Failed to accept invitation')
     }
 
@@ -158,12 +169,12 @@ async function submitForm() {
       await router.replace('/login')
     }
     else {
-      safeResetTurnstile(captchaComponent.value)
+      resetInviteCaptcha()
       throw new Error('No tokens received from server')
     }
   }
   catch (error: unknown) {
-    safeResetTurnstile(captchaComponent.value)
+    resetInviteCaptcha()
     console.error('Error accepting invitation:', error)
     isError.value = error instanceof Error ? error.message : String(error)
   }
@@ -278,6 +289,10 @@ function openPrivacy() {
         <VueTurnstile ref="captchaComponent" v-model="turnstileToken" size="flexible" :site-key="captchaKey" />
       </div>
 
+      <div v-if="isError" role="alert" class="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
+        {{ isError }}
+      </div>
+
       <button
         type="button"
         :disabled="isLoading || !isPasswordValid || !acceptTerms"
@@ -285,7 +300,7 @@ function openPrivacy() {
         :class="authPrimaryButtonClass"
         @click="submitForm"
       >
-        <IconLoader v-if="isLoading" class="h-5 w-5 animate-spin" />
+        <Spinner v-if="isLoading" inline class="h-5 w-5" />
         <span>{{ t('accept-invitation') }}</span>
       </button>
     </div>

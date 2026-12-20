@@ -39,6 +39,8 @@ interface ChannelSelfOverridePayload {
   updated_at: string
 }
 
+type ChannelSelfOverrideCacheEntry = ChannelSelfOverridePayload | { missing: true }
+
 type ChannelSelfContext = Context<MiddlewareKeyVariables>
 
 function getChannelSelfStore(c: ChannelSelfContext) {
@@ -106,7 +108,7 @@ export function shouldSyncChannelSelfOverrideForPluginVersion(pluginVersion: str
   }
 }
 
-function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string | null | undefined) {
+export function shouldReadChannelSelfOverrideForPluginVersion(pluginVersion: string | null | undefined) {
   if (!pluginVersion)
     return true
   if (pluginVersion === CHANNEL_SELF_STORE_PLACEHOLDER_PLUGIN_VERSION)
@@ -118,6 +120,10 @@ function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string |
   catch {
     return true
   }
+}
+
+function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string | null | undefined) {
+  return shouldReadChannelSelfOverrideForPluginVersion(pluginVersion)
 }
 
 export async function syncChannelSelfOverride(c: ChannelSelfContext, override: ChannelSelfOverrideWrite) {
@@ -164,8 +170,10 @@ export async function getChannelSelfOverride(c: ChannelSelfContext, appId: strin
 
   const cache = new CacheHelper(c)
   const cacheRequest = buildChannelSelfCacheRequest(cache, appId, deviceId)
-  const cachedPayload = await cache.matchJson<ChannelSelfOverridePayload>(cacheRequest)
-  const cachedOverride = fromPayload(appId, deviceId, cachedPayload)
+  const cachedEntry = await cache.matchJson<ChannelSelfOverrideCacheEntry>(cacheRequest)
+  if (cachedEntry && 'missing' in cachedEntry && cachedEntry.missing === true)
+    return null
+  const cachedOverride = fromPayload(appId, deviceId, cachedEntry && !('missing' in cachedEntry) ? cachedEntry : null)
   if (cachedOverride)
     return cachedOverride
 
@@ -176,8 +184,11 @@ export async function getChannelSelfOverride(c: ChannelSelfContext, appId: strin
       cacheTtl: CHANNEL_SELF_KV_CACHE_TTL_SECONDS,
     })
     const override = fromPayload(appId, deviceId, payload)
-    if (override)
-      await cache.putJson(cacheRequest, payload, CHANNEL_SELF_CACHE_TTL_SECONDS)
+    await cache.putJson(
+      cacheRequest,
+      override && payload ? payload : { missing: true },
+      CHANNEL_SELF_CACHE_TTL_SECONDS,
+    )
     return override
   }
   catch (error) {

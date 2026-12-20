@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import PageHeader from '~/components/PageHeader.vue'
 import { useConsole } from '~/services/console'
 import { checkPermissions } from '~/services/permissions'
 import { useOrganizationStore } from '~/stores/organization'
@@ -55,52 +56,66 @@ const hasOrgPerm = computedAsync(async () => {
 }, false)
 
 async function toggleEmailPref(key: EmailPreferenceKey) {
+  if (isLoading.value)
+    return
   if (!currentOrganization.value?.gid || !hasOrgPerm.value) {
     toast.error(t('no-permission'))
     return
   }
 
+  const org = currentOrganization.value as any
+  const orgId = currentOrganization.value.gid
+  const previousPrefs = { ...emailPrefs.value }
+  const newValue = !(previousPrefs[key] ?? true)
+  const updatedPrefs = { ...previousPrefs, [key]: newValue }
+
+  // Optimistically flip so reverting on error changes the reactive prop and resets the checkbox DOM.
+  org.email_preferences = updatedPrefs
   isLoading.value = true
-  const currentPrefs = emailPrefs.value
-  const newValue = !(currentPrefs[key] ?? true)
-  const updatedPrefs = { ...currentPrefs, [key]: newValue }
+  try {
+    const { data, error } = await capgo
+      .from('orgs')
+      .update({
+        email_preferences: updatedPrefs,
+      } as any)
+      .eq('id', orgId)
+      .select('id')
 
-  const { data, error } = await capgo
-    .from('orgs')
-    .update({
-      email_preferences: updatedPrefs,
-    } as any)
-    .eq('id', currentOrganization.value.gid)
-    .select()
-    .single()
+    if (error || !data?.length) {
+      org.email_preferences = previousPrefs
+      if (currentOrganization.value?.gid === orgId)
+        (currentOrganization.value as any).email_preferences = previousPrefs
+      toast.error(t('org-notification-update-failed'))
+      console.error('Failed to update org email preferences:', error ?? 'zero rows updated')
+      return
+    }
 
-  if (error) {
-    toast.error(t('org-notification-update-failed'))
-    console.error('Failed to update org email preferences:', error)
-  }
-  else if (data) {
-    if (currentOrganization.value)
+    if (currentOrganization.value?.gid === orgId)
       (currentOrganization.value as any).email_preferences = updatedPrefs
     toast.success(t('org-notification-updated'))
   }
-
-  isLoading.value = false
+  catch (error) {
+    org.email_preferences = previousPrefs
+    if (currentOrganization.value?.gid === orgId)
+      (currentOrganization.value as any).email_preferences = previousPrefs
+    toast.error(t('org-notification-update-failed'))
+    console.error('Failed to update org email preferences:', error)
+  }
+  finally {
+    isLoading.value = false
+  }
 }
 </script>
 
 <template>
-  <div
-    class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10"
-    :class="{ 'border-0 shadow-none md:rounded-none': embedded }"
-  >
-    <div class="p-6 space-y-6">
-      <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-        {{ t('org-notifications-title') }}
-      </h2>
-
-      <p class="text-sm text-slate-600 dark:text-slate-400">
-        {{ t('org-notifications-description') }}
-      </p>
+  <div class="flex flex-col pb-8 md:pb-0 grow">
+    <div :class="embedded ? 'p-6 space-y-6' : 'px-4 py-4 space-y-6 sm:px-0 md:py-0'">
+      <PageHeader
+        :size="embedded ? 'section' : 'page'"
+        :title="t('org-notifications-title')"
+        :help="t('org-notifications-description')"
+        docs-url="https://capgo.app/docs/webapp/notifications-security-advisories/"
+      />
 
       <div class="w-full mx-auto dark:text-white">
         <h3 class="text-lg font-semibold mb-4 dark:text-white text-slate-700">

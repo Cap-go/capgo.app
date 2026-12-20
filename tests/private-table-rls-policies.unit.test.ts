@@ -1,14 +1,11 @@
-import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 import { describe, expect, it } from 'vitest'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 describe('public table RLS protection', () => {
   it('enables RLS and defines a policy on every migration-owned public table', async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    const database = await Database.create(await createPgliteEngine())
+    const { database } = await createMigratedPgliteDatabase()
 
     try {
-      await database.runMigrations(project.migrations)
       const missingRlsProtection = await database.query(`
         SELECT
           c.relname AS table_name,
@@ -41,16 +38,18 @@ describe('public table RLS protection', () => {
             ('agent_identity_registrations'),
             ('ai_release_usage_daily'),
             ('app_build_credentials'),
+            ('app_code_sync'),
             ('app_onboarding'),
             ('app_stats_refresh_state'),
             ('build_credentials_upload_token_uses'),
+            ('build_ios_devices'),
             ('cancel_save_offers'),
             ('channel_auto_pause_attempts'),
+            ('cron_scheduler_state'),
             ('delta_gc_orphan_prefixes'),
             ('delta_gc_state'),
             ('delta_gc_unsettled_deletes'),
             ('http_dispatch_outbox'),
-            ('http_dispatch_targets'),
             ('invoice_email_deliveries'),
             ('invoice_email_preferences'),
             ('manifest_per_version'),
@@ -60,6 +59,8 @@ describe('public table RLS protection', () => {
             ('serving_policy_sync_failed'),
             ('serving_policy_sync_pending'),
             ('serving_policy_sync_progress'),
+            ('trial_activation_receipts'),
+            ('trial_schedule_recovery'),
             ('updates_cache_purge_pending'),
             ('updates_cache_purge_state')
         )
@@ -86,16 +87,18 @@ describe('public table RLS protection', () => {
         { table_name: 'agent_identity_registrations', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'ai_release_usage_daily', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'app_build_credentials', policy_count: 1, denies_all_direct_access: true },
+        { table_name: 'app_code_sync', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'app_onboarding', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'app_stats_refresh_state', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'build_credentials_upload_token_uses', policy_count: 1, denies_all_direct_access: true },
+        { table_name: 'build_ios_devices', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'cancel_save_offers', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'channel_auto_pause_attempts', policy_count: 1, denies_all_direct_access: true },
+        { table_name: 'cron_scheduler_state', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'delta_gc_orphan_prefixes', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'delta_gc_state', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'delta_gc_unsettled_deletes', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'http_dispatch_outbox', policy_count: 1, denies_all_direct_access: true },
-        { table_name: 'http_dispatch_targets', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'invoice_email_deliveries', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'invoice_email_preferences', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'manifest_per_version', policy_count: 1, denies_all_direct_access: true },
@@ -105,6 +108,8 @@ describe('public table RLS protection', () => {
         { table_name: 'serving_policy_sync_failed', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'serving_policy_sync_pending', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'serving_policy_sync_progress', policy_count: 1, denies_all_direct_access: true },
+        { table_name: 'trial_activation_receipts', policy_count: 1, denies_all_direct_access: true },
+        { table_name: 'trial_schedule_recovery', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'updates_cache_purge_pending', policy_count: 1, denies_all_direct_access: true },
         { table_name: 'updates_cache_purge_state', policy_count: 1, denies_all_direct_access: true },
       ])

@@ -9,8 +9,6 @@ import VueI18n from '@intlify/unplugin-vue-i18n/vite'
 import tailwindcss from '@tailwindcss/vite'
 import Vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
-import IconsResolver from 'unplugin-icons/resolver'
-import Icons from 'unplugin-icons/vite'
 import Components from 'unplugin-vue-components/vite'
 import VueMacros from 'unplugin-vue-macros/vite'
 import { defineConfig } from 'vite'
@@ -21,10 +19,11 @@ import Layouts from 'vite-plugin-vue-layouts'
 import { VueRouterAutoImports } from 'vue-router/unplugin'
 import VueRouter from 'vue-router/vite'
 import pack from './package.json'
-import { isGuestRoutePath } from './src/constants/guestRoutes'
+import { consoleIcons } from './scripts/console-icons'
 import { branch, getRightKey } from './scripts/utils.mjs'
 import { servingPolicyStatusBaseUrl } from './scripts/serving-policy-status-url'
 import { withConsoleContentSecurityPolicy } from './scripts/console-security-policy'
+import { pageRoutePattern, routeLayouts } from './scripts/console-route-patterns'
 import 'vitest/config'
 
 type FrontendConfigKey = 'api_domain' | 'base_domain' | 'captcha_key' | 'plugin_region_targets'
@@ -57,11 +56,6 @@ const faviconThemes: Record<string, FaviconTheme> = {
   prod: productionFaviconTheme,
   production: productionFaviconTheme,
   development: {
-    iconPrefix: '-development',
-    maskColor: '#119eff',
-    themeColor: '#119eff',
-  },
-  alpha: {
     iconPrefix: '-development',
     maskColor: '#119eff',
     themeColor: '#119eff',
@@ -151,51 +145,6 @@ function envFaviconPlugin(): Plugin {
 const pagesDir = path.resolve(__dirname, 'src/pages')
 const layoutsDir = path.resolve(__dirname, 'src/layouts')
 
-// `segments` are path parts where a leading ':' marks a parameter.
-function toRoutePattern(segments: string[]) {
-  const parts = segments.map(segment => segment.startsWith(':') ? '[^/]+' : segment.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
-  return {
-    source: `^/${parts.join('/')}/?$`,
-    params: segments.filter(segment => segment.startsWith(':')).length,
-    path: `/${segments.join('/')}`,
-  }
-}
-
-function fileRoutePattern(file: string) {
-  const segments: string[] = []
-  for (const segment of path.relative(pagesDir, file).replace(/\.vue$/, '').split(/[\\/.]/)) {
-    if (segment === 'index')
-      continue
-    if (segment.startsWith('[...'))
-      return null
-    segments.push(segment.startsWith('[') ? `:${segment.slice(1, -1)}` : segment)
-  }
-  return toRoutePattern(segments)
-}
-
-/** Reads `key: value` lines from a page's `<route>` YAML block. */
-function routeBlockValue(file: string, key: string) {
-  const source = readFileSync(file, 'utf8')
-  const start = source.indexOf('<route')
-  const end = source.indexOf('</route>', start)
-  if (start === -1 || end === -1)
-    return undefined
-  for (const line of source.slice(start, end).split('\n')) {
-    const trimmed = line.trim()
-    if (trimmed.startsWith(`${key}:`))
-      return trimmed.slice(key.length + 1).trim().replace(/^['"]|['"]$/g, '')
-  }
-  return undefined
-}
-
-function routeLayouts(file: string, routePath: string) {
-  if (isGuestRoutePath(routePath))
-    return ['naked']
-  const layout = routeBlockValue(file, 'layout') ?? 'default'
-  // The app and settings layouts render inside the default dashboard shell.
-  return layout === 'app' || layout === 'settings' ? [layout, 'default'] : [layout]
-}
-
 function routeChunkPreloadPlugin(): Plugin {
   return {
     name: 'capgo-route-chunk-preload',
@@ -247,8 +196,7 @@ function routeChunkPreloadPlugin(): Plugin {
         for (const [moduleId, chunk] of byModule) {
           if (!moduleId.startsWith(pagesDir) || !moduleId.endsWith('.vue'))
             continue
-          const override = routeBlockValue(moduleId, 'path')
-          const pattern = override ? toRoutePattern(override.split('/').filter(Boolean)) : fileRoutePattern(moduleId)
+          const pattern = pageRoutePattern(moduleId, pagesDir)
           if (!pattern)
             continue
           const layouts = routeLayouts(moduleId, pattern.path)
@@ -353,6 +301,12 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: {
+          // Copy small shared chunks into the chunks that import them instead of emitting each as
+          // its own file: a cold /app load drops from ~86 to ~49 JS requests with no more bytes
+          // transferred. The size is the source size before minification. It turns on
+          // strictExecutionOrder and duplicates the copied code, so the whole bundle grows ~10%.
+          // Named groups below are never inlined.
+          inlineChunks: { maxSize: 20 * 1024 },
           groups: [
             {
               // The English catalog changes far less often than the code: its own chunk stays
@@ -362,10 +316,10 @@ export default defineConfig({
               priority: 2,
             },
             {
-              // unplugin-icons makes every icon its own module, which became 80+ chunks of a few
+              // Each icon is its own module, which became 80+ chunks of a few
               // hundred bytes each. Group icons by the pages that use them and merge the small groups.
               name: 'icons',
-              test: /^~icons\//,
+              test: /[\\/]src[\\/]icons[\\/]/,
               entriesAware: true,
               entriesAwareMergeThreshold: 4 * 1024,
               // Icons only import Vue, which is already in the entry chunk.
@@ -381,6 +335,7 @@ export default defineConfig({
             path.resolve(__dirname, 'index.html'),
             path.resolve(__dirname, 'playwright/fixtures/onboarding-setup.html'),
             path.resolve(__dirname, 'playwright/fixtures/email-verification.html'),
+            path.resolve(__dirname, 'playwright/fixtures/toast-layout.html'),
           ]
         : undefined,
     },
@@ -415,9 +370,6 @@ export default defineConfig({
       // allow auto import and register components used in markdown
       include: [/\.vue$/, /\.vue\?vue/],
       dts: 'src/components.d.ts',
-      resolvers: [
-        IconsResolver(),
-      ],
     }),
     frontendEnvironmentPlugin(),
     consoleResponseHeadersPlugin(),
@@ -429,10 +381,7 @@ export default defineConfig({
 
     // https://github.com/JohnCampionJr/vite-plugin-vue-layouts
     Layouts(),
-    // https://github.com/antfu/unplugin-icons
-    Icons({
-      autoInstall: true,
-    }),
+    consoleIcons(),
 
     // https://github.com/antfu/unplugin-auto-import
     AutoImport({

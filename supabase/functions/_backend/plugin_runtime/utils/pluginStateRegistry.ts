@@ -8,6 +8,9 @@ export class PluginStateMiss extends Error {
   }
 }
 
+/** The document is not cached here yet and its provider read missed the request deadline. */
+export class PluginStateColdMiss extends PluginStateMiss {}
+
 export function isPluginStateMiss(error: unknown): error is Error {
   // Drizzle wraps query failures in DrizzleQueryError.cause. Preserve the
   // fallback marker through that wrapper instead of returning an empty success.
@@ -27,7 +30,7 @@ export function isPluginStateMiss(error: unknown): error is Error {
 /**
  * The plugin queries of pg.ts that a KV plugin state session answers
  * (pluginState.ts). A request served from the plugin state binds its session
- * to the Drizzle client it hands the endpoint code; every pg.ts query called
+ * to the pg executor it hands the endpoint code; every pg.ts query called
  * with that client is answered by the session instead of Postgres. Kept apart
  * from pluginState.ts so pg.ts can import it without an import cycle.
  */
@@ -42,6 +45,8 @@ export interface PluginStateQueries {
   channelByIdRollout: (channelId: number, includeMetadata: boolean) => Promise<any>
   channelDevice: (deviceId: string, includeManifest: boolean, includeMetadata: boolean) => Promise<any>
   channelDeviceRollout: (deviceId: string, includeMetadata: boolean) => Promise<any>
+  /** Device ids with a forced override when the app document lists them all and there are at most `limit`, else null. */
+  overriddenDeviceIds: (limit: number) => Promise<string[] | null>
   channelDeviceOverride: (deviceId: string) => Promise<{ app_id: string, device_id: string, channel_id: { id: number, allow_device_self_set: boolean, name: string } } | null>
   channelLookup: (filter: { name: string } | { id: number }) => Promise<{ id: number, name: string, allow_device_self_set: boolean, public: boolean, owner_org: string } | null>
   mainChannels: () => Promise<{ name: string, ios: boolean, android: boolean, electron: boolean }[]>

@@ -7,14 +7,15 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import type { Page } from '@playwright/test'
 import { chromium } from '@playwright/test'
-import { createClient } from '@supabase/supabase-js'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
 import type { VisualDiffRoute } from '../playwright/visual-diff.config'
-import { dismissSupportPrompt } from '../playwright/support/dismissSupportPrompt'
+import { DEMO_USER_ID, dismissSupportPrompt } from '../playwright/support/dismissSupportPrompt'
 import { getSupabaseStatus } from './supabase-worktree-status'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
-import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
+import { installDefaultVisualDiffRoutes } from './visual-diff-routes'
+import { parseShard, shardRoutes } from './visual-diff-shards'
+import { signInWithPassword } from './gotrue_password_sign_in'
 
 type Phase = 'before' | 'after'
 type Command = 'capture' | 'capture-route' | 'diff' | 'run'
@@ -43,6 +44,10 @@ interface CliOptions {
   thresholdPercent: number
   routes: string[]
   skipGitCheckout: boolean
+  /** `run` captures only this phase and skips the comparison (CI merges shards first). */
+  onlyPhase?: Phase
+  /** `run` captures only this contiguous slice of the routes, as index/total. */
+  shard?: { index: number, total: number }
 }
 
 const repoRoot = process.cwd()
@@ -64,9 +69,9 @@ async function loadVisualDiffConfig(configPath = defaultVisualDiffConfigPath): P
 const outputRoot = resolve(repoRoot, '.context/visual-diff')
 const logRoot = resolve(outputRoot, 'logs')
 const frontendBaseUrl = process.env.VISUAL_DIFF_BASE_URL || 'http://127.0.0.1:5173'
-const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
-const localSupabaseUrl = `http://127.0.0.1:${supabaseConfig.ports.api}`
-const localApiDomain = `127.0.0.1:${supabaseConfig.ports.api}/functions/v1`
+// `bun run backend:playwright` serves the API from the local Cloudflare Workers.
+const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
+const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
 const stripePort = getStripeEmulatorPort(process.env)
 const stripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(process.env)
 const managedProcesses: ManagedProcess[] = []
@@ -99,6 +104,8 @@ function parseArgs(argv: string[]): CliOptions {
   let thresholdPercent = parseThreshold(process.env.VISUAL_DIFF_THRESHOLD_PERCENT || '0.1', 'VISUAL_DIFF_THRESHOLD_PERCENT')
   let routes: string[] = []
   let skipGitCheckout = process.env.VISUAL_DIFF_SKIP_GIT === 'true'
+  let onlyPhase: Phase | undefined
+  let shard: CliOptions['shard']
 
   function requireArg(flag: string, value: string | undefined) {
     if (!value || value.startsWith('--'))
@@ -133,12 +140,25 @@ function parseArgs(argv: string[]): CliOptions {
       skipGitCheckout = true
       continue
     }
+    if (arg === '--only-phase') {
+      onlyPhase = requireArg('--only-phase', rest[++index]) as Phase
+      if (onlyPhase !== 'before' && onlyPhase !== 'after')
+        throw new Error('--only-phase must be before or after')
+      continue
+    }
+    if (arg === '--shard') {
+      shard = parseShard(requireArg('--shard', rest[++index]))
+      continue
+    }
     throw new Error(`Unknown argument "${arg}"`)
   }
 
   if ((command === 'capture' || command === 'capture-route') && phase !== 'before' && phase !== 'after') {
     throw new Error(`${command} requires --phase before or --phase after`)
   }
+
+  if (onlyPhase === 'before' && skipGitCheckout)
+    throw new Error('--only-phase before needs git checkouts; drop --skip-git')
 
   if (command === 'capture-route' && routes.length !== 1)
     throw new Error('capture-route requires exactly one --routes slug')
@@ -151,6 +171,8 @@ function parseArgs(argv: string[]): CliOptions {
     thresholdPercent,
     routes,
     skipGitCheckout,
+    onlyPhase,
+    shard,
   }
 }
 
@@ -415,7 +437,7 @@ async function stopBackendStack() {
   }
   rmSync(resolve(outputRoot, 'backend.ready'), { force: true })
   if (!isWindows)
-    spawnSync('pkill', ['-f', 'supabase-functions.playwright.env'], { stdio: 'ignore' })
+    spawnSync('pkill', ['-f', 'cloudflare-workers.playwright.env'], { stdio: 'ignore' })
 }
 
 async function ensureBackendStack(options: { force?: boolean } = {}) {
@@ -426,7 +448,7 @@ async function ensureBackendStack(options: { force?: boolean } = {}) {
     await waitForTcp(stripePort, 60_000, 'Stripe emulator')
   }
 
-  const backendOkUrl = `${localSupabaseUrl}/functions/v1/ok`
+  const backendOkUrl = `${localApiWorkerUrl}/ok`
   if (options.force || !(await isHttpReady(backendOkUrl, { requireSuccess: true }))) {
     await stopBackendStack()
     const readyFile = resolve(outputRoot, 'backend.ready')
@@ -439,19 +461,19 @@ async function ensureBackendStack(options: { force?: boolean } = {}) {
       WEBAPP_URL: frontendBaseUrl,
       PLAYWRIGHT_READY_FILE: readyFile,
     })
-    await waitForFile(readyFile, 360_000, 'Supabase functions')
+    await waitForFile(readyFile, 360_000, 'Cloudflare Workers')
   }
 
-  const status = getSupabaseStatus()
-  const supabaseUrl = status?.API_URL || localSupabaseUrl
-  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status?.ANON_KEY || status?.PUBLISHABLE_KEY
+  const status = getSupabaseStatus(repoRoot)
+  const supabaseUrl = status.API_URL!
+  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status.ANON_KEY
   if (!supabaseAnon)
     throw new Error('Unable to resolve the local Supabase anon key')
 
   return {
     supabaseUrl,
     supabaseAnon,
-    apiDomain: supabaseUrl.replace(/^https?:\/\//, '').replace(/\/$/, '') + '/functions/v1',
+    apiDomain: localApiDomain,
   }
 }
 
@@ -502,20 +524,12 @@ async function ensureFrontendStack(
 }
 
 async function prepareScreenshotData(supabaseUrl: string, supabaseAnon: string) {
-  const supabase = createClient(supabaseUrl, supabaseAnon, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-      detectSessionInUrl: false,
-    },
-  })
-
-  const { error: signInError } = await supabase.auth.signInWithPassword({
-    email: 'test@capgo.app',
-    password: 'testtest',
-  })
-  if (signInError)
-    throw new Error(`Unable to sign in for visual diff setup: ${signInError.message}`)
+  try {
+    await signInWithPassword(supabaseUrl, supabaseAnon, 'test@capgo.app', 'testtest')
+  }
+  catch (error) {
+    throw new Error(`Unable to sign in for visual diff setup: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 async function login(page: Page, credentials?: { email: string, password: string }) {
@@ -569,22 +583,26 @@ async function captureRouteScreenshot(
     page.setDefaultTimeout(visualDiffActionTimeoutMs)
     page.setDefaultNavigationTimeout(visualDiffActionTimeoutMs)
 
-    await page.route('**/serving_policy/**', route => route.fulfill({
-      json: { app_id: decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? ''), active: false },
-    }))
+    await installDefaultVisualDiffRoutes(page, route)
     await route.beforeNavigate?.(page)
 
     if (route.auth) {
       console.log(`[visual-diff] logging in for ${phase} ${route.slug}`)
       await login(page, route.authCredentials)
       console.log(`[visual-diff] logged in for ${phase} ${route.slug}`)
+      // Login hides the support prompt for a week; routes that check it never opens need it eligible.
+      if (route.keepSupportPrompt) {
+        await page.evaluate((id) => {
+          localStorage.removeItem(`capgo.supportUsernames.lastShown.${id}`)
+        }, DEMO_USER_ID)
+      }
     }
 
     console.log(`[visual-diff] navigating ${phase} ${route.slug}`)
     await page.goto(route.path, { waitUntil: 'domcontentloaded', timeout: visualDiffActionTimeoutMs })
     console.log(`[visual-diff] settling ${phase} ${route.slug}`)
     await settlePage(page)
-    if (route.auth)
+    if (route.auth && !route.keepSupportPrompt)
       await dismissSupportPrompt(page)
     if (route.prepare) {
       console.log(`[visual-diff] preparing ${phase} ${route.slug}`)
@@ -594,6 +612,8 @@ async function captureRouteScreenshot(
     const outputPath = resolve(targetDir, `${route.slug}.png`)
     console.log(`[visual-diff] screenshotting ${phase} ${route.slug}`)
     await page.screenshot({ path: outputPath, fullPage: false, timeout: visualDiffActionTimeoutMs })
+    // The page actually captured, checked against the route plan by the report job.
+    writeFileSync(resolve(targetDir, `${route.slug}.url`), `${new URL(page.url()).pathname}\n`)
     console.log(`[visual-diff] captured ${phase} ${route.slug} -> ${outputPath}`)
     await context.close()
   }
@@ -854,14 +874,22 @@ async function runPipeline(options: CliOptions) {
     snapshotVisualDiffConfig(visualDiffConfigPath)
     const visualDiffConfig = await loadVisualDiffConfig(visualDiffConfigPath)
     snapshotVisualDiffRunner(visualDiffRunnerPath)
+    const routeFilter = options.shard
+      ? shardRoutes(selectedRoutes(visualDiffConfig.visualDiffRoutes, options.routes), options.shard).map(route => route.slug)
+      : options.routes
+    if (options.shard) {
+      console.log(`[visual-diff] shard ${options.shard.index}/${options.shard.total}: ${routeFilter.length} route(s)`)
+      if (routeFilter.length === 0)
+        return
+    }
 
-    if (!options.skipGitCheckout) {
+    if (!options.skipGitCheckout && options.onlyPhase !== 'after') {
       await stopFrontendStack()
       await stopBackendStack()
       await checkoutRef(baseSha)
       await captureScreenshots(
         'before',
-        options.routes,
+        routeFilter,
         { forceFrontend: true, forceBackend: true },
         visualDiffConfig,
         visualDiffConfigPath,
@@ -869,12 +897,14 @@ async function runPipeline(options: CliOptions) {
       )
       await stopFrontendStack()
       await stopBackendStack()
+      if (options.onlyPhase === 'before')
+        return
       await checkoutRef(headSha)
     }
 
     await captureScreenshots(
       'after',
-      options.routes,
+      routeFilter,
       {
         forceFrontend: !options.skipGitCheckout,
         forceBackend: !options.skipGitCheckout,
@@ -883,7 +913,9 @@ async function runPipeline(options: CliOptions) {
       visualDiffConfigPath,
       visualDiffRunnerPath,
     )
-    const results = await compareScreenshots(options.thresholdPercent, options.routes, visualDiffConfig)
+    if (options.onlyPhase)
+      return
+    const results = await compareScreenshots(options.thresholdPercent, routeFilter, visualDiffConfig)
     const summary = generateReport(results, options.thresholdPercent)
 
     if (summary.changedCount > 0)
@@ -943,7 +975,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error)
-  process.exit(1)
-})
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error)
+    process.exit(1)
+  })
+}

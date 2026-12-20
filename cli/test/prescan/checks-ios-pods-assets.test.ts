@@ -11,6 +11,7 @@ import {
   appiconEmptyOrPlaceholder,
   appiconMarketingMissing,
   appiconReferencedFileMissing,
+  cocoapodsReadOnly,
   podsCapacitorMissing,
   podsLockMissing,
   podsNotInstalled,
@@ -18,6 +19,7 @@ import {
   spmDeploymentTargetConsistency,
   spmPackageResolvedMissing,
 } from '../../src/build/prescan/checks/ios-pods-assets'
+import { detectIosDependencyManager, formatCocoaPodsReadOnlyWarning } from '../../src/utils/ios-dependency-manager'
 import { makeCtx, makeProject } from './helpers'
 
 // ---------------------------------------------------------------------------
@@ -522,5 +524,54 @@ describe('ios-pods-assets - partial / non-Capacitor projects never crash', () =>
         continue
       expect(await check.run(ctx)).toEqual([])
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// CocoaPods trunk read-only notice
+// ---------------------------------------------------------------------------
+
+describe('ios/cocoapods-read-only', () => {
+  it('reports an INFO finding (never gates the build) for a CocoaPods project', async () => {
+    const ctx = makeCtx({ projectDir: makeProject(cleanPodsFiles()) })
+    expect(cocoapodsReadOnly.appliesTo?.(ctx)).toBe(true)
+    const f = await cocoapodsReadOnly.run(ctx)
+    expect(f.length).toBe(1)
+    expect(f[0].severity).toBe('info')
+    expect(f[0].title).toContain('CocoaPods')
+    expect(f[0].detail).toContain('Swift Package Manager')
+    expect(f[0].docsUrl).toContain('spm')
+  })
+
+  it('reports a half-migrated project (Podfile + CapApp-SPM)', async () => {
+    const ctx = makeCtx({ projectDir: makeProject({ ...cleanSpmFiles(), 'ios/App/Podfile': CAPACITOR_PODFILE }) })
+    const f = await cocoapodsReadOnly.run(ctx)
+    expect(f.length).toBe(1)
+    expect(f[0].detail).toContain('next to CapApp-SPM')
+  })
+
+  it('does not apply to SPM-only or empty projects', () => {
+    expect(cocoapodsReadOnly.appliesTo?.(makeCtx({ projectDir: makeProject(cleanSpmFiles()) }))).toBe(false)
+    expect(cocoapodsReadOnly.appliesTo?.(makeCtx({ projectDir: makeProject({}) }))).toBe(false)
+  })
+
+  it('honours a custom ios.path from capacitor config', () => {
+    const projectDir = makeProject({ 'native/ios/App/Podfile': CAPACITOR_PODFILE })
+    expect(cocoapodsReadOnly.appliesTo?.(makeCtx({ projectDir, config: { ios: { path: 'native/ios' } } as any }))).toBe(true)
+    expect(cocoapodsReadOnly.appliesTo?.(makeCtx({ projectDir }))).toBe(false)
+  })
+})
+
+describe('ios dependency manager helper', () => {
+  it('detects every layout', () => {
+    expect(detectIosDependencyManager(makeProject(cleanPodsFiles()))).toBe('cocoapods')
+    expect(detectIosDependencyManager(makeProject(cleanSpmFiles()))).toBe('spm')
+    expect(detectIosDependencyManager(makeProject({ ...cleanSpmFiles(), 'ios/App/Podfile': CAPACITOR_PODFILE }))).toBe('mixed')
+    expect(detectIosDependencyManager(makeProject({}))).toBe('none')
+  })
+
+  it('words the deadline relative to the current date', () => {
+    expect(formatCocoaPodsReadOnlyWarning('cocoapods', new Date('2026-12-01T12:00:00Z'))).toContain('becomes read-only on December 2, 2026')
+    expect(formatCocoaPodsReadOnlyWarning('cocoapods', new Date('2026-12-03T00:00:00Z'))).toContain('has been read-only since December 2, 2026')
   })
 })

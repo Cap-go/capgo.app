@@ -5,20 +5,22 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import plusOutline from '~icons/ion/add-outline'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import ChannelOverrideRetentionNotice from '~/components/ChannelOverrideRetentionNotice.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { useChannelRecord } from '~/composables/useChannelRecord'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import plusOutline from '~/icons/plus.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
-import { defaultApiHost, useConsole } from '~/services/console'
+import { getConsoleApiHost, useConsole } from '~/services/console'
 import { withBuiltinChannelVersion } from '~/services/versions'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface Channel {
   version: Database['public']['Tables']['app_versions']['Row']
@@ -36,12 +38,13 @@ const id = ref<number>(0)
 const loading = ref(true)
 // Whether any device is forced to this channel; the table pages them through the API.
 const hasDevices = ref(false)
+const deviceCountError = ref(false)
 // Cached row first, then a background refresh; stale reads never apply (see useChannelRecord).
 const { channel, load: loadChannel, beginNavigation, isMounted } = useChannelRecord<Database['public']['Tables']['channels']['Row'] & Channel>({
   normalize: row => withBuiltinChannelVersion(row) as any,
 })
 const deviceIdInput = ref('')
-const deviceIdErrors = computed(() => validateField(deviceIdInput.value, [
+const deviceIdErrors = computed(() => validateField(deviceIdInput.value.trim(), [
   rules.required(t('device-id')),
   rules.uuid(t('device-id')),
 ]))
@@ -75,7 +78,7 @@ async function AddDevice() {
         text: t('continue'),
         role: 'primary',
         handler: async () => {
-          await customDeviceOverwritePart3()
+          return await customDeviceOverwritePart3()
         },
       },
     ],
@@ -84,7 +87,7 @@ async function AddDevice() {
 }
 
 async function customDeviceOverwritePart3() {
-  const input = deviceIdInput.value
+  const input = deviceIdInput.value.trim()
   const deviceId = input
 
   if (!deviceIdRegex.test(input)) {
@@ -134,7 +137,7 @@ async function setChannelDeviceOverride(deviceId: string) {
   if (!currentJwt)
     throw new Error('Missing session')
 
-  const response = await fetch(`${defaultApiHost}/private/channel_device`, {
+  const response = await fetch(`${getConsoleApiHost()}/private/channel_device`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -202,15 +205,23 @@ async function getDeviceIds(isCurrent: () => boolean = () => true) {
     // A failed check must not pretend the channel has no forced devices.
     if (error) {
       console.error('Cannot check forced devices', error)
-      if (isCurrent())
+      if (isCurrent()) {
+        deviceCountError.value = true
         toast.error(t('something-went-wrong-try-again-later'))
+      }
       return
     }
-    if (isCurrent())
+    if (isCurrent()) {
+      deviceCountError.value = false
       hasDevices.value = (count ?? 0) > 0
+    }
   }
   catch (error) {
     console.error(error)
+    if (isCurrent()) {
+      deviceCountError.value = true
+      toast.error(t('something-went-wrong-try-again-later'))
+    }
   }
 }
 
@@ -218,15 +229,28 @@ async function getChannel(force = false) {
   await loadChannel(id.value, force)
 }
 
+const retryingCount = ref(false)
+let activeCountRequest = 0
+
 async function reload() {
+  if (retryingCount.value)
+    return
   // A refresh after an edit: keep it on this channel without cancelling the
   // page load, and drop it (count and error toast included) once the page is gone.
   const channelId = id.value
-  const isCurrent = () => isMounted() && id.value === channelId
+  const requestId = ++activeCountRequest
+  const isCurrent = () => isMounted() && id.value === channelId && activeCountRequest === requestId
   if (!isCurrent())
     return
-  await getChannel()
-  await getDeviceIds(isCurrent)
+  retryingCount.value = true
+  try {
+    await getChannel()
+    await getDeviceIds(isCurrent)
+  }
+  finally {
+    if (activeCountRequest === requestId)
+      retryingCount.value = false
+  }
 }
 
 // Load on navigation only: a watchEffect would also track the cached store
@@ -234,7 +258,11 @@ async function reload() {
 watch(() => route.path, async () => {
   if (route.path.includes('/channel/') && route.path.includes('/devices')) {
     const isCurrent = beginNavigation()
+    activeCountRequest += 1
+    retryingCount.value = false
     loading.value = true
+    hasDevices.value = false
+    deviceCountError.value = false
     packageId.value = route.params.app as string
     id.value = Number(route.params.channel as string)
     await getChannel()
@@ -259,9 +287,27 @@ watch(() => route.path, async () => {
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="channel">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="t('devices')"
+          :help="t('devices-description')"
+          docs-url="https://capgo.app/docs/webapp/devices/"
+        />
         <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
           <DeviceTable v-if="hasDevices" :app-id="channel.version.app_id" :override-channel-id="channel.id" :channel="channel" :device-data-collection="deviceDataCollection" show-add-button @add-device="AddDevice" />
+          <EmptyState
+            v-else-if="deviceCountError"
+            :icon="IconAlertCircle"
+            icon-class="text-red-500"
+            :title="t('error-loading-data')"
+            :description="t('something-went-wrong-try-again-later')"
+          >
+            <template #action>
+              <button type="button" class="mt-4 text-white d-btn d-btn-primary" :disabled="retryingCount" @click="reload">
+                {{ t('retry') }}
+              </button>
+            </template>
+          </EmptyState>
           <template v-else-if="!dialogStore.showDialog">
             <div class="flex min-h-96 items-center justify-center px-6 py-10 text-center">
               <div class="flex max-w-2xl flex-col items-center">
@@ -294,9 +340,13 @@ watch(() => route.path, async () => {
       :description="t('channel-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/channels`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/channels`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/channels`))"
+        >
           {{ t('back-to-channels') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 

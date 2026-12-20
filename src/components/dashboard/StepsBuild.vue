@@ -1,30 +1,33 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { computed, onUnmounted, ref, watch, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconCheckCircle from '~icons/lucide/check-circle-2'
-import IconClipboard from '~icons/lucide/clipboard'
-import IconExternalLink from '~icons/lucide/external-link'
-import IconLoader from '~icons/lucide/loader-2'
-import IconPlay from '~icons/lucide/play'
-import IconSettings from '~icons/lucide/settings-2'
-import IconTerminal from '~icons/lucide/terminal-square'
-import IconAndroid from '~icons/mdi/android'
-import IconApple from '~icons/mdi/apple'
 import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import BuildLiveProgress from '~/components/dashboard/BuildLiveProgress.vue'
 import TechnicalTeammateInviteCard from '~/components/dashboard/TechnicalTeammateInviteCard.vue'
+import { useOnboardingStepApiKey } from '~/composables/useOnboardingStepApiKey'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
-import { createDefaultApiKey, findUsablePlainApiKey } from '~/services/apikeys'
-import { defaultApiHost, getLocalConfig, isLocal, useConsole } from '~/services/console'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconAndroid from '~/icons/brands/android.svg?component'
+import IconApple from '~/icons/brands/apple.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
+import IconPlay from '~/icons/play.svg?component'
+import IconSettings from '~/icons/sliders.svg?component'
+import IconTerminal from '~/icons/terminal-square.svg?component'
+import { invokeCapgoApi } from '~/services/capgoApi'
+import { useConsole } from '~/services/console'
+import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { sendEvent } from '~/services/tracking'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { buildInitCliCommand } from '~/utils/onboardingSetupMode'
 
 type Platform = 'ios' | 'android'
 
@@ -34,6 +37,16 @@ interface Step {
   command?: string
   subtitle: string
   icon: Component
+}
+
+/** One Xcode variant from GET /build/variants (live from the builder). */
+interface BuildVariant {
+  id: string
+  xcode_version: string
+  backend?: 'mac' | 'fast'
+  runners: number
+  online: number
+  default: boolean
 }
 
 interface PlatformBuildCounts {
@@ -51,12 +64,13 @@ const props = withDefaults(defineProps<{
   platformBuildCounts: () => ({ ios: 0, android: 0 }),
 })
 const emit = defineEmits(['done', 'closeStep'])
-const isLoading = ref(false)
+const { apiKey, apiKeyReady, apiKeyError, copiedStep, getKey, markCopiedStep } = useOnboardingStepApiKey(() => props.appId, { placeholder: '[APIKEY]' })
 const step = ref(0)
 const clicked = ref(0)
 const buildId = ref<string>()
 const realtimeListener = ref(false)
 const pollTimer = ref<number | null>(null)
+let isPolling = false
 const initialCount = ref<number | null>(null)
 const selectedPlatform = ref<Platform>('ios')
 // Dev-only scripted build: `?buildDemo=success|store|failure[&platform=android]`.
@@ -64,7 +78,6 @@ const route = useRoute()
 const buildDemo = import.meta.env.DEV && typeof route.query.buildDemo === 'string' ? route.query.buildDemo : undefined
 // The build being followed on the live page, once the CLI created it.
 const liveBuild = ref<{ id: string, platform: Platform } | null>(buildDemo ? { id: '', platform: route.query.platform === 'android' ? 'android' : 'ios' } : null)
-const apiKey = ref('[APIKEY]')
 const capgo = useConsole()
 const main = useMainStore()
 const { t } = useI18n()
@@ -72,9 +85,8 @@ const organizationStore = useOrganizationStore()
 const dialogStore = useDialogV2Store()
 // The AI agent card comes first unless the user last picked the manual way.
 const { manualFirst, rememberSetupMethod } = useSetupMethodPreference()
-const config = getLocalConfig()
 const initialOnboarding = props.onboarding
-const localCommand = isLocal(config.apiHost) ? ` --api-host ${defaultApiHost}` : ''
+const localCommand = buildChinaConsoleCliApiHostArg()
 
 const platformBuildCounts = computed<PlatformBuildCounts>(() => ({
   ios: props.platformBuildCounts?.ios ?? 0,
@@ -105,7 +117,7 @@ const setupStep = computed<Step>(() => {
     return {
       key: 'setup-ios',
       title: t('build-step-ios-setup-title'),
-      command: `npx @capgo/cli@latest build init -a ${apiKey.value} --platform ios`,
+      command: buildInitCliCommand(apiKey.value, localCommand, 'ios'),
       subtitle: t('build-step-ios-setup-subtitle'),
       icon: IconSettings,
     }
@@ -114,16 +126,52 @@ const setupStep = computed<Step>(() => {
   return {
     key: 'setup-android',
     title: t('build-step-android-setup-title'),
-    command: `npx @capgo/cli@latest build init -a ${apiKey.value} --platform android`,
+    command: buildInitCliCommand(apiKey.value, localCommand, 'android'),
     subtitle: t('build-step-android-setup-subtitle'),
     icon: IconSettings,
   }
 })
 
+const MACHINE_VERSION_RE = /^\d{1,3}(?:\.\d{1,3}){0,2}$/
+
+// Xcode variants the build machines report right now; '' = no pin (any available machine).
+const buildVariants = ref<BuildVariant[]>([])
+const selectedXcodeVersion = ref('')
+const xcodeChoices = computed(() => {
+  const byXcode = new Map<string, BuildVariant[]>()
+  for (const variant of buildVariants.value)
+    byXcode.set(variant.xcode_version, [...(byXcode.get(variant.xcode_version) ?? []), variant])
+  return [...byXcode.entries()].map(([xcodeVersion, variants]) => ({
+    xcodeVersion,
+    label: [
+      `Xcode ${xcodeVersion}`,
+      // Only the Xcode matters to a build; the Fast builder is the one machine type worth naming.
+      variants.some(variant => variant.backend === 'fast') ? t('build-variant-fast') : '',
+      variants.some(variant => variant.online > 0) ? '' : t('build-variant-offline'),
+      variants.some(variant => variant.default) ? t('build-variant-default') : '',
+    ].filter(Boolean).join(' · '),
+  }))
+})
+
+async function loadBuildVariants() {
+  const { data, error } = await invokeCapgoApi<{ variants?: BuildVariant[] }>('build/variants?platform=ios', { method: 'GET', retries: 0 })
+  if (error || !Array.isArray(data?.variants))
+    return
+  // The version is pasted into a shell command: keep only dotted numeric versions.
+  buildVariants.value = data.variants.filter(variant => MACHINE_VERSION_RE.test(variant.xcode_version))
+  if (selectedXcodeVersion.value && !buildVariants.value.some(variant => variant.xcode_version === selectedXcodeVersion.value))
+    selectedXcodeVersion.value = ''
+}
+onMounted(() => {
+  void loadBuildVariants()
+})
+
+const xcodeVersionArg = computed(() => selectedPlatform.value === 'ios' && selectedXcodeVersion.value ? ` --xcode-version ${selectedXcodeVersion.value}` : '')
+
 const requestStep = computed<Step>(() => ({
   key: 'request-build',
   title: t('build-step-request-build'),
-  command: `npx @capgo/cli@latest build request ${props.appId} -a ${apiKey.value} --platform ${selectedPlatform.value}${localCommand}`,
+  command: `npx @capgo/cli@latest build request ${props.appId} -a ${apiKey.value} --platform ${selectedPlatform.value}${xcodeVersionArg.value}${localCommand}`,
   subtitle: t('build-step-request-subtitle-platform', { platform: selectedPlatformLabel.value }),
   icon: IconTerminal,
 }))
@@ -225,14 +273,15 @@ function scrollToElement(id: string) {
   }
 }
 
-async function copyToast(allowed: boolean, id: string, text?: string) {
-  if (!allowed || !text)
+async function copyToast(stepIndex: number, id: string, text?: string) {
+  if (stepIndex > step.value || !text || !apiKeyReady.value)
     return
   if (step.value === 0)
     void rememberSetupMethod('manual')
   try {
     await navigator.clipboard.writeText(text)
     toast.success(t('copied-to-clipboard'))
+    markCopiedStep(stepIndex)
   }
   catch (err) {
     console.error('Failed to copy: ', err)
@@ -248,6 +297,8 @@ async function copyToast(allowed: boolean, id: string, text?: string) {
     })
     await dialogStore.onDialogDismiss()
   }
+  if (stepIndex !== step.value)
+    return
   clicked.value += 1
   if (!realtimeListener.value || clicked.value === 3) {
     step.value += 1
@@ -257,41 +308,6 @@ async function copyToast(allowed: boolean, id: string, text?: string) {
     scrollToElement(id)
     setLog()
   }
-}
-
-async function addNewApiKey() {
-  const { data: claimsData } = await capgo.auth.getClaims()
-  const userId = claimsData?.claims?.sub
-
-  if (!userId) {
-    console.log('Not logged in, cannot regenerate API key')
-    return null
-  }
-  const { data, error } = await createDefaultApiKey(capgo, t('api-key'), {
-    orgId: organizationStore.currentOrganization?.gid,
-    appId: props.appId,
-  })
-
-  if (error)
-    throw error
-
-  return typeof data?.key === 'string' ? data.key : null
-}
-
-async function getKey(retry = true): Promise<void> {
-  isLoading.value = true
-  if (!main?.user?.id)
-    return
-
-  const existingKey = await findUsablePlainApiKey(capgo, main.user.id, organizationStore.currentOrganization?.gid, props.appId)
-  if (existingKey) {
-    apiKey.value = existingKey
-  }
-  else if (retry) {
-    apiKey.value = await addNewApiKey() ?? '[APIKEY]'
-  }
-
-  isLoading.value = false
 }
 
 async function getBuildRequestsCount(platform: Platform): Promise<number> {
@@ -354,6 +370,9 @@ watchEffect(async () => {
     clearWatchers()
 
     pollTimer.value = window.setInterval(async () => {
+      if (isPolling)
+        return
+      isPolling = true
       try {
         const current = await getBuildRequestsCount(platform)
         if (gen !== flowGen || !realtimeListener.value)
@@ -377,6 +396,9 @@ watchEffect(async () => {
       }
       catch (e) {
         console.warn('Polling build_requests failed', e)
+      }
+      finally {
+        isPolling = false
       }
     }, 2000)
   }
@@ -460,6 +482,28 @@ onUnmounted(() => {
             </span>
           </button>
         </div>
+
+        <label
+          v-if="selectedPlatform === 'ios' && xcodeChoices.length > 0"
+          class="block text-sm font-medium text-slate-700 dark:text-slate-200"
+          data-test="build-xcode-variant"
+        >
+          {{ t('build-variant-label') }}
+          <select
+            v-model="selectedXcodeVersion"
+            class="d-select mt-1 w-full rounded-lg border-slate-300 bg-white text-slate-950 dark:border-white/20 dark:bg-slate-900 dark:text-white"
+          >
+            <option value="">
+              {{ t('build-variant-any') }}
+            </option>
+            <option v-for="choice in xcodeChoices" :key="choice.xcodeVersion" :value="choice.xcodeVersion">
+              {{ choice.label }}
+            </option>
+          </select>
+          <span class="mt-1 block text-xs font-normal text-slate-500 dark:text-slate-400">
+            {{ t('build-variant-help') }}
+          </span>
+        </label>
       </header>
 
       <AiAgentTaskCard
@@ -467,6 +511,7 @@ onUnmounted(() => {
         task="request-build"
         :app-id="appId"
         :platform="selectedPlatform"
+        :xcode-version="selectedPlatform === 'ios' ? selectedXcodeVersion : undefined"
         or-separator="after"
         @copied="waitForDelegatedBuild"
       />
@@ -484,7 +529,7 @@ onUnmounted(() => {
               class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-white"
               :class="step === i ? 'bg-azure-500' : 'bg-slate-500 dark:bg-slate-700'"
             >
-              <IconLoader v-if="step === waitStepIndex && i === waitStepIndex" class="h-5 w-5 animate-spin" />
+              <Spinner v-if="step === waitStepIndex && i === waitStepIndex" inline class="h-5 w-5" />
               <IconCheckCircle v-else-if="step > i" class="h-5 w-5" />
               <component :is="s.icon" v-else class="h-5 w-5" />
             </div>
@@ -504,18 +549,30 @@ onUnmounted(() => {
                 </span>
               </div>
 
+              <div v-if="s.command && apiKeyError" role="alert" class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="steps-build-apikey-error">
+                <span>{{ t('app-onboarding-command-apikey-error') }}</span>
+                <button type="button" class="d-btn d-btn-sm min-h-9 border-amber-400 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-400/40 dark:bg-slate-900 dark:text-amber-200" data-test="steps-build-apikey-retry" @click="getKey()">
+                  {{ t('retry') }}
+                </button>
+              </div>
+              <output v-else-if="s.command && !apiKeyReady" class="mt-4 flex items-center gap-2 rounded-lg bg-slate-950 p-4 text-sm text-slate-300">
+                <Spinner inline class="h-4 w-4 shrink-0" aria-hidden="true" />
+                {{ t('app-onboarding-command-apikey-loading') }}
+              </output>
               <button
-                v-if="s.command"
+                v-else-if="s.command"
                 type="button"
                 class="mt-4 flex w-full items-start gap-3 rounded-lg bg-slate-950 p-4 text-left text-sm text-orange-300 transition-colors hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-slate-950 dark:hover:bg-slate-900 sm:text-base"
-                :disabled="step !== i"
+                :disabled="i > step"
                 :aria-label="t('copy-command')"
-                @click="copyToast(step === i, `build_step_${i}`, s.command)"
+                :data-test="`steps-build-copy-${i}`"
+                @click="copyToast(i, `build_step_${i}`, s.command)"
               >
                 <code class="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono leading-6">
                   {{ s.command }}
                 </code>
-                <IconClipboard class="mt-0.5 h-5 w-5 shrink-0 text-slate-300" />
+                <IconCheck v-if="copiedStep === i" class="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" aria-hidden="true" />
+                <IconClipboard v-else class="mt-0.5 h-5 w-5 shrink-0 text-slate-300" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -527,6 +584,7 @@ onUnmounted(() => {
         task="request-build"
         :app-id="appId"
         :platform="selectedPlatform"
+        :xcode-version="selectedPlatform === 'ios' ? selectedXcodeVersion : undefined"
         or-separator="before"
         @copied="waitForDelegatedBuild"
       />

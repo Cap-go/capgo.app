@@ -1,6 +1,5 @@
 import type { ChannelCurrentBundleOptions } from '../schemas/channel'
 import { intro, log } from '@clack/prompts'
-import { trackEvent } from '../analytics/track'
 import { check2FAComplianceForApp } from '../api/app'
 import { CliUserError } from '../shared/cli-user-error'
 import {
@@ -77,7 +76,6 @@ export async function currentBundleInternal(channel: string, appId: string, opti
   }
 
   const bundleName = data?.bundle_name
-  void trackEvent({ channel: 'channel', event: 'Channel Current Bundle Viewed', tags: { has_bundle: Boolean(bundleName) } })
 
   if (!bundleName) {
     if (!silent)

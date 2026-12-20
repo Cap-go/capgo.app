@@ -114,10 +114,27 @@ describe('history context loader', () => {
       return true
     })
     const reload = loader.load({ refreshCurrentVersion: true })
-    await loader.load()
+    const page = loader.load().then(loaded => [loaded, state.version])
+    await Promise.resolve()
     pendingVersion.resolve()
     await reload
+    expect(await page).toEqual([true, 'refreshed'])
+    expect(loadCurrentVersion).toHaveBeenCalledTimes(2)
     expect(state.version).toBe('refreshed')
+  })
+
+  it('withholds cache eligibility when a concurrent refresh fails and retries on paging', async () => {
+    const { loader, loadCurrentVersion } = setup()
+    await loader.load()
+    const pending = deferred<boolean>()
+    loadCurrentVersion.mockReturnValueOnce(pending.promise)
+    const reload = loader.load({ refreshCurrentVersion: true })
+    const sort = loader.load()
+    pending.resolve(false)
+    expect(await Promise.all([reload, sort])).toEqual([false, false])
+    expect(loadCurrentVersion).toHaveBeenCalledTimes(2)
+    expect(await loader.load()).toBe(true)
+    expect(loadCurrentVersion).toHaveBeenCalledTimes(3)
   })
 })
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { X_UPLOAD_HANDLER_RETRYABLE } from '../supabase/functions/_backend/files/util.ts'
 import { existInEnv, getEnv } from '../supabase/functions/_backend/utils/utils.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function createTestContext() {
   return {
@@ -476,9 +477,7 @@ describe('backend alert resilience helpers', () => {
       return {
         ...actual,
         closeClient: () => undefined,
-        getPgClient: async () => ({
-          query: async () => ({ rows: [] }),
-        }),
+        getPgClient: async () => mockPgClient(async () => ({ rows: [] })),
       }
     })
 
@@ -506,33 +505,14 @@ describe('backend alert resilience helpers', () => {
   })
 
   it('passes the queue retry budget to dispatched trigger requests', async () => {
-    const { http_post_helper, MAX_QUEUE_READS } = await import('../supabase/functions/_backend/triggers/queue_consumer.ts')
-    const originalFetch = globalThis.fetch
-    let dispatchedHeaders: Record<string, string> = {}
-    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      dispatchedHeaders = init?.headers as Record<string, string>
-      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+    const { queueTriggerHeaders, MAX_QUEUE_READS } = await import('../supabase/functions/_backend/triggers/queue_consumer.ts')
+    const dispatchedHeaders = queueTriggerHeaders('testsecret', 'cf-id', {
+      msgId: 1271329,
+      queueName: 'cron_stat_app',
+      readCount: 1,
     })
-    globalThis.fetch = fetchMock as typeof fetch
 
-    try {
-      await http_post_helper({
-        env: { API_SECRET: 'testsecret' },
-        get: (key: string) => key === 'requestId' ? 'request-id' : undefined,
-      } as any, 'cron_stat_app', 'cloudflare', {
-        appId: 'com.example.app',
-        orgId: 'org-id',
-      }, 'cf-id', {
-        msgId: 1271329,
-        queueName: 'cron_stat_app',
-        readCount: 1,
-      }, 'https://api.capgo.app/triggers/cron_stat_app')
-    }
-    finally {
-      globalThis.fetch = originalFetch
-    }
-
-    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(dispatchedHeaders.apisecret).toBe('testsecret')
     expect(dispatchedHeaders['x-capgo-queue-name']).toBe('cron_stat_app')
     expect(dispatchedHeaders['x-capgo-queue-read-count']).toBe('1')
     expect(dispatchedHeaders['x-capgo-queue-max-reads']).toBe(String(MAX_QUEUE_READS))

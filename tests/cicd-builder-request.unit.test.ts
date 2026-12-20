@@ -2,6 +2,7 @@ import type { Context, Next } from 'hono'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app as buildApp } from '../supabase/functions/_backend/public/build/index.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { requestBuild, query } = vi.hoisted(() => ({
   requestBuild: vi.fn(),
@@ -20,8 +21,9 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
 }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
-  getPgClient: async () => ({ query }),
+  getPgClient: async () => mockPgClient(query),
   closeClient: vi.fn(),
+  withPgTransaction: async (pg: unknown, run: (client: unknown) => unknown) => run(pg),
 }))
 
 const routes = new Hono().basePath('/build').route('/', buildApp)
@@ -47,7 +49,7 @@ describe('Builder CI detection through the request endpoint', () => {
     const response = await request()
     expect(response.status).toBe(200)
     expect(query).toHaveBeenCalledWith(
-      'SELECT public.record_app_cicd_deploy($1, $2, $3::uuid, $4) AS recorded',
+      'SELECT public.record_app_cicd_deploy(\n  $1,\n  $2,\n  $3::uuid,\n  $4::text\n) AS recorded',
       [appId, 'builder', '00000000-0000-0000-0000-000000000001', 'GitHub Actions'],
     )
   })

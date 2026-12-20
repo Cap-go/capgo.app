@@ -1,12 +1,22 @@
 import type { Context } from 'hono'
 import { parsePreviewHostname } from '../../shared/preview-subdomain.ts'
 import { quickError } from '../plugin_runtime/utils/hono.ts'
-import { enforceServingPolicy, requestServingPolicy } from '../plugin_runtime/utils/servingPolicy.ts'
+import { SERVING_GRANT_QUERY_PARAM, verifyServingGrant } from '../plugin_runtime/utils/servingGrant.ts'
+import { assertServingIngress, enforceServingPolicy, requestServingPolicy } from '../plugin_runtime/utils/servingPolicy.ts'
+import { admitServingRequest, requestServingAdmission } from '../plugin_runtime/utils/servingPolicyAdmission.ts'
 import { hasServingRegionExclusions } from '../plugin_runtime/utils/servingRegions.ts'
 import { servingRegionReaderEpoch } from '../plugin_runtime/utils/servingRegionRollout.js'
 import { decodeTusUploadStorageKey, parseAppScopedAttachmentPath } from './util.ts'
 
-/** Use the actual storage key, never a caller's app_id or hostname. */
+/**
+ * Use the actual storage key, never a caller's app_id or hostname.
+ *
+ * Bundle URLs issued by /updates carry a grant signed with the policy
+ * /updates already checked: verifying it is local crypto, so a 5k-file delta
+ * adds no policy read at all. Requests without a valid grant (CLI checks,
+ * expired or older URLs) use the same purge-invalidated cached policy as the
+ * plugin endpoints.
+ */
 export async function enforceFileServingPolicy(c: Context, fileId: string) {
   if (!servingRegionReaderEpoch)
     return
@@ -14,7 +24,20 @@ export async function enforceFileServingPolicy(c: Context, fileId: string) {
   const scope = parseAppScopedAttachmentPath(decodeTusUploadStorageKey(fileId) ?? fileId)
   if (scope?.kind !== 'scoped')
     throw quickError(503, 'serving_policy_unavailable', 'File delivery policy unavailable')
-  await enforceServingPolicy(c, scope.app_id)
+  const admitted = requestServingAdmission(c)
+  if (admitted) {
+    if (admitted.appId !== scope.app_id)
+      throw quickError(503, 'serving_policy_unavailable', 'Serving policy app identity mismatch')
+    return
+  }
+  const grant = new URL(c.req.url).searchParams.get(SERVING_GRANT_QUERY_PARAM)
+  const granted = await verifyServingGrant(c, scope.app_id, grant)
+  if (!granted) {
+    await enforceServingPolicy(c, scope.app_id)
+    return
+  }
+  assertServingIngress(c, granted)
+  admitServingRequest(c, { appId: scope.app_id, policy: granted })
 }
 
 /** Public previews must not become another bundle download ingress. */

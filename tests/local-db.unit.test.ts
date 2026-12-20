@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { getLocalDbConfig, migrationsScript, parseHistory, parseMigrationFiles, pendingMigrations, seedWithHistory, summarizeTap } from '../scripts/local-db'
+import { classifyPlpgsqlCheckDiagnostics, getLocalDbConfig, migrationsScript, parseHistory, parseMigrationFiles, pendingMigrations, seedWithHistory, squashHistorySql, summarizeTap } from '../scripts/local-db'
 import { getSupabaseWorktreeConfig } from '../scripts/supabase-worktree-config'
 
 describe('parseMigrationFiles', () => {
@@ -58,6 +58,27 @@ describe('migrationsScript', () => {
   })
 })
 
+describe('squashHistorySql', () => {
+  const files = parseMigrationFiles(['20261215120000_baseline.sql'])
+  const header = () => '-- Squashed baseline: the schema (and the rows) every migration up to 20261215111500 built, in one file.\n'
+
+  it('swaps the squashed versions for the baseline when the database has the last one', () => {
+    const sql = squashHistorySql(files, new Set(['20260708000000', '20261215111500']), header)
+    expect(sql).toContain('VALUES (\'20261215120000\', \'baseline\')')
+    expect(sql).toContain('DELETE FROM supabase_migrations.schema_migrations WHERE version IN (\'20260708000000\', \'20261215111500\')')
+  })
+
+  it('does nothing on a fresh database or once the baseline is recorded', () => {
+    expect(squashHistorySql(files, new Set(), header)).toBeNull()
+    expect(squashHistorySql(files, new Set(['20261215120000']), header)).toBeNull()
+    expect(squashHistorySql(files, new Set(['20261215111500', '20261215120000']), header)).toBeNull()
+  })
+
+  it('refuses a database that stopped before the squash point', () => {
+    expect(() => squashHistorySql(files, new Set(['20260708000000']), header)).toThrow('but not 20261215111500')
+  })
+})
+
 describe('parseHistory', () => {
   it('reads applied versions and whether seed.sql ran', () => {
     expect(parseHistory('migration:1\nmigration:2\nseed:supabase/seed.sql\n')).toEqual({ applied: new Set(['1', '2']), seeded: true })
@@ -102,5 +123,39 @@ describe('getLocalDbConfig', () => {
     expect(local.port - 54328).toBe(supabase.ports.db - 54322)
     expect(Object.values(supabase.ports)).not.toContain(local.port)
     expect(local.project).toBe(`capgo-db-${supabase.worktreeHash}`)
+  })
+})
+
+describe('classifyPlpgsqlCheckDiagnostics', () => {
+  it('fails on errors and real warnings while allowing known volatility and extra diagnostics', () => {
+    const sample = [
+      'public.fn_a()\terror\t12\tcolumn "missing" does not exist',
+      'public.fn_b()\twarning\t4\tunused variable "tmp"',
+      'public.fn_c()\twarning\t6\troutine is marked as STABLE, but expression is VOLATILE',
+      'public.fn_d()\twarning\t3\troutine is marked as IMMUTABLE, but expression is STABLE',
+      'public.fn_e()\twarning extra\t\tunused parameter "org_id"',
+    ].join('\n')
+
+    expect(classifyPlpgsqlCheckDiagnostics(sample)).toEqual({
+      failing: [
+        'public.fn_a():12 [error] column "missing" does not exist',
+        'public.fn_b():4 [warning] unused variable "tmp"',
+      ],
+      nonBlockingWarnings: 2,
+      otherDiagnostics: 1,
+    })
+  })
+
+  it('passes cleanly when only known volatility warnings and extra diagnostics are present', () => {
+    const sample = [
+      'public.fn_c()\twarning\t6\troutine is marked as STABLE, but expression is VOLATILE',
+      'public.fn_e()\twarning extra\t\tunused parameter "org_id"',
+    ].join('\n')
+
+    expect(classifyPlpgsqlCheckDiagnostics(sample)).toEqual({
+      failing: [],
+      nonBlockingWarnings: 1,
+      otherDiagnostics: 1,
+    })
   })
 })

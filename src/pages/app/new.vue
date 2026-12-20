@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import type { AgentKeyAvailability } from '~/services/aiAgentKey'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AddAppSetupChoice from '~/components/dashboard/AddAppSetupChoice.vue'
 import AppOnboardingFlow from '~/components/dashboard/AppOnboardingFlow.vue'
-import { canPrepareAgentKey } from '~/services/aiAgentKey'
+import { checkAgentKeyAvailability } from '~/services/aiAgentKey'
 import { useConsole } from '~/services/console'
 import { organizationAccessKey } from '~/services/organizationWatchKeys'
 import { useDisplayStore } from '~/stores/display'
@@ -23,9 +24,14 @@ const appsCount = ref<number | null>(null)
 // The user first picks their AI agent or the manual wizard, unless they already chose manual.
 const showManualFlow = ref(route.query.mode === 'manual')
 // The AI prompt carries an organization API key: only users who own or may create one get the choice.
-const canUseAiAgent = ref(false)
+const orgApiKeyAccess = ref<AgentKeyAvailability>('denied')
+const canUseAiAgent = computed(() => orgApiKeyAccess.value === 'available')
 // Each init() supersedes the previous one (organization switch): only the latest may apply.
 let initGeneration = 0
+
+onBeforeUnmount(() => {
+  initGeneration++
+})
 
 const lacksSecurityAccess = computed(() => {
   const org = organizationStore.currentOrganization
@@ -34,21 +40,26 @@ const lacksSecurityAccess = computed(() => {
   return lacks2FA || lacksPassword
 })
 
-const isOnboarding = computed(() => (appsCount.value ?? 0) === 0)
+// Only treat an org as first-time onboarding when the app count query succeeded with 0.
+const isOnboarding = computed(() => appsCount.value === 0)
 
-async function fetchAppsCount() {
+async function fetchAppsCount(generation: number) {
   const orgId = organizationStore.currentOrganization?.gid
   if (!orgId) {
-    appsCount.value = 0
+    if (generation === initGeneration)
+      appsCount.value = null
     return
   }
 
-  const { count } = await capgo
+  const { count, error } = await capgo
     .from('apps')
     .select('id', { count: 'exact', head: true })
     .eq('owner_org', orgId)
 
-  appsCount.value = count ?? 0
+  if (generation !== initGeneration)
+    return
+
+  appsCount.value = error ? null : (count ?? 0)
 }
 
 async function init() {
@@ -59,14 +70,23 @@ async function init() {
       return
 
     await organizationStore.awaitInitialLoad()
+    if (generation !== initGeneration)
+      return
     const orgId = organizationStore.currentOrganization?.gid
     const userId = main.user?.id ?? main.auth?.id
-    const [, canManageKeys] = await Promise.all([
-      fetchAppsCount(),
-      orgId && userId ? canPrepareAgentKey(capgo, { userId, orgId, appId: null, task: 'add-app' }) : Promise.resolve(false),
+    const [, keyAccess] = await Promise.all([
+      fetchAppsCount(generation),
+      orgId && userId ? checkAgentKeyAvailability(capgo, { userId, orgId, appId: null, task: 'add-app' }) : Promise.resolve<AgentKeyAvailability>('denied'),
     ])
     if (generation === initGeneration)
-      canUseAiAgent.value = canManageKeys
+      orgApiKeyAccess.value = keyAccess
+  }
+  catch (error) {
+    if (generation === initGeneration) {
+      console.error(error)
+      appsCount.value = null
+      orgApiKeyAccess.value = 'error'
+    }
   }
   finally {
     if (generation === initGeneration)
@@ -76,12 +96,14 @@ async function init() {
 
 // Only rerun when the organization or its access gates change, not when the
 // store swaps in a refreshed copy of the same organization (logo, settings).
-watch(() => organizationAccessKey(currentOrganization.value), () => init())
+watch(() => organizationAccessKey(currentOrganization.value), () => {
+  void init()
+})
 
 onMounted(() => {
   displayStore.NavTitle = ''
   displayStore.defaultBack = '/apps'
-  init()
+  void init()
 })
 </script>
 
@@ -95,6 +117,6 @@ onMounted(() => {
 
     <AddAppSetupChoice v-else-if="canUseAiAgent && !showManualFlow" @manual="showManualFlow = true" />
 
-    <AppOnboardingFlow v-else :onboarding="isOnboarding" />
+    <AppOnboardingFlow v-else :onboarding="isOnboarding" :org-api-key-access="orgApiKeyAccess" />
   </div>
 </template>

@@ -1,12 +1,13 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
-import type { PoolClient } from 'pg'
+import type { TestClient } from './sql-data-client'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { Database } from '../src/types/database.types'
-import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import process, { env } from 'node:process'
+import { getLocalDbConfig, localDbUrl } from '../scripts/local-db.ts'
+import { localStackEnv } from '../scripts/local-stack-env.ts'
 import { createClient } from './sql-data-client'
 import { Hono } from 'hono/tiny'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { getCanonicalAppVersionR2Path } from '../supabase/functions/_backend/utils/app_version_r2_path.ts'
 import { retryTransientSqlError } from './sql-retry'
 
@@ -72,96 +73,46 @@ export function normalizeLocalhostUrl(raw: string | undefined): string | undefin
   }
 }
 
-// Determine which backend to use based on environment variable
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
-
-// For Cloudflare Workers, we need to determine the correct URL based on the endpoint
+// The backend runs only as Cloudflare Workers (`bun run backend:workers`), like prod.
 // API endpoints go to CLOUDFLARE_API_URL, plugin endpoints go to CLOUDFLARE_PLUGIN_URL
 export const CLOUDFLARE_API_URL = env.CLOUDFLARE_API_URL ?? 'http://127.0.0.1:8787'
 export const CLOUDFLARE_PLUGIN_URL = env.CLOUDFLARE_PLUGIN_URL ?? 'http://127.0.0.1:8788'
 export const CLOUDFLARE_FILES_URL = env.CLOUDFLARE_FILES_URL ?? 'http://127.0.0.1:8789'
 
-function parseSupabaseStatusJson(mixed: string): Record<string, string> {
-  const idx = mixed.indexOf('{')
-  if (idx < 0)
-    throw new Error('Failed to parse Supabase status output')
+// Names that mean the same value. A value supplied under any name of a group wins for the
+// whole group; the local stack only fills a group nobody supplied.
+const LOCAL_STACK_ALIASES = [
+  ['SUPABASE_URL'],
+  ['SUPABASE_DB_URL', 'DB_URL'],
+  ['SUPABASE_ANON_KEY'],
+  ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_KEY', 'SERVICE_ROLE_KEY'],
+] as const
 
-  return JSON.parse(mixed.slice(idx)) as Record<string, string>
-}
-
-function getLocalSupabaseStatus() {
-  return spawnSync('bun', ['scripts/supabase-worktree.ts', 'status', '-o', 'json'], {
-    cwd: process.cwd(),
-    encoding: 'utf8',
-    env: process.env,
-  })
-}
-
-function hydrateLocalSupabaseEnvFromStatus(): void {
+// Missing stack variables come from this worktree's local stack (`bun run db:up -- --auth`,
+// scripts/local-stack-env.ts). Nothing is started here: start the stack before the tests.
+function hydrateLocalStackEnv(): void {
   try {
-    if (USE_CLOUDFLARE)
-      return
-
-    const currentSupabaseUrl = normalizeLocalhostUrl(env.SUPABASE_URL) ?? ''
-    const currentAnonKey = env.SUPABASE_ANON_KEY ?? ''
-    const existingServiceKey = env.SUPABASE_SERVICE_KEY ?? env.SUPABASE_SERVICE_ROLE_KEY ?? env.SERVICE_ROLE_KEY ?? ''
-    const currentDbUrl = env.SUPABASE_DB_URL ?? env.DB_URL ?? ''
-    if (currentSupabaseUrl && currentAnonKey && existingServiceKey && currentDbUrl)
-      return
-
-    let status = getLocalSupabaseStatus()
-
-    if ((status.status ?? 1) !== 0) {
-      const start = spawnSync('bun', ['run', 'supabase:start'], {
-        cwd: process.cwd(),
-        encoding: 'utf8',
-        env: process.env,
-      })
-
-      if ((start.status ?? 1) !== 0)
-        return
-
-      status = getLocalSupabaseStatus()
+    const cfg = getLocalDbConfig()
+    const stack = localStackEnv(localDbUrl(cfg), cfg.authPort)
+    for (const names of LOCAL_STACK_ALIASES) {
+      const value = names.map(name => env[name]).find(supplied => supplied !== undefined) ?? stack[names[0]]
+      for (const name of names)
+        env[name] ??= value
     }
-
-    if ((status.status ?? 1) !== 0)
-      return
-
-    try {
-      const parsed = parseSupabaseStatusJson(status.stdout || '')
-      const supabaseUrl = normalizeLocalhostUrl(parsed.API_URL)
-      const dbUrl = parsed.DB_URL ? normalizePostgresUrl(parsed.DB_URL) : undefined
-      const anonKey = parsed.ANON_KEY || parsed.PUBLISHABLE_KEY
-      const serviceKey = parsed.SERVICE_ROLE_KEY || parsed.SECRET_KEY
-
-      if (supabaseUrl)
-        env.SUPABASE_URL = supabaseUrl
-      if (dbUrl) {
-        env.SUPABASE_DB_URL = dbUrl
-        env.DB_URL = dbUrl
-      }
-      if (anonKey)
-        env.SUPABASE_ANON_KEY = anonKey
-      if (serviceKey) {
-        env.SUPABASE_SERVICE_ROLE_KEY = serviceKey
-        env.SUPABASE_SERVICE_KEY = serviceKey
-      }
-    }
-    catch {
-      // Keep the existing environment when status output is unavailable or malformed.
-    }
+  }
+  catch {
+    // Outside a git checkout: keep the environment as it is.
   }
   finally {
     POSTGRES_URL = getPostgresUrlFromEnv()
   }
 }
 
-hydrateLocalSupabaseEnvFromStatus()
+hydrateLocalStackEnv()
 
-// Default to Supabase Edge Functions for backward compatibility
 export const SUPABASE_BASE_URL = normalizeLocalhostUrl(env.SUPABASE_URL) ?? ''
-export const BASE_URL = USE_CLOUDFLARE ? CLOUDFLARE_API_URL : `${SUPABASE_BASE_URL}/functions/v1`
-export const PLUGIN_BASE_URL = USE_CLOUDFLARE ? CLOUDFLARE_PLUGIN_URL : `${SUPABASE_BASE_URL}/functions/v1`
+export const BASE_URL = CLOUDFLARE_API_URL
+export const PLUGIN_BASE_URL = CLOUDFLARE_PLUGIN_URL
 export const API_SECRET = 'testsecret'
 export const MANIFEST_SIZE_RECEIPT_SECRET = 'manifest-size-receipt-testsecret'
 export const SUPABASE_ANON_KEY = env.SUPABASE_ANON_KEY ?? ''
@@ -175,12 +126,6 @@ export function getEndpointUrl(path: string): string {
   // Tests never call PostgREST: use createClient from ./sql-data-client or sqlRestRequest.
   if (path.startsWith('/rest/'))
     throw new Error(`Tests must not call PostgREST (${path}); use ./sql-data-client or ./sql-rest-request`)
-
-  if (!USE_CLOUDFLARE) {
-    // In CI, Node/Undici prefers IPv6 for localhost (::1). Supabase Edge runtime
-    // is bound to IPv4 (127.0.0.1) in the workflow, so normalize to IPv4.
-    return `${SUPABASE_BASE_URL}/functions/v1${path}`
-  }
 
   // Files endpoints (separate worker in Cloudflare)
   const filesEndpoints = ['/files', '/private/upload_link', '/private/download_link', '/private/files']
@@ -466,7 +411,7 @@ let cachedAuthHeaders: Record<string, string> | null = null
 let authHeadersPromise: Promise<Record<string, string>> | null = null
 
 async function signInAndBuildAuthHeaders(email: string, password: string): Promise<Record<string, string>> {
-  hydrateLocalSupabaseEnvFromStatus()
+  hydrateLocalStackEnv()
 
   const supabaseBaseUrl = normalizeLocalhostUrl(env.SUPABASE_URL) ?? SUPABASE_BASE_URL
   const supabaseAnonKey = env.SUPABASE_ANON_KEY ?? SUPABASE_ANON_KEY
@@ -685,7 +630,7 @@ function getSeedOptionKey(options?: SeedAppOptions): string {
 }
 
 // Connection pool to reduce database connection overhead
-let supabaseClient: SupabaseClient<Database> | null = null
+let supabaseClient: TestClient<Database> | null = null
 
 export interface BaseTestData {
   channel: string
@@ -871,16 +816,16 @@ export async function resetAppDataStats(appId: string): Promise<void> {
     throw error
 }
 
-export function getSupabaseClient(): SupabaseClient<Database> {
+export function getSupabaseClient(): TestClient<Database> {
   if (!supabaseClient) {
-    hydrateLocalSupabaseEnvFromStatus()
+    hydrateLocalStackEnv()
 
     const supabaseUrl = normalizeLocalhostUrl(env.SUPABASE_URL) ?? SUPABASE_BASE_URL
     // Support both env names. Supabase CLI exposes SERVICE_ROLE_KEY, and our wrapper exports
     // SUPABASE_SERVICE_ROLE_KEY + SUPABASE_SERVICE_KEY for convenience.
     const supabaseServiceKey = env.SUPABASE_SERVICE_KEY ?? env.SUPABASE_SERVICE_ROLE_KEY ?? env.SERVICE_ROLE_KEY ?? ''
     // createClient from sql-data-client: data calls run as SQL with the service
-    // role, never through PostgREST. auth/storage stay on supabase-js.
+    // role, never through PostgREST; auth/storage go to the local stack over fetch.
     supabaseClient = createClient<Database>(supabaseUrl, supabaseServiceKey, {
       db: {
         schema: 'public',
@@ -908,13 +853,13 @@ export async function batchResetAndSeedApps(appIds: string[]): Promise<void> {
   }
 }
 
-export async function seedTestData(capgo: SupabaseClient, appId: string) {
+export async function seedTestData(capgo: TestClient, appId: string) {
   const { error } = await capgo.rpc('seed_test_data', { p_app_id: appId })
   if (error)
     throw error
 }
 
-export async function createDemoApp(capgo: SupabaseClient, appId: string) {
+export async function createDemoApp(capgo: TestClient, appId: string) {
   const { error } = await capgo.from('apps').insert({ id: appId })
   if (error)
     throw error
@@ -924,7 +869,7 @@ export function generateUniqueAppId(testName: string): string {
   return `com.demo.${testName.toLowerCase().replace(/\s/g, '_')}_${Date.now()}`
 }
 
-export async function cleanupDemoApp(capgo: SupabaseClient, appId: string) {
+export async function cleanupDemoApp(capgo: TestClient, appId: string) {
   const { error } = await capgo.from('apps').delete().eq('id', appId)
   if (error)
     throw error
@@ -1013,7 +958,7 @@ export async function cleanup(): Promise<void> {
 let pool: Pool | null = null
 
 export async function getPostgresClient(): Promise<Pool> {
-  hydrateLocalSupabaseEnvFromStatus()
+  hydrateLocalStackEnv()
 
   if (!pool) {
     pool = new Pool({

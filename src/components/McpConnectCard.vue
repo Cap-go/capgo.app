@@ -1,34 +1,65 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconSparkles from '~icons/heroicons/sparkles'
+import { useClipboardCopy } from '~/composables/useClipboardCopy'
+import IconCheck from '~/icons/check.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import { PROD_API_URL } from '~/services/console'
+import { CHINA_API_HOST, getConsoleApiHost, isChinaCapgoConsoleHostname } from '~/services/consoleApiHost'
 import { sendEvent } from '~/services/tracking'
 import { useOrganizationStore } from '~/stores/organization'
 
-const HOSTED_MCP_URL = 'https://api.capgo.app/mcp'
+const props = withDefaults(defineProps<{
+  compact?: boolean
+  orgId?: string
+}>(), {
+  compact: false,
+  orgId: undefined,
+})
+
+const mcpApiBase = typeof window !== 'undefined' && isChinaCapgoConsoleHostname(window.location.hostname)
+  ? CHINA_API_HOST
+  : (getConsoleApiHost() !== PROD_API_URL ? getConsoleApiHost() : PROD_API_URL)
+const hostedMcpUrl = `${mcpApiBase.replace(/\/$/, '')}/mcp`
 const { t } = useI18n()
 const organizationStore = useOrganizationStore()
+const { copied, copy } = useClipboardCopy()
 
 async function copyHostedUrl() {
-  try {
-    await navigator.clipboard.writeText(HOSTED_MCP_URL)
-    toast.success(t('mcp-connect-url-copied'))
-  }
-  catch {
+  if (!await copy(hostedMcpUrl)) {
     toast.error(t('copy-fail'))
     return
   }
+  toast.success(t('mcp-connect-url-copied'))
   sendEvent({
     channel: 'console-mcp',
     event: 'MCP Connect URL Copied',
-    org_id: organizationStore.currentOrganization?.gid,
+    org_id: props.orgId ?? organizationStore.currentOrganization?.gid,
   }).catch(() => {})
 }
 </script>
 
 <template>
+  <div v-if="props.compact" data-test="mcp-connect-card">
+    <button
+      type="button"
+      data-test="mcp-connect-copy-url"
+      class="d-btn flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left transition-colors hover:border-primary-500/40 hover:bg-primary-500/5 focus:ring-2 focus:ring-primary-500/30 focus:ring-offset-2 focus:outline-none dark:border-slate-600 dark:bg-slate-950 dark:hover:border-primary-500/50"
+      @click="copyHostedUrl"
+    >
+      <span class="sr-only">{{ t('mcp-connect-copy-url') }}: </span>
+      <code class="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">{{ hostedMcpUrl }}</code>
+      <span class="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-primary-500 dark:text-primary-400">
+        <IconCheck v-if="copied" class="h-4 w-4" aria-hidden="true" />
+        <IconClipboard v-else class="h-4 w-4" aria-hidden="true" />
+        {{ copied ? t('copied-to-clipboard') : t('copy') }}
+      </span>
+    </button>
+  </div>
+
   <section
+    v-else
     data-test="mcp-connect-card"
     class="relative overflow-hidden rounded-xl border border-primary-500/20 bg-white px-5 py-5 shadow-sm md:px-6 dark:border-primary-500/40 dark:bg-slate-800/60"
   >
@@ -58,13 +89,14 @@ async function copyHostedUrl() {
         type="button"
         data-test="mcp-connect-copy-url"
         class="d-btn flex w-full shrink-0 items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-left transition-colors hover:border-primary-500/40 hover:bg-primary-500/5 focus:ring-2 focus:ring-primary-500/30 focus:ring-offset-2 focus:outline-none lg:w-auto lg:min-w-96 dark:border-slate-600 dark:bg-slate-900 dark:hover:border-primary-500/50 dark:hover:bg-primary-500/10"
-        :aria-label="t('mcp-connect-copy-url')"
         @click="copyHostedUrl"
       >
-        <code class="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{{ HOSTED_MCP_URL }}</code>
+        <span class="sr-only">{{ t('mcp-connect-copy-url') }}: </span>
+        <code class="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{{ hostedMcpUrl }}</code>
         <span class="flex shrink-0 items-center gap-2 text-xs font-semibold text-primary-500 dark:text-slate-300">
-          <IconClipboard class="h-4 w-4" aria-hidden="true" />
-          {{ t('copy') }}
+          <IconCheck v-if="copied" class="h-4 w-4" aria-hidden="true" />
+          <IconClipboard v-else class="h-4 w-4" aria-hidden="true" />
+          {{ copied ? t('copied-to-clipboard') : t('copy') }}
         </span>
       </button>
     </div>

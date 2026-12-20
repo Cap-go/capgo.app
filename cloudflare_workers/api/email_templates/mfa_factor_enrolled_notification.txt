@@ -1,7 +1,7 @@
 Hi,
 
-A new multi-factor authentication method ({{ factor_type }}) has been added to your Capgo.app account associated with {{ email }}.
+A new two-factor authentication method ({{ factor_type }}) was added to your Capgo account ({{ email }}).
 
-If you made this change, no further action is required.
+If you made this change, you do not need to do anything.
 
-If you did not make this change, please secure your account immediately and contact Capgo support.
+If you did not make it, reset your password now and email support@capgo.app so we can help secure your account.

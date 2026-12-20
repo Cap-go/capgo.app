@@ -4,20 +4,23 @@ import type { Database } from '~/types/database.types'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconAlert from '~icons/lucide/alert-circle'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconCheckCircle from '~icons/lucide/check-circle-2'
-import IconCircle from '~icons/lucide/circle'
-import IconDownload from '~icons/lucide/download'
-import IconLoader from '~icons/lucide/loader-2'
-import IconRotate from '~icons/lucide/rotate-ccw'
-import IconSparkles from '~icons/lucide/sparkles'
+import IconAlert from '~/icons/alert-circle.svg?component'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCircle from '~/icons/circle.svg?component'
+import IconDownload from '~/icons/download.svg?component'
+import IconRotate from '~/icons/rotate-ccw.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { applyBuildStreamMessage, buildTimeline, createBuildLiveState, resolveBuildOutcome, stepCopy } from '~/services/buildLiveStream'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { buildChinaConsoleCliApiHostArg } from '~/services/consoleApiHost'
 import { buildPreviewQrCodeDataUrl } from '~/services/previewQrCode'
 import { sendEvent } from '~/services/tracking'
 import { useOrganizationStore } from '~/stores/organization'
+import { buildRequestCliCommand } from '~/utils/onboardingSetupMode'
 
 type BuildRow = Pick<Database['public']['Tables']['build_requests']['Row'], 'status' | 'created_at' | 'started_at' | 'completed_at' | 'last_error' | 'builder_job_id'>
 
@@ -32,7 +35,7 @@ const props = defineProps<{
   // Show a back control that leaves the live page while the build runs.
   closable?: boolean
 }>()
-const emit = defineEmits<{ retry: [], done: [], close: [] }>()
+const emit = defineEmits<{ retry: [], done: [], close: [], download: [], finished: [outcome: 'success' | 'failure'] }>()
 
 const POLL_MS = 3000
 const HEARTBEAT_MS = 2000
@@ -41,6 +44,7 @@ const MAX_RECONNECTS = 5
 const { t } = useI18n()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
+const localCommand = buildChinaConsoleCliApiHostArg()
 const row = ref<BuildRow | null>(null)
 const live = ref<BuildLiveState>(createBuildLiveState())
 const now = ref(Date.now())
@@ -55,6 +59,7 @@ const outputsUnknown = ref(false)
 let stopped = false
 // One status read at a time, so an older response can never overwrite a newer (final) row.
 let fetching = false
+let connectingStream = false
 let socket: WebSocket | null = null
 let reconnects = 0
 let pollTimer: ReturnType<typeof setInterval> | undefined
@@ -82,7 +87,7 @@ const queued = computed(() => !outcome.value && (currentRow.value?.key === 'uplo
 const errorText = computed(() => row.value?.last_error || live.value.statusMessage || t('build-live-failed-no-error'))
 const downloadUrl = computed(() => live.value.downloadUrl || savedDownloadUrl.value)
 const qrCode = computed(() => downloadUrl.value ? buildPreviewQrCodeDataUrl(downloadUrl.value) : '')
-const terminalCommand = computed(() => `npx @capgo/cli@latest build request ${props.appId} --platform ${props.platform}`)
+const terminalCommand = computed(() => buildRequestCliCommand(props.appId, props.platform, localCommand))
 const jobShort = computed(() => row.value?.builder_job_id ? `${row.value.builder_job_id.slice(0, 12)}…` : '')
 
 const title = computed(() => {
@@ -135,6 +140,13 @@ async function fetchRow() {
       .eq('id', props.buildId)
       .maybeSingle()
   }
+  catch (error) {
+    if (!stopped) {
+      statusStale.value = true
+      console.warn('Polling build_requests failed', error)
+    }
+    return
+  }
   finally {
     fetching = false
   }
@@ -156,12 +168,24 @@ async function fetchRow() {
 
 // The stream can end before the page connects: read the saved artifact so the download is not lost.
 async function loadSavedOutput(jobId: string) {
-  const { data, error } = await invokeCapgoApi<{ outputs?: Record<string, { url: string }> }>(`private/simulator/outputs?app_id=${encodeURIComponent(props.appId)}&job_ids=${encodeURIComponent(jobId)}`, { method: 'GET' })
-  if (stopped)
-    return
-  outputsUnknown.value = !!error
-  savedDownloadUrl.value = data?.outputs?.[jobId]?.url ?? ''
-  outputsChecked.value = true
+  try {
+    const { data, error } = await invokeCapgoApi<{ outputs?: Record<string, { url: string }> }>(`private/simulator/outputs?app_id=${encodeURIComponent(props.appId)}&job_ids=${encodeURIComponent(jobId)}`, { method: 'GET' })
+    if (stopped)
+      return
+    outputsUnknown.value = !!error
+    savedDownloadUrl.value = data?.outputs?.[jobId]?.url ?? ''
+  }
+  catch (error) {
+    if (stopped)
+      return
+    console.warn('Loading saved build output failed', error)
+    outputsUnknown.value = true
+    savedDownloadUrl.value = ''
+  }
+  finally {
+    if (!stopped)
+      outputsChecked.value = true
+  }
 }
 
 function closeSocket() {
@@ -183,16 +207,30 @@ function scheduleReconnect(jobId: string) {
 // Read-only follower of the builder log stream (same protocol as the CLI). It
 // never acks messages and never calls /start: the CLI owns the session.
 async function connectStream(jobId: string) {
-  if (stopped || outcome.value)
+  if (stopped || outcome.value || socket || connectingStream)
     return
-  const { data, error } = await invokeCapgoApi<{ logs_url?: string, logs_token?: string }>(`build/logs_token/${encodeURIComponent(jobId)}`, { method: 'GET', retries: 0 })
+  connectingStream = true
+  let tokenResponse: { data?: { logs_url?: string, logs_token?: string } | null, error?: { message?: string } | null }
+  try {
+    tokenResponse = await invokeCapgoApi<{ logs_url?: string, logs_token?: string }>(`build/logs_token/${encodeURIComponent(jobId)}`, { method: 'GET', retries: 0 })
+  }
+  catch (error) {
+    console.info('Live build stream unavailable, showing status only', error)
+    connectingStream = false
+    scheduleReconnect(jobId)
+    return
+  }
+  finally {
+    connectingStream = false
+  }
+  const { data, error } = tokenResponse
   if (error || !data?.logs_url || !data.logs_token) {
     // Builder stream not available (older backend, local dev): status-only view meanwhile.
     console.info('Live build stream unavailable, showing status only', error?.message)
     scheduleReconnect(jobId)
     return
   }
-  if (stopped || outcome.value)
+  if (stopped || outcome.value || socket)
     return
   const baseUrl = data.logs_url.endsWith('/') ? data.logs_url.slice(0, -1) : data.logs_url
   const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/stream?token=${encodeURIComponent(data.logs_token)}`)
@@ -277,6 +315,7 @@ watch(() => row.value?.builder_job_id, (jobId) => {
 watch(outcome, (value) => {
   if (!value)
     return
+  emit('finished', value)
   endedAt.value ??= Date.now()
   if (seenRunning) {
     const cancelled = [live.value.status, row.value?.status].some(s => /^cancel/i.test(s ?? ''))
@@ -357,13 +396,14 @@ onUnmounted(stop)
             {{ downloadUrl ? t('build-live-success-download') : !outputsChecked ? '' : outputsUnknown ? t('build-live-success-output-unknown') : platform === 'ios' ? t('build-live-success-store-ios') : t('build-live-success-store-android') }}
           </p>
           <div class="mt-5 flex flex-wrap gap-3">
-            <a v-if="downloadUrl" class="d-btn d-btn-primary gap-2" :href="downloadUrl" target="_blank" rel="noopener noreferrer">
+            <a v-if="downloadUrl" class="d-btn d-btn-primary gap-2" :href="downloadUrl" target="_blank" rel="noopener noreferrer" data-test="build-live-download" @click="emit('download')">
               <IconDownload class="h-4 w-4" />
               {{ t('build-live-download') }}
             </a>
             <button v-if="!embedded" type="button" class="d-btn" :class="downloadUrl ? 'd-btn-outline' : 'd-btn-primary'" @click="emit('done')">
               {{ t('build-live-view-builds') }}
             </button>
+            <slot name="success-actions" />
           </div>
         </div>
         <figure v-if="qrCode" class="shrink-0 text-center">
@@ -459,7 +499,7 @@ onUnmounted(stop)
             class="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] gap-3 border-t border-slate-100 px-5 py-3 first:border-t-0 dark:border-white/5"
           >
             <IconCheckCircle v-if="r.state === 'done'" class="mt-0.5 h-5 w-5 text-emerald-500" />
-            <IconLoader v-else-if="r.state === 'running'" class="mt-0.5 h-5 w-5 animate-spin text-azure-500" />
+            <Spinner v-else-if="r.state === 'running'" inline class="mt-0.5 h-5 w-5 text-azure-500" />
             <IconAlert v-else-if="r.state === 'failed'" class="mt-0.5 h-5 w-5 text-red-500" />
             <IconCircle v-else class="mt-0.5 h-5 w-5 text-slate-300 dark:text-slate-600" />
             <div class="min-w-0">
@@ -489,10 +529,15 @@ onUnmounted(stop)
             <span class="text-emerald-400">$</span> {{ terminalCommand }}
           </p>
           <p v-if="jobShort">
-            <span class="text-emerald-400">✔</span> {{ t('build-live-terminal-requested', { job: jobShort }) }}
+            <IconCheck class="inline size-3.5 text-emerald-400" /> {{ t('build-live-terminal-requested', { job: jobShort }) }}
           </p>
           <p :class="outcome === 'failure' ? 'text-red-400' : 'text-azure-400'">
-            {{ outcome === 'failure' ? `✖ ${t('build-live-failed-at', { step: currentLabel })}` : `⠋ ${currentLabel}…` }}
+            <template v-if="outcome === 'failure'">
+              <IconX class="inline size-3.5" /> {{ t('build-live-failed-at', { step: currentLabel }) }}
+            </template>
+            <template v-else>
+              <Spinner inline class="size-3.5 align-middle" aria-hidden="true" /> {{ currentLabel }}…
+            </template>
           </p>
         </div>
       </aside>

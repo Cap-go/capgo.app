@@ -38,9 +38,9 @@ if (import.meta.main) {
     const args = process.argv.slice(2)
     const env = args[0] ?? 'all'
     if (args.slice(1).some(arg => arg !== '--verify-only'))
-      throw new Error('Usage: bun scripts/ensure-posthog-queues.ts [alpha|preprod|prod|all] [--verify-only]')
+      throw new Error('Usage: bun scripts/ensure-posthog-queues.ts [preprod|prod|all] [--verify-only]')
     const api = createQueueApi()
-    for (const environment of env === 'all' ? ['alpha', 'preprod', 'prod'] as const : [queueEnvironment(env)])
+    for (const environment of env === 'all' ? ['preprod', 'prod'] as const : [queueEnvironment(env)])
       await ensurePostHogQueues(api, environment, args.includes('--verify-only'))
   }
   catch (error) {

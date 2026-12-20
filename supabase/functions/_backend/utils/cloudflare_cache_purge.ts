@@ -1,19 +1,14 @@
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
+import { getEnv } from './utils.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient } from './pg.ts'
-import { getEnv } from './utils.ts'
+import { getPurgeToken, resolvePurgeZoneIds } from './cloudflare_purge_zones.ts'
+import { listOrgAppIdsForCachePurge } from './queries.generated.ts'
 
 const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4'
 /** Cloudflare purge_cache by tags accepts at most 100 tags per request. */
 const CF_PURGE_TAG_BATCH_SIZE = 100
-
-function parseZoneIds(raw: string): string[] {
-  return raw
-    .split(',')
-    .map(zoneId => zoneId.trim())
-    .filter(Boolean)
-}
 
 export function buildOnPremCacheTag(appId: string) {
   return `app-onprem-v2:${appId}`
@@ -23,26 +18,21 @@ export function buildPlanCacheTag(appId: string) {
   return `app-plan-v2:${appId}`
 }
 
-async function purgeByTags(c: Context, tags: string[]) {
+async function purgeByTags(c: Context, tags: string[], signal?: AbortSignal) {
   // Only run on Cloudflare Workers runtime
   if (getRuntimeKey() !== 'workerd') {
     cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purge skipped (not running on Cloudflare Workers)' })
-    return
+    return 'disabled' as const
   }
 
-  const token = getEnv(c, 'CF_CACHE_PURGE_TOKEN')
-  const zoneIdsRaw = getEnv(c, 'CF_CACHE_PURGE_ZONE_IDS')
-
-  if (!token || !zoneIdsRaw) {
-    cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purge skipped (missing env)', hasToken: Boolean(token), hasZoneIds: Boolean(zoneIdsRaw) })
-    return
-  }
-
-  const zoneIds = parseZoneIds(zoneIdsRaw)
-  if (!zoneIds.length) {
-    cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purge skipped (no zone IDs)', zoneIdsRaw })
-    return
-  }
+  const token = getPurgeToken(c)
+  // Hosted workers and explicit zone overrides require a working token.
+  // Local/self-hosted workers without a Cloudflare cache have neither.
+  if (!token)
+    return c.env?.HYPERDRIVE_CAPGO_DIRECT_EU || getEnv(c, 'CF_CACHE_PURGE_ZONE_IDS') ? false : 'disabled' as const
+  const zoneIds = await resolvePurgeZoneIds(c, token, signal)
+  if (!zoneIds.length)
+    return false
 
   const headers = {
     'Authorization': `Bearer ${token}`,
@@ -50,7 +40,10 @@ async function purgeByTags(c: Context, tags: string[]) {
     'User-Agent': 'Capgo/1.0',
   }
 
+  let succeeded = true
   for (let offset = 0; offset < tags.length; offset += CF_PURGE_TAG_BATCH_SIZE) {
+    if (signal?.aborted)
+      return false
     const batch = tags.slice(offset, offset + CF_PURGE_TAG_BATCH_SIZE)
     const body = JSON.stringify({ tags: batch })
 
@@ -58,18 +51,21 @@ async function purgeByTags(c: Context, tags: string[]) {
       try {
         const response = await fetch(`${CLOUDFLARE_API_BASE}/zones/${zoneId}/purge_cache`, {
           method: 'POST',
+          signal,
           headers,
           body,
         })
 
         if (!response.ok) {
+          succeeded = false
           const error = await response.json().catch(() => null)
           cloudlogErr({ requestId: c.get('requestId'), message: 'Cloudflare cache purge failed', zoneId, status: response.status, error, tagCount: batch.length })
           return
         }
 
         const result = await response.json().catch(() => null) as { success?: boolean } | null
-        if (result?.success === false) {
+        if (result?.success !== true) {
+          succeeded = false
           cloudlogErr({ requestId: c.get('requestId'), message: 'Cloudflare cache purge returned error', zoneId, result, tagCount: batch.length })
           return
         }
@@ -77,10 +73,12 @@ async function purgeByTags(c: Context, tags: string[]) {
         cloudlog({ requestId: c.get('requestId'), message: 'Cloudflare cache purged by tag', zoneId, tagCount: batch.length, tagOffset: offset })
       }
       catch (error) {
+        succeeded = false
         cloudlogErr({ requestId: c.get('requestId'), message: 'Cloudflare cache purge error', zoneId, error: serializeError(error) })
       }
     }))
   }
+  return succeeded
 }
 
 /**
@@ -110,11 +108,8 @@ export async function purgePlanCache(c: Context, appId: string) {
 async function listOrgAppIds(c: Context, orgId: string): Promise<string[] | null> {
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query<{ app_id: string }>(
-      'SELECT app_id FROM public.apps WHERE owner_org = $1::uuid ORDER BY app_id',
-      [orgId],
-    )
-    return result.rows.map(row => row.app_id).filter(Boolean)
+    const rows = await listOrgAppIdsForCachePurge.run(pg, { orgId })
+    return rows.map(row => row.app_id).filter(Boolean)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to fetch apps for org cache purge', orgId, error: serializeError(error) })
@@ -133,7 +128,7 @@ async function purgeCacheTagsForOrg(
 ) {
   const appIds = await listOrgAppIds(c, orgId)
   if (appIds === null)
-    return
+    return false
 
   if (appIds.length === 0) {
     cloudlog({ requestId: c.get('requestId'), message: `No apps found for org ${logLabel} cache purge`, orgId })
@@ -142,7 +137,7 @@ async function purgeCacheTagsForOrg(
 
   const tags = appIds.map(buildTag)
   cloudlog({ requestId: c.get('requestId'), message: `Purging ${logLabel} cache for org apps`, orgId, appCount: appIds.length, tagBatches: Math.ceil(tags.length / CF_PURGE_TAG_BATCH_SIZE) })
-  await purgeByTags(c, tags)
+  return purgeByTags(c, tags)
 }
 
 /**
@@ -150,7 +145,7 @@ async function purgeCacheTagsForOrg(
  * Call this when a subscription payment succeeds.
  */
 export async function purgePlanCacheForOrg(c: Context, orgId: string) {
-  await purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan')
+  return purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan')
 }
 
 /**
@@ -159,5 +154,13 @@ export async function purgePlanCacheForOrg(c: Context, orgId: string) {
  * are not stuck on cached on_premise_app 429s for the full Retry-After TTL.
  */
 export async function purgeOnPremCacheForOrg(c: Context, orgId: string) {
-  await purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem')
+  return purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem')
+}
+
+export function purgePlanCacheForApps(c: Context, appIds: string[], signal: AbortSignal) {
+  return purgeByTags(c, appIds.map(buildPlanCacheTag), signal)
+}
+
+export function purgeOnPremCacheForApps(c: Context, appIds: string[], signal: AbortSignal) {
+  return purgeByTags(c, appIds.map(buildOnPremCacheTag), signal)
 }

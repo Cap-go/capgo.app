@@ -232,6 +232,21 @@ export async function loadSavedCredentials(
 }
 
 /**
+ * Saved credentials for one app and platform, with the file they came from (local file wins
+ * over the global one, as in loadSavedCredentials). The path is for display only.
+ */
+export async function loadSavedPlatformCredentialsWithPath(
+  appId: string,
+  platform: 'ios' | 'android',
+): Promise<{ credentials: Partial<BuildCredentials>, path: string } | null> {
+  const localApp = (await loadAllCredentials(true))[appId]
+  if (localApp)
+    return localApp[platform] ? { credentials: localApp[platform]!, path: getCredentialsPath(true) } : null
+  const globalApp = (await loadAllCredentials(false))[appId]
+  return globalApp?.[platform] ? { credentials: globalApp[platform]!, path: getCredentialsPath(false) } : null
+}
+
+/**
  * Save all credentials to file (global or local)
  */
 async function saveAllCredentials(credentials: AllCredentials, local?: boolean): Promise<void> {
@@ -340,7 +355,7 @@ export function loadCredentialsFromEnv(): Partial<BuildCredentials> {
   if (capgoIosXcodeVersion?.trim())
     credentials.CAPGO_IOS_XCODE_VERSION = capgoIosXcodeVersion.trim()
   if (capgoIosDistribution)
-    credentials.CAPGO_IOS_DISTRIBUTION = capgoIosDistribution as 'app_store' | 'ad_hoc'
+    credentials.CAPGO_IOS_DISTRIBUTION = capgoIosDistribution as 'app_store' | 'ad_hoc' | 'unsigned'
   if (capgoIosProvisioningMap)
     credentials.CAPGO_IOS_PROVISIONING_MAP = capgoIosProvisioningMap
 

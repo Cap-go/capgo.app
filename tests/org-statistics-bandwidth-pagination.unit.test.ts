@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { statisticsTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const fakeContext = {
   get: vi.fn(() => undefined),
@@ -29,7 +30,8 @@ describe('org statistics app metrics', () => {
       makeMetric('com.zzz.busy.app', '2026-07-01', lateBandwidth),
       makeMetric('com.zzz.busy.app', '2026-07-02', lateBandwidth),
     ]
-    const db = vi.fn(async () => [...firstApps, ...lateApp])
+    const query = vi.fn(async () => ({ rows: [...firstApps, ...lateApp] }))
+    const db = vi.fn(async (runQuery: (client: any) => Promise<any>) => runQuery(mockPgClient(query)))
 
     const result = await statisticsTestUtils.fetchAppMetricsRows(fakeContext, db as any, {
       orgId: '11111111-1111-4111-8111-111111111111',
@@ -40,7 +42,8 @@ describe('org statistics app metrics', () => {
     expect(result.error).toBeNull()
     expect(result.data).toHaveLength(firstApps.length + lateApp.length)
     expect(db).toHaveBeenCalledTimes(1)
-    const [sql, values] = db.mock.calls[0] as unknown as [string, unknown[]]
+    expect(query).toHaveBeenCalledTimes(1)
+    const [sql, values] = query.mock.calls[0] as unknown as [string, unknown[]]
     expect(sql).toContain('public.get_app_metrics(org_id => $1::uuid')
     expect(sql).toContain('ORDER BY app_id ASC, date ASC')
     expect(sql).not.toContain('LIMIT')
@@ -49,7 +52,8 @@ describe('org statistics app metrics', () => {
   })
 
   it('uses the single-app overload when an app id is given', async () => {
-    const db = vi.fn(async () => [makeMetric('com.demo.app', '2026-07-01', 10)])
+    const query = vi.fn(async () => ({ rows: [makeMetric('com.demo.app', '2026-07-01', 10)] }))
+    const db = vi.fn(async (runQuery: (client: any) => Promise<any>) => runQuery(mockPgClient(query)))
 
     const result = await statisticsTestUtils.fetchAppMetricsRows(fakeContext, db as any, {
       orgId: '11111111-1111-4111-8111-111111111111',
@@ -59,7 +63,7 @@ describe('org statistics app metrics', () => {
     })
 
     expect(result.data).toHaveLength(1)
-    const [sql, values] = db.mock.calls[0] as unknown as [string, unknown[]]
+    const [sql, values] = query.mock.calls[0] as unknown as [string, unknown[]]
     expect(sql).toContain('public.get_app_metrics(p_org_id => $1::uuid, p_app_id => $2::varchar')
     expect(values).toEqual(['11111111-1111-4111-8111-111111111111', 'com.demo.app', '2026-07-01', '2026-07-30'])
   })

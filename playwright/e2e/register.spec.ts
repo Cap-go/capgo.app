@@ -1,23 +1,7 @@
 import type { Page } from '@playwright/test'
-import { env } from 'node:process'
-import { createClient } from '@supabase/supabase-js'
-import { getSupabaseWorktreeConfig } from '../../scripts/supabase-worktree-config'
-import { getSupabaseStatus } from '../../scripts/supabase-worktree-status'
 import { expect, test } from '../support/commands'
 import { CONSOLE_QUERY_ROUTE, consoleQueryError, consoleQueryFromResponse, consoleQueryMethod, consoleQueryPayload, parseConsoleQuery, routeConsoleQuery } from '../support/consoleQuery'
-
-const { ports: supabasePorts } = getSupabaseWorktreeConfig()
-const localSupabaseUrl = `http://127.0.0.1:${supabasePorts.api}`
-const localSupabaseAnonKey = env.SUPABASE_ANON_KEY || 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH'
-
-function localAdminClient() {
-  const configured = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY
-  const status = configured ? null : getSupabaseStatus()
-  const key = configured || status?.SERVICE_ROLE_KEY || status?.SECRET_KEY
-  if (!key)
-    throw new Error('Local Supabase service key is required for registration fixtures')
-  return createClient(localSupabaseUrl, key, { auth: { persistSession: false } })
-}
+import { localAuthClient, localSqlClient } from '../support/localSupabase'
 
 async function loginToOnboarding(page: Page, email: string, password: string) {
   await page.login(email, password, /\/onboarding\/(?:name|app)/)
@@ -89,20 +73,67 @@ async function continuePastChannelOnboardingIfShown(page: Page) {
   await expect(cliSetup).toBeVisible()
 }
 
+const FAST_ONBOARDING_AB_TEST = 'fast_first_app_onboarding'
+
+function fastOnboardingBranchPayload(branch: 'A' | 'B') {
+  return {
+    abtests_enrolled: [FAST_ONBOARDING_AB_TEST],
+    abtests: {
+      [FAST_ONBOARDING_AB_TEST]: {
+        assigned_at: '2026-12-07T00:00:00.000Z',
+        branch,
+      },
+    },
+  }
+}
+
+async function pinFastOnboardingBranch(userId: string, branch: 'A' | 'B') {
+  const adminClient = localSqlClient()
+  const { data: profile, error: profileError } = await adminClient
+    .from('users')
+    .select('onboarding')
+    .eq('id', userId)
+    .single()
+  if (profileError)
+    throw profileError
+  const onboarding = profile.onboarding && typeof profile.onboarding === 'object' && !Array.isArray(profile.onboarding)
+    ? profile.onboarding as Record<string, unknown>
+    : {}
+  const existingEnrolled = Array.isArray(onboarding.abtests_enrolled)
+    ? onboarding.abtests_enrolled.filter((item): item is string => typeof item === 'string')
+    : []
+  const existingAbTests = onboarding.abtests && typeof onboarding.abtests === 'object' && !Array.isArray(onboarding.abtests)
+    ? onboarding.abtests as Record<string, unknown>
+    : {}
+  const { error: updateError } = await adminClient
+    .from('users')
+    .update({
+      onboarding: {
+        ...onboarding,
+        abtests_enrolled: Array.from(new Set([...existingEnrolled, FAST_ONBOARDING_AB_TEST])),
+        abtests: {
+          ...existingAbTests,
+          [FAST_ONBOARDING_AB_TEST]: {
+            assigned_at: new Date().toISOString(),
+            branch,
+          },
+        },
+      },
+    })
+    .eq('id', userId)
+  if (updateError)
+    throw updateError
+}
+
 async function forceWebNativeOnboardingTreatments(email: string, password: string) {
-  const capgo = createClient(localSupabaseUrl, localSupabaseAnonKey)
+  const capgo = localAuthClient()
   const { data: sessionData, error: signInError } = await capgo.auth.signInWithPassword({ email, password })
   if (signInError || !sessionData.user)
     throw signInError ?? new Error('Cannot sign in treatment user')
 
   // Experiment fixtures use a separate backend client; user sessions cannot
   // override the server-managed assignment fields.
-  const configuredServiceKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY
-  const status = configuredServiceKey ? null : getSupabaseStatus()
-  const serviceKey = configuredServiceKey || status?.SERVICE_ROLE_KEY || status?.SECRET_KEY
-  if (!serviceKey)
-    throw new Error('Local Supabase service key is required for treatment fixtures')
-  const adminClient = createClient(localSupabaseUrl, serviceKey, { auth: { persistSession: false } })
+  const adminClient = localSqlClient()
   const { data: profile, error: profileError } = await adminClient
     .from('users')
     .select('onboarding')
@@ -177,7 +208,26 @@ async function returnFromOrganizationToAppName(page: Page) {
 }
 
 test.describe('Registration', () => {
+  let fastOnboardingBranch: 'A' | 'B' = 'B'
+
   test.beforeEach(async ({ page }) => {
+    fastOnboardingBranch = 'B'
+    await page.route('**/auth/register', async (route) => {
+      const response = await route.fetch()
+      const rawBody = await response.text()
+      if (response.ok()) {
+        let parsed: { user?: { id?: string } } | null = null
+        try {
+          parsed = JSON.parse(rawBody) as { user?: { id?: string } }
+        }
+        catch {
+          // Ignore non-JSON bodies
+        }
+        if (typeof parsed?.user?.id === 'string')
+          await pinFastOnboardingBranch(parsed.user.id, fastOnboardingBranch)
+      }
+      await route.fulfill({ response, body: rawBody })
+    })
     // These tests cover the manual wizard. New users first choose AI or manual setup;
     // the AI path has its own spec (ai-onboarding.spec.ts).
     await page.addLocatorHandler(page.locator('[data-test="onboarding-setup-mode"]'), async () => {
@@ -289,7 +339,7 @@ test.describe('Registration', () => {
     await page.click('[data-test="app-onboarding-continue-intent"]')
     await continuePastDevelopmentEnvironmentIfShown(page)
 
-    const capgo = createClient(localSupabaseUrl, localSupabaseAnonKey)
+    const capgo = localAuthClient()
     const { data: signedIn, error: signInError } = await capgo.auth.signInWithPassword({ email, password: 'Password123!' })
     expect(signInError).toBeNull()
     const { data: profile, error: profileError } = await capgo.from('users')
@@ -303,20 +353,29 @@ test.describe('Registration', () => {
     await expect(page.locator('[data-test="app-onboarding-existing-yes"]')).toHaveCount(0)
     await expect(page.locator('[data-test="app-onboarding-existing-no"]')).toHaveCount(0)
     await expect(page.locator('[data-test="app-onboarding-name"]')).toBeVisible()
-    await expect(page.locator('#app-onboarding-app-id')).toHaveCount(0)
+    await expect(page.locator('#app-onboarding-app-id')).toBeVisible()
     const appNameInput = page.locator('[data-test="app-onboarding-name"]')
     const continueButton = page.locator('[data-test="app-onboarding-continue"]')
     await expect(continueButton).toBeVisible()
-    await expect(continueButton).toBeDisabled()
-    await appNameInput.fill('   ')
-    await expect(continueButton).toBeDisabled()
-    await appNameInput.fill(appName)
-    await expect(continueButton).toBeEnabled()
+    const nameError = page.locator('#app-name-error')
+    await expect(nameError).toHaveCount(0)
+    for (const invalidName of ['', '   ']) {
+      await appNameInput.fill(invalidName)
+      await continueButton.click()
+      await expect(appNameInput).toBeFocused()
+      await expect(appNameInput).toHaveAttribute('aria-invalid', 'true')
+      await expect(appNameInput).toHaveAttribute('aria-describedby', 'app-name-error')
+      await expect(nameError).toBeVisible()
+      await expect(nameError).not.toBeEmpty()
+      await appNameInput.fill(appName)
+      await expect(nameError).toHaveCount(0)
+      await expect(appNameInput).toHaveAttribute('aria-invalid', 'false')
+    }
     await appNameInput.fill('')
-    await expect(continueButton).toBeDisabled()
-    await appNameInput.fill('   ')
-    await expect(continueButton).toBeDisabled()
+    await appNameInput.press('Enter')
+    await expect(nameError).toBeVisible()
     await appNameInput.fill(`  ${appName}  `)
+    await expect(nameError).toHaveCount(0)
     await expect(continueButton).toBeEnabled()
     await continueFromAppNameToOrganization(page)
 
@@ -407,7 +466,7 @@ test.describe('Registration', () => {
       await page.fill('[data-test="onboarding-company-name"]', 'Example Company')
       await draftSaved
 
-      const capgo = createClient(localSupabaseUrl, localSupabaseAnonKey)
+      const capgo = localAuthClient()
       const { data: session, error: signInError } = await capgo.auth.signInWithPassword({ email, password })
       expect(signInError).toBeNull()
       const { data: profile, error } = await capgo.from('users')
@@ -457,10 +516,10 @@ test.describe('Registration', () => {
   test('should save an incomplete profile before creating a standalone organization', async ({ page }) => {
     const email = `standalone-profile-e2e-${Date.now()}@example.com`
     const password = 'Password123!'
-    const capgo = createClient(localSupabaseUrl, localSupabaseAnonKey)
+    const capgo = localAuthClient()
     const { data: signedUp, error: signUpError } = await capgo.auth.signUp({ email, password })
     expect(signUpError).toBeNull()
-    const { error: updateError } = await localAdminClient().from('users').upsert({ id: signedUp.user!.id, email, first_name: 'Example', last_name: '', onboarding: {} }, { onConflict: 'id' })
+    const { error: updateError } = await localSqlClient().from('users').upsert({ id: signedUp.user!.id, email, first_name: 'Example', last_name: '', onboarding: fastOnboardingBranchPayload('B') }, { onConflict: 'id' })
     expect(updateError).toBeNull()
     await capgo.auth.signOut({ scope: 'local' })
 
@@ -509,10 +568,10 @@ test.describe('Registration', () => {
   test('should complete a partial profile and skip both names for subsequent organizations', async ({ page }) => {
     const email = `partial-profile-e2e-${Date.now()}@example.com`
     const password = 'Password123!'
-    const capgo = createClient(localSupabaseUrl, localSupabaseAnonKey)
+    const capgo = localAuthClient()
     const { data: signedUp, error: signUpError } = await capgo.auth.signUp({ email, password })
     expect(signUpError).toBeNull()
-    const { data: seededProfile, error: updateError } = await localAdminClient().from('users').upsert({ id: signedUp.user!.id, email, first_name: 'Example', last_name: '', onboarding: {} }, { onConflict: 'id' }).select('first_name, last_name').single()
+    const { data: seededProfile, error: updateError } = await localSqlClient().from('users').upsert({ id: signedUp.user!.id, email, first_name: 'Example', last_name: '', onboarding: fastOnboardingBranchPayload('B') }, { onConflict: 'id' }).select('first_name, last_name').single()
     expect(updateError).toBeNull()
     expect(seededProfile).toEqual({ first_name: 'Example', last_name: '' })
     await capgo.auth.signOut({ scope: 'local' })
@@ -567,10 +626,10 @@ test.describe('Registration', () => {
   test('should preserve an existing surname when saving the first name', async ({ page }) => {
     const email = `surname-profile-e2e-${Date.now()}@example.com`
     const password = 'Password123!'
-    const capgo = createClient(localSupabaseUrl, localSupabaseAnonKey)
+    const capgo = localAuthClient()
     const { data: signedUp, error: signUpError } = await capgo.auth.signUp({ email, password })
     expect(signUpError).toBeNull()
-    const { error: updateError } = await localAdminClient().from('users').upsert({ id: signedUp.user!.id, email, first_name: '', last_name: 'Existing', onboarding: {} }, { onConflict: 'id' })
+    const { error: updateError } = await localSqlClient().from('users').upsert({ id: signedUp.user!.id, email, first_name: '', last_name: 'Existing', onboarding: {} }, { onConflict: 'id' })
     expect(updateError).toBeNull()
     await capgo.auth.signOut({ scope: 'local' })
 
@@ -691,6 +750,39 @@ test.describe('Registration', () => {
     await expect(page.locator('[data-test="onboarding-create-org"]')).toBeEnabled()
   })
 
+  test('should complete single-field About you with auto-derived workspace name for fast onboarding treatment users', async ({ page }) => {
+    fastOnboardingBranch = 'A'
+    const uniqueSuffix = Date.now()
+    const email = `fast-profile-${uniqueSuffix}@acmelabs.io`
+    const password = 'Password123!'
+
+    await page.fill('[data-test="email"]', email)
+    await page.fill('[data-test="password"]', password)
+    await page.click('[data-test="submit"]')
+
+    await page.waitForURL(/\/onboarding\/name/)
+    await continuePastProfileWelcome(page)
+    await expect(page.locator('[data-test="onboarding-last-name"]')).toHaveCount(0)
+    await page.fill('[data-test="onboarding-first-name"]', 'Alex Rivera')
+    await expect(page.locator('[data-test="onboarding-name-continue"]')).toBeEnabled()
+    await page.click('[data-test="onboarding-name-continue"]')
+    await page.waitForURL(/\/onboarding\/app/)
+    await expectOnboardingGoal(page)
+
+    const capgo = localAuthClient()
+    const { data: signedIn, error: signInError } = await capgo.auth.signInWithPassword({ email, password })
+    expect(signInError).toBeNull()
+    const { data: profile, error: profileError } = await capgo.from('users')
+      .select('first_name, last_name, onboarding')
+      .eq('id', signedIn.user!.id)
+      .single()
+    expect(profileError).toBeNull()
+    expect(profile?.first_name).toBe('Alex')
+    expect(profile?.last_name).toBe('Rivera')
+    expect((profile?.onboarding as Record<string, unknown> | null)?.org_name).toBe('Acmelabs')
+    await capgo.auth.signOut({ scope: 'local' })
+  })
+
   test('should allow new users to log out from org onboarding', async ({ page }) => {
     const uniqueSuffix = Date.now()
     const email = `no-org-logout-e2e-${uniqueSuffix}@example.com`
@@ -712,7 +804,7 @@ test.describe('Registration', () => {
     await page.fill('[data-test="email"]', 'test@capgo.app')
     await page.fill('[data-test="password"]', 'Password123!')
     await page.click('[data-test="submit"]')
-    await expect(page.locator('[data-test="form-error"]')).toContainText('User already registered')
+    await expect(page.locator('[data-test="form-error"]')).toContainText('An account already exists for this email. Log in or reset your password.')
   })
 
   test('should show error for deleted account email', async ({ page }) => {

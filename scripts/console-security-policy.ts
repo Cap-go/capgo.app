@@ -45,6 +45,8 @@ function addConnectOrigin(sources: Set<string>, raw: string) {
   }
   else {
     sources.add(`https://${host}`)
+    // Console events subscribe over a WebSocket on the API host.
+    sources.add(`wss://${host}`)
   }
 }
 
@@ -75,8 +77,6 @@ function getConfiguredConnectSources(dev: boolean, servingPolicyUrl?: string): s
 const PREVIEW_CONNECT_SOURCES = [
   'https://*.preview.capgo.app',
   'https://*.preview.preprod.capgo.app',
-  'https://*.preview.dev.capgo.app',
-  'https://*.preview.development.capgo.app',
 ]
 
 export function buildConsoleContentSecurityPolicy(options: ConsoleCspOptions = {}): string {
@@ -130,6 +130,8 @@ export function buildConsoleContentSecurityPolicy(options: ConsoleCspOptions = {
     'https://hooks.stripe.com',
     'https://auth.openai.com', // assistant ChatGPT sign-in token exchange
     'https://api.openai.com', // assistant model calls
+    'https://api.capgo.com.cn', // China API mirror (console + reachability probe)
+    'wss://api.capgo.com.cn', // China live build stream
     ...PREVIEW_CONNECT_SOURCES,
     ...getConfiguredConnectSources(dev, options.servingPolicyUrl),
     ...(dev

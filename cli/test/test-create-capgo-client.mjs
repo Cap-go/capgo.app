@@ -5,7 +5,7 @@ import { chdir, cwd } from 'node:process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createCapgoClient, defaultApiHost, defaultFileHost, getLocalConfig, getRemoteConfig, getRemoteFileConfig, setCapgoHostOverride, withCapgoHosts } from '../src/utils.ts'
+import { consoleHostWebForApiHost, createCapgoClient, defaultApiHost, defaultFileHost, defaultHostWeb, getLocalConfig, getRemoteConfig, getRemoteFileConfig, setCapgoHostOverride, withCapgoHosts } from '../src/utils.ts'
 import { CapgoSDK } from '../src/sdk.ts'
 import { CliUserError } from '../src/shared/cli-user-error.ts'
 
@@ -71,6 +71,18 @@ try {
   assert.equal(await withCapgoHosts({}, async () => (await getLocalConfig(true)).hostApi), defaultApiHost)
   setCapgoHostOverride({})
 
+  // The China API host gets China console links: console.capgo.app cannot reach its API from China.
+  assert.equal((await getLocalConfig(true)).hostWeb, defaultHostWeb)
+  setCapgoHostOverride({ apiHost: 'https://api.capgo.com.cn' })
+  assert.equal((await getLocalConfig(true)).hostWeb, 'https://console.capgo.com.cn')
+  setCapgoHostOverride({ apiHost: 'https://api.example.com' })
+  assert.equal((await getLocalConfig(true)).hostWeb, defaultHostWeb)
+  setCapgoHostOverride({})
+  process.env.CAPGO_API_HOST = 'https://api.capgo.com.cn'
+  assert.equal((await getLocalConfig(true)).hostWeb, 'https://console.capgo.com.cn')
+  delete process.env.CAPGO_API_HOST
+  assert.equal(consoleHostWebForApiHost('https://api.capgo.com.cn', 'https://web.example.com'), 'https://web.example.com')
+
   // Concurrent clients on different backends keep their own host, key and remote config.
   requests.length = 0
   const [clientA, clientB] = await Promise.all([
@@ -100,6 +112,20 @@ try {
   await withCapgoHosts({ apiHost: 'http://127.0.0.1:8003' }, () => getRemoteConfig(true, new AbortController().signal))
   await withCapgoHosts({ apiHost: 'http://127.0.0.1:8003' }, () => getRemoteConfig(true))
   assert.deepEqual(requests.slice(2).map(request => request.url), ['http://127.0.0.1:8003/private/config'])
+
+  // Cached remote config must never overwrite a later client's explicit filesHost.
+  requests.length = 0
+  const splitA = await createCapgoClient('key-split', 'http://127.0.0.1:8004', true, undefined, 'http://127.0.0.1:9001')
+  const splitB = await createCapgoClient('key-split', 'http://127.0.0.1:8004', true, undefined, 'http://127.0.0.1:9002')
+  const splitDefault = await createCapgoClient('key-split', 'http://127.0.0.1:8004', true)
+  assert.equal(splitA.apiHost, 'http://127.0.0.1:8004')
+  assert.equal(splitA.filesHost, 'http://127.0.0.1:9001')
+  assert.equal(splitB.apiHost, 'http://127.0.0.1:8004')
+  assert.equal(splitB.filesHost, 'http://127.0.0.1:9002')
+  assert.equal(splitDefault.apiHost, 'http://127.0.0.1:8004')
+  assert.equal(splitDefault.filesHost, 'http://127.0.0.1:8004')
+  assert.deepEqual(requests.map(request => request.url), ['http://127.0.0.1:8004/private/config'], 'cache hit reuses remote metadata without leaking filesHost')
+
   delete process.env.CAPGO_TOKEN
   globalThis.fetch = async () => {
     throw new Error('network unavailable')

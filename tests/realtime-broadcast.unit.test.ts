@@ -2,13 +2,11 @@ import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { broadcastCLIEvent } from '../supabase/functions/_backend/utils/realtime_broadcast.ts'
 
-const { cloudlog, env } = vi.hoisted(() => ({
+const { cloudlog } = vi.hoisted(() => ({
   cloudlog: vi.fn(),
-  env: {} as Record<string, string>,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: (_c: Context, key: string) => env[key] ?? '' }))
 
 const payload = { event: 'upload', channel: 'production', org_id: 'org-1', timestamp: '2026-10-23T00:00:00.000Z' }
 
@@ -33,8 +31,6 @@ describe('broadcastCLIEvent console fan-out', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    for (const key of Object.keys(env))
-      delete env[key]
     vi.stubGlobal('fetch', fetchMock)
   })
 
@@ -49,6 +45,7 @@ describe('broadcastCLIEvent console fan-out', () => {
     expect(binding.idFromName).toHaveBeenCalledWith('org-1')
     expect(binding.get).toHaveBeenCalledWith('id:org-1')
     expect(stub.fetch).toHaveBeenCalledWith('https://console-events/broadcast', { method: 'POST', body: JSON.stringify(payload) })
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(cloudlog).not.toHaveBeenCalled()
   })
 
@@ -68,12 +65,10 @@ describe('broadcastCLIEvent console fan-out', () => {
     expect(cloudlog).toHaveBeenCalledWith(expect.objectContaining({ message: 'console events broadcast failed', org_id: 'org-1', error: 'object unavailable' }))
   })
 
-  it('skips the console fan-out without a binding and still reaches Supabase Realtime', async () => {
-    env.SUPABASE_URL = 'https://db.example.com'
-    env.SUPABASE_SERVICE_ROLE_KEY = 'service-key'
-    await broadcastCLIEvent(context(), payload)
+  it('does nothing without a binding and never calls Supabase Realtime', async () => {
+    await expect(broadcastCLIEvent(context(), payload)).resolves.toBeUndefined()
 
-    expect(fetchMock).toHaveBeenCalledWith('https://db.example.com/realtime/v1/api/broadcast', expect.objectContaining({ method: 'POST' }))
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(cloudlog).not.toHaveBeenCalled()
   })
 })

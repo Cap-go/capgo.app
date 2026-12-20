@@ -7,13 +7,13 @@ import type { ChannelPromotionTarget } from '~/services/channelPromotion'
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
 import { computedAsync, useEventBus } from '@vueuse/core'
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconSettings from '~icons/heroicons/cog-8-tooth'
-import IconTrash from '~icons/heroicons/trash'
 import BundleChannelsPopover from '~/components/tables/BundleChannelsPopover.vue'
+import IconSettings from '~/icons/settings.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { fetchLinkedChannelsForVersion, formatBundleListChannels, formatLinkedChannel, mergeBundleListChannels, unlinkLinkedChannels } from '~/services/bundleLinkedChannels'
 import { findChannelsWithoutPromotionPermission, formatChannelPromotionTargets } from '~/services/channelPromotion'
@@ -43,8 +43,12 @@ const dialogStore = useDialogV2Store()
 const capgo = useConsole()
 const router = useRouter()
 const bundleUploadedEvent = useEventBus<string>('bundle-uploaded')
+let overallCountRequest = 0
 const total = ref(0)
 const totalAllBundles = ref<number | null>(null)
+// Every bundle the app has, active or soft-deleted, from one count (one snapshot).
+// null while unknown (not loaded yet, or the count failed): only a known zero may hide the table.
+const totalAnyBundles = ref<number | null>(null)
 const search = ref('')
 const columns: Ref<TableColumn[]> = ref<TableColumn[]>([])
 const elements = ref<Element[]>([])
@@ -165,11 +169,11 @@ async function showUnlinkDialog(message: string): Promise<boolean> {
     description: message,
     buttons: [
       {
-        text: t('no'),
+        text: t('keep-bundle'),
         role: 'cancel',
       },
       {
-        text: t('yes'),
+        text: t('unlink-channels'),
         role: 'primary',
         handler: () => {
           shouldUnlink = true
@@ -200,73 +204,98 @@ async function enhanceVersionElems(dataVersions: BundleSummaryRow[]) {
   return newVersions
 }
 
-async function getData() {
-  isLoading.value = true
+async function findChannelVersions(term: string) {
+  const { data } = await capgo
+    .from('channels')
+    .select('id, version')
+    .eq('app_id', props.appId)
+    .ilike('name', `%${term}%`)
+
+  return data?.map(channel => channel.version) ?? []
+}
+
+function buildBundleQuery(channelsToSearch: Awaited<ReturnType<typeof findChannelVersions>>) {
+  // Same light projection as GET /bundle?fields=summary — never pull manifest /
+  // native_packages for the list page (those arrays can be megabytes per row).
+  let req = capgo
+    .from('app_versions')
+    .select(BUNDLE_SUMMARY_COLUMNS, { count: 'exact' })
+    .eq('app_id', props.appId)
+    .neq('storage_provider', 'revert_to_builtin')
+    .range(currentVersionsNumber.value, currentVersionsNumber.value + offset - 1)
+
+  if (search.value) {
+    if (channelsToSearch.length > 0) {
+      // Search by both version name or linked channel
+      req = req.or(`name.ilike.%${search.value}%,id.in.(${channelsToSearch.join(',')})`)
+    }
+    else {
+      // Search by version name only
+      req = req.like('name', `%${search.value}%`)
+    }
+  }
+
+  req = req.eq('deleted', filters.value.deleted)
+  if (filters.value['external-storage'])
+    req = req.neq('external_url', null)
+  if (filters.value.encrypted)
+    req = req.neq('session_key', null)
+  if (columns.value.length) {
+    columns.value.forEach((col) => {
+      if (col.sortable && typeof col.sortable === 'string')
+        req = req.order(col.key as any, { ascending: col.sortable === 'asc' })
+    })
+  }
+  return req
+}
+
+const queryKey = computed(() => JSON.stringify([
+  currentPage.value,
+  search.value,
+  filters.value,
+  columns.value.map(column => column.sortable),
+]))
+let requestedKey: string | undefined
+
+async function getData(request: number, usePageCount: boolean): Promise<void> {
+  requestedKey = queryKey.value
   try {
-    let channelsToSearch = null
+    const channelsToSearch = search.value ? await findChannelVersions(search.value) : []
+    if (request !== overallCountRequest)
+      return
 
-    // If search term might be a channel name, find versions linked to channels with that name
-    if (search.value) {
-      const { data: channels } = await capgo
-        .from('channels')
-        .select('id, version')
-        .eq('app_id', props.appId)
-        .ilike('name', `%${search.value}%`)
-
-      if (channels && channels.length > 0) {
-        channelsToSearch = channels.map(c => c.version)
-      }
-    }
-
-    // Same light projection as GET /bundle?fields=summary — never pull manifest /
-    // native_packages for the list page (those arrays can be megabytes per row).
-    let req = capgo
-      .from('app_versions')
-      .select(BUNDLE_SUMMARY_COLUMNS, { count: 'exact' })
-      .eq('app_id', props.appId)
-      .neq('storage_provider', 'revert_to_builtin')
-      .range(currentVersionsNumber.value, currentVersionsNumber.value + offset - 1)
-
-    if (search.value) {
-      if (channelsToSearch && channelsToSearch.length > 0) {
-        // Search by both version name or linked channel
-        req = req.or(`name.ilike.%${search.value}%,id.in.(${channelsToSearch.join(',')})`)
-      }
-      else {
-        // Search by version name only
-        req = req.like('name', `%${search.value}%`)
-      }
-    }
-
-    req = req.eq('deleted', filters.value.deleted)
-    if (filters.value['external-storage'])
-      req = req.neq('external_url', null)
-    if (filters.value.encrypted)
-      req = req.neq('session_key', null)
-    if (columns.value.length) {
-      columns.value.forEach((col) => {
-        if (col.sortable && typeof col.sortable === 'string')
-          req = req.order(col.key as any, { ascending: col.sortable === 'asc' })
-      })
-    }
-    const { data: dataVersions, count } = await req
+    const { data: dataVersions, count, error } = await buildBundleQuery(channelsToSearch)
+    if (request !== overallCountRequest)
+      return
+    if (usePageCount)
+      totalAllBundles.value = error || !dataVersions ? null : count ?? null
     if (!dataVersions)
       return
     total.value = count ?? 0
-    if (await refetchIfPageOutOfRange(currentPage, total.value, offset, getData))
+    if (await refetchIfPageOutOfRange(currentPage, total.value, offset, () => getData(request, usePageCount)))
       return
-    const enhancedVersions = await enhanceVersionElems(dataVersions)
-    await fetchChannelsForVersions(enhancedVersions)
-    elements.value = enhancedVersions as any
+    if (request !== overallCountRequest)
+      return
+    if (!dataVersions.length) {
+      elements.value = []
+      return
+    }
+    const [enhancedVersions] = await Promise.all([
+      enhanceVersionElems(dataVersions),
+      fetchChannelsForVersions(dataVersions, request),
+    ])
+    if (request === overallCountRequest)
+      elements.value = enhancedVersions
   }
   catch (error) {
     console.error(error)
+    if (usePageCount && request === overallCountRequest)
+      totalAllBundles.value = null
   }
-  isLoading.value = false
 }
 
-async function fetchChannelsForVersions(versions: Element[]) {
-  const versionIds = versions.map(v => v.id)
+async function fetchChannelsForVersions(versions: BundleSummaryRow[], request: number) {
+  const versionIds = versions.filter(v => !v.deleted).map(v => v.id)
   if (versionIds.length === 0)
     return
 
@@ -282,6 +311,8 @@ async function fetchChannelsForVersions(versions: Element[]) {
       .eq('app_id', props.appId)
       .in('rollout_version', versionIds),
   ])
+  if (request !== overallCountRequest)
+    return
   const error = stableResult.error ?? rolloutResult.error
   if (error) {
     console.error('Error fetching channels:', error)
@@ -296,21 +327,10 @@ async function fetchChannelsForVersions(versions: Element[]) {
 }
 
 async function refreshData() {
-  isLoading.value = true
-  try {
-    currentPage.value = 1
-    elements.value.length = 0
-    selectedElements.value.length = 0
-    channelCache.value = {} // Clear cache on refresh
-    await Promise.all([getData(), updateOverallBundlesCount()])
-  }
-  catch (error) {
-    console.error(error)
-  }
-  finally {
-    // getData normally resets this, but guard against early failures
-    isLoading.value = false
-  }
+  currentPage.value = 1
+  selectedElements.value.length = 0
+  channelCache.value = {}
+  await reload()
 }
 
 async function unlinkChannels(_appId: string, unlink: LinkedChannel[]) {
@@ -369,20 +389,23 @@ async function deleteOne(one: Element) {
       return
     }
 
-    const { error: delAppError } = await (didCancelRes === 'normal'
+    const { data: deletedRows, error: delAppError } = await (didCancelRes === 'normal'
       ? capgo
           .from('app_versions')
           .update({ deleted: true })
           .eq('app_id', one.app_id)
           .eq('id', one.id)
+          .select('id')
       : capgo
           .from('app_versions')
           .delete()
           .eq('app_id', one.app_id)
           .eq('id', one.id)
+          .select('id')
     )
 
-    if (delAppError) {
+    // Zero changed rows is not a success, even without an error.
+    if (delAppError || !deletedRows?.length) {
       toast.error(t('cannot-delete-bundle'))
       return
     }
@@ -402,6 +425,7 @@ columns.value = [
     mobile: true,
     sortable: true,
     head: true,
+    to: (elem: Element) => (elem.deleted ? null : `/app/${props.appId}/bundle/${elem.id}`),
     onClick: (elem: Element) => openOne(elem),
   },
   {
@@ -457,6 +481,7 @@ columns.value = [
       {
         icon: IconSettings,
         title: () => t('settings'),
+        to: (elem: Element) => (elem.deleted ? null : `/app/${props.appId}/bundle/${elem.id}`),
         onClick: (elem: Element) => openOne(elem),
       },
       {
@@ -470,17 +495,20 @@ columns.value = [
 ]
 
 async function reload() {
+  const request = ++overallCountRequest
+  // Only the default list counts exactly the same rows as the active total.
+  const usePageCount = !search.value && !filters.value.deleted && !filters.value['external-storage'] && !filters.value.encrypted
   isLoading.value = true
   elements.value.length = 0
   try {
-    await Promise.all([getData(), updateOverallBundlesCount()])
+    await Promise.all([getData(request, usePageCount), updateOverallBundlesCount(request, usePageCount)])
   }
   catch (error) {
     console.error(error)
   }
   finally {
-    // getData normally resets this, but guard against early failures
-    isLoading.value = false
+    if (request === overallCountRequest)
+      isLoading.value = false
   }
 }
 
@@ -555,20 +583,24 @@ async function massDelete() {
     return
   }
 
-  const { error: delAppError } = await (didCancelRes === 'normal'
+  const selectedIds = (selectedElements.value as any).map((val: Element) => val.id)
+  const { data: deletedRows, error: delAppError } = await (didCancelRes === 'normal'
     ? capgo
         .from('app_versions')
         .update({ deleted: true })
         .eq('app_id', props.appId)
-        .in('id', (selectedElements.value as any).map((val: Element) => val.id))
+        .in('id', selectedIds)
+        .select('id')
     : capgo
         .from('app_versions')
         .delete()
         .eq('app_id', props.appId)
-        .in('id', (selectedElements.value as any).map((val: Element) => val.id))
+        .in('id', selectedIds)
+        .select('id')
   )
 
-  if (delAppError) {
+  // Zero changed rows is not a success, even without an error.
+  if (delAppError || !deletedRows?.length) {
     toast.error(t('cannot-delete-bundles'))
   }
   else {
@@ -592,50 +624,103 @@ async function openOne(one: Element) {
   router.push(`/app/${props.appId}/bundle/${one.id}`)
 }
 
-async function updateOverallBundlesCount() {
+async function updateOverallBundlesCount(request: number, usePageCount: boolean) {
   try {
-    const { count } = await capgo
-      .from('app_versions')
-      .select('id', { count: 'exact', head: true })
-      .eq('app_id', props.appId)
-      .eq('deleted', false)
-      .neq('storage_provider', 'revert_to_builtin')
-    totalAllBundles.value = count ?? 0
+    const countBundles = (deleted?: boolean) => {
+      let query = capgo
+        .from('app_versions')
+        .select('id', { count: 'exact', head: true })
+        .eq('app_id', props.appId)
+        .neq('storage_provider', 'revert_to_builtin')
+      if (deleted !== undefined)
+        query = query.eq('deleted', deleted)
+      return query
+    }
+    const [active, any] = await Promise.all([usePageCount ? null : countBundles(false), countBundles()])
+    // A newer count started after this one: its answer is the current one.
+    if (request !== overallCountRequest)
+      return
+    // A failed count is unknown, not zero.
+    if (active?.error)
+      console.error(active.error)
+    if (any.error)
+      console.error(any.error)
+    if (active)
+      totalAllBundles.value = active.error ? null : active.count ?? null
+    totalAnyBundles.value = any.error ? null : any.count ?? null
   }
   catch (error) {
     console.error(error)
+    if (request === overallCountRequest) {
+      if (!usePageCount)
+        totalAllBundles.value = null
+      totalAnyBundles.value = null
+    }
   }
 }
 
+const isEmptyApp = computed(() => totalAllBundles.value === 0 && !search.value)
+// Soft-deleted bundles are only reachable through the table's "deleted" filter, so the table is
+// hidden only when one count says the app has no bundle at all, deleted or not (and that filter is off).
+const hideTable = computed(() => isEmptyApp.value && totalAnyBundles.value === 0 && !filters.value.deleted)
+
+// The child restores URL controls on mount and already debounces search input.
+// A reset or page clamp starts its own read before the page watcher runs.
+onMounted(() => {
+  watch(queryKey, (key) => {
+    if (key !== requestedKey)
+      void reload()
+  }, { immediate: true })
+})
+
+let lastAppId = props.appId
 watch(props, async () => {
+  if (props.appId !== lastAppId) {
+    // The previous app's counts must not drive this app's empty state; unknown keeps the table shown.
+    lastAppId = props.appId
+    overallCountRequest++
+    totalAllBundles.value = null
+    totalAnyBundles.value = null
+  }
   await refreshData()
 })
 </script>
 
 <template>
   <div>
+    <!-- No bundles yet: lead with this card. With nothing to list, the table under it would only repeat "nothing here" and a second Add button. -->
     <div
-      v-if="totalAllBundles !== null && totalAllBundles === 0 && !search"
-      class="p-6 mb-6 bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
+      v-if="isEmptyApp"
+      class="px-4 py-8 bg-white border md:px-8 md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
+      :class="{ 'mb-6': !hideTable }"
+      data-test="bundles-empty-state"
     >
-      <h2 class="text-xl font-semibold text-slate-900 dark:text-slate-50">
+      <h2 class="text-xl font-semibold text-slate-900 dark:text-white">
         {{ t('bundles-empty-title') }}
       </h2>
-      <p class="mt-2 max-w-2xl text-slate-600 dark:text-slate-200">
+      <p class="mt-2 max-w-2xl text-slate-600 dark:text-slate-300">
         {{ t('bundles-empty-description') }}
       </p>
-      <code class="block mt-4 w-fit max-w-full overflow-x-auto px-3 py-2 font-mono text-sm rounded-md bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-200">npx @capgo/cli@latest bundle upload</code>
-      <button type="button" class="mt-4 d-btn d-btn-primary" @click="addOne()">
-        {{ t('bundles-empty-cta') }}
-      </button>
+      <code class="block mt-4 w-fit max-w-full overflow-x-auto px-4 py-2 font-mono text-sm rounded-lg bg-slate-100 text-slate-800 dark:bg-slate-900 dark:text-slate-200">npx @capgo/cli@latest bundle upload</code>
+      <div class="flex flex-wrap items-center gap-4 mt-6">
+        <button type="button" class="d-btn d-btn-primary" @click="addOne()">
+          {{ t('bundles-empty-cta') }}
+        </button>
+        <!-- Without the table there is no Reload control; keep a quiet one for uploads made from the CLI. -->
+        <button v-if="hideTable" type="button" class="d-btn d-btn-ghost" data-test="bundles-empty-reload" @click="reload()">
+          {{ t('reload') }}
+        </button>
+      </div>
     </div>
 
-    <div class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+    <div v-if="!hideTable" class="flex overflow-hidden overflow-y-auto flex-col bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
       <DataTable
         v-model:filters="filters" v-model:columns="columns" v-model:current-page="currentPage" v-model:search="search"
+        :auto-reload="false"
         :total="total"
         :offset="offset"
         :show-add="!isMobile"
+        :add-to="`/app/${encodeURIComponent(props.appId)}/bundles/new`"
         :element-list="elements"
         filter-text="Filters"
         mass-select
@@ -644,7 +729,6 @@ watch(props, async () => {
         @select-row="selectedElementsFilter"
         @mass-delete="massDelete()"
         @add="addOne()"
-        @reload="reload()"
         @reset="refreshData()"
       />
     </div>

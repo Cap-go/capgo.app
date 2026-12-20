@@ -1,0 +1,9 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>This is the last notice for <strong>{{ event.details.org_name | default: "your Capgo organization" | escape }}</strong>. <strong>Tomorrow we delete its Capgo apps.</strong></p>
+<p>After that, the apps are removed from the console and live updates stop.</p>
+{% if event.details.app_count and event.details.app_count != 0 %}
+<p>Affected apps: <strong>{{ event.details.app_count }}</strong>{% if event.details.app_ids %} ({{ event.details.app_ids | join: ", " | escape }}){% endif %}</p>
+{% endif %}
+<p>Reactivate your plan today to stop the deletion.</p>
+<p><a href="https://console.capgo.app/settings/organization/plans/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Reactivate before deletion</a></p>
+<p>If you already restored access, ignore this email. Reply if you need help today.</p>

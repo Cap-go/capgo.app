@@ -1,0 +1,7 @@
+{% assign metric_label = 'usage' %}{% assign blocked_label = 'the actions tied to that limit' %}
+{% case event.details.metric %}{% when 'mau' %}{% assign metric_label = 'monthly active users' %}{% assign blocked_label = 'live updates for all your users and new bundle uploads' %}{% when 'build_time' %}{% assign metric_label = 'build time' %}{% assign blocked_label = 'new native builds' %}{% when 'storage' %}{% assign metric_label = 'storage' %}{% assign blocked_label = 'new bundle uploads' %}{% endcase %}
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>Your organization has used {% if event.details.threshold %}{{ event.details.threshold }}%{% else %}most{% endif %} of the {{ metric_label }} included in its {% if event.details.is_trial == 'true' %}trial{% else %}plan{% endif %}.</p>
+<p>If you reach the limit, {{ blocked_label }} will pause. To avoid the pause, choose a larger plan or add usage credits.</p>
+<p><a href="{{ event.details.plans_url | default: 'https://console.capgo.app/settings/organization/plans' }}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Review plans and usage</a></p>
+<p>Not sure which plan fits? Reply to this email and I will help.</p>

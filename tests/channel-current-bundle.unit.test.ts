@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
@@ -7,8 +8,13 @@ const mocks = vi.hoisted(() => ({
   principal: vi.fn(),
 }))
 
-const rlsClient = { kind: 'rls' }
-const adminPg = { kind: 'admin' }
+const rlsClient = mockPgClient(async (text, values) => ({
+  rows: await mocks.channelRows(text, values),
+}))
+const adminPg = mockPgClient(async (text, values) => {
+  const row = await mocks.versionRow(text, values)
+  return { rows: row ? [row] : [] }
+})
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
@@ -49,9 +55,11 @@ describe('channel current bundle endpoint', () => {
     mocks.checkPermission.mockResolvedValue(true)
     mocks.channelRows.mockResolvedValue([{ id: 42, disable_auto_update: 'version_number', version: 99 }])
     mocks.versionRow.mockResolvedValue({
-      id: 99,
+      id: 99n,
       name: '1.0.0',
       min_update_version: '0.9.0',
+      checksum: null,
+      deleted: false,
       native_packages: [{ name: '@capacitor/core', version: '6.0.0' }],
     })
   })
@@ -80,11 +88,18 @@ describe('channel current bundle endpoint', () => {
       channelId: 42,
     })
     expect(mocks.principal).toHaveBeenCalledWith('test-key')
-    expect(mocks.channelRows).toHaveBeenCalledWith(expect.stringContaining('FROM public.channels'), ['com.example.app', 'production'])
+    expect(mocks.channelRows).toHaveBeenCalledWith(expect.stringContaining('FROM public.channels'), ['com.example.app', 'production', 2])
   })
 
   it('loads the linked version on the service connection so channel.read-only keys see it', async () => {
-    mocks.versionRow.mockResolvedValue({ id: 99, name: '1.0.0', min_update_version: null, native_packages: null })
+    mocks.versionRow.mockResolvedValue({
+      id: 99n,
+      name: '1.0.0',
+      min_update_version: null,
+      checksum: null,
+      deleted: false,
+      native_packages: null,
+    })
 
     const response = await getCurrentBundle(
       createContext(),
@@ -96,7 +111,7 @@ describe('channel current bundle endpoint', () => {
     expect(body.bundle_name).toBe('1.0.0')
     expect(body.min_update_version).toBeNull()
     expect(body.native_packages).toEqual([])
-    expect(mocks.versionRow).toHaveBeenCalledWith(expect.stringContaining('FROM public.app_versions WHERE app_id = $1 AND id = $2'), ['com.example.app', 99])
+    expect(mocks.versionRow).toHaveBeenCalledWith(expect.stringMatching(/FROM public\.app_versions\s+WHERE app_id = \$1 AND id = \$2/), ['com.example.app', 99])
   })
 
   it('returns channel metadata when no bundle is linked', async () => {

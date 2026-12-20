@@ -1,5 +1,9 @@
-// Zone invariant: all SaaS custom hostnames, including manually configured ones,
-// serve the Live Updates API. Native hosts keep their existing routing branches.
+import { MAX_RULE_EXPRESSION_LENGTH } from './catalog.ts'
+import { OWNED_PLUGIN_EXPRESSION } from './owned-expression.ts'
+
+// Zone invariant: all SaaS custom hostnames serve the Live Updates API. They are
+// created and removed in the console, and this predicate routes all of them, so
+// the rule never lists a customer host. Capgo-owned hosts are owned-expression.ts.
 // Exact paths mirror the public plugin routes, including the legacy aliases and
 // manifest-size endpoint. Host normalization excludes case and DNS-root-dot
 // variants of internal targets too. Methods remain the Worker's responsibility,
@@ -15,7 +19,7 @@ export const CUSTOM_DOMAIN_PLUGIN_EXPRESSION = [
 
 // Split only unconditional OR alternatives. A branch inside AND, NOT, or a
 // quoted string must not count as coverage. Preserve the original live text.
-function unconditionalAlternatives(expression: string): string[] {
+function scanExpression(expression: string): { parts: string[], outerGroup: boolean } {
   const parts: string[] = []
   let start = 0
   let depth = 0
@@ -55,9 +59,18 @@ function unconditionalAlternatives(expression: string): string[] {
   }
   if (depth !== 0)
     throw new Error('Cannot safely parse the live plugin snippet expression')
-  if (parts.length)
-    return [...parts, expression.slice(start).trim()].flatMap(unconditionalAlternatives)
-  if (expression.startsWith('(') && firstGroupEnd === expression.length - 1)
+  if (parts.length) {
+    parts.push(expression.slice(start).trim())
+    return { parts, outerGroup: false }
+  }
+  return { parts: [expression], outerGroup: expression.startsWith('(') && firstGroupEnd === expression.length - 1 }
+}
+
+function unconditionalAlternatives(expression: string): string[] {
+  const { parts, outerGroup } = scanExpression(expression)
+  if (parts.length > 1)
+    return parts.flatMap(part => unconditionalAlternatives(part))
+  if (outerGroup)
     return unconditionalAlternatives(expression.slice(1, -1).trim())
   return [expression]
 }
@@ -68,15 +81,55 @@ function comparisonTokens(expression: string): string {
   return JSON.stringify(expression.match(/r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"|[a-z_][a-z0-9_.]*|[^\s]/gi))
 }
 
-export function includeCustomDomainRouting(expression: string): { expression: string, changed: boolean } {
-  if (!expression.trim())
-    throw new Error('Cannot safely parse the live plugin snippet expression')
-  const existing = unconditionalAlternatives(expression.trim())
-  const branch = CUSTOM_DOMAIN_PLUGIN_EXPRESSION.slice(1, -1)
-  const tokens = comparisonTokens(branch)
-  const changed = !existing.some(alternative => comparisonTokens(alternative) === tokens)
-  const updated = changed ? `(${expression}) or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}` : expression
-  if (updated.length > 4096)
-    throw new Error(`Custom-domain routing would exceed the 4096-character expression limit (current=${expression.length}, planned=${updated.length})`)
-  return { expression: updated, changed }
+function signature(expression: string): string {
+  return JSON.stringify(unconditionalAlternatives(expression.trim()).map(comparisonTokens).sort())
+}
+
+// The plugin rule is set entirely from the repository: Capgo-owned hosts, then
+// the predicate that routes every customer custom domain. Customer domains are
+// managed in the console (public.org_custom_domains) and never get their own
+// branch, so a live branch outside these two is removed on the next release.
+export const PLUGIN_ROUTING_EXPRESSION = `${OWNED_PLUGIN_EXPRESSION} or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`
+
+// A removed branch whose literals all name Capgo hosts is public and is logged
+// in full. Any other removed branch may name a customer and is only counted.
+// The whole literal must be a Capgo hostname (a leading wildcard allowed) and,
+// for URI wildcards, a dot-free path; a Capgo name inside a longer host is not.
+const CAPGO_LITERAL = /^"(?:https?:\/\/)?\*?\.?(?:[a-z0-9-]+\.)*(?:capgo\.app|capgo\.com\.cn|usecapgo\.com)\.?(?:\/[\w/*-]*)?"$/i
+
+export interface PluginRoutingPlan {
+  expression: string
+  changed: boolean
+  /** Removed live branches that may name a customer host. */
+  removedCustomer: number
+  /** Removed live branches that only name Capgo hosts. */
+  removedCapgo: string[]
+  /** The live expression could not be parsed; it is replaced as a whole. */
+  unparsed: boolean
+}
+
+export function planPluginExpression(live: string): PluginRoutingPlan {
+  const expression = PLUGIN_ROUTING_EXPRESSION
+  if (expression.length > MAX_RULE_EXPRESSION_LENGTH)
+    throw new Error(`Plugin routing expression exceeds the ${MAX_RULE_EXPRESSION_LENGTH}-character expression limit (planned=${expression.length})`)
+  let alternatives: string[]
+  try {
+    alternatives = live.trim() ? unconditionalAlternatives(live.trim()) : []
+  }
+  catch {
+    return { expression, changed: true, removedCustomer: 0, removedCapgo: [], unparsed: true }
+  }
+  const desired = new Set(unconditionalAlternatives(expression).map(comparisonTokens))
+  const removedCapgo: string[] = []
+  let removedCustomer = 0
+  for (const alternative of alternatives) {
+    if (desired.has(comparisonTokens(alternative)))
+      continue
+    const literals = alternative.match(/r#*"|"(?:[^"\\]|\\.)*"/g) ?? []
+    if (literals.length && literals.every(literal => CAPGO_LITERAL.test(literal)))
+      removedCapgo.push(alternative)
+    else
+      removedCustomer++
+  }
+  return { expression, changed: signature(live) !== signature(expression), removedCustomer, removedCapgo, unparsed: false }
 }

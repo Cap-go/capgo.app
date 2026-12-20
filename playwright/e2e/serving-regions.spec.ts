@@ -62,9 +62,11 @@ test('defaults to all update regions and saves and reloads deselection', async (
     expect((await savedBlock).ok()).toBe(true)
     await page.reload()
     await expect(controls.getByRole('status')).toHaveText('Applying your changes.')
-    await page.setViewportSize({ width: 1280, height: 1200 })
-    await controls.evaluate(element => element.scrollIntoView({ block: 'center' }))
-    await controls.screenshot({ path: '.context/serving-followup-block-pending.png' })
+    if (process.env.CAPGO_PR_SCREENSHOTS) {
+      await page.setViewportSize({ width: 1280, height: 1200 })
+      await controls.evaluate(element => element.scrollIntoView({ block: 'center' }))
+      await controls.screenshot({ path: '.context/serving-followup-block-pending.png' })
+    }
     await expect(controls.locator('input[name="serving-region-NA"]')).toBeChecked()
     await expect(controls.locator('input[name="serving-region-EU"]')).not.toBeChecked()
     await controls.locator('input[name="serving-region-NA"]').uncheck()
@@ -79,9 +81,11 @@ test('defaults to all update regions and saves and reloads deselection', async (
     expect((await savedRoute).ok()).toBe(true)
     await page.reload()
     await expect(controls.getByRole('status')).toHaveText('Up to date.')
-    await page.setViewportSize({ width: 1280, height: 1200 })
-    await controls.evaluate(element => element.scrollIntoView({ block: 'center' }))
-    await controls.screenshot({ path: '.context/serving-followup-route-pending.png' })
+    if (process.env.CAPGO_PR_SCREENSHOTS) {
+      await page.setViewportSize({ width: 1280, height: 1200 })
+      await controls.evaluate(element => element.scrollIntoView({ block: 'center' }))
+      await controls.screenshot({ path: '.context/serving-followup-route-pending.png' })
+    }
     for (const region of regions)
       await expect(controls.locator(`input[name="serving-region-${region}"]`)).toBeChecked()
     const europe = controls.getByRole('checkbox', { name: 'Europe', exact: true })

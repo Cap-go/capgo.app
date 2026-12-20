@@ -1,7 +1,7 @@
 platform('ios')
 
 app(1602316563)
-screenshots_path('./fastlane/screenshots')
+screenshots_path('./fastlane/store-assets/screenshots')
 
 skip_binary_upload(true)
 skip_metadata(true)

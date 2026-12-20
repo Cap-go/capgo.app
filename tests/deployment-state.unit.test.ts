@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 import { resolveDeployScopeFromGit } from '../scripts/deploy-scope.ts'
 import { bootstrapState, readAttemptJobs, readState, validateStateTargets, writeState } from '../scripts/deploy-state.ts'
 import { beginDeployment, completedDeploymentKeys, completeDeployment, emptyState, keysForEnvironment, pluginMatrix, stateSchema } from '../scripts/deployment-state.ts'
@@ -37,10 +38,10 @@ function repository() {
   return { root, source, git, commit, sha }
 }
 const evidence = (sha: string, tag = 'capgo-1.0.0', runId = '10', attempt = 1): Evidence => ({ sha, tag, runId, attempt })
-function ready(sha: string, environment: 'stable' | 'alpha' = 'stable'): DeploymentState {
-  const state = emptyState(environment)
-  for (const key of keysForEnvironment(environment))
-    state.entries[key] = { success: evidence(sha, environment === 'alpha' ? 'capgo-1.0.0-alpha.1' : 'capgo-1.0.0'), pending: null }
+function ready(sha: string): DeploymentState {
+  const state = emptyState('stable')
+  for (const key of keysForEnvironment('stable'))
+    state.entries[key] = { success: evidence(sha), pending: null }
   return state
 }
 function job(name: string, steps: string[], conclusion = 'success'): DeploymentJob {
@@ -52,9 +53,7 @@ function job(name: string, steps: string[], conclusion = 'success'): DeploymentJ
   }
 }
 const apiJob = () => job('deploy_api', ['Deploy CF Worker API', 'Retire removed CF Workers'])
-const supabaseJob = () => job('Build code and deploy to Supabase', ['Apply Supabase Migrations', 'Update functions'])
-const schemaJob = () => job('Reconcile production read-replica schema', ['Reconcile the Google subscriber through server-side Cloud SQL import'])
-const refreshJob = () => job('Refresh read-replica subscription', ['Refresh subscription for newly published tables'])
+const supabaseJob = () => job('Apply database migrations', ['Apply Supabase Migrations'])
 
 describe('cumulative deployment scope with real git history', () => {
   it('keeps changes from failed published tags pending on later unrelated tags', () => {
@@ -86,15 +85,13 @@ describe('cumulative deployment scope with real git history', () => {
     expect(resolveDeployScopeFromGit(head, pending, repo.git).scope.plugins).toBe(true)
   })
 
-  it('keeps stable and alpha baselines separate and GoTrue folder-only', () => {
+  it('keeps GoTrue folder-only', () => {
     const repo = repository()
     const head = repo.commit('cloudflare_workers/api/index.ts', 'api')
     expect(resolveDeployScopeFromGit(head, ready(repo.sha), repo.git).scope.gotrue).toBe(false)
-    expect(resolveDeployScopeFromGit(head, ready(head, 'alpha'), repo.git).scope.api).toBe(false)
     expect(resolveDeployScopeFromGit(head, ready(repo.sha), repo.git).scope.api).toBe(true)
     const auth = repo.commit('cloudflare_workers/gotrue/index.ts', 'auth')
     expect(resolveDeployScopeFromGit(auth, ready(head), repo.git).scope.gotrue).toBe(true)
-    expect(resolveDeployScopeFromGit(auth, ready(head, 'alpha'), repo.git).scope.gotrue).toBe(false)
   })
 
   it.each([
@@ -104,6 +101,7 @@ describe('cumulative deployment scope with real git history', () => {
     ['files', 'cloudflare_workers/files/index.ts'],
     ['plugins', 'cloudflare_workers/plugin/index.ts'],
     ['gotrue', 'cloudflare_workers/gotrue/index.ts'],
+    ['terminal', 'cloudflare_workers/terminal/index.ts'],
   ] as const)('preserves %s matching for deleted files', (target, file) => {
     const repo = repository()
     const base = repo.commit(file, 'remove this deployed source')
@@ -159,34 +157,48 @@ describe('operation evidence and attempt identity', () => {
     expect(completedDeploymentKeys([apiJob()], 'stable')).toEqual(['api'])
   })
 
-  it('requires production API retirement while accepting the alpha publish without that production-only step', () => {
+  it('requires production API retirement', () => {
     const publishOnly = job('deploy_api', ['Deploy CF Worker API'])
 
     expect(completedDeploymentKeys([publishOnly], 'stable')).toEqual([])
-    expect(completedDeploymentKeys([publishOnly], 'alpha')).toEqual(['api'])
   })
 
-  it('requires stable schema reconciliation, deployment and subscription refresh together; alpha only its applicable operations', () => {
-    expect(completedDeploymentKeys([schemaJob(), supabaseJob()], 'stable')).toEqual([])
-    const refresh = refreshJob()
-    refresh.steps[0].conclusion = 'failure'
-    expect(completedDeploymentKeys([schemaJob(), supabaseJob(), refresh], 'stable')).toEqual([])
-    expect(completedDeploymentKeys([schemaJob(), supabaseJob(), refreshJob()], 'stable')).toEqual(['supabase'])
-    expect(completedDeploymentKeys([supabaseJob()], 'alpha')).toEqual(['supabase'])
-    expect(completedDeploymentKeys([supabaseJob()], 'stable')).toEqual([])
+  it('records Supabase once the migrations succeeded', () => {
+    expect(completedDeploymentKeys([supabaseJob()], 'stable')).toEqual(['supabase'])
+    const failedMigrations = supabaseJob()
+    failedMigrations.steps[0].conclusion = 'failure'
+    expect(completedDeploymentKeys([failedMigrations], 'stable')).toEqual([])
+    expect(completedDeploymentKeys([job('Apply database migrations', [])], 'stable')).toEqual([])
+    // The job's name before the release stopped deploying Supabase Edge Functions no longer counts.
+    expect(completedDeploymentKeys([job('Build code and deploy to Supabase', ['Apply Supabase Migrations'])], 'stable')).toEqual([])
   })
 
-  it('uses nine real stable plugin destinations and one independent alpha destination', () => {
+  // The fixtures above once named a job that the workflow did not have, so production never
+  // recorded Supabase as deployed and redeployed it on every release. Pin them to the workflow.
+  it('names only jobs and steps that exist in build_and_deploy.yml', () => {
+    const source = readFileSync(new URL('../.github/workflows/build_and_deploy.yml', import.meta.url), 'utf8')
+    interface Step { name?: string, parallel?: Step[] }
+    const jobs = (parse(source) as { jobs: Record<string, { name?: string, steps?: Step[] }> }).jobs
+    const stepsByJob = new Map<string, Set<string>>()
+    for (const [key, definition] of Object.entries(jobs)) {
+      const names = new Set((definition.steps ?? []).flatMap(step => [step, ...(step.parallel ?? [])]).map(step => step.name).filter((name): name is string => !!name))
+      stepsByJob.set(definition.name ?? key, names)
+    }
+    for (const fixture of [apiJob(), supabaseJob()]) {
+      expect(stepsByJob.has(fixture.name), `${fixture.name} job`).toBe(true)
+      for (const step of fixture.steps)
+        expect(stepsByJob.get(fixture.name)?.has(step.name), `${fixture.name} / ${step.name}`).toBe(true)
+    }
+  })
+
+  it('uses nine real stable plugin destinations', () => {
     expect(pluginMatrix('stable').include.map(item => item.region)).toEqual(['eu', 'as', 'us', 'sa', 'oc', 'af', 'me', 'hk', 'jp'])
-    expect(pluginMatrix('alpha').include).toEqual([{ region: 'alpha', region_label: 'alpha', cf_target: 'plugin' }])
     expect(pluginMatrix('stable').include.find(item => item.region === 'us')?.cf_target).toBe('plugin_na')
   })
 
-  it('captures partial matrix successes and models alpha as its single actual destination', () => {
+  it('captures partial matrix successes', () => {
     const jobs = [job('Deploy CF Worker Plugin (Europe (EU))', ['Deploy CF Worker Plugin']), job('Deploy CF Worker Plugin (Asia (AS))', [])]
     expect(completedDeploymentKeys(jobs, 'stable')).toEqual(['plugins_eu'])
-    expect(completedDeploymentKeys(jobs, 'alpha')).toEqual([])
-    expect(completedDeploymentKeys([job('Deploy CF Worker Plugin (alpha)', ['Deploy CF Worker Plugin'])], 'alpha')).toEqual(['plugins_alpha'])
   })
 
   it('accepts an old-created ALL rerun resolving a newer source target without ordering by run ID', () => {
@@ -197,11 +209,13 @@ describe('operation evidence and attempt identity', () => {
     expect(completeDeployment(pending, current, ['api']).entries.api.success).toEqual(current)
   })
 
-  it('keeps refresh failures pending for subsequent tags, and rejects mismatched retargeted evidence', () => {
+  it('keeps migration failures pending for subsequent tags, and rejects mismatched retargeted evidence', () => {
     const old = '1'.repeat(40)
     const current = evidence('2'.repeat(40), 'capgo-1.2.0', '9', 2)
     const pending = beginDeployment(ready(old), current, ['supabase', 'api'], () => true)
-    const next = completeDeployment(pending, current, completedDeploymentKeys([supabaseJob(), apiJob()], 'stable'))
+    const failedMigrations = supabaseJob()
+    failedMigrations.steps[0].conclusion = 'failure'
+    const next = completeDeployment(pending, current, completedDeploymentKeys([failedMigrations, apiJob()], 'stable'))
     expect(next.entries.supabase.success?.sha).toBe(old)
     expect(next.entries.supabase.pending).toEqual(current)
     expect(next.entries.api.success).toEqual(current)
@@ -228,7 +242,6 @@ describe('durable manifest CAS in a local bare remote', () => {
     writeState(snapshot, next, repo.git)
     expect(() => writeState(snapshot, pending, repo.git)).toThrow()
     expect(readState('stable', repo.git).state.entries.files).toEqual(pending.entries.files)
-    expect(readState('alpha', repo.git).oid).toBeNull()
   })
 
   it('runs begin/completion with the resolved retry identity instead of the original event SHA', () => {
@@ -280,6 +293,7 @@ describe('durable manifest CAS in a local bare remote', () => {
   it('rejects damaged manifests, wrong environments and moved evidence tags', () => {
     expect(() => stateSchema.parse({ version: 2, environment: 'stable', entries: {} })).toThrow()
     expect(() => stateSchema.parse({ version: 1, environment: 'alpha', entries: ready('1'.repeat(40)).entries })).toThrow()
+    expect(() => stateSchema.parse({ version: 1, environment: 'stable', entries: { plugins_alpha: { success: null, pending: null } } })).toThrow()
     const repo = repository()
     expect(() => validateStateTargets(ready('a'.repeat(40)), repo.git)).toThrow('tag/SHA mismatch')
     const blob = repo.git(['hash-object', '-w', '--stdin'], 'not JSON')
@@ -321,7 +335,6 @@ describe('bounded validated historical bootstrap', () => {
     const repo = repository()
     const api: ActionsApi = () => ({ total_count: 1, workflow_runs: [historyRun(10, repo.sha, 'capgo-1.0.0', 2)] })
     expect(bootstrapState('stable', 'example/project', '11', api, repo.git).entries).toEqual({})
-    expect(bootstrapState('alpha', 'example/project', '11', () => ({ total_count: 0, workflow_runs: [] }), repo.git).entries).toEqual({})
     expect(() => bootstrapState('stable', 'example/project', '11', () => ({ workflow_runs: 'damaged' }), repo.git)).toThrow()
   })
 

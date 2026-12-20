@@ -4,9 +4,13 @@ import type { Database } from '../../utils/supabase.types.ts'
 import type { DeviceLink } from './delete.ts'
 import { syncLegacyChannelSelfOverrideForDevice } from '../../utils/channelSelfStore.ts'
 import { BRES, quickError, simpleError } from '../../utils/hono.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { isTransientDatabaseError, readPgErrorCode } from '../../utils/pg_errors.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { updateOrCreateChannelDevice } from '../../utils/supabase.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
 
 export async function post(c: Context<MiddlewareKeyVariables, any, object>, body: DeviceLink, apikey: Database['public']['Tables']['apikeys']['Row']) {
@@ -14,12 +18,21 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     throw simpleError('missing_device_id_or_app_id', 'Missing device_id or app_id', { body })
   }
 
-  if (!isValidAppId(body.app_id)) {
+  if (typeof body.device_id !== 'string' || !body.device_id.trim() || body.device_id.includes('\0')) {
+    throw simpleError('invalid_device_id', 'Invalid device_id')
+  }
+  const normalizedDeviceId = body.device_id.trim().toLowerCase()
+
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
 
   if ((body as any).version_id) {
     throw simpleError('invalid_version_id', 'Cannot set version to device, use channel instead')
+  }
+
+  if (body.channel !== undefined && body.channel !== null && (typeof body.channel !== 'string' || body.channel.includes('\0'))) {
+    throw simpleError('invalid_channel', 'Invalid channel')
   }
 
   const effectiveApikey = apikey.key ?? (c.get('capgkey') as string)
@@ -31,18 +44,23 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     let dataChannel: { id: number, public: boolean, owner_org: string } | null = null
     let dbError: unknown = null
     try {
-      const rows = await withRlsContext(c, principal, client => queryJson<{ id: number, public: boolean, owner_org: string }>(
-        client,
-        'SELECT id, public, owner_org FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-        [body.app_id, body.channel],
-      ))
-      dataChannel = rows.length === 1 ? rows[0] : null
+      const row = await withRlsContext(c, principal, async client => atMostOne(await channelsRef.extend(
+        where`${channelsRef.$app_id} = ${body.app_id}`,
+        where`${channelsRef.$name} = ${body.channel!}`,
+        limit(2),
+      ).run(client)))
+      dataChannel = row
+        ? { id: Number(row.id), public: row.public, owner_org: row.owner_org }
+        : null
     }
     catch (error) {
       dbError = error
     }
+    if (dbError && isTransientDatabaseError(dbError)) {
+      throw quickError(500, 'channel_lookup_error', 'Error loading channel', {}, dbError)
+    }
     if (dbError || !dataChannel) {
-      throw quickError(404, 'channel_not_found', 'Cannot find channel', { dbError })
+      throw quickError(404, 'channel_not_found', 'Cannot find channel')
     }
 
     if (!(await checkPermission(c, 'channel.manage_forced_devices', { appId: body.app_id, channelId: dataChannel.id }))) {
@@ -52,19 +70,27 @@ export async function post(c: Context<MiddlewareKeyVariables, any, object>, body
     if (dataChannel.public) {
       throw simpleError('public_channel_override', 'Cannot set channel override for public channel')
     }
-    const { error: channelDeviceError } = await updateOrCreateChannelDevice(c, {
-      device_id: body.device_id,
+    const { error: channelDeviceError, hasLegacyConflict } = await updateOrCreateChannelDevice(c, {
+      device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
       app_id: body.app_id,
       owner_org: dataChannel.owner_org,
       // Public API override: never expires (only /channel_self rows are self-set).
       is_self_set: false,
-    })
+    }, { principal, rawDeviceId: body.device_id })
     if (channelDeviceError) {
-      throw quickError(500, 'channel_device_error', 'Error setting channel override', { channelDeviceError })
+      if (readPgErrorCode(channelDeviceError) === '23503')
+        throw quickError(404, 'channel_not_found', 'Cannot find channel')
+      throw quickError(500, 'channel_device_error', 'Error setting channel override', {}, channelDeviceError)
+    }
+    if (hasLegacyConflict) {
+      throw quickError(403, 'cannot_access_channel', 'You can\'t manage forced devices for the device\'s existing channel', {
+        app_id: body.app_id,
+        channel: body.channel,
+      })
     }
     if (!(await syncLegacyChannelSelfOverrideForDevice(c, principal, {
-      device_id: body.device_id,
+      device_id: normalizedDeviceId,
       channel_id: dataChannel.id,
       app_id: body.app_id,
     }))) {

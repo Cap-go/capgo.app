@@ -1,4 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_1 = '11111111-1111-4111-8111-111111111111'
+const ORG_NEW = '22222222-2222-4222-8222-222222222222'
+const ORG_OLD = '33333333-3333-4333-8333-333333333333'
+const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const ORG_C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
 const appExists = { value: false }
 const claimOverride: { value: string | null } = { value: null }
@@ -10,6 +18,8 @@ async function defaultPgQuery(sql: string, _params?: unknown[]) {
     const done = (_params as unknown[])[3] as boolean
     return { rows: [{ msg_id: done || appExists.value ? null : '42' }], rowCount: 1 }
   }
+  if (sql.includes('record_app_deletion_once') || sql.includes('replace_app_storage_hourly'))
+    return { rows: [{ ok: null }], rowCount: 1 }
   return { rows: [], rowCount: 0 }
 }
 const pgQuery = vi.fn(defaultPgQuery)
@@ -52,10 +62,14 @@ function foldStorageEvents(events: StorageEventRow[]) {
   return [...lifetimes.values()]
 }
 
+// Statements the code ran through withPgTransaction (cleanup claims write, so
+// they must not be bare SELECT statements Hyperdrive could answer from its cache).
+const transactionalSql: string[] = []
+
 async function queryThroughMock(sql: string, params?: unknown[]) {
   const result = await pgQuery(sql, params)
   // Test-specific mocks only describe storage reads; the cleanup claim keeps its default answer.
-  if (result.rows.length === 0 && (sql.includes('begin_app_storage_cleanup_pass') || sql.includes('finish_app_storage_cleanup_pass')))
+  if (result.rows.length === 0 && (sql.includes('begin_app_storage_cleanup_pass') || sql.includes('finish_app_storage_cleanup_pass') || sql.includes('record_app_deletion_once') || sql.includes('replace_app_storage_hourly')))
     return defaultPgQuery(sql, params)
   if (sql.includes('FROM public.version_meta vm') && result.rows.some(row => 'timestamp' in (row as object)))
     return { rows: foldStorageEvents(result.rows as unknown as StorageEventRow[]), rowCount: result.rowCount }
@@ -63,19 +77,14 @@ async function queryThroughMock(sql: string, params?: unknown[]) {
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: queryThroughMock })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => queryThroughMock(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
-}))
-
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
-  supabaseAdmin: () => ({
-    storage: {
-      from: () => ({
-        list: async () => ({ data: [] }),
-        remove: async () => ({ error: null }),
-      }),
-    },
-  }),
+  // Runs the body on the mocked client (tests see the same queries) and
+  // records which statements ran inside a transaction.
+  withPgTransaction: async (_pg: any, run: (client: any) => unknown) => run(mockPgClient((sql, params) => {
+    transactionalSql.push(sql)
+    return queryThroughMock(sql, params ? [...params] : [])
+  })),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
@@ -108,7 +117,7 @@ const { app, MAX_STORAGE_CLEANUP_PASSES, STORAGE_CLEANUP_BUDGET_MS, STORAGE_CLEA
 
 const record = {
   app_id: 'com.test.delete',
-  owner_org: 'org-1',
+  owner_org: ORG_1,
   created_at: '2026-01-01T00:00:00.000Z',
   transfer_history: [],
 }
@@ -153,7 +162,7 @@ describe('on_app_delete trigger', () => {
     const inserts = statements.filter(sql => sql.includes('record_app_deletion_once'))
     expect(inserts).toHaveLength(1)
     expect(pgQuery.mock.calls.find(([sql]) => sql.includes('record_app_deletion_once'))?.[1])
-      .toEqual(['com.test.delete', 'org-1', '2026-01-01T00:00:00.000Z', '[]'])
+      .toEqual(['com.test.delete', ORG_1, '2026-01-01T00:00:00.000Z', '[]'])
     expect(cleanupStarted).toHaveBeenCalledOnce()
     // Storage hours are finalized first (a retry must not find the pass claimed), then the pass is
     // claimed, deleted_apps is recorded, and the rows are cleaned up.
@@ -161,10 +170,13 @@ describe('on_app_delete trigger', () => {
     expect(claimIndex).toBeGreaterThan(0)
     expect(statements.slice(0, claimIndex).some(sql => sql.includes('version_meta'))).toBe(true)
     expect(statements.slice(0, claimIndex).every(sql => !sql.startsWith('DELETE FROM public.') && !sql.includes('record_app_deletion_once'))).toBe(true)
-    expect(pgQuery.mock.calls[claimIndex][1]).toEqual(['com.test.delete', 'org-1', 0, STORAGE_CLEANUP_LEASE_SECONDS, JSON.stringify(record)])
+    expect(pgQuery.mock.calls[claimIndex][1]).toEqual(['com.test.delete', ORG_1, 0, STORAGE_CLEANUP_LEASE_SECONDS, JSON.stringify(record)])
     expect(statements.indexOf(inserts[0])).toBe(claimIndex + 1)
     expect(statements.filter(sql => sql.startsWith('DELETE FROM public.'))).toHaveLength(9)
     expect(statements).toContain('DELETE FROM public.app_versions WHERE app_id = $1')
+    // Both storage cleanup calls write: each runs inside a transaction.
+    expect(transactionalSql.some(sql => sql.includes('begin_app_storage_cleanup_pass'))).toBe(true)
+    expect(transactionalSql.some(sql => sql.includes('finish_app_storage_cleanup_pass'))).toBe(true)
   })
 
   it('bounds the storage pass with a deadline and does not requeue a finished prefix', async () => {
@@ -174,12 +186,12 @@ describe('on_app_delete trigger', () => {
     expect(response.status).toBe(200)
     expect(deleteObjectsWithPrefix).toHaveBeenCalledOnce()
     const [, prefix, options] = deleteObjectsWithPrefix.mock.calls[0] as [unknown, string, { deadline: number }]
-    expect(prefix).toBe('orgs/org-1/apps/com.test.delete/')
+    expect(prefix).toBe(`orgs/${ORG_1}/apps/com.test.delete/`)
     expect(options.deadline).toBeGreaterThanOrEqual(before + STORAGE_CLEANUP_BUDGET_MS)
     expect(options.deadline).toBeLessThanOrEqual(Date.now() + STORAGE_CLEANUP_BUDGET_MS)
-    expect(removeImageFolder).toHaveBeenCalledWith(expect.anything(), 'org/org-1/com.test.delete', { deadline: options.deadline })
+    expect(removeImageFolder).toHaveBeenCalledWith(expect.anything(), `org/${ORG_1}/com.test.delete`, { deadline: options.deadline })
     // An empty prefix clears the cleanup state instead of queueing a pass.
-    expect(finishCalls().map(([, params]) => params)).toEqual([['com.test.delete', 'org-1', 0, true, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS]])
+    expect(finishCalls().map(([, params]) => params)).toEqual([['com.test.delete', ORG_1, 0, true, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS]])
   })
 
   it('requeues a delayed follow-up pass when the deadline leaves objects behind', async () => {
@@ -189,7 +201,7 @@ describe('on_app_delete trigger', () => {
 
     expect(response.status).toBe(200)
     expect(requeueCalls().map(([, params]) => params)).toEqual([
-      ['com.test.delete', 'org-1', 0, false, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS],
+      ['com.test.delete', ORG_1, 0, false, STORAGE_CLEANUP_REQUEUE_DELAY_SECONDS, STORAGE_CLEANUP_LEASE_SECONDS],
     ])
   })
 
@@ -322,7 +334,7 @@ describe('on_app_delete trigger', () => {
           occurred_at: '2026-01-10T06:00:00.000Z',
           record: {
             app_id: 'com.test.delete',
-            owner_org: 'org-1',
+            owner_org: ORG_1,
             created_at: '2026-01-01T00:00:00.000Z',
             transfer_history: [],
           },
@@ -334,7 +346,7 @@ describe('on_app_delete trigger', () => {
       // The app row is gone, so the deletion finalizer skips the current-owner check.
       expect(replace?.[1]?.[8]).toBe(false)
       // The segment is when the owner got the app (its creation here).
-      expect(replace?.[1]?.slice(0, 6)).toEqual(['com.test.delete', 'org-1', '2026-01-01', '2026-02-01', '2026-02-01', '2026-01-01T00:00:00.000Z'])
+      expect(replace?.[1]?.slice(0, 6)).toEqual(['com.test.delete', ORG_1, '2026-01-01', '2026-02-01', '2026-02-01', '2026-01-01T00:00:00.000Z'])
       // 100 bytes for the 6 hours between the upload and the deletion, not up to the handler's
       // clock (12:00): the queue delay is not billed.
       expect(JSON.parse(replace?.[1]?.[6] as string)).toEqual([{ cycle_start: '2026-01-01', date: '2026-01-10', storage_byte_hours: 600 }])
@@ -373,7 +385,7 @@ describe('on_app_delete trigger', () => {
           occurred_at: '2026-01-10T06:00:00.000Z',
           record: {
             app_id: 'com.test.delete',
-            owner_org: 'org-1',
+            owner_org: ORG_1,
             created_at: '2026-01-01T00:00:00.000Z',
             transfer_history: [],
           },
@@ -396,13 +408,13 @@ describe('on_app_delete trigger', () => {
     vi.setSystemTime(new Date('2026-02-01T12:00:00.000Z'))
     try {
       pgQuery.mockImplementation(async (sql: string, params?: unknown[]) => {
-        if (sql.includes('FROM public.version_meta'))
+        if (sql.includes('FROM public.version_meta vm'))
           return { rows: [
             { timestamp: '2026-01-31T00:00:00.000Z', version_id: 1, size: 100 },
             { timestamp: '2026-02-01T06:00:00.000Z', version_id: 1, size: -100 },
           ], rowCount: 2 } as any
         if (sql.includes('billing_cycle_for_anchor')) {
-          const before = new Date(String(params?.[1])).getTime()
+          const before = new Date(String(params?.[0])).getTime()
           return before <= Date.parse('2026-02-01T00:00:00.000Z')
             ? { rows: [{ cycle_start: '2026-01-01T00:00:00.000Z', cycle_end: '2026-02-01T00:00:00.000Z' }], rowCount: 1 } as any
             : { rows: [{ cycle_start: '2026-02-01T00:00:00.000Z', cycle_end: '2026-03-01T00:00:00.000Z' }], rowCount: 1 } as any
@@ -417,7 +429,7 @@ describe('on_app_delete trigger', () => {
           type: 'DELETE',
           table: 'apps',
           occurred_at: '2026-02-01T06:00:00.000Z',
-          record: { app_id: 'com.test.delete', owner_org: 'org-1', created_at: '2026-01-01T00:00:00.000Z', transfer_history: [] },
+          record: { app_id: 'com.test.delete', owner_org: ORG_1, created_at: '2026-01-01T00:00:00.000Z', transfer_history: [] },
         }),
       })
 
@@ -469,9 +481,9 @@ describe('on_app_delete trigger', () => {
           occurred_at: '2026-01-10T12:00:00.000Z',
           record: {
             app_id: 'com.test.delete',
-            owner_org: 'org-new',
+            owner_org: ORG_NEW,
             created_at: '2026-01-01T00:00:00.000Z',
-            transfer_history: [{ transferred_at: '2026-01-10T06:00:00.000Z', transferred_from: 'org-old', transferred_to: 'org-new' }],
+            transfer_history: [{ transferred_at: '2026-01-10T06:00:00.000Z', transferred_from: ORG_OLD, transferred_to: ORG_NEW }],
           },
         }),
       })
@@ -482,9 +494,9 @@ describe('on_app_delete trigger', () => {
         .map(([, params]) => [params?.[1], params?.[5], JSON.parse(params?.[6] as string)])
       expect(replaced).toEqual([
         // The new owner, from the transfer to the deletion: 6 hours.
-        ['org-new', '2026-01-10T06:00:00.000Z', [{ cycle_start: '2026-01-01', date: '2026-01-10', storage_byte_hours: 600 }]],
+        [ORG_NEW, '2026-01-10T06:00:00.000Z', [{ cycle_start: '2026-01-01', date: '2026-01-10', storage_byte_hours: 600 }]],
         // The former owner, up to the transfer: 6 hours.
-        ['org-old', '2026-01-01T00:00:00.000Z', [{ cycle_start: '2026-01-01', date: '2026-01-10', storage_byte_hours: 600 }]],
+        [ORG_OLD, '2026-01-01T00:00:00.000Z', [{ cycle_start: '2026-01-01', date: '2026-01-10', storage_byte_hours: 600 }]],
       ])
     }
     finally {
@@ -506,7 +518,7 @@ describe('on_app_delete trigger', () => {
           return { rows, rowCount: rows.length } as any
         }
         if (sql.includes('billing_cycle_for_anchor')) {
-          const before = Date.parse(String(params?.[1]))
+          const before = Date.parse(String(params?.[0]))
           return before <= Date.parse('2026-02-01T00:00:00.000Z')
             ? { rows: [{ cycle_start: '2026-01-01T00:00:00.000Z', cycle_end: '2026-02-01T00:00:00.000Z' }], rowCount: 1 } as any
             : { rows: [{ cycle_start: '2026-02-01T00:00:00.000Z', cycle_end: '2026-03-01T00:00:00.000Z' }], rowCount: 1 } as any
@@ -523,9 +535,9 @@ describe('on_app_delete trigger', () => {
           occurred_at: '2026-02-01T12:00:00.000Z',
           record: {
             app_id: 'com.test.delete',
-            owner_org: 'org-new',
+            owner_org: ORG_NEW,
             created_at: '2026-01-01T00:00:00.000Z',
-            transfer_history: [{ transferred_at: '2026-02-01T06:00:00.000Z', transferred_from: 'org-old', transferred_to: 'org-new' }],
+            transfer_history: [{ transferred_at: '2026-02-01T06:00:00.000Z', transferred_from: ORG_OLD, transferred_to: ORG_NEW }],
           },
         }),
       })
@@ -536,11 +548,11 @@ describe('on_app_delete trigger', () => {
         .map(([, params]) => [params?.[1], params?.[2], JSON.parse(params?.[6] as string).reduce((sum: number, row: { storage_byte_hours: number }) => sum + row.storage_byte_hours, 0)])
       expect(replaced).toEqual(expect.arrayContaining([
         // The former owner's January cycle up to its end: Jan 31, 24 hours.
-        ['org-old', '2026-01-01', 2400],
+        [ORG_OLD, '2026-01-01', 2400],
         // The former owner's February cycle up to the transfer: 6 hours.
-        ['org-old', '2026-02-01', 600],
+        [ORG_OLD, '2026-02-01', 600],
         // The new owner, from the transfer to the deletion: 6 hours.
-        ['org-new', '2026-02-01', 600],
+        [ORG_NEW, '2026-02-01', 600],
       ]))
     }
     finally {
@@ -580,16 +592,16 @@ describe('on_app_delete trigger', () => {
           occurred_at: '2026-01-30T00:00:00.000Z',
           record: {
             app_id: 'com.test.delete',
-            owner_org: 'org-new',
+            owner_org: ORG_NEW,
             created_at: '2026-01-01T00:00:00.000Z',
-            transfer_history: [{ transferred_at: '2026-01-01T12:00:00.000Z', transferred_from: 'org-old', transferred_to: 'org-new' }],
+            transfer_history: [{ transferred_at: '2026-01-01T12:00:00.000Z', transferred_from: ORG_OLD, transferred_to: ORG_NEW }],
           },
         }),
       })
 
       expect(response.status).toBe(200)
       const former = pgQuery.mock.calls
-        .filter(([sql, params]) => sql.includes('replace_app_storage_hourly') && params?.[1] === 'org-old')
+        .filter(([sql, params]) => sql.includes('replace_app_storage_hourly') && params?.[1] === ORG_OLD)
         .map(([, params]) => JSON.parse(params?.[6] as string))
       // 29 days after the transfer: still finalized once (12 hours), never again afterwards.
       expect(former).toEqual(expectFormer ? [[{ cycle_start: '2026-01-01', date: '2026-01-01', storage_byte_hours: 1200 }]] : [])
@@ -613,13 +625,13 @@ describe('on_app_delete trigger', () => {
           return { rows, rowCount: rows.length } as any
         }
         if (sql.includes('billing_cycle_for_anchor')) {
-          const before = Date.parse(String(params?.[1]))
+          const before = Date.parse(String(params?.[0]))
           return before <= Date.parse('2026-02-01T00:00:00.000Z')
             ? { rows: [{ cycle_start: '2026-01-01T00:00:00.000Z', cycle_end: '2026-02-01T00:00:00.000Z' }], rowCount: 1 } as any
             : { rows: [{ cycle_start: '2026-02-01T00:00:00.000Z', cycle_end: '2026-03-01T00:00:00.000Z' }], rowCount: 1 } as any
         }
         // The former owner's January cycle cannot be written.
-        if (sql.includes('replace_app_storage_hourly') && params?.[1] === 'org-old' && params?.[2] === '2026-01-01')
+        if (sql.includes('replace_app_storage_hourly') && params?.[1] === ORG_OLD && params?.[2] === '2026-01-01')
           throw new Error('connection reset')
         return { rows: [], rowCount: 0 }
       })
@@ -633,9 +645,9 @@ describe('on_app_delete trigger', () => {
           occurred_at: '2026-02-01T12:00:00.000Z',
           record: {
             app_id: 'com.test.delete',
-            owner_org: 'org-new',
+            owner_org: ORG_NEW,
             created_at: '2026-01-01T00:00:00.000Z',
-            transfer_history: [{ transferred_at: '2026-02-01T06:00:00.000Z', transferred_from: 'org-old', transferred_to: 'org-new' }],
+            transfer_history: [{ transferred_at: '2026-02-01T06:00:00.000Z', transferred_from: ORG_OLD, transferred_to: ORG_NEW }],
           },
         }),
       })
@@ -643,7 +655,7 @@ describe('on_app_delete trigger', () => {
       // The job fails for a retry, and the former owner's February cycle (whose watermark marks the
       // finalization done) was not written before the January one succeeded.
       expect(response.status).toBeGreaterThanOrEqual(500)
-      const formerFebruary = pgQuery.mock.calls.filter(([sql, params]) => sql.includes('replace_app_storage_hourly') && params?.[1] === 'org-old' && params?.[2] === '2026-02-01')
+      const formerFebruary = pgQuery.mock.calls.filter(([sql, params]) => sql.includes('replace_app_storage_hourly') && params?.[1] === ORG_OLD && params?.[2] === '2026-02-01')
       expect(formerFebruary).toHaveLength(0)
     }
     finally {
@@ -666,7 +678,7 @@ describe('on_app_delete trigger', () => {
       }
       if (sql.includes('billing_cycle_for_anchor')) {
         // Calendar months.
-        const before = new Date(Date.parse(String(params?.[1])) - 1000)
+        const before = new Date(Date.parse(String(params?.[0])) - 1000)
         const start = new Date(Date.UTC(before.getUTCFullYear(), before.getUTCMonth(), 1))
         const end = new Date(Date.UTC(before.getUTCFullYear(), before.getUTCMonth() + 1, 1))
         return { rows: [{ cycle_start: start.toISOString(), cycle_end: end.toISOString() }], rowCount: 1 } as any
@@ -694,21 +706,21 @@ describe('on_app_delete trigger', () => {
       mockMonthlyCycles([{ timestamp: '2026-01-31T00:00:00.000Z', version_id: 1, size: 100 }])
       const replaced = await deleteApp({
         app_id: 'com.test.delete',
-        owner_org: 'org-c',
+        owner_org: ORG_C,
         created_at: '2026-01-01T00:00:00.000Z',
         transfer_history: [
-          { transferred_at: '2026-02-01T00:00:00.000Z', transferred_from: 'org-a', transferred_to: 'org-b' },
-          { transferred_at: '2026-03-01T00:00:00.000Z', transferred_from: 'org-b', transferred_to: 'org-c' },
+          { transferred_at: '2026-02-01T00:00:00.000Z', transferred_from: ORG_A, transferred_to: ORG_B },
+          { transferred_at: '2026-03-01T00:00:00.000Z', transferred_from: ORG_B, transferred_to: ORG_C },
         ],
       }, '2026-03-10T00:00:00.000Z')
 
       expect(replaced).toEqual(expect.arrayContaining([
         // org-a, January 31st up to its transfer.
-        ['org-a', '2026-01-01', 2400],
+        [ORG_A, '2026-01-01', 2400],
         // org-b, all of February up to its transfer.
-        ['org-b', '2026-02-01', 100 * 28 * 24],
+        [ORG_B, '2026-02-01', 100 * 28 * 24],
         // org-c, March 1st to the deletion.
-        ['org-c', '2026-03-01', 100 * 9 * 24],
+        [ORG_C, '2026-03-01', 100 * 9 * 24],
       ]))
     }
     finally {
@@ -720,7 +732,7 @@ describe('on_app_delete trigger', () => {
 
   it.each([
     ['not finalized yet', {}, true],
-    ['finalized by a refresh after the rollover', { 'org-1|2026-01-01': '2026-02-01T02:00:00.000Z' }, false],
+    ['finalized by a refresh after the rollover', { [`${ORG_1}|2026-01-01`]: '2026-02-01T02:00:00.000Z' }, false],
   ] as const)('finalizes the previous cycle long after the rollover when %s', async (_label, refreshedAt, expectJanuary) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-02-21T00:00:00.000Z'))
@@ -728,14 +740,14 @@ describe('on_app_delete trigger', () => {
       mockMonthlyCycles([{ timestamp: '2026-01-31T00:00:00.000Z', version_id: 1, size: 100 }], refreshedAt)
       const replaced = await deleteApp({
         app_id: 'com.test.delete',
-        owner_org: 'org-1',
+        owner_org: ORG_1,
         created_at: '2026-01-01T00:00:00.000Z',
         transfer_history: [],
       }, '2026-02-20T00:00:00.000Z')
 
-      const january = replaced.filter(([org, cycle]) => org === 'org-1' && cycle === '2026-01-01')
+      const january = replaced.filter(([org, cycle]) => org === ORG_1 && cycle === '2026-01-01')
       // 20 days after the rollover, January 31st is still recorded once.
-      expect(january).toEqual(expectJanuary ? [['org-1', '2026-01-01', 2400]] : [])
+      expect(january).toEqual(expectJanuary ? [[ORG_1, '2026-01-01', 2400]] : [])
     }
     finally {
       pgQuery.mockReset()
@@ -751,17 +763,17 @@ describe('on_app_delete trigger', () => {
       mockMonthlyCycles([{ timestamp: '2026-01-31T00:00:00.000Z', version_id: 1, size: 100 }])
       const replaced = await deleteApp({
         app_id: 'com.test.delete',
-        owner_org: 'org-1',
+        owner_org: ORG_1,
         created_at: '2026-01-01T00:00:00.000Z',
         transfer_history: [],
       }, '2026-03-01T01:00:00.000Z')
 
       expect(replaced).toEqual(expect.arrayContaining([
-        ['org-1', '2026-03-01', 100],
+        [ORG_1, '2026-03-01', 100],
         // February, the previous cycle.
-        ['org-1', '2026-02-01', 100 * 28 * 24],
+        [ORG_1, '2026-02-01', 100 * 28 * 24],
         // January too: the last refresh before the gap never recorded January 31st.
-        ['org-1', '2026-01-01', 2400],
+        [ORG_1, '2026-01-01', 2400],
       ]))
     }
     finally {
@@ -776,16 +788,16 @@ describe('on_app_delete trigger', () => {
     vi.setSystemTime(new Date('2026-03-02T00:00:00.000Z'))
     try {
       // February was finalized by the failed attempt; January was not.
-      mockMonthlyCycles([{ timestamp: '2026-01-31T00:00:00.000Z', version_id: 1, size: 100 }], { 'org-1|2026-02-01': '2026-03-01T00:00:00.000Z' })
+      mockMonthlyCycles([{ timestamp: '2026-01-31T00:00:00.000Z', version_id: 1, size: 100 }], { [`${ORG_1}|2026-02-01`]: '2026-03-01T00:00:00.000Z' })
       const replaced = await deleteApp({
         app_id: 'com.test.delete',
-        owner_org: 'org-1',
+        owner_org: ORG_1,
         created_at: '2026-01-01T00:00:00.000Z',
         transfer_history: [],
       }, '2026-03-01T01:00:00.000Z')
 
       expect(replaced.filter(([, cycle]) => cycle === '2026-02-01')).toEqual([])
-      expect(replaced).toEqual(expect.arrayContaining([['org-1', '2026-01-01', 2400]]))
+      expect(replaced).toEqual(expect.arrayContaining([[ORG_1, '2026-01-01', 2400]]))
     }
     finally {
       pgQuery.mockReset()

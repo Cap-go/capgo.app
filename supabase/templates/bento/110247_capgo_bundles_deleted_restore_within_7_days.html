@@ -1,0 +1,9 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>We deleted the Capgo bundles for <strong>{{ event.details.org_name | default: "your Capgo organization" | escape }}</strong> today, because the organization stayed unpaid or canceled past the retention window.</p>
+<p><strong>You can still restore these bundles for 7 days.</strong> After that, they cannot be restored. Your apps are still there for now.</p>
+<p>To restore them, reactivate your plan, then reply to this email or contact support within 7 days.</p>
+{% if event.details.app_count and event.details.app_count != 0 %}
+<p>Affected apps: <strong>{{ event.details.app_count }}</strong>{% if event.details.app_ids %} ({{ event.details.app_ids | join: ", " | escape }}){% endif %}</p>
+{% endif %}
+<p><a href="https://console.capgo.app/settings/organization/plans/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Reactivate to restore bundles</a></p>
+<p>Already reactivated? Reply to this email and we will help you restore them.</p>

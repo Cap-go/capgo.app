@@ -1,9 +1,14 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
+import type { ssoProvidersRef } from '../../utils/shared_queries/identity.generated.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { getEnv } from '../../utils/utils.ts'
+import {
+  deleteEmailIdentityAndClearPassword,
+  listOrgPrelinkCandidates,
+} from '../auth_queries.generated.ts'
+import { ssoProviderById } from '../identity_queries.ts'
 
 export interface PrelinkUsersRequest {
   provider_id: string
@@ -11,11 +16,7 @@ export interface PrelinkUsersRequest {
   domain: string
 }
 
-interface PrelinkCandidate {
-  user_id: string
-  email: string | null
-  email_identity_id: string
-}
+type PrelinkCandidate = listOrgPrelinkCandidates.Row
 
 export const PUBLIC_EMAIL_DOMAINS = new Set([
   'gmail.com',
@@ -59,50 +60,12 @@ function maskEmail(email: string | undefined | null): string | undefined {
 }
 
 /**
- * Remove a specific identity from a user via the GoTrue admin REST API.
- * The Supabase JS SDK GoTrueAdminApi does not expose identity deletion,
- * so we call the endpoint directly with the service role key.
+ * Remove a user's email identity and clear their password hash, so password
+ * sign-in stops working. GoTrue has no admin route to delete one identity
+ * (only the user-level unlink, which needs the user's own session), so this
+ * writes the auth tables directly.
  */
-async function adminDeleteIdentity(c: Context<MiddlewareKeyVariables>, userId: string, identityId: string): Promise<{ error: string | null }> {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  const serviceRoleKey = getEnv(c, 'SUPABASE_SERVICE_ROLE_KEY')
-  const url = `${supabaseUrl}/auth/v1/admin/users/${userId}/identities/${identityId}`
-
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 5000)
-
-  try {
-    const res = await fetch(url, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${serviceRoleKey}`,
-        apikey: serviceRoleKey,
-      },
-      signal: controller.signal,
-    })
-
-    if (!res.ok) {
-      if (res.status === 404) {
-        return fallbackDeleteEmailIdentity(c, userId, identityId)
-      }
-      const body = await res.text().catch(() => 'unknown')
-      return { error: `HTTP ${res.status}: ${body}` }
-    }
-
-    return { error: null }
-  }
-  catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      return { error: 'Request timed out after 5s' }
-    }
-    return { error: err instanceof Error ? err.message : String(err) }
-  }
-  finally {
-    clearTimeout(timeout)
-  }
-}
-
-async function fallbackDeleteEmailIdentity(
+async function deleteEmailIdentity(
   c: Context<MiddlewareKeyVariables>,
   userId: string,
   identityId: string,
@@ -110,34 +73,13 @@ async function fallbackDeleteEmailIdentity(
   const pgClient = await getPgClient(c)
 
   try {
-    // Local/self-hosted Supabase builds can lack the GoTrue admin identity-delete
-    // route. Mirror the intended effect by removing the email identity and clearing
-    // the password hash so password auth no longer works.
-    const result = await pgClient.query<{ deleted_identity_id: string }>(
-      `
-        with deleted_identity as (
-          delete from auth.identities
-          where id = $1
-            and user_id = $2
-            and provider = 'email'
-          returning user_id, id as deleted_identity_id
-        ),
-        updated_user as (
-          update auth.users
-          set encrypted_password = null,
-              updated_at = now()
-          where id in (select user_id from deleted_identity)
-          returning id
-        )
-        select deleted_identity_id
-        from deleted_identity
-        where exists (select 1 from updated_user)
-      `,
-      [identityId, userId],
-    )
+    const rows = await deleteEmailIdentityAndClearPassword.run(pgClient, {
+      identityId,
+      userId,
+    })
 
-    if ((result.rowCount ?? 0) === 0) {
-      return { error: 'Fallback identity unlink did not modify any rows' }
+    if (rows.length === 0) {
+      return { error: 'Identity unlink did not modify any rows' }
     }
 
     return { error: null }
@@ -158,27 +100,7 @@ async function getOrgPrelinkCandidates(
   const pgClient = await getPgClient(c)
 
   try {
-    const result = await pgClient.query<PrelinkCandidate>(
-      `
-        select distinct on (ou.user_id)
-          ou.user_id,
-          au.email,
-          ai.id as email_identity_id
-        from public.org_users ou
-        inner join auth.users au
-          on au.id = ou.user_id
-        inner join auth.identities ai
-          on ai.user_id = au.id
-         and ai.provider = 'email'
-        where ou.org_id = $1
-          and au.email is not null
-          and lower(split_part(au.email, '@', 2)) = $2
-        order by ou.user_id, ai.created_at desc nulls last, ai.id
-      `,
-      [orgId, domain],
-    )
-
-    return result.rows
+    return await listOrgPrelinkCandidates.run(pgClient, { orgId, domain })
   }
   finally {
     await closeClient(c, pgClient)
@@ -203,15 +125,11 @@ export async function runPrelinkUsers(
     quickError(400, 'public_domain_blocked', 'Cannot prelink users on public email domains')
   }
 
-  let providerCheck: { id: string, org_id: string, domain: string | null, status: string } | undefined
+  let providerCheck: ssoProvidersRef.Row | null = null
   let providerCheckError: unknown = null
   const pgClient = await getPgClient(c)
   try {
-    const result = await pgClient.query<{ id: string, org_id: string, domain: string | null, status: string }>(
-      'SELECT id, org_id, domain, status FROM public.sso_providers WHERE id = $1',
-      [provider_id],
-    )
-    providerCheck = result.rows[0]
+    providerCheck = (await ssoProviderById(provider_id).run(pgClient))[0] ?? null
   }
   catch (error) {
     providerCheckError = error
@@ -247,7 +165,12 @@ export async function runPrelinkUsers(
 
   for (const candidate of candidates) {
     try {
-      const { error: deleteError } = await adminDeleteIdentity(
+      if (!candidate.email_identity_id) {
+        cloudlogErr({ requestId, message: 'Failed to unlink password identity', userId: candidate.user_id, error: 'Missing email identity id' })
+        errorCount++
+        continue
+      }
+      const { error: deleteError } = await deleteEmailIdentity(
         c,
         candidate.user_id,
         candidate.email_identity_id,

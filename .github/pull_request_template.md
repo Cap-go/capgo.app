@@ -9,9 +9,10 @@
 
 ## Screenshots
 
-<!-- Include screenshots/videos (if any) of how the PR works -->
+<!-- Publish screenshots, videos, diagrams, perf logs and plots as a pull request artifact (`gh pr-artifact publish <pr-url> --name <name> ...`, see AGENTS.md) and add one line per artifact here: `Evidence: see Artifacts tab → <name> (<what it shows>)`. Do not commit them to this repository. -->
+<!-- If publishing an artifact fails, upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <file>` and paste the printed https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file> links instead. -->
 <!-- Please include this if CLI/frontend behaviour has changed, can be skipped for backend changes -->
-<!-- Required when Vue, CSS, email HTML, or native layout files change. The review fails with "missing screenshot for review" if this section has no image or video. -->
+<!-- Required when Vue, CSS, email HTML, or native layout files change. The review fails with "missing screenshot for review" if this section has no image, video, or Evidence line. -->
 
 ## Checklist
 

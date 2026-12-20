@@ -13,6 +13,16 @@ import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
 import { checkPermission, getDeniedChannelIdsForPermission } from '../utils/rbac.ts'
 import { getRollingStatsPeriod } from '../utils/statsPeriod.ts'
+import {
+  getNativeObserveActionStats,
+  getNativeObserveDailyStats,
+  getNativeObserveOverviewStats,
+  getNativeObservePluginVersions,
+  getNativeObserveVersionPlatformChannelStats,
+  getNativeObserveVersionPlatformStats,
+  getNativeObserveVersionStats,
+  listNativeObserveReleaseMarkers,
+} from './queries.generated.ts'
 
 dayjs.extend(utc)
 
@@ -29,7 +39,7 @@ interface NativeObserveStatsRequest {
 }
 
 interface NativeObserveMetricRow {
-  day?: string
+  day?: string | null
   action: string
   events: number | string
   devices: number | string
@@ -147,156 +157,6 @@ export const issueActions = [
 const issueActionSet = new Set<string>(issueActions)
 const launchReadyAction = 'app_launch_ready'
 const webviewPageLoadedAction = 'webview_page_loaded'
-
-const durationExpression = String.raw`CASE
-  WHEN metadata ? 'duration_ms' AND metadata ->> 'duration_ms' ~ '^[0-9]+(\.[0-9]+)?$' THEN (metadata ->> 'duration_ms')::double precision
-  WHEN metadata ? 'duration' AND metadata ->> 'duration' ~ '^[0-9]+(\.[0-9]+)?$' THEN (metadata ->> 'duration')::double precision
-  ELSE NULL
-END`
-
-const filteredStatsCte = `WITH filtered AS (
-  SELECT
-    to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-    action,
-    COALESCE(NULLIF(version_name, ''), 'unknown') AS version_name,
-    device_id,
-    ${durationExpression} AS duration_ms
-  FROM public.stats
-  WHERE app_id = $1
-    AND created_at >= $2::timestamptz
-    AND created_at < $3::timestamptz
-    AND action = ANY($4::public.stats_action[])
-)`
-
-const dailyStatsQuery = `${filteredStatsCte}
-SELECT
-  day,
-  action::text AS action,
-  count(*)::integer AS events,
-  count(DISTINCT device_id)::integer AS devices,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p50_ms,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p90_ms,
-  percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p99_ms
-FROM filtered
-GROUP BY day, action
-ORDER BY day ASC, action ASC`
-
-const actionStatsQuery = `${filteredStatsCte}
-SELECT
-  action::text AS action,
-  count(*)::integer AS events,
-  count(DISTINCT device_id)::integer AS devices,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p50_ms,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p90_ms,
-  percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS p99_ms
-FROM filtered
-GROUP BY action
-ORDER BY events DESC, action ASC`
-
-const overviewStatsQuery = `${filteredStatsCte}
-SELECT
-  count(*)::integer AS events,
-  count(DISTINCT device_id)::integer AS devices,
-  count(*) FILTER (WHERE action = ANY($5::public.stats_action[]))::integer AS issue_count,
-  count(DISTINCT device_id) FILTER (WHERE action = ANY($5::public.stats_action[]))::integer AS affected_devices,
-  count(*) FILTER (WHERE action = 'app_launch_timeout'::public.stats_action)::integer AS launch_timeout_count,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'app_launch_ready'::public.stats_action AND duration_ms IS NOT NULL) AS launch_p50_ms,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'app_launch_ready'::public.stats_action AND duration_ms IS NOT NULL) AS launch_p90_ms,
-  percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'webview_page_loaded'::public.stats_action AND duration_ms IS NOT NULL) AS webview_load_p50_ms,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'webview_page_loaded'::public.stats_action AND duration_ms IS NOT NULL) AS webview_load_p90_ms
-FROM filtered`
-
-const versionStatsQuery = `${filteredStatsCte}
-SELECT
-  version_name,
-  NULL::text AS platform,
-  NULL::text AS channel_name,
-  count(*)::integer AS events,
-  count(DISTINCT device_id)::integer AS devices,
-  count(*) FILTER (WHERE action = ANY($5::public.stats_action[]))::integer AS issue_count,
-  count(DISTINCT device_id) FILTER (WHERE action = ANY($5::public.stats_action[]))::integer AS affected_devices,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'app_launch_ready'::public.stats_action AND duration_ms IS NOT NULL) AS launch_p90_ms,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'webview_page_loaded'::public.stats_action AND duration_ms IS NOT NULL) AS webview_load_p90_ms
-FROM filtered
-GROUP BY version_name
-ORDER BY events DESC, version_name ASC
-LIMIT 12`
-
-const filteredStatsWithDevicesCte = `WITH filtered AS (
-  SELECT
-    to_char(date_trunc('day', stats.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
-    stats.action,
-    COALESCE(NULLIF(stats.version_name, ''), 'unknown') AS version_name,
-    COALESCE(NULLIF(devices.platform::text, ''), 'unknown') AS platform,
-    COALESCE(NULLIF(devices.default_channel, ''), 'unknown') AS channel_name,
-    stats.device_id,
-    ${durationExpression.replaceAll('metadata', 'stats.metadata')} AS duration_ms
-  FROM public.stats
-  LEFT JOIN public.devices
-    ON devices.app_id = stats.app_id
-    AND devices.device_id = stats.device_id
-  WHERE stats.app_id = $1
-    AND stats.created_at >= $2::timestamptz
-    AND stats.created_at < $3::timestamptz
-    AND stats.action = ANY($4::public.stats_action[])
-)`
-
-function buildVersionStatsQuery(versionGroup: NativeObserveVersionGroup): string {
-  if (versionGroup === 'version')
-    return versionStatsQuery
-
-  const groupColumns = versionGroup === 'version_platform'
-    ? 'version_name, platform'
-    : 'version_name, platform, channel_name'
-  const channelSelect = versionGroup === 'version_platform'
-    ? 'NULL::text AS channel_name,'
-    : 'channel_name,'
-  const orderColumns = versionGroup === 'version_platform'
-    ? 'events DESC, version_name ASC, platform ASC'
-    : 'events DESC, version_name ASC, platform ASC, channel_name ASC'
-
-  return `${filteredStatsWithDevicesCte}
-SELECT
-  version_name,
-  platform,
-  ${channelSelect}
-  count(*)::integer AS events,
-  count(DISTINCT device_id)::integer AS devices,
-  count(*) FILTER (WHERE action = ANY($5::public.stats_action[]))::integer AS issue_count,
-  count(DISTINCT device_id) FILTER (WHERE action = ANY($5::public.stats_action[]))::integer AS affected_devices,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'app_launch_ready'::public.stats_action AND duration_ms IS NOT NULL) AS launch_p90_ms,
-  percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE action = 'webview_page_loaded'::public.stats_action AND duration_ms IS NOT NULL) AS webview_load_p90_ms
-FROM filtered
-GROUP BY ${groupColumns}
-ORDER BY ${orderColumns}
-LIMIT 36`
-}
-
-const pluginVersionStatsQuery = `SELECT
-  COALESCE(NULLIF(plugin_version, ''), 'unknown') AS plugin_version,
-  count(*)::integer AS devices,
-  sum(count(*)) OVER ()::integer AS total_devices
-FROM public.devices
-WHERE app_id = $1
-  AND is_prod IS TRUE
-  AND is_emulator IS NOT TRUE
-GROUP BY COALESCE(NULLIF(plugin_version, ''), 'unknown')
-ORDER BY devices DESC, plugin_version ASC
-LIMIT 12`
-
-const releaseMarkersQuery = `SELECT
-  COALESCE(NULLIF(app_versions.name, ''), 'unknown') AS version_name,
-  COALESCE(NULLIF(channels.name, ''), 'unknown') AS channel_name,
-  deploy_history.deployed_at::text AS deployed_at
-FROM public.deploy_history
-INNER JOIN public.app_versions ON app_versions.id = deploy_history.version_id
-INNER JOIN public.channels ON channels.id = deploy_history.channel_id
-WHERE deploy_history.app_id = $1
-  AND deploy_history.deployed_at >= $2::timestamptz
-  AND deploy_history.deployed_at < $3::timestamptz
-  AND NOT (deploy_history.channel_id = ANY($4::bigint[]))
-ORDER BY deploy_history.deployed_at DESC
-LIMIT 20`
 
 function normalizeNativeObservePeriodDays(days: number | undefined = 7): NativeObservePeriodDays | null {
   if (!Number.isInteger(days) || !supportedPeriodDays.includes(days as NativeObservePeriodDays))
@@ -461,32 +321,29 @@ function toNativeObserveEventSamples(events: UpdateDeliveryTimingEventCF[]): Nat
   return samples
 }
 
-interface CohortDevices {
-  devices: Set<string>
-  /** Devices that still have an unsampled row. They count as themselves. */
-  fullDevices: Set<string>
-  /** Rate on sampled-only devices. 1 when this cohort was not sampled. */
-  sampleRate: number
-}
+type CohortDevices = Map<string, number>
 
 function emptyCohort(): CohortDevices {
-  return { devices: new Set(), fullDevices: new Set(), sampleRate: 1 }
+  return new Map()
 }
 
+/**
+ * Record a device in a cohort bucket using its smallest observed sample weight.
+ * Because higher-rate cohorts (`1-in-10`) are strict hash-prefix subsets of
+ * lower-rate cohorts (`1-in-5`) and unsampled rows (`1`), taking `min` per
+ * device gives an unbiased population estimate across mixed 1x/5x/10x actions.
+ */
 function noteCohortDevice(cohort: CohortDevices, deviceId: string, weight: number) {
-  cohort.devices.add(deviceId)
-  if (weight <= 1)
-    cohort.fullDevices.add(deviceId)
-  else if (weight > cohort.sampleRate)
-    cohort.sampleRate = weight
+  const normalized = Math.max(weight, 1)
+  const existing = cohort.get(deviceId)
+  if (existing === undefined || normalized < existing)
+    cohort.set(deviceId, normalized)
 }
 
 function cohortDeviceCount(cohort: CohortDevices) {
-  if (cohort.sampleRate <= 1)
-    return cohort.devices.size
   let estimated = 0
-  for (const id of cohort.devices)
-    estimated += cohort.fullDevices.has(id) ? 1 : cohort.sampleRate
+  for (const weight of cohort.values())
+    estimated += weight
   return estimated
 }
 
@@ -495,7 +352,7 @@ interface NativeObserveVersionBucket {
   platform: string | null
   channel_name: string | null
   devices: CohortDevices
-  issueDevices: Set<string>
+  issueDevices: CohortDevices
   events: number
   issueCount: number
   launchDurations: WeightedDuration[]
@@ -508,7 +365,7 @@ interface NativeObserveAggregateState {
   versionMap: Map<string, NativeObserveVersionBucket>
   versionGroup: NativeObserveVersionGroup
   allDevices: CohortDevices
-  issueDevices: Set<string>
+  issueDevices: CohortDevices
   issueCount: number
   launchTimeoutCount: number
   launchDurations: WeightedDuration[]
@@ -528,7 +385,7 @@ function createNativeObserveAggregateState(
     versionMap: new Map(),
     versionGroup,
     allDevices: emptyCohort(),
-    issueDevices: new Set(),
+    issueDevices: emptyCohort(),
     issueCount: 0,
     launchTimeoutCount: 0,
     launchDurations: [],
@@ -570,7 +427,7 @@ function foldOverviewCounters(state: NativeObserveAggregateState, sample: Native
   noteCohortDevice(state.allDevices, sample.device_id, weight)
   if (issueActionSet.has(sample.action)) {
     state.issueCount += weight
-    state.issueDevices.add(sample.device_id)
+    noteCohortDevice(state.issueDevices, sample.device_id, weight)
   }
   if (sample.action === 'app_launch_timeout')
     state.launchTimeoutCount += weight
@@ -595,7 +452,7 @@ function foldVersionBucket(state: NativeObserveAggregateState, sample: NativeObs
     platform,
     channel_name: channelName,
     devices: emptyCohort(),
-    issueDevices: new Set<string>(),
+    issueDevices: emptyCohort(),
     events: 0,
     issueCount: 0,
     launchDurations: [],
@@ -606,7 +463,7 @@ function foldVersionBucket(state: NativeObserveAggregateState, sample: NativeObs
   noteCohortDevice(version.devices, sample.device_id, weight)
   if (issueActionSet.has(sample.action)) {
     version.issueCount += weight
-    version.issueDevices.add(sample.device_id)
+    noteCohortDevice(version.issueDevices, sample.device_id, weight)
   }
   pushTimedActionDuration(sample.action, sample.duration_ms, weight, version.launchDurations, version.webviewDurations)
   state.versionMap.set(key, version)
@@ -668,7 +525,7 @@ function finalizeNativeObserveAggregate(state: NativeObserveAggregateState): {
         events: value.events,
         devices: cohortDeviceCount(value.devices),
         issue_count: value.issueCount,
-        affected_devices: value.issueDevices.size,
+        affected_devices: cohortDeviceCount(value.issueDevices),
         launch_p90_ms: launchMetrics.p90_ms,
         webview_load_p90_ms: webviewMetrics.p90_ms,
       }
@@ -698,7 +555,7 @@ function finalizeNativeObserveAggregate(state: NativeObserveAggregateState): {
       events: state.events,
       devices: cohortDeviceCount(state.allDevices),
       issue_count: state.issueCount,
-      affected_devices: state.issueDevices.size,
+      affected_devices: cohortDeviceCount(state.issueDevices),
       launch_timeout_count: state.launchTimeoutCount,
       launch_p50_ms: launchMetrics.p50_ms,
       launch_p90_ms: launchMetrics.p90_ms,
@@ -767,7 +624,7 @@ function buildNativeObserveResponse(input: BuildNativeObserveResponseInput) {
     webview_load_p90_ms: null,
   }
   const totalDevices = toCount(overview.devices)
-  const affectedDevices = toCount(overview.affected_devices)
+  const affectedDevices = Math.min(toCount(overview.affected_devices), totalDevices)
   const issueFreeRate = totalDevices > 0
     ? toMetric(((totalDevices - affectedDevices) / totalDevices) * 100, 1) ?? 0
     : null
@@ -812,20 +669,24 @@ function buildNativeObserveResponse(input: BuildNativeObserveResponseInput) {
       p99_ms: toMetric(row.p99_ms),
       is_issue: issueActionSet.has(row.action),
     })),
-    versions: input.versionRows.map(row => ({
-      version_name: row.version_name,
-      platform: row.platform ?? null,
-      channel_name: row.channel_name ?? null,
-      events: toCount(row.events),
-      devices: toCount(row.devices),
-      issue_count: toCount(row.issue_count),
-      affected_devices: toCount(row.affected_devices),
-      issue_free_rate: toCount(row.devices) > 0
-        ? toMetric(((toCount(row.devices) - toCount(row.affected_devices)) / toCount(row.devices)) * 100, 1) ?? 0
-        : null,
-      launch_p90_ms: toMetric(row.launch_p90_ms),
-      webview_load_p90_ms: toMetric(row.webview_load_p90_ms),
-    })),
+    versions: input.versionRows.map((row) => {
+      const devices = toCount(row.devices)
+      const affected = Math.min(toCount(row.affected_devices), devices)
+      return {
+        version_name: row.version_name,
+        platform: row.platform ?? null,
+        channel_name: row.channel_name ?? null,
+        events: toCount(row.events),
+        devices,
+        issue_count: toCount(row.issue_count),
+        affected_devices: affected,
+        issue_free_rate: devices > 0
+          ? toMetric(((devices - affected) / devices) * 100, 1) ?? 0
+          : null,
+        launch_p90_ms: toMetric(row.launch_p90_ms),
+        webview_load_p90_ms: toMetric(row.webview_load_p90_ms),
+      }
+    }),
     releaseMarkers: input.releaseMarkers,
   }
 }
@@ -849,11 +710,12 @@ async function readReleaseMarkers(
 ) {
   const db = await getPgClient(c, true)
   try {
-    const result = await db.query<NativeObserveReleaseMarker>(
-      releaseMarkersQuery,
-      [appId, start.toISOString(), endExclusive.toISOString(), deniedHistoryChannelIds],
-    )
-    return result.rows
+    return await listNativeObserveReleaseMarkers.run(db, {
+      appId,
+      startAt: start.toISOString(),
+      endExclusive: endExclusive.toISOString(),
+      deniedChannelIds: deniedHistoryChannelIds,
+    })
   }
   catch (error) {
     logPgError(c, 'readNativeObserveReleaseMarkers', error)
@@ -958,19 +820,33 @@ async function readNativeObserveStatsSB(
   input: ReadNativeObserveStatsParams,
 ) {
   const { appId, days, labels, start, endExclusive, endInclusive, versionGroup, deniedHistoryChannelIds } = input
-  const params = [appId, start.toISOString(), endExclusive.toISOString(), nativeObserveActions]
-  const paramsWithIssues = [...params, issueActions]
+  const baseParams = {
+    appId,
+    startAt: start.toISOString(),
+    endExclusive: endExclusive.toISOString(),
+    actions: [...nativeObserveActions],
+  }
+  const paramsWithIssues = {
+    ...baseParams,
+    issueActions: [...issueActions],
+  }
   const db = await getPgClient(c, true)
 
   try {
-    const dailyResult = await db.query<NativeObserveMetricRow>(dailyStatsQuery, params)
-    const actionResult = await db.query<NativeObserveMetricRow>(actionStatsQuery, params)
-    const overviewResult = await db.query<NativeObserveOverviewRow>(overviewStatsQuery, paramsWithIssues)
-    const versionResult = await db.query<NativeObserveVersionRow>(
-      buildVersionStatsQuery(versionGroup),
-      paramsWithIssues,
-    )
-    const releaseMarkersResult = await db.query<NativeObserveReleaseMarker>(releaseMarkersQuery, [...params.slice(0, 3), deniedHistoryChannelIds])
+    const dailyRows = await getNativeObserveDailyStats.run(db, baseParams)
+    const actionRows = await getNativeObserveActionStats.run(db, baseParams)
+    const overviewRow = await getNativeObserveOverviewStats.run(db, paramsWithIssues)
+    const versionRows = versionGroup === 'version'
+      ? await getNativeObserveVersionStats.run(db, paramsWithIssues)
+      : versionGroup === 'version_platform'
+        ? await getNativeObserveVersionPlatformStats.run(db, paramsWithIssues)
+        : await getNativeObserveVersionPlatformChannelStats.run(db, paramsWithIssues)
+    const releaseMarkers = await listNativeObserveReleaseMarkers.run(db, {
+      appId,
+      startAt: start.toISOString(),
+      endExclusive: endExclusive.toISOString(),
+      deniedChannelIds: deniedHistoryChannelIds,
+    })
 
     return buildNativeObserveResponse({
       labels,
@@ -978,11 +854,11 @@ async function readNativeObserveStatsSB(
       start: start.toISOString(),
       end: endInclusive.toISOString(),
       versionGroup,
-      dailyRows: dailyResult.rows,
-      actionRows: actionResult.rows,
-      versionRows: versionResult.rows,
-      overviewRow: overviewResult.rows[0],
-      releaseMarkers: releaseMarkersResult.rows,
+      dailyRows,
+      actionRows,
+      versionRows,
+      overviewRow,
+      releaseMarkers,
     })
   }
   catch (error) {
@@ -1054,8 +930,8 @@ async function readNativeObservePluginStatsSB(c: Context<MiddlewareKeyVariables>
   const db = await getPgClient(c, true)
 
   try {
-    const pluginVersionResult = await db.query<NativeObservePluginVersionRow>(pluginVersionStatsQuery, [appId])
-    return buildNativeObservePluginResponse(pluginVersionResult.rows)
+    const pluginVersionRows = await getNativeObservePluginVersions.run(db, { appId })
+    return buildNativeObservePluginResponse(pluginVersionRows)
   }
   catch (error) {
     logPgError(c, 'readNativeObservePluginStatsSB', error)

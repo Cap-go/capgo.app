@@ -10,7 +10,7 @@ import DeploymentStatsCard from '../src/components/dashboard/DeploymentStatsCard
 import UpdateStatsCard from '../src/components/dashboard/UpdateStatsCard.vue'
 import { useOrganizationStore } from '../src/stores/organization'
 
-const mocks = vi.hoisted(() => ({ rows: vi.fn() }))
+const mocks = vi.hoisted(() => ({ rows: vi.fn(), appName: vi.fn() }))
 
 vi.mock('~/stores/organization', () => ({
   useOrganizationStore: defineStore('card-loading-org', {
@@ -37,8 +37,9 @@ vi.mock('~/services/console', () => ({
     rpc: (name: string) => ({ range: () => mocks.rows(name) }),
     from: () => {
       const query: Record<string, any> = {}
-      for (const method of ['select', 'in', 'gte', 'lte', 'order'])
+      for (const method of ['select', 'eq', 'in', 'gte', 'lte', 'order'])
         query[method] = () => query
+      query.single = mocks.appName
       query.range = () => mocks.rows('apps')
       return query
     },
@@ -48,8 +49,8 @@ vi.mock('~/services/console', () => ({
 async function mockChart() {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({
-    props: ['data'],
-    setup: props => () => h('button', { 'data-test': 'interactive-chart' }, JSON.stringify(props.data)),
+    props: ['data', 'appNames', 'dataByApp'],
+    setup: props => () => h('button', { 'data-test': 'interactive-chart', 'data-names': JSON.stringify(props.appNames), 'data-series': JSON.stringify(props.dataByApp) }, JSON.stringify(props.data)),
   }) }
 }
 vi.mock('../src/components/dashboard/BundleUploadsChart.vue', () => mockChart())
@@ -92,8 +93,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function mountCard(component: Component) {
-  const props = reactive({ useBillingPeriod: false, accumulated: false, reloadTrigger: 0 })
+async function mountCard(component: Component, appId?: string, appName?: string) {
+  const props = reactive({ appId, appName, useBillingPeriod: false, accumulated: false, reloadTrigger: 0 })
   mounted = createApp({ render: () => h(component, props) })
   mounted.use(createPinia())
   mounted.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: { 'loading': 'Loading', 'error-loading-data': 'Error loading data' } } }))
@@ -201,6 +202,51 @@ describe.each([
   })
 })
 
+describe('chart snapshot replacement', () => {
+  it('keeps update actions and totals across cached period changes and refreshes', async () => {
+    mocks.rows.mockResolvedValueOnce({
+      data: [
+        { app_id: 'com.example.first', date: '2026-10-29', install_count: 2, fail_count: 1, get_count: 3 },
+        { app_id: 'com.example.second', date: '2026-10-29', install_count: 1, fail_count: 0, get_count: 2 },
+        { app_id: 'com.example.first', date: '2026-09-29', install_count: 99, fail_count: 0, get_count: 0 },
+      ],
+      error: null,
+    })
+    const props = await mountCard(UpdateStatsCard)
+    const chart = () => container.querySelector('[data-test="interactive-chart"]')!
+    const series = () => JSON.parse(chart().getAttribute('data-series')!)
+    expect(JSON.parse(chart().textContent!)).toEqual([...Array.from({ length: 29 }).fill(0), 9])
+    expect(series().install.at(-1)).toBe(3)
+    expect(series().fail.at(-1)).toBe(1)
+    expect(series().requested.at(-1)).toBe(5)
+
+    props.useBillingPeriod = true
+    await flush()
+    expect(series().install.at(-1)).toBe(5)
+    props.useBillingPeriod = false
+    await flush()
+    expect(series().install.at(-1)).toBe(3)
+    expect(mocks.rows).toHaveBeenCalledTimes(2)
+    props.reloadTrigger++
+    await flush()
+    expect(series().install.at(-1)).toBe(5)
+    expect(mocks.rows).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    [BundleUploadsCard, 'get_bundle_upload_daily_counts'],
+    [DeploymentStatsCard, 'get_deploy_daily_counts'],
+  ] as const)('replaces per-app chart values after a reload', async (component, rpc) => {
+    const props = await mountCard(component)
+    const latest = () => JSON.parse(container.querySelector('[data-test="interactive-chart"]')!.getAttribute('data-series')!)['com.example.app'].at(-1)
+    expect(latest()).toBe(5)
+    mocks.rows.mockResolvedValueOnce(result(rpc, 17))
+    props.reloadTrigger++
+    await flush()
+    expect(latest()).toBe(17)
+  })
+})
+
 describe('update evolution refresh', () => {
   it.each([0, 1])('clears the previous badge after refreshing to %i active days', async (activeDays) => {
     mocks.rows.mockResolvedValueOnce({
@@ -218,5 +264,30 @@ describe('update evolution refresh', () => {
     await flush()
 
     expect(container.querySelector('[data-test="chart-card-header-actions"]')?.textContent).toContain('+0.00%')
+  })
+})
+
+describe('single app usage', () => {
+  it('uses the supplied upload label through renames and app switches', async () => {
+    mocks.appName.mockResolvedValue({ data: { name: 'Existing' } })
+    const props = await mountCard(BundleUploadsCard, 'com.example.first', 'Existing')
+    expect(mocks.appName).not.toHaveBeenCalled()
+    const label = () => container.querySelector('[data-test="interactive-chart"]')?.getAttribute('data-names')
+    expect(label()).toBe('{"com.example.first":"Existing"}')
+    props.appName = 'New'
+    await flush()
+    expect(label()).toBe('{"com.example.first":"New"}')
+    props.appId = 'com.example.second'
+    props.appName = 'Another'
+    await flush()
+    expect(label()).toBe('{"com.example.second":"Another"}')
+    expect(mocks.appName).not.toHaveBeenCalled()
+  })
+
+  it('loads update action counts without fetching an app label', async () => {
+    mocks.appName.mockResolvedValue({ data: { name: 'Existing' } })
+    await mountCard(UpdateStatsCard, 'com.example.first')
+    expect(mocks.appName).not.toHaveBeenCalled()
+    expect(mocks.rows).toHaveBeenCalled()
   })
 })

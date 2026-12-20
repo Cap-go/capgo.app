@@ -1,16 +1,19 @@
 <script setup lang="ts">
+import { Capacitor } from '@capacitor/core'
 import { computed, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconEmail from '~icons/oui/email'
-import IconPassword from '~icons/ph/key'
 import { authGhostButtonClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
+import IconPassword from '~/icons/key.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
 import { useConsole } from '~/services/console'
+import { getConsoleWebOrigin } from '~/services/consoleApiHost'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
@@ -21,9 +24,16 @@ const router = useRouter()
 const route = useRoute('/forgot_password')
 const capgo = useConsole()
 const dialogStore = useDialogV2Store()
+
+function passwordRecoveryRedirectOrigin() {
+  if (Capacitor.isNativePlatform()) {
+    return (getRuntimeConfig().appUrl as string).replace(/\/$/, '')
+  }
+  return getConsoleWebOrigin()
+}
 const step = ref(1)
 const mfaCode = ref('')
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const forgotCaptcha = useConsoleTurnstileCaptcha(captchaKey, { enabled: () => step.value === 1 })
 const {
   turnstileToken,
@@ -42,7 +52,7 @@ const password = ref('')
 const passwordConfirm = ref('')
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
-const emailErrors = computed(() => validateField(email.value, [rules.required(t('email'), { trim: true })]))
+const emailErrors = computed(() => validateField(email.value, [rules.required(t('email'), { trim: true }), rules.email()]))
 const passwordErrors = computed(() => validateField(password.value, [rules.required(t('password')), rules.length(t('password'), 6)]))
 const passwordConfirmErrors = computed(() => validateField(passwordConfirm.value, [
   rules.required(t('password-confirmatio')),
@@ -80,7 +90,7 @@ function finishWithError(message: string, error?: unknown) {
 }
 
 async function sendRecoverFallback(email: string) {
-  const redirectTo = `${import.meta.env.VITE_APP_URL}/forgot_password?step=2`
+  const redirectTo = `${passwordRecoveryRedirectOrigin()}/forgot_password?step=2`
   recoverFallbackSending.value = true
   try {
     const { error } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
@@ -97,7 +107,7 @@ async function sendRecoverFallback(email: string) {
 }
 
 async function resetPasswordWithCaptcha(email: string) {
-  const redirectTo = `${import.meta.env.VITE_APP_URL}/forgot_password?step=2`
+  const redirectTo = `${passwordRecoveryRedirectOrigin()}/forgot_password?step=2`
   return await capgo.auth.resetPasswordForEmail(email, { redirectTo, captchaToken: turnstileToken.value })
 }
 
@@ -247,7 +257,7 @@ function onSubmit() {
     : step.value === 2 && (passwordErrors.value.length > 0 || passwordConfirmErrors.value.length > 0)
   if (hasErrors)
     return
-  return submit({ email: email.value, password: password.value, password_confirm: passwordConfirm.value })
+  return submit({ email: email.value.trim(), password: password.value, password_confirm: passwordConfirm.value })
 }
 
 watchEffect(() => {
@@ -363,17 +373,7 @@ watchEffect(() => {
             :aria-busy="isLoading ? 'true' : 'false'"
             :class="authPrimaryButtonClass"
           >
-            <svg v-if="isLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-              <circle
-                class="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                stroke-width="4"
-              />
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <Spinner v-if="isLoading" inline class="mr-1 h-5 w-5 align-middle text-white" />
             {{ t('reset-password') }}
           </button>
         </div>
@@ -412,6 +412,10 @@ watchEffect(() => {
           class="w-full d-input"
           maxlength="6"
           inputmode="numeric"
+          autocomplete="one-time-code"
+          autocapitalize="none"
+          autocorrect="off"
+          enterkeyhint="done"
         >
         <div class="text-sm text-gray-500">
           {{ t('enter-the-6-digit-code-from-your-authenticator-app') }}

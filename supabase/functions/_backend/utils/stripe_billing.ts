@@ -1,10 +1,13 @@
 import type { Context } from 'hono'
 import type { PriceTier } from './country_price_tier.ts'
+import type { PgClient, PgQueryClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
+import { findPlanByProductId as findPlanByProductIdQuery } from './billing_queries.generated.ts'
+import { findStripeInfoRow } from './billing_rows.ts'
 import { isPriceTier } from './country_price_tier.ts'
 import { isUsBillingCountry } from './us_billing_countries.ts'
 import { cloudlogErr } from './logging.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { getRequestCountry } from './request_country.ts'
 import { getEnv } from './utils.ts'
 
@@ -113,11 +116,8 @@ function requireUsPlanField(value: string | null | undefined, field: string): st
 export async function getBillingAccountForCustomer(c: Context, customerId: string): Promise<BillingAccount> {
   try {
     const billingAccount = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<{ billing_account: string | null }>(
-        'SELECT billing_account FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-        [customerId],
-      )
-      return singleRowOrNull(result.rows)?.billing_account
+      const row = await findStripeInfoRow(client, customerId)
+      return row?.billing_account
     })
     return normalizeBillingAccount(billingAccount)
   }
@@ -167,6 +167,16 @@ export function getRegionalPlanPriceId(regionalPriceIds: unknown, tier: PriceTie
   return typeof priceId === 'string' && priceId.trim() ? priceId.trim() : null
 }
 
+// What a Stripe price bills each interval, in USD, from plans.price_amounts (cents): regional prices are rounded
+// per tier and replaced prices keep their old amount, so neither is the plan price times its tier share.
+// Null for a price not listed there.
+export function getPriceAmount(priceAmounts: unknown, priceId: string): number | null {
+  if (!priceAmounts || typeof priceAmounts !== 'object' || Array.isArray(priceAmounts))
+    return null
+  const cents = (priceAmounts as Record<string, unknown>)[priceId]
+  return typeof cents === 'number' && Number.isFinite(cents) && cents >= 0 ? cents / 100 : null
+}
+
 // Tier of a regional Stripe price listed in plans.regional_price_ids; null for any other price.
 export function getRegionalPriceTier(regionalPriceIds: unknown, priceId: string): PriceTier | null {
   if (!regionalPriceIds || typeof regionalPriceIds !== 'object')
@@ -193,8 +203,12 @@ export function getPlanCreditProductId(plan: PlanStripeIds, account: BillingAcco
 // Stripe product ids: prod_ + alphanumeric/underscore/hyphen (see Stripe 2018-05-21 id rules).
 const STRIPE_PRODUCT_ID_REGEX = /^prod_[\w-]+$/
 
+export function isStripeProductId(productId: unknown): productId is string {
+  return typeof productId === 'string' && STRIPE_PRODUCT_ID_REGEX.test(productId)
+}
+
 export function planProductIdOrFilter(productId: string): string {
-  if (!STRIPE_PRODUCT_ID_REGEX.test(productId))
+  if (!isStripeProductId(productId))
     throw new Error('invalid_stripe_product_id')
 
   return `stripe_id.eq.${productId},stripe_id_us.eq.${productId}`
@@ -202,11 +216,28 @@ export function planProductIdOrFilter(productId: string): string {
 
 type PlanRow = Database['public']['Tables']['plans']['Row']
 
+function toPlanRow(row: findPlanByProductIdQuery.Row): PlanRow {
+  return {
+    ...row,
+    price_m: Number(row.price_m),
+    price_y: Number(row.price_y),
+    storage: Number(row.storage),
+    bandwidth: Number(row.bandwidth),
+    mau: Number(row.mau),
+    build_time_unit: Number(row.build_time_unit),
+    observe_events: Number(row.observe_events),
+    terminal_time_unit: Number(row.terminal_time_unit),
+    alt_price_m_ids: row.alt_price_m_ids.filter((id): id is string => id !== null),
+    alt_price_y_ids: row.alt_price_y_ids.filter((id): id is string => id !== null),
+  } as unknown as PlanRow
+}
+
 /** The plan whose EE or US product is `productId` (`.or(planProductIdOrFilter(id)).maybeSingle()`), as PostgREST JSON. */
-export async function queryPlanByProductId(client: Parameters<typeof queryJson>[0], productId: string): Promise<PlanRow | null> {
+export async function queryPlanByProductId(client: PgClient | PgQueryClient, productId: string): Promise<PlanRow | null> {
   planProductIdOrFilter(productId)
-  const rows = await queryJson<PlanRow>(client, 'SELECT * FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 2', [productId])
-  return singleRowOrNull(rows)
+  const rows = await findPlanByProductIdQuery.run(client, { productId })
+  const row = singleRowOrNull(rows)
+  return row ? toPlanRow(row) : null
 }
 
 export async function findPlanByProductId(c: Context, productId: string): Promise<{ data: PlanRow | null, error: unknown }> {

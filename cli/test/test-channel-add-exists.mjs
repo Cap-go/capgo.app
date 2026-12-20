@@ -19,6 +19,57 @@ functionsHttpError.context = new Response(JSON.stringify({
 const formattedFunctionsHttpError = await formatCapgoCliInvokeError(functionsHttpError)
 assert.equal(isChannelAlreadyExistsError(formattedFunctionsHttpError), true)
 assert.equal(isChannelAlreadyExistsError(functionsHttpError), false)
+assert.equal(isChannelAlreadyExistsError({ error: 'channel_exists', message: 'Channel already exists', exists: true }), true)
+assert.equal(isChannelAlreadyExistsError('Channel already exists | channel_exists | HTTP 409'), true)
+
+const createOnlyReadableOutcome = await resolveChannelAddDuplicateOutcome(
+  {
+    createError: { error: 'channel_exists', message: 'Channel already exists', exists: true },
+    supabase,
+    appId: 'com.example.app',
+    channelName: 'production',
+  },
+  {
+    isChannelReadableByCaller: async () => true,
+  },
+)
+assert.equal(createOnlyReadableOutcome, 'duplicate_readable')
+
+const createOnlyAuthorizedOutcome = await resolveChannelAddDuplicateOutcome(
+  {
+    createError: {
+      error: 'channel_exists',
+      message: 'Channel already exists',
+      moreInfo: { app_id: 'com.example.app', channel: 'production', exists: true },
+    },
+    supabase,
+    appId: 'com.example.app',
+    channelName: 'production',
+    createOnly: true,
+    httpStatus: 409,
+  },
+  {
+    isChannelReadableByCaller: async () => {
+      throw new Error('isChannelReadableByCaller should not run for authorized 409 createOnly channel_exists')
+    },
+  },
+)
+assert.equal(createOnlyAuthorizedOutcome, 'duplicate_readable')
+
+const createOnlyGenericConflictInaccessible = await resolveChannelAddDuplicateOutcome(
+  {
+    createError: duplicateError,
+    supabase,
+    appId: 'com.example.app',
+    channelName: 'production',
+    createOnly: true,
+    httpStatus: 409,
+  },
+  {
+    isChannelReadableByCaller: async () => false,
+  },
+)
+assert.equal(createOnlyGenericConflictInaccessible, 'duplicate_inaccessible')
 
 const readableOutcome = await resolveChannelAddDuplicateOutcome(
   {

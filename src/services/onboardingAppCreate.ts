@@ -1,12 +1,25 @@
 import type { ConsoleClient } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
 import type { OnboardingAppDraft } from '~/utils/onboardingAppDraft'
+import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
 import {
   createOnboardingAppWithFallbackIds,
 } from '~/utils/onboardingAppCreateHelpers'
 import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 
 type AppRow = Database['public']['Tables']['apps']['Row']
+
+export class OnboardingAppIdConflictError extends Error {
+  appId: string
+  suggestions: string[]
+
+  constructor(appId: string, suggestions: string[]) {
+    super(`App ID ${appId} is already used.`)
+    this.name = 'OnboardingAppIdConflictError'
+    this.appId = appId
+    this.suggestions = suggestions
+  }
+}
 
 interface CreateOnboardingAppResult {
   app: AppRow
@@ -26,14 +39,10 @@ async function uploadIconFromDraft(
   try {
     let blob: Blob
     if (iconSource.startsWith('data:')) {
-      const [header, payload = ''] = iconSource.split(',', 2)
-      const contentType = /^data:([^;]+)/.exec(header)?.[1] ?? 'image/png'
-      if (!payload)
+      const decoded = decodeImageDataUrlToBlob(iconSource)
+      if (!decoded)
         return
-
-      const binary = atob(payload)
-      const bytes = Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
-      blob = new Blob([bytes], { type: contentType })
+      blob = decoded
     }
     else {
       if (!isSafeImageFetchUrl(iconSource))
@@ -85,8 +94,8 @@ export async function createOnboardingAppFromDraft(
   })
 
   if (createResult.ok === false) {
-    if (createResult.reason === 'all_conflicts')
-      throw new Error(`App ID ${createResult.originalAppId} is already used.`)
+    if (createResult.reason === 'conflict')
+      throw new OnboardingAppIdConflictError(createResult.originalAppId, createResult.suggestions)
 
     throw new Error(createResult.message)
   }

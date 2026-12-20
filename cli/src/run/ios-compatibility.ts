@@ -3,11 +3,12 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
-import { canParse, greaterThan, parse } from '@std/semver'
+import { canParse, greaterOrEqual, greaterThan, parse } from '@std/semver'
 import { z } from 'zod'
 
 export const IOS_SIMULATOR_ISSUE_URL = 'https://github.com/ionic-team/capacitor/issues/8620'
 export const LAST_UNSUPPORTED_NATIVE_RUN_VERSION = '2.0.3'
+export const FIRST_SUPPORTED_NATIVE_RUN_VERSION = '2.1.0'
 
 const packageVersionSchema = z.object({ version: z.string() })
 
@@ -80,10 +81,15 @@ export function checkIosSimulatorCompatibility(
   if (simulatorSource?.includes('devices://device/open'))
     return { kind: 'supported', ...versions }
 
-  if (nativeRunVersion && canParse(nativeRunVersion) && !greaterThan(parse(nativeRunVersion), parse(LAST_UNSUPPORTED_NATIVE_RUN_VERSION)))
-    return { kind: 'unsupported', ...versions }
+  if (nativeRunVersion && canParse(nativeRunVersion)) {
+    const parsed = parse(nativeRunVersion)
+    if (!greaterThan(parsed, parse(LAST_UNSUPPORTED_NATIVE_RUN_VERSION)))
+      return { kind: 'unsupported', ...versions }
+    // 2.1.0 is the first release with Device Hub support, even if its file layout changes later.
+    if (greaterOrEqual(parsed, parse(FIRST_SUPPORTED_NATIVE_RUN_VERSION)))
+      return { kind: 'supported', ...versions }
+  }
 
-  // Do not invent a first fixed release or assume future versions contain the fix.
   return { kind: 'unknown', ...versions }
 }
 
@@ -94,10 +100,10 @@ export function formatIosSimulatorGuidance(compatibility: Exclude<IosSimulatorCo
     compatibility.kind === 'unsupported'
       ? `native-run ${compatibility.nativeRunVersion} cannot launch simulators with this Xcode.`
       : 'Device Hub support could not be verified in the installed native-run.',
-    'As of 2026-10-29, native-run 2.0.3 is the latest published release and the Device Hub fix is merged but unreleased. There is no released minimum Capacitor version for this fix yet.',
-    'For now, run `npx cap open ios`, select your simulator in Xcode, then choose Product > Run. Confirm the baseline app opens before continuing OTA onboarding.',
+    `native-run ${FIRST_SUPPORTED_NATIVE_RUN_VERSION} adds Device Hub support. Capacitor 8 and 9 accept it through their native-run ^2.0.3 range, so refresh the native-run entry that @capacitor/cli resolves in your lockfile (with npm: \`npm update native-run\`), then re-run \`npx @capgo/cli@latest doctor\`.`,
+    'Until then, run `npx cap open ios`, select your simulator in Xcode, then choose Product > Run. Confirm the baseline app opens before continuing OTA onboarding.',
     'Alternatively, use a physical iPhone/iPad or select an older installed Xcode that includes Simulator.app.',
-    'For a package-manager patch, follow the upstream workaround. After the fixed native-run is released, update the dependency resolved by @capacitor/cli and your lockfile, then re-run `npx @capgo/cli@latest doctor`. Keep @capacitor/core, @capacitor/ios, @capacitor/android and @capacitor/cli on the same major; do not upgrade majors just to fix simulator launching.',
-    `Upstream status and patch: ${IOS_SIMULATOR_ISSUE_URL}`,
+    'Keep @capacitor/core, @capacitor/ios, @capacitor/android and @capacitor/cli on the same major; a major upgrade is not required to fix simulator launching.',
+    `Upstream issue: ${IOS_SIMULATOR_ISSUE_URL}`,
   ].join('\n')
 }

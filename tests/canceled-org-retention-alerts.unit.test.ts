@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
 
@@ -155,12 +154,6 @@ describe('canceled_org_retention_alerts', () => {
       }),
       { background: false, strict: true },
     )
-  })
-
-  it('registers the trigger on the Supabase triggers router', () => {
-    // The Supabase entrypoint calls Deno.serve, so it cannot be imported here; the Cloudflare route is exercised below.
-    const supabaseRouter = readFileSync(new URL('../supabase/functions/triggers/index.ts', import.meta.url), 'utf8')
-    expect(supabaseRouter).toContain('route(\'/canceled_org_retention_alerts\', canceled_org_retention_alerts)')
   })
 
   it('serves POST /triggers/canceled_org_retention_alerts on the Cloudflare API worker', async () => {

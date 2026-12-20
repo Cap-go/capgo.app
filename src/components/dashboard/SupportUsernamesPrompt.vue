@@ -15,6 +15,7 @@ import {
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { isAuthFlowPath } from '~/utils/authFlowRoutes'
 
 const PROMPT_DELAY_MS = 2500
 
@@ -56,14 +57,7 @@ const isOnboarding = computed(() => {
 
 const blockedPath = computed(() => {
   const path = route.path
-  return path.startsWith('/login')
-    || path.startsWith('/register')
-    || path.startsWith('/forgot_password')
-    || path.startsWith('/resend_email')
-    || path.startsWith('/onboarding')
-    || path.startsWith('/confirm-signup')
-    || path.startsWith('/sso-callback')
-    || path.startsWith('/delete_account')
+  return isAuthFlowPath(path) || path.startsWith('/onboarding')
 })
 
 function syncDiscordFromUser() {
@@ -162,7 +156,7 @@ watch(
     if (isOnboarding.value || !shouldShowSupportUsernamesPrompt(main.user) || blockedPath.value) {
       if (showTimer)
         clearTimeout(showTimer)
-      if (isOnboarding.value)
+      if (isOnboarding.value || blockedPath.value)
         closePrompt()
       return
     }

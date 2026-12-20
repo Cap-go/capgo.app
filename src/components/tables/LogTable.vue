@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import LogMetadataPopover from '~/components/tables/LogMetadataPopover.vue'
-import { defaultApiHost, useConsole } from '~/services/console'
+import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { getDateRangeForPreset, getTimeWindowPageRange, TABLE_DATE_RANGE_DEFAULT } from '~/services/dateRange'
 import { getLogDocUrl } from '~/services/logDocLinks'
@@ -29,7 +29,12 @@ interface LogData {
   metadata?: Record<string, string> | string | null
   created_at: string
 }
-type Element = LogData
+type Element = LogData & { originalMessage: string | null, displayMetadata: Record<string, string> | null }
+
+function displayRow(row: LogData): Element {
+  const metadata = logRowDisplayMetadata(row.version_name, row.metadata)
+  return { ...row, displayMetadata: metadata, originalMessage: extractLogOriginalMessage(metadata) }
+}
 
 function getActiveOrder(columns: TableColumn[]) {
   return columns
@@ -139,7 +144,7 @@ async function getData(options: { append?: boolean } = {}) {
     const currentJwt = currentSession.session.access_token
 
     try {
-      const response = await fetch(`${defaultApiHost}/private/stats`, {
+      const response = await fetch(`${getConsoleApiHost()}/private/stats`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -156,8 +161,12 @@ async function getData(options: { append?: boolean } = {}) {
         }),
       })
 
+      if (requestId !== latestDataRequest)
+        return
+
       if (!response.ok) {
         console.log('Cannot get stats', response.status)
+        toast.error(t('something-went-wrong-try-again-later'))
         return
       }
 
@@ -166,16 +175,22 @@ async function getData(options: { append?: boolean } = {}) {
         return
 
       if (append)
-        elements.value.push(...dataD)
+        elements.value.push(...dataD.map(displayRow))
       else
-        elements.value = dataD
+        elements.value = dataD.map(displayRow)
     }
     catch (err) {
+      if (requestId !== latestDataRequest)
+        return
       console.log('Cannot get devices', err)
+      toast.error(t('something-went-wrong-try-again-later'))
     }
   }
   catch (error) {
+    if (requestId !== latestDataRequest)
+      return
     console.error(error)
+    toast.error(t('something-went-wrong-try-again-later'))
   }
   finally {
     if (requestId === latestDataRequest)
@@ -209,7 +224,7 @@ async function exportCsv() {
     }
     const currentJwt = currentSession.session.access_token
 
-    const response = await fetch(`${defaultApiHost}/private/stats/export`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/stats/export`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -283,7 +298,6 @@ columns.value = [
     mobile: true,
     sortable: true,
     head: true,
-    onClick: (elem: Element) => openOne(elem),
   },
   {
     label: t('version'),
@@ -299,7 +313,6 @@ columns.value = [
         'data-test': 'log-row-version',
       }, version)
     },
-    onClick: (elem: Element) => openOneVersion(elem),
   },
   {
     label: t('action'),
@@ -311,8 +324,7 @@ columns.value = [
     renderFunction: (elem: Element) => {
       const actionLabel = formatAction(elem)
       const actionKey = elem.action
-      const metadata = logRowDisplayMetadata(elem.version_name, elem.metadata)
-      const originalMessage = extractLogOriginalMessage(elem.metadata)
+      const { displayMetadata: metadata, originalMessage } = elem
       const showKeyOnHover = actionLabel !== actionKey
       return h('div', { class: 'group flex w-full min-w-0 flex-col gap-0.5' }, [
         h('div', { class: 'flex w-full min-w-0 items-center gap-1.5' }, [
@@ -336,7 +348,7 @@ columns.value = [
               : null,
           ]),
           metadata
-            ? h(LogMetadataPopover, { json: JSON.stringify(metadata, null, 2) })
+            ? h(LogMetadataPopover, { metadata })
             : null,
         ]),
         originalMessage
@@ -394,30 +406,41 @@ async function openOne(one: Element) {
     return
   router.push(`/app/${props.appId}/device/${one.device_id}`)
 }
-onMounted(async () => {
+
+const resolvedColumns = computed<TableColumn[]>(() => {
+  const canNavigate = !props.deviceId && Boolean(props.appId)
+  return columns.value.map((col) => {
+    if (col.key === 'device_id') {
+      return {
+        ...col,
+        to: canNavigate ? (elem: Element) => `/app/${props.appId}/device/${elem.device_id}` : undefined,
+        onClick: canNavigate ? (elem: Element) => openOne(elem) : undefined,
+      }
+    }
+    if (col.key === 'version_name') {
+      return {
+        ...col,
+        to: canNavigate ? (elem: Element) => (elem.version ? `/app/${props.appId}/bundle/${elem.version}` : null) : undefined,
+        onClick: canNavigate ? (elem: Element) => openOneVersion(elem) : undefined,
+      }
+    }
+    return col
+  })
+})
+
+function onUpdateColumns(nextColumns: TableColumn[]) {
+  columns.value = columns.value.map((col, index) => ({
+    ...col,
+    sortable: nextColumns[index]?.sortable ?? col.sortable,
+  }))
+}
+onMounted(() => {
+  // TableLog has already restored URL sort, search and range by this point.
+  // Subscribe only after all initial values are in place.
   initializeActionFilters()
-  await refreshData()
-})
-watch(columns, async () => {
-  await refreshData()
-}, { deep: true })
-watch(search, async () => {
-  await refreshData()
-})
-watch(() => props.appId, async () => {
-  await refreshData()
-})
-watch(() => props.deviceId, async () => {
-  await refreshData()
-})
-watch(() => props.actions, async () => {
-  await refreshData()
-})
-watch(actionFilters, () => {
-  debouncedRefreshData()
-}, { deep: true })
-watch(range, async () => {
-  await refreshData()
+  watch([columns, search, range, () => props.appId, () => props.deviceId, () => props.actions], refreshData, { deep: true })
+  watch(actionFilters, () => debouncedRefreshData(), { deep: true })
+  void refreshData()
 })
 </script>
 
@@ -425,10 +448,10 @@ watch(range, async () => {
   <div>
     <TableLog
       v-model:filters="actionFilters"
-      v-model:columns="columns"
       v-model:current-page="currentPage"
       v-model:search="search"
       v-model:range="range"
+      :columns="resolvedColumns"
       :element-list="elements"
       filter-text="filter-actions"
       :filter-shortcuts="filterShortcuts"
@@ -439,6 +462,7 @@ watch(range, async () => {
       :fixed-layout="true"
       :app-id="props.appId ?? ''"
       :search-placeholder="deviceId ? t('search-by-device-id-0') : t('search-by-device-id-')"
+      @update:columns="onUpdateColumns"
       @reload="loadOlder()" @reset="refreshData()" @export="exportCsv()"
     />
   </div>

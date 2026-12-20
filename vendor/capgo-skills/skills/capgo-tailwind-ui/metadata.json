@@ -1,0 +1,30 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "Capgo's Tailwind CSS v4 component registry for Capacitor apps (Cap-go/tailwind-capacitor, @capgo/tailwind-capacitor, Konsta UI fork): install 87 shadcn-style capacitor-* items for Vue (shadcn-vue), React (shadcn) and Angular (registry-add), import tailwind-capacitor.css, set TailwindCapacitorProvider/App theme (ios/material) and dark mode, use safe-area utilities and platform variants, respect Angular scope limits and @source lines, and use every component's props, events and slots.",
+  "triggers": [
+    "tailwind-capacitor",
+    "@capgo/tailwind-capacitor",
+    "capacitor-button",
+    "capacitor-sheet",
+    "capacitor-navbar",
+    "capacitor-tabbar",
+    "TailwindCapacitorProvider",
+    "shadcn capacitor components",
+    "shadcn-vue capacitor",
+    "registry-add",
+    "tailwind-capacitor.css",
+    "Tailwind UI kit for Capacitor",
+    "ios material theme tailwind components"
+  ],
+  "references": [
+    "https://github.com/Cap-go/tailwind-capacitor",
+    "https://github.com/Cap-go/tailwind-capacitor/blob/main/README.md",
+    "https://github.com/Cap-go/tailwind-capacitor/blob/main/registry.json",
+    "https://www.npmjs.com/package/@capgo/tailwind-capacitor",
+    "https://www.shadcn-vue.com/",
+    "https://ui.shadcn.com/",
+    "https://github.com/konstaui/konstaui"
+  ]
+}

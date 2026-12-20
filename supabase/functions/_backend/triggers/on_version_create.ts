@@ -7,10 +7,11 @@ import { purgeUpdatesCache } from '../utils/purgeUpdatesCache.ts'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendEmailToOrgMembers } from '../utils/org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { shouldSkipVersionNotifications } from '../utils/version_notifications.ts'
+import { updateAppLastVersion } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -33,7 +34,7 @@ app.post('/', middlewareAPISecret, triggerValidator('app_versions', 'INSERT'), a
   let pg: PgClient | undefined
   try {
     pg = await getPgClient(c)
-    await pg.query('UPDATE public.apps SET last_version = $1 WHERE app_id = $2 AND owner_org = $3', [record.name, record.app_id, record.owner_org])
+    await updateAppLastVersion.run(pg, { lastVersion: record.name, appId: record.app_id, ownerOrg: record.owner_org })
   }
   catch (errorUpdate) {
     cloudlog({ requestId: c.get('requestId'), message: 'errorUpdate', errorUpdate })
@@ -60,14 +61,14 @@ app.post('/', middlewareAPISecret, triggerValidator('app_versions', 'INSERT'), a
       },
     })
     const pgClient = await getPgClient(c, true)
-    const drizzleClient = getDrizzleClient(pgClient)
+    const pgDb = getPgExecutor(pgClient)
     try {
       await backgroundTask(c, sendEmailToOrgMembers(c, 'bundle:created', 'bundle_created', {
         org_id: record.owner_org,
         app_id: record.app_id,
         bundle_name: record.name,
         bundle_id: record.id,
-      }, record.owner_org, drizzleClient))
+      }, record.owner_org, pgDb))
     }
     finally {
       closeClient(c, pgClient)

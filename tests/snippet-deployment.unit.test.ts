@@ -1,15 +1,16 @@
+import type { BuiltSnippet } from '../scripts/snippet/catalog'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { matchesComponent } from '../scripts/release-scope'
 import { MAX_SNIPPET_BYTES, SNIPPETS, SNIPPET_ZONE_ID } from '../scripts/snippet/catalog'
-import { CUSTOM_DOMAIN_PLUGIN_EXPRESSION } from '../scripts/snippet/custom-domains'
+import { PLUGIN_ROUTING_EXPRESSION } from '../scripts/snippet/custom-domains'
 import { deploySnippets } from '../scripts/snippet/deploy-snippets'
 
 const snippets = [{ name: 'one', code: 'export default { fetch() {} }\n' }, { name: 'two', code: 'export default { fetch() { return 1 } }\n' }]
 
-function fixture(definitions = snippets) {
+function fixture(definitions: BuiltSnippet[] = snippets) {
   const live = new Map(definitions.map(snippet => [snippet.name, 'export default {}\n']))
   const rules = definitions.map(({ name }) => ({ snippet_name: name, enabled: true, expression: '(http.host eq "example.com")', description: `Rule for ${name}` }))
   const calls: { url: string, init?: RequestInit }[] = []
@@ -131,22 +132,21 @@ describe('snippet release deployment', () => {
     expect(f.fetcher).not.toHaveBeenCalled()
   })
 
-  it.concurrent('builds all three production snippets within the provider limit', () => {
+  it.concurrent('builds all four production snippets within the provider limit', () => {
     const output = execFileSync('bun', ['scripts/snippet/build-snippets.ts'], { encoding: 'utf8' })
     for (const snippet of SNIPPETS)
       expect(output).toContain(`${snippet.name}:`)
-    expect(SNIPPETS).toHaveLength(3)
+    expect(SNIPPETS).toHaveLength(4)
   })
 
   it.concurrent('deploys only stable tested release code after backend success with the CI credential', () => {
     const workflow = parse(readFileSync('.github/workflows/build_and_deploy.yml', 'utf8'))
     const job = workflow.jobs.deploy_snippets
-    expect(workflow.on.push.tags).toEqual(['capgo-[0-9]*'])
-    expect(job.if).toContain("needs.changes.outputs.is_alpha != 'true'")
+    expect(workflow.on.push.tags).toEqual(['capgo-[0-9]*', '!capgo-*-*'])
     expect(job.if).toContain("needs.changes.result == 'success'")
     expect(job.if).toContain("!contains(needs.*.result, 'failure')")
     expect(job.if).toContain("!contains(needs.*.result, 'cancelled')")
-    expect(job.needs).toEqual(expect.arrayContaining(['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_gotrue_worker', 'supabase_deploy']))
+    expect(job.needs).toEqual(expect.arrayContaining(['deploy_api', 'deploy_files', 'deploy_plugin_regions', 'deploy_gotrue_worker', 'deploy_terminal_worker', 'supabase_deploy']))
     const step = job.steps.find((step: { run?: string }) => step.run === 'bun run deploy:snippets')
     // eslint-disable-next-line no-template-curly-in-string
     expect(step.env.CLOUDFLARE_API_TOKEN).toBe('${{ secrets.CLOUDFLARE_API_TOKEN }}')
@@ -165,7 +165,7 @@ describe('production custom domains in snippet deployment', () => {
     const other = structuredClone(f.rules[1])
     await run(f)
     expect(f.ruleWrites).toHaveLength(1)
-    expect(f.rules[0].expression).toBe(`((http.host eq "example.com")) or ${CUSTOM_DOMAIN_PLUGIN_EXPRESSION}`)
+    expect(f.rules[0].expression).toBe(PLUGIN_ROUTING_EXPRESSION)
     expect(f.rules[0].description).toBe('Rule for plugin_load_balancer')
     expect(f.rules[1]).toEqual(other)
     const rulePut = f.calls.findIndex(call => call.url.endsWith('/snippet_rules') && call.init?.method === 'PUT')
@@ -188,16 +188,16 @@ describe('production custom domains in snippet deployment', () => {
     await deploySnippets({ token: 'test-token', snippets: f.definitions, fetcher: f.fetcher, log: message => messages.push(message) })
     expect(f.writes).toEqual([])
     expect(f.ruleWrites).toEqual([])
-    expect(messages).toContain(`Custom-domain routing expression: current=${currentLength} planned=${currentLength + CUSTOM_DOMAIN_PLUGIN_EXPRESSION.length + 6} limit=4096`)
+    const planned = PLUGIN_ROUTING_EXPRESSION.length
+    expect(messages).toContain(`Plugin routing expression: current=${currentLength} planned=${planned} limit=4096`)
     expect(messages.join('\n')).not.toContain('example.com')
   })
 
-  it.concurrent.each(['disabled', 'duplicate', 'missing', 'oversized'] as const)('rejects %s plugin rules before uploading code', async (kind) => {
+  it.concurrent.each(['disabled', 'duplicate', 'missing'] as const)('rejects %s plugin rules before uploading code', async (kind) => {
     const f = create()
     if (kind === 'disabled') f.rules[0].enabled = false
     if (kind === 'duplicate') f.rules.push({ ...f.rules[0] })
     if (kind === 'missing') f.rules.shift()
-    if (kind === 'oversized') f.rules[0].expression = `http.request.uri.path eq "${'x'.repeat(4090)}"`
     await expect(run(f)).rejects.toThrow()
     expect(f.writes).toEqual([])
     expect(f.ruleWrites).toEqual([])
@@ -217,5 +217,95 @@ describe('production custom domains in snippet deployment', () => {
     if (kind === 'readback') f.setCorruptRules()
     await expect(run(f)).rejects.toThrow(kind === 'provider' ? 'HTTP 403' : 'routing verification failed')
     expect(f.ruleWrites).toHaveLength(1)
+  })
+})
+
+describe('catalog routing rules', () => {
+  const rule = { name: 'Rule from the catalog', expression: '(http.host eq "sb.example.com" and starts_with(http.request.uri.path, "/x/"))' }
+  const create = () => fixture([{ ...snippets[0], rule }, snippets[1]])
+
+  it.concurrent('sets the name and expression on the snippet rule, keeps enabled and the other rules, then stays unchanged', async () => {
+    const f = create()
+    f.rules[0].enabled = false
+    const other = structuredClone(f.rules[1])
+    await run(f)
+    expect(f.ruleWrites).toHaveLength(1)
+    expect(f.rules[0]).toEqual({ snippet_name: 'one', enabled: false, description: rule.name, expression: rule.expression })
+    expect(f.rules[1]).toEqual(other)
+    await run(f)
+    expect(f.ruleWrites).toHaveLength(1)
+  })
+
+  it.concurrent('dry run reports the rule change without writing it', async () => {
+    const f = create()
+    const messages: string[] = []
+    await deploySnippets({ token: 'test-token', snippets: f.definitions, fetcher: f.fetcher, log: message => messages.push(message) })
+    expect(f.ruleWrites).toEqual([])
+    expect(messages).toContain('one: rule would be set from the catalog')
+  })
+
+  it.concurrent('leaves rules without a catalog pair untouched', async () => {
+    const f = fixture()
+    const before = structuredClone(f.rules)
+    await run(f)
+    expect(f.ruleWrites).toEqual([])
+    expect(f.rules).toEqual(before)
+  })
+
+  it.concurrent('uploads a new catalog snippet and routes it with a disabled rule, then leaves the rule as it is live', async () => {
+    const f = create()
+    f.live.delete('one')
+    f.rules.splice(0, 1)
+    const other = structuredClone(f.rules[0])
+    await run(f)
+    expect(f.writes).toEqual(['one', 'two'])
+    expect(f.live.get('one')).toBe(snippets[0].code)
+    expect(f.rules).toEqual([other, { snippet_name: 'one', enabled: false, description: rule.name, expression: rule.expression }])
+    f.rules[1].enabled = true
+    await run(f)
+    expect(f.ruleWrites).toHaveLength(1)
+    expect(f.rules[1].enabled).toBe(true)
+  })
+
+  it.concurrent('creates the disabled rule on a rerun after the snippet was uploaded without it', async () => {
+    const f = create()
+    f.live.set('one', snippets[0].code)
+    f.rules.splice(0, 1)
+    await run(f)
+    expect(f.writes).toEqual(['two'])
+    expect(f.rules.find(entry => entry.snippet_name === 'one')).toEqual({ snippet_name: 'one', enabled: false, description: rule.name, expression: rule.expression })
+  })
+
+  it.concurrent('still refuses a missing snippet without a catalog rule', async () => {
+    const f = create()
+    f.live.delete('two')
+    f.rules.pop()
+    await expect(run(f)).rejects.toThrow('Live snippet inventory differs')
+    expect(f.writes).toEqual([])
+  })
+
+  it.concurrent('refuses several live rules for one catalog rule before any write', async () => {
+    const f = create()
+    f.rules.push({ ...f.rules[0] })
+    await expect(run(f)).rejects.toThrow('Expected one routing rule for one')
+    expect(f.writes).toEqual([])
+    expect(f.ruleWrites).toEqual([])
+  })
+
+  it.concurrent.each([
+    { label: 'empty expression', invalid: { ...snippets[0], rule: { name: 'x', expression: ' ' } }, error: 'needs a name and' },
+    { label: 'empty name', invalid: { ...snippets[0], rule: { name: '', expression: 'true' } }, error: 'needs a name and' },
+    { label: 'oversized expression', invalid: { ...snippets[0], rule: { name: 'x', expression: 'x'.repeat(4097) } }, error: 'needs a name and' },
+    { label: 'plugin rule', invalid: { ...snippets[0], name: 'plugin_load_balancer', rule }, error: 'comes from custom domains' },
+  ])('rejects a catalog rule with $label before network access', async ({ invalid, error }) => {
+    const f = fixture()
+    await expect(deploySnippets({ token: 'test', snippets: [invalid], fetcher: f.fetcher })).rejects.toThrow(error)
+    expect(f.fetcher).not.toHaveBeenCalled()
+  })
+
+  it.concurrent('sets the legacy CLI rule from the catalog: every request on sb.capgo.app', () => {
+    const legacy = SNIPPETS.find(snippet => snippet.name === 'legacy_cli_manifest_warning')
+    expect(legacy?.rule?.expression).toBe('(http.host eq "sb.capgo.app")')
+    expect(SNIPPETS.filter(snippet => snippet.rule).map(snippet => snippet.name)).toEqual(['legacy_cli_manifest_warning', 'files_edge_cache'])
   })
 })

@@ -1,6 +1,8 @@
+import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 import { CacheHelper, purgeLocalTaggedKeys } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
-import { createLazyPgClient, getDrizzleClient, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, isLazyPgConnectError } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import { createLazyPgClient, getPgExecutor, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, isLazyPgConnectError } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { getAppOwnerWithEdgeCache, getAppVersionWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts'
 import { replicationLagCacheRequest, resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { updatesCacheTagForScope } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
@@ -55,6 +57,9 @@ describe('updates edge cache', () => {
     // App ids may end with "-versions": scopes of different apps never share a tag.
     expect(updatesAppCacheTag('com.example.app-versions')).not.toBe(updatesVersionsCacheTag('com.example.app'))
     expect(updatesCacheTagForScope('com.example.app', 'app')).toBe('capgo-updates-com.example.app')
+    expect(updatesCacheTagForScope('com.example.app', 'plugin_state')).toBe('capgo-plugin-state-com.example.app')
+    expect(updatesCacheTagForScope('com.example.app', 'plugin_state_snippet')).toBe('capgo-plugin-state-com.example.app:snippet')
+    expect(updatesCacheTagForScope('com.example.app-snippet', 'plugin_state')).not.toBe(updatesCacheTagForScope('com.example.app', 'plugin_state_snippet'))
     // Rows claimed before the scope column existed purge the main tag.
     expect(updatesCacheTagForScope('com.example.app', undefined)).toBe('capgo-updates-com.example.app')
     expect(updatesCacheTagForScope('com.example.app', 'unknown')).toBe('capgo-updates-com.example.app')
@@ -149,8 +154,8 @@ describe('updates edge cache', () => {
     const c = makeContext()
     const load = vi.fn().mockResolvedValue({ owner_org: 'org-1', plan_valid: true })
 
-    await expect(getCachedAppOwner(c, 'com.example.app', 'mau,bandwidth', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: false })
-    await expect(getCachedAppOwner(c, 'com.example.app', 'mau,bandwidth', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: true })
+    await expect(getCachedAppOwner(c, 'com.example.app', 'mau', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: false })
+    await expect(getCachedAppOwner(c, 'com.example.app', 'mau', load)).resolves.toEqual({ value: { owner_org: 'org-1', plan_valid: true }, hit: true })
     expect(load).toHaveBeenCalledTimes(1)
 
     const [stored] = [...store.values()]
@@ -334,6 +339,44 @@ describe('updates cache purge trigger', () => {
     expect(urls.filter(url => url.endsWith('/zones/zone-3/purge_cache'))).toHaveLength(0)
   })
 
+  it('discovers plugin zones across pages and retries incomplete lookups', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
+    const { resolvePurgeZoneIds } = await import('../supabase/functions/_backend/utils/cloudflare_purge_zones.ts')
+    let fail = true
+    const pages: number[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'))
+      pages.push(page)
+      if (page === 2 && fail)
+        return new Response(null, { status: 503 })
+      const name = ['unrelated.example', 'capgo.app', 'capgo.com.cn'][page - 1]
+      return Response.json({ result: [{ id: `zone-${page}`, name }], result_info: { total_pages: 3 } })
+    })
+    const lookup = () => resolvePurgeZoneIds(makeContext(), 'token', new AbortController().signal)
+    await expect(lookup()).rejects.toThrow('zone list HTTP 503')
+    fail = false
+    await expect(lookup()).resolves.toEqual(['zone-2', 'zone-3'])
+    await expect(lookup()).resolves.toEqual(['zone-2', 'zone-3'])
+    expect(pages).toEqual([1, 2, 3, 1, 2, 3])
+  })
+
+  it('includes matching zones beyond page twenty with bounded concurrency', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
+    const { resolvePurgeZoneIds } = await import('../supabase/functions/_backend/utils/cloudflare_purge_zones.ts')
+    let active = 0
+    let peak = 0
+    vi.stubGlobal('fetch', async (url: string) => {
+      const page = Number(new URL(url).searchParams.get('page'))
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      const name = page === 1 || page === 21 ? 'capgo.app' : 'unrelated.example'
+      return Response.json({ result: [{ id: `zone-${page}`, name }], result_info: { total_pages: 21 } })
+    })
+    await expect(resolvePurgeZoneIds(makeContext(), 'token')).resolves.toEqual(['zone-1', 'zone-21'])
+    expect(peak).toBe(4)
+  })
+
   it('shares one zone lookup between concurrent purges', async () => {
     vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
@@ -403,6 +446,30 @@ describe('updates cache purge trigger', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('stops calling a zone that answered 429 for the rest of the batch', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a, zone-b')
+    const fetchMock = vi.fn(async (url: string) => url.includes('/zone-a/')
+      ? new Response('{}', { status: 429, headers: { 'Retry-After': '9' } })
+      : new Response(JSON.stringify({ success: true }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const tags = Array.from({ length: 250 }, (_, i) => `capgo-updates-app${i}`)
+
+    // zone-a: one call, then its 2 other chunks count as failed; zone-b: 3 calls.
+    await expect(purgeUpdatesCacheTags(makeContext(), tags)).resolves.toEqual({ configured: true, calls: 4, failed: 3, retryAfterSeconds: 9 })
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/zone-a/'))).toHaveLength(1)
+  })
+
+  it('waits 30s after a 429 without Retry-After, 5s after other failures', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 429 })))
+    await expect(purgeUpdatesCacheTags(makeContext(), ['capgo-updates-a'])).resolves.toMatchObject({ failed: 1, retryAfterSeconds: 30 })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 500 })))
+    await expect(purgeUpdatesCacheTags(makeContext(), ['capgo-updates-a'])).resolves.toMatchObject({ failed: 1, retryAfterSeconds: 5 })
+  })
+
   it('treats a token with no discoverable plugin zone as a failure to retry', async () => {
     vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
@@ -470,6 +537,22 @@ describe('updates cache purge drain', () => {
     const { rpc, calls } = rpcFrom([{ status: 'ok', lease_token: 'lease-1', apps: [{ app_id: 'com.a', initial: true }], has_more: false }])
 
     await expect(drainUpdatesCachePurge(makeContext(), rpc)).resolves.toEqual({ purgedApps: 0, purgedAppIds: [] })
+    expect(calls.find(call => call.fn === 'ack_updates_cache_purge')?.args).toEqual({ p_lease_token: 'lease-1', p_success: false, p_retry_after_seconds: 12 })
+  })
+
+  it('stops draining after a failed batch instead of claiming the next one', async () => {
+    vi.stubEnv('CF_CACHE_PURGE_TOKEN', 'token')
+    vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', 'zone-a')
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 429, headers: { 'Retry-After': '12' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { rpc, calls } = rpcFrom([
+      { status: 'ok', lease_token: 'lease-1', apps: [{ app_id: 'com.a', initial: true }], has_more: true },
+      { status: 'ok', lease_token: 'lease-2', apps: [{ app_id: 'com.b', initial: true }], has_more: false },
+    ])
+
+    await expect(drainUpdatesCachePurge(makeContext(), rpc)).resolves.toEqual({ purgedApps: 0, purgedAppIds: [] })
+    expect(calls.filter(call => call.fn === 'claim_updates_cache_purge')).toHaveLength(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(calls.find(call => call.fn === 'ack_updates_cache_purge')?.args).toEqual({ p_lease_token: 'lease-1', p_success: false, p_retry_after_seconds: 12 })
   })
 
@@ -549,14 +632,14 @@ describe('edge cache safety', () => {
   })
 })
 
-/** Drizzle over a fake pg client: every select answers `rows` (array mode). */
-function fakeDrizzle(rows: unknown[][] | Error) {
-  const query = vi.fn(async () => {
+/** The pg driver returns objects keyed by the SQL projection. */
+function fakePgSession(rows: Record<string, unknown>[] | Error) {
+  const query = vi.fn(async (text: string, _values?: readonly unknown[], options?: PgQueryOptions) => {
     if (rows instanceof Error)
       throw rows
-    return { rows, fields: [] }
+    return encodeMockQueryResult({ rows }, options, text)
   })
-  return { query, drizzle: getDrizzleClient({ query } as any, { logger: false }) }
+  return { query, pgSession: getPgExecutor({ [DRIZZLE_CONNECTION_SYMBOL]: true, isPooled: false, query } as any, { logger: false }) }
 }
 
 describe('edge-cached plugin reads', () => {
@@ -570,31 +653,31 @@ describe('edge-cached plugin reads', () => {
     vi.unstubAllEnvs()
   })
 
-  function connectFailingDrizzle() {
+  function connectFailingPgSession() {
     const base = makeContext()
     const c = { ...base, get: (key: string) => key === 'requireReadReplica' ? true : base.get(key) }
-    return getDrizzleClient(createLazyPgClient(c, true).client, { logger: false })
+    return getPgExecutor(createLazyPgClient(c, true).client, { logger: false })
   }
 
   it('serves a bundle by name from the cache after the first read', async () => {
     stubCaches()
     const c = makeContext()
-    const { query, drizzle } = fakeDrizzle([[7, 'org-1']])
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', drizzle)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', drizzle)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
+    const { query, pgSession } = fakePgSession([{ id: 7, owner_org: 'org-1' }])
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', pgSession)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', pgSession)).resolves.toEqual({ id: 7, owner_org: 'org-1' })
     expect(query).toHaveBeenCalledTimes(1)
   })
 
   it('answers a failed read like the uncached helper and never caches it', async () => {
     const { cache } = stubCaches()
     const c = makeContext()
-    const { drizzle } = fakeDrizzle(new Error('statement timeout'))
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', drizzle)).resolves.toBeNull()
+    const { pgSession } = fakePgSession(new Error('statement timeout'))
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', pgSession)).resolves.toBeNull()
     // A missing owner is answered as a cached on_premise_app 429, so a failed
     // owner read must fail the request instead.
-    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', drizzle, ['mau'])).rejects.toMatchObject({ cause: { message: 'statement timeout' } })
-    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', drizzle)).resolves.toBeNull()
-    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, drizzle)).resolves.toEqual([])
+    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', pgSession, ['mau'])).rejects.toMatchObject({ message: 'statement timeout' })
+    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', pgSession)).resolves.toBeNull()
+    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, pgSession)).resolves.toEqual([])
     expect(cache.put).not.toHaveBeenCalled()
   })
 
@@ -604,26 +687,26 @@ describe('edge-cached plugin reads', () => {
   ])('never reports a missing app when a replica answers %s', async (code, message) => {
     const { cache } = stubCaches()
     const c = makeContext()
-    const { drizzle } = fakeDrizzle(Object.assign(new Error(message), { code }))
-    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', drizzle, ['mau'])).rejects.toMatchObject({ cause: { message, code } })
+    const { pgSession } = fakePgSession(Object.assign(new Error(message), { code }))
+    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', pgSession, ['mau'])).rejects.toMatchObject({ message, code })
     expect(cache.put).not.toHaveBeenCalled()
   })
 
   it('rethrows a connect failure instead of reporting a missing app, bundle or channel', async () => {
     const { cache } = stubCaches()
     const c = makeContext()
-    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', connectFailingDrizzle(), ['mau', 'bandwidth'])).rejects.toSatisfy(isLazyPgConnectError)
-    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
-    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
-    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, connectFailingDrizzle())).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getAppOwnerWithEdgeCache(c, 'com.example.app', connectFailingPgSession(), ['mau'])).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getAppVersionWithEdgeCache(c, 'com.example.app', '1.0.0', connectFailingPgSession())).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getChannelByNameWithEdgeCache(c, 'com.example.app', 'production', connectFailingPgSession())).rejects.toSatisfy(isLazyPgConnectError)
+    await expect(getCompatibleChannelsWithEdgeCache(c, 'com.example.app', 'ios', false, true, connectFailingPgSession())).rejects.toSatisfy(isLazyPgConnectError)
     expect(cache.put).not.toHaveBeenCalled()
   })
 
   it('caches the app-level channel lookups of /stats but keeps device overrides live', async () => {
     const { store } = stubCaches()
     const c = makeContext()
-    const { query, drizzle } = fakeDrizzle([[11, 'beta']])
-    const lookup = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, drizzle, { edgeCache: true })
+    const { query, pgSession } = fakePgSession([{ id: 11, name: 'beta' }])
+    const lookup = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, pgSession, { edgeCache: true })
 
     await expect(lookup()).resolves.toEqual({ id: 11, name: 'beta' })
     await expect(lookup()).resolves.toEqual({ id: 11, name: 'beta' })
@@ -631,7 +714,7 @@ describe('edge-cached plugin reads', () => {
     expect([...store.values()][0].headers.get('Cache-Tag')).toBe('capgo-updates-com.example.app')
 
     // channel_devices overrides are per device: read on every request.
-    const overrides = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', true, drizzle, { edgeCache: true })
+    const overrides = () => getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', true, pgSession, { edgeCache: true })
     await overrides()
     await overrides()
     expect(query).toHaveBeenCalledTimes(3)
@@ -640,9 +723,9 @@ describe('edge-cached plugin reads', () => {
   it('does not touch the cache when the edge cache is not used', async () => {
     const { cache } = stubCaches()
     const c = makeContext()
-    const { query, drizzle } = fakeDrizzle([[11, 'beta']])
-    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, drizzle)
-    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, drizzle)
+    const { query, pgSession } = fakePgSession([{ id: 11, name: 'beta' }])
+    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, pgSession)
+    await getEffectiveDeviceChannelNamePostgres(c, 'com.example.app', 'device-1', 'beta', 'ios', false, pgSession)
     expect(query).toHaveBeenCalledTimes(2)
     expect(cache.match).not.toHaveBeenCalled()
     expect(cache.put).not.toHaveBeenCalled()

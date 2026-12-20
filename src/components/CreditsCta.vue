@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconChevronRight from '~icons/heroicons/chevron-right'
-import IconCurrencyDollar from '~icons/heroicons/currency-dollar'
-import IconInformationCircle from '~icons/heroicons/information-circle'
+import IconChevronRight from '~/icons/chevron-right.svg?component'
+import IconCurrencyDollar from '~/icons/currency-dollar.svg?component'
+import IconInformationCircle from '~/icons/info.svg?component'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = withDefaults(defineProps<{
   /**
@@ -20,6 +21,7 @@ const props = withDefaults(defineProps<{
 
 const { t } = useI18n()
 const router = useRouter()
+const creditsHref = resolveRouterHref(router, '/settings/organization/credits')
 
 function goToCredits() {
   router.push('/settings/organization/credits')
@@ -28,11 +30,11 @@ function goToCredits() {
 
 <template>
   <!-- Credits-only info banner: shown for orgs using credits without a plan -->
-  <button
+  <a
     v-if="props.creditsOnly"
-    type="button"
-    class="d-btn flex h-auto min-h-[4.5rem] items-center w-full p-4 text-left transition-all duration-200 border cursor-pointer bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 hover:border-blue-300 dark:hover:border-blue-700 rounded-xl group"
-    @click="goToCredits"
+    :href="creditsHref"
+    class="d-btn flex h-auto min-h-[4.5rem] items-center w-full p-4 text-left transition-colors duration-200 border cursor-pointer bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 hover:border-blue-300 dark:hover:border-blue-700 rounded-xl group"
+    @click="handleNavigationClick($event, goToCredits)"
   >
     <!-- Icon -->
     <div class="flex items-center justify-center w-10 h-10 rounded-full shrink-0 bg-blue-100 dark:bg-blue-900/30">
@@ -56,15 +58,15 @@ function goToCredits() {
       </span>
       <IconChevronRight class="w-5 h-5 ml-1 text-blue-600 transition-transform dark:text-blue-400 group-hover:translate-x-0.5" />
     </div>
-  </button>
+  </a>
 
   <!-- Default CTA: "Don't want to upgrade?" — hidden for credits-only orgs
        because they already know about credits and this message would be confusing -->
-  <button
+  <a
     v-else
-    type="button"
-    class="d-btn flex h-auto min-h-[4.5rem] items-center w-full p-4 text-left transition-all duration-200 border cursor-pointer bg-slate-50 dark:bg-white/[0.03] border-slate-200 dark:border-white/10 hover:border-blue-300 dark:hover:border-blue-700 rounded-xl group"
-    @click="goToCredits"
+    :href="creditsHref"
+    class="d-btn flex h-auto min-h-[4.5rem] items-center w-full p-4 text-left transition-colors duration-200 border cursor-pointer bg-slate-50 dark:bg-white/[0.03] border-slate-200 dark:border-white/10 hover:border-blue-300 dark:hover:border-blue-700 rounded-xl group"
+    @click="handleNavigationClick($event, goToCredits)"
   >
     <!-- Icon -->
     <div class="flex items-center justify-center w-10 h-10 rounded-full shrink-0 bg-blue-100 dark:bg-blue-900/30">
@@ -88,5 +90,5 @@ function goToCredits() {
       </span>
       <IconChevronRight class="w-5 h-5 ml-1 text-blue-600 transition-transform dark:text-blue-400 group-hover:translate-x-0.5" />
     </div>
-  </button>
+  </a>
 </template>

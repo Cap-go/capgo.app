@@ -1,0 +1,15 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>Welcome to Capgo. Your plan is now active, and you can ship live updates to your Capacitor app from the console.</p>
+<p>New to Capgo? The getting started guide walks you through your first update.</p>
+<p><a href="https://capgo.app/docs/getting-started/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Open the getting started guide</a></p>
+<p>As your app grows, keep an eye on your usage. When you need more, you can change your plan in <a href="https://console.capgo.app/settings/organization/plans?">plan settings</a>.</p>
+{% if event.details.plan_name == "Enterprise" %}
+<p>As an Enterprise customer, you can <a href="https://book.capgo.app/enterprise-inquiry/">book a call with us</a> to walk through your new capabilities and answer your questions. Your plan includes:</p>
+<ul>
+<li>A dedicated Slack channel</li>
+<li>Custom domain</li>
+<li>Uptime SLA</li>
+<li>Security questionnaire support</li>
+</ul>
+{% endif %}
+<p>Reply to this email if you have questions.</p>

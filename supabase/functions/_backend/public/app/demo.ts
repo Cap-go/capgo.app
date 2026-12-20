@@ -1,12 +1,32 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { lockOnboardingApp, unlockOnboardingApp } from '../../utils/demo.ts'
 import { simpleError } from '../../utils/hono.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { beginWriteTransaction, closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
-import { queryJson } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit, orderBy, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsFull, appsRef } from '../../utils/shared_queries/tenancy.generated.ts'
+import {
+  deleteAppMetricsCacheByOrg,
+  deleteUntouchedDemoChannels,
+  resetOnboardingDemoAppData,
+  seedDemoAppVersions,
+  seedDemoBuildRequests,
+  seedDemoChannels,
+  seedDemoDailyBandwidth,
+  seedDemoDailyMau,
+  seedDemoDailyStorageHourly,
+  seedDemoDailyVersion,
+  seedDemoDeltaFiles,
+  seedDemoDeployHistory,
+  seedDemoDevices,
+  seedDemoVersionFiles,
+  trackOnboardingDemoData,
+} from '../app_queries.generated.ts'
 
 /** Request body for creating a demo app */
 export interface CreateDemoApp {
@@ -250,21 +270,24 @@ async function trackOnboardingDemoRowsInTransaction(
   appId: string,
   ownerOrg: string,
   relationName: string,
-  rowKeys: Array<string | number>,
+  rowKeys: Array<string | number | bigint>,
   seedId: string,
 ): Promise<void> {
   if (rowKeys.length === 0)
     return
 
-  await pgClient.query(
-    'SELECT public.track_onboarding_demo_data($1::text, $2::uuid, $3::text, $4::text[], $5::uuid)',
-    [appId, ownerOrg, relationName, rowKeys.map(String), seedId],
-  )
+  await trackOnboardingDemoData.run(pgClient, {
+    appId,
+    ownerOrg,
+    relationName,
+    rowKeys: rowKeys.map(String),
+    seedId,
+  })
 }
 
 function assertRecognizedRows(
   relationName: string,
-  rows: Array<{ name?: string, id: string | number, is_demo_shape?: boolean }>,
+  rows: Array<{ name?: string, id: string | number | bigint, is_demo_shape?: boolean | null }>,
   expectedCount: number,
 ): void {
   const unrecognizedRows = rows.filter(row => row.is_demo_shape === false)
@@ -284,473 +307,126 @@ async function seedOnboardingDemoDataInTransaction(
     await beginWriteTransaction(pgClient)
     shouldRollback = true
 
-    await pgClient.query('SELECT public.reset_onboarding_demo_app_data($1::uuid)', [options.appUuid])
+    await resetOnboardingDemoAppData.run(pgClient, { appUuid: options.appUuid })
 
-    const versionResult = await pgClient.query<{ id: number, name: string, is_demo_shape: boolean }>(
-      `WITH raw_input AS (
-        SELECT *
-        FROM jsonb_to_recordset($1::jsonb) AS version_data(
-          name text,
-          created_at timestamptz,
-          comment text,
-          link text,
-          manifest_count int,
-          manifest jsonb,
-          native_packages jsonb
-        )
-      ),
-      input AS (
-        SELECT
-          raw_input.name,
-          raw_input.created_at,
-          raw_input.comment,
-          raw_input.link,
-          raw_input.manifest_count,
-          ARRAY(
-            SELECT ROW(manifest_entry.file_name, manifest_entry.s3_path, manifest_entry.file_hash)::public.manifest_entry
-            FROM jsonb_to_recordset(raw_input.manifest) AS manifest_entry(
-              file_name text,
-              s3_path text,
-              file_hash text
-            )
-          ) AS manifest,
-          ARRAY(
-            SELECT native_package.value::jsonb
-            FROM jsonb_array_elements(raw_input.native_packages) AS native_package(value)
-          ) AS native_packages
-        FROM raw_input
-      ),
-      inserted AS (
-        INSERT INTO public.app_versions (
-          owner_org,
-          deleted,
-          name,
-          app_id,
-          created_at,
-          comment,
-          link,
-          user_id,
-          manifest,
-          manifest_count,
-          native_packages
-        )
-        SELECT
-          $2::uuid,
-          false,
-          input.name,
-          $3::text,
-          input.created_at,
-          input.comment,
-          input.link,
-          $4::uuid,
-          input.manifest,
-          input.manifest_count,
-          input.native_packages
-        FROM input
-        ON CONFLICT (name, app_id) DO NOTHING
-        RETURNING id, name
-      )
-      SELECT
-        app_versions.id,
-        app_versions.name,
-        (
-          app_versions.owner_org = $2::uuid
-          AND app_versions.user_id = $4::uuid
-          AND app_versions.deleted IS FALSE
-          AND app_versions.storage_provider = 'r2'
-          AND app_versions.r2_path IS NULL
-          AND app_versions.checksum IS NULL
-          AND app_versions.session_key IS NULL
-          AND app_versions.external_url IS NULL
-          AND app_versions.comment IS NOT DISTINCT FROM input.comment
-          AND app_versions.link IS NOT DISTINCT FROM input.link
-          AND app_versions.manifest_count = input.manifest_count
-        ) AS is_demo_shape
-      FROM input
-      INNER JOIN public.app_versions
-        ON app_versions.app_id = $3::text
-        AND app_versions.name = input.name
-      ORDER BY input.name`,
-      [JSON.stringify(options.appVersions), options.ownerOrg, options.appId, options.userId],
-    )
+    const versionRows = await seedDemoAppVersions.run(pgClient, {
+      appVersions: options.appVersions as JsonInput,
+      ownerOrg: options.ownerOrg,
+      appId: options.appId,
+      userId: options.userId,
+    })
 
-    assertRecognizedRows('app_versions', versionResult.rows, options.appVersions.length)
+    assertRecognizedRows('app_versions', versionRows, options.appVersions.length)
     await trackOnboardingDemoRowsInTransaction(
       pgClient,
       options.appId,
       options.ownerOrg,
       'app_versions',
-      versionResult.rows.map(row => row.id),
+      versionRows.map(row => row.id),
       options.seedId,
     )
 
     // Demo files go into the shared delta tables like real uploads; their
     // version_files rows follow the tracked demo versions on reset.
-    const manifestInput = `
-      SELECT
-        app_versions.id AS version_id,
-        app_versions.app_id,
-        entry.ord,
-        data.file_name,
-        data.s3_path,
-        data.file_hash,
-        COALESCE(data.file_size, 0) AS file_size,
-        public.delta_path_key(data.s3_path) AS path_key,
-        public.delta_entry_key(data.s3_path, data.file_name, data.file_hash) AS entry_key
-      FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS entry(value, ord)
-      CROSS JOIN LATERAL jsonb_to_record(entry.value) AS data(
-        version_name text,
-        file_name text,
-        s3_path text,
-        file_hash text,
-        file_size bigint
-      )
-      INNER JOIN public.app_versions
-        ON app_versions.app_id = $2::text
-        AND app_versions.name = data.version_name`
-    await pgClient.query(
-      `INSERT INTO public.delta_files AS df (app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key)
-      SELECT DISTINCT ON (input.entry_key)
-        input.app_id, input.s3_path, input.file_name, input.file_hash, input.file_size, input.path_key, input.entry_key
-      FROM (${manifestInput}) AS input
-      ORDER BY input.entry_key, input.file_size DESC
-      ON CONFLICT (entry_key) DO UPDATE SET file_size = EXCLUDED.file_size
-      WHERE df.file_size = 0 AND EXCLUDED.file_size > 0`,
-      [JSON.stringify(options.manifestRows), options.appId],
-    )
-    await pgClient.query(
-      `INSERT INTO public.version_files (app_version_id, file_ids)
-      SELECT input.version_id, array_agg(df.id ORDER BY input.ord)
-      FROM (${manifestInput}) AS input
-      INNER JOIN public.delta_files AS df ON df.entry_key = input.entry_key
-      GROUP BY input.version_id
-      ON CONFLICT (app_version_id) DO UPDATE SET file_ids = EXCLUDED.file_ids`,
-      [JSON.stringify(options.manifestRows), options.appId],
-    )
+    await seedDemoDeltaFiles.run(pgClient, {
+      manifestRows: options.manifestRows as JsonInput,
+      appId: options.appId,
+    })
+    await seedDemoVersionFiles.run(pgClient, {
+      manifestRows: options.manifestRows as JsonInput,
+      appId: options.appId,
+    })
 
-    const channelResult = await pgClient.query<{ id: number, name: string, is_demo_shape: boolean }>(
-      `WITH input AS (
-        SELECT *
-        FROM jsonb_to_recordset($1::jsonb) AS channel_data(
-          name text,
-          public boolean,
-          allow_device_self_set boolean,
-          version_name text
-        )
-      ),
-      inserted AS (
-        INSERT INTO public.channels (
-          created_by,
-          app_id,
-          name,
-          public,
-          disable_auto_update_under_native,
-          disable_auto_update,
-          ios,
-          android,
-          electron,
-          allow_device_self_set,
-          allow_emulator,
-          allow_device,
-          allow_dev,
-          allow_prod,
-          version,
-          owner_org
-        )
-        SELECT
-          $2::uuid,
-          $3::text,
-          input.name,
-          input.public,
-          true,
-          'major'::public.disable_update,
-          true,
-          true,
-          true,
-          input.allow_device_self_set,
-          true,
-          true,
-          input.name <> 'production',
-          true,
-          app_versions.id,
-          $4::uuid
-        FROM input
-        INNER JOIN public.app_versions
-          ON app_versions.app_id = $3::text
-          AND app_versions.name = input.version_name
-        ON CONFLICT DO NOTHING
-        RETURNING id, name
-      )
-      SELECT
-        channels.id,
-        channels.name,
-        (
-          channels.created_by = $2::uuid
-          AND channels.owner_org = $4::uuid
-          AND channels.public = input.public
-          AND channels.disable_auto_update_under_native IS TRUE
-          AND channels.disable_auto_update = 'major'::public.disable_update
-          AND channels.ios IS TRUE
-          AND channels.android IS TRUE
-          AND channels.electron IS TRUE
-          AND channels.allow_device_self_set = input.allow_device_self_set
-          AND channels.allow_emulator IS TRUE
-          AND channels.allow_device IS TRUE
-          AND channels.allow_dev = (input.name <> 'production')
-          AND channels.allow_prod IS TRUE
-          AND app_versions.name = input.version_name
-        ) AS is_demo_shape
-      FROM input
-      INNER JOIN public.channels
-        ON channels.app_id = $3::text
-        AND channels.name = input.name
-      INNER JOIN public.app_versions
-        ON app_versions.id = channels.version
-      ORDER BY input.name`,
-      [JSON.stringify(options.channelRows), options.userId, options.appId, options.ownerOrg],
-    )
+    // Apps in new orgs start with a bundle-less default production channel
+    // (create_default_app_channels). The demo's production channel would collide with it,
+    // so drop it while still untouched (never updated); a customized one makes the seed fail
+    // and roll back instead of losing user settings.
+    await deleteUntouchedDemoChannels.run(pgClient, {
+      appId: options.appId,
+      channelRows: options.channelRows as JsonInput,
+    })
 
-    assertRecognizedRows('channels', channelResult.rows, options.channelRows.length)
+    const channelRows = await seedDemoChannels.run(pgClient, {
+      channelRows: options.channelRows as JsonInput,
+      userId: options.userId,
+      appId: options.appId,
+      ownerOrg: options.ownerOrg,
+    })
+
+    assertRecognizedRows('channels', channelRows, options.channelRows.length)
     await trackOnboardingDemoRowsInTransaction(
       pgClient,
       options.appId,
       options.ownerOrg,
       'channels',
-      channelResult.rows.map(row => row.id),
+      channelRows.map(row => row.id),
       options.seedId,
     )
 
-    const deployResult = await pgClient.query<{ id: number }>(
-      `WITH input AS (
-        SELECT *
-        FROM jsonb_to_recordset($1::jsonb) AS deploy_data(
-          channel_name text,
-          version_name text,
-          created_at timestamptz,
-          deployed_at timestamptz
-        )
-      )
-      INSERT INTO public.deploy_history (
-        app_id,
-        channel_id,
-        version_id,
-        created_by,
-        owner_org,
-        created_at,
-        deployed_at
-      )
-      SELECT
-        $2::text,
-        channels.id,
-        app_versions.id,
-        $3::uuid,
-        $4::uuid,
-        input.created_at,
-        input.deployed_at
-      FROM input
-      INNER JOIN public.channels
-        ON channels.app_id = $2::text
-        AND channels.name = input.channel_name
-      INNER JOIN public.app_versions
-        ON app_versions.app_id = $2::text
-        AND app_versions.name = input.version_name
-      RETURNING id`,
-      [JSON.stringify(options.deployRows), options.appId, options.userId, options.ownerOrg],
-    )
+    const deployRows = await seedDemoDeployHistory.run(pgClient, {
+      deployRows: options.deployRows as JsonInput,
+      appId: options.appId,
+      userId: options.userId,
+      ownerOrg: options.ownerOrg,
+    })
     await trackOnboardingDemoRowsInTransaction(
       pgClient,
       options.appId,
       options.ownerOrg,
       'deploy_history',
-      deployResult.rows.map(row => row.id),
+      deployRows.map(row => row.id),
       options.seedId,
     )
 
-    const deviceResult = await pgClient.query<{ id: number }>(
-      `WITH input AS (
-        SELECT *
-        FROM jsonb_to_recordset($1::jsonb) AS device_data(
-          device_id text,
-          platform text,
-          plugin_version text,
-          version_name text,
-          version_build text,
-          os_version text,
-          is_emulator boolean,
-          is_prod boolean,
-          updated_at timestamptz
-        )
-      )
-      INSERT INTO public.devices (
-        app_id,
-        device_id,
-        platform,
-        plugin_version,
-        version,
-        version_name,
-        version_build,
-        os_version,
-        is_emulator,
-        is_prod,
-        updated_at
-      )
-      SELECT
-        $2::text,
-        input.device_id,
-        input.platform::public.platform_os,
-        input.plugin_version,
-        app_versions.id,
-        input.version_name,
-        input.version_build,
-        input.os_version,
-        input.is_emulator,
-        input.is_prod,
-        input.updated_at
-      FROM input
-      INNER JOIN public.app_versions
-        ON app_versions.app_id = $2::text
-        AND app_versions.name = input.version_name
-      RETURNING id`,
-      [JSON.stringify(options.deviceRows), options.appId],
-    )
+    const deviceRows = await seedDemoDevices.run(pgClient, {
+      deviceRows: options.deviceRows as JsonInput,
+      appId: options.appId,
+    })
     await trackOnboardingDemoRowsInTransaction(
       pgClient,
       options.appId,
       options.ownerOrg,
       'devices',
-      deviceResult.rows.map(row => row.id),
+      deviceRows.map(row => row.id),
       options.seedId,
     )
 
-    await pgClient.query(
-      `INSERT INTO public.daily_mau (app_id, date, mau)
-      SELECT $2::text, date, mau
-      FROM jsonb_to_recordset($1::jsonb) AS daily_data(date date, mau bigint)
-      ON CONFLICT (app_id, date) DO NOTHING`,
-      [JSON.stringify(options.dailyMauRows), options.appId],
-    )
+    await seedDemoDailyMau.run(pgClient, {
+      dailyMauRows: options.dailyMauRows as JsonInput,
+      appId: options.appId,
+    })
 
-    await pgClient.query(
-      `INSERT INTO public.daily_bandwidth (app_id, date, bandwidth)
-      SELECT $2::text, date, bandwidth
-      FROM jsonb_to_recordset($1::jsonb) AS daily_data(date date, bandwidth bigint)
-      ON CONFLICT (app_id, date) DO NOTHING`,
-      [JSON.stringify(options.dailyBandwidthRows), options.appId],
-    )
+    await seedDemoDailyBandwidth.run(pgClient, {
+      dailyBandwidthRows: options.dailyBandwidthRows as JsonInput,
+      appId: options.appId,
+    })
 
-    await pgClient.query(
-      `INSERT INTO public.daily_storage_hourly (app_id, owner_org, cycle_start, date, storage_byte_hours)
-      SELECT $2::text, $3::uuid, date, date, storage_byte_hours
-      FROM jsonb_to_recordset($1::jsonb) AS daily_data(date date, storage_byte_hours double precision)
-      ON CONFLICT DO NOTHING`,
-      [JSON.stringify(options.dailyStorageRows), options.appId, options.ownerOrg],
-    )
+    await seedDemoDailyStorageHourly.run(pgClient, {
+      dailyStorageRows: options.dailyStorageRows as JsonInput,
+      appId: options.appId,
+      ownerOrg: options.ownerOrg,
+    })
 
-    await pgClient.query(
-      `WITH input AS (
-        SELECT *
-        FROM jsonb_to_recordset($1::jsonb) AS daily_data(
-          date date,
-          version_name text,
-          get bigint,
-          install bigint,
-          fail bigint,
-          uninstall bigint
-        )
-      )
-      INSERT INTO public.daily_version (
-        app_id,
-        date,
-        version_id,
-        version_name,
-        get,
-        install,
-        fail,
-        uninstall
-      )
-      SELECT
-        $2::text,
-        input.date,
-        app_versions.id,
-        input.version_name,
-        input.get,
-        input.install,
-        input.fail,
-        input.uninstall
-      FROM input
-      INNER JOIN public.app_versions
-        ON app_versions.app_id = $2::text
-        AND app_versions.name = input.version_name
-      ON CONFLICT (app_id, date, version_name) DO NOTHING`,
-      [JSON.stringify(options.dailyVersionRows), options.appId],
-    )
+    await seedDemoDailyVersion.run(pgClient, {
+      dailyVersionRows: options.dailyVersionRows as JsonInput,
+      appId: options.appId,
+    })
 
-    const buildResult = await pgClient.query<{ id: string }>(
-      `WITH input AS (
-        SELECT *
-        FROM jsonb_to_recordset($1::jsonb) AS build_data(
-          id uuid,
-          platform text,
-          requested_by uuid,
-          status text,
-          build_mode text,
-          build_config jsonb,
-          builder_job_id text,
-          runner_wait_seconds bigint,
-          created_at timestamptz,
-          upload_expires_at timestamptz,
-          upload_path text,
-          upload_session_key text,
-          upload_url text
-        )
-      )
-      INSERT INTO public.build_requests (
-        id,
-        app_id,
-        owner_org,
-        platform,
-        requested_by,
-        status,
-        build_mode,
-        build_config,
-        builder_job_id,
-        runner_wait_seconds,
-        created_at,
-        upload_expires_at,
-        upload_path,
-        upload_session_key,
-        upload_url
-      )
-      SELECT
-        input.id,
-        $2::text,
-        $3::uuid,
-        input.platform,
-        input.requested_by,
-        input.status,
-        input.build_mode,
-        input.build_config,
-        input.builder_job_id,
-        input.runner_wait_seconds,
-        input.created_at,
-        input.upload_expires_at,
-        input.upload_path,
-        input.upload_session_key,
-        input.upload_url
-      FROM input
-      RETURNING id`,
-      [JSON.stringify(options.buildRows), options.appId, options.ownerOrg],
-    )
+    const buildRows = await seedDemoBuildRequests.run(pgClient, {
+      buildRows: options.buildRows as JsonInput,
+      appId: options.appId,
+      ownerOrg: options.ownerOrg,
+    })
     await trackOnboardingDemoRowsInTransaction(
       pgClient,
       options.appId,
       options.ownerOrg,
       'build_requests',
-      buildResult.rows.map(row => row.id),
+      buildRows.map(row => row.id),
       options.seedId,
     )
 
-    await pgClient.query('DELETE FROM public.app_metrics_cache WHERE org_id = $1::uuid', [options.ownerOrg])
+    await deleteAppMetricsCacheByOrg.run(pgClient, { ownerOrg: options.ownerOrg })
     await pgClient.query('COMMIT')
   }
   catch (error) {
@@ -767,11 +443,22 @@ async function seedOnboardingDemoDataInTransaction(
 
 type AppRow = Database['public']['Tables']['apps']['Row']
 
-async function queryApps<T>(c: Context<MiddlewareKeyVariables>, text: string, values: unknown[]): Promise<{ data: T[] | null, error: unknown }> {
+function normalizeAppRow(row: appsFull.Row): AppRow {
+  return {
+    ...row,
+    retention: Number(row.retention),
+    channel_device_count: Number(row.channel_device_count),
+    manifest_bundle_count: Number(row.manifest_bundle_count),
+    build_timeout_seconds: Number(row.build_timeout_seconds),
+    rollout_channel_count: Number(row.rollout_channel_count),
+  } as unknown as AppRow
+}
+
+async function runPgQuery<T>(c: Context<MiddlewareKeyVariables>, run: (pgClient: PgClient) => Promise<T>): Promise<{ data: T | null, error: unknown }> {
   let pgClient: PgClient | undefined
   try {
     pgClient = await getPgClient(c)
-    return { data: await queryJson<T>(pgClient, text, values), error: null }
+    return { data: await run(pgClient), error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -787,23 +474,22 @@ async function getExistingPendingApp(
   ownerOrg: string,
   appId: string,
 ) {
-  // LIMIT 2 keeps .single()/.maybeSingle(): more than one row was an error
-  const { data: pendingApps, error } = await queryApps<AppRow>(
-    c,
-    'SELECT * FROM public.apps WHERE owner_org = $1 AND app_id = $2 AND need_onboarding = true LIMIT 2',
-    [ownerOrg, appId],
-  )
+  const { data: pendingApp, error } = await runPgQuery(c, async pg => atMostOne(await appsFull.extend(
+    where`${appsFull.$owner_org} = ${ownerOrg}`,
+    where`${appsFull.$app_id} = ${appId}`,
+    where`${appsFull.$need_onboarding} = ${true}`,
+    limit(2),
+  ).run(pg)))
 
-  if (!error && pendingApps?.length === 1) {
-    return pendingApps[0]
+  if (!error && pendingApp) {
+    return normalizeAppRow(pendingApp)
   }
 
-  const { data: existingApps, error: existingAppError } = await queryApps<Pick<AppRow, 'id' | 'need_onboarding'>>(
-    c,
-    'SELECT id, need_onboarding FROM public.apps WHERE owner_org = $1 AND app_id = $2 LIMIT 2',
-    [ownerOrg, appId],
-  )
-  const existingApp = existingApps?.length === 1 ? existingApps[0] : null
+  const { data: existingApp, error: existingAppError } = await runPgQuery(c, async pg => atMostOne(await appsRef.extend(
+    where`${appsRef.$owner_org} = ${ownerOrg}`,
+    where`${appsRef.$app_id} = ${appId}`,
+    limit(2),
+  ).run(pg)))
 
   if (!existingAppError && existingApp && existingApp.need_onboarding !== true) {
     cloudlog({ requestId: c.get('requestId'), message: 'Attempted demo seeding on completed app', app_id: appId })
@@ -818,11 +504,12 @@ async function getLatestPendingAppForOrg(
   c: Context<MiddlewareKeyVariables>,
   ownerOrg: string,
 ) {
-  const { data, error } = await queryApps<AppRow>(
-    c,
-    'SELECT * FROM public.apps WHERE owner_org = $1 AND need_onboarding = true ORDER BY created_at DESC LIMIT 2',
-    [ownerOrg],
-  )
+  const { data, error } = await runPgQuery(c, pg => appsFull.extend(
+    where`${appsFull.$owner_org} = ${ownerOrg}`,
+    where`${appsFull.$need_onboarding} = ${true}`,
+    orderBy`${appsFull.$created_at} DESC`,
+    limit(2),
+  ).run(pg))
 
   if (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'Error loading pending onboarding app for org', error, owner_org: ownerOrg })
@@ -844,7 +531,7 @@ async function getLatestPendingAppForOrg(
     })
   }
 
-  return appData
+  return normalizeAppRow(appData)
 }
 
 /**

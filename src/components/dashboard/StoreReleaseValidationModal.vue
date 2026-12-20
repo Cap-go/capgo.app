@@ -2,14 +2,14 @@
 import type { Database } from '~/types/database.types'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBell from '~icons/lucide/bell'
-import IconCheck from '~icons/lucide/check'
-import IconCircleDot from '~icons/lucide/circle-dot'
-import IconSettings from '~icons/lucide/settings-2'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconStore from '~icons/lucide/store'
-import { defaultApiHost, useConsole } from '~/services/console'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCircleDot from '~/icons/circle-dot.svg?component'
+import IconBell from '~/icons/notifications.svg?component'
+import IconSettings from '~/icons/sliders.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconStore from '~/icons/store.svg?component'
+import { getConsoleApiHost, useConsole } from '~/services/console'
 import { sendEvent } from '~/services/tracking'
 import { useOrganizationStore } from '~/stores/organization'
 
@@ -140,7 +140,7 @@ async function getInstallSourceCounts(appId: string) {
   if (!currentJwt)
     throw new Error('Cannot count install sources without a session')
 
-  const response = await fetch(`${defaultApiHost}/private/devices`, {
+  const response = await fetch(`${getConsoleApiHost()}/private/devices`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

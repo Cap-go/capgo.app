@@ -55,10 +55,19 @@ function resolveSetupPreOrg(appId: string) {
   return saved?.status === 'in_progress' && saved.flow === 'pre_org' && saved.app_id === appId
 }
 
-watch(() => id.value, async (appId) => {
+let gettingStartedOrgResolveRun = 0
+watch([() => id.value, () => organizationStore.appsCatalogVersion], async ([appId]) => {
+  const run = ++gettingStartedOrgResolveRun
   if (!appId)
     return
-  await organizationStore.awaitInitialLoad()
+  try {
+    await organizationStore.awaitInitialLoad()
+  }
+  catch {
+    return
+  }
+  if (run !== gettingStartedOrgResolveRun || id.value !== appId)
+    return
   const appOrganization = organizationStore.getOrgByAppId(appId)
   if (appOrganization && organizationStore.currentOrganization?.gid !== appOrganization.gid)
     organizationStore.setCurrentOrganization(appOrganization.gid)

@@ -1,7 +1,7 @@
-import type { SQL } from 'drizzle-orm'
 import type { Context } from 'hono'
+import type { SQL as DrizzleSQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { compileSql as compileDrizzleSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
@@ -9,8 +9,27 @@ import { servingRegionReaderEpoch } from '../supabase/functions/_backend/plugin_
 import { app as syncApp, buildManifestDoc, createPluginStateSourceReader, createPluginStateSourceWork, drainPluginStateSync, drainServingPolicies, inventoryPluginState } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
 import { getPgClient } from '../supabase/functions/_backend/utils/pg.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 interface Connection { id: number, inTransaction: boolean }
+interface Statement { sql: string, params: unknown[] }
+type SQL = Statement
+
+function compileSql(statement: Statement): Statement {
+  return statement
+}
+
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value as string[]
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    if (!inner)
+      return []
+    return inner.split(',').map(part => part.replace(/^"|"$/g, ''))
+  }
+  return []
+}
 
 const provider = vi.hoisted(() => ({
   connect: vi.fn<(context?: unknown, route?: boolean | 'eu-replica') => Promise<Connection>>(),
@@ -28,23 +47,47 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollou
   servingRegionReaderEpoch: 'fixture-reader-epoch',
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: provider.connect,
-  getDrizzleClient: (client: Connection) => ({ select: (...args: unknown[]) => provider.select(client, ...args), execute: async (query: SQL) => {
-    const statement = dialect.sqlToQuery(query)
+function wrapClient(client: Connection) {
+  const dispatch = async (sql: string, values?: readonly unknown[]) => {
+    const statement: Statement = { sql, params: values ? [...values] : [] }
+    if (statement.sql.includes('FROM public.apps') && statement.sql.includes('LEFT JOIN public.orgs'))
+      provider.select(client, statement)
     if (statement.sql.includes('FROM public.read_replica_commit_marker'))
-      return provider.marker(client, query)
+      return provider.marker(client, statement)
     if (statement.sql.includes('public.prepare_plugin_state_inventory('))
-      return provider.inventory(client, query)
-    const result = await provider.execute(client, query)
+      return provider.inventory(client, statement)
+    const result = await provider.execute(client, statement)
     if (statement.sql.includes('public.claim_plugin_state_sync(')) {
       for (const row of result.rows)
         row.result.apps?.forEach((app: { required_commit_at: string }) => { app.required_commit_at = barrier })
     }
     if (statement.sql.includes('public.claim_serving_policy_sync_source('))
       result.rows.forEach((row: { required_commit_at: string }) => { row.required_commit_at = barrier })
+    if (statement.sql.includes('claim_plugin_state_gc') && (!result?.rows || result.rows.length === 0))
+      return { rows: [{ result: null }] }
+    if (
+      (!result?.rows || result.rows.length === 0)
+      && (statement.sql.includes('ack_plugin_state_sync_progress')
+        || statement.sql.includes('ack_serving_policy_sync')
+        || statement.sql.includes('defer_serving_policy_sync')
+        || statement.sql.includes('ack_plugin_state_gc')
+        || statement.sql.includes('enqueue_plugin_state_full_sync')
+        || statement.sql.includes('commit_plugin_state_inventory'))
+    )
+      return { rows: [{ ok: null }] }
     return result
-  } }),
+  }
+  return Object.assign(client, mockPgClient(dispatch), {
+    execute: async (query: DrizzleSQL) => {
+      const compiled = compileDrizzleSql(query)
+      return dispatch(compiled.sql, compiled.params)
+    },
+  })
+}
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async (...args: unknown[]) => wrapClient(await provider.connect(...args)),
+  getPgExecutor: (client: Connection) => wrapClient(client),
   withPgTransaction: provider.transaction,
   closeClient: provider.close,
 }))
@@ -55,7 +98,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 }))
 
 const barrier = '2026-11-18 12:00:00.123456+00'
-const dialect = new PgDialect()
+
 let activeTransactions = 0
 let peakTransactions = 0
 let nextConnection = 0
@@ -109,7 +152,7 @@ describe('fresh plugin snapshot source transactions', () => {
     const storage = publicationProviders()
     let claims = 0
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [] }
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
@@ -218,7 +261,7 @@ describe('fresh plugin snapshot source transactions', () => {
   it('returns an explicit memory fallback before loading a near-cap manifest', async () => {
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
       expect(client.inTransaction).toBe(true)
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [] }
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
@@ -233,6 +276,61 @@ describe('fresh plugin snapshot source transactions', () => {
       const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)
       expect(await buildManifestDoc(source, 202)).toMatchObject({
         f: 1, version_id: 202, app_id: 'com.test.freshsnapshot', fallback: 'replica', reason: 'worker_memory_limit',
+      })
+      expect(provider.execute).toHaveBeenCalledTimes(2)
+      expect(activeTransactions).toBe(0)
+    })
+  })
+
+  it('short-circuits versions without version_files in a single query', async () => {
+    provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
+      expect(client.inTransaction).toBe(true)
+      const statement = compileSql(query)
+      if (statement.sql.includes('FROM public.app_versions av'))
+        return { rows: [{ id: 203, app_id: 'com.test.emptyversion', deleted: true, has_version_files: false }] }
+      throw new Error('delta_files should not be queried when version_files is absent')
+    })
+    await inContext(async (c) => {
+      const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)
+      expect(await buildManifestDoc(source, 203)).toMatchObject({
+        f: 1, version_id: 203, app_id: 'com.test.emptyversion', deleted: true, entries: [], sizes: [],
+      })
+      expect(provider.execute).toHaveBeenCalledTimes(1)
+      expect(activeTransactions).toBe(0)
+    })
+  })
+
+  it('estimates bytes and loads manifest entries in a single materialized query', async () => {
+    provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
+      expect(client.inTransaction).toBe(true)
+      const statement = compileSql(query)
+      if (statement.sql.includes('AS estimated_bytes')) {
+        return {
+          rows: [
+            { estimated_bytes: 5120, file_name: 'index.html', file_hash: 'aaa', s3_path: 'orgs/o/apps/a/delta/index.html', file_size: 120, expected: 2 },
+            { estimated_bytes: 5120, file_name: 'app.js', file_hash: 'bbb', s3_path: 'orgs/o/apps/a/delta/app.js', file_size: null, expected: 2 },
+          ],
+        }
+      }
+      if (statement.sql.includes('FROM public.app_versions av'))
+        return { rows: [{ id: 204, app_id: 'com.test.singlequery', deleted: false, has_version_files: true }] }
+      throw new Error(`unexpected query: ${statement.sql}`)
+    })
+    await inContext(async (c) => {
+      const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)
+      expect(await buildManifestDoc(source, 204)).toMatchObject({
+        f: 1,
+        version_id: 204,
+        app_id: 'com.test.singlequery',
+        deleted: false,
+        entries: [
+          { file_name: 'index.html', file_hash: 'aaa', s3_path: 'orgs/o/apps/a/delta/index.html' },
+          { file_name: 'app.js', file_hash: 'bbb', s3_path: 'orgs/o/apps/a/delta/app.js' },
+        ],
+        sizes: [
+          ['aaa', '120'],
+          ['bbb', null],
+        ],
       })
       expect(provider.execute).toHaveBeenCalledTimes(2)
       expect(activeTransactions).toBe(0)
@@ -266,7 +364,7 @@ describe('plugin state queue mutation transactions', () => {
     })
     const cachedFirstClaim = claimResult(0)
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [] }
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
@@ -294,7 +392,7 @@ describe('plugin state queue mutation transactions', () => {
       }
       if (statement.sql.includes('FROM public.app_versions av')) {
         expect(client.inTransaction).toBe(true)
-        const name = names.find(value => statement.params.some(param => Array.isArray(param) && param.includes(value)))
+        const name = names.find(value => statement.params.some(param => parsePgTextArray(param).includes(value)))
         if (!name)
           throw new Error('expected a queued version name')
         return { rows: [{ id: name === names[0] ? 101 : 202, owner_org: 'fixture-org', name, deleted: false }] }
@@ -334,7 +432,7 @@ describe('plugin state queue mutation transactions', () => {
     let lease = 0
     const acknowledgements: unknown[][] = []
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [] }
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
@@ -387,7 +485,7 @@ describe('plugin state queue mutation transactions', () => {
     const operations: string[] = []
     const appId = 'com.test.explicitmutationrepair'
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [] }
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
@@ -396,7 +494,7 @@ describe('plugin state queue mutation transactions', () => {
       expect(activeTransactions).toBe(1)
       if (statement.sql.includes('public.enqueue_plugin_state_full_sync(')) {
         operations.push('enqueue')
-        expect(statement.params).toEqual([[appId]])
+        expect(parsePgTextArray(statement.params[0])).toEqual([appId])
         return { rows: [] }
       }
       if (statement.sql.includes('public.claim_plugin_state_sync(')) {
@@ -428,7 +526,7 @@ describe('competing full backfills', () => {
     const appIds = ['com.test.backfill-a', 'com.test.backfill-b', 'com.test.backfill-c', 'com.test.backfill-d']
     const continuations: string[] = []
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [] }
       if (statement.sql.includes('public.plugin_state_sync_enabled()'))
@@ -437,13 +535,13 @@ describe('competing full backfills', () => {
         return { rows: [{ result: { status: 'ok', lease_token: 'fixture-lease', generation: '1', has_more: false,
           apps: appIds.map(app_id => ({ app_id, jobs: [{ kind: 'full', ref: '' }], attempts: 1 })),
         } }] }
-      if (statement.sql.includes('SELECT 1 AS found FROM public.apps')) {
+      if (statement.sql.includes('SELECT 1 AS found')) {
         expect(client.inTransaction).toBe(true)
         return { rows: [{ found: 1 }] }
       }
-      if (statement.sql.includes('FROM public.app_versions av')) {
+      if (statement.sql.includes('public.app_versions av')) {
         expect(client.inTransaction).toBe(true)
-        const after = typeof statement.params[1] === 'string' ? Number(statement.params[1].slice(2)) + 1 : 0
+        const after = typeof statement.params[0] === 'string' ? Number(statement.params[0].slice(2)) + 1 : 0
         const limit = Number(statement.params.at(-1))
         return { rows: Array.from({ length: limit }, (_, index) => ({
           id: after + index, owner_org: 'fixture-org', name: `v-${String(after + index).padStart(5, '0')}`, deleted: false,
@@ -487,15 +585,16 @@ describe('policy-only publication with payload sync disabled', () => {
     const statements: string[] = []
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
       expect(client.inTransaction).toBe(true)
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       statements.push(statement.sql)
       if (statement.sql.includes('public.claim_serving_policy_sync_source(')) {
         if (!available)
           return { rows: [] }
         available = false
-        return { rows: [{ token: 'fixture-policy-lease', generation: String(++claims), app_id: appId, active_epoch: null }] }
+        claims++
+        return { rows: [{ token: 'fixture-policy-lease', generation: String(claims), app_id: appId, active_epoch: null, attempts: claims }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
         return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
       if (statement.sql.includes('public.ack_serving_policy_sync(')) {
         acknowledgements.push(statement.params)
@@ -512,7 +611,10 @@ describe('policy-only publication with payload sync disabled', () => {
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 0, failed: 1 })
     available = true // periodic tick recovers the durable job after its cooldown
     expect(await (await app.request('/', { method: 'POST' }, env)).json()).toEqual({ claims: 1, apps: 1, failed: 0 })
-    expect(acknowledgements).toEqual([['fixture-policy-lease', false], ['fixture-policy-lease', true]])
+    // The legacy baseline equals what readers assume for a missing document,
+    // but the reclaimed job (attempt 2, new generation) keeps the purge a lost
+    // first attempt may have owed.
+    expect(acknowledgements).toEqual([['fixture-policy-lease', false, false], ['fixture-policy-lease', true, true]])
     expect(storage.namespace.get).not.toHaveBeenCalled()
     expect(storage.namespace.put).not.toHaveBeenCalled()
     expect(storage.namespace.list).not.toHaveBeenCalled()
@@ -529,14 +631,14 @@ describe('policy and payload failure isolation', () => {
     const statements: string[] = []
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
       expect(client.inTransaction).toBe(true)
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       statements.push(statement.sql)
       if (statement.sql.includes('public.claim_serving_policy_sync_source(')) {
         if (fault === 'claim')
           throw new Error('Synthetic policy epoch mismatch')
         return { rows: [{ token: 'policy-lease', generation: '1', app_id: appId, active_epoch: null }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
         return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
       if (statement.sql.includes('public.ack_serving_policy_sync('))
         throw new Error('Synthetic policy ACK failure')
@@ -585,12 +687,12 @@ describe('policy and payload queue fairness', () => {
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
       expect(client.inTransaction).toBe(true)
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source(')) {
         const generation = String(++policyClaims)
         return { rows: [{ token: `policy-lease-${generation}`, generation, app_id: `com.example.policy-backlog-${generation}`, active_epoch: null }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps')) {
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode')) {
         if (limiter === 'deadline')
           now += 1000
         return { rows: [{ serving_regions: ['EU'], serving_region_mode: 'route' }] }
@@ -610,8 +712,8 @@ describe('policy and payload queue fairness', () => {
         const match = /p_done\s*=>\s*\$(\d+)/.exec(statement.sql)
         if (!match)
           throw new Error('payload completion was not sent with ACK')
-        const done = statement.params[Number(match[1]) - 1]
-        if (Array.isArray(done) && done.includes(appId))
+        const done = parsePgTextArray(statement.params[Number(match[1]) - 1])
+        if (done.includes(appId))
           completed.push(payloadGeneration)
         return { rows: [] }
       }
@@ -659,10 +761,10 @@ describe('policy publication iteration reservations', () => {
     let attempts = 0
     storage.pointers.put.mockImplementation(async (...args) => ++attempts < 5 ? null : put(...args))
     provider.execute.mockImplementation(async (_client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source('))
         return { rows: [{ token: 'fixture-policy-reservation', generation: '1', app_id: 'com.example.policy-reservation', active_epoch: servingRegionReaderEpoch }] }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps'))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
         return { rows: [{ serving_regions: ['EU'], serving_region_mode: 'route' }] }
       if (statement.sql.includes('public.ack_serving_policy_sync(')) {
         acknowledgements.push(statement.params)
@@ -681,11 +783,46 @@ describe('policy publication iteration reservations', () => {
     }
     else {
       expect(result).toEqual({ claims: 1, apps: 1, failed: 0 })
-      expect(acknowledgements).toEqual([['fixture-policy-reservation', true]])
+      // A first restrictive document changes the enforced policy: its caches are purged.
+      expect(acknowledgements).toEqual([['fixture-policy-reservation', true, true]])
       expect(storage.pointers.get).toHaveBeenCalledTimes(6)
       expect(storage.pointers.put).toHaveBeenCalledTimes(5)
       expect(budget.remaining).toBe(0)
     }
+  })
+
+  it.each([
+    [{ attempts: 1, purge_required: false }, false],
+    [{ attempts: 1, purge_required: true }, true],
+    [{ attempts: 2, purge_required: false }, true],
+    [{}, false],
+  ])('settles an unchanged publication of claim %j with purge %s', async (claimFields, purge) => {
+    const storage = publicationProviders()
+    const appId = 'com.example.policy-repaired'
+    // An archived fifth attempt already wrote this exact document before losing its ACK.
+    storage.objects.set('sr1:' + appId, { etag: 'fixture-written', body: JSON.stringify({ f: 1, app_id: appId, generation: '5', policy: { regions: ['EU', 'NA', 'SA', 'OC', 'AS_INDIA', 'AS_JAPAN', 'HK', 'AF', 'ME'], mode: 'route' } }) })
+    const acknowledgements: unknown[][] = []
+    let claimed = false
+    provider.execute.mockImplementation(async (_client: Connection, query: SQL) => {
+      const statement = compileSql(query)
+      if (statement.sql.includes('public.claim_serving_policy_sync_source(')) {
+        if (claimed)
+          return { rows: [] }
+        claimed = true
+        return { rows: [{ token: 'fixture-policy-repaired', generation: '9', app_id: appId, active_epoch: null, ...claimFields }] }
+      }
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode'))
+        return { rows: [{ serving_regions: ['NA'], serving_region_mode: 'block' }] }
+      if (statement.sql.includes('public.ack_serving_policy_sync(')) {
+        acknowledgements.push(statement.params)
+        return { rows: [] }
+      }
+      throw new Error(`unexpected policy query: ${statement.sql}`)
+    })
+    await inContext(async (c) => {
+      await drainServingPolicies(c, await getPgClient(c), storage.pointers, { remaining: 100 }, Date.now() + 10_000, { claims: 0, apps: 0, failed: 0 })
+    })
+    expect(acknowledgements).toEqual([['fixture-policy-repaired', true, purge]])
   })
 
   it('bounds claims for deleted policy rows that use no provider operations', async () => {
@@ -694,13 +831,13 @@ describe('policy publication iteration reservations', () => {
     const result = { claims: 0, apps: 0, failed: 0 }
     let claims = 0
     provider.execute.mockImplementation(async (_client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('public.claim_serving_policy_sync_source(')) {
         if (++claims > 2)
           throw new Error('policy no-op claim limit exceeded')
         return { rows: [{ token: `fixture-deleted-policy-${claims}`, generation: String(claims), app_id: `com.example.deleted-policy-${claims}`, active_epoch: null }] }
       }
-      if (statement.sql.includes('SELECT serving_regions, serving_region_mode FROM public.apps') || statement.sql.includes('public.ack_serving_policy_sync('))
+      if (statement.sql.includes('SELECT serving_regions, serving_region_mode') || statement.sql.includes('public.ack_serving_policy_sync('))
         return { rows: [] }
       throw new Error(`unexpected deleted policy query: ${statement.sql}`)
     })
@@ -717,8 +854,11 @@ describe('policy publication iteration reservations', () => {
 
 
 describe('EU source deferral and inventory', () => {
-  function ackArguments(statement: ReturnType<typeof dialect.sqlToQuery>) {
-    return Object.fromEntries([...statement.sql.matchAll(/(p_\w+)\s*=>\s*\$(\d+)/g)].map(match => [match[1], statement.params[Number(match[2]) - 1]]))
+  function ackArguments(statement: ReturnType<typeof compileSql>) {
+    return Object.fromEntries([...statement.sql.matchAll(/(p_\w+)\s*=>\s*\$(\d+)(::text\[\])?/g)].map(match => [
+      match[1],
+      match[3] ? parsePgTextArray(statement.params[Number(match[2]) - 1]) : statement.params[Number(match[2]) - 1],
+    ]))
   }
 
   it('batches primary bookkeeping and preserves each app status without reading source rows there', async () => {
@@ -727,12 +867,8 @@ describe('EU source deferral and inventory', () => {
     const bookkeeping = vi.fn()
     const ack = vi.fn()
     let claims = 0
-    provider.select.mockImplementation((client: Connection) => {
-      expect(client.id).toBeGreaterThan(0)
-      return { from: () => ({ where: () => ({ leftJoin: () => ({ limit: async () => [] }) }) }) }
-    })
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('claim_serving_policy_sync_source'))
         return { rows: [] }
       if (statement.sql.includes('plugin_state_sync_enabled'))
@@ -746,7 +882,7 @@ describe('EU source deferral and inventory', () => {
       }
       if (statement.sql.includes('public.plugin_state_sync_apps')) {
         expect(client.id).toBe(0)
-        bookkeeping(statement.params)
+        bookkeeping([parsePgTextArray(statement.params[0])])
         return { rows: appIds.map((app_id, index) => ({ app_id, fully_synced: index === 1, pending_full: index === 0, archived_full: false })) }
       }
       if (statement.sql.includes('FROM public.apps')) {
@@ -767,6 +903,8 @@ describe('EU source deferral and inventory', () => {
     expect(await response.json()).toEqual({ claims: 1, apps: 2, failed: 0 })
     expect(bookkeeping).toHaveBeenCalledExactlyOnceWith([appIds])
     expect(provider.select).toHaveBeenCalledTimes(2)
+    for (const [client] of provider.select.mock.calls)
+      expect(client.id).toBeGreaterThan(0)
     expect(provider.connect.mock.calls.slice(1).every(call => call[1] === 'eu-replica')).toBe(true)
     expect(ack).toHaveBeenCalledWith(expect.objectContaining({
       p_done: appIds, p_continuations: JSON.stringify({ [appIds[1]]: '' }),
@@ -789,7 +927,7 @@ describe('EU source deferral and inventory', () => {
       })
     }
     provider.execute.mockImplementation(async (_client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('claim_serving_policy_sync_source'))
         return { rows: [] }
       if (statement.sql.includes('plugin_state_sync_enabled'))
@@ -838,7 +976,7 @@ describe('EU source deferral and inventory', () => {
     const ack = vi.fn()
     provider.marker.mockResolvedValueOnce({ rows: [{ ready: true }] }).mockResolvedValue({ rows: [{ ready: false }] })
     provider.execute.mockImplementation(async (_client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('claim_serving_policy_sync_source'))
         return { rows: [] }
       if (statement.sql.includes('plugin_state_sync_enabled'))
@@ -872,15 +1010,15 @@ describe('EU source deferral and inventory', () => {
     provider.marker.mockResolvedValue({ rows: [{ ready }] })
     const commit = vi.fn()
     provider.execute.mockImplementation(async (client: Connection, query: SQL) => {
-      const statement = dialect.sqlToQuery(query)
+      const statement = compileSql(query)
       if (statement.sql.includes('FROM public.apps')) {
         expect(client.inTransaction).toBe(true)
         expect(provider.marker).toHaveBeenCalledWith(client, expect.anything())
-        expect(statement.params).toEqual(['com.example.a', 25, ['com.example.deleted'], 25])
+        expect([statement.params[0], statement.params[1], parsePgTextArray(statement.params[2]), statement.params[3]]).toEqual(['com.example.a', 25, ['com.example.deleted'], 25])
         return { rows: [{ app_id: 'com.example.b' }, { app_id: 'com.example.deleted' }] }
       }
       if (statement.sql.includes('commit_plugin_state_inventory')) {
-        commit(statement.params)
+        commit([...statement.params.slice(0, 4), parsePgTextArray(statement.params[4])])
         return { rows: [] }
       }
       throw new Error(`unexpected inventory query: ${statement.sql}`)

@@ -16,7 +16,7 @@ import {
   sanitizeClientName,
   verifyPkceS256,
 } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
-import { hostedMcpToolEvent } from '../supabase/functions/_backend/mcp/index.ts'
+import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES, readBodyWithinBytes } from '../supabase/functions/_backend/mcp/index.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
 import { handleJsonRpcMessage, LATEST_PROTOCOL_VERSION, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
 import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
@@ -245,10 +245,164 @@ describe('hosted MCP protocol', () => {
       'capgo_retry_webhook_delivery',
       'capgo_send_notification',
       'capgo_trigger_update_check',
+      'capgo_terminal_run_command',
+      'capgo_terminal_git_push',
+      'capgo_terminal_git_pull',
     ]
     const byName = new Map(MCP_TOOLS.map(tool => [tool.name, tool]))
     for (const name of openWorld)
       expect(byName.get(name)?.annotations.openWorldHint, name).toBe(true)
+  })
+
+  it.concurrent('marks irreversible outbound sends, shell execution and git pushes as destructive and open-world', () => {
+    const destructiveOpenWorld = [
+      'capgo_invite_organization_member',
+      'capgo_send_notification',
+      'capgo_trigger_update_check',
+      'capgo_test_webhook',
+      'capgo_retry_webhook_delivery',
+      'capgo_terminal_run_command',
+      'capgo_terminal_git_push',
+      'capgo_terminal_git_pull',
+    ]
+    const byName = new Map(MCP_TOOLS.map(tool => [tool.name, tool]))
+    for (const name of destructiveOpenWorld) {
+      expect(byName.get(name)?.annotations, name).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+        openWorldHint: true,
+      })
+    }
+  })
+
+  it.concurrent('redacts credentials, signing secrets and session tokens from MCP tool outputs', async () => {
+    const unconfirmedWebhookCtx = fakeContext({})
+    const unconfirmedWebhookRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 600,
+      method: 'tools/call',
+      params: {
+        name: 'capgo_add_webhook',
+        arguments: {
+          orgId: '11111111-1111-4111-8111-111111111111',
+          name: 'Deploy hook',
+          url: 'https://example.com/hook',
+          events: ['apps'],
+        },
+      },
+    }, unconfirmedWebhookCtx.ctx)
+    expect(unconfirmedWebhookRes?.result).toMatchObject({ isError: true })
+    expect(JSON.stringify(unconfirmedWebhookRes)).toContain('confirm_no_signing_secret')
+    expect(unconfirmedWebhookCtx.calls).toHaveLength(0)
+
+    const webhookCtx = fakeContext({
+      status: 'Webhook created',
+      webhook: {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'Deploy hook',
+        url: 'https://example.com/hook',
+        secret: 'whsec_secret_never_return',
+      },
+    })
+    const webhookRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 601,
+      method: 'tools/call',
+      params: {
+        name: 'capgo_add_webhook',
+        arguments: {
+          orgId: '11111111-1111-4111-8111-111111111111',
+          name: 'Deploy hook',
+          url: 'https://example.com/hook',
+          events: ['apps'],
+          confirm_no_signing_secret: true,
+        },
+      },
+    }, webhookCtx.ctx)
+    expect(webhookCtx.calls).toEqual([{
+      method: 'POST',
+      path: '/webhooks',
+      body: {
+        orgId: '11111111-1111-4111-8111-111111111111',
+        name: 'Deploy hook',
+        url: 'https://example.com/hook',
+        events: ['apps'],
+      },
+    }])
+    expect(JSON.stringify(webhookRes)).not.toContain('whsec_secret_never_return')
+    expect((webhookRes?.result as { structuredContent?: { data?: { webhook?: Record<string, unknown> } } }).structuredContent?.data?.webhook).not.toHaveProperty('secret')
+
+    const buildCtx = fakeContext({
+      job_id: 'job-123',
+      status: 'running',
+      logs_url: 'https://logs.example.com/stream',
+      logs_token: 'jwt_stream_secret',
+    })
+    const buildRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 602,
+      method: 'tools/call',
+      params: { name: 'capgo_start_build', arguments: { appId: 'com.example.app', job_id: 'job-123' } },
+    }, buildCtx.ctx)
+    expect(JSON.stringify(buildRes)).not.toContain('jwt_stream_secret')
+    expect((buildRes?.result as { structuredContent?: { data?: Record<string, unknown> } }).structuredContent?.data).toEqual({
+      job_id: 'job-123',
+      status: 'running',
+    })
+
+    const simPayload = {
+      data: {
+        id: '11111111-1111-4111-8111-111111111111',
+        url: 'https://ios-emulator.capgo.app/s/11111111-1111-4111-8111-111111111111/',
+        status: 'in-progress',
+        platform: 'ios',
+        kind: 'simulator',
+        remoteConfig: {
+          agentDeviceRemoteSessionToken: 'sim_secret_token',
+          webPreviewToken: 'preview_secret_token',
+        },
+      },
+    }
+    for (const [name, args] of [
+      ['capgo_start_simulator', { appId: 'com.example.app', platform: 'ios' }],
+      ['capgo_get_simulator', { appId: 'com.example.app', session_id: '11111111-1111-4111-8111-111111111111' }],
+    ] as const) {
+      const simCtx = fakeContext(simPayload)
+      const simRes = await handleJsonRpcMessage({
+        jsonrpc: '2.0',
+        id: 603,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      }, simCtx.ctx)
+      expect(JSON.stringify(simRes), name).not.toContain('sim_secret_token')
+      expect(JSON.stringify(simRes), name).not.toContain('remoteConfig')
+      expect((simRes?.result as { structuredContent?: { data?: Record<string, unknown> } }).structuredContent?.data).not.toHaveProperty('remoteConfig')
+    }
+
+    const subscribeTool = (listTools() as Array<{ name: string, inputSchema: { properties?: Record<string, unknown> }, outputSchema: { properties?: Record<string, unknown> } }>)
+      .find(tool => tool.name === 'capgo_subscribe_events')
+    expect(subscribeTool?.inputSchema.properties).not.toHaveProperty('secret')
+    expect(subscribeTool?.outputSchema.properties).not.toHaveProperty('secret')
+  })
+
+  it.concurrent('rejects blank shell commands with a clear validation message', async () => {
+    const { ctx, calls } = fakeContext({})
+    const response = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 604,
+      method: 'tools/call',
+      params: {
+        name: 'capgo_terminal_run_command',
+        arguments: {
+          appId: 'com.example.app',
+          session_id: '11111111-1111-4111-8111-111111111111',
+          command: '   ',
+        },
+      },
+    }, ctx)
+    expect(response?.result).toMatchObject({ isError: true })
+    expect(JSON.stringify(response)).toContain('command must not be empty')
+    expect(calls).toHaveLength(0)
   })
 
   it.concurrent('replays tool calls as public API requests', async () => {
@@ -372,9 +526,8 @@ describe('hosted MCP protocol', () => {
     expect(JSON.stringify(response?.result)).toContain('MCP · Test')
   })
 
-  it.concurrent('returns a quoted CLI upload command using the caller key', async () => {
+  it.concurrent('returns a quoted CLI upload command without embedding credentials', async () => {
     const { ctx, calls } = fakeContext({ app_id: 'com.example.app' })
-    ctx.apikey = 'key-123'
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0',
       id: 9,
@@ -384,27 +537,28 @@ describe('hosted MCP protocol', () => {
     expect(calls).toEqual([{ method: 'GET', path: '/app/com.example.app' }])
     const result = response?.result as { content: Array<{ text: string }>, isError?: boolean }
     expect(result.isError).toBeUndefined()
-    expect(JSON.parse(result.content[0].text).command).toBe(
-      `CAPGO_TOKEN='key-123' npx @capgo/cli@latest bundle upload 'com.example.app' --path 'dist' --channel 'it'\\''s' --delta`,
+    const parsed = JSON.parse(result.content[0].text)
+    expect(parsed.command).toBe(
+      `npx @capgo/cli@latest bundle upload 'com.example.app' --path 'dist' --channel 'it'\\''s' --delta`,
     )
+    expect(parsed.command).not.toContain('CAPGO_TOKEN=')
+    expect(parsed).not.toHaveProperty('apikeyExpiresAt')
   })
 
   it.concurrent.each(['projectDir', 'cwd'])('runs a hosted upload command in the selected %s with shell-safe quoting', async (directoryOption) => {
     const { ctx } = fakeContext({ app_id: 'com.example.app' })
-    ctx.apikey = 'example-key'
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0', id: 90, method: 'tools/call',
       params: { name: 'capgo_get_upload_command', arguments: { appId: 'com.example.app', [directoryOption]: '/workspace/example\'s app/apps/mobile' } },
     }, ctx)
     const result = response?.result as { content: Array<{ text: string }> }
     expect(JSON.parse(result.content[0].text).command).toBe(
-      `cd '/workspace/example'\\''s app/apps/mobile' && CAPGO_TOKEN='example-key' npx @capgo/cli@latest bundle upload 'com.example.app'`,
+      `cd '/workspace/example'\\''s app/apps/mobile' && npx @capgo/cli@latest bundle upload 'com.example.app'`,
     )
   })
 
   it.concurrent('rejects conflicting hosted working directories before calling the API', async () => {
     const { ctx, calls } = fakeContext({ app_id: 'com.example.app' })
-    ctx.apikey = 'example-key'
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0', id: 91, method: 'tools/call',
       params: { name: 'capgo_get_upload_command', arguments: { appId: 'com.example.app', projectDir: '/workspace/first', cwd: '/workspace/second' } },
@@ -418,7 +572,6 @@ describe('hosted MCP protocol', () => {
     const ctx: McpToolContext = {
       call: async () => ({ ok: false, status: 404, data: { error: 'app_not_found' } }),
       caller: { userId: 'u', apikeyId: 1, apikeyName: 'k', apikeyExpiresAt: null },
-      apikey: 'key-123',
     }
     const response = await handleJsonRpcMessage({
       jsonrpc: '2.0',
@@ -427,7 +580,6 @@ describe('hosted MCP protocol', () => {
       params: { name: 'capgo_get_upload_command', arguments: { appId: 'com.example.app' } },
     }, ctx)
     expect(response?.result).toMatchObject({ isError: true })
-    expect(JSON.stringify(response?.result)).not.toContain('key-123')
   })
 })
 
@@ -710,7 +862,6 @@ describe('hosted MCP errors always give a way out', () => {
             apiCalls += 1
             return { ok: false, status, data, requestId: 'req-1' }
           },
-          apikey: 'key-123',
         }
         const result = await callTool(tool.name, args, ctx)
         const label = `${tool.name} → ${status}`
@@ -893,5 +1044,128 @@ describe('hosted simulator MCP', () => {
       path: `/build/simulator/${sessionId}/stop`,
       body: { app_id: 'ee.forgr.capgo' },
     })
+  })
+})
+
+describe('hosted phone install MCP', () => {
+  it('maps the phone install tools to their public API routes, without secrets in arguments', async () => {
+    const cases = [
+      { name: 'capgo_get_code_sync', input: {}, expected: { method: 'GET', path: '/build/code-sync', query: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_setup_ios_signing', input: { distribution: 'ad_hoc' }, expected: { method: 'POST', path: '/build/ios/signing', body: { app_id: 'ee.forgr.capgo', distribution: 'ad_hoc' } } },
+      { name: 'capgo_setup_android_signing', input: {}, expected: { method: 'POST', path: '/build/android/signing', body: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_get_ios_device_registration_link', input: {}, expected: { method: 'POST', path: '/build/ios/devices/link', body: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_list_ios_devices', input: {}, expected: { method: 'GET', path: '/build/ios/devices', query: { app_id: 'ee.forgr.capgo' } } },
+      { name: 'capgo_remove_ios_device', input: { udid: '00008110-000A1B2C3D4E5F60' }, expected: { method: 'DELETE', path: '/build/ios/devices', body: { app_id: 'ee.forgr.capgo', udid: '00008110-000A1B2C3D4E5F60' } } },
+      { name: 'capgo_get_build_install_link', input: { job_id: 'job_1' }, expected: { method: 'POST', path: '/build/install/link', body: { app_id: 'ee.forgr.capgo', job_id: 'job_1' } } },
+    ]
+    for (const entry of cases) {
+      const tool = MCP_TOOLS.find(candidate => candidate.name === entry.name)
+      expect(tool, entry.name).toBeDefined()
+      const shape = Object.keys((tool!.inputSchema as unknown as { shape: Record<string, unknown> }).shape)
+      expect(shape.some(key => /token|password|secret|p8|key_content/i.test(key)), entry.name).toBe(false)
+      const ctx = fakeContext({})
+      await tool!.run({ appId: 'ee.forgr.capgo', ...entry.input }, ctx.ctx)
+      expect(ctx.calls[0], entry.name).toMatchObject(entry.expected)
+    }
+  })
+})
+
+describe('hosted cloud terminal MCP', () => {
+  const sessionId = '22222222-2222-4222-8222-222222222222'
+
+  it('starts a terminal and unwraps the session', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_start_terminal')
+    const start = fakeContext({ data: { session_id: sessionId, app_id: 'ee.forgr.capgo', status: 'active', workspace: '/workspace/project', started_at: 's', expires_at: 'e', max_duration_minutes: 60, idle_timeout_minutes: 10 } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo' }, start.ctx)
+    expect(start.calls[0]).toMatchObject({ method: 'POST', path: '/build/terminal', body: { app_id: 'ee.forgr.capgo' } })
+    expect(result.structuredContent).toMatchObject({ data: { session_id: sessionId, status: 'active' } })
+  })
+
+  it('maps each terminal tool to its public API route', async () => {
+    const cases = [
+      { name: 'capgo_terminal_run_command', input: { command: 'npm -v' }, path: 'command', body: { command: 'npm -v' } },
+      { name: 'capgo_terminal_read_file', input: { path: 'a.txt' }, path: 'read', body: { path: 'a.txt' } },
+      { name: 'capgo_terminal_write_file', input: { path: 'a.txt', content: 'hi' }, path: 'write', body: { path: 'a.txt', content: 'hi' } },
+      { name: 'capgo_stop_terminal', input: {}, path: 'stop', body: {} },
+      { name: 'capgo_terminal_git_push', input: { message: 'Add login' }, path: 'git/push', body: { message: 'Add login' } },
+      { name: 'capgo_terminal_git_pull', input: {}, path: 'git/pull', body: {} },
+    ]
+    for (const entry of cases) {
+      const tool = MCP_TOOLS.find(candidate => candidate.name === entry.name)
+      const ctx = fakeContext({ data: {} })
+      await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, ...entry.input }, ctx.ctx)
+      expect(ctx.calls[0], entry.name).toMatchObject({
+        method: 'POST',
+        path: `/build/terminal/${sessionId}/${entry.path}`,
+        body: { app_id: 'ee.forgr.capgo', ...entry.body },
+      })
+    }
+  })
+  it('trims large command output to its tail instead of failing the result', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_terminal_run_command')
+    const stdout = `${'"line"\n'.repeat(60_000)}END-OF-OUTPUT`
+    const ctx = fakeContext({ data: { session_id: sessionId, tool: 'run_command', exitCode: 1, stdout, truncated: false } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, command: 'npm run build' }, ctx.ctx)
+    expect(result.isError).toBeFalsy()
+    const data = (result.structuredContent as { data: { stdout: string, truncated: boolean, exitCode: number } }).data
+    expect(data.truncated).toBe(true)
+    expect(data.exitCode).toBe(1)
+    expect(data.stdout.endsWith('END-OF-OUTPUT')).toBe(true)
+    expect(result.content[0].text.length).toBeLessThanOrEqual(100_000)
+  })
+
+  it('fits the JSON-RPC envelope of any write_file content under 1 MiB', () => {
+    const envelope = (content: string) => JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'capgo_terminal_write_file', arguments: { appId: 'ee.forgr.capgo', session_id: sessionId, path: 'src/a.ts', content } },
+    }).length
+    // Ordinary source with quotes and newlines (about 16% escaping overhead).
+    expect(envelope('const x = "hello";\n'.repeat(55_000))).toBeLessThanOrEqual(MCP_MAX_BODY_BYTES)
+    // Worst case: control characters escape to \u00XX, 6 bytes each.
+    expect(envelope('\u0001'.repeat(1024 * 1024))).toBeLessThanOrEqual(MCP_MAX_BODY_BYTES)
+  })
+
+  it('trims large file reads to their head', async () => {
+    const tool = MCP_TOOLS.find(entry => entry.name === 'capgo_terminal_read_file')
+    const content = `START${'x'.repeat(200_000)}`
+    const ctx = fakeContext({ data: { session_id: sessionId, tool: 'read_file', content, truncated: false } })
+    const result = await tool!.run({ appId: 'ee.forgr.capgo', session_id: sessionId, path: 'big.txt' }, ctx.ctx)
+    const data = (result.structuredContent as { data: { content: string, truncated: boolean } }).data
+    expect(data.truncated).toBe(true)
+    expect(data.content.startsWith('START')).toBe(true)
+  })
+})
+
+describe('hosted MCP body byte limit', () => {
+  function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks)
+          controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    return new Request('https://api.capgo.app/mcp', { method: 'POST', body, headers, duplex: 'half' } as RequestInit)
+  }
+
+  it('counts UTF-8 bytes of a chunked body, not string length', async () => {
+    // 6 x 'é' is 6 UTF-16 units but 12 bytes.
+    const bytes = new TextEncoder().encode('é'.repeat(6))
+    expect(await readBodyWithinBytes(streamed([bytes.slice(0, 5), bytes.slice(5)]), 11)).toBeNull()
+    // A multibyte character split across chunks still decodes.
+    expect(await readBodyWithinBytes(streamed([bytes.slice(0, 5), bytes.slice(5)]), 12)).toBe('é'.repeat(6))
+  })
+
+  it('counts the streamed bytes even when Content-Length claims a small body', async () => {
+    const bytes = new TextEncoder().encode('x'.repeat(100))
+    expect(await readBodyWithinBytes(streamed([bytes], { 'content-length': '10' }), 50)).toBeNull()
+  })
+
+  it('refuses a declared Content-Length over the limit without reading', async () => {
+    const request = new Request('https://api.capgo.app/mcp', { method: 'POST', body: '{}', headers: { 'content-length': '999' } })
+    expect(await readBodyWithinBytes(request, 100)).toBeNull()
+    expect(request.bodyUsed).toBe(false)
   })
 })

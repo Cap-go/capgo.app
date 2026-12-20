@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addBackfillRunTags, buildCheckpointResumeFilter, getBackfillProgressScopeKey, resolveCutoverIso } from '../scripts/backfill_credit_usage_posthog_events.ts'
 import { buildCreditUsagePosthogEventInput } from '../supabase/functions/_backend/utils/credit_usage_posthog.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
-  queryJsonOneMock,
+  pgQueryMock,
   trackPosthogEventMock,
 } = vi.hoisted(() => ({
-  queryJsonOneMock: vi.fn(),
+  pgQueryMock: vi.fn(),
   trackPosthogEventMock: vi.fn(),
 }))
 
@@ -31,12 +32,10 @@ vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getPgClient: vi.fn(async () => ({})),
+  getPgClient: vi.fn(async () => mockPgClient(pgQueryMock)),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
-  queryJsonOne: queryJsonOneMock,
-}))
+const OVERAGE_EVENT_ID = '11111111-1111-4111-8111-111111111111'
 
 const transaction = {
   amount: -10,
@@ -46,7 +45,7 @@ const transaction = {
   id: 123,
   occurred_at: '2026-03-01T10:00:00.000Z',
   org_id: 'org-1',
-  source_ref: { metric: 'build_time', overage_event_id: 'overage-1' },
+  source_ref: { metric: 'build_time', overage_event_id: OVERAGE_EVENT_ID },
   transaction_type: 'deduction',
 }
 
@@ -58,7 +57,7 @@ const overageEvent = {
   credits_debited: 10,
   credits_estimated: 10,
   details: { limit: 3600, usage: 7200 },
-  id: 'overage-1',
+  id: OVERAGE_EVENT_ID,
   metric: 'build_time',
   org_id: 'org-1',
   overage_amount: 3600,
@@ -76,18 +75,18 @@ const { app } = await import('../supabase/functions/_backend/triggers/credit_usa
 
 beforeEach(() => {
   trackPosthogEventMock.mockResolvedValue(true)
-  queryJsonOneMock.mockImplementation(async (_client: unknown, text: string) => {
+  pgQueryMock.mockImplementation(async (text: string) => {
     if (text.includes('public.usage_credit_transactions'))
-      return transaction
+      return { rows: [transaction] }
     if (text.includes('public.usage_overage_events'))
-      return overageEvent
+      return { rows: [overageEvent] }
     throw new Error(`Unexpected query ${text}`)
   })
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
-  queryJsonOneMock.mockReset()
+  pgQueryMock.mockReset()
   trackPosthogEventMock.mockReset()
 })
 
@@ -109,7 +108,7 @@ describe('credit usage PostHog event builder', () => {
       credits_spent: 10,
       is_build_time_credit_usage: true,
       metric: 'build_time',
-      overage_event_id: 'overage-1',
+      overage_event_id: OVERAGE_EVENT_ID,
       transaction_type: 'deduction',
       usage: 7200,
       limit: 3600,
@@ -125,8 +124,10 @@ describe('credit usage PostHog backfill helpers', () => {
   })
 
   it('builds a resume filter after the last processed occurred_at and id pair', () => {
-    expect(buildCheckpointResumeFilter('2026-03-01T10:00:00.000Z', 123))
-      .toBe('occurred_at.gt.2026-03-01T10:00:00.000Z,and(occurred_at.eq.2026-03-01T10:00:00.000Z,id.gt.123)')
+    expect(buildCheckpointResumeFilter('2026-03-01T10:00:00.000Z', 123, 3)).toEqual({
+      sql: '(occurred_at > $3 OR (occurred_at = $3 AND id > $4))',
+      params: ['2026-03-01T10:00:00.000Z', 123],
+    })
   })
 
   it('normalizes explicit cutovers before they are used as query bounds', () => {

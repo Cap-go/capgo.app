@@ -1,0 +1,52 @@
+{%- assign strategy = event.details.disable_auto_update | default: 'none' | strip | downcase -%}
+{%- assign app_name = event.details.app_name | default: event.details.app_id | default: 'Your app' | escape -%}
+{%- assign channel = event.details.channel | default: 'release' | escape -%}
+{%- assign new_name = event.details.version_new_name | default: 'the new bundle' | escape -%}
+{%- assign old_name = event.details.version_old_name | default: 'the previous bundle' | escape -%}
+{%- assign min_version = event.details.min_update_version | default: '' | escape -%}
+{%- assign new_core = event.details.version_new_name | default: '' | split: '-' | first | split: '+' | first -%}
+{%- assign new_parts = new_core | split: '.' -%}
+{%- assign new_major = new_parts[0] -%}
+{%- assign new_minor = new_parts[1] -%}
+{%- assign new_patch = new_parts[2] -%}
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p><strong>{{ app_name }}</strong> <code>{{ new_name }}</code> is now live on the <strong>{{ channel }}</strong> channel. Its native dependencies differ from <code>{{ old_name }}</code>, the bundle the channel served before.</p>
+<p><strong>Who gets this bundle</strong></p>
+{%- if strategy == 'major' and new_major != blank %}
+<p>The <strong>{{ channel }}</strong> channel uses the <strong>major</strong> update strategy: it only holds a bundle back from store builds with a lower major version. <code>{{ new_name }}</code> is still major <strong>{{ new_major }}</strong>, so <strong>every device on a store build {{ new_major }}.x gets it</strong>, including devices whose store build still has the native code of <code>{{ old_name }}</code>. Only store builds below {{ new_major }}.0.0 keep their current bundle.</p>
+{%- elsif strategy == 'minor' and new_minor != blank %}
+<p>The <strong>{{ channel }}</strong> channel uses the <strong>minor</strong> update strategy: only devices on store builds <strong>{{ new_major }}.{{ new_minor }}.x</strong> get it. <code>{{ new_name }}</code> stays in that range, so <strong>devices whose store build {{ new_major }}.{{ new_minor }}.x still has the native code of <code>{{ old_name }}</code> get it too</strong>. Other store builds keep their current bundle.</p>
+{%- elsif strategy == 'patch' and new_patch != blank %}
+<p>The <strong>{{ channel }}</strong> channel uses the <strong>patch</strong> update strategy: only devices on store build <strong>{{ new_major }}.{{ new_minor }}.{{ new_patch }}</strong> get it. <code>{{ new_name }}</code> and <code>{{ old_name }}</code> share that version, so <strong>devices on that store build get the new native requirements without a new store build</strong>. Other store builds keep their current bundle.</p>
+{%- elsif strategy == 'version_number' %}
+{%- if min_version != blank %}
+<p>The <strong>{{ channel }}</strong> channel uses the <strong>minimum update version</strong> strategy, and this bundle's minimum is <code>{{ min_version }}</code>. That minimum is not above <code>{{ old_name }}</code>, so <strong>devices on store build {{ min_version }} or newer get it</strong>, including devices still on the native code of <code>{{ old_name }}</code>. Store builds below {{ min_version }} keep their current bundle.</p>
+{%- else %}
+<p>The <strong>{{ channel }}</strong> channel uses the <strong>minimum update version</strong> strategy, but this bundle has no minimum update version, so Capgo can't tell which store builds it is safe for. Check the channel before more devices update.</p>
+{%- endif %}
+{%- else %}
+<p>The <strong>{{ channel }}</strong> channel has <strong>no update strategy</strong>, so <strong>every device on the channel gets it</strong>, whatever store build it runs.</p>
+{%- endif %}
+<p>Capgo delivers your web/JS instantly, but it <strong>can't change native code</strong>. Devices that get this bundle while their store build still has the older native code may <strong>crash or behave incorrectly</strong> until they install a matching store build. Devices already on a store build with the new native code are fine.</p>
+<p><strong>Details</strong></p>
+<p><strong>App:</strong> {{ app_name }}<br><strong>Channel:</strong> {{ channel }}<br><strong>Update strategy:</strong> {% if strategy == 'version_number' %}minimum update version{% if min_version != blank %} ({{ min_version }}){% endif %}{% elsif strategy == 'major' or strategy == 'minor' or strategy == 'patch' %}{{ strategy }}{% else %}none{% endif %}<br><strong>Currently live:</strong> <code>{{ new_name }}</code><br><strong>Previous bundle:</strong> <code>{{ old_name }}</code></p>
+<p><strong>How to fix it</strong></p>
+<ul>
+<li>Roll the <strong>{{ channel }}</strong> channel back to <code>{{ old_name }}</code> so those devices stay on the last compatible bundle (<a href="https://capgo.app/docs/live-updates/rollbacks/">how to roll back</a>). The console shows how many active devices each change reaches before you confirm it.</li>
+<li>Publish a <strong>native build</strong> with the matching dependencies to the App Store / Play Store (or build it with <a href="https://capgo.app/native-build/">Capgo Builder</a>).</li>
+{%- if strategy == 'major' %}
+<li>Next time native code changes, bump the <strong>major</strong> version (for example to {% if new_major != blank %}{{ new_major | plus: 1 }}.0.0{% else %}the next major{% endif %}). Your major strategy then keeps the bundle away from older store builds on its own.</li>
+{%- elsif strategy == 'minor' %}
+<li>Next time native code changes, bump the <strong>minor</strong> version. Your minor strategy then keeps the bundle away from older store builds on its own.</li>
+{%- elsif strategy == 'patch' %}
+<li>Next time native code changes, bump the <strong>patch</strong> version too. Your patch strategy then keeps the bundle away from older store builds on its own.</li>
+{%- elsif strategy == 'version_number' %}
+<li>Next time native code changes, set the bundle's <strong>minimum update version</strong> to the first store build that ships those changes (<code>--min-update-version</code>). Older store builds then keep their current bundle.</li>
+{%- else %}
+<li>Pick an <strong>update strategy</strong> for the channel (for example major, then bump the major version when native code changes) so incompatible bundles stay away from older store builds on their own.</li>
+{%- endif %}
+</ul>
+<p><a href="https://console.capgo.app/app/{{ event.details.app_id | url_encode }}/bundle/{{ event.details.version_new_id | url_encode }}/dependencies?compare={{ event.details.version_old_id | url_encode }}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">See the incompatible dependencies</a></p>
+<p><a href="https://capgo.app/docs/live-updates/compatibility/">Why native changes need an app-store update</a> · <a href="https://capgo.app/docs/live-updates/channels/">How update strategies work</a></p>
+<p>Reply to this email if you have questions.</p>
+<p><small>To stop these emails, turn off “Incompatible bundles” in Manage preferences below.</small></p>

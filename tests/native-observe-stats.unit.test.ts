@@ -381,4 +381,132 @@ describe('native observe stats helpers', () => {
     expect(aggregates.overviewRow.webview_load_p50_ms).toBe(500)
     expect(aggregates.actionRows.find(row => row.action === 'webview_page_loaded')?.p50_ms).toBe(500)
   })
+
+  it.concurrent('scales sampled issue devices via CohortDevices while keeping unsampled crashes at 1x', () => {
+    const aggregates = nativeObserveStatsTestUtils.aggregateNativeObserveSamples([
+      {
+        day: '2026-07-01',
+        action: 'app_launch_ready',
+        version_name: '2.0.0',
+        device_id: 'd-cohort-clean',
+        duration_ms: 350,
+        weight: 5,
+      },
+      {
+        day: '2026-07-01',
+        action: 'app_launch_ready',
+        version_name: '2.0.0',
+        device_id: 'd-cohort-issue',
+        duration_ms: 700,
+        weight: 5,
+      },
+      {
+        day: '2026-07-01',
+        action: 'webview_unclean_restart',
+        version_name: '2.0.0',
+        device_id: 'd-cohort-issue',
+        duration_ms: null,
+        weight: 5,
+      },
+      {
+        day: '2026-07-01',
+        action: 'app_crash',
+        version_name: '2.0.0',
+        device_id: 'd-crash-only',
+        duration_ms: null,
+        weight: 1,
+      },
+    ])
+    // Total devices: d-cohort-clean (5) + d-cohort-issue (5) + d-crash-only (1) = 11.
+    // Issue devices: d-cohort-issue (5) + d-crash-only (1) = 6.
+    expect(aggregates.overviewRow).toMatchObject({
+      events: 16,
+      devices: 11,
+      issue_count: 6,
+      affected_devices: 6,
+      launch_p50_ms: 525,
+    })
+    expect(aggregates.versionRows[0]).toMatchObject({
+      version_name: '2.0.0',
+      devices: 11,
+      issue_count: 6,
+      affected_devices: 6,
+    })
+  })
+
+  it.concurrent('uses per-device minimum weight across nested 1x/5x/10x cohorts', () => {
+    const aggregates = nativeObserveStatsTestUtils.aggregateNativeObserveSamples([
+      // Device in the 1-in-10 cohort emits both 5x launch_ready and 10x webview_page_loaded:
+      // min(5, 10) = 5 for allDevices, 10 for webview_page_loaded action bucket.
+      {
+        day: '2026-07-01',
+        action: 'app_launch_ready',
+        version_name: '3.0.0',
+        device_id: 'd-in-10',
+        duration_ms: 300,
+        weight: 5,
+      },
+      {
+        day: '2026-07-01',
+        action: 'webview_page_loaded',
+        version_name: '3.0.0',
+        device_id: 'd-in-10',
+        duration_ms: 900,
+        weight: 10,
+      },
+      // Device in 1-in-5 cohort only (not in 1-in-10).
+      {
+        day: '2026-07-01',
+        action: 'app_launch_ready',
+        version_name: '3.0.0',
+        device_id: 'd-in-5',
+        duration_ms: 400,
+        weight: 5,
+      },
+      // Device with only a 10x event contributes 10.
+      {
+        day: '2026-07-01',
+        action: 'webview_page_loaded',
+        version_name: '3.0.0',
+        device_id: 'd-10-only',
+        duration_ms: 1100,
+        weight: 10,
+      },
+    ])
+    // d-in-10 (5) + d-in-5 (5) + d-10-only (10) = 20 (old max-rate logic overcounted to 30).
+    expect(aggregates.overviewRow.devices).toBe(20)
+    expect(aggregates.actionRows.find(row => row.action === 'app_launch_ready')?.devices).toBe(10)
+    expect(aggregates.actionRows.find(row => row.action === 'webview_page_loaded')?.devices).toBe(20)
+  })
+
+  it.concurrent('clamps affected_devices to total_devices so issue_free_rate stays non-negative', () => {
+    const response = nativeObserveStatsTestUtils.buildNativeObserveResponse({
+      labels: ['2026-07-01'],
+      days: 1,
+      start: '2026-07-01T00:00:00.000Z',
+      end: '2026-07-01T23:59:59.999Z',
+      versionGroup: 'version',
+      dailyRows: [],
+      actionRows: [],
+      versionRows: [
+        { version_name: '1.0.0', events: 6, devices: 2, issue_count: 5, affected_devices: 5, launch_p90_ms: null, webview_load_p90_ms: null },
+      ],
+      overviewRow: {
+        events: 6,
+        devices: 2,
+        issue_count: 5,
+        affected_devices: 5,
+        launch_timeout_count: 0,
+        launch_p50_ms: null,
+        launch_p90_ms: null,
+        webview_load_p50_ms: null,
+        webview_load_p90_ms: null,
+      },
+      releaseMarkers: [],
+    })
+    expect(response.overview.affected_devices).toBe(2)
+    expect(response.overview.issue_free_rate).toBe(0)
+    expect(response.versions[0]?.affected_devices).toBe(2)
+    expect(response.versions[0]?.issue_free_rate).toBe(0)
+  })
 })
