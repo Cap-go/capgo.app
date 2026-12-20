@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconX from '~icons/heroicons/x-mark'
+import IconX from '~/icons/x.svg?component'
 import { setBillingModalOpen } from '~/services/billingModalState'
 
 const props = withDefaults(defineProps<{
@@ -88,7 +88,7 @@ onBeforeUnmount(() => {
       <div
         ref="box"
         tabindex="-1"
-        class="d-modal-box relative outline-none w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-0 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        class="d-modal-box relative outline-none w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-0 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
         :class="sizeClass[props.size]"
       >
         <template v-if="props.headerless">

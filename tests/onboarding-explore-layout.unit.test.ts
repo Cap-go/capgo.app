@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { createApp, nextTick, ref } from 'vue'
 import DashboardLayout from '../src/layouts/default.vue'
 
 const state = vi.hoisted(() => ({
@@ -29,7 +29,7 @@ vi.mock('~/stores/organization', () => ({
 }))
 vi.mock('~/composables/useNativeChrome', () => ({
   isNativeChromeEnabled: false,
-  useNativeChrome: () => ({ goBack: vi.fn(), canGoBack: false }),
+  useNativeChrome: () => ({ goBack: vi.fn(), canGoBack: false, showBack: ref(false), isWebTabbarActive: ref(false) }),
 }))
 vi.mock('~/composables/useEdgeSwipeBack', () => ({ useEdgeSwipeBack: vi.fn() }))
 vi.mock('~/composables/useRealtimeCLIFeed', () => ({ useRealtimeCLIFeed: vi.fn() }))
@@ -41,6 +41,7 @@ vi.mock('~/components/dashboard/OnboardingExploreBanner.vue', () => ({
 vi.mock('~/components/dashboard/OnboardingExploreReminder.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/dashboard/PastDueBanner.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/dashboard/TrialCardPrompt.vue', () => ({ __esModule: true, default: { render: () => null } }))
+vi.mock('~/components/dashboard/LegacyChannelSelfModal.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/assistant/AssistantChat.vue', () => ({ __esModule: true, default: { render: () => null } }))
 vi.mock('~/components/LogAsDialogField.vue', () => ({ default: { render: () => null } }))
 vi.mock('~/components/Navbar.vue', () => ({ default: { render: () => null } }))

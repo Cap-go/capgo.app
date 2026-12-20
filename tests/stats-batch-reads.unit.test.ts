@@ -12,10 +12,10 @@ const REPLICA_CLIENT = { kind: 'replica' }
 const getPgClientMock = vi.fn(async (_c: unknown, readOnly = false) => (
   readOnly ? REPLICA_CLIENT : PRIMARY_CLIENT
 ))
-const getDrizzleClientMock = vi.fn((client: { kind: string }) => client)
-const getAppOwnerPostgresMock = vi.fn(async (_c: unknown, _appId: string, drizzleClient: { kind: string }) => {
+const getPgExecutorMock = vi.fn((client: { kind: string }) => client)
+const getAppOwnerPostgresMock = vi.fn(async (_c: unknown, _appId: string, pgDb: { kind: string }) => {
   // The plugin path reads the replica only.
-  if (drizzleClient?.kind === 'replica') {
+  if (pgDb?.kind === 'replica') {
     return {
       allow_device_custom_id: true,
       block_provider_infra_requests: false,
@@ -39,7 +39,7 @@ const getAppStatusMock = vi.fn(async () => ({
   cacheHit: false,
 }))
 const onPremStatsMock = vi.fn(() => Promise.resolve())
-const sendStatsAndDeviceMock = vi.fn(() => Promise.resolve())
+const sendStatsAndDeviceMock = vi.fn((..._args: unknown[]) => Promise.resolve())
 const createStatsMauMock = vi.fn(() => Promise.resolve())
 const createStatsVersionMock = vi.fn(() => Promise.resolve())
 const lookupAppVersionPostgresMock = vi.fn(async (): Promise<{ value: { id: number, owner_org: string } | null, failed: boolean }> => ({ value: { id: 1, owner_org: 'org-1' }, failed: false }))
@@ -73,7 +73,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts', 
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getEffectiveDeviceChannelNamePostgres: getEffectiveDeviceChannelNamePostgresMock,
   getPgClient: getPgClientMock,
   getReadReplicaBinding: vi.fn(() => null),
@@ -145,6 +145,24 @@ describe('stats batch reads', () => {
     expect(lookupAppVersionPostgresMock).toHaveBeenCalledTimes(2)
     expect(getEffectiveDeviceChannelNamePostgresMock).toHaveBeenCalledTimes(1)
     expect(getPgClientMock).toHaveBeenCalledTimes(1)
+    // Identical device events in one batch schedule MAU and DEVICE_INFO once.
+    expect(createStatsMauMock).toHaveBeenCalledTimes(1)
+    expect(sendStatsAndDeviceMock).toHaveBeenCalledTimes(50)
+    expect(sendStatsAndDeviceMock.mock.calls.filter(call => call[3] === false)).toHaveLength(1)
+  })
+
+  it('schedules a second DEVICE_INFO write when a later event in the batch changes device state', async () => {
+    const response = await postStats([
+      statsEvent({ version_name: '5.5.6' }),
+      statsEvent({ version_name: '5.5.6' }),
+      statsEvent({ version_name: '5.5.7' }),
+      statsEvent({ version_name: '5.5.7' }),
+    ])
+
+    expect(response.status).toBe(200)
+    expect(createStatsMauMock).toHaveBeenCalledTimes(1)
+    expect(sendStatsAndDeviceMock).toHaveBeenCalledTimes(4)
+    expect(sendStatsAndDeviceMock.mock.calls.filter(call => call[3] === false)).toHaveLength(2)
   })
 
   it('reads the channel once per distinct device', async () => {

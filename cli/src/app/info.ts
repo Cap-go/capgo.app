@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { version as nodeVersion } from 'node:process'
+import { cwd, version as nodeVersion } from 'node:process'
 import { platform, version } from 'node:os'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { confirm, isCancel, log, select, spinner } from '@clack/prompts'
@@ -12,7 +12,8 @@ import { trackEvent } from '../analytics/track'
 import { getPlatformDirFromCapacitorConfig } from '../build/platform-paths'
 import { checkIosSimulatorCompatibility, formatIosSimulatorGuidance } from '../run/ios-compatibility'
 import { CliUserError } from '../shared/cli-user-error'
-import { canPromptInteractively, findProjectRoot, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getPMAndCommand } from '../utils'
+import { canPromptInteractively, findProjectRoot, getAllPackagesDependencies, getAppId, getBundleVersion, getConfig, getPMAndCommand, NO_CAPACITOR_CONFIG_MESSAGE } from '../utils'
+import { detectIosDependencyManager, formatCocoaPodsReadOnlyWarning, usesCocoaPods } from '../utils/ios-dependency-manager'
 import { getLatestVersion } from '../utils/latest-version'
 
 export const OUTDATED_DEPENDENCIES_ERROR = 'Some dependencies are not up to date'
@@ -389,7 +390,13 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
   if (!silent)
     log.warn(' 💊   Capgo Doctor  💊')
 
-  const extConfig = await getConfig()
+  const extConfig = await getConfig(silent).catch((error: unknown) => {
+    // Agents call doctor from the wrong folder far more often than from an uninitialized app.
+    // Only for a missing file: a config that fails to load carries its cause in context.
+    if (silent && error instanceof CliUserError && error.message === NO_CAPACITOR_CONFIG_MESSAGE && !error.context)
+      throw new CliUserError(`No capacitor config file found in ${cwd()}. Run doctor from the Capacitor app folder (MCP: pass projectDir) or run \`cap init\` there.`)
+    throw error
+  })
   const pkgVersion = getBundleVersion('', options.packageJson)
   const appVersion = extConfig?.config?.plugins?.CapacitorUpdater?.version || pkgVersion
   const appName = extConfig?.config?.appName || ''
@@ -407,6 +414,8 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     throw new CliUserError(guidance)
   }
 
+  const iosDependencyManager = detectIosDependencyManager(projectDir, extConfig?.config)
+
   if (!silent) {
     log.info(` App Name: ${appName}`)
     log.info(` App ID: ${appId}`)
@@ -414,6 +423,10 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     log.info(` Web Dir: ${webDir}`)
     log.info(` OS: ${platform()} ${version()}`)
     log.info(` Node: ${nodeVersion}`)
+    if (iosDependencyManager !== 'none')
+      log.info(` iOS dependency manager: ${iosDependencyManager === 'spm' ? 'Swift Package Manager' : iosDependencyManager === 'mixed' ? 'CocoaPods + Swift Package Manager' : 'CocoaPods'}`)
+    if (usesCocoaPods(iosDependencyManager))
+      log.warn(`\x1B[33m⚠️  ${formatCocoaPodsReadOnlyWarning(iosDependencyManager)}\x1B[0m`)
     log.info(' Installed Dependencies:')
   }
 
@@ -451,11 +464,12 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     tags: computeDoctorAnalyticsTags(installedDependencies, latestDependencies),
   })
 
-  const outdated = listOutdatedDependencies(installedDependencies, latestDependencies)
+  let outdated = listOutdatedDependencies(installedDependencies, latestDependencies)
 
-  if (outdated.length > 0) {
-    if (!silent)
-      logOutdatedDependencyTable(outdated)
+  // Silent callers (SDK, MCP) cannot prompt: report what is outdated and how to fix it
+  // instead of failing with no details.
+  if (outdated.length > 0 && !silent) {
+    logOutdatedDependencyTable(outdated)
 
     const recovery = await maybeRecoverOutdatedDependencies(outdated, options, silent)
     if (!recovery.recovered)
@@ -463,6 +477,7 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
 
     installedDependencies = await getInstalledDependencies(options.packageJson)
     latestDependencies = await getLatestDependencies(installedDependencies)
+    outdated = []
   }
 
   if (!silent)
@@ -476,7 +491,29 @@ export async function getInfoInternal(options: DoctorInfoOptions, silent = false
     installedDependencies,
     latestDependencies,
     iosSimulatorCompatibility,
+    iosDependencyManager,
+    iosDependencyWarning: usesCocoaPods(iosDependencyManager) ? formatCocoaPodsReadOnlyWarning(iosDependencyManager) : undefined,
+    outdatedDependencies: outdated,
+    installCommands: await buildSilentInstallCommands(options.packageJson, outdated),
   }
+}
+
+/**
+ * Install steps for silent callers. Each step names the absolute folder to run it in, so it
+ * works from any shell and any caller working directory, and each can fail on its own. The
+ * running CLI is left out unless the app declares it: installing it would add a dependency
+ * without upgrading the launcher.
+ */
+async function buildSilentInstallCommands(packageJson: string | undefined, outdated: OutdatedDependency[]) {
+  const declared = await getAllPackagesDependencies(resolveDoctorProjectRoot(packageJson), packageJson)
+  const installable = outdated.filter(dep => dep.name !== '@capgo/cli' || declared.has(dep.name))
+  if (installable.length === 0)
+    return []
+  const packageJsonPaths = parseDoctorPackageJsonPaths(packageJson)?.map(path => resolve(path))
+  const groups = packageJsonPaths && packageJsonPaths.length > 1
+    ? groupOutdatedPackagesByPackageJson(packageJsonPaths, installable).map(group => ({ cwd: dirname(group.packageJsonPath), packages: group.packages }))
+    : [{ cwd: resolve(resolveDoctorProjectRoot(packageJson)), packages: installable }]
+  return groups.map(({ cwd, packages }) => ({ cwd, command: buildOutdatedInstallCommand(getPMAndCommandForDir(cwd), packages) }))
 }
 
 export async function getInfo(options: DoctorInfoOptions) {

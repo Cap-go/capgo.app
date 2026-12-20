@@ -1,13 +1,15 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
-import { sql } from 'drizzle-orm'
 import { CacheHelper } from '../../utils/cache.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
+import { appByAppId, getUserEmailById } from '../../utils/shared_queries/lookups.ts'
+import { checkApikeyOrgCreateCapability } from '../queries.generated.ts'
+import { buildRequestsByJobAndRequester } from './build_request_lookups.ts'
 
 // Proxy for the CLI's "Email Capgo support" logs upload — forwards gzipped text
 // logs to the capgo_builder worker, which stores them content-addressed in R2
@@ -74,15 +76,8 @@ async function appExists(c: Context, appId: string): Promise<boolean> {
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(
-      sql`SELECT EXISTS (
-        SELECT 1
-        FROM public.apps
-        WHERE app_id = ${appId}
-      ) AS exists`,
-    )
-    return (result.rows[0] as any)?.exists === true
+    const rows = await appByAppId(appId).run(pgClient)
+    return rows.length > 0
   }
   catch (err) {
     cloudlogErr({
@@ -105,11 +100,8 @@ async function hasCurrentWriteCapableOrgBinding(c: Context, apikey: Database['pu
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute(
-      sql`SELECT public.apikey_has_current_org_create_capability(${apikey.rbac_id}::uuid) AS allowed`,
-    )
-    return (result.rows[0] as any)?.allowed === true
+    const row = await checkApikeyOrgCreateCapability.run(pgClient, { rbacId: apikey.rbac_id })
+    return row.allowed === true
   }
   catch (err) {
     cloudlogErr({
@@ -145,8 +137,8 @@ async function getSupportUploadEmail(c: Context, userId: string): Promise<string
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ email: string | null }>('SELECT email FROM public.users WHERE id = $1', [userId])
-    return result.rows[0]?.email?.trim() || undefined
+    const email = await getUserEmailById(pgClient, userId)
+    return email?.trim() || undefined
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'support-logs user email lookup failed', userId, error })
@@ -168,16 +160,11 @@ async function getSupportUploadPlatform(c: Context, body: SupportLogsBody, userI
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ platform: string }>(
-      `SELECT platform FROM public.build_requests
-      WHERE builder_job_id = $1 AND requested_by = $2 AND ($3::text IS NULL OR app_id = $3)
-      LIMIT 2`,
-      [body.jobId, userId, body.appId || null],
-    )
+    const rows = await buildRequestsByJobAndRequester(body.jobId, userId, body.appId || null).run(pgClient)
     // maybeSingle(): more than one row was an error under PostgREST
-    if (result.rows.length > 1)
+    if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')
-    return parseSupportLogPlatform(result.rows[0]?.platform)
+    return parseSupportLogPlatform(rows[0]?.platform)
   }
   catch (error) {
     cloudlogErr({

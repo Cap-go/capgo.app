@@ -5,9 +5,34 @@ import type { StatsInsightRawAction, StatsInsightRawDaily, StatsInsightRawDevice
 import type { SnippetEdgeStatsEnv } from './snippetEdgeReplay.ts'
 import type { Database } from './supabase.types.ts'
 import type { ChannelDeviceOverrideIds, ChannelDevicePlatform, DeviceRes, DeviceWithoutCreatedAt, NativeVersionUsage, ReadDevicesParams, ReadStatsInsightsParams, ReadStatsParams, StatsInsightsResult, StatsMetadata, VersionUsage, VersionUsageChannel } from './types.ts'
-import { CACHE_PUT_TIMEOUT_MS, CacheHelper } from './cache.ts'
+import {
+  buildAnalyticsEngineSqlContainsLower,
+  buildAnalyticsEngineSqlEquals,
+  buildAnalyticsEngineSqlGt,
+  buildAnalyticsEngineSqlIn,
+  buildStatsPaginationOrderBy,
+  collectExactAnalyticsEngineSearchPage,
+  countExactAnalyticsEngineSearchMatches,
+  MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE,
+  MAX_EXACT_STATS_CANDIDATE_PAGE_SIZE,
+  needsAnalyticsEngineSearchPostFilter,
+  normalizeAnalyticsEngineCursorTime,
+} from './analyticsEngineSqlString.ts'
+import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
+import { isAppLogDebugDevice } from './appLogDebugLease.ts'
+import {
+  buildStatsInsightsCFQueries,
+  isAppLogDownloadStartAction,
+  keepAppLogVolumeSample,
+  mergeStatsInsightsDeviceCounts,
+  resolveAppLogSampleRate,
+  VERSION_USAGE_GET_COUNT_SQL,
+  writeVersionUsageDataPoint,
+} from './appLogSampling.ts'
+import { CacheHelper } from './cache.ts'
 import { canSkipDeviceInfoWrite, DEVICE_INFO_REFRESH_TTL_SECONDS, toComparableDevice } from './deviceComparison.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
+import { getSnippetEdgeReplay } from './snippetEdgeAnswer.ts'
 import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsights.ts'
 import { DEFAULT_LIMIT } from './types.ts'
 import { getEnv } from './utils.ts'
@@ -72,15 +97,7 @@ export type Bindings = SnippetEdgeStatsEnv & {
   PLUGIN_STATE_POINTERS?: R2Bucket
   LOCAL_READ_REPLICA_SUPABASE_DB_URL?: string
   HYPERDRIVE_CAPGO_DIRECT_EU?: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_NA: Hyperdrive
   HYPERDRIVE_CAPGO_READ_EU: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_SA: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_OC: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_AS_JAPAN: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_AS_INDIA: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_ME: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_AF: Hyperdrive
-  HYPERDRIVE_CAPGO_READ_HK: Hyperdrive
   ATTACHMENT_UPLOAD_HANDLER: DurableObjectNamespace
   ATTACHMENT_BUCKET: R2Bucket
   AI?: AiBinding
@@ -141,24 +158,28 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
       version_build: normalizedVersionBuild,
     })
 
-    // Always await matchJson (resolves Cache API); .available is sync-racy.
-    const cachedUsage = await usageCache.matchJson<{ t: number }>(usageCacheRequest)
-    if (cachedUsage) {
-      // Device/version already tracked for this day, skip write
-      return
-    }
+    await dedupeDeviceUsageWrite(usageCacheRequest.url, async (rememberWritten) => {
+      // Always await matchJson (resolves Cache API); .available is sync-racy.
+      const cachedUsage = await usageCache.matchJson<{ t: number }>(usageCacheRequest, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
+      if (cachedUsage) {
+        // Device/version already tracked for this day, skip write
+        rememberWritten()
+        return
+      }
 
-    const platformValue = getUsagePlatformValue(normalizedPlatform)
+      const platformValue = getUsagePlatformValue(normalizedPlatform)
 
-    // Write to Analytics Engine
-    c.env.DEVICE_USAGE.writeDataPoint({
-      blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
-      doubles: [platformValue],
-      indexes: [app_id],
+      // Write to Analytics Engine
+      c.env.DEVICE_USAGE.writeDataPoint({
+        blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
+        doubles: [platformValue],
+        indexes: [app_id],
+      })
+      rememberWritten()
+
+      // Cache the write for this native version during the current day (put timed out).
+      await usageCache.putJson(usageCacheRequest, { t: Date.now() }, TRACK_DEVICE_USAGE_CACHE_MAX_AGE_SECONDS, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
     })
-
-    // Cache the write for this native version during the current day (put timed out).
-    await usageCache.putJson(usageCacheRequest, { t: Date.now() }, TRACK_DEVICE_USAGE_CACHE_MAX_AGE_SECONDS, { timeoutMs: CACHE_PUT_TIMEOUT_MS })
   }
   catch {
     const platformValue = getUsagePlatformValue(normalizedPlatform)
@@ -175,10 +196,9 @@ export function trackBandwidthUsageCF(c: Context, device_id: string, app_id: str
   if (!c.env.BANDWIDTH_USAGE)
     return Promise.resolve()
 
-  // double2: event time in unix seconds, which readBandwidthUsageCF groups on (the Logpush replay writes the download's minute); blob2 names the writer, so a cutover overlap can be found and corrected.
   c.env.BANDWIDTH_USAGE.writeDataPoint({
-    blobs: [device_id, 'request'],
-    doubles: [file_size, Math.floor(Date.now() / 1000)],
+    blobs: [device_id],
+    doubles: [file_size],
     indexes: [app_id],
   })
 
@@ -186,18 +206,7 @@ export function trackBandwidthUsageCF(c: Context, device_id: string, app_id: str
 }
 
 export function trackVersionUsageCF(c: Context, version_name: string, app_id: string, action: string, channel?: VersionUsageChannel | string | null) {
-  if (!c.env.VERSION_USAGE)
-    return Promise.resolve()
-
-  const channelName = typeof channel === 'string' ? channel : channel?.name
-  const channelId = typeof channel === 'object' && channel?.id ? String(channel.id) : ''
-
-  c.env.VERSION_USAGE.writeDataPoint({
-    blobs: [app_id, version_name, action, channelName ?? '', channelId],
-    indexes: [app_id],
-  })
-
-  return Promise.resolve()
+  return writeVersionUsageDataPoint(c.env.VERSION_USAGE, version_name, app_id, action, channel)
 }
 
 const MAX_STATS_DURATION_MS = 7_200_000
@@ -249,6 +258,7 @@ export interface AppLogDimensions {
   plugin_version?: string | null
   channel?: VersionUsageChannel | null
   uncounted_failure?: boolean
+  force_unsampled?: boolean
 }
 
 function normalizeAppLogDimension(value: string | null | undefined, maxLength: number) {
@@ -276,102 +286,77 @@ function appLogDimensionBlobs(dimensions?: AppLogDimensions) {
   ]
 }
 
-// Measured 2026-11-18, app_log ~120.5M points that day.
-// Foreground, background, noNew and getChannel were 58.5% and are not used by
-// failure insights or native observe. They are not stored.
-// Launch start, dom loaded, page loaded and under-native were 20.4%. One device
-// in 5 is kept in full (stable hash, not a per-event coin flip) and double2
-// holds 5 so population totals scale back. Launch-ready, failures, installs
-// and crashes stay complete. That mix removes ~75% of the day's writes.
-export const APP_LOG_VOLUME_SAMPLE_RATE = 5
+export {
+  APP_LOG_ACTION_SAMPLE_RATES,
+  APP_LOG_DROPPED_ACTIONS,
+  APP_LOG_HIGH_VOLUME_SAMPLE_RATE,
+  APP_LOG_TELEMETRY_SAMPLE_RATE,
+  APP_LOG_ULTRA_VOLUME_SAMPLE_RATE,
+  APP_LOG_VOLUME_SAMPLE_RATE,
+  APP_LOG_VOLUME_SAMPLED_ACTIONS,
+  appLogDeviceKept,
+  appLogVolumeSampleRate,
+  DOWNLOAD_PROGRESS_SAMPLE_RATE,
+  isIntermediateDownloadProgress,
+  VERSION_USAGE_GET_COUNT_SQL,
+  VERSION_USAGE_GET_SAMPLE_RATE,
+} from './appLogSampling.ts'
 
-export const APP_LOG_DROPPED_ACTIONS = [
-  'app_moved_to_background',
-  'app_moved_to_foreground',
-  'getChannel',
-  'noNew',
-] as const
-
-export const APP_LOG_VOLUME_SAMPLED_ACTIONS = [
-  'app_launch_start',
-  'disableAutoUpdateUnderNative',
-  'webview_dom_content_loaded',
-  'webview_page_loaded',
-] as const
-
-const APP_LOG_DROPPED_ACTION_SET: ReadonlySet<string> = new Set(APP_LOG_DROPPED_ACTIONS)
-const APP_LOG_VOLUME_SAMPLED_ACTION_SET: ReadonlySet<string> = new Set(APP_LOG_VOLUME_SAMPLED_ACTIONS)
-
-// Population totals. A single device's own rows are complete, so do not use this
-// when the query is grouped by device id.
-const APP_LOG_EVENT_COUNT_SQL = 'sum(_sample_interval * if(double2 > 0, double2, 1.0))'
-const APP_LOG_OWN_EVENT_COUNT_SQL = 'sum(_sample_interval)'
-
-function scaleCohortDeviceCount(row: { device_count?: unknown, sample_rate_min?: unknown, sample_rate_max?: unknown }) {
-  const min = Number(row.sample_rate_min)
-  const max = Number(row.sample_rate_max)
-  const seen = Number(row.device_count)
-  // Mixed windows still contain unsampled history (double2 = 0). Scaling those
-  // would multiply every historical device. Only scale when the whole group
-  // was written at one rate.
-  if (Number.isFinite(min) && Number.isFinite(max) && max > 1 && min === max && Number.isFinite(seen))
-    row.device_count = seen * max
-}
-
-function appLogDeviceHash(deviceId: string) {
-  let hash = 2166136261
-  for (let i = 0; i < deviceId.length; i++)
-    hash = Math.imul(hash ^ deviceId.charCodeAt(i), 16777619)
-  return hash >>> 0
-}
-
-export function appLogDeviceKept(deviceId: string) {
-  const limit = Math.floor((2 ** 32) / APP_LOG_VOLUME_SAMPLE_RATE)
-  return appLogDeviceHash(deviceId) < limit
-}
-
-function keepAppLogVolumeSample(action: string, deviceId: string) {
-  if (APP_LOG_DROPPED_ACTION_SET.has(action))
-    return false
-  if (!APP_LOG_VOLUME_SAMPLED_ACTION_SET.has(action))
+function isAppLogSuppressed(action: string, appId: string, deviceId: string, versionName: string, attemptId?: string): boolean {
+  if (!keepAppLogVolumeSample(action, deviceId))
     return true
-  return appLogDeviceKept(deviceId)
+  if (action === 'download_manifest_file_fail')
+    return !allowManifestFileFailLog(appId, deviceId, versionName)
+  if (action === 'get')
+    return !allowAppLogGet(appId, deviceId, versionName)
+  if (isAppLogDownloadStartAction(action))
+    return !allowAppLogDownloadStart(appId, deviceId, versionName, attemptId)
+  return false
 }
 
-export const DOWNLOAD_PROGRESS_SAMPLE_RATE = 1000
-
-export function isIntermediateDownloadProgress(action: string) {
-  return /^download_[1-9]0$/.test(action)
-}
-
-export function trackLogsCF(c: Context, app_id: string, device_id: string, action: string, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
+export async function trackLogsCF(
+  c: Context,
+  app_id: string,
+  device_id: string,
+  action: string,
+  version_name: string,
+  metadata?: StatsMetadata,
+  dimensions?: AppLogDimensions,
+) {
   if (!c.env.APP_LOG)
-    return Promise.resolve()
-  if (!keepAppLogVolumeSample(action, device_id))
-    return Promise.resolve()
+    return
+
+  let bypassedForDebug = Boolean(dimensions?.force_unsampled)
+  if (isAppLogSuppressed(action, app_id, device_id, version_name, metadata?.attempt_id)) {
+    if (!bypassedForDebug && !(await isAppLogDebugDevice(c, app_id, device_id)))
+      return
+    bypassedForDebug = true
+  }
 
   const durationMs = parseStatsDurationMs(metadata)
-  const sampleRate = isIntermediateDownloadProgress(action)
-    ? DOWNLOAD_PROGRESS_SAMPLE_RATE
-    : APP_LOG_VOLUME_SAMPLED_ACTION_SET.has(action) && APP_LOG_VOLUME_SAMPLE_RATE
-  const doubles = sampleRate
-    ? [durationMs ?? 0, sampleRate]
-    : (durationMs !== null ? [durationMs] : null)
+  // Only drop double2 scaling for rows that were bypassed by a debug lease:
+  // in-cohort devices keep their Horvitz-Thompson weight so APP_LOG_DEVICE_WEIGHT_SQL
+  // (min(double2) per device) does not undercount the cohort across the query window.
+  const sampleRate = bypassedForDebug ? 0 : resolveAppLogSampleRate(action)
+  let doubles: number[] | null = null
+  if (sampleRate > 0)
+    doubles = [durationMs ?? 0, sampleRate]
+  else if (durationMs !== null)
+    doubles = [durationMs]
   c.env.APP_LOG.writeDataPoint({
     blobs: [device_id, action, version_name, serializeStatsMetadata(metadata), ...appLogDimensionBlobs(dimensions)],
     ...(doubles ? { doubles } : {}),
     indexes: [app_id],
   })
-
-  return Promise.resolve()
 }
 
-// app_log_external only feeds the global on-prem update total, so it is sampled
-// client-side: one write per APP_LOG_EXTERNAL_SAMPLE_RATE events, with the rate
-// stored in double2 so countUpdatesFromLogsExternalCF scales the total back up.
+// app_log_external feeds the global on-prem /updates ('get') and /stats ('stats')
+// totals and per-app OSS usage. Worker cache misses are sampled 1-in-10 via double2;
+// cached edge hits are pre-aggregated per Logpush file with double2 = count.
 export const APP_LOG_EXTERNAL_SAMPLE_RATE = 10
+export type ExternalStatsLogAction = Database['public']['Enums']['stats_action'] | 'stats'
 
-export function trackLogsCFExternal(c: Context, app_id: string, device_id: string, action: Database['public']['Enums']['stats_action'], version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
+export function trackLogsCFExternal(c: Context, app_id: string, device_id: string, action: ExternalStatsLogAction, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
   if (!c.env.APP_LOG_EXTERNAL)
     return Promise.resolve()
   if (crypto.getRandomValues(new Uint32Array(1))[0] % APP_LOG_EXTERNAL_SAMPLE_RATE !== 0)
@@ -417,56 +402,62 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
       app_id: device.app_id,
       device_id: device.device_id,
     })
-    // Do not gate on helper.available — it is sync-racy before ensureCache resolves.
-    const cachedDevice = await trackDeviceCache.matchJson<DeviceInfoWriteCachePayload>(trackDeviceCacheRequest)
-    if (canSkipDeviceInfoWrite(cachedDevice, device)) {
-      outcome = 'cache_hit'
-      cloudlog({
-        requestId: c.get('requestId'),
-        message: 'Cache hit – device unchanged, skipping write',
-        context: {
-          device_id: device.device_id,
-          app_id: device.app_id,
-        },
+
+    outcome = await dedupeDeviceInfoWrite(trackDeviceCacheRequest.url, device, async () => {
+      // Do not gate on helper.available — it is sync-racy before ensureCache resolves.
+      const cachedDevice = await trackDeviceCache.matchJson<DeviceInfoWriteCachePayload>(trackDeviceCacheRequest, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
+      const replayEventTime = getSnippetEdgeReplay(c)?.eventTime
+      if (canSkipDeviceInfoWrite(cachedDevice, device, Date.now(), DEVICE_INFO_REFRESH_TTL_SECONDS, replayEventTime)) {
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'Cache hit – device unchanged, skipping write',
+          context: {
+            device_id: device.device_id,
+            app_id: device.app_id,
+          },
+        })
+        return 'cache_hit'
+      }
+
+      const comparableDevice = toComparableDevice(device)
+
+      // Write to Analytics Engine - this is the primary store now (sync; needs no waitUntil)
+      cloudlog({ requestId: c.get('requestId'), message: 'Writing to Analytics Engine DEVICE_INFO' })
+      // Platform: 0 = android, 1 = ios, 2 = electron
+      const platformLower = comparableDevice.platform?.toLowerCase()
+      const platformValue = platformLower === 'ios' ? 1 : platformLower === 'electron' ? 2 : platformLower === 'android' ? 0 : -1
+      c.env.DEVICE_INFO.writeDataPoint({
+        blobs: [
+          device.device_id,
+          comparableDevice.version_name ?? '',
+          comparableDevice.plugin_version ?? '',
+          comparableDevice.os_version ?? '',
+          comparableDevice.custom_id ?? '',
+          comparableDevice.version_build ?? '',
+          comparableDevice.default_channel ?? '',
+          comparableDevice.key_id ?? '',
+          comparableDevice.install_source ?? '',
+          comparableDevice.country_code ?? '',
+        ],
+        doubles: [
+          platformValue,
+          comparableDevice.is_prod == null ? -1 : comparableDevice.is_prod ? 1 : 0,
+          comparableDevice.is_emulator == null ? -1 : comparableDevice.is_emulator ? 1 : 0,
+        ],
+        indexes: [device.app_id],
       })
-      return
-    }
 
-    const comparableDevice = toComparableDevice(device)
-
-    // Write to Analytics Engine - this is the primary store now (sync; needs no waitUntil)
-    cloudlog({ requestId: c.get('requestId'), message: 'Writing to Analytics Engine DEVICE_INFO' })
-    // Platform: 0 = android, 1 = ios, 2 = electron
-    const platformLower = comparableDevice.platform?.toLowerCase()
-    const platformValue = platformLower === 'ios' ? 1 : platformLower === 'electron' ? 2 : platformLower === 'android' ? 0 : -1
-    c.env.DEVICE_INFO.writeDataPoint({
-      blobs: [
-        device.device_id,
-        comparableDevice.version_name ?? '',
-        comparableDevice.plugin_version ?? '',
-        comparableDevice.os_version ?? '',
-        comparableDevice.custom_id ?? '',
-        comparableDevice.version_build ?? '',
-        comparableDevice.default_channel ?? '',
-        comparableDevice.key_id ?? '',
-        comparableDevice.install_source ?? '',
-        comparableDevice.country_code ?? '',
-      ],
-      doubles: [
-        platformValue,
-        comparableDevice.is_prod == null ? -1 : comparableDevice.is_prod ? 1 : 0,
-        comparableDevice.is_emulator == null ? -1 : comparableDevice.is_emulator ? 1 : 0,
-      ],
-      indexes: [device.app_id],
+      const writtenAtMs = Date.now()
+      const cachePayload: DeviceInfoWriteCachePayload = {
+        ...comparableDevice,
+        app_id: device.app_id,
+        device_id: device.device_id,
+        cached_at: new Date(writtenAtMs).toISOString(),
+        event_time_ms: typeof replayEventTime === 'number' && Number.isFinite(replayEventTime) ? replayEventTime : writtenAtMs,
+      }
+      await trackDeviceCache.putJson(trackDeviceCacheRequest, cachePayload, TRACK_DEVICE_CACHE_MAX_AGE_SECONDS, { timeoutMs: ANALYTICS_CACHE_TIMEOUT_MS })
+      return 'wrote'
     })
-
-    const cachePayload: DeviceInfoWriteCachePayload = {
-      ...comparableDevice,
-      app_id: device.app_id,
-      device_id: device.device_id,
-      cached_at: new Date().toISOString(),
-    }
-    await trackDeviceCache.putJson(trackDeviceCacheRequest, cachePayload, TRACK_DEVICE_CACHE_MAX_AGE_SECONDS, { timeoutMs: CACHE_PUT_TIMEOUT_MS })
   }
   catch (e) {
     outcome = 'error'
@@ -671,10 +662,9 @@ export async function rawAnalyticsQuery(c: Context, query: string) {
 }
 
 /**
- * Event time of a bandwidth point: double2 (unix seconds) when the writer set
- * it, else the write time of points written before it existed. The Logpush
- * replay writes points long after the download, so grouping on `timestamp`
- * would bill a replay that crosses midnight on the wrong day.
+ * Event time of a bandwidth point: double2 (unix seconds) on points written
+ * between 2026-11-30 and the move to zone analytics, which stamped it; else
+ * the write time (double2 = 0).
  */
 // Both IF() branches must share a type in Analytics Engine (Double vs Integer is rejected): checked against the production SQL API.
 export const BANDWIDTH_EVENT_TIME_SQL = 'toDateTime(if(double2 > 0, toUInt32(double2), toUInt32(toUnixTimestamp(timestamp))))'
@@ -785,7 +775,7 @@ export async function readStatsVersionCF(c: Context, app_id: string, period_star
   blob1 as app_id,
   blob2 as version_name,
   formatDateTime(toStartOfInterval(timestamp, INTERVAL '1' DAY), '%Y-%m-%d') AS date,
-  sum(if(blob3 = 'get', _sample_interval, 0)) AS get,
+  ${VERSION_USAGE_GET_COUNT_SQL} AS get,
   sum(if(blob3 = 'fail', _sample_interval, 0)) AS fail,
   sum(if(blob3 = 'install', _sample_interval, 0)) AS install,
   sum(if(blob3 = 'uninstall', _sample_interval, 0)) AS uninstall
@@ -906,9 +896,6 @@ export async function readDeviceVersionCountsCF(c: Context, app_id: string, chan
   return {}
 }
 
-function buildInstallSourceList(installSources: string[]) {
-  return installSources.map(source => `'${escapeSqlString(source)}'`).join(', ')
-}
 export function buildDeviceIdsByInstallSourcesQuery(app_id: string, installSources: string[]) {
   return `SELECT blob1 AS device_id
 FROM (
@@ -919,7 +906,7 @@ FROM (
   WHERE index1 = '${escapeSqlString(app_id)}' AND blob9 != ''
   GROUP BY blob1
 )
-WHERE install_source IN (${buildInstallSourceList(installSources)})`
+WHERE ${buildAnalyticsEngineSqlIn('install_source', installSources)}`
 }
 
 async function readDeviceIdsByInstallSourcesCF(c: Context, app_id: string, installSources: string[]): Promise<string[]> {
@@ -974,38 +961,59 @@ export async function countDevicesCF(
   if (customIdMode)
     conditions.push(`blob5 != ''`)
 
-  if (deviceIds.length) {
-    if (deviceIds.length === 1)
-      conditions.push(`blob1 = '${escapeSqlString(deviceIds[0])}'`)
-    else
-      conditions.push(`blob1 IN (${deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')})`)
-  }
-
-  if (search) {
-    const searchLower = search.toLowerCase()
-    if (deviceIds.length) {
-      conditions.push(`position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0`)
-    }
-    else {
-      // Search in device_id, custom_id, or version_name
-      conditions.push(`(position('${escapeSqlString(searchLower)}' IN toLower(blob1)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob2)) > 0)`)
-    }
-  }
+  if (deviceIds.length)
+    conditions.push(buildAnalyticsEngineSqlIn('blob1', deviceIds))
 
   if (versionName)
-    conditions.push(`blob2 = '${escapeSqlString(versionName)}'`)
+    conditions.push(buildAnalyticsEngineSqlEquals('blob2', versionName))
 
-  const query = `SELECT COUNT(DISTINCT blob1) AS total
-FROM device_info
-WHERE ${conditions.join(' AND ')}`
+  const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(search)
+  const searchOuterCondition = buildReadDevicesCFSearchCondition(search, deviceIds)
+  const candidatePageSize = MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE
+  const buildCountQuery = (cursorDeviceId?: string) => {
+    if (!search) {
+      return `SELECT COUNT(DISTINCT blob1) AS total\nFROM device_info\nWHERE ${conditions.join(' AND ')}`
+    }
+    const outerConditions = [searchOuterCondition]
+    if (cursorDeviceId)
+      outerConditions.push(buildAnalyticsEngineSqlGt('device_id', cursorDeviceId))
+    const selectClause = needsExactSearchFilter ? 'SELECT device_id, version_name, custom_id' : 'SELECT COUNT() AS total'
+    const tailClause = needsExactSearchFilter ? `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}` : ''
+    return `${selectClause}
+FROM (
+  SELECT
+    argMax(blob1, timestamp) AS device_id,
+    argMax(blob2, timestamp) AS version_name,
+    argMax(blob5, timestamp) AS custom_id
+  FROM device_info
+  WHERE ${conditions.join(' AND ')}
+  GROUP BY blob1
+)
+WHERE ${outerConditions.join(' AND ')}${tailClause}`
+  }
 
-  cloudlog({ requestId: c.get('requestId'), message: 'countDevicesCF query', query })
+  let lastQuery = buildCountQuery()
+  cloudlog({ requestId: c.get('requestId'), message: 'countDevicesCF query', query: lastQuery })
   try {
-    const res = await runQueryToCFA<{ total: number }>(c, query)
+    if (needsExactSearchFilter) {
+      return await countExactAnalyticsEngineSearchMatches<{ device_id: string, version_name: string, custom_id: string }>({
+        search: search!,
+        getFields: row => (deviceIds.length ? [row.custom_id] : [row.device_id, row.custom_id, row.version_name]),
+        candidatePageSize,
+        getCursor: row => row.device_id,
+        fetchPage: async (cursorDeviceId) => {
+          lastQuery = buildCountQuery(cursorDeviceId)
+          return await runQueryToCFA<{ device_id: string, version_name: string, custom_id: string }>(c, lastQuery)
+        },
+      })
+    }
+    const res = await runQueryToCFA<{ total: number }>(c, lastQuery)
     return res[0]?.total ?? 0
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query: lastQuery })
+    if (needsExactSearchFilter)
+      throw e
   }
   return 0
 }
@@ -1047,14 +1055,16 @@ function buildReadDevicesCFCursorCondition(cursor: string | undefined, devicesOr
   if (!(cursorTime && cursorDeviceId))
     return ''
 
-  const safeCursorDeviceId = escapeSqlString(cursorDeviceId)
+  const deviceCondition = buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)
   if (!devicesOrder)
-    return `device_id > '${safeCursorDeviceId}'`
+    return deviceCondition
 
-  const safeCursorTime = escapeSqlString(cursorTime)
+  const safeCursorTime = normalizeAnalyticsEngineCursorTime(cursorTime)
+  if (!safeCursorTime)
+    return ''
   const comparison = devicesOrder.ascending ? '>' : '<'
 
-  return `(updated_at ${comparison} toDateTime('${safeCursorTime}') OR (updated_at = toDateTime('${safeCursorTime}') AND device_id > '${safeCursorDeviceId}'))`
+  return `(updated_at ${comparison} toDateTime('${safeCursorTime}') OR (updated_at = toDateTime('${safeCursorTime}') AND ${deviceCondition}))`
 }
 
 function buildReadDevicesCFUpdatedAtGtCondition(updatedAtGt: string | undefined) {
@@ -1069,11 +1079,7 @@ function buildReadDevicesCFCustomIdsCondition(customIds: string[] | undefined) {
   if (!customIds?.length)
     return ''
 
-  if (customIds.length === 1)
-    return `custom_id = '${escapeSqlString(customIds[0])}'`
-
-  const customIdsList = customIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
-  return `custom_id IN (${customIdsList})`
+  return buildAnalyticsEngineSqlIn('custom_id', customIds)
 }
 
 function buildReadDevicesCFVersionNameCondition(versionName: ReadDevicesParams['version_name']) {
@@ -1088,17 +1094,25 @@ function buildReadDevicesCFVersionNameCondition(versionName: ReadDevicesParams['
 
   if (!names.length)
     return ''
-  if (names.length === 1)
-    return `blob2 = '${escapeSqlString(names[0]!)}'`
-  return `blob2 IN (${names.map(name => `'${escapeSqlString(name)}'`).join(', ')})`
+  return buildAnalyticsEngineSqlIn('blob2', names)
+}
+
+function buildReadDevicesCFSearchCondition(search: string | undefined, deviceIds: string[] | undefined) {
+  if (!search)
+    return ''
+  const searchLower = search.toLowerCase()
+  if (deviceIds?.length)
+    return buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)
+  return `(${buildAnalyticsEngineSqlContainsLower('device_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('custom_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('version_name', searchLower)})`
 }
 
 function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrder: DevicesOrderCF | null) {
   const conditions = [
     buildReadDevicesCFCursorCondition(params.cursor, devicesOrder),
     buildReadDevicesCFUpdatedAtGtCondition(params.updated_at_gt),
-    // Match the latest aggregated custom_id, not historical event rows.
+    // Match the latest aggregated custom_id and search fields, not historical event rows.
     buildReadDevicesCFCustomIdsCondition(params.customIds),
+    buildReadDevicesCFSearchCondition(params.search, params.deviceIds),
   ]
   return conditions.filter(Boolean)
 }
@@ -1111,25 +1125,8 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
     conditions.push(`blob5 != ''`)
   }
 
-  if (params.deviceIds?.length) {
-    if (params.deviceIds.length === 1) {
-      conditions.push(`blob1 = '${escapeSqlString(params.deviceIds[0])}'`)
-    }
-    else {
-      const devicesList = params.deviceIds.map(id => `'${escapeSqlString(id)}'`).join(', ')
-      conditions.push(`blob1 IN (${devicesList})`)
-    }
-  }
-
-  if (params.search) {
-    const searchLower = params.search.toLowerCase()
-    if (params.deviceIds?.length) {
-      conditions.push(`position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0`)
-    }
-    else {
-      conditions.push(`(position('${escapeSqlString(searchLower)}' IN toLower(blob1)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob5)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob2)) > 0)`)
-    }
-  }
+  if (params.deviceIds?.length)
+    conditions.push(buildAnalyticsEngineSqlIn('blob1', params.deviceIds))
 
   const versionNameCondition = buildReadDevicesCFVersionNameCondition(params.version_name)
   if (versionNameCondition)
@@ -1216,11 +1213,32 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
     }
   }
 
-  const query = buildReadDevicesCFQuery(readParams, customIdMode)
+  const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(readParams.search)
+  const requestedLimit = normalizeAnalyticsLimit(readParams.limit)
+  const candidatePageSize = Math.min(MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, Math.max((requestedLimit + 1) * 4, 500))
+  const buildPageQuery = (cursor?: string) => buildReadDevicesCFQuery(
+    needsExactSearchFilter ? { ...readParams, cursor, limit: candidatePageSize - 1 } : readParams,
+    customIdMode,
+  )
+  let lastQuery = buildPageQuery(readParams.cursor)
 
-  cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF query', query })
+  cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF query', query: lastQuery })
   try {
-    const res = await runQueryToCFA<DeviceInfoCF>(c, query)
+    const hasDeviceIds = Boolean(readParams.deviceIds?.length)
+    const res = needsExactSearchFilter
+      ? await collectExactAnalyticsEngineSearchPage<DeviceInfoCF>({
+          search: readParams.search!,
+          getFields: row => (hasDeviceIds ? [row.custom_id] : [row.device_id, row.custom_id, row.version_name]),
+          initialCursor: readParams.cursor,
+          limit: requestedLimit + 1,
+          candidatePageSize,
+          getCursor: row => `${formatDateCF(row.updated_at)}|${row.device_id}`,
+          fetchPage: async (cursor) => {
+            lastQuery = buildPageQuery(cursor)
+            return await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
+          },
+        })
+      : await runQueryToCFA<DeviceInfoCF>(c, lastQuery)
     cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF res', resLength: res.length })
 
     // Convert Analytics Engine results to Database device format
@@ -1247,7 +1265,9 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
     return results
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device list from Analytics Engine', error: serializeError(e), query })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device list from Analytics Engine', error: serializeError(e), query: lastQuery })
+    if (needsExactSearchFilter)
+      throw e
   }
   return [] as DeviceRes[]
 }
@@ -1271,34 +1291,22 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
 
   if (params.deviceIds?.length) {
     cloudlog({ requestId: c.get('requestId'), message: 'deviceIds', deviceIds: params.deviceIds })
-    if (params.deviceIds.length === 1) {
-      deviceFilter = `AND device_id = '${escapeSqlString(params.deviceIds[0])}'`
-    }
-    else {
-      const devicesList = params.deviceIds.map(id => `'${escapeSqlString(id)}'`).join(',')
-      deviceFilter = `AND device_id IN (${devicesList})`
-    }
+    deviceFilter = `AND ${buildAnalyticsEngineSqlIn('device_id', params.deviceIds)}`
   }
 
   let actionsFilter = ''
   if (params.actions?.length) {
     cloudlog({ requestId: c.get('requestId'), message: 'actions filter', actions: params.actions })
-    if (params.actions.length === 1) {
-      actionsFilter = `AND action = '${escapeSqlString(params.actions[0])}'`
-    }
-    else {
-      const actionsList = params.actions.map(a => `'${escapeSqlString(a)}'`).join(',')
-      actionsFilter = `AND action IN (${actionsList})`
-    }
+    actionsFilter = `AND ${buildAnalyticsEngineSqlIn('action', params.actions)}`
   }
 
   let searchFilter = ''
   if (params.search) {
     const searchLower = params.search.toLowerCase()
     if (params.deviceIds?.length)
-      searchFilter = `AND (position('${escapeSqlString(searchLower)}' IN toLower(action)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob3)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob4)) > 0)`
+      searchFilter = `AND (${buildAnalyticsEngineSqlContainsLower('action', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob3', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob4', searchLower)})`
     else
-      searchFilter = `AND (position('${escapeSqlString(searchLower)}' IN toLower(device_id)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(action)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob3)) > 0 OR position('${escapeSqlString(searchLower)}' IN toLower(blob4)) > 0)`
+      searchFilter = `AND (${buildAnalyticsEngineSqlContainsLower('device_id', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('action', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob3', searchLower)} OR ${buildAnalyticsEngineSqlContainsLower('blob4', searchLower)})`
   }
   const orderFilters: string[] = []
   const allowedOrderKeys = new Set(['created_at', 'app_id', 'device_id', 'action', 'version_name'])
@@ -1315,7 +1323,13 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
   const orderFilter = orderFilters.length ? `ORDER BY ${orderFilters.join(', ')}` : ''
   const startFilter = params.start_date ? `AND created_at >= toDateTime('${formatDateCF(params.start_date)}')` : ''
   const endFilter = params.end_date ? `AND created_at < toDateTime('${formatDateCF(params.end_date)}')` : ''
-  const query = `SELECT
+  const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(params.search)
+  const candidatePageSize = Math.min(MAX_EXACT_STATS_CANDIDATE_PAGE_SIZE, Math.max(limit * 4, 250))
+  const effectiveOrderFilter = needsExactSearchFilter ? buildStatsPaginationOrderBy(orderFilters) : orderFilter
+  const buildStatsQuery = (pageOffset = 0) => {
+    const queryLimit = needsExactSearchFilter ? candidatePageSize : limit
+    const offsetClause = pageOffset > 0 ? `\nOFFSET ${pageOffset}` : ''
+    return `SELECT
   index1 as app_id,
   blob1 as device_id,
   blob2 as action,
@@ -1326,19 +1340,37 @@ FROM app_log
 WHERE
   app_id = '${escapeSqlString(params.app_id)}' ${deviceFilter} ${actionsFilter} ${searchFilter} ${startFilter} ${endFilter}
 GROUP BY app_id, created_at, action, device_id, version_name, metadata
-${orderFilter}
-LIMIT ${limit}`
+${effectiveOrderFilter}
+LIMIT ${queryLimit}${offsetClause}`
+  }
 
-  cloudlog({ requestId: c.get('requestId'), message: 'readStatsCF query', query })
+  let lastQuery = buildStatsQuery()
+  cloudlog({ requestId: c.get('requestId'), message: 'readStatsCF query', query: lastQuery })
   try {
-    const rows = await runQueryToCFA<StatRowCF>(c, query)
+    const hasDeviceIds = Boolean(params.deviceIds?.length)
+    const rows = needsExactSearchFilter
+      ? await collectExactAnalyticsEngineSearchPage<StatRowCF>({
+          search: params.search!,
+          getFields: row => (hasDeviceIds ? [row.action, row.version_name, row.metadata] : [row.device_id, row.action, row.version_name, row.metadata]),
+          getRowKey: row => JSON.stringify([row.app_id, formatDateCF(row.created_at), row.action, row.device_id, row.version_name, row.metadata]),
+          limit,
+          candidatePageSize,
+          getCursor: (_row, page) => String((page + 1) * candidatePageSize),
+          fetchPage: async (_cursor, page) => {
+            lastQuery = buildStatsQuery(page * candidatePageSize)
+            return await runQueryToCFA<StatRowCF>(c, lastQuery)
+          },
+        })
+      : await runQueryToCFA<StatRowCF>(c, lastQuery)
     return rows.map(row => ({
       ...row,
       metadata: parseStatsMetadata(row.metadata),
     }))
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats list', error: serializeError(e), query })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats list', error: serializeError(e), query: lastQuery })
+    if (needsExactSearchFilter)
+      throw e
   }
   return [] as StatRowCF[]
 }
@@ -1367,87 +1399,25 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
     AND timestamp < toDateTime('${periodEnd}')
     ${actionFilter}`
 
-  const summaryQuery = `SELECT
-    ${APP_LOG_EVENT_COUNT_SQL} AS total,
-    COUNT(DISTINCT blob1) AS device_count,
-    min(if(double2 > 1, double2, 1.0)) AS sample_rate_min,
-    max(if(double2 > 1, double2, 1.0)) AS sample_rate_max,
-    COUNT(DISTINCT blob2) AS action_count
-  FROM app_log
-  WHERE ${baseWhere}`
-
-  const actionsQuery = `SELECT
-    blob2 AS action,
-    ${APP_LOG_EVENT_COUNT_SQL} AS total,
-    COUNT(DISTINCT blob1) AS device_count,
-    min(if(double2 > 1, double2, 1.0)) AS sample_rate_min,
-    max(if(double2 > 1, double2, 1.0)) AS sample_rate_max,
-    COUNT(DISTINCT blob3) AS version_count,
-    min(timestamp) AS first_seen,
-    max(timestamp) AS last_seen,
-    argMax(blob3, timestamp) AS latest_version_name,
-    argMax(blob1, timestamp) AS latest_device_id
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY action
-  ORDER BY total DESC
-  LIMIT 20`
-
-  const dailyQuery = `SELECT
-    formatDateTime(toStartOfInterval(timestamp, INTERVAL '1' DAY), '%Y-%m-%d') AS date,
-    blob2 AS action,
-    ${APP_LOG_EVENT_COUNT_SQL} AS total
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY date, action
-  ORDER BY date ASC, total DESC`
-
-  const versionsQuery = `SELECT
-    blob2 AS action,
-    blob3 AS version_name,
-    ${APP_LOG_EVENT_COUNT_SQL} AS total,
-    COUNT(DISTINCT blob1) AS device_count,
-    min(if(double2 > 1, double2, 1.0)) AS sample_rate_min,
-    max(if(double2 > 1, double2, 1.0)) AS sample_rate_max,
-    max(timestamp) AS last_seen
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY action, version_name
-  ORDER BY total DESC
-  LIMIT 30`
-
-  const devicesQuery = `SELECT
-    blob2 AS action,
-    blob1 AS device_id,
-    ${APP_LOG_OWN_EVENT_COUNT_SQL} AS total,
-    argMax(blob3, timestamp) AS version_name,
-    max(timestamp) AS last_seen
-  FROM app_log
-  WHERE ${baseWhere}
-  GROUP BY action, device_id
-  ORDER BY total DESC
-  LIMIT 30`
+  const queries = buildStatsInsightsCFQueries(baseWhere)
 
   cloudlog({ requestId: c.get('requestId'), message: 'readStatsInsightsCF queries', appId: params.app_id, start: params.start_date, end: params.end_date, actions: params.actions })
 
   try {
-    const [summaryRows, actionRows, dailyRows, versionRows, deviceRows] = await Promise.all([
-      runQueryToCFA<StatsInsightRawSummary>(c, summaryQuery),
-      runQueryToCFA<StatsInsightRawAction>(c, actionsQuery),
-      runQueryToCFA<StatsInsightRawDaily>(c, dailyQuery),
-      runQueryToCFA<StatsInsightRawVersion>(c, versionsQuery),
-      runQueryToCFA<StatsInsightRawDevice>(c, devicesQuery),
+    const [summaryRows, summaryDeviceRows, actionRows, actionDeviceRows, dailyRows, versionRows, deviceRows] = await Promise.all([
+      runQueryToCFA<StatsInsightRawSummary>(c, queries.summaryQuery),
+      runQueryToCFA<{ device_count?: number | string }>(c, queries.summaryDevicesQuery),
+      runQueryToCFA<StatsInsightRawAction>(c, queries.actionsQuery),
+      runQueryToCFA<{ action: string, device_count?: number | string }>(c, queries.actionDevicesQuery),
+      runQueryToCFA<StatsInsightRawDaily>(c, queries.dailyQuery),
+      runQueryToCFA<StatsInsightRawVersion>(c, queries.versionsQuery),
+      runQueryToCFA<StatsInsightRawDevice>(c, queries.devicesQuery),
     ])
 
-    if (summaryRows[0])
-      scaleCohortDeviceCount(summaryRows[0])
-    for (const row of actionRows)
-      scaleCohortDeviceCount(row)
-    for (const row of versionRows)
-      scaleCohortDeviceCount(row)
+    const summary = mergeStatsInsightsDeviceCounts(summaryRows, summaryDeviceRows, actionRows, actionDeviceRows)
 
     return normalizeStatsInsightsResult({
-      summary: summaryRows[0],
+      summary,
       actions: actionRows,
       daily: dailyRows,
       versions: versionRows,
@@ -1455,7 +1425,7 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
     })
   }
   catch (e) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats insights', error: serializeError(e), queries: { summaryQuery, actionsQuery, dailyQuery, versionsQuery, devicesQuery } })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading stats insights', error: serializeError(e), queries })
     return emptyResult
   }
 }
@@ -1485,12 +1455,12 @@ export async function getAppsFromCF(c: Context, referenceDate?: Date): Promise<{
 
 export async function countUpdatesFromLogsCF(c: Context, referenceDate?: Date): Promise<number> {
   const endFilter = referenceDate ? ` AND timestamp < toDateTime('${formatDateCF(referenceDate)}')` : ''
-  const query = `SELECT SUM(_sample_interval) AS count FROM app_log WHERE blob2 = 'get'${endFilter}`
+  const query = `SELECT SUM(_sample_interval * if(double2 > 0, double2, 1.0)) AS count FROM app_log WHERE blob2 = 'get'${endFilter}`
 
   cloudlog({ requestId: c.get('requestId'), message: 'countUpdatesFromLogsCF query', query })
   try {
     const readAnalytics = await runQueryToCFA<{ count: number }>(c, query)
-    return readAnalytics[0].count
+    return Math.round(Number(readAnalytics[0].count))
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error counting updates from logs', error: serializeError(e) })
@@ -1500,8 +1470,8 @@ export async function countUpdatesFromLogsCF(c: Context, referenceDate?: Date): 
 
 export async function countUpdatesFromLogsExternalCF(c: Context, referenceDate?: Date): Promise<number> {
   const endFilter = referenceDate ? ` AND timestamp < toDateTime('${formatDateCF(referenceDate)}')` : ''
-  // double2 holds the client-side sample rate; rows written before sampling have 0.
-  const query = `SELECT SUM(_sample_interval * if(double2 > 0, double2, 1.0)) AS count FROM app_log_external WHERE blob2 = 'get'${endFilter}`
+  // double2 holds the client-side sample rate or pre-aggregated Logpush count; legacy rows have 0.
+  const query = `SELECT SUM(_sample_interval * if(double2 > 0, double2, 1.0)) AS count FROM app_log_external WHERE blob2 IN ('get', 'stats')${endFilter}`
 
   cloudlog({ requestId: c.get('requestId'), message: 'countUpdatesFromLogsExternalCF query', query })
   try {

@@ -21,6 +21,8 @@ export interface UpdateReadCachePayload {
   keyId: string | null
   /** Unix ms when the trial behind plan_valid ends (no purge then), null when no date bounds it. */
   planValidUntil: number | null
+  /** The channel's disable_auto_update is not `none` (snippet fills only; absent in older entries). */
+  autoUpdateStrategy?: boolean
 }
 
 export interface UpdateReadCacheKey {

@@ -10,7 +10,7 @@ import { invalidatePermissionCache } from '~/services/permissions'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { createSignedImageUrl, getImmediateImageUrl, resolveImagePath } from '~/services/storage'
 import { clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '~/services/websiteAuthCookie'
-import { createDeferredPromise } from '../utils/promise'
+import { createResettableDeferred } from '../utils/promise'
 import { useDashboardAppsStore } from './dashboardApps'
 import { useDisplayStore } from './display'
 import { useMainStore } from './main'
@@ -148,12 +148,18 @@ export const useOrganizationStore = defineStore('organization', () => {
   const _organizationsByAppId: Ref<Map<string, Organization>> = ref(new Map())
   const _appsByOrgId: Ref<Map<string, OrganizationApp[]>> = ref(new Map())
   const _appsByAppId: Ref<Map<string, OrganizationApp>> = ref(new Map())
-  const _initialLoadPromise = ref(createDeferredPromise<boolean>())
+  const initialLoad = createResettableDeferred<boolean>()
+  const appsCatalogError = ref<string | null>(null)
+  const appsCatalogLoading = ref(false)
+  const appsCatalogVersion = ref(0)
   // When the app catalog (_appsByOrgId) was last loaded from the API; 0 = never.
   const _appsCatalogLoadedAt = ref(0)
   // Each organization's app_count (from the organization list) when the catalog
   // was loaded. A later list with another count means apps were added or removed.
   let appsCatalogOrgAppCounts = new Map<string, number>()
+  // Apps indexed locally in this session so an in-flight catalog snapshot that predates
+  // the POST cannot drop the newly created app while still applying all other catalog rows.
+  const locallyUpsertedApps = new Map<string, { app: OrganizationApp, catalogLoadRun: number }>()
   const _initialized = ref(false)
 
   const organizations: ComputedRef<Organization[]> = computed(
@@ -165,19 +171,6 @@ export const useOrganizationStore = defineStore('organization', () => {
     },
   )
   const hasOrganizations = computed(() => organizations.value.some(org => isSelectableOrganization(org)))
-
-  const getCurrentRole = async (appOwner: string, appId?: string, channelId?: number): Promise<OrganizationRole> => {
-    if (_organizations.value.size === 0) {
-      // eslint-disable-next-line ts/no-use-before-define
-      await fetchOrganizations()
-    }
-    for (const org of _organizations.value.values()) {
-      if (org.created_by === appOwner)
-        return org.role as OrganizationRole
-    }
-
-    throw new Error(`Cannot find role for (${appOwner}, ${appId}, ${channelId}))`)
-  }
 
   // WARNING: currentOrganization does not guarantee correctness when used in an app-based URL
   // For example if you try to use this value when fetching app channels it COULD BE incorrect
@@ -192,6 +185,8 @@ export const useOrganizationStore = defineStore('organization', () => {
   const currentOrganization = ref<Organization | undefined>(undefined)
   const currentOrganizationFailed = ref(false)
   const currentRole = ref<OrganizationRole | null>(null)
+  const selectionVersion = ref(0)
+  const lastSelectedOrgId = ref<string | null>(null)
 
   const STORAGE_KEY = 'capgo_current_org_id'
   let organizationLogoLoadRun = 0
@@ -199,6 +194,9 @@ export const useOrganizationStore = defineStore('organization', () => {
   // Catalog requests have their own generation: an icon load starting while a
   // catalog request is in flight must not discard its response.
   let organizationAppCatalogLoadRun = 0
+  let organizationListFetchRun = 0
+  let lastAppliedOrganizationListFetchRun = 0
+  let organizationInvalidationVersion = 0
 
   const getMemberImageKey = (member: { uid?: string | null, id?: number | string | null, email?: string | null }) => {
     return String(member.uid ?? member.id ?? member.email ?? '')
@@ -385,13 +383,13 @@ export const useOrganizationStore = defineStore('organization', () => {
   // Derived state only (no requests): the current organization object is
   // replaced on every refetch or logo load, so recompute the role and the
   // failed state from it each time.
-  watch([currentOrganization, stripeEnabled], async ([currentOrganizationRaw, stripeEnabledValue]) => {
+  watch([currentOrganization, stripeEnabled], ([currentOrganizationRaw, stripeEnabledValue]) => {
     if (!currentOrganizationRaw) {
       currentRole.value = null
       return
     }
 
-    currentRole.value = await getCurrentRole(currentOrganizationRaw.created_by)
+    currentRole.value = (currentOrganizationRaw.role as OrganizationRole) ?? null
     // Don't mark as failed if user lacks 2FA or password access - the data is redacted and unreliable
     const lacks2FAAccess = currentOrganizationRaw.enforcing_2fa === true && currentOrganizationRaw['2fa_has_access'] === false
     const lacksPasswordAccess = currentOrganizationRaw.password_policy_config?.enabled && currentOrganizationRaw.password_has_access === false
@@ -403,14 +401,18 @@ export const useOrganizationStore = defineStore('organization', () => {
     }
   })
 
-  // Requests: only when the selected organization (or the Stripe flag) actually
-  // changes, not when a settings save or a signed logo replaces the object.
-  watch([() => currentOrganization.value?.gid, stripeEnabled], async ([currentOrganizationId], [previousOrganizationId]) => {
+  // Requests: when the selected organization, Stripe flag, or authenticated identity
+  // changes (not when a settings save or a signed logo replaces the object).
+  watch([() => currentOrganization.value?.gid, stripeEnabled, () => main.auth?.id], async ([currentOrganizationId, , currentAuthId], [previousOrganizationId, , previousAuthId]) => {
     if (!currentOrganizationId) {
-      useDashboardAppsStore().reset()
-      localStorage.removeItem(STORAGE_KEY)
+      if (previousOrganizationId) {
+        useDashboardAppsStore().reset()
+        localStorage.removeItem(STORAGE_KEY)
+      }
       return
     }
+    if (previousAuthId !== currentAuthId && !currentAuthId)
+      return
 
     localStorage.setItem(STORAGE_KEY, currentOrganizationId)
 
@@ -440,14 +442,22 @@ export const useOrganizationStore = defineStore('organization', () => {
   const loadOrganizationApps = async (selectableOrganizations: Organization[], loadImages: boolean) => {
     const orgIds = selectableOrganizations.map(org => org.gid)
 
+    initialLoad.resetIfRejected()
+    appsCatalogError.value = null
+
     if (orgIds.length === 0) {
+      locallyUpsertedApps.clear()
+      _organizationsByAppId.value = new Map()
       _appsByOrgId.value = new Map()
       _appsByAppId.value = new Map()
-      _initialLoadPromise.value.resolve(true)
+      appsCatalogLoading.value = false
+      appsCatalogVersion.value += 1
+      initialLoad.resolve(true)
       return
     }
 
     const catalogLoadRun = ++organizationAppCatalogLoadRun
+    appsCatalogLoading.value = true
     // Paged: the API caps one request at CONSOLE_PAGE_ROWS rows.
     const { error, data } = await readAllConsoleRows<{
       app_id: string
@@ -461,17 +471,25 @@ export const useOrganizationStore = defineStore('organization', () => {
       .select('app_id, name, owner_org, need_onboarding, icon_url, onboarding')
       .in('owner_org', orgIds)
       .order('app_id')
-      .range(from, to))
+      .range(from, to)).catch(err => ({ data: null, error: err }))
     const allAppsByOwner = data ?? []
 
     if (error) {
       console.error('Cannot get app apps for org store', error)
+      if (catalogLoadRun === organizationAppCatalogLoadRun) {
+        appsCatalogError.value = error instanceof Error ? error.message : 'Failed to load organization apps'
+        appsCatalogLoading.value = false
+      }
       return
     }
 
     if (catalogLoadRun !== organizationAppCatalogLoadRun)
       return
     const appIconLoadRun = ++organizationAppIconLoadRun
+
+    const requestedOrganizationsById = new Map(selectableOrganizations.map(org => [org.gid, org]))
+    const activeOrganizations = selectableOrganizations.filter(org => _organizations.value.has(org.gid))
+    const activeOrganizationsById = new Map(activeOrganizations.map(org => [org.gid, org]))
 
     const organizationsByAppId = new Map<string, Organization>()
     const appsByOrgId = new Map<string, OrganizationApp[]>()
@@ -480,12 +498,16 @@ export const useOrganizationStore = defineStore('organization', () => {
     for (const app of allAppsByOwner) {
       // For each app find the org_id that owns said app
       // This is needed for the "banner"
-      const org = selectableOrganizations.find(org => org.gid === app.owner_org)
-      if (!org) {
+      if (!requestedOrganizationsById.has(app.owner_org)) {
         console.error(`Cannot find organization for app`, app)
-        _initialLoadPromise.value.reject(`Cannot find organization for app ${app}`)
+        appsCatalogError.value = `Cannot find organization for app ${app.app_id}`
+        appsCatalogLoading.value = false
+        initialLoad.reject(`Cannot find organization for app ${app}`)
         return
       }
+      const org = activeOrganizationsById.get(app.owner_org)
+      if (!org)
+        continue
 
       organizationsByAppId.set(app.app_id, org)
 
@@ -496,6 +518,27 @@ export const useOrganizationStore = defineStore('organization', () => {
       appsByOrgId.set(indexedApp.owner_org, orgApps)
     }
 
+    const mergedLocalAppCountsByOrg = new Map<string, number>()
+    for (const [appId, entry] of locallyUpsertedApps) {
+      if (appsByAppId.has(appId) || entry.catalogLoadRun < catalogLoadRun) {
+        locallyUpsertedApps.delete(appId)
+        continue
+      }
+      if (!activeOrganizationsById.has(entry.app.owner_org))
+        continue
+      const liveOrg = _organizations.value.get(entry.app.owner_org)
+      if (!liveOrg)
+        continue
+      const currentIndexed = _appsByAppId.value.get(appId)
+      const mergedApp = currentIndexed?.owner_org === entry.app.owner_org ? currentIndexed : entry.app
+      organizationsByAppId.set(appId, liveOrg)
+      appsByAppId.set(appId, mergedApp)
+      const orgApps = appsByOrgId.get(entry.app.owner_org) ?? []
+      orgApps.push(mergedApp)
+      appsByOrgId.set(entry.app.owner_org, orgApps)
+      mergedLocalAppCountsByOrg.set(entry.app.owner_org, (mergedLocalAppCountsByOrg.get(entry.app.owner_org) ?? 0) + 1)
+    }
+
     for (const apps of appsByOrgId.values()) {
       apps.sort((a, b) => (a.name || a.app_id).localeCompare(b.name || b.app_id))
     }
@@ -503,11 +546,17 @@ export const useOrganizationStore = defineStore('organization', () => {
     _organizationsByAppId.value = organizationsByAppId
     _appsByOrgId.value = appsByOrgId
     _appsByAppId.value = appsByAppId
-    appsCatalogOrgAppCounts = new Map(selectableOrganizations.map(org => [org.gid, org.app_count ?? 0]))
-    _appsCatalogLoadedAt.value = Date.now()
+    appsCatalogOrgAppCounts = new Map(activeOrganizations.map(org => [
+      org.gid,
+      (org.app_count ?? 0) + (mergedLocalAppCountsByOrg.get(org.gid) ?? 0),
+    ]))
+    _appsCatalogLoadedAt.value = activeOrganizations.length > 0 ? Date.now() : 0
+    appsCatalogError.value = null
+    appsCatalogLoading.value = false
+    appsCatalogVersion.value += 1
     if (loadImages)
       void loadOrganizationAppIcons(Array.from(appsByAppId.values()), appIconLoadRun)
-    _initialLoadPromise.value.resolve(true)
+    initialLoad.resolve(true)
   }
 
   /**
@@ -552,7 +601,7 @@ export const useOrganizationStore = defineStore('organization', () => {
   }
 
   const awaitInitialLoad = () => {
-    return _initialLoadPromise.value.promise
+    return initialLoad.awaitCurrent()
   }
 
   // Index an app created in this session so app-scoped UI (Getting started
@@ -566,16 +615,38 @@ export const useOrganizationStore = defineStore('organization', () => {
     const nextAppsByAppId = new Map(_appsByAppId.value)
     nextAppsByAppId.set(indexedApp.app_id, indexedApp)
     const nextOrganizationsByAppId = new Map(_organizationsByAppId.value)
-    nextOrganizationsByAppId.set(indexedApp.app_id, org)
     const nextAppsByOrgId = new Map(_appsByOrgId.value)
-    const orgApps = (nextAppsByOrgId.get(indexedApp.owner_org) ?? []).filter(orgApp => orgApp.app_id !== indexedApp.app_id)
+    const existingOrgApps = nextAppsByOrgId.get(indexedApp.owner_org) ?? []
+    const isNewApp = !existingOrgApps.some(orgApp => orgApp.app_id === indexedApp.app_id)
+    const orgApps = existingOrgApps.filter(orgApp => orgApp.app_id !== indexedApp.app_id)
     orgApps.push(indexedApp)
     orgApps.sort((a, b) => (a.name || a.app_id).localeCompare(b.name || b.app_id))
     nextAppsByOrgId.set(indexedApp.owner_org, orgApps)
 
+    let targetOrg = org
+    if (isNewApp) {
+      const previousOrgCount = org.app_count ?? 0
+      const nextAppCount = Math.max(previousOrgCount + 1, orgApps.length)
+      targetOrg = { ...org, app_count: nextAppCount }
+      const nextOrganizations = new Map(_organizations.value)
+      nextOrganizations.set(org.gid, targetOrg)
+      _organizations.value = nextOrganizations
+      if (currentOrganization.value?.gid === org.gid)
+        currentOrganization.value = targetOrg
+      const catalogWasInSync = _appsCatalogLoadedAt.value > 0
+        && !appsCatalogError.value
+        && !appsCatalogLoading.value
+        && appsCatalogOrgAppCounts.get(org.gid) === previousOrgCount
+      if (catalogWasInSync)
+        appsCatalogOrgAppCounts.set(org.gid, nextAppCount)
+    }
+    nextOrganizationsByAppId.set(indexedApp.app_id, targetOrg)
+
+    locallyUpsertedApps.set(indexedApp.app_id, { app: indexedApp, catalogLoadRun: organizationAppCatalogLoadRun })
     _appsByAppId.value = nextAppsByAppId
     _organizationsByAppId.value = nextOrganizationsByAppId
     _appsByOrgId.value = nextAppsByOrgId
+    appsCatalogVersion.value += 1
   }
 
   const appOnboardingWriteGen = new Map<string, number>()
@@ -585,6 +656,9 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (!existing)
       return
     const next = { ...existing, ...patch }
+    const locallyUpserted = locallyUpsertedApps.get(appId)
+    if (locallyUpserted)
+      locallyUpsertedApps.set(appId, { ...locallyUpserted, app: next })
     const nextByAppId = new Map(_appsByAppId.value)
     nextByAppId.set(appId, next)
     _appsByAppId.value = nextByAppId
@@ -627,6 +701,9 @@ export const useOrganizationStore = defineStore('organization', () => {
     const affectedOrgs = new Set<string>()
     for (const [appId, app] of refreshedApps) {
       nextByAppId.set(appId, app)
+      const locallyUpserted = locallyUpsertedApps.get(appId)
+      if (locallyUpserted && locallyUpserted.app.owner_org === app.owner_org)
+        locallyUpsertedApps.set(appId, { ...locallyUpserted, app })
       affectedOrgs.add(app.owner_org)
     }
     const nextByOrgId = new Map(_appsByOrgId.value)
@@ -689,7 +766,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     return org.role as OrganizationRole
   }
 
-  const setCurrentOrganization = (id: string) => {
+  const setCurrentOrganization = (id: string, options: { explicit?: boolean } = {}) => {
     const organization = organizations.value.find(org => org.gid === id)
     if (!organization) {
       // The id isn't in the user's org list (e.g. an `?oid=` pointing at an org
@@ -700,21 +777,27 @@ export const useOrganizationStore = defineStore('organization', () => {
       console.error(`setCurrentOrganization: no organization with id "${id}" in the user's org list; keeping the current organization`)
       return
     }
+    if (options.explicit !== false && currentOrganization.value?.gid !== organization.gid) {
+      selectionVersion.value += 1
+      lastSelectedOrgId.value = organization.gid
+    }
     currentOrganization.value = organization
   }
 
   const setCurrentOrganizationToMain = () => {
-    const organization = organizations.value.find(org => org.role === 'owner')
+    const organization = organizations.value.find(org => isSelectableOrganization(org) && org.role === 'owner')
     if (!organization)
       throw new Error('User has no main organization')
 
-    setCurrentOrganization(organization.gid)
+    setCurrentOrganization(organization.gid, { explicit: false })
   }
   const setCurrentOrganizationToFirst = () => {
-    if (organizations.value.length === 0)
+    const organization = organizations.value.find(org => isSelectableOrganization(org))
+    if (!organization) {
+      currentOrganization.value = undefined
       return
-    const organization = organizations.value[0]
-    setCurrentOrganization(organization.gid)
+    }
+    setCurrentOrganization(organization.gid, { explicit: false })
   }
 
   const getMembers = async (onSignedImages?: SignedMemberImageCallback): Promise<ExtendedOrganizationMembers> => {
@@ -750,6 +833,64 @@ export const useOrganizationStore = defineStore('organization', () => {
     return mappedMembers
   }
 
+  const ensureSignOutListener = () => {
+    if (_initialized.value)
+      return
+
+    const listener = capgo.auth.onAuthStateChange((event: AuthChangeEvent) => {
+      if (event !== 'SIGNED_OUT')
+        return
+
+      listener.data.subscription.unsubscribe()
+      clearSimulatorSessions()
+      clearWebsitePaidUserCookie()
+      invalidatePermissionCache()
+      // Remove all from orgs
+      _organizations.value = new Map()
+      _organizationsByAppId.value = new Map()
+      _appsByOrgId.value = new Map()
+      _appsByAppId.value = new Map()
+      _appsCatalogLoadedAt.value = 0
+      appsCatalogError.value = null
+      appsCatalogLoading.value = false
+      appsCatalogVersion.value = 0
+      appsCatalogOrgAppCounts = new Map()
+      locallyUpsertedApps.clear()
+      organizationAppCatalogLoadRun += 1
+      organizationInvalidationVersion += 1
+      lastAppliedOrganizationListFetchRun = organizationListFetchRun
+      initialLoad.reset()
+      currentOrganization.value = undefined
+      currentRole.value = null
+      lastSelectedOrgId.value = null
+    })
+    _initialized.value = true
+  }
+
+  const selectOrganizationFromList = (selectableOrganizations: Organization[]): Organization => {
+    const currentId = currentOrganization.value?.gid
+    const currentMatch = currentId
+      ? selectableOrganizations.find(org => org.gid === currentId)
+      : undefined
+    if (currentMatch)
+      return currentMatch
+
+    const storedOrgId = localStorage.getItem(STORAGE_KEY)
+    const storedMatch = storedOrgId
+      ? selectableOrganizations.find(org => org.gid === storedOrgId)
+      : undefined
+    return storedMatch ?? selectableOrganizations[0]!
+  }
+
+  const computeOrganizationFailed = (org: Organization | undefined): boolean => {
+    // Don't mark as failed if user lacks 2FA or password access - the data is redacted and unreliable
+    const lacks2FAAccess = org?.enforcing_2fa === true && org?.['2fa_has_access'] === false
+    const lacksPasswordAccess = Boolean(org?.password_policy_config?.enabled && org?.password_has_access === false)
+    if (lacks2FAAccess || lacksPasswordAccess)
+      return false
+    return !(Boolean(org?.paying) || (org?.trial_left ?? 0) > 0 || Boolean(org?.can_use_more))
+  }
+
   const fetchOrganizations = async (options: OrganizationFetchOptions = {}) => {
     const main = useMainStore()
     const loadImages = options.loadImages ?? true
@@ -765,27 +906,10 @@ export const useOrganizationStore = defineStore('organization', () => {
         console.error('Failed to resolve platform admin status:', error)
       })
 
-    if (!_initialized.value) {
-      const listener = capgo.auth.onAuthStateChange((event: AuthChangeEvent) => {
-        if (event === 'SIGNED_OUT') {
-          listener.data.subscription.unsubscribe()
-          clearSimulatorSessions()
-          clearWebsitePaidUserCookie()
-          invalidatePermissionCache()
-          // Remove all from orgs
-          _organizations.value = new Map()
-          _organizationsByAppId.value = new Map()
-          _appsByOrgId.value = new Map()
-          _appsByAppId.value = new Map()
-          _appsCatalogLoadedAt.value = 0
-          appsCatalogOrgAppCounts = new Map()
-          _initialLoadPromise.value = createDeferredPromise<boolean>()
-          currentOrganization.value = undefined
-          currentRole.value = null
-        }
-      })
-      _initialized.value = true
-    }
+    ensureSignOutListener()
+
+    const fetchRun = ++organizationListFetchRun
+    const invalidationVersion = organizationInvalidationVersion
 
     // We have RLS that ensure that we only select rows where we are member or owner
     // Using get_orgs_v7 which includes 2FA and password policy fields
@@ -794,9 +918,15 @@ export const useOrganizationStore = defineStore('organization', () => {
 
     if (error) {
       console.error('Cannot get orgs!', error)
-      clearWebsitePaidUserCookie()
+      if (invalidationVersion === organizationInvalidationVersion && fetchRun > lastAppliedOrganizationListFetchRun)
+        clearWebsitePaidUserCookie()
       throw error
     }
+
+    if (invalidationVersion !== organizationInvalidationVersion || fetchRun < lastAppliedOrganizationListFetchRun)
+      return
+
+    lastAppliedOrganizationListFetchRun = fetchRun
 
     const logoLoadRun = ++organizationLogoLoadRun
     const mappedData = data.map((item, id) => {
@@ -826,44 +956,30 @@ export const useOrganizationStore = defineStore('organization', () => {
     if (_organizationsByAppId.value.size === 0 || isAppsCatalogOutOfDate(selectableOrganizations))
       void loadOrganizationApps(selectableOrganizations, loadImages)
 
-    const organization = selectableOrganizations[0]
-    if (!organization) {
+    if (selectableOrganizations.length === 0) {
       // Keep invitation-only organizations available so invite deep links
       // can still open the accept-invite dialog before the user joins.
       currentOrganization.value = undefined
       currentRole.value = null
       currentOrganizationFailed.value = false
+      locallyUpsertedApps.clear()
       _organizationsByAppId.value = new Map()
       _appsByOrgId.value = new Map()
       _appsByAppId.value = new Map()
-      _initialLoadPromise.value.resolve(true)
+      initialLoad.resolve(true)
       return
     }
 
-    let selectedOrganization = currentOrganization.value
-      ? selectableOrganizations.find(org => org.gid === currentOrganization.value?.gid)
-      : undefined
-    if (!selectedOrganization) {
-      const storedOrgId = localStorage.getItem(STORAGE_KEY)
-      if (storedOrgId)
-        selectedOrganization = selectableOrganizations.find(org => org.gid === storedOrgId)
-    }
-    currentOrganization.value = selectedOrganization ?? organization
-    // Don't mark as failed if user lacks 2FA or password access - the data is redacted and unreliable
-    const lacks2FAAccess = currentOrganization.value?.enforcing_2fa === true && currentOrganization.value?.['2fa_has_access'] === false
-    const lacksPasswordAccess = currentOrganization.value?.password_policy_config?.enabled && currentOrganization.value?.password_has_access === false
-    if (lacks2FAAccess || lacksPasswordAccess) {
-      currentOrganizationFailed.value = false
-    }
-    else {
-      currentOrganizationFailed.value = !(!!currentOrganization.value?.paying || (currentOrganization.value?.trial_left ?? 0) > 0 || !!currentOrganization.value?.can_use_more)
-    }
+    currentOrganization.value = selectOrganizationFromList(selectableOrganizations)
+    currentOrganizationFailed.value = computeOrganizationFailed(currentOrganization.value)
   }
 
   const refreshOrganizationLogos = async () => {
     if (_organizations.value.size === 0)
       return
 
+    const invalidationVersion = organizationInvalidationVersion
+    const appliedFetchRun = lastAppliedOrganizationListFetchRun
     const nextOrganizations = new Map(_organizations.value)
     let updated = false
 
@@ -874,6 +990,8 @@ export const useOrganizationStore = defineStore('organization', () => {
 
       const logoStoragePath = resolveImagePath(logoSource).normalized
       const refreshedLogo = await createSignedImageUrl(logoStoragePath || org.logo, { forceRefresh: true })
+      if (invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
+        return
       if (!refreshedLogo || refreshedLogo === org.logo)
         continue
 
@@ -886,7 +1004,7 @@ export const useOrganizationStore = defineStore('organization', () => {
       updated = true
     }
 
-    if (!updated)
+    if (!updated || invalidationVersion !== organizationInvalidationVersion || appliedFetchRun !== lastAppliedOrganizationListFetchRun)
       return
 
     _organizations.value = nextOrganizations
@@ -908,6 +1026,15 @@ export const useOrganizationStore = defineStore('organization', () => {
     else if (loadImages) {
       loadPendingOrganizationImages()
     }
+  }
+
+  const retryAppsCatalogLoad = async () => {
+    const selectableOrganizations = organizations.value.filter(org => isSelectableOrganization(org))
+    if (selectableOrganizations.length === 0) {
+      await fetchOrganizations()
+      return
+    }
+    await loadOrganizationApps(selectableOrganizations, true)
   }
 
   const getAllOrgs = () => {
@@ -956,6 +1083,53 @@ export const useOrganizationStore = defineStore('organization', () => {
     return hasPermissionsInRole('org_super_admin', ['org_super_admin'], orgId)
   }
 
+  const evictOrganization = (orgId: string) => {
+    organizationInvalidationVersion += 1
+    const nextOrganizations = new Map(_organizations.value)
+    nextOrganizations.delete(orgId)
+    _organizations.value = nextOrganizations
+
+    const nextAppsByOrgId = new Map(_appsByOrgId.value)
+    nextAppsByOrgId.delete(orgId)
+    _appsByOrgId.value = nextAppsByOrgId
+
+    const nextOrganizationsByAppId = new Map(_organizationsByAppId.value)
+    for (const [appId, org] of nextOrganizationsByAppId) {
+      if (org.gid === orgId)
+        nextOrganizationsByAppId.delete(appId)
+    }
+    _organizationsByAppId.value = nextOrganizationsByAppId
+
+    const nextAppsByAppId = new Map(_appsByAppId.value)
+    for (const [appId, app] of nextAppsByAppId) {
+      if (app.owner_org === orgId)
+        nextAppsByAppId.delete(appId)
+    }
+    _appsByAppId.value = nextAppsByAppId
+
+    for (const [appId, entry] of locallyUpsertedApps) {
+      if (entry.app.owner_org === orgId)
+        locallyUpsertedApps.delete(appId)
+    }
+
+    appsCatalogOrgAppCounts.delete(orgId)
+    invalidatePermissionCache()
+
+    if (currentOrganization.value?.gid !== orgId)
+      return
+    try {
+      setCurrentOrganizationToMain()
+    }
+    catch {
+      try {
+        setCurrentOrganizationToFirst()
+      }
+      catch {
+        currentOrganization.value = undefined
+      }
+    }
+  }
+
   const deleteOrganization = async (orgId: string) => {
     // Validate input
     if (!orgId || typeof orgId !== 'string' || orgId.trim() === '') {
@@ -978,11 +1152,20 @@ export const useOrganizationStore = defineStore('organization', () => {
     const { data, error } = await capgo.from('orgs')
       .delete()
       .eq('id', orgId)
+      .select('id')
 
     if (error) {
       console.error('Organization deletion failed:', error.message)
       return { data, error }
     }
+
+    if (!data?.length) {
+      const notDeletedError = new Error('Organization could not be deleted')
+      console.error('Organization deletion affected zero rows:', orgId)
+      return { data: null, error: notDeletedError }
+    }
+
+    evictOrganization(orgId)
 
     return { data, error: null }
   }
@@ -992,6 +1175,8 @@ export const useOrganizationStore = defineStore('organization', () => {
     currentOrganization,
     currentOrganizationFailed,
     currentRole,
+    selectionVersion,
+    lastSelectedOrgId,
     setCurrentOrganization,
     setCurrentOrganizationToMain,
     setCurrentOrganizationToFirst,
@@ -1008,10 +1193,15 @@ export const useOrganizationStore = defineStore('organization', () => {
     getFreshOrgApps,
     upsertOrganizationApp,
     awaitInitialLoad,
+    appsCatalogError,
+    appsCatalogLoading,
+    appsCatalogVersion,
+    retryAppsCatalogLoad,
     updateAppOnboarding,
     updateAppNeedOnboarding,
     refreshAppsOnboarding,
     deleteOrganization,
+    evictOrganization,
     canDeleteOrganization,
     checkPasswordPolicyImpact,
     hasOrganizations,

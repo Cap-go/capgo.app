@@ -4,6 +4,7 @@ import type { Bindings } from '../../supabase/functions/_backend/utils/cloudflar
 import { app as register } from '../../supabase/functions/_backend/auth/register.ts'
 import { createMcpApp } from '../../supabase/functions/_backend/mcp/index.ts'
 import { app as accept_invitation } from '../../supabase/functions/_backend/private/accept_invitation.ts'
+import { app as affonso_signup } from '../../supabase/functions/_backend/private/affonso_signup.ts'
 import { app as assistant } from '../../supabase/functions/_backend/private/assistant.ts'
 import { app as billing_region } from '../../supabase/functions/_backend/private/billing_region.ts'
 import { app as plan_prices } from '../../supabase/functions/_backend/private/plan_prices.ts'
@@ -16,6 +17,7 @@ import { app as channel_stats } from '../../supabase/functions/_backend/private/
 import { app as config } from '../../supabase/functions/_backend/private/config.ts'
 import { app as configBuilder } from '../../supabase/functions/_backend/private/config_builder.ts'
 import { app as console_data } from '../../supabase/functions/_backend/private/console_data.ts'
+import { app as legacy_cli_rest } from '../../supabase/functions/_backend/private/legacy_cli_rest.ts'
 import { app as create_device } from '../../supabase/functions/_backend/private/create_device.ts'
 import { app as credits } from '../../supabase/functions/_backend/private/credits.ts'
 import { app as customDomains } from '../../supabase/functions/_backend/private/custom_domains.ts'
@@ -27,6 +29,7 @@ import { app as groups } from '../../supabase/functions/_backend/private/groups.
 import { app as invite_existing_user_to_org } from '../../supabase/functions/_backend/private/invite_existing_user_to_org.ts'
 import { app as invite_new_user_to_org } from '../../supabase/functions/_backend/private/invite_new_user_to_org.ts'
 import { app as latency } from '../../supabase/functions/_backend/private/latency.ts'
+import { app as legacy_channel_self } from '../../supabase/functions/_backend/private/legacy_channel_self.ts'
 import { app as log_as } from '../../supabase/functions/_backend/private/log_as.ts'
 import { app as agent_identity } from '../../supabase/functions/_backend/private/agent_identity.ts'
 import { app as mcp_oauth } from '../../supabase/functions/_backend/private/mcp_oauth.ts'
@@ -43,6 +46,7 @@ import { app as release_live } from '../../supabase/functions/_backend/private/r
 import { app as replay } from '../../supabase/functions/_backend/private/replay.ts'
 import { app as request_manifest_upload } from '../../supabase/functions/_backend/private/request_manifest_upload.ts'
 import { app as role_bindings } from '../../supabase/functions/_backend/private/role_bindings.ts'
+import { app as roles } from '../../supabase/functions/_backend/private/roles.ts'
 // Manifest finalization validates size receipts issued by the files worker.
 import { app as set_manifest } from '../../supabase/functions/_backend/private/set_manifest.ts'
 import { app as set_org_email } from '../../supabase/functions/_backend/private/set_org_email.ts'
@@ -72,7 +76,6 @@ import { app as appEndpoint } from '../../supabase/functions/_backend/public/app
 import { app as build } from '../../supabase/functions/_backend/public/build/index.ts'
 import { app as bundle } from '../../supabase/functions/_backend/public/bundle/index.ts'
 import { app as channel } from '../../supabase/functions/_backend/public/channel/index.ts'
-import { app as check_cpu_usage } from '../../supabase/functions/_backend/public/check_cpu_usage.ts'
 import { app as device } from '../../supabase/functions/_backend/public/device/index.ts'
 import { app as notifications } from '../../supabase/functions/_backend/public/notifications/index.ts'
 import { app as ok } from '../../supabase/functions/_backend/public/ok.ts'
@@ -81,13 +84,13 @@ import { app as pluginRegions } from '../../supabase/functions/_backend/public/p
 import { app as queue_health } from '../../supabase/functions/_backend/public/queue_health.ts'
 import { app as replication } from '../../supabase/functions/_backend/public/replication.ts'
 import { app as statistics } from '../../supabase/functions/_backend/public/statistics/index.ts'
-import { app as translation } from '../../supabase/functions/_backend/public/translation.ts'
 import { app as user } from '../../supabase/functions/_backend/public/user/index.ts'
 import { app as webhooks } from '../../supabase/functions/_backend/public/webhooks/index.ts'
 import { app as canceled_org_retention_alerts } from '../../supabase/functions/_backend/triggers/canceled_org_retention_alerts.ts'
 import { app as credit_usage_alerts } from '../../supabase/functions/_backend/triggers/credit_usage_alerts.ts'
 import { app as credit_usage_posthog } from '../../supabase/functions/_backend/triggers/credit_usage_posthog.ts'
 import { app as cron_clean_orphan_images } from '../../supabase/functions/_backend/triggers/cron_clean_orphan_images.ts'
+import { app as cron_bandwidth_zone } from '../../supabase/functions/_backend/triggers/cron_bandwidth_zone.ts'
 import { app as cron_delta_storage_gc } from '../../supabase/functions/_backend/triggers/cron_delta_storage_gc.ts'
 import { app as cron_clear_versions } from '../../supabase/functions/_backend/triggers/cron_clear_versions.ts'
 import { app as cron_email } from '../../supabase/functions/_backend/triggers/cron_email.ts'
@@ -115,7 +118,6 @@ import { app as on_version_create } from '../../supabase/functions/_backend/trig
 import { app as on_version_delete } from '../../supabase/functions/_backend/triggers/on_version_delete.ts'
 import { app as on_version_update } from '../../supabase/functions/_backend/triggers/on_version_update.ts'
 import { app as pluginNotifications } from '../../supabase/functions/_backend/triggers/plugin_notifications.ts'
-import { app as queue_consumer } from '../../supabase/functions/_backend/triggers/queue_consumer.ts'
 import { app as stripe_event } from '../../supabase/functions/_backend/triggers/stripe_event.ts'
 import { app as stripe_event_us } from '../../supabase/functions/_backend/triggers/stripe_event_us.ts'
 import { app as sync_trial_plan_schedule } from '../../supabase/functions/_backend/triggers/sync_trial_plan_schedule.ts'
@@ -128,7 +130,9 @@ import { flushQueuedPluginNotifications } from '../../supabase/functions/_backen
 import { version } from '../../supabase/functions/_backend/utils/version.ts'
 import { chinaBuildLogsDirectProxy } from './china_build_logs_direct_proxy.ts'
 import { processApiQueueBatch } from './queue.ts'
+import { app as queue_consumer_run } from './queue_consumer_run.ts'
 import { QUEUE_DISPATCHER_NAME } from './queue_dispatcher.ts'
+import { createQueueMessage } from './queue_do.ts'
 import { app as send_email } from './triggers/send_email.ts'
 
 function getExecutionContext(c: Context): Context['executionCtx'] | undefined {
@@ -161,8 +165,6 @@ app.route('/app', appEndpoint)
 app.route('/build', build)
 app.route('/replication', replication)
 app.route('/queue_health', queue_health)
-app.route('/check_cpu_usage', check_cpu_usage)
-app.route('/translation', translation)
 app.route('/plugin_regions', pluginRegions)
 app.route('/auth/register', register)
 // Hosted MCP server (POST /mcp) + OAuth discovery/endpoints. Tools replay public API requests
@@ -182,6 +184,7 @@ appPrivate.route('/plan_prices', plan_prices)
 appPrivate.route('/changelog', changelog)
 appPrivate.route('/config', config)
 appPrivate.route('/console', console_data)
+appPrivate.route('/legacy_cli/rest', legacy_cli_rest)
 appPrivate.route('/assistant', assistant)
 appPrivate.route('/config/builder', configBuilder)
 appPrivate.route('/custom_domains', customDomains)
@@ -189,6 +192,7 @@ appPrivate.route('/accept_invitation', accept_invitation)
 appPrivate.route('/email_preferences', emailPreferences)
 appPrivate.route('/devices', devices_priv)
 appPrivate.route('/channel_device', channel_device)
+appPrivate.route('/legacy_channel_self', legacy_channel_self)
 appPrivate.route('/log_as', log_as)
 appPrivate.route('/mcp_oauth', mcp_oauth)
 appPrivate.route('/agent_identity', agent_identity)
@@ -209,6 +213,7 @@ appPrivate.route('/organization_invitation', organization_invitation)
 appPrivate.route('/update_delivery_stats', update_delivery_stats)
 appPrivate.route('/bundle_install_stats', bundle_install_stats)
 appPrivate.route('/release_live', release_live)
+appPrivate.route('/affonso_signup', affonso_signup)
 appPrivate.route('/stripe_checkout', stripe_checkout)
 appPrivate.route('/stripe_billing', stripe_billing)
 appPrivate.route('/simulator', simulator)
@@ -226,6 +231,7 @@ appPrivate.route('/replay', replay)
 appPrivate.route('/events', events)
 appPrivate.route('/groups', groups)
 appPrivate.route('/role_bindings', role_bindings)
+appPrivate.route('/roles', roles)
 appPrivate.route('/website_preview', website_preview)
 appPrivate.route('/sso/check-domain', sso_check_domain)
 appPrivate.route('/sso/check-enforcement', sso_check_enforcement)
@@ -239,11 +245,13 @@ appPrivate.route('/sso/verify-dns', sso_verify_dns)
 // Triggers
 const functionNameTriggers = 'triggers'
 const appTriggers = createHono(functionNameTriggers, version)
+appTriggers.get('/health', c => c.json(BRES))
 appTriggers.route('/ok', ok)
 appTriggers.route('/cron_email', cron_email)
 appTriggers.route('/cron_clear_versions', cron_clear_versions)
 appTriggers.route('/cron_clean_orphan_images', cron_clean_orphan_images)
 appTriggers.route('/cron_delta_storage_gc', cron_delta_storage_gc)
+appTriggers.route('/cron_bandwidth_zone', cron_bandwidth_zone)
 appTriggers.route('/cron_reconcile_build_status', cron_reconcile_build_status)
 appTriggers.route('/canceled_org_retention_alerts', canceled_org_retention_alerts)
 appTriggers.route('/credit_usage_alerts', credit_usage_alerts)
@@ -277,7 +285,8 @@ appTriggers.route('/cron_sync_sub', cron_sync_sub)
 appTriggers.route('/cron_rollout_auto_pause', cron_rollout_auto_pause)
 // The queue dispatcher sends onboarding refresh batches to this Cloudflare route.
 appTriggers.route('/cron_onboarding_refresh_apps', cron_onboarding_refresh_apps)
-appTriggers.route('/queue_consumer', queue_consumer)
+// One awaited batch on a queue's QueueConsumer Durable Object (tests, manual drains).
+appTriggers.route('/queue_consumer', queue_consumer_run)
 // Claimed by the QueueDispatcher Durable Object (replaces pg_net for routed targets).
 appTriggers.route('/http_dispatch', http_dispatch)
 appTriggers.route('/send_email', send_email)
@@ -322,6 +331,9 @@ createAllCatch(appScheduled, functionNameScheduled)
 
 export { ConsoleEvents } from './console_events.ts'
 export { QueueDispatcher } from './queue_dispatcher.ts'
+export { QueueConsumer } from './queue_do.ts'
+// Runs /triggers/<fn> of this worker in-process for one queue message.
+export const QueueMessage = createQueueMessage(app)
 export default {
   fetch: app.fetch,
   queue: processApiQueueBatch,

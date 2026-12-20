@@ -1,4 +1,6 @@
+import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 import { invalidIpInfo as pluginInvalidIpInfo } from '../supabase/functions/_backend/plugin_runtime/utils/invalids_ip.ts'
 import { setReplicationLagHeader as pluginSetReplicationLagHeader } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
 import { invalidIpInfo } from '../supabase/functions/_backend/utils/invalids_ip.ts'
@@ -36,18 +38,15 @@ describe('cross-request in-flight dedup', () => {
     vi.unstubAllGlobals()
   })
 
-  it.each([
-    ['plugin runtime', pluginInvalidIpInfo],
-    ['api', invalidIpInfo],
-  ])('%s IP lookups only share in-flight work inside one request', async (_name, lookup) => {
+  it('api IP lookups only share in-flight work inside one request', async () => {
     vi.stubGlobal('caches', undefined)
     const { fetchMock, releaseAll } = deferredIpApiFetch()
     vi.stubGlobal('fetch', fetchMock)
-    const ip = `203.0.113.${Math.floor(Math.random() * 200) + 1}`
+    const ip = '203.0.113.10'
     const requestA = requestContext('request-a')
     const requestB = requestContext('request-b')
 
-    const results = [lookup(ip, requestA), lookup(ip, requestA), lookup(ip, requestB)]
+    const results = [invalidIpInfo(ip, requestA), invalidIpInfo(ip, requestA), invalidIpInfo(ip, requestB)]
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     releaseAll()
 
@@ -58,6 +57,21 @@ describe('cross-request in-flight dedup', () => {
     ])
   })
 
+  it('plugin runtime IP classification performs no external I/O across requests', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const ip = '203.0.113.20'
+    const results = await Promise.all([
+      pluginInvalidIpInfo(ip, requestContext('request-a')),
+      pluginInvalidIpInfo(ip, requestContext('request-b')),
+    ])
+    expect(results).toEqual([
+      { blocked: false, provider: null },
+      { blocked: false, provider: null },
+    ])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['plugin runtime', pluginSetReplicationLagHeader],
     ['api', setReplicationLagHeader],
@@ -66,8 +80,10 @@ describe('cross-request in-flight dedup', () => {
     const source = `replica-inflight-${crypto.randomUUID()}`
     const pendingQueries: Array<() => void> = []
     const pool = {
-      query: vi.fn(() => new Promise((resolve) => {
-        pendingQueries.push(() => resolve({ rows: [{ upstream_lag_seconds: '1', primary_commit_lag_seconds: null }] }))
+      [DRIZZLE_CONNECTION_SYMBOL]: true,
+      isPooled: false,
+      query: vi.fn((_text: string, _values?: readonly unknown[], options?: PgQueryOptions) => new Promise((resolve) => {
+        pendingQueries.push(() => resolve(encodeMockQueryResult({ rows: [{ upstream_lag_seconds: 1, primary_commit_lag_seconds: null }] }, options)))
       })),
     }
 

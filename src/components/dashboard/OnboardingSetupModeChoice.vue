@@ -5,33 +5,35 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBot from '~icons/lucide/bot'
-import IconCheck from '~icons/lucide/check'
-import IconCompass from '~icons/lucide/compass'
-import IconLayers from '~icons/lucide/layers'
-import IconLightbulb from '~icons/lucide/lightbulb'
-import IconListChecks from '~icons/lucide/list-checks'
-import IconLoader from '~icons/lucide/loader-2'
-import IconMailCheck from '~icons/lucide/mail-check'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconUserPlus from '~icons/lucide/user-plus'
-import IconUsers from '~icons/lucide/users'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import BillingRegionChoice from '~/components/dashboard/BillingRegionChoice.vue'
 import InviteTeammateModal from '~/components/dashboard/InviteTeammateModal.vue'
 import { developmentEnvironmentOptions } from '~/components/dashboard/onboardingDevelopmentEnvironmentOptions'
 import OnboardingToolPattern from '~/components/dashboard/OnboardingToolPattern.vue'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBot from '~/icons/assistant.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCompass from '~/icons/compass.svg?component'
+import IconLayers from '~/icons/layers.svg?component'
+import IconLightbulb from '~/icons/lightbulb.svg?component'
+import IconListChecks from '~/icons/list-checks.svg?component'
+import IconMailCheck from '~/icons/mail-check.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconUserPlus from '~/icons/user-plus.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { sendOnboardingEvent } from '~/services/onboardingTracking'
+import { isDirectOfferMetadata, onboardingPlanSubtitleKey } from '~/services/paymentRequired'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { readOnboardingCompanyName } from '~/utils/onboardingProfile'
+import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { aiGoalToIntent, aiIntentEventProperties, aiOnboardingPathFor, defaultAiOrganizationName, readAiOnboardingGoal, withAiSetupOrganization, withOnboardingFields, withOnboardingSetupMode, withoutAiAgentProgress } from '~/utils/onboardingSetupMode'
 
 type SetupScreen = 'choice' | 'ai' | 'invite'
@@ -49,6 +51,11 @@ const { manualFirst, rememberSetupMethod } = useSetupMethodPreference()
 // The AI agent comes first unless the user last picked the manual way.
 const modeCards = computed(() => manualFirst.value ? ['manual', 'ai', 'invite'] as const : ['ai', 'invite', 'manual'] as const)
 const isInvite = computed(() => screen.value === 'invite')
+const isDirectOfferUser = computed(() => isDirectOfferMetadata(main.auth?.app_metadata))
+const planSubtitleKey = computed(() => onboardingPlanSubtitleKey({
+  isInvite: isInvite.value,
+  isDirectOfferUser: isDirectOfferUser.value,
+}))
 const goalCopyPrefix = computed(() => isInvite.value ? 'invite' : 'ai')
 // Organization to invite into. A refresh after the invite flow created it lands back on the
 // invite step instead of offering to create a second one. Only that saved organization counts,
@@ -85,6 +92,7 @@ const defaultOrgName = computed(() => {
     main.user?.first_name,
     t('ai-onboarding-default-org-name-fallback'),
     first => t('ai-onboarding-default-org-name', { name: first }),
+    main.user?.email,
   )
   // A second organization would collide with the first one's default name: ask instead.
   const taken = organizationStore.organizations.some(org => org.name.trim().toLowerCase() === name.toLowerCase())
@@ -101,8 +109,11 @@ const planStops = computed(() => onboardingPlanStops(main.plans))
 const selectedPlan = computed(() => planIndex.value === null ? null : planStops.value[planIndex.value] ?? null)
 const canCreate = computed(() => !!goal.value && !!selectedPlan.value && orgName.value.trim().length >= 3 && !isCreating.value)
 const steps = computed(() => [
-  // Existing users creating another organization already filled in their profile.
-  ...(props.newOrganization ? [] : [{ id: 'name', label: t('unified-onboarding-step-about-you') }]),
+  // Existing users creating another organization already filled in their profile,
+  // and phone signups skip the standalone About you screen.
+  ...(!props.newOrganization && showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() })
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []),
   { id: 'mode', label: t('ai-onboarding-step-mode') },
   { id: 'plan', label: t('ai-onboarding-step-plan') },
   isInvite.value
@@ -203,6 +214,10 @@ async function createOrganization() {
     // matching Getting started checklist (live updates, Builder or both). Without it the
     // app could get the wrong checklist, so stop here and let the user retry.
     // An earlier AI setup's agent markers belong to another organization: start fresh.
+    if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+      toast.error(t('account-error'))
+      return
+    }
     if (!await rememberOnboarding(current => withOnboardingFields(withoutAiAgentProgress(current), { intent }))) {
       toast.error(t('account-error'))
       return
@@ -216,7 +231,7 @@ async function createOrganization() {
         startingOut: plan.startingOut === true,
         intent,
         // The invited teammate picks their own tooling.
-        developmentEnvironment: inviting ? undefined : 'ai_assistant',
+        developmentEnvironment: inviting ? undefined : readProfileDevelopmentEnvironment(main.user?.onboarding) ?? 'ai_assistant',
         billingAccount: billingAccount.value,
       },
     })
@@ -278,7 +293,7 @@ function onInviteSuccess(invite: { email: string }) {
 </script>
 
 <template>
-  <section class="onboarding-flow-shell onboarding-flow-app-creation h-full min-h-0 flex-1 overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950">
+  <section data-native-scroll class="onboarding-flow-shell onboarding-flow-app-creation h-full min-h-0 flex-1 overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950">
     <div class="onboarding-flow-content mx-auto w-full max-w-3xl space-y-6">
       <AppOnboardingHeader :title="props.newOrganization ? t('ai-onboarding-new-org-title') : t('onboarding-welcome-title')" :steps="steps" :current-step-id="currentStepId" />
 
@@ -378,10 +393,16 @@ function onInviteSuccess(invite: { email: string }) {
           </ul>
 
           <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
-            <button type="button" class="d-btn min-h-12" :class="invitedEmails.length ? onboardingPrimaryButtonClass : onboardingSecondaryButtonClass" data-test="onboarding-invite-dashboard" @click="router.replace('/dashboard')">
+            <a
+              :href="resolveRouterHref(router, '/dashboard')"
+              class="d-btn min-h-12"
+              :class="invitedEmails.length ? onboardingPrimaryButtonClass : onboardingSecondaryButtonClass"
+              data-test="onboarding-invite-dashboard"
+              @click="handleNavigationClick($event, () => router.replace('/dashboard'))"
+            >
               {{ t('app-onboarding-explore-dashboard') }}
               <IconArrowRight v-if="invitedEmails.length" class="h-4 w-4" />
-            </button>
+            </a>
             <button type="button" class="d-btn min-h-12" :class="invitedEmails.length ? onboardingSecondaryButtonClass : onboardingPrimaryButtonClass" data-test="onboarding-invite-open" @click="openInviteDialog">
               <IconUserPlus class="h-4 w-4" aria-hidden="true" />
               {{ invitedEmails.length ? t('invite-onboarding-invite-another') : t('onboarding-invite-option-cta') }}
@@ -409,15 +430,15 @@ function onInviteSuccess(invite: { email: string }) {
               {{ t('ai-onboarding-plan-title') }}
             </h2>
             <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-              {{ isInvite ? t('invite-onboarding-plan-subtitle') : t('ai-onboarding-plan-subtitle') }}
+              {{ t(planSubtitleKey) }}
             </p>
           </div>
 
           <div>
             <p id="ai-onboarding-goal-label" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-              {{ isInvite ? t('invite-onboarding-goal-label') : t('ai-onboarding-goal-label') }}
+              {{ isInvite ? t('invite-onboarding-goal-label') : t('ai-onboarding-goal-label') }} <span class="text-red-500" aria-hidden="true">*</span>
             </p>
-            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby="ai-onboarding-goal-label" data-test="onboarding-ai-goal-options">
+            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-required="true" aria-labelledby="ai-onboarding-goal-label" data-test="onboarding-ai-goal-options">
               <label v-for="option in goalOptions" :key="option.value" class="group cursor-pointer" :data-test="`onboarding-ai-goal-${option.value}`">
                 <input v-model="goal" type="radio" name="ai-onboarding-goal" class="peer sr-only" :value="option.value">
                 <span
@@ -443,9 +464,9 @@ function onInviteSuccess(invite: { email: string }) {
           <div>
             <p id="ai-onboarding-plan-label" class="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-200">
               <IconUsers class="h-4 w-4 text-primary-500" />
-              {{ t('organization-onboarding-existing-users-label') }}
+              <span>{{ t('organization-onboarding-existing-users-label') }} <span class="text-red-500" aria-hidden="true">*</span></span>
             </p>
-            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-labelledby="ai-onboarding-plan-label" data-test="onboarding-ai-plan-options">
+            <div class="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-required="true" aria-labelledby="ai-onboarding-plan-label" data-test="onboarding-ai-plan-options">
               <label
                 v-for="(stop, index) in planStops"
                 :key="`${stop.planName}-${stop.value}`"
@@ -486,7 +507,7 @@ function onInviteSuccess(invite: { email: string }) {
           </div>
           <div v-else>
             <label for="ai-onboarding-org-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">
-              {{ t('company-name') }}
+              {{ t('company-name') }} <span class="text-red-500" aria-hidden="true">*</span>
             </label>
             <input
               id="ai-onboarding-org-name"
@@ -496,6 +517,7 @@ function onInviteSuccess(invite: { email: string }) {
               maxlength="80"
               autocomplete="organization"
               class="d-input mt-2 w-full rounded-xl border-slate-300 bg-white text-slate-950 dark:border-white/15 dark:bg-slate-950 dark:text-white"
+              required
               data-test="onboarding-ai-org-name"
             >
             <p class="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
@@ -505,12 +527,16 @@ function onInviteSuccess(invite: { email: string }) {
 
           <BillingRegionChoice v-model="billingAccount" />
 
+          <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
+            <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
+          </p>
+
           <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
             <button type="button" class="d-btn min-h-12" :class="onboardingSecondaryButtonClass" :disabled="isCreating" data-test="onboarding-ai-plan-back" @click="screen = 'choice'">
               {{ t('button-back') }}
             </button>
             <button type="submit" class="d-btn min-h-12" :class="onboardingPrimaryButtonClass" :disabled="!canCreate" data-test="onboarding-ai-create-org">
-              <IconLoader v-if="isCreating" class="h-4 w-4 animate-spin" />
+              <Spinner v-if="isCreating" inline class="h-4 w-4" />
               {{ isInvite ? t('invite-onboarding-create-org') : t('ai-onboarding-create-org') }}
               <IconArrowRight v-if="!isCreating" class="h-4 w-4" />
             </button>

@@ -1,5 +1,8 @@
-// HTTP wakeups the database writes to public.http_dispatch_outbox when a target
-// is routed away from pg_net (see 20261027220420_durable_object_http_dispatch).
+import { claimHttpDispatchOutbox } from './queries.generated.ts'
+
+// Wakeups the database writes to public.http_dispatch_outbox (see
+// 20261027220420_durable_object_http_dispatch). The QueueDispatcher claims them:
+// pgmq queue wakeups run on their Queue Durable Object, the rest are HTTP calls.
 
 export interface HttpDispatchRow {
   id: string
@@ -26,15 +29,7 @@ export const HTTP_DISPATCH_MAX_CALLS_PER_ROW = 10
 
 // A top-level DELETE is never served from the Hyperdrive query cache, and
 // SKIP LOCKED lets an overlapping claim take the remaining rows.
-export const HTTP_DISPATCH_CLAIM_SQL = `
-DELETE FROM public.http_dispatch_outbox
-WHERE id IN (
-  SELECT id FROM public.http_dispatch_outbox
-  ORDER BY id
-  LIMIT $1
-  FOR UPDATE SKIP LOCKED
-)
-RETURNING id::text, target, url, body, timeout_ms, calls`
+export const HTTP_DISPATCH_CLAIM_SQL = claimHttpDispatchOutbox.sql
 
 /**
  * Identical wakeups add nothing over one: keep one row per request with the
@@ -74,20 +69,86 @@ export function dispatchAllowedOrigins(urls: readonly (string | undefined)[]): s
   return [...new Set(urls.map(url => (url ? originOf(url) : null)).filter((origin): origin is string => origin !== null))]
 }
 
+// Wakeups whose handlers also run on the API Worker. The SQL writes the Supabase
+// Edge URL (get_db_url()), and the Edge copy only forwards to the API Worker or
+// drains against the database from Supabase's runtime.
+const SELF_TRIGGER_PATHS = new Set([
+  '/functions/v1/triggers/updates_cache_purge',
+  '/functions/v1/triggers/plugin_state_sync',
+])
+const SELF_TRIGGER_ORIGIN = 'https://api-self.capgo.internal'
+
+/** The API_SELF URL for a wakeup the API Worker handles itself, else null. */
+export function selfTriggerUrl(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  }
+  catch {
+    return null
+  }
+  if (!SELF_TRIGGER_PATHS.has(parsed.pathname))
+    return null
+  return `${SELF_TRIGGER_ORIGIN}${parsed.pathname.slice('/functions/v1'.length)}${parsed.search}`
+}
+
+function dispatchCallCount(row: HttpDispatchRow): number {
+  return Math.min(Math.max(Math.trunc(row.calls), 1), HTTP_DISPATCH_MAX_CALLS_PER_ROW)
+}
+
+/**
+ * One batch for a QueueConsumer Durable Object: its POST /run body.
+ * Intentionally omits outbox `timeout_ms`: that value is the 8 s HTTP `/sync`
+ * 202-handshake timeout, not a QueueConsumer batch duration limit (see
+ * `QueueDispatcher.runQueueDo`).
+ */
+export interface QueueDoRun {
+  queueName: string
+  batchSize?: number
+}
+
+/**
+ * Split claimed rows into Queue Durable Object runs (one per call) and the
+ * wakeups that stay HTTP calls. Every pgmq queue wakeup (a body naming its own
+ * target as queue_name) is a run: queues have no other consumer. Other targets
+ * (plugin_state_sync, updates_cache_purge) stay HTTP calls.
+ */
+export function splitQueueDoRows(rows: readonly HttpDispatchRow[]): { runs: QueueDoRun[], http: HttpDispatchRow[] } {
+  const runs: QueueDoRun[] = []
+  const http: HttpDispatchRow[] = []
+  for (const row of coalesceHttpDispatchRows(rows)) {
+    const body = row.body as { queue_name?: unknown, batch_size?: unknown } | null
+    if (typeof body !== 'object' || body === null || body.queue_name !== row.target) {
+      http.push(row)
+      continue
+    }
+    const batchSize = typeof body.batch_size === 'number' && body.batch_size > 0 ? body.batch_size : undefined
+    for (let i = 0; i < dispatchCallCount(row); i++)
+      runs.push(batchSize === undefined ? { queueName: row.target } : { queueName: row.target, batchSize })
+  }
+  return { runs, http }
+}
+
+/**
+ * `staysInWorker` marks URLs the caller sends through its own service binding
+ * instead of fetch: the API secret never leaves the Worker for them, so their
+ * outbox origin (get_db_url()) needs no allowlist entry.
+ */
 export function buildHttpDispatchRequests(
   rows: readonly HttpDispatchRow[],
   apiSecret: string,
   allowedOrigins: readonly string[],
+  staysInWorker: (url: string) => boolean = () => false,
 ): { requests: HttpDispatchRequest[], rejected: HttpDispatchRow[] } {
   const requests: HttpDispatchRequest[] = []
   const rejected: HttpDispatchRow[] = []
   for (const row of coalesceHttpDispatchRows(rows)) {
-    if (!isAllowedDispatchUrl(row.url, allowedOrigins)) {
+    if (!staysInWorker(row.url) && !isAllowedDispatchUrl(row.url, allowedOrigins)) {
       rejected.push(row)
       continue
     }
     const body = JSON.stringify(row.body)
-    const calls = Math.min(Math.max(Math.trunc(row.calls), 1), HTTP_DISPATCH_MAX_CALLS_PER_ROW)
+    const calls = dispatchCallCount(row)
     for (let i = 0; i < calls; i++) {
       requests.push({
         target: row.target,

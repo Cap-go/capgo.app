@@ -41,6 +41,10 @@ const config: CapacitorConfig = {
       cloudProjectNumber: '123456789012',
     },
   },
+  ios: {
+    // Long-pressing a link opens a native link preview: a browser tell in an app shell.
+    allowsLinkPreview: false,
+  },
   android: {
     webContentsDebuggingEnabled: true,
   },

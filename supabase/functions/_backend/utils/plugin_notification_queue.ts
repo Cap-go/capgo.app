@@ -5,10 +5,11 @@ import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 
 export const PLUGIN_NOTIFICATION_QUEUE_PREFIX = 'plugin:notif:v1:'
 export const PLUGIN_NOTIFICATION_THROTTLE_PREFIX = 'plugin:notif:throttle:v1:'
+export const MAX_PLUGIN_NOTIFICATION_BATCH = 100
 const PLUGIN_NOTIFICATION_QUEUE_TTL_SECONDS = 7 * 24 * 60 * 60
 const PLUGIN_NOTIFICATION_QUEUE_MIN_TTL_SECONDS = 60
 const PLUGIN_NOTIFICATION_QUEUE_CACHE_PATH = '/.plugin-notification-queue'
-const PLUGIN_NOTIFICATION_QUEUE_CACHE_TTL_SECONDS = 60
+const PLUGIN_NOTIFICATION_QUEUE_CACHE_TTL_SECONDS = 3600
 export interface PluginOrgNotificationQueueItem {
   type: 'org'
   eventName: string
@@ -155,10 +156,12 @@ export function queuePluginOrgMembersNotification(
 export function parsePluginNotificationQueueItem(c: Context, key: string, raw: string): PluginNotificationQueueItem | null {
   try {
     const item = JSON.parse(raw) as PluginNotificationQueueItem
-    if (item.type === 'org' && item.eventName && item.orgId && item.uniqId && item.cron && item.managementEmail)
-      return item
-    if (item.type === 'org_members' && item.eventName && item.preferenceKey && item.orgId && item.uniqId && item.cron && item.audience)
-      return item
+    if (item && typeof item === 'object') {
+      if (item.type === 'org' && item.eventName && item.orgId && item.uniqId && item.cron && item.managementEmail && item.eventData)
+        return item
+      if (item.type === 'org_members' && item.eventName && item.preferenceKey && item.orgId && item.uniqId && item.cron && item.audience && item.eventData)
+        return item
+    }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Invalid plugin notification queue item', key, error: serializeError(error) })

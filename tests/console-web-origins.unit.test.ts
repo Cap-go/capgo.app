@@ -54,7 +54,6 @@ describe('console web origins', () => {
       'https://console.capgo.app',
       'https://console.capgo.com.cn',
       'https://console.preprod.capgo.app',
-      'https://console.development.capgo.app',
     ])
   })
 

@@ -20,9 +20,12 @@ import { persistBuilderBuildOutcome } from '../utils/builder_onboarding_checklis
 import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJson } from '../utils/pg_rls.ts'
 import { recordBuildTime } from '../utils/supabase.ts'
+import { limit, orderBy, where } from '../utils/reylo_clauses.ts'
+import { buildRequestsRef } from '../utils/shared_queries/ops.generated.ts'
+import { appsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { getEnv } from '../utils/utils.ts'
+import { updateBuildRequestIfStatus as updateBuildRequestIfStatusQuery } from './queries.generated.ts'
 
 interface BuilderStatusResponse {
   job: {
@@ -68,31 +71,19 @@ interface BuildRequestPatch {
 // Undefined optional fields keep the current column value, like an omitted PATCH key.
 async function updateBuildRequestIfStatus(pg: Awaited<ReturnType<typeof getPgClient>>, id: string, previousStatus: string, patch: BuildRequestPatch) {
   const hasRunnerWait = 'runner_wait_seconds' in patch
-  const result = await pg.query(
-    `UPDATE public.build_requests SET
-      status = $3,
-      last_error = $4,
-      runner_wait_seconds = CASE WHEN $5::boolean THEN $6::bigint ELSE runner_wait_seconds END,
-      started_at = COALESCE($7::timestamptz, started_at),
-      completed_at = COALESCE($8::timestamptz, completed_at),
-      xcode_version = COALESCE($9::text, xcode_version),
-      updated_at = $10::timestamptz
-    WHERE id = $1 AND status = $2
-    RETURNING id`,
-    [
-      id,
-      previousStatus,
-      patch.status,
-      patch.last_error,
-      hasRunnerWait,
-      patch.runner_wait_seconds ?? null,
-      patch.started_at ?? null,
-      patch.completed_at ?? null,
-      patch.xcode_version ?? null,
-      patch.updated_at,
-    ],
-  )
-  return result.rows as { id: string }[]
+  const row = await updateBuildRequestIfStatusQuery.run(pg, {
+    id,
+    previousStatus,
+    status: patch.status,
+    lastError: patch.last_error,
+    hasRunnerWait,
+    runnerWaitSeconds: patch.runner_wait_seconds ?? null,
+    startedAt: patch.started_at ?? null,
+    completedAt: patch.completed_at ?? null,
+    xcodeVersion: patch.xcode_version ?? null,
+    updatedAt: patch.updated_at,
+  })
+  return row ? [row] : []
 }
 
 function isMissingBuilderJob(status: number, body: string): boolean {
@@ -146,16 +137,12 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
 
   let staleBuilds: StaleBuild[]
   try {
-    staleBuilds = await queryJson<StaleBuild>(
-      pg,
-      `SELECT id, builder_job_id, app_id, owner_org, requested_by, platform, build_mode, status, created_at
-      FROM public.build_requests
-      WHERE status <> ALL($1::varchar[])
-        AND updated_at < $2::timestamptz
-      ORDER BY updated_at ASC
-      LIMIT $3`,
-      [[...TERMINAL_BUILD_STATUSES], new Date(Date.now() - STALE_THRESHOLD_MINUTES * 60 * 1000).toISOString(), BATCH_LIMIT],
-    )
+    staleBuilds = await buildRequestsRef.extend(
+      where`${buildRequestsRef.$status} <> ALL(${[...TERMINAL_BUILD_STATUSES]})`,
+      where`${buildRequestsRef.$updated_at} < ${new Date(Date.now() - STALE_THRESHOLD_MINUTES * 60 * 1000).toISOString()}`,
+      orderBy`${buildRequestsRef.$updated_at} ASC`,
+      limit(BATCH_LIMIT),
+    ).run(pg)
   }
   catch (queryError) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to query stale build_requests', error: queryError instanceof Error ? queryError.message : String(queryError) })
@@ -203,13 +190,9 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
   const appTimeouts = new Map<string, { timeoutSeconds: number, timeoutUpdatedAt: string }>()
   if (builderBuilds.length > 0) {
     const appIds = [...new Set(builderBuilds.map(build => build.app_id))]
-    let appTimeoutRows: { app_id: string, build_timeout_seconds: number, build_timeout_updated_at: string }[]
+    let appTimeoutRows: { app_id: string, build_timeout_seconds: bigint, build_timeout_updated_at: string }[]
     try {
-      appTimeoutRows = await queryJson<{ app_id: string, build_timeout_seconds: number, build_timeout_updated_at: string }>(
-        pg,
-        'SELECT app_id, build_timeout_seconds, build_timeout_updated_at FROM public.apps WHERE app_id = ANY($1::varchar[])',
-        [appIds],
-      )
+      appTimeoutRows = await appsRef.extend(where`${appsRef.$app_id} = ANY(${appIds})`).run(pg)
     }
     catch (appTimeoutError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to query app build timeouts', error: appTimeoutError instanceof Error ? appTimeoutError.message : String(appTimeoutError) })
@@ -218,7 +201,7 @@ async function reconcileBuilds(c: Context<MiddlewareKeyVariables>, pg: Awaited<R
 
     for (const app of appTimeoutRows) {
       appTimeouts.set(app.app_id, {
-        timeoutSeconds: app.build_timeout_seconds,
+        timeoutSeconds: Number(app.build_timeout_seconds),
         timeoutUpdatedAt: app.build_timeout_updated_at,
       })
     }

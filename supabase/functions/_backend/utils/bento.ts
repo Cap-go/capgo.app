@@ -208,10 +208,44 @@ function acceptedBentoCommandResult(result: unknown, expectedResults: number) {
   return (result as { results?: unknown }).results === expectedResults
 }
 
+// Bento silently ignores a field update whose value is an empty string: the
+// old value stays. Never send "" to clear a field; write this placeholder and
+// make every Bento check treat it as empty.
+export const BENTO_EMPTY_FIELD_VALUE = 'none'
+
+function bentoFieldValue(value: unknown): unknown {
+  return typeof value === 'string' && value.trim() === '' ? BENTO_EMPTY_FIELD_VALUE : value
+}
+
+function bentoFields(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, bentoFieldValue(value)]))
+}
+
 export interface BentoBatchEvent {
   data?: Record<string, unknown>
   event: string
   fields?: Record<string, unknown>
+}
+
+// A caller holding a durable claim can retry an explicit rejection. A lost
+// response may follow acceptance, so it must not release that claim.
+export async function sendClaimedBentoEvent(c: Context, email: string, data: Record<string, unknown>, event: string, signal?: AbortSignal): Promise<'accepted' | 'rejected' | 'unknown' | 'disabled'> {
+  if (!isBentoConfigured(c))
+    return 'disabled'
+  try {
+    const result = await bentoFetch(c, 'batch/events', getEnv(c, 'BENTO_SITE_UUID'), {
+      events: [{ type: event, email, details: data }],
+    }, signal)
+    if (acceptedBentoBatchResult(result, 1))
+      return 'accepted'
+    const summary = bentoBatchResultSummary(result)
+    return summary.failed === 1 && summary.results === 0 ? 'rejected' : 'unknown'
+  }
+  catch (error) {
+    if (error instanceof BentoApiError && [401, 403, 429].includes(error.status))
+      return 'rejected'
+    return 'unknown'
+  }
 }
 
 export async function trackBentoEvents(
@@ -232,7 +266,7 @@ export async function trackBentoEvents(
         type: item.event,
         email,
         ...(item.data ? { details: item.data } : {}),
-        ...(item.fields ? { fields: item.fields } : {}),
+        ...(item.fields ? { fields: bentoFields(item.fields) } : {}),
       })),
     }
     const res = await bentoFetch(c, 'batch/events', siteUuid, payload, signal)

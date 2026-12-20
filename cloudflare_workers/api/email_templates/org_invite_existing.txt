@@ -1,9 +1,7 @@
-Hi {{ invited_first_name }} {{ invited_last_name }},
+Hi {{ invited_first_name }},
 
-{{ org_admin_name }} has invited you to join the "{{ org_name }}" organization on Capgo.app with your existing account.
+{{ org_admin_name }} invited you to join the "{{ org_name }}" organization on Capgo with your existing account.
 
-To accept this invitation, please use the link below. If needed, sign in to your Capgo.app account first.
+Accept the invitation: {{ invite_link }}
 
-{{ invite_link }}
-
-If you did not expect this invitation, you can safely ignore this email.
+Sign in first if Capgo asks you to. If you did not expect this invitation, you can ignore this email.

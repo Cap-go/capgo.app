@@ -30,7 +30,7 @@ app.get('/outputs', middlewareAuth, async (c) => {
   return c.json({ outputs, failed })
 })
 
-// The app's recent simulators, with the build time each one counted.
+// The app's last 50 simulators, with the build time each one counted.
 app.get('/', middlewareAuth, async (c) => {
   const id = userId(c)
   return listSimulators(c, { app_id: c.req.query('app_id') }, id, authPrincipal(c))

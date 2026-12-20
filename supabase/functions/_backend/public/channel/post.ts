@@ -6,14 +6,21 @@ import { HTTPException } from 'hono/http-exception'
 import type { ExistingChannel } from '../../utils/channel_insert.ts'
 import { buildChannelInsertOrExistingSql, ChannelAlreadyExistsError, resolveChannelInsert } from '../../utils/channel_insert.ts'
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
-import { BRES, simpleError } from '../../utils/hono.ts'
-import { cloudlogErr } from '../../utils/logging.ts'
+import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import type { PgClient } from '../../utils/pg.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
-import { queryJson, queryJsonOne, setRequestApikeyHeader } from '../../utils/pg_rls.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
+import { setRequestApikeyHeader } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { getAppOwnerOrg } from '../../utils/shared_queries/lookups.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { updateOrCreateChannel } from '../../utils/supabase.ts'
 import { isInternalVersionName, isValidAppId } from '../../utils/utils.ts'
+import {
+  listActiveVersionByIdAndOrg,
+  listActiveVersionByNameAndOrg,
+} from '../app_queries.generated.ts'
 import { assertCanPromoteChannelInTransaction, setChannelInTransaction } from '../bundle/set_channel.ts'
 
 interface ChannelSet {
@@ -72,6 +79,8 @@ interface ChannelSet {
   auto_pause_action?: 'pause' | 'rollback' | 'notify'
   autoPauseCooldownMinutes?: number
   auto_pause_cooldown_minutes?: number
+  create_only?: boolean
+  createOnly?: boolean
 }
 
 function definedOrAlias<T>(value: T | undefined, alias: T | undefined): T | undefined {
@@ -100,6 +109,7 @@ function normalizeChannelSet(body: ChannelSet): ChannelSet {
     autoPauseAction: definedOrAlias(body.autoPauseAction, body.auto_pause_action),
     autoPauseCooldownMinutes: definedOrAlias(body.autoPauseCooldownMinutes, body.auto_pause_cooldown_minutes),
     updatePackage: definedOrAlias(body.updatePackage, body.update_package),
+    create_only: definedOrAlias(body.create_only, body.createOnly),
   }
 }
 
@@ -119,41 +129,35 @@ function validateConfidence(value: number | undefined) {
   }
 }
 
-async function findActiveVersionId(pg: PgClient, appID: string, ownerOrg: string, filter: { name: string } | { id: number }) {
-  const rows = await queryJson<{ id: number }>(
-    pg,
-    `SELECT id
-     FROM public.app_versions
-     WHERE app_id = $1
-       AND ${'name' in filter ? 'name = $3' : 'id = $3'}
-       AND owner_org = $2::uuid
-       AND deleted = false
-     LIMIT 2`,
-    [appID, ownerOrg, 'name' in filter ? filter.name : filter.id],
-  )
-  if (rows.length !== 1)
-    throw new Error('Cannot find version')
-  return rows[0].id
+async function findActiveVersionId(
+  c: Context,
+  pg: PgClient,
+  appID: string,
+  ownerOrg: string,
+  filter: { name: string } | { id: number },
+) {
+  const row = await ('name' in filter
+    ? listActiveVersionByNameAndOrg.run(pg, { appId: appID, name: filter.name, ownerOrg })
+    : listActiveVersionByIdAndOrg.run(pg, { appId: appID, versionId: filter.id, ownerOrg })
+  ).catch((error: unknown) => {
+    logPgError(c, 'name' in filter ? 'channel_post_find_version' : 'channel_post_find_version_by_id', error)
+    throw error
+  })
+  if (!row)
+    throw simpleError('cannot_find_version', 'Cannot find version')
+  return Number(row.id)
 }
 
 async function findVersion(c: Context, pg: PgClient, appID: string, version: string, ownerOrg: string) {
-  try {
-    return await findActiveVersionId(pg, appID, ownerOrg, { name: version })
-  }
-  catch (vError) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot find version', data: { appID, version, ownerOrg, vError } })
-    throw new Error((vError as Error)?.message ?? 'Cannot find version')
-  }
+  if (typeof version !== 'string')
+    throw simpleError('cannot_find_version', 'Cannot find version')
+  return findActiveVersionId(c, pg, appID, ownerOrg, { name: version })
 }
 
 async function findVersionId(c: Context, pg: PgClient, appID: string, versionId: number, ownerOrg: string) {
-  try {
-    return await findActiveVersionId(pg, appID, ownerOrg, { id: versionId })
-  }
-  catch (vError) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot find version by id', data: { appID, versionId, ownerOrg, vError } })
-    throw new Error((vError as Error)?.message ?? 'Cannot find version')
-  }
+  if (!Number.isSafeInteger(versionId) || versionId <= 0)
+    throw simpleError('cannot_find_version', 'Cannot find version')
+  return findActiveVersionId(c, pg, appID, ownerOrg, { id: versionId })
 }
 
 function resolveVersion(c: Context, pg: PgClient, appID: string, version: string | number, ownerOrg: string) {
@@ -162,7 +166,7 @@ function resolveVersion(c: Context, pg: PgClient, appID: string, version: string
     : findVersion(c, pg, appID, version, ownerOrg)
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 const channelInsertColumns = [
   'owner_org',
@@ -259,19 +263,18 @@ async function insertChannelInTransaction(
 }
 
 async function findVersionInTransaction(dbClient: PgQueryClient, appId: string, version: string, ownerOrg: string) {
-  const result = await dbClient.query<{ id: number }>(
-    `SELECT id
-     FROM public.app_versions
-     WHERE app_id = $1
-       AND name = $2
-       AND owner_org = $3::uuid
-       AND deleted = false`,
-    [appId, version, ownerOrg],
-  )
-  if ((result.rowCount ?? 0) !== 1) {
+  if (typeof version !== 'string') {
     throw simpleError('cannot_find_version', 'Cannot find version')
   }
-  return result.rows[0].id
+  const row = await listActiveVersionByNameAndOrg.run(dbClient, {
+    appId,
+    name: version,
+    ownerOrg,
+  })
+  if (!row) {
+    throw simpleError('cannot_find_version', 'Cannot find version')
+  }
+  return Number(row.id)
 }
 
 /** Creates a channel and promotes `versionName` to it in one transaction, rolling back on any failure. */
@@ -295,12 +298,12 @@ async function createAndPromoteChannelInTransaction(
     transactionStarted = true
     await setRequestApikeyHeader(dbClient, effectiveApikey)
 
-    const drizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+    const pgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
     const canCreateChannel = await checkPermissionPg(
       c,
       'app.create_channel',
       { appId: channel.app_id },
-      drizzle,
+      pgSession,
       apikey.user_id,
       effectiveApikey,
     )
@@ -347,21 +350,48 @@ function isChannelCreationConflict(error: unknown): boolean {
     && 'constraint' in error && error.constraint === 'unique_name_app_id'
 }
 
-/** POST /channel: creates or updates a channel, retrying once as an update when the channel turns out to exist. */
-export async function post(c: Context<MiddlewareKeyVariables>, body: ChannelSet, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
-  body = normalizeChannelSet(body)
+function validateChannelPostBody(rawBody: ChannelSet): ChannelSet {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    throw simpleError('invalid_json_parse_body', 'Invalid JSON body')
+  }
+  const body = normalizeChannelSet(rawBody)
   if (!body.app_id) {
     throw simpleError('missing_app_id', 'Missing app_id', { body })
   }
-  if (!isValidAppId(body.app_id)) {
+  if (typeof body.app_id !== 'string' || !isValidAppId(body.app_id)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: body.app_id })
   }
+  if (body.channel === undefined || body.channel === null || (typeof body.channel === 'string' && body.channel.trim() === '')) {
+    throw simpleError('missing_channel_name', 'You must provide a channel name')
+  }
+  if (typeof body.channel !== 'string' || body.channel.includes('\0')) {
+    throw simpleError('invalid_channel', 'Invalid channel')
+  }
+  if (body.create_only != null && typeof body.create_only !== 'boolean') {
+    throw simpleError('invalid_create_only', 'create_only must be a boolean', { create_only: body.create_only })
+  }
+  return body
+}
+
+/** POST /channel: creates or updates a channel, retrying once as an update when the channel turns out to exist. */
+export async function post(c: Context<MiddlewareKeyVariables>, rawBody: ChannelSet, apikey: Database['public']['Tables']['apikeys']['Row']): Promise<Response> {
+  const body = validateChannelPostBody(rawBody)
   const pg = await getPgClient(c)
   try {
     try {
       return await upsertChannel(c, pg, body, apikey)
     }
     catch (error) {
+      if (body.create_only && (error instanceof ChannelAlreadyExistsError || isChannelCreationConflict(error))) {
+        throw quickError(
+          409,
+          'channel_exists',
+          'Channel already exists',
+          { app_id: body.app_id, channel: body.channel, exists: true },
+          undefined,
+          { alert: false },
+        )
+      }
       // The lookup read a cached or stale "missing" (Hyperdrive caches reads), and the
       // insert returned the real row instead of failing. Authorize and update that row.
       if (error instanceof ChannelAlreadyExistsError)
@@ -370,7 +400,12 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: ChannelSet,
         throw error
       // A concurrent creator won. Re-read and authorize the existing channel
       // before applying settings; creation permission alone cannot authorize updates.
-      return await upsertChannel(c, pg, body, apikey)
+      return await upsertChannel(c, pg, body, apikey).catch((retryError: unknown) => {
+        // The re-read can hit the same cached "missing"; the insert then returns the row.
+        if (retryError instanceof ChannelAlreadyExistsError)
+          return upsertChannel(c, pg, body, apikey, retryError.existing)
+        throw retryError
+      })
     }
   }
   finally {
@@ -386,16 +421,40 @@ async function upsertChannel(
   apikey: Database['public']['Tables']['apikeys']['Row'],
   knownChannel?: ExistingChannel,
 ): Promise<Response> {
-  const existingChannel = knownChannel ?? await queryJson<ExistingChannel>(
-    pg,
-    'SELECT id, version, rollout_version, public, paused_at FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-    [body.app_id, body.channel],
-  ).then(rows => rows.length === 1 ? rows[0] : null).catch((error: unknown) => {
+  const existingChannel = knownChannel ?? await channelsRef.extend(
+    where`${channelsRef.$app_id} = ${body.app_id}`,
+    where`${channelsRef.$name} = ${body.channel}`,
+    limit(2),
+  ).run(pg).then(atMostOne).then(row => row
+    ? {
+        id: Number(row.id),
+        version: row.version !== null ? Number(row.version) : null,
+        rollout_version: row.rollout_version !== null ? Number(row.rollout_version) : null,
+        public: row.public,
+        paused_at: row.paused_at,
+      }
+    : null,
+  ).catch((error: unknown) => {
     logPgError(c, 'channel_post_existing_channel', error)
     throw error
   })
 
-  if (existingChannel) {
+  if (body.create_only) {
+    if (!(await checkPermission(c, 'app.create_channel', { appId: body.app_id }))) {
+      throw simpleError('cannot_access_app', 'You can\'t access this app', { app_id: body.app_id })
+    }
+    if (existingChannel) {
+      throw quickError(
+        409,
+        'channel_exists',
+        'Channel already exists',
+        { app_id: body.app_id, channel: body.channel, exists: true },
+        undefined,
+        { alert: false },
+      )
+    }
+  }
+  else if (existingChannel) {
     const canUpdateChannel = await checkPermission(c, 'channel.update_settings', { appId: body.app_id, channelId: existingChannel.id })
     if (!canUpdateChannel) {
       throw simpleError('cannot_access_app', 'You can\'t access this app', { app_id: body.app_id, channel: body.channel })
@@ -412,7 +471,8 @@ async function upsertChannel(
   if (isPublicizing && !(await checkPermission(c, 'app.update_settings', { appId: body.app_id }))) {
     throw simpleError('cannot_access_app', 'Making a channel public (the default channel) requires the app.update_settings permission on this app', { app_id: body.app_id, channel: body.channel, required_permission: 'app.update_settings' })
   }
-  const org = await queryJsonOne<{ owner_org: string }>(pg, 'SELECT owner_org FROM public.apps WHERE app_id = $1', [body.app_id]).catch(() => null)
+  const ownerOrg = await getAppOwnerOrg(pg, body.app_id).catch(() => null)
+  const org = ownerOrg ? { owner_org: ownerOrg } : null
   if (!org) {
     throw simpleError('invalid_app_id', 'You can\'t access this app', { app_id: body.app_id })
   }

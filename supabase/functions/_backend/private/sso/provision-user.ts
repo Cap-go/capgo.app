@@ -1,14 +1,46 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
+import type { ssoProvidersRef, usersRef } from '../../utils/shared_queries/identity.generated.ts'
 import type { SsoAccess } from './role-mapping.ts'
+import { gotrueAdmin } from '../../utils/gotrue_admin.ts'
 import { createHono, quickError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_jwt.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getRequestCountry } from '../../utils/request_country.ts'
-import { gotrueAdmin } from '../../utils/gotrue_admin.ts'
+import { userById } from '../../utils/shared_queries/lookups.ts'
 import { version } from '../../utils/version.ts'
+import {
+  acquireSsoAdvisoryXactLock,
+  countOtherOrgSuperAdmins as countOtherOrgSuperAdminsQuery,
+  deleteAllUserOrgRoleBindings,
+  deleteAuthSessionsForUser,
+  deleteNonSsoIdentitiesForUser,
+  deleteOrgUserMembership,
+  deleteStaleSsoMappedAppRoleBindings,
+  deleteUserGroupMembershipsInSet,
+  deleteUserOrgGroupMemberships,
+  deleteUserOrgScopeRoleBindings,
+  findCanonicalAuthUserIdByEmail as findCanonicalAuthUserIdByEmailQuery,
+  getUserOrgRoleName,
+  insertOrgUserMembership,
+  insertOrgUserMembershipOnConflictNothing,
+  insertSsoMappedAppRoleBindings,
+  insertSsoMappedGroupMemberships,
+  insertSsoMappedOrgRoleBinding,
+  insertSsoOrgRoleBinding,
+  insertSsoPublicUser,
+  listLinkedOrgTargetsForShare,
+  lockOrgUserMembership,
+  promoteOrgUserInvite,
+  setAuthUserSsoOnlyMetadata,
+  transferSsoIdentities as transferSsoIdentitiesQuery,
+  updateOrgUserRoleById,
+  updatePublicUserEmail,
+  upsertSsoPublicUser,
+} from '../auth_queries.generated.ts'
+import { activeSsoProvidersByDomain, orgRoleByName, userOrgScopeRoleBinding } from '../identity_queries.ts'
 import { mappedAttributes, parseStoredRoleMapping, readAttributeValues, resolveSsoAccess } from './role-mapping.ts'
 
 // Transactions go through withPgTransaction (one checked-out connection);
@@ -55,31 +87,13 @@ app.use('*', useCors)
 app.use('*', middlewareAuth)
 
 async function findCanonicalAuthUserIdByEmail(pgClient: PgExecutor, email: string, excludedUserId: string, trustedProviders: string[]): Promise<string | null> {
-  const result = await pgClient.query<{ id: string }>(
-    `
-      select au.id
-      from auth.users au
-      left join public.users pu
-        on pu.id = au.id
-      where lower(au.email) = lower($1)
-        and au.id <> $2
-        and au.email_confirmed_at is not null
-      order by
-        case when pu.id is not null then 0 else 1 end,
-        case when exists (
-          select 1
-          from auth.identities ai
-          where ai.user_id = au.id
-            and ai.provider = any($3::text[])
-        ) then 0 else 1 end,
-        au.created_at asc,
-        au.id asc
-      limit 1
-    `,
-    [email, excludedUserId, trustedProviders],
-  )
+  const row = await findCanonicalAuthUserIdByEmailQuery.run(pgClient, {
+    email,
+    excludedUserId,
+    trustedProviders,
+  })
 
-  return result.rows[0]?.id ?? null
+  return row?.id ?? null
 }
 
 function getTrustedSsoProviders(userProvider: string, userIdentities: any[]): string[] {
@@ -167,18 +181,10 @@ async function resolveOrgTargets(
   authorizedSsoProviders: string[],
   identities: any[],
 ): Promise<OrgAccessTarget[]> {
-  const { rows } = await pgClient.query<{ org_id: string, role_mapping: unknown }>(
-    `
-      select org_id, role_mapping
-      from public.sso_provider_org_links
-      where sso_provider_id = $1
-        and role_mapping is not null
-        and org_id <> $2
-      order by org_id
-      for share
-    `,
-    [provider.id, provider.org_id],
-  )
+  const rows = await listLinkedOrgTargetsForShare.run(pgClient, {
+    providerId: provider.id,
+    ownerOrgId: provider.org_id,
+  })
   const linked = rows.flatMap((link) => {
     const access = resolveMappedAccess(link, authorizedSsoProviders, identities)
     return access ? [{ orgId: link.org_id, access }] : []
@@ -206,18 +212,13 @@ async function provisionOrgsInTransaction(
 }
 
 async function transferSsoIdentities(pgClient: PgExecutor, originalUserId: string, duplicateUserId: string, trustedProviders: string[]): Promise<number> {
-  const result = await pgClient.query(
-    `
-      update auth.identities
-      set user_id = $1,
-          updated_at = now()
-      where user_id = $2
-        and provider = any($3::text[])
-    `,
-    [originalUserId, duplicateUserId, trustedProviders],
-  )
+  const rows = await transferSsoIdentitiesQuery.run(pgClient, {
+    originalUserId,
+    duplicateUserId,
+    trustedProviders,
+  })
 
-  return result.rowCount ?? 0
+  return rows.length
 }
 
 async function setAuthUserSsoOnly(pgClient: PgExecutor, userId: string, authorizedSsoProviders: string[]): Promise<void> {
@@ -226,38 +227,18 @@ async function setAuthUserSsoOnly(pgClient: PgExecutor, userId: string, authoriz
     throw new Error('missing_sso_provider')
   }
 
-  await pgClient.query(
-    `
-      update auth.users
-      set is_sso_user = true,
-          encrypted_password = null,
-          raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)
-            || jsonb_build_object(
-              'provider', $2::text,
-              'providers', to_jsonb($3::text[])
-            ),
-          updated_at = now()
-      where id = $1
-    `,
-    [userId, primarySsoProvider, authorizedSsoProviders],
-  )
+  await setAuthUserSsoOnlyMetadata.run(pgClient, {
+    userId,
+    primarySsoProvider,
+    authorizedSsoProviders,
+  })
 
-  await pgClient.query(
-    `
-      delete from auth.identities
-      where user_id = $1
-        and provider <> all($2::text[])
-    `,
-    [userId, authorizedSsoProviders],
-  )
+  await deleteNonSsoIdentitiesForUser.run(pgClient, {
+    userId,
+    authorizedSsoProviders,
+  })
 
-  await pgClient.query(
-    `
-      delete from auth.sessions
-      where user_id = $1
-    `,
-    [userId],
-  )
+  await deleteAuthSessionsForUser.run(pgClient, { userId })
 }
 
 function buildPublicUserSeed(c: Context, userId: string, email: string, userMetadata: Record<string, unknown> | undefined): PublicUserSeed {
@@ -292,10 +273,9 @@ async function ensurePublicUserRowExists(
   requestId: string,
   user: PublicUserSeed,
 ): Promise<void> {
-  let existingUser: { id: string, email: string } | undefined
+  let existingUser: usersRef.Row | null
   try {
-    const existing = await pgPool.query<{ id: string, email: string }>('select id, email from public.users where id = $1', [user.id])
-    existingUser = existing.rows[0]
+    existingUser = (await userById(user.id).run(pgPool))[0] ?? null
   }
   catch (existingUserError) {
     cloudlogErr({ requestId, message: 'Failed to check public.users row during SSO provisioning', userId: user.id, error: existingUserError })
@@ -304,11 +284,13 @@ async function ensurePublicUserRowExists(
 
   if (!existingUser) {
     try {
-      await pgPool.query(
-        `insert into public.users (id, email, first_name, last_name, enable_notifications, opt_for_newsletters, country)
-        values ($1, $2, $3, $4, true, true, $5)`,
-        [user.id, user.email, user.first_name, user.last_name, user.country],
-      )
+      await insertSsoPublicUser.run(pgPool, {
+        id: user.id,
+        email: user.email,
+        firstName: user.first_name,
+        lastName: user.last_name,
+        country: user.country,
+      })
     }
     catch (insertError) {
       const pgError = insertError as { code?: string, message?: string }
@@ -322,7 +304,7 @@ async function ensurePublicUserRowExists(
 
   if (existingUser?.email !== user.email) {
     try {
-      await pgPool.query('update public.users set email = $1 where id = $2', [user.email, user.id])
+      await updatePublicUserEmail.run(pgPool, { email: user.email, userId: user.id })
     }
     catch (updateError) {
       cloudlogErr({ requestId, message: 'Failed to sync public.users email during SSO provisioning', userId: user.id, email: user.email, error: updateError })
@@ -337,16 +319,13 @@ async function ensurePublicUserRowExistsInTransaction(
   user: PublicUserSeed,
 ): Promise<void> {
   try {
-    await pgClient.query(
-      `
-        insert into public.users (id, email, first_name, last_name, enable_notifications, opt_for_newsletters, country)
-        values ($1, $2, $3, $4, true, true, $5)
-        on conflict (id) do update
-        set email = excluded.email
-        where public.users.email is distinct from excluded.email
-      `,
-      [user.id, user.email, user.first_name, user.last_name, user.country],
-    )
+    await upsertSsoPublicUser.run(pgClient, {
+      id: user.id,
+      email: user.email,
+      firstName: user.first_name,
+      lastName: user.last_name,
+      country: user.country,
+    })
   }
   catch (error) {
     cloudlogErr({ requestId, message: 'Failed to sync public.users row during SSO merge transaction', userId: user.id, email: user.email, error })
@@ -358,7 +337,7 @@ async function ensurePublicUserRowExistsInTransaction(
 // lock a missing row, so concurrent provisioning of the same user (callback
 // and auth guard, or a retry after a client timeout) is serialized here.
 async function lockOrgMembership(pgClient: PgExecutor, userId: string, orgId: string): Promise<void> {
-  await pgClient.query('select pg_advisory_xact_lock(hashtext($1))', [`sso_org_membership:${orgId}:${userId}`])
+  await acquireSsoAdvisoryXactLock.run(pgClient, { lockKey: `sso_org_membership:${orgId}:${userId}` })
 }
 
 async function ensureOrgMembershipInTransaction(
@@ -369,96 +348,34 @@ async function ensureOrgMembershipInTransaction(
   fallbackRole: OrgRoleName = 'org_member',
 ): Promise<EnsureOrgMembershipResult> {
   const ensureOrgRoleBinding = async (roleName: string, mode: 'replace' | 'repair' = 'replace') => {
-    const roleResult = await pgClient.query<{ id: string }>(
-      `
-        select id
-        from public.roles
-        where name = $1
-          and scope_type = public.rbac_scope_org()
-        limit 1
-      `,
-      [roleName],
-    )
-    const roleId = roleResult.rows[0]?.id
+    const [roleResult] = await orgRoleByName(roleName).run(pgClient)
+    const roleId = roleResult?.id
     if (!roleId) {
       cloudlogErr({ requestId, message: 'Failed to resolve SSO org RBAC role', userId, orgId, roleName })
       throw new Error('missing_org_role')
     }
 
     if (mode === 'repair') {
-      const existingBinding = await pgClient.query<{ id: string }>(
-        `
-          select id
-          from public.role_bindings
-          where principal_type = public.rbac_principal_user()
-            and principal_id = $1
-            and scope_type = public.rbac_scope_org()
-            and org_id = $2
-          limit 1
-        `,
-        [userId, orgId],
-      )
+      const [existingBinding] = await userOrgScopeRoleBinding(userId, orgId).run(pgClient)
 
-      if (existingBinding.rows[0])
+      if (existingBinding)
         return
     }
     else {
-      await pgClient.query(
-        `
-          delete from public.role_bindings
-          where principal_type = public.rbac_principal_user()
-            and principal_id = $1
-            and scope_type = public.rbac_scope_org()
-            and org_id = $2
-        `,
-        [userId, orgId],
-      )
+      await deleteUserOrgScopeRoleBindings.run(pgClient, { userId, orgId })
     }
 
-    await pgClient.query(
-      `
-        insert into public.role_bindings (
-          principal_type,
-          principal_id,
-          role_id,
-          scope_type,
-          org_id,
-          granted_by,
-          reason,
-          is_direct
-        )
-        values (
-          public.rbac_principal_user(),
-          $1,
-          $3,
-          public.rbac_scope_org(),
-          $2,
-          $1,
-          'SSO org membership provisioning',
-          true
-        )
-        on conflict do nothing
-      `,
-      [userId, orgId, roleId],
-    )
+    await insertSsoOrgRoleBinding.run(pgClient, { userId, orgId, roleId })
   }
 
-  const promoteExistingInvite = async (membershipId: string, isInvite: boolean, roleName: string | null): Promise<EnsureOrgMembershipResult> => {
+  const promoteExistingInvite = async (membershipId: bigint, isInvite: boolean, roleName: string | null): Promise<EnsureOrgMembershipResult> => {
     const effectiveRole = roleName ?? fallbackRole
     if (!isInvite) {
       await ensureOrgRoleBinding(effectiveRole, 'repair')
       return { alreadyMember: true }
     }
 
-    await pgClient.query(
-      `
-        update public.org_users
-        set is_invite = false,
-            rbac_role_name = coalesce($1::text, rbac_role_name, $2::text)
-        where id = $3
-      `,
-      [roleName, fallbackRole, membershipId],
-    )
+    await promoteOrgUserInvite.run(pgClient, { roleName, fallbackRole, membershipId })
 
     await ensureOrgRoleBinding(effectiveRole)
     return { alreadyMember: false }
@@ -466,48 +383,27 @@ async function ensureOrgMembershipInTransaction(
 
   try {
     await lockOrgMembership(pgClient, userId, orgId)
-    const existingMembership = await pgClient.query<{ id: string, is_invite: boolean, rbac_role_name: string | null }>(
-      `
-        select id, is_invite, rbac_role_name
-        from public.org_users
-        where user_id = $1
-          and org_id = $2
-        for update
-      `,
-      [userId, orgId],
-    )
+    const existingMemberships = await lockOrgUserMembership.run(pgClient, { userId, orgId })
 
-    const existing = existingMembership.rows[0]
+    const existing = existingMemberships[0]
     if (existing) {
       return await promoteExistingInvite(existing.id, existing.is_invite, existing.rbac_role_name)
     }
 
-    const insertedMembership = await pgClient.query(
-      `
-        insert into public.org_users (user_id, org_id, rbac_role_name, is_invite)
-        values ($1, $2, $3, false)
-        on conflict do nothing
-      `,
-      [userId, orgId, fallbackRole],
-    )
+    const insertedMembership = await insertOrgUserMembershipOnConflictNothing.run(pgClient, {
+      userId,
+      orgId,
+      rbacRoleName: fallbackRole,
+    })
 
-    if ((insertedMembership.rowCount ?? 0) > 0) {
+    if (insertedMembership) {
       await ensureOrgRoleBinding(fallbackRole)
       return { alreadyMember: false }
     }
 
-    const racedMembership = await pgClient.query<{ id: string, is_invite: boolean, rbac_role_name: string | null }>(
-      `
-        select id, is_invite, rbac_role_name
-        from public.org_users
-        where user_id = $1
-          and org_id = $2
-        for update
-      `,
-      [userId, orgId],
-    )
+    const racedMemberships = await lockOrgUserMembership.run(pgClient, { userId, orgId })
 
-    const raced = racedMembership.rows[0]
+    const raced = racedMemberships[0]
     if (raced) {
       return await promoteExistingInvite(raced.id, raced.is_invite, raced.rbac_role_name)
     }
@@ -521,38 +417,13 @@ async function ensureOrgMembershipInTransaction(
 }
 
 async function countOtherOrgSuperAdmins(client: PgQueryClient, orgId: string, userId: string): Promise<number> {
-  const result = await client.query<{ count: string }>(
-    `
-      select count(*) as count
-      from public.role_bindings rb
-      join public.roles r on r.id = rb.role_id
-      where rb.scope_type = public.rbac_scope_org()
-        and rb.org_id = $1
-        and rb.principal_type = public.rbac_principal_user()
-        and rb.principal_id <> $2
-        and r.name = public.rbac_role_org_super_admin()
-        and (rb.expires_at is null or rb.expires_at > now())
-    `,
-    [orgId, userId],
-  )
-  return Number(result.rows[0]?.count ?? 0)
+  const { count } = await countOtherOrgSuperAdminsQuery.run(client, { orgId, userId })
+  return count
 }
 
 async function getOrgRoleName(client: PgQueryClient, orgId: string, userId: string): Promise<string | null> {
-  const result = await client.query<{ name: string }>(
-    `
-      select r.name
-      from public.role_bindings rb
-      join public.roles r on r.id = rb.role_id
-      where rb.principal_type = public.rbac_principal_user()
-        and rb.principal_id = $1
-        and rb.scope_type = public.rbac_scope_org()
-        and rb.org_id = $2
-      limit 1
-    `,
-    [userId, orgId],
-  )
-  return result.rows[0]?.name ?? null
+  const row = await getUserOrgRoleName.run(client, { userId, orgId })
+  return row?.name ?? null
 }
 
 // Applies a role mapping result on every login: the IdP is the source of
@@ -567,22 +438,13 @@ async function applyMappedAccessInTransaction(
   access: SsoAccess,
 ): Promise<EnsureOrgMembershipResult> {
   await lockOrgMembership(client, userId, orgId)
-  const membership = await client.query<{ id: string, is_invite: boolean }>(
-    `
-      select id, is_invite
-      from public.org_users
-      where user_id = $1
-        and org_id = $2
-      for update
-    `,
-    [userId, orgId],
-  )
-  const existing = membership.rows[0]
+  const memberships = await lockOrgUserMembership.run(client, { userId, orgId })
+  const existing = memberships[0]
   const currentRole = await getOrgRoleName(client, orgId, userId)
   // Two super admins demoted by concurrent logins could each still count the
   // other: serialize on the same org-wide lock the last-super-admin triggers use.
   if (currentRole === 'org_super_admin')
-    await client.query('select pg_advisory_xact_lock(hashtext($1))', [orgId])
+    await acquireSsoAdvisoryXactLock.run(client, { lockKey: orgId })
   const isLastSuperAdmin = currentRole === 'org_super_admin' && await countOtherOrgSuperAdmins(client, orgId, userId) === 0
 
   if (access.orgRole === null) {
@@ -592,20 +454,9 @@ async function applyMappedAccessInTransaction(
     }
     // Every group of the org, not only mapped ones: group bindings grant
     // permissions without an org_users row.
-    await client.query(
-      'delete from public.group_members gm using public.groups g where g.id = gm.group_id and g.org_id = $2 and gm.user_id = $1',
-      [userId, orgId],
-    )
-    await client.query(
-      `
-        delete from public.role_bindings
-        where principal_type = public.rbac_principal_user()
-          and principal_id = $1
-          and org_id = $2
-      `,
-      [userId, orgId],
-    )
-    await client.query('delete from public.org_users where user_id = $1 and org_id = $2', [userId, orgId])
+    await deleteUserOrgGroupMemberships.run(client, { userId, orgId })
+    await deleteAllUserOrgRoleBindings.run(client, { userId, orgId })
+    await deleteOrgUserMembership.run(client, { userId, orgId })
     cloudlog({ requestId, message: 'SSO role mapping revoked org access', userId, orgId, hadMembership: !!existing })
     return { alreadyMember: false, noAccess: true }
   }
@@ -615,82 +466,40 @@ async function applyMappedAccessInTransaction(
     cloudlog({ requestId, message: 'SSO role mapping would demote the last super admin; keeping org_super_admin', userId, orgId, mappedRole: access.orgRole })
 
   if (existing) {
-    await client.query('update public.org_users set is_invite = false, rbac_role_name = $1 where id = $2', [targetRole, existing.id])
+    await updateOrgUserRoleById.run(client, { rbacRoleName: targetRole, membershipId: existing.id })
   }
   else {
-    await client.query(
-      'insert into public.org_users (user_id, org_id, rbac_role_name, is_invite) values ($1, $2, $3, false)',
-      [userId, orgId, targetRole],
-    )
+    await insertOrgUserMembership.run(client, { userId, orgId, rbacRoleName: targetRole })
   }
 
   if (currentRole !== targetRole) {
-    await client.query(
-      `
-        delete from public.role_bindings
-        where principal_type = public.rbac_principal_user()
-          and principal_id = $1
-          and scope_type = public.rbac_scope_org()
-          and org_id = $2
-      `,
-      [userId, orgId],
-    )
-    await client.query(
-      `
-        insert into public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, reason, is_direct)
-        select public.rbac_principal_user(), $1, r.id, public.rbac_scope_org(), $2, $1, 'SSO role mapping', true
-        from public.roles r
-        where r.name = $3
-          and r.scope_type = public.rbac_scope_org()
-      `,
-      [userId, orgId, targetRole],
-    )
+    await deleteUserOrgScopeRoleBindings.run(client, { userId, orgId })
+    await insertSsoMappedOrgRoleBinding.run(client, { userId, orgId, roleName: targetRole })
   }
 
   if (access.managedAppIds.length > 0) {
-    const appRoles = JSON.stringify(access.appRoles)
     // Drop bindings on mapped apps the user no longer matches, or whose role changed.
-    await client.query(
-      `
-        delete from public.role_bindings rb
-        using public.roles r
-        where r.id = rb.role_id
-          and rb.principal_type = public.rbac_principal_user()
-          and rb.principal_id = $1
-          and rb.scope_type = public.rbac_scope_app()
-          and rb.app_id = any($2::uuid[])
-          and r.name is distinct from ($3::jsonb ->> rb.app_id::text)
-      `,
-      [userId, access.managedAppIds, appRoles],
-    )
-    await client.query(
-      `
-        insert into public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
-        select public.rbac_principal_user(), $1, r.id, public.rbac_scope_app(), $2, a.id, $1, 'SSO role mapping', true
-        from jsonb_each_text($3::jsonb) mapped
-        join public.apps a on a.id = mapped.key::uuid and a.owner_org = $2
-        join public.roles r on r.name = mapped.value and r.scope_type = public.rbac_scope_app()
-        on conflict do nothing
-      `,
-      [userId, orgId, appRoles],
-    )
+    await deleteStaleSsoMappedAppRoleBindings.run(client, {
+      userId,
+      managedAppIds: access.managedAppIds,
+      appRoles: access.appRoles,
+    })
+    await insertSsoMappedAppRoleBindings.run(client, {
+      userId,
+      orgId,
+      appRoles: access.appRoles,
+    })
   }
 
   const removedGroupIds = access.managedGroupIds.filter(groupId => !access.groupIds.includes(groupId))
   if (removedGroupIds.length > 0)
-    await client.query('delete from public.group_members where user_id = $1 and group_id = any($2::uuid[])', [userId, removedGroupIds])
+    await deleteUserGroupMembershipsInSet.run(client, { userId, groupIds: removedGroupIds })
   if (access.groupIds.length > 0) {
-    await client.query(
-      `
-        insert into public.group_members (group_id, user_id, added_by)
-        select g.id, $1, $1
-        from public.groups g
-        where g.id = any($2::uuid[])
-          and g.org_id = $3
-        on conflict do nothing
-      `,
-      [userId, access.groupIds, orgId],
-    )
+    await insertSsoMappedGroupMemberships.run(client, {
+      userId,
+      orgId,
+      groupIds: access.groupIds,
+    })
   }
 
   return { alreadyMember: !!existing && !existing.is_invite }
@@ -802,11 +611,11 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
 
     // Detect pre-existing auth identity with the same trusted email (different UUID).
     // This happens when SSO is enabled for a domain where users already had email/password accounts.
-    // Supabase Auth creates a new auth.users record instead of linking — we fix this by merging.
+    // Supabase Auth creates a new auth_cf.users record instead of linking — we fix this by merging.
     //
     // Security note: never resolve the merge candidate from public.users.email. That profile
-    // column is user-editable; only auth.users.email and the current verified SSO session are
-    // trusted identity sources for account linking. Unconfirmed auth.users rows are ignored
+    // column is user-editable; only auth_cf.users.email and the current verified SSO session are
+    // trusted identity sources for account linking. Unconfirmed auth_cf.users rows are ignored
     // so a pre-signup cannot become the merge target.
     let resolvedExistingUserId: string | null = null
     try {
@@ -816,7 +625,7 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
       }
     }
     catch (existingAuthUserError) {
-      cloudlogErr({ requestId, message: 'Failed to check auth.users for pre-existing account by email', userId, email: userEmail, error: existingAuthUserError })
+      cloudlogErr({ requestId, message: 'Failed to check auth_cf.users for pre-existing account by email', userId, email: userEmail, error: existingAuthUserError })
       return quickError(500, 'user_lookup_failed', 'Failed to resolve existing account for SSO merge')
     }
 
@@ -830,14 +639,10 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
       }
 
       // Step 1: Resolve the SSO provider org so we can ensure the original user is a member
-      let mergeProvider: { id: string, org_id: string, provider_id: string | null, role_mapping: unknown } | undefined
+      let mergeProvider: ssoProvidersRef.Row | null = null
       let mergeProviderError: unknown = null
       try {
-        const mergeProviderResult = await (await getSharedPgClient()).query<{ id: string, org_id: string, provider_id: string | null, role_mapping: unknown }>(
-          `select id, org_id, provider_id, role_mapping from public.sso_providers where domain = $1 and status = 'active'`,
-          [userDomain],
-        )
-        mergeProvider = mergeProviderResult.rows[0]
+        mergeProvider = (await activeSsoProvidersByDomain(userDomain).run(await getSharedPgClient()))[0] ?? null
       }
       catch (error) {
         mergeProviderError = error
@@ -908,14 +713,10 @@ app.post('/', async (c: Context<MiddlewareKeyVariables>) => {
     }
 
     // Resolve the provider from the user's email domain server-side
-    let provider: { id: string, org_id: string, domain: string, status: string, provider_id: string | null, role_mapping: unknown } | undefined
+    let provider: ssoProvidersRef.Row | null = null
     let providerError: unknown = null
     try {
-      const providerResult = await (await getSharedPgClient()).query<{ id: string, org_id: string, domain: string, status: string, provider_id: string | null, role_mapping: unknown }>(
-        `select id, org_id, domain, status, provider_id, role_mapping from public.sso_providers where domain = $1 and status = 'active'`,
-        [userDomain],
-      )
-      provider = providerResult.rows[0]
+      provider = (await activeSsoProvidersByDomain(userDomain).run(await getSharedPgClient()))[0] ?? null
     }
     catch (error) {
       providerError = error

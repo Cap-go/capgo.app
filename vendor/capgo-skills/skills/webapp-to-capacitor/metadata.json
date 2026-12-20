@@ -1,0 +1,30 @@
+{
+  "version": "1.2.0",
+  "organization": "Capgo",
+  "date": "October 2026",
+  "abstract": "Plans and executes migrating an existing web app, PWA, or SPA into a store-ready Capacitor iOS and Android app: audit, static build, Capacitor 8.5+ shell, native-feeling UX against guideline 4.2, plugins and permissions, account deletion, IAP vs web billing, Apple SDK and Google Play target API deadlines, closed testing, Capgo live updates, verification, and common failure fixes.",
+  "triggers": [
+    "web app to capacitor",
+    "webapp to capacitor",
+    "pwa to capacitor",
+    "convert web app to mobile app",
+    "wrap website as app",
+    "turn website into ios app",
+    "turn website into android app",
+    "guideline 4.2 minimum functionality webview",
+    "thin webview wrapper rejection",
+    "store ready capacitor migration",
+    "native feeling capacitor app",
+    "google play 12 testers closed testing"
+  ],
+  "references": [
+    "https://capacitorjs.com/docs/getting-started",
+    "https://capacitorjs.com/docs/updating/8-5",
+    "https://developer.apple.com/app-store/review/guidelines/",
+    "https://developer.apple.com/news/upcoming-requirements/",
+    "https://developer.android.com/google/play/requirements/target-sdk",
+    "https://support.google.com/googleplay/android-developer/answer/14151465",
+    "https://capgo.app/docs/cli/reference/init/",
+    "https://capgo.app/docs/plugins/updater/getting-started/"
+  ]
+}

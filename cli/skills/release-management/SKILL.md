@@ -99,6 +99,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
 ### `bundle compatibility [appId]`
 
 - Example: `npx @capgo/cli@latest bundle compatibility com.example.app --channel production`
+- A plugin version change is compatible when its native code is identical. See `build needed` in the `native-builds` skill for the exact rule; `bundle releaseType` and the upload checks use it too.
 - Use to check whether a bundle is safe for a given channel.
 - Key options:
   - `-c, --channel <channel>`
@@ -150,6 +151,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
   - Use `--json` for machine-readable output (JSON on stdout, logs on stderr).
   - Works offline: no API key, no calls to Capgo (no analytics either).
   - `--for-upload` produces exactly what `bundle upload` would send: same zip, checksum algorithm, v2 encryption (`.capgo_key_v2` by default, `--key-v2`, `--key-data-v2`, `--no-key`), and adds `session_key`, `key_id`, `native_packages` to the JSON. Without it, the zip is never encrypted (keeps the `bundle zip` then `bundle encrypt` flow).
+  - Encrypted checksum format follows the installed updater: `@capgo/capacitor-updater` 9+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+ get V4 (signs the SHA-256 of the zip and the SHA-256 of the encrypted bytes, so the device checks the download before decrypting it), older 5.30.0+/6.30.0+/7.30.0+ and 8 get V3, older updaters V2. Cordova updater packages never get V4. Delta `file_hash` values follow the same rule, with the V4 ciphertext digest equal to `uploaded_bytes_sha256`; `delta_file_hash_format` stays `rsa_v3_hex` for V3 and V4.
   - `--delta-pack <file>` (implies `--for-upload`) also writes a STORE zip with `capgo-delta-manifest.json` (`protocol_version`, `file_hash_format`, `delta_encryption`, `entries[]` with `file_name`, `file_hash`, `compression` = `none` or `brotli`, `uploaded_bytes_sha256`, `uploaded_bytes_size`, `pack_path`) and the uploaded bytes under `files/<id>`.
   - JSON keys: `bundle`, `filename`, `checksum`, `app_id`, `updater_version`, `checksum_algorithm`, `size_bytes`, `cli_version`; with `--for-upload`: `encryption_method`, `session_key`, `key_id`, `native_packages`; with `--delta-pack`: `delta_pack`, `delta_pack_entries`, `delta_file_hash_format`, `delta_encryption`.
 - Key options:
@@ -174,6 +176,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Example: `npx @capgo/cli@latest bundle encrypt ./myapp.zip CHECKSUM`
 - Notes:
   - Returns the `ivSessionKey` needed for upload and later decryption.
+  - For `@capgo/capacitor-updater` 9+ (and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+), the returned checksum is V4: it signs the zip SHA-256 and the SHA-256 of the encrypted zip. The input checksum must be SHA-256 (not CRC32); older updaters get V3 or V2.
 - Key options:
   - `--key <key>`
   - `--key-data <keyData>`
@@ -186,6 +189,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Notes:
   - Mainly for testing.
   - Prints the base64 session key for verification.
+  - With a V4 `--checksum`, checks the encrypted zip against it before decrypting, then checks the decrypted zip.
 - Key options:
   - `--key <key>`
   - `--key-data <keyData>`
@@ -201,7 +205,9 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Key options:
   - `-d, --default`
   - `--self-assign`
+  - `--create-only`
 - `--default` makes the channel public for every device. Creating a new default channel, or flipping a private one to public, requires `app.update_settings`, which comes with an admin or all-access key. A Write or Developer key can create a private channel, or rerun `channel add --default` on a channel that is already public, but cannot make a new default. If the key lacks that permission, use an admin key or omit `--default`. Creating a channel still requires `app.create_channel`.
+- `--create-only` creates the channel only if it does not already exist; if the channel already exists, its existing configuration is preserved without mutation and the command succeeds. When combined with `--default`, a missing channel is created as public/default (requiring `app.update_settings`), while an existing channel (even a private one) is left unchanged without flipping it to public or requiring `app.update_settings`.
 
 ### `channel list [appId]`
 
@@ -298,6 +304,22 @@ Use this skill for OTA update workflows in Capgo Cloud.
 
 - Example: `npx @capgo/cli@latest key delete_old`
 
+### `key vault push|pull|status|delete [appId]` (beta, optional)
+
+- Example: `npx @capgo/cli@latest key vault push com.example.app --generate-secret`
+- Example (CI, with `CAPGO_KEY_VAULT_SECRET` injected from the CI secret store): `npx @capgo/cli@latest bundle upload com.example.app --key-vault --channel production`
+- Example (local): `npx @capgo/cli@latest key vault pull com.example.app` asks for the secret in a hidden prompt.
+- Never put the secret inline on a command line (`CAPGO_KEY_VAULT_SECRET=value npx ...`): shells save it in their history.
+- Notes:
+  - Stores the OTA private key end-to-end encrypted: it is encrypted locally with a vault secret (AES-256-GCM, PBKDF2-SHA256 600k) that never reaches Capgo. Capgo keeps only ciphertext and cannot decrypt it.
+  - Any machine with the vault secret and an API key that has `app.upload_bundle` on the app can sign: `bundle upload --key-vault`, `bundle zip --for-upload --key-vault --json` (hosted MCP flow), or the local MCP `capgo_upload_bundle` with `useKeyVault`. The key is decrypted in memory and checked against `CapacitorUpdater.publicKey`.
+  - The vault secret comes from `CAPGO_KEY_VAULT_SECRET`, `--vault-secret-file`, or a hidden prompt. Never ask the user to paste it or the private key into chat. Capgo cannot recover a lost secret: the user must keep it in a password manager or CI secret store.
+  - `push` needs app.update_settings and refuses to overwrite without `--replace`; reading the envelope needs app.upload_bundle.
+- Key options:
+  - `--key <path>`, `--generate-secret`, `--vault-secret-file <path>`, `--replace`, `--force` (push)
+  - `--out <path>`, `--force` (pull)
+  - `--yes` (delete)
+
 ## AI release recommendations
 
 - `npx @capgo/cli@latest bundle recommend [appId] --since <ref> --changelog` suggests a next version using local Git summaries plus Capgo metadata. Requires an active paid subscription and upload permission.
@@ -306,3 +328,29 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Use `--base-version` for the first release or a different baseline; otherwise the latest Capgo release is the baseline.
 - `--json` emits JSON; `--changelog` adds a Markdown draft. Review the output. The command does not modify files, upload, tag, or publish, and does not reserve the suggested name.
 - History is bounded and truncation is disclosed. AI/provider errors are surfaced, never silently converted to a version.
+
+## Migrating from Ionic Appflow
+
+### `migrate appflow`
+
+- Example (dry-run preview): `npx @capgo/cli@latest migrate appflow`
+- Example (with Appflow export archive): `npx @capgo/cli@latest migrate appflow --dir ./apps/mobile --export ./appflow-export.zip`
+- Example (apply config + create channels): `npx @capgo/cli@latest migrate appflow --apply --create-channels`
+- Detects Appflow packages (`cordova-plugin-ionic`, `@capacitor/live-updates`, `@ionic/appflow`, `@ionic-enterprise/*`), reads `capacitor.config.{ts,js,json}`, `ionic.config.json`, and `config.xml`, and optionally parses an Appflow `.zip` or `.json` export archive in memory.
+- Runs in safe dry-run mode by default. `--apply` writes `@capgo/capacitor-updater` config safely (and prints an exact snippet without mangling dynamic TypeScript configs).
+- Key options:
+  - `--dir <path>`
+  - `--export <path>`
+  - `--dry-run`
+  - `--apply`
+  - `--create-channels`
+  - `--app-id <appId>`
+  - `-a, --apikey <apikey>`
+  - `--api-host <apiHost>`
+  - `--json`
+
+### MCP `capgo_migrate_appflow`
+
+- Local Capgo MCP tool exposing the same Ionic Appflow migration planner and safe applier.
+- Runs in dry-run mode by default (`apply: false`) without modifying files or calling the Capgo API; pass `apply: true` to write safe `CapacitorUpdater` config changes, and `apply: true` with `createChannels: true` to create missing channels atomically (`create_only: true`, preserving existing channels).
+- Key inputs: `projectDir` / `cwd` (standard MCP project selector), `exportPath`, `apply`, `createChannels`, `appId`. Sensitive config values (such as authorization headers or tokens) are redacted in the returned MCP payload.

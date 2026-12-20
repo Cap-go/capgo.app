@@ -7,17 +7,17 @@ import { onKeyStroke, useEventListener, useLocalStorage } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconArrowRight from '~icons/heroicons/arrow-right'
-import IconArrowUp from '~icons/heroicons/arrow-up'
-import IconChatBubble from '~icons/heroicons/chat-bubble-left-right'
-import IconCheckCircle from '~icons/heroicons/check-circle'
-import IconExclamationTriangle from '~icons/heroicons/exclamation-triangle'
-import IconLinkSlash from '~icons/heroicons/link-slash'
-import IconQuestion from '~icons/heroicons/question-mark-circle'
-import IconSparkles from '~icons/heroicons/sparkles'
-import IconTrash from '~icons/heroicons/trash'
-import IconClose from '~icons/heroicons/x-mark'
 import chatGptLogoWhite from '~/assets/assistant/chatgpt-logo-white.svg'
+import IconExclamationTriangle from '~/icons/alert-triangle.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconArrowUp from '~/icons/arrow-up.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconLinkSlash from '~/icons/link-slash.svg?component'
+import IconChatBubble from '~/icons/messages.svg?component'
+import IconQuestion from '~/icons/question.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconClose from '~/icons/x.svg?component'
 import { AssistantKeyError, createAssistantKey, loadAssistantKey, saveAssistantKey } from '~/services/assistant'
 import { AssistantUpstreamError, runAssistant } from '~/services/assistantAgent'
 import { assistantAnalytics } from '~/services/assistantAnalytics'
@@ -27,6 +27,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { parseChatGptCallback } from '~/utils/chatgptCallback'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import AssistantMarkdown from './AssistantMarkdown.vue'
 
 interface ChatEntry extends AssistantTurn {
@@ -400,10 +401,10 @@ watch(open, (value) => {
 </script>
 
 <template>
-  <div class="pointer-events-none fixed inset-0 z-40 flex items-end justify-end p-3 sm:p-5" data-test="assistant-root">
+  <div class="pointer-events-none fixed inset-x-0 top-0 bottom-[var(--cap-native-navigation-bottom,0px)] z-40 flex items-end justify-end p-3 sm:p-5" data-test="assistant-root">
     <section
       v-if="open"
-      class="ph-no-capture pointer-events-auto mb-16 flex h-[min(640px,calc(100dvh-7rem))] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:w-[420px] dark:border-slate-700 dark:bg-slate-800"
+      class="ph-no-capture pointer-events-auto mb-16 flex h-[min(640px,calc(100dvh-var(--cap-native-navigation-bottom,0px)-7rem))] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:w-[420px] dark:border-slate-700 dark:bg-slate-800"
       role="dialog"
       :aria-label="t('assistant-title')"
       data-test="assistant-panel"
@@ -485,7 +486,7 @@ watch(open, (value) => {
           >
           <div class="flex gap-2">
             <button type="submit" class="d-btn d-btn-primary flex-1" :disabled="connecting || !pasteValue.trim()">
-              <span v-if="connecting" class="d-loading d-loading-spinner d-loading-sm" />
+              <Spinner v-if="connecting" inline class="size-5" />
               {{ t('assistant-chatgpt-paste-submit') }}
             </button>
             <button type="button" class="d-btn d-btn-ghost" @click="cancelPaste">
@@ -501,7 +502,7 @@ watch(open, (value) => {
           data-test="assistant-chatgpt-button"
           @click="requestConnect"
         >
-          <span v-if="connecting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="connecting" inline class="size-5" />
           <img v-else :src="chatGptLogoWhite" alt="" class="h-5 w-5">
           {{ t('assistant-chatgpt-continue') }}
         </button>
@@ -589,12 +590,12 @@ watch(open, (value) => {
             </div>
 
             <template v-for="(card, cardIndex) in entry.cards" :key="cardIndex">
-              <button
+              <a
                 v-if="card.type === 'link'"
-                type="button"
+                :href="resolveRouterHref(router, card.path)"
                 class="group flex w-[90%] items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left shadow-sm transition hover:border-azure-500 hover:shadow dark:border-slate-600 dark:bg-slate-800"
                 data-test="assistant-link-card"
-                @click="go(card.path)"
+                @click="handleNavigationClick($event, () => go(card.path))"
               >
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-semibold text-slate-900 dark:text-white">
@@ -608,7 +609,7 @@ watch(open, (value) => {
                   </p>
                 </div>
                 <IconArrowRight class="h-4 w-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-azure-500" />
-              </button>
+              </a>
 
               <div
                 v-else-if="card.type === 'question'"
@@ -659,7 +660,7 @@ watch(open, (value) => {
           </div>
 
           <div v-if="loading" class="flex items-center gap-2 text-xs text-slate-500" data-test="assistant-loading">
-            <span class="d-loading d-loading-dots d-loading-sm" />
+            <Spinner inline class="size-5" />
             {{ t('assistant-thinking') }}
           </div>
         </div>

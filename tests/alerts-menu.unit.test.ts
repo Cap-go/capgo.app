@@ -1,0 +1,314 @@
+// @vitest-environment happy-dom
+
+import type { App } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
+import { createI18n } from 'vue-i18n'
+import AlertsMenu from '../src/components/dashboard/AlertsMenu.vue'
+
+const mocks = vi.hoisted(() => ({
+  refreshDeployment: vi.fn(),
+  refreshCompatibility: vi.fn(),
+  loadOrgProblemOccurrences: vi.fn(async () => [] as { appId: string, count: number, latestAt: string }[]),
+  routerPush: vi.fn(),
+  route: { path: '/app/com.example.app/bundles/new', fullPath: '/app/com.example.app/bundles/new' },
+}))
+
+const reactiveRoute = reactive(mocks.route)
+
+vi.mock('vue-router', () => ({
+  useRoute: () => reactiveRoute,
+  useRouter: () => ({ push: mocks.routerPush }),
+}))
+
+vi.mock('~/services/console', () => ({
+  useConsole: () => ({}),
+}))
+
+vi.mock('~/services/compatibilityEvents', () => ({
+  loadOrgProblemOccurrences: mocks.loadOrgProblemOccurrences,
+}))
+
+vi.mock('~/components/dashboard/DeploymentBanner.vue', () => ({
+  default: defineComponent({
+    name: 'DeploymentBanner',
+    props: { appId: { type: String, required: true } },
+    emits: ['openDialog', 'deployed'],
+    setup(_props, { emit, expose }) {
+      expose({ refresh: mocks.refreshDeployment })
+      return () => h('button', {
+        'type': 'button',
+        'data-test': 'stub-deployment-banner',
+        'onClick': () => emit('openDialog'),
+      }, 'Deploy alert')
+    },
+  }),
+}))
+
+vi.mock('~/components/dashboard/CompatibilityBanner.vue', () => ({
+  default: defineComponent({
+    name: 'CompatibilityBanner',
+    props: {
+      appId: { type: String, required: true },
+      preloadedCount: { type: Number, default: undefined },
+      appName: { type: String, default: undefined },
+      appIconUrl: { type: String, default: null },
+      appAcronym: { type: String, default: undefined },
+    },
+    emits: ['navigate'],
+    setup(props, { emit, expose }) {
+      expose({ refresh: mocks.refreshCompatibility })
+      return () => h('button', {
+        'type': 'button',
+        'data-test': 'stub-compatibility-banner',
+        'data-app-id': props.appId,
+        'data-preloaded-count': props.preloadedCount,
+        'onClick': () => {
+          emit('navigate')
+          mocks.routerPush(`/app/${encodeURIComponent(props.appId)}/observe/compatibility`)
+        },
+      }, props.appName ? `${props.appName} (${props.preloadedCount})` : 'Compat alert')
+    },
+  }),
+}))
+
+vi.mock('~/components/dashboard/ReleaseBanner.vue', () => ({
+  default: defineComponent({
+    name: 'ReleaseBanner',
+    props: {
+      appId: { type: String, required: true },
+      release: { type: Object, default: null },
+      adoptionPercent: { type: Number, default: null },
+      rollout: { type: Object, default: null },
+    },
+    setup() {
+      return () => null
+    },
+  }),
+}))
+
+vi.mock('~/services/imageCache', () => ({
+  getCachedImageSrc: (url: string) => url,
+}))
+
+let mountedApp: App | undefined
+let container: HTMLDivElement
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  reactiveRoute.path = '/app/com.example.app/bundles/new'
+  reactiveRoute.fullPath = '/app/com.example.app/bundles/new'
+  container = document.createElement('div')
+  document.body.appendChild(container)
+})
+
+afterEach(() => {
+  mountedApp?.unmount()
+  mountedApp = undefined
+  container.remove()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+async function mountAlertsMenu(props: Record<string, unknown> = {}) {
+  mountedApp = createApp(AlertsMenu, {
+    appId: 'com.example.app',
+    appName: 'Example App',
+    release: null,
+    adoptionPercent: null,
+    ...props,
+  })
+  mountedApp.use(createI18n({
+    legacy: false,
+    locale: 'en',
+    missingWarn: false,
+    fallbackWarn: false,
+    messages: {
+      en: {
+        'notifications': 'Notifications',
+        'no-notifications': 'No notifications',
+        'loading': 'Loading',
+        'retry': 'Retry',
+        'error-loading-data': 'Error loading data',
+        'compatibility-unresolved-banner': 'You have {count} unresolved compatibility event(s).',
+        'compatibility-view-details': 'View details',
+      },
+    },
+  }))
+  mountedApp.mount(container)
+  await nextTick()
+}
+
+describe('AlertsMenu refresh behavior', () => {
+  it('refreshes deployment and compatibility alerts on same-app navigation and when opening the menu', async () => {
+    await mountAlertsMenu()
+
+    expect(mocks.refreshDeployment).not.toHaveBeenCalled()
+    expect(mocks.refreshCompatibility).not.toHaveBeenCalled()
+
+    // Navigate from upload page back to app overview for the same app.
+    reactiveRoute.path = '/app/com.example.app'
+    reactiveRoute.fullPath = '/app/com.example.app'
+    await nextTick()
+
+    expect(mocks.refreshDeployment).toHaveBeenCalledTimes(1)
+    expect(mocks.refreshCompatibility).toHaveBeenCalledTimes(1)
+
+    // Opening the menu triggers another background refresh.
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+    toggle.click()
+    await nextTick()
+
+    expect(mocks.refreshDeployment).toHaveBeenCalledTimes(2)
+    expect(mocks.refreshCompatibility).toHaveBeenCalledTimes(2)
+
+    // Panel stays below DialogV2 (z-50) and closes when DeploymentBanner opens a dialog.
+    const panel = document.body.querySelector<HTMLElement>('[data-testid="alerts-menu-panel"]')!
+    expect(panel.className).toContain('z-40')
+    expect(panel.style.display).not.toBe('none')
+
+    const deployStub = document.body.querySelector<HTMLButtonElement>('[data-test="stub-deployment-banner"]')!
+    deployStub.focus()
+    deployStub.click()
+    await nextTick()
+    expect(panel.style.display).toBe('none')
+    expect(document.activeElement).toBe(toggle)
+  })
+
+  it('stays visible on org-wide pages and renders org alerts or empty state', async () => {
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+    ])
+
+    await mountAlertsMenu({
+      appId: '',
+      appName: '',
+      organizationName: 'Acme Studio',
+      organizationApps: [
+        { app_id: 'com.example.alpha', name: 'Alpha Wallet', icon_url: null },
+        { app_id: 'com.example.beta', name: 'Beta Maps', icon_url: null },
+      ],
+    })
+    await Promise.resolve()
+    await nextTick()
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+    expect(toggle).toBeTruthy()
+    expect(toggle.style.display).not.toBe('none')
+    expect(container.querySelector('[data-testid="alerts-menu-badge"]')?.textContent?.trim()).toBe('1')
+
+    mocks.loadOrgProblemOccurrences.mockResolvedValueOnce([
+      { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z' },
+    ])
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+
+    const alertRow = document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-org-list"] [data-test="stub-compatibility-banner"]')!
+    expect(alertRow).toBeTruthy()
+    expect(alertRow.textContent).toContain('Alpha Wallet (2)')
+    expect(alertRow.dataset.appId).toBe('com.example.alpha')
+    expect(alertRow.dataset.preloadedCount).toBe('2')
+    alertRow.click()
+    await nextTick()
+    expect(mocks.routerPush).toHaveBeenCalledWith('/app/com.example.alpha/observe/compatibility')
+    expect(document.body.querySelector<HTMLElement>('[data-testid="alerts-menu-panel"]')?.style.display).toBe('none')
+  })
+
+  it('shows empty state when there are no org-wide notifications', async () => {
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([])
+
+    await mountAlertsMenu({
+      appId: '',
+      appName: '',
+      organizationName: 'Acme Studio',
+      organizationApps: [{ app_id: 'com.example.alpha', name: 'Alpha Wallet', icon_url: null }],
+    })
+    await Promise.resolve()
+    await nextTick()
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+    expect(toggle.style.display).not.toBe('none')
+    expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
+
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+
+    const empty = document.body.querySelector('[data-testid="alerts-menu-empty"]')
+    expect(empty?.textContent).toContain('No notifications')
+  })
+
+  it('shows loading state while pending and separates lookup errors with retry from empty results', async () => {
+    reactiveRoute.path = '/apps'
+    reactiveRoute.fullPath = '/apps'
+    let resolvePending: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
+      resolvePending = resolve
+    }))
+
+    await mountAlertsMenu({
+      appId: '',
+      appName: '',
+      organizationName: 'Acme Studio',
+      organizationApps: [{ app_id: 'com.example.alpha', name: 'Alpha Wallet', icon_url: null }],
+    })
+    await nextTick()
+
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-toggle"]')!
+    // Opening while initial load is in flight shows loading state, not "No notifications".
+    mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
+      resolvePending = resolve
+    }))
+    toggle.click()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-loading"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
+
+    // Resolve with one alert.
+    resolvePending([{ appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z' }])
+    await Promise.resolve()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
+
+    // Close and reopen when lookup fails: preserves existing alerts and shows retry error state.
+    toggle.click()
+    await nextTick()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.loadOrgProblemOccurrences.mockRejectedValueOnce(new Error('network error'))
+    toggle.click()
+    await Promise.resolve()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeNull()
+
+    // Clicking retry clears the error immediately while pending and reloads.
+    let resolveRetry: (value: { appId: string, count: number, latestAt: string }[]) => void = () => {}
+    mocks.loadOrgProblemOccurrences.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRetry = resolve
+    }))
+    document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-retry"]')!.click()
+    await nextTick()
+    expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeTruthy()
+    expect(document.body.querySelector('[data-testid="alerts-menu-loading"]')).toBeTruthy()
+
+    resolveRetry([])
+    await Promise.resolve()
+    await nextTick()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(document.body.querySelector('[data-testid="alerts-menu-error"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="alerts-menu-empty"]')).toBeTruthy()
+    errorSpy.mockRestore()
+  })
+})

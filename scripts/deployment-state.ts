@@ -12,7 +12,7 @@ export const pluginRegions = [
   { region: 'jp', region_label: 'Japan (JP)', cf_target: 'plugin_jp' },
 ] as const
 export const evidenceSchema = z.object({
-  tag: z.string().regex(/^capgo-\d+\.\d+\.\d+(?:-alpha\.\d+)?$/),
+  tag: z.string().regex(/^capgo-\d+\.\d+\.\d+$/),
   sha: z.string().regex(/^[a-f0-9]{40}$/),
   runId: z.string().regex(/^[1-9]\d*$/),
   attempt: z.number().int().positive(),
@@ -21,30 +21,25 @@ export type Evidence = z.infer<typeof evidenceSchema>
 const entrySchema = z.object({ success: evidenceSchema.nullable(), pending: evidenceSchema.nullable() }).strict()
 export const stateSchema = z.object({
   version: z.literal(1),
-  environment: z.enum(['stable', 'alpha']),
+  // Only stable releases deploy. The field and the deployment-state-stable ref keep their names.
+  environment: z.literal('stable'),
   entries: z.record(z.string(), entrySchema),
 }).strict().superRefine((state, ctx) => {
-  for (const [key, entry] of Object.entries(state.entries)) {
+  for (const key of Object.keys(state.entries)) {
     if (!keysForEnvironment(state.environment).includes(key))
       ctx.addIssue({ code: 'custom', message: `Unexpected deployment key: ${key}` })
-    for (const evidence of [entry.success, entry.pending]) {
-      if (evidence && evidence.tag.includes('-alpha.') !== (state.environment === 'alpha'))
-        ctx.addIssue({ code: 'custom', message: 'Evidence environment mismatch' })
-    }
   }
 })
 export type DeploymentState = z.infer<typeof stateSchema>
 export type Environment = DeploymentState['environment']
 export type IsAncestor = (base: string, head: string) => boolean
 
-export function keysForEnvironment(environment: Environment): string[] {
-  return environment === 'alpha'
-    ? ['supabase', 'api', 'translation', 'files', 'plugins_alpha']
-    : ['supabase', 'api', 'translation', 'files', 'gotrue', ...pluginRegions.map(({ region }) => `plugins_${region}`)]
+export function keysForEnvironment(_environment: Environment): string[] {
+  return ['supabase', 'api', 'translation', 'files', 'gotrue', 'terminal', ...pluginRegions.map(({ region }) => `plugins_${region}`)]
 }
 
-export function pluginMatrix(environment: Environment) {
-  return { include: environment === 'alpha' ? [{ region: 'alpha', region_label: 'alpha', cf_target: 'plugin' }] : [...pluginRegions] }
+export function pluginMatrix(_environment: Environment) {
+  return { include: [...pluginRegions] }
 }
 
 export function emptyState(environment: Environment): DeploymentState {
@@ -98,35 +93,22 @@ export function completedDeploymentKeys(jobs: DeploymentJob[], environment: Envi
       && job.steps.some(step => step.name === stepName && step.conclusion === 'success' && step.completed_at !== null))
   }
   const keys: string[] = []
-  if (succeeded('Build code and deploy to Supabase', 'Update functions')
-    && succeeded('Build code and deploy to Supabase', 'Apply Supabase Migrations')
-    && (environment === 'alpha' || (
-      succeeded('Build code and deploy to Supabase', 'Reconcile the Google subscriber through server-side Cloud SQL import')
-      && succeeded('Refresh production read-replica subscription', 'Refresh subscription for newly published tables')
-    ))) {
+  if (succeeded('Apply database migrations', 'Apply Supabase Migrations'))
     keys.push('supabase')
-  }
-  if (succeeded('deploy_api', 'Deploy CF Worker API')
-    && (environment === 'alpha' || succeeded('deploy_api', 'Retire removed CF Workers'))) {
+  if (succeeded('deploy_api', 'Deploy CF Worker API') && succeeded('deploy_api', 'Retire removed CF Workers'))
     keys.push('api')
-  }
   for (const [key, name, step] of [
     ['translation', 'deploy_translation_worker', 'Deploy CF Worker Translation'],
     ['files', 'deploy_files', 'Deploy CF Worker Files'],
     ['gotrue', 'deploy_gotrue_worker', 'Deploy CF Worker GoTrue'],
+    ['terminal', 'deploy_terminal_worker', 'Deploy CF Worker Terminal'],
   ]) {
     if (keysForEnvironment(environment).includes(key) && succeeded(name, step))
       keys.push(key)
   }
-  if (environment === 'alpha') {
-    if (succeeded('Deploy CF Worker Plugin (alpha)', 'Deploy CF Worker Plugin'))
-      keys.push('plugins_alpha')
-  }
-  else {
-    for (const { region, region_label } of pluginRegions) {
-      if (succeeded(`Deploy CF Worker Plugin (${region_label})`, 'Deploy CF Worker Plugin'))
-        keys.push(`plugins_${region}`)
-    }
+  for (const { region, region_label } of pluginRegions) {
+    if (succeeded(`Deploy CF Worker Plugin (${region_label})`, 'Deploy CF Worker Plugin'))
+      keys.push(`plugins_${region}`)
   }
   return keys
 }

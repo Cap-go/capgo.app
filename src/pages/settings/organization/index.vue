@@ -4,11 +4,12 @@ import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/heroicons/document-duplicate'
-import IconEmail from '~icons/heroicons/envelope'
-import IconName from '~icons/heroicons/user'
 import FormField from '~/components/forms/FormField.vue'
 import OrgCustomDomain from '~/components/OrgCustomDomain.vue'
+import PageHeader from '~/components/PageHeader.vue'
+import IconCopy from '~/icons/copy.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
+import IconName from '~/icons/user.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -201,8 +202,8 @@ async function saveChanges(form: { orgName: string, email: string }) {
       .eq('id', gid)
 
     if (error) {
-      // TODO: INFORM USER THAT HE IS NOT ORG OWNER
-      console.log(`Cannot save changes: ${error}`)
+      console.error('Cannot save organization changes', error)
+      toast.error(t('cannot-save-org-changes'))
       return
     }
     nameSaved = true
@@ -239,7 +240,7 @@ async function onSubmit() {
     return
   isSaving = true
   try {
-    await saveChanges({ orgName: formOrgName.value, email: formEmail.value })
+    await saveChanges({ orgName: formOrgName.value.trim(), email: formEmail.value.trim() })
   }
   catch (error) {
     console.error('Cannot save organization settings', error)
@@ -309,15 +310,14 @@ async function copyOrganizationId() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <form id="update-org" :key="currentOrganization?.gid ?? 'no-org'" novalidate @submit.prevent="onSubmit">
-        <div class="p-6 space-y-6">
-          <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('general-information') }}
-          </h2>
-          <div class="dark:text-gray-100">
-            {{ t('modify-org-info') }}
-          </div>
+        <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
+          <PageHeader
+            :title="t('general-information')"
+            :help="t('modify-org-info')"
+            docs-url="https://capgo.app/docs/webapp/organization-system/"
+          />
           <section>
             <div class="flex items-center">
               <div class="mr-4">
@@ -329,9 +329,8 @@ async function copyOrganizationId() {
                 <div
                   v-else-if="currentOrganization?.logo_is_loading"
                   class="flex items-center justify-center w-20 h-20 bg-gray-700 d-mask d-mask-squircle"
-                  :aria-label="t('loading')"
                 >
-                  <span class="w-8 h-8 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                  <Spinner inline class="w-8 h-8 text-blue-400" aria-hidden="true" />
                   <span class="sr-only">{{ t('loading') }}</span>
                 </div>
                 <div v-else class="p-6 text-xl bg-gray-700 d-mask d-mask-squircle">
@@ -404,7 +403,7 @@ async function copyOrganizationId() {
 
           <section
             v-if="supportChannelUrl && supportChannelType"
-            class="p-4 mt-6 border rounded-lg border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/50"
+            class="p-4 mt-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:border-white/10 dark:bg-slate-800/60"
           >
             <h3 class="text-base font-semibold text-slate-800 dark:text-white">
               {{ t('support-channel-title') }}

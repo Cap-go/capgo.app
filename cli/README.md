@@ -142,6 +142,8 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Device](#run-device)
 - 🔹 [Star](#star)
 - 🔹 [Star-all](#star-all)
+- 🔹 [Channel-self](#channel-self)
+  - [Upgrade](#channel-self-upgrade)
 - 👨‍⚕️ [Doctor](#doctor)
 - 🔑 [Login](#login)
 - 🔹 [Get-qr](#get-qr)
@@ -176,6 +178,11 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Save](#key-save)
   - [Create](#key-create)
   - [Delete_old](#key-delete_old)
+  - [Vault](#key-vault)
+    - [Push](#key-vault-push)
+    - [Pull](#key-vault-pull)
+    - [Status](#key-vault-status)
+    - [Delete](#key-vault-delete)
 - 👤 [Account](#account)
   - [Whoami](#account-whoami)
   - [Get](#account-get)
@@ -199,6 +206,11 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Init](#build-init)
   - [Request](#build-request)
   - [Zip](#build-zip)
+  - [Ios](#build-ios)
+    - [Devices](#build-ios-devices)
+    - [Install](#build-ios-install)
+    - [Resign](#build-ios-resign)
+    - [Refresh](#build-ios-refresh)
   - [Sync-ios-version](#build-sync-ios-version)
   - [Prescan](#build-prescan)
   - [Last-output](#build-last-output)
@@ -216,6 +228,7 @@ Capgo continues to load the root config while writing only the selected source. 
     - [Push](#build-credentials-push)
     - [Remote-status](#build-credentials-remote-status)
     - [Remote-delete](#build-credentials-remote-delete)
+    - [Remote-setup](#build-credentials-remote-setup)
 - 🔹 [Notifications](#notifications)
   - [Setup](#notifications-setup)
 - 🔹 [Probe](#probe)
@@ -236,6 +249,8 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Get](#simulator-get)
   - [Command](#simulator-command)
   - [Stop](#simulator-stop)
+- 🔹 [Migrate](#migrate)
+  - [Appflow](#migrate-appflow)
 
 ## <a id="init"></a> 🚀 **Init**
 
@@ -330,6 +345,40 @@ If you do not pass repositories, this defaults to all Cap-go repositories whose 
 | **--max-concurrency** | <code>string</code> | Maximum number of star requests running in parallel (default: 4) |
 
 
+## <a id="channel-self"></a> 🔹 **Channel-self**
+
+Upgrade @capgo/capacitor-updater off the legacy channel override without changing its major version.
+A Capacitor 5 app stays on updater 5. The command installs ^5.34.0, ^6.34.0, or ^7.34.0 for the major already in the project. It does not move the app to a newer Capacitor major.
+After the install, ship a new store build. A live update cannot change the native plugin.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest channel-self upgrade
+```
+
+### <a id="channel-self-upgrade"></a> 🔹 **Upgrade**
+
+```bash
+npx @capgo/cli@latest channel-self upgrade
+```
+
+Install the current channel-override release of the same major.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest channel-self upgrade
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--package-json** | <code>string</code> | Paths to package.json files for monorepos (comma-separated) |
+| **--dry-run** | <code>boolean</code> | Print the install command and do not run it |
+
+
 ## <a id="doctor"></a> 👨‍⚕️ **Doctor**
 
 ```bash
@@ -339,8 +388,9 @@ npx @capgo/cli@latest doctor
 👨‍⚕️ Check if your Capgo app installation is up-to-date and gather information useful for bug reports.
 This command helps diagnose issues with your setup.
 For local iOS projects on macOS, doctor also checks whether the selected Xcode uses Device Hub and whether the native-run resolved by your app's @capacitor/cli supports it. An incompatible version fails diagnostics with manual launch instructions. Installing a separate top-level native-run does not necessarily update the copy used by Capacitor.
-Xcode 27 removed Simulator.app. As of October 29, 2026, the Device Hub fix is merged but unreleased, and the latest published native-run is 2.0.3. There is no released minimum Capacitor version for this fix yet, including with Capacitor CLI 8.6.0. See the upstream issue and temporary package-manager patch: https://github.com/ionic-team/capacitor/issues/8620
-Until the fixed dependency is available, use npx cap open ios, select the simulator in Xcode, and choose Product > Run. You can also use a physical device or select an older installed Xcode that includes Simulator.app. After the fix ships, update the dependency used by @capacitor/cli and your lockfile, then run doctor again. Keep the Capacitor packages on the same major version; a major upgrade is not required just to change simulator launching.
+Xcode 27 removed Simulator.app. native-run 2.1.0 (released November 2, 2026) adds Device Hub support. Capacitor 8 and Capacitor 9 both accept it through their native-run ^2.0.3 range, so refreshing the lockfile entry for the native-run used by @capacitor/cli is enough; a Capacitor major upgrade is not required. See the upstream issue: https://github.com/ionic-team/capacitor/issues/8620
+Until native-run is updated, use npx cap open ios, select the simulator in Xcode, and choose Product > Run. You can also use a physical device or select an older installed Xcode that includes Simulator.app. After updating native-run, run doctor again. Keep the Capacitor packages on the same major version.
+Doctor also reports whether the iOS project has a Podfile, a Swift Package Manager package, or both. CocoaPods trunk is read-only from December 2, 2026, so pods resolved from public trunk no longer receive new versions (including security fixes); pods loaded from node_modules or private spec repos are not affected. Doctor warns projects with a Podfile to migrate to Swift Package Manager: https://capgo.app/blog/how-to-migrate-your-capacitor-app-to-spm/
 
 **Example:**
 
@@ -390,11 +440,15 @@ npx @capgo/cli@latest get-qr
 
 🔳 Print a terminal QR code for a bundle or channel preview.
 Preview must be enabled for the app.
-Examples:
-  npx @capgo/cli@latest get-qr com.example.app --bundle 1.2.3
-  npx @capgo/cli@latest get-qr com.example.app --bundle 123
-  npx @capgo/cli@latest get-qr com.example.app --channel production
-  npx @capgo/cli@latest get-qr com.example.app production --type channel
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest get-qr com.example.app --bundle 1.2.3
+npx @capgo/cli@latest get-qr com.example.app --bundle 123
+npx @capgo/cli@latest get-qr com.example.app --channel production
+npx @capgo/cli@latest get-qr com.example.app production --type channel
+```
 
 ## <a id="options-get-qr"></a> Options (Get-qr)
 
@@ -481,6 +535,8 @@ npx @capgo/cli@latest bundle upload com.example.app --path ./dist --channel prod
 | **--no-s3-ssl** | <code>boolean</code> | Disable SSL for S3 upload |
 | **--key-v2** | <code>string</code> | Custom path for private signing key (v2 system) |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system) |
+| **--key-vault** | <code>boolean</code> | [Beta] Sign with the OTA private key stored in the Capgo key vault, decrypted in memory with CAPGO_KEY_VAULT_SECRET or --vault-secret-file (the API key needs app.upload_bundle) |
+| **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
 | **--bundle-url** | <code>boolean</code> | Prints bundle URL into stdout |
 | **--no-key** | <code>boolean</code> | Ignore signing key and send clear update |
 | **--no-code-check** | <code>boolean</code> | Ignore checking if notifyAppReady() is called in source code and index present in root folder |
@@ -663,6 +719,7 @@ npx @capgo/cli@latest bundle encrypt
 
 🔒 Encrypt a zip bundle for secure external storage.
 Returns ivSessionKey for upload/decryption. Get checksum using 'bundle zip --json'.
+For @capgo/capacitor-updater 9+ (and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+), the returned checksum also signs the SHA-256 of the encrypted zip (V4), so the input checksum must be SHA-256.
 
 **Example:**
 
@@ -719,6 +776,7 @@ so the zip can be uploaded through a signed URL. --delta-pack also writes the de
 
 ```bash
 npx @capgo/cli@latest bundle zip com.example.app --path ./dist
+npx @capgo/cli@latest bundle zip com.example.app --for-upload --delta-pack ./delta.zip --json
 ```
 
 **Options:**
@@ -733,6 +791,10 @@ npx @capgo/cli@latest bundle zip com.example.app --path ./dist
 | **--ignore-notify-app-ready** | <code>boolean</code> | Skip notifyAppReady() check (not recommended — updates may roll back) |
 | **--key-v2** | <code>string</code> | Use encryption v2. With --for-upload: custom path for private signing key (v2 system), defaults to .capgo_key_v2 |
 | **--key-data-v2** | <code>string</code> | Private signing key (v2 system), used with --for-upload |
+| **--key-vault** | <code>boolean</code> | [Beta] With --for-upload: sign with the OTA private key stored in the Capgo key vault (needs an API key with app.upload_bundle and CAPGO_KEY_VAULT_SECRET or --vault-secret-file) |
+| **--vault-secret-file** | <code>string</code> | File holding the OTA key vault secret (default: CAPGO_KEY_VAULT_SECRET) |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 | **--no-key** | <code>boolean</code> | Ignore signing key and produce a clear bundle (with --for-upload) |
 | **--for-upload** | <code>boolean</code> | Produce the exact artifact and metadata 'bundle upload' would send (encryption, checksum, native packages) |
 | **--delta-pack** | <code>string</code> | Also write a delta pack zip (manifest + per-file upload bytes) for delta uploads. Implies --for-upload |
@@ -758,6 +820,7 @@ npx @capgo/cli@latest app add
 
 ➕ Add a new app to Capgo Cloud with a unique app ID in the format com.test.app.
 All options can be guessed from config if not provided.
+When the app ID matches a public App Store or Google Play listing, the store link is saved; interactive terminals ask you to confirm each detected listing first.
 
 **Example:**
 
@@ -933,6 +996,7 @@ npx @capgo/cli@latest app set
 
 ⚙️ Update settings for an existing app in Capgo Cloud, such as name, icon, or retention period for bundles.
 Retention of 0 means infinite storage.
+If a store link is still missing and --ios-store-url / --android-store-url are not passed, the CLI looks up the listing matching the app ID and saves it (asking for confirmation in interactive terminals).
 
 **Example:**
 
@@ -1007,6 +1071,7 @@ npx @capgo/cli@latest channel add production com.example.app --default
 | -------------- | ------------- | -------------------- |
 | **-d** | <code>boolean</code> | Set the channel as default |
 | **--self-assign** | <code>boolean</code> | Allow device to self-assign to this channel |
+| **--create-only** | <code>boolean</code> | Only create the channel if it does not already exist; preserve existing channels |
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 | **--files-host** | <code>string</code> | Custom Capgo files API URL when it differs from --api-host (env: CAPGO_FILES_HOST) |
@@ -1260,6 +1325,111 @@ npx @capgo/cli@latest key delete_old
 | -------------- | ------------- | -------------------- |
 | **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
 
+### <a id="key-vault"></a> 🔹 **Vault**
+
+🗄️ [Beta] Optional OTA private key vault, end-to-end encrypted.
+The private key is encrypted on your machine with a vault secret that never leaves it (AES-256-GCM, PBKDF2-SHA256 600k). Capgo stores only ciphertext and cannot read it.
+Any machine with the vault secret (CAPGO_KEY_VAULT_SECRET) and an API key that has app.upload_bundle on the app (needed to download the encrypted key) can sign uploads with --key-vault without the key file on disk: CI, agents, the local MCP server.
+Keep the vault secret in a password manager: Capgo cannot recover it.
+
+#### <a id="key-vault-push"></a> 🔹 **Push**
+
+```bash
+npx @capgo/cli@latest key vault push
+```
+
+Encrypt .capgo_key_v2 (or --key) locally and store the ciphertext in the Capgo key vault. Needs app settings permission (app.update_settings).
+To replace a stored key or rotate the secret, add --replace (with --vault-secret-file for an existing secret).
+Without --vault-secret-file or CAPGO_KEY_VAULT_SECRET set by your secret store or CI, the secret is asked in a hidden prompt. Never type it inline on the command line: shells save it in their history.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault push --generate-secret
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--key** | <code>string</code> | Private key path (default .capgo_key_v2) |
+| **--generate-secret** | <code>boolean</code> | Generate a new 256-bit vault secret and print it once (ignores CAPGO_KEY_VAULT_SECRET) |
+| **--vault-secret-file** | <code>string</code> | File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt) |
+| **--replace** | <code>boolean</code> | Replace the key already stored for this app |
+| **-f** | <code>boolean</code> | Store even if the key does not match CapacitorUpdater.publicKey |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
+
+#### <a id="key-vault-pull"></a> 🔹 **Pull**
+
+```bash
+npx @capgo/cli@latest key vault pull
+```
+
+Decrypt the key stored in the Capgo key vault on this machine and write it (mode 600). Needs app.upload_bundle. Prefer bundle upload --key-vault, which never writes the key to disk.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault pull com.example.app --out .capgo_key_v2
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--out** | <code>string</code> | Where to write the private key (default .capgo_key_v2) |
+| **--vault-secret-file** | <code>string</code> | File holding the vault secret (default: CAPGO_KEY_VAULT_SECRET, then a hidden prompt) |
+| **-f** | <code>boolean</code> | Overwrite a different existing key file |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
+
+#### <a id="key-vault-status"></a> 🔹 **Status**
+
+```bash
+npx @capgo/cli@latest key vault status
+```
+
+Show the stored key's revision and public key fingerprint, and whether it matches this project.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault status com.example.app
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--capacitor-config** | <code>string</code> | Capacitor config source to update (useful with dynamic monorepo configs) |
+
+#### <a id="key-vault-delete"></a> 🗑️ **Delete**
+
+```bash
+npx @capgo/cli@latest key vault delete
+```
+
+Delete the encrypted key from the Capgo key vault. Keep your own backup first.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest key vault delete com.example.app --yes
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-y** | <code>boolean</code> | Skip the confirmation |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+
 
 ## <a id="account"></a> 👤 **Account**
 
@@ -1326,6 +1496,7 @@ Email, password, 2FA and account deletion stay in the web dashboard because they
 
 ```bash
 npx @capgo/cli@latest account set --first-name Ada --last-name Lovelace
+npx @capgo/cli@latest account set --no-newsletter --email-preference weekly_stats=false
 ```
 
 **Options:**
@@ -1515,6 +1686,10 @@ Security settings require super_admin role.
 
 ```bash
 npx @capgo/cli@latest organization set ORG_ID --name "New Name"
+npx @capgo/cli@latest organization set ORG_ID --enforce-2fa
+npx @capgo/cli@latest organization set ORG_ID --password-policy --min-length 12
+npx @capgo/cli@latest organization set ORG_ID --require-apikey-expiration --max-apikey-expiration-days 90
+npx @capgo/cli@latest organization set ORG_ID --enforce-hashed-api-keys
 ```
 
 **Options:**
@@ -1680,7 +1855,7 @@ npx @capgo/cli@latest organisation delete
 
 Build native iOS and Android apps with Capgo Cloud.
 Capgo Build is generally available for production iOS and Android releases.
-Build, sign, and submit Capacitor apps from Windows, Linux, macOS, CI, or an AI coding agent. No local Mac or Xcode required.
+Build, sign, and submit Capacitor apps from any OS or CI — no Mac needed.
 One CLI covers 2 native platforms, guided signing setup, live build logs, and optional App Store Connect and Google Play submission.
 For AI-assisted setup, configure your agent's MCP client to launch npx @capgo/cli@latest mcp, then ask it to call start_capgo_builder_onboarding.
 Client configuration: https://capgo.app/docs/cli/reference/mcp/
@@ -1699,12 +1874,11 @@ npx @capgo/cli@latest build needed
 ```
 
 Print "yes" and exit with code 1 if a native build is required. Otherwise print "no" and exit with code 0. Command failures exit with code 2.
-  npx @capgo/cli@latest build needed com.example.app --channel production --verbose
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build needed com.example.app --channel production --verbose
 ```
 
 **Options:**
@@ -1748,24 +1922,41 @@ npx @capgo/cli@latest build request
 Request a native build from Capgo Cloud.
 The project is zipped and uploaded for a remote native build. The finished artifact can be sent to the app store, uploaded to Capgo for a time-limited download, or both.
 Credentials are uploaded only for the build. Their temporary server copies are deleted after it finishes.
+Credential precedence, per key (highest first):
+  1. command flags
+  2. environment variables
+  3. credentials stored on Capgo ("build credentials push")
+  4. the local saved file (.capgo-credentials.json, then ~/.capgo-credentials/credentials.json)
+Stored credentials are used automatically when no signing credential for the build platform is
+given by flag or env var, they exist for the platform, and the API key has app admin rights; otherwise the build
+falls back to the local saved file. --use-stored-credentials requires them,
+--use-local-credentials never uses them. The output names the source of each key (never values).
 Before your first build:
   npx @capgo/cli@latest build init
-Examples:
-  iOS build:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --path .
-  Android artifact without Play upload:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform android --no-playstore-upload --output-upload
-  iOS artifact without TestFlight upload:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --ios-distribution ad_hoc --output-upload
-  Disable the Xcode compilation cache:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --no-cache
-  Use a separate compilation cache:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --cache-key prod
+
+**Example:**
+
+```bash
+# iOS build
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --path .
+
+# Android artifact without Play upload
+npx @capgo/cli@latest build request com.example.app \
+  --platform android --no-playstore-upload --output-upload
+
+# iOS artifact without TestFlight upload
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --ios-distribution ad_hoc --output-upload
+
+# Disable the Xcode compilation cache
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --no-cache
+
+# Use a separate compilation cache
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --cache-key prod
+```
 
 **Options:**
 
@@ -1787,8 +1978,11 @@ Examples:
 | **--ios-scheme** | <code>string</code> | iOS: Xcode scheme to build (default: App) |
 | **--ios-target** | <code>string</code> | iOS: Xcode target for reading build settings (default: same as scheme) |
 | **--xcode-version** | <code>string</code> | iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1, 27). A major version accepts any minor. Default: any machine. Precedence: CLI > env (CAPGO_IOS_XCODE_VERSION) > saved credentials |
-| **--ios-distribution** | <code>string</code> | iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install. Use ad_hoc with --output-upload when the App Store app does not exist yet or you only need an IPA download. |
-| **--use-stored-credentials** | <code>boolean</code> | Use the signing credentials stored on Capgo for this app (see "build credentials push"). Requires app admin rights (app settings permission) on the app. Credentials given by flags, env or a local saved file still take precedence; Capgo validates the merged set. |
+| **--ios-distribution** | <code>string</code> | iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install; unsigned compiles an unsigned IPA with no Apple Developer account so you can re-sign and install locally with a free Apple ID (`build ios install`). |
+| **--install** | <code>boolean</code> | iOS (--ios-distribution unsigned): after the cloud build finishes, download the unsigned IPA, re-sign locally with a free or paid Apple ID, and install onto a connected iPhone over USB or Wi-Fi |
+| **--udid** | <code>string</code> | iOS (with --install): target iPhone UDID when multiple devices are connected |
+| **--use-stored-credentials** | <code>boolean</code> | Require the signing credentials stored on Capgo for this app (see "build credentials push"); fails if none are stored or you lack app admin rights (app settings permission). Without this flag they are already used automatically when the command gives no signing credential by flag or env var. Precedence per key: flags > env vars > Capgo stored > local saved file. |
+| **--use-local-credentials** | <code>boolean</code> | Never use the credentials stored on Capgo: sign with flags, env vars and the local saved file only (the behavior before stored credentials became the default) |
 | **--ios-provisioning-profile** | <code>string</code> | iOS: Provisioning profile path or bundleId=path mapping (repeatable) |
 | **--no-cache** | <code>boolean</code> | Disable Xcode compilation cache for this build (default: cache enabled) |
 | **--cache-key** | <code>string</code> | Custom compilation cache key for this build (e.g. rc, prod, feature-branch). Use to share or isolate cache between environments. Precedence over the default appId-only key; ignored when --no-cache is set. |
@@ -1864,6 +2058,145 @@ npx @capgo/cli@latest build zip com.example.app --platform ios --json
 | **--output** | <code>string</code> | Path of the zip file to write (default: <appId>_<platform>_native.zip) |
 | **-j** | <code>boolean</code> | Output in JSON |
 
+### <a id="build-ios"></a> 🔹 **Ios**
+
+Local iOS IPA re-signing and USB/Wi-Fi device installation using a free or paid Apple ID.
+Your Apple ID password and 2FA code stay strictly on this machine and are never sent to Capgo servers.
+Free Apple ID signatures last 7 days (up to 3 active sideloaded apps per iPhone); renew anytime with `build ios refresh`.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build ios devices
+npx @capgo/cli@latest build ios install --job <jobId> --app-id com.example.app
+npx @capgo/cli@latest build ios resign ./unsigned.ipa --output ./signed.ipa
+npx @capgo/cli@latest build ios refresh --list
+```
+
+#### <a id="build-ios-devices"></a> 🔹 **Devices**
+
+```bash
+npx @capgo/cli@latest build ios devices
+```
+
+List iOS devices visible to this machine over USB or Wi-Fi syncing (usbmuxd).
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build ios devices
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-j** | <code>boolean</code> | Output JSON |
+
+#### <a id="build-ios-install"></a> 🔹 **Install**
+
+```bash
+npx @capgo/cli@latest build ios install
+```
+
+Re-sign an unsigned or existing iOS .ipa locally using your Apple ID (free Personal Team or paid Apple Developer account) and install it onto a connected iPhone over USB or Wi-Fi.
+Your Apple ID password and 2FA code stay strictly on this machine and are never sent to Capgo servers.
+Free Apple ID signatures last 7 days (up to 3 active sideloaded apps per iPhone); renew anytime with `build ios refresh`.
+
+**Example:**
+
+```bash
+# Install from a Capgo unsigned cloud build
+npx @capgo/cli@latest build ios install --job <jobId> --app-id com.example.app
+
+# Install a local .ipa file
+npx @capgo/cli@latest build ios install ./App.ipa --apple-id you@icloud.com
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--job** | <code>string</code> | Download the unsigned IPA from a finished Capgo cloud build job |
+| **--app-id** | <code>string</code> | Capgo app ID (used with --job; defaults to capacitor.config) |
+| **--apple-id** | <code>string</code> | Apple ID email (free or paid; stays strictly local, never sent to Capgo) |
+| **--udid** | <code>string</code> | Target iPhone UDID (optional when one device is connected) |
+| **--team-id** | <code>string</code> | Apple team ID when the Apple ID belongs to multiple teams |
+| **--anisette-url** | <code>string</code> | Custom Anisette v3 server URL |
+| **--storage-dir** | <code>string</code> | Store generated development certificate state in a directory instead of the OS keyring |
+| **--revoke-oldest-cert** | <code>boolean</code> | Automatically revoke the oldest development certificate if Apple's certificate limit is reached |
+| **--no-cache-ipa** | <code>boolean</code> | Do not keep a local copy of the downloaded unsigned IPA for 7-day refresh |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **-j** | <code>boolean</code> | Output JSON |
+
+#### <a id="build-ios-resign"></a> 🔹 **Resign**
+
+```bash
+npx @capgo/cli@latest build ios resign
+```
+
+Re-sign an unsigned or existing iOS .ipa locally using your Apple ID and write the signed .ipa to disk without installing.
+Your Apple ID credentials stay strictly on this machine and are never sent to Capgo servers.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build ios resign ./unsigned.ipa --output ./signed.ipa --apple-id you@icloud.com
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-o** | <code>string</code> | Destination path for the re-signed .ipa archive |
+| **--apple-id** | <code>string</code> | Apple ID email (free or paid; stays strictly local, never sent to Capgo) |
+| **--udid** | <code>string</code> | Optional device UDID to register on the provisioning profile |
+| **--device-name** | <code>string</code> | Optional device name used when registering --udid |
+| **--team-id** | <code>string</code> | Apple team ID when the Apple ID belongs to multiple teams |
+| **--anisette-url** | <code>string</code> | Custom Anisette v3 server URL |
+| **--storage-dir** | <code>string</code> | Store generated development certificate state in a directory instead of the OS keyring |
+| **--revoke-oldest-cert** | <code>boolean</code> | Automatically revoke the oldest development certificate if Apple's certificate limit is reached |
+| **-j** | <code>boolean</code> | Output JSON |
+
+#### <a id="build-ios-refresh"></a> 🔹 **Refresh**
+
+```bash
+npx @capgo/cli@latest build ios refresh
+```
+
+List tracked free-Apple-ID iOS installs on this machine and re-sign + re-install apps expiring within 48 hours (or all tracked apps with --all) over USB or Wi-Fi.
+
+**Example:**
+
+```bash
+# Inspect expiration dates
+npx @capgo/cli@latest build ios refresh --list
+
+# Refresh apps expiring within 48 hours
+npx @capgo/cli@latest build ios refresh
+
+# Refresh a specific app
+npx @capgo/cli@latest build ios refresh --bundle-id com.example.app
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--list** | <code>boolean</code> | List tracked free-Apple-ID installs and their remaining validity without re-signing |
+| **--all** | <code>boolean</code> | Re-sign and re-install all tracked apps regardless of remaining validity |
+| **--bundle-id** | <code>string</code> | Refresh only the app matching this bundle ID |
+| **--udid** | <code>string</code> | Refresh only apps installed on this iPhone UDID |
+| **--apple-id** | <code>string</code> | Override the Apple ID email used for renewal |
+| **--team-id** | <code>string</code> | Override the Apple team ID |
+| **--anisette-url** | <code>string</code> | Custom Anisette v3 server URL |
+| **--storage-dir** | <code>string</code> | Store generated development certificate state in a directory instead of the OS keyring |
+| **--revoke-oldest-cert** | <code>boolean</code> | Automatically revoke the oldest development certificate if Apple's certificate limit is reached |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **-j** | <code>boolean</code> | Output JSON |
+
 ### <a id="build-sync-ios-version"></a> 🔹 **Sync-ios-version**
 
 ```bash
@@ -1872,12 +2205,11 @@ npx @capgo/cli@latest build sync-ios-version
 
 Sync the local iOS app version from package.json.
 Updates MARKETING_VERSION or CFBundleShortVersionString based on the Xcode Info.plist configuration.
-  npx @capgo/cli@latest build sync-ios-version --path .
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build sync-ios-version --path .
 ```
 
 **Options:**
@@ -1896,12 +2228,11 @@ npx @capgo/cli@latest build prescan
 Scan your project and saved credentials for problems that would fail a cloud build — before uploading anything.
 Checks credentials, project state, and platform configuration. This scan runs
 automatically inside `build request`; use this command to run it separately.
-  npx @capgo/cli@latest build prescan com.example.app --platform ios
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build prescan com.example.app --platform ios
 ```
 
 **Options:**
@@ -1932,11 +2263,15 @@ Read the build output record written by a previous `build request --output-recor
 Prints the full JSON by default, a single field with --field, or the ASCII QR
 code with --qr. Useful in CI to grab the download URL or QR for posting back
 to a PR or issue.
-Examples:
-  npx @capgo/cli@latest build last-output --path /tmp/build.json
-  npx @capgo/cli@latest build last-output --path /tmp/build.json --field outputUrl
-  npx @capgo/cli@latest build last-output --path /tmp/build.json --field symbolsUrl
-  npx @capgo/cli@latest build last-output --path /tmp/build.json --qr
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build last-output --path /tmp/build.json
+npx @capgo/cli@latest build last-output --path /tmp/build.json --field outputUrl
+npx @capgo/cli@latest build last-output --path /tmp/build.json --field symbolsUrl
+npx @capgo/cli@latest build last-output --path /tmp/build.json --qr
+```
 
 **Options:**
 
@@ -1957,9 +2292,13 @@ The list comes live from the Capgo build machines, so it always shows what is
 available right now. Pin a build to one with `build request --xcode-version <version>`.
 In an interactive terminal, `build request` offers the same list when no Xcode
 version is set.
-Examples:
-  npx @capgo/cli@latest build variants
-  npx @capgo/cli@latest build variants --json
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build variants
+npx @capgo/cli@latest build variants --json
+```
 
 **Options:**
 
@@ -1994,12 +2333,11 @@ Opens a native window that walks you through Apple's App Store Connect UI in an
 embedded browser, auto-captures the Issuer ID + Key ID, intercepts the one-time
 .p8, validates it against Apple, and saves it to ~/.appstoreconnect/private_keys.
 Progress statistics are forwarded to Capgo analytics (disable with CAPGO_DISABLE_TELEMETRY).
-  npx @capgo/cli@latest build credentials apple-key --appId com.example.app
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials apple-key --appId com.example.app
 ```
 
 **Options:**
@@ -2020,12 +2358,11 @@ npx @capgo/cli@latest build credentials ios-provisioning
 Set up provisioning profiles for every signable iOS target.
 Reuses an eligible saved wildcard profile after confirmation, or generates
 missing App Store profiles with the saved App Store Connect .p8 key.
-  npx @capgo/cli@latest build credentials ios-provisioning
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials ios-provisioning
 ```
 
 **Options:**
@@ -2047,21 +2384,26 @@ current project's .capgo-credentials.json file instead.
 Setup guides:
   iOS: https://capgo.app/docs/cli/cloud-build/ios/
   Android: https://capgo.app/docs/cli/cloud-build/android/
-Examples:
-  iOS app with a widget extension:
-    npx @capgo/cli@latest build credentials save \
-      --appId com.example.app --platform ios \
-      --certificate ./cert.p12 --p12-password "password" \
-      --ios-provisioning-profile ./profile.mobileprovision \
-      --ios-provisioning-profile com.example.widget=./Widget.mobileprovision \
-      --apple-key ./AuthKey.p8 --apple-key-id "KEY123" \
-      --apple-issuer-id "issuer-uuid" --apple-team-id "team-id"
-  Android:
-    npx @capgo/cli@latest build credentials save \
-      --appId com.example.app --platform android \
-      --keystore ./release.keystore --keystore-alias "my-key" \
-      --keystore-key-password "key-pass" \
-      --play-config ./service-account.json
+
+**Example:**
+
+```bash
+# iOS app with a widget extension
+npx @capgo/cli@latest build credentials save \
+  --appId com.example.app --platform ios \
+  --certificate ./cert.p12 --p12-password "password" \
+  --ios-provisioning-profile ./profile.mobileprovision \
+  --ios-provisioning-profile com.example.widget=./Widget.mobileprovision \
+  --apple-key ./AuthKey.p8 --apple-key-id "KEY123" \
+  --apple-issuer-id "issuer-uuid" --apple-team-id "team-id"
+
+# Android
+npx @capgo/cli@latest build credentials save \
+  --appId com.example.app --platform android \
+  --keystore ./release.keystore --keystore-alias "my-key" \
+  --keystore-key-password "key-pass" \
+  --play-config ./service-account.json
+```
 
 **Options:**
 
@@ -2106,10 +2448,14 @@ npx @capgo/cli@latest build credentials list
 
 List saved build credentials (passwords masked).
 Shows what credentials are currently saved (both global and local).
-Examples:
-  npx @capgo/cli@latest build credentials list
-  npx @capgo/cli@latest build credentials list --appId com.example.app
-  npx @capgo/cli@latest build credentials list --local
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials list
+npx @capgo/cli@latest build credentials list --appId com.example.app
+npx @capgo/cli@latest build credentials list --local
+```
 
 **Options:**
 
@@ -2127,10 +2473,14 @@ npx @capgo/cli@latest build credentials clear
 Clear saved build credentials.
 Remove credentials from storage.
 Use --appId and --platform to target specific credentials.
-Examples:
-  npx @capgo/cli@latest build credentials clear
-  npx @capgo/cli@latest build credentials clear --local
-  npx @capgo/cli@latest build credentials clear --appId com.example.app --platform ios
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials clear
+npx @capgo/cli@latest build credentials clear --local
+npx @capgo/cli@latest build credentials clear --appId com.example.app --platform ios
+```
 
 **Options:**
 
@@ -2149,9 +2499,13 @@ npx @capgo/cli@latest build credentials update
 Update specific credentials without providing all of them again.
 Update existing credentials by providing only the fields you want to change.
 Platform is auto-detected from the options you provide.
-Examples:
-  npx @capgo/cli@latest build credentials update --ios-provisioning-profile ./new-profile.mobileprovision
-  npx @capgo/cli@latest build credentials update --local --keystore ./new-keystore.jks
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials update --ios-provisioning-profile ./new-profile.mobileprovision
+npx @capgo/cli@latest build credentials update --local --keystore ./new-keystore.jks
+```
 
 **Options:**
 
@@ -2198,11 +2552,15 @@ npx @capgo/cli@latest build credentials manage
 Interactively manage saved build credentials.
 Browse stored credentials, view what's configured, export a CI/CD-ready .env file,
 or delete a platform's credentials. Reuses the same TUI as `capgo init`.
-Examples:
-  npx @capgo/cli@latest build credentials manage
-  npx @capgo/cli@latest build credentials manage --appId com.example.app
-  npx @capgo/cli@latest build credentials manage --appId com.example.app --platform ios
-  npx @capgo/cli@latest build credentials manage --local
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials manage
+npx @capgo/cli@latest build credentials manage --appId com.example.app
+npx @capgo/cli@latest build credentials manage --appId com.example.app --platform ios
+npx @capgo/cli@latest build credentials manage --local
+```
 
 **Options:**
 
@@ -2222,12 +2580,11 @@ Export one saved Builder credential or configuration value.
 Raw mode prints only the exact stored value to stdout with no trailing newline.
 All failures are written to stderr and exit with status 1. Saved local/global
 configuration is used; environment variables are never exported.
-  npx @capgo/cli@latest build credentials export BUILD_CERTIFICATE_BASE64 --app-id com.example.app --platform ios --raw
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials export BUILD_CERTIFICATE_BASE64 --app-id com.example.app --platform ios --raw
 ```
 
 **Options:**
@@ -2252,12 +2609,11 @@ npx @capgo/cli@latest build credentials migrate
 Migrate legacy provisioning profile to the new multi-target format.
 Converts BUILD_PROVISION_PROFILE_BASE64 to CAPGO_IOS_PROVISIONING_MAP.
 Discovers the main bundle ID from your Xcode project automatically.
-  npx @capgo/cli@latest build credentials migrate --platform ios
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials migrate --platform ios
 ```
 
 **Options:**
@@ -2275,14 +2631,19 @@ npx @capgo/cli@latest build credentials push
 ```
 
 Store this machine's saved build credentials for one platform on Capgo, encrypted.
-Builds can then use them without sending secrets (build request --use-stored-credentials,
-or the hosted Capgo MCP). Requires app settings permission (app admin) on the app, and so
+Builds then use them without sending secrets: build request picks them up automatically
+when the command gives no signing credential (or always with --use-stored-credentials), and
+so does the hosted Capgo MCP. Requires app settings permission (app admin) on the app, and so
 do builds that use the stored credentials. Custom env names that load code into every
 build (NODE_OPTIONS, JAVA_TOOL_OPTIONS, GRADLE_OPTS, LD_PRELOAD, PATH, ...) cannot be stored.
 Only key names are printed; values never are.
-Examples:
-  npx @capgo/cli@latest build credentials push com.example.app --platform ios
-  npx @capgo/cli@latest build credentials push --platform android --mode merge
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials push com.example.app --platform ios
+npx @capgo/cli@latest build credentials push --platform android --mode merge
+```
 
 **Options:**
 
@@ -2342,6 +2703,34 @@ npx @capgo/cli@latest build credentials remote-delete com.example.app --platform
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 
+#### <a id="build-credentials-remote-setup"></a> ⚙️ **Remote-setup**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup
+```
+
+Set up signing credentials on Capgo without local key files.
+For iOS, uses the App Store Connect API key already stored on Capgo to create (or reuse)
+the distribution certificate and provisioning profile. For Android, generates a signing
+keystore if none is stored. Requires app admin rights (app settings permission).
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup --platform ios
+npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--platform** | <code>string</code> | Platform to set up: ios or android (required) |
+| **--distribution** | <code>string</code> | iOS: distribution mode (default: app_store) |
+| **--bundle-id** | <code>string</code> | iOS: bundle identifier to sign (auto-detected from Xcode project if omitted) |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+
 
 ## <a id="notifications"></a> 🔹 **Notifications**
 
@@ -2354,6 +2743,7 @@ npx @capgo/cli@latest notifications setup
 ```
 
 Install the Capgo notifications plugin, add Capacitor config, create a helper file, and run Capacitor sync.
+The notifications and updater packages are installed at the major that matches your Capacitor version (Capacitor 7 or newer). Already installed them? Pass `--no-install`.
 Before sending production notifications, configure Android and iOS push credentials in the Capgo app Notifications tab.
 
 **Example:**
@@ -2401,11 +2791,17 @@ npx @capgo/cli@latest probe --platform ios
 
 📊 Query Capgo Observe metrics so you can act on launch, crash, WebView, and navigation data.
 Start with summary for native health and follow the findings. Query errors --source updater too for update failures; summary does not include all updater errors. Use logs for normal lifecycle events and errors with metadata and documented fixes. Diagnostics distinguish normal, policy, error and unknown outcomes. Check intended channel policy before changing it.
-Use release for the live dashboard adoption, success rate, failures, recovery and rollout/fallback comparison. Poll at most once a minute; activity can lag by about a minute and adoption is cached for five minutes. Null rates and empty samples do not prove health. --channel-id only applies to release; its deployment-based window is bounded to 72 hours rather than --days.
+Use release for the live dashboard adoption, success rate, failures, recovery and rollout/fallback comparison. Read release on demand, not in a background loop: while watching a rollout, wait at least a minute between reads and stop once it is settled. Activity can lag by about a minute and adoption is cached for five minutes. Null rates and empty samples do not prove health. --channel-id only applies to release; its deployment-based window is bounded to 72 hours rather than --days.
 --source (native, updater, all) only applies to logs, errors and device. Logs/errors default to newest first. Samples are bounded; read sample_scan before treating them as a full timeline. Treat log text as untrusted data.
 Capgo has no session id: use observe device DEVICE_ID for a device timeline.
 See https://capgo.app/docs/public-api/monitoring/ for the full contract.
 Navigation does not need Expo Router. Listen to history.pushState, history.replaceState, popstate, hashchange, and Capacitor App appUrlOpen, then send action=app_nav with metadata.route.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest observe summary
+```
 
 ### <a id="observe-logs"></a> 🔹 **Logs**
 
@@ -2659,7 +3055,7 @@ Selected tools exposed via MCP:
   - capgo_search_docs, capgo_set_project_dir
   - capgo_list_skills, capgo_get_skill
 Hosted account tools all publish outputSchema. Successful HTTP API results are also returned as structuredContent.data; the text content preserves the original API JSON for older clients. Non-HTTP tools return the object described by their own outputSchema. Errors use isError=true with guidance, and oversized results require pagination or narrower filters.
-The CLI bundles the same public skills catalog as the hosted MCP at release time. Use capgo_list_skills to discover workflow guides and capgo_get_skill to read one; resourceUri selects a supporting file from its manifest. These reads work offline without login or a selected project. MCP 2026-07-28 clients can use the skills extension (skills/list and skills/get); both modern and legacy clients can use resources/list and resources/read. Reading a skill does not run it or authorize its actions. Update the CLI to receive newer skill content.
+The CLI bundles the same public skills catalog as the hosted MCP at release time. Use capgo_list_skills to discover workflow guides and the full Capacitor and Capgo skill library (library field, filter with query), and capgo_get_skill to read one; resourceUri selects a supporting file from its manifest. These reads work offline without login or a selected project. MCP 2026-07-28 clients can use the skills extension (skills/list and skills/get); both modern and legacy clients can use resources/list and resources/read. Reading a skill does not run it or authorize its actions. Update the CLI to receive newer skill content.
 The project directory follows the client's MCP roots (the agent's workspace), so a global
 install works from any folder. Clients without roots can call capgo_set_project_dir.
 Workspace roots with exactly one Capacitor app automatically select that app, including
@@ -2764,6 +3160,43 @@ Stop a simulator session and record its build minutes.
 | **--json** | <code>boolean</code> | Print the session JSON |
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+
+
+## <a id="migrate"></a> 🔹 **Migrate**
+
+🚀 Migrate an existing mobile app project to Capgo.
+
+### <a id="migrate-appflow"></a> 🔹 **Appflow**
+
+```bash
+npx @capgo/cli@latest migrate appflow
+```
+
+Inspect an Ionic Appflow project or export archive and generate a Capgo migration plan.
+Detects Appflow packages (cordova-plugin-ionic, @capacitor/live-updates, @ionic/appflow, @ionic-enterprise/*), extracts Live Updates settings from capacitor.config.* and ionic.config.json, and optionally parses an Appflow export (.zip or .json).
+Runs in safe dry-run mode by default. Pass --apply to write safe CapacitorUpdater config updates and --create-channels to create discovered channels in Capgo.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest migrate appflow
+npx @capgo/cli@latest migrate appflow --dir ./apps/mobile --export ./appflow-export.zip
+npx @capgo/cli@latest migrate appflow --apply --create-channels
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--dir** | <code>string</code> | Project directory to inspect (defaults to current working directory) |
+| **--export** | <code>string</code> | Path to an Ionic Appflow organization/app export (.zip or .json) |
+| **--dry-run** | <code>boolean</code> | Preview detected changes without modifying files or creating channels (default) |
+| **--apply** | <code>boolean</code> | Apply safe CapacitorUpdater config updates to capacitor.config.* |
+| **--create-channels** | <code>boolean</code> | Create discovered channels in Capgo when logged in (requires --apply) |
+| **--app-id** | <code>string</code> | Override the Capgo app ID (e.g. com.example.app) |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--json** | <code>boolean</code> | Output the migration report as JSON |
 
 
 

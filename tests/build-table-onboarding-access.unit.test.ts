@@ -39,7 +39,13 @@ vi.mock('../src/services/console', () => ({ useConsole: () => ({
     return query
   },
 }) }))
-vi.mock('../src/components/dashboard/BuilderIntroduction.vue', () => ({ default: { render: () => h('div', { 'data-test': 'intro' }) } }))
+vi.mock('../src/components/dashboard/BuilderIntroduction.vue', () => ({ default: defineComponent({
+  emits: ['started'],
+  setup: (_props, { emit }) => () => h('button', {
+    'data-test': 'intro',
+    'onClick': () => emit('started', { setup: { todo_list_version: 4, builder_todo_list_version: '1', paths: ['builder'], selected_path: 'builder' } }),
+  }, 'Start'),
+}) }))
 vi.mock('../src/components/dashboard/AppOnboardingFlow.vue', () => ({ __esModule: true, default: defineComponent({
   props: { setupAppId: String, initialChecklistPath: String, showChecklist: Boolean, onboarding: Boolean, hideFooter: Boolean },
   setup: props => () => h('div', { 'data-test': 'checklist', 'data-app': props.setupAppId, 'data-path': props.initialChecklistPath, 'data-view-only': String(props.showChecklist), 'data-onboarding': String(props.onboarding), 'data-hide-footer': String(props.hideFooter) }),
@@ -203,5 +209,14 @@ describe('builds page checklist activation access', () => {
       expect(host.querySelector('[data-test="table"]')?.getAttribute('data-count')).toBe('0')
       expect(host.querySelector('[data-test="table"]')?.getAttribute('data-total')).toBe('0')
     })
+  })
+
+  it('transitions straight from BuilderIntroduction to the checklist when started emits, even if the store has not indexed the app yet', async () => {
+    mocks.api.mockResolvedValue({ data: { canEnable: true }, error: null })
+    const { host } = mount()
+    await vi.waitFor(() => expect(host.querySelector('[data-test="intro"]')).not.toBeNull())
+    ;(host.querySelector('[data-test="intro"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(host.querySelector('[data-test="checklist"]')).not.toBeNull())
+    expect(host.querySelector('[data-test="intro"]')).toBeNull()
   })
 })

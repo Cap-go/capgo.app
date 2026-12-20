@@ -6,16 +6,17 @@
  * DELETE /build/credentials                    -> delete one platform               (app.update_settings)
  * POST   /build/credentials/upload-url         -> 10 min signed upload capability   (app.update_settings)
  * PUT    /build/credentials/upload/:token      -> raw JSON credentials, token auth only; single use; permission re-checked
+ * GET|PUT|DELETE /build/credentials/session     -> the console's equivalents, authorized by the signed-in user
  *
  * Secrets never leave this module in clear except toward the builder in /build/request.
  * Request bodies are read from the raw stream (not cloned) so error reporters cannot
  * re-read and forward them; nothing here logs credential values.
  */
 import type { Context } from 'hono'
+import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import type { BuildCredentialsUploadClaims, BuildCredentialsWriteMode } from '../../utils/build_credentials_crypto.ts'
 import type { BuildCredentialsSummary, BuildPlatform, CredentialRecord } from '../../utils/build_credentials_validation.ts'
 import type { Database, Json } from '../../utils/supabase.types.ts'
-import { sql } from 'drizzle-orm'
 import {
   BUILD_CREDENTIALS_UPLOAD_TTL_SECONDS,
   createBuildCredentialsUploadToken,
@@ -35,10 +36,23 @@ import {
 } from '../../utils/build_credentials_validation.ts'
 import { quickError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
-import { queryJson } from '../../utils/pg_rls.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
+import {
+  casUpdateAppBuildCredentials,
+  checkBuildCredentialsUploadTokenAuth,
+  consumeBuildCredentialsUploadToken,
+  deleteAppBuildCredentials,
+  getAppBuildCredentialsBeforeWrite,
+  insertAppBuildCredentials,
+  insertBuildCredentialsAuditLog,
+  listAppBuildCredentials,
+  lockAppOwnerForUpdate,
+  resealAppBuildCredentials,
+  upsertAppBuildCredentials,
+} from '../queries.generated.ts'
 
 type ApikeyRow = Database['public']['Tables']['apikeys']['Row']
 
@@ -152,14 +166,14 @@ async function readJsonBody(c: Context): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>
 }
 
-async function requireAppPermission(c: Context, permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION, appId: string) {
-  if (!(await checkPermission(c, permission, { appId }))) {
+export async function requireAppPermission(c: Context, permission: typeof READ_PERMISSION | typeof WRITE_PERMISSION, appId: string, orgId?: string) {
+  if (!(await checkPermission(c, permission, orgId ? { orgId, appId } : { appId }))) {
     cloudlog({ requestId: c.get('requestId'), message: 'Build credentials permission denied', app_id: appId, permission })
     quickError(403, 'permission_denied', `Capgo permission denied: you do not have ${permission} for this app.`, { app_id: appId, permission }, undefined, { alert: false })
   }
 }
 
-async function withAdminPg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
+export async function withAdminPg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
   const pg = await getPgClient(c)
   try {
     return await run(pg)
@@ -169,11 +183,11 @@ async function withAdminPg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof ge
   }
 }
 
-async function getAppOwnerOrg(c: Context, appId: string): Promise<string> {
+export async function getAppOwnerOrg(c: Context, appId: string): Promise<string> {
   let data: { owner_org: string } | null = null
   let error: unknown = null
   try {
-    data = await withAdminPg(c, async pg => (await pg.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).rows[0] ?? null)
+    data = (await withAdminPg(c, pg => appByAppId(appId).run(pg)))[0] ?? null
   }
   catch (err) {
     error = err
@@ -189,17 +203,31 @@ async function getAppOwnerOrg(c: Context, appId: string): Promise<string> {
 
 type StoredRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'platform' | 'ciphertext' | 'key_version' | 'summary' | 'created_at' | 'updated_at' | 'created_by'>
 
-async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatform): Promise<StoredRow[]> {
+/**
+ * Hyperdrive caches every SELECT by (query text, params) for about 60s, and the AGENTS.md hard rule
+ * forbids bypassing that cache. Reads that run right before a credentials write (the write itself,
+ * the signing setups) therefore use their own query text (`getAppBuildCredentialsBeforeWrite`): the
+ * pre-write state they see (often "no row yet") must never be cached under the key that
+ * /build/request, the install link and the status route read (`listAppBuildCredentials`), or a build
+ * started right after `build credentials push` gets that stale "not found".
+ */
+interface LoadStoredBuildCredentialsOptions {
+  /** True when the caller reads to decide what to write next: uses the write path's cache key. */
+  beforeWrite?: boolean
+}
+
+async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatform, options: LoadStoredBuildCredentialsOptions = {}): Promise<StoredRow[]> {
   let data: StoredRow[] | null = null
   let error: unknown = null
+  const beforeWrite = options.beforeWrite === true && platform !== undefined
   try {
-    data = await withAdminPg(c, pg => queryJson<StoredRow>(
-      pg,
-      `SELECT id, platform, ciphertext, key_version, summary, created_at, updated_at, created_by
-      FROM public.app_build_credentials
-      WHERE app_id = $1 AND ($2::text IS NULL OR platform = $2)`,
-      [appId, platform ?? null],
-    ))
+    data = await withAdminPg(c, async (pg) => {
+      if (beforeWrite) {
+        const row = await getAppBuildCredentialsBeforeWrite.run(pg, { appId, platform })
+        return row ? [row as StoredRow] : []
+      }
+      return (await listAppBuildCredentials.run(pg, { appId, platform: platform ?? null })) as StoredRow[]
+    })
   }
   catch (err) {
     error = err
@@ -216,14 +244,19 @@ async function loadStoredRows(c: Context, appId: string, platform?: BuildPlatfor
  * BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS can be dropped. Best effort: guarded by the
  * key version read, so a concurrent write is never overwritten.
  */
-async function resealWithCurrentKey(c: Context, secret: string, appId: string, platform: BuildPlatform, row: StoredRow, credentials: CredentialRecord) {
+async function resealWithCurrentKey(c: Context, secret: string, appId: string, platform: BuildPlatform, row: StoredRow, credentials: CredentialRecord): Promise<string> {
   try {
     const sealed = await sealBuildCredentials({ secret, appId, platform, credentials })
     try {
-      await withAdminPg(c, pg => pg.query(
-        'UPDATE public.app_build_credentials SET ciphertext = $3, key_version = $4 WHERE id = $1 AND key_version = $2',
-        [row.id, row.key_version, sealed.ciphertext, sealed.keyVersion],
-      ))
+      const updated = await withAdminPg(c, pg => resealAppBuildCredentials.run(pg, {
+        id: row.id,
+        expectedKeyVersion: row.key_version,
+        ciphertext: sealed.ciphertext,
+        keyVersion: sealed.keyVersion,
+        expectedCiphertext: row.ciphertext,
+      }))
+      if (updated)
+        return sealed.ciphertext
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials reseal failed', app_id: appId, platform, error })
@@ -232,22 +265,24 @@ async function resealWithCurrentKey(c: Context, secret: string, appId: string, p
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials reseal failed', app_id: appId, platform, error: (error as Error)?.message })
   }
+  return row.ciphertext
 }
 
 /**
- * Decrypts the stored credentials for one app/platform; null when none are stored.
- * Used by /build/request (use_stored_credentials). Caller must have checked permission.
+ * Decrypts the stored credentials and opaque row version (`ciphertext`, unique per write via random IV)
+ * for one app/platform; null when none are stored.
  */
-export async function loadStoredBuildCredentials(c: Context, appId: string, platform: BuildPlatform): Promise<CredentialRecord | null> {
-  const [row] = await loadStoredRows(c, appId, platform)
+export async function loadStoredBuildCredentialsWithVersion(c: Context, appId: string, platform: BuildPlatform, options: LoadStoredBuildCredentialsOptions = {}): Promise<{ credentials: CredentialRecord, updatedAt: string, version: string } | null> {
+  const [row] = await loadStoredRows(c, appId, platform, options)
   if (!row)
     return null
   const keyring = getBuildCredentialsKeyring(c)
   try {
     const { credentials, needsReseal } = await openBuildCredentials({ keyring, appId, platform, ciphertext: row.ciphertext, keyVersion: row.key_version })
-    if (needsReseal)
-      await resealWithCurrentKey(c, keyring.current, appId, platform, row, credentials)
-    return credentials
+    const version = needsReseal
+      ? await resealWithCurrentKey(c, keyring.current, appId, platform, row, credentials)
+      : row.ciphertext
+    return { credentials, updatedAt: row.updated_at, version }
   }
   catch (error) {
     // Message only: never serialize the ciphertext or plaintext.
@@ -256,7 +291,15 @@ export async function loadStoredBuildCredentials(c: Context, appId: string, plat
   }
 }
 
-interface AuditActor {
+/**
+ * Decrypts the stored credentials for one app/platform; null when none are stored.
+ * Used by /build/request (use_stored_credentials). Caller must have checked permission.
+ */
+export async function loadStoredBuildCredentials(c: Context, appId: string, platform: BuildPlatform, options: LoadStoredBuildCredentialsOptions = {}): Promise<CredentialRecord | null> {
+  return (await loadStoredBuildCredentialsWithVersion(c, appId, platform, options))?.credentials ?? null
+}
+
+export interface AuditActor {
   userId: string
   apikeyId: number | null
   apikeyName: string | null
@@ -276,42 +319,62 @@ async function writeAuditLog(c: Context, input: {
   const oldRecord = input.oldSummary === null ? null : { app_id: input.appId, platform: input.platform, summary: input.oldSummary }
   const newRecord = input.newSummary === null ? null : { app_id: input.appId, platform: input.platform, summary: input.newSummary }
   try {
-    await withAdminPg(c, pg => pg.query(
-      `INSERT INTO public.audit_logs (
-        table_name, record_id, operation, org_id, user_id, actor_type, actor_user_id,
-        actor_apikey_id, actor_apikey_name, old_record, new_record, changed_fields
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::text[])`,
-      [
-        'app_build_credentials',
-        input.recordId,
-        input.operation,
-        input.orgId,
-        input.actor.userId,
-        input.actor.apikeyId ? 'apikey' : 'user',
-        input.actor.userId,
-        input.actor.apikeyId,
-        input.actor.apikeyName,
-        oldRecord === null ? null : JSON.stringify(oldRecord),
-        newRecord === null ? null : JSON.stringify(newRecord),
-        input.operation === 'UPDATE' ? ['credentials'] : null,
-      ],
-    ))
+    await withAdminPg(c, pg => insertBuildCredentialsAuditLog.run(pg, {
+      recordId: input.recordId,
+      operation: input.operation,
+      orgId: input.orgId,
+      userId: input.actor.userId,
+      actorType: input.actor.apikeyId ? 'apikey' : 'user',
+      actorApikeyId: input.actor.apikeyId ?? null,
+      actorApikeyName: input.actor.apikeyName ?? null,
+      oldRecord,
+      newRecord,
+      changedFields: input.operation === 'UPDATE' ? ['credentials'] : null,
+    }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials audit log insert failed', app_id: input.appId, platform: input.platform, error })
   }
 }
 
-/** Validate + encrypt + upsert. Shared by the API-key PUT and the token upload PUT. */
-async function storeBuildCredentials(c: Context, input: {
+function preserveExtensionProfiles(actor: AuditActor, base: CredentialRecord, incoming: CredentialRecord, normalized: CredentialRecord) {
+  // The console edits the main profile. Preserve extension profiles in the same version-checked write.
+  if (actor.apikeyId === null && base.CAPGO_IOS_PROVISIONING_MAP && incoming.CAPGO_IOS_PROVISIONING_MAP) {
+    normalized.CAPGO_IOS_PROVISIONING_MAP = JSON.stringify({
+      ...JSON.parse(base.CAPGO_IOS_PROVISIONING_MAP),
+      ...JSON.parse(normalized.CAPGO_IOS_PROVISIONING_MAP!),
+    })
+  }
+}
+
+export interface StoreBuildCredentialsInput {
   appId: string
   platform: BuildPlatform
   mode: BuildCredentialsWriteMode
   incoming: unknown
   actor: AuditActor
+  /** Merge guard: abort with 409 build_credentials_key_exists when this key is already stored. */
+  onlyIfKeyAbsent?: string
+  /** Optimistic CAS guard against the opaque row version (unique ciphertext) read before slow external work. */
+  expectedVersion?: string | null
+  /**
+   * The credentials the caller holds at `expectedVersion` (e.g. returned by its previous save).
+   * With both set, a merge builds on this snapshot and the write itself enforces the version, so a
+   * pre-read served from the read cache (up to 60s old) cannot reject the caller's own next save.
+   */
+  expectedCredentials?: CredentialRecord
   /** Runs after validation, right before the write (single-use upload token burn). */
   beforeWrite?: () => Promise<void>
-}): Promise<BuildCredentialsWriteResponse> {
+  /**
+   * Optional transactional invariant check run inside the same transaction as the credential write,
+   * after locking `public.apps` FOR UPDATE for `appId` (e.g. re-checking enrolled Ad Hoc devices
+   * atomically against concurrent enrollments).
+   */
+  verifyInTx?: (client: PgQueryClient) => Promise<void>
+}
+
+/** Internal write returning the merged credentials snapshot and new opaque version alongside the public response. */
+export async function storeBuildCredentialsWithVersion(c: Context, input: StoreBuildCredentialsInput): Promise<{ response: BuildCredentialsWriteResponse, version: string, credentials: CredentialRecord }> {
   const { appId, platform, mode, actor } = input
   let incoming: CredentialRecord
   try {
@@ -324,10 +387,21 @@ async function storeBuildCredentials(c: Context, input: {
 
   const keyring = getBuildCredentialsKeyring(c)
   const ownerOrg = await getAppOwnerOrg(c, appId)
-  const [existing] = await loadStoredRows(c, appId, platform)
+  // Write-path cache key: never seeds the "not found yet" read that /build/request would reuse.
+  const [existing] = await loadStoredRows(c, appId, platform, { beforeWrite: true })
+  const known = mode === 'merge' && typeof input.expectedVersion === 'string' && input.expectedCredentials
+    ? { version: input.expectedVersion, credentials: input.expectedCredentials }
+    : null
+
+  if (!known && mode === 'merge' && input.expectedVersion !== undefined && (existing?.ciphertext ?? null) !== input.expectedVersion) {
+    quickError(409, 'build_credentials_conflict', 'The stored credentials changed while merging; retry the merge.', { app_id: appId, platform }, undefined, { alert: false })
+  }
 
   let base: CredentialRecord = {}
-  if (mode === 'merge' && existing) {
+  if (known) {
+    base = withoutStoredReservedEnvKeys(known.credentials)
+  }
+  else if (mode === 'merge' && existing) {
     try {
       base = withoutStoredReservedEnvKeys((await openBuildCredentials({ keyring, appId, platform, ciphertext: existing.ciphertext, keyVersion: existing.key_version })).credentials)
     }
@@ -337,9 +411,14 @@ async function storeBuildCredentials(c: Context, input: {
     }
   }
 
+  if (mode === 'merge' && input.onlyIfKeyAbsent && base[input.onlyIfKeyAbsent]) {
+    quickError(409, 'build_credentials_key_exists', `${input.onlyIfKeyAbsent} is already stored for this app.`, { app_id: appId, platform, key: input.onlyIfKeyAbsent }, undefined, { alert: false })
+  }
+
   let normalized: CredentialRecord
   try {
     normalized = normalizeCredentialValues(platform, { ...base, ...incoming })
+    preserveExtensionProfiles(actor, base, incoming, normalized)
   }
   catch (error) {
     asValidationError(error)
@@ -365,47 +444,51 @@ async function storeBuildCredentials(c: Context, input: {
     updated_by: actor.userId,
     updated_at: now,
   }
-  // A merge is built on the row it read: write it only if that row is unchanged, so two
-  // overlapping merges cannot silently drop each other's keys.
-  // A first merge (nothing read) inserts only, so a concurrent first write is a conflict, not lost.
-  const params = [
-    values.app_id,
-    values.owner_org,
-    values.platform,
-    values.ciphertext,
-    values.key_version,
-    JSON.stringify(values.summary),
-    values.created_by,
-    values.updated_by,
-    values.updated_at,
-  ]
-  const insertSql = `INSERT INTO public.app_build_credentials
-      (app_id, owner_org, platform, ciphertext, key_version, summary, created_by, updated_by, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)`
-  let row: { id: string, updated_at: string } | null = null
+  // A merge is built on one exact row version (the caller's known one, else the one read): write it
+  // only if the stored ciphertext, unique per write, is still that version. Nothing else can slip
+  // past, and a stale cached read can only fail safely as a conflict. A first merge (no version)
+  // inserts only, so a concurrent first write is a conflict, not lost.
+  const casVersion = known ? known.version : (existing?.ciphertext ?? null)
+  const writeParams = {
+    appId: values.app_id,
+    ownerOrg: values.owner_org,
+    platform: values.platform,
+    ciphertext: values.ciphertext,
+    keyVersion: values.key_version,
+    summary: values.summary,
+    createdBy: values.created_by ?? null,
+    updatedBy: values.updated_by,
+    updatedAt: values.updated_at,
+  }
+  let row: { id: string, updated_at: string, inserted: boolean } | null = null
   let error: { code?: string } | null = null
   try {
-    const rows = await withAdminPg(c, pg => mode !== 'merge'
-      ? queryJson<{ id: string, updated_at: string }>(pg, `${insertSql}
-      ON CONFLICT (app_id, platform) DO UPDATE SET
-        owner_org = EXCLUDED.owner_org,
-        ciphertext = EXCLUDED.ciphertext,
-        key_version = EXCLUDED.key_version,
-        summary = EXCLUDED.summary,
-        created_by = EXCLUDED.created_by,
-        updated_by = EXCLUDED.updated_by,
-        updated_at = EXCLUDED.updated_at
-      RETURNING id, updated_at`, params)
-      : existing
-        ? queryJson<{ id: string, updated_at: string }>(pg, `UPDATE public.app_build_credentials SET
-          app_id = $1, owner_org = $2, platform = $3, ciphertext = $4, key_version = $5,
-          summary = $6::jsonb, created_by = $7, updated_by = $8, updated_at = $9
-        WHERE id = $10 AND updated_at = $11::timestamptz
-        RETURNING id, updated_at`, [...params, existing.id, existing.updated_at])
-        : queryJson<{ id: string, updated_at: string }>(pg, `${insertSql} RETURNING id, updated_at`, params))
-    row = rows[0] ?? null
+    const executeWrite = async (queryClient: PgClient | PgQueryClient) => {
+      if (mode !== 'merge') {
+        // created_by is kept from the stored row on conflict (the pre-read may be stale).
+        return upsertAppBuildCredentials.run(queryClient, writeParams)
+      }
+      if (casVersion) {
+        return casUpdateAppBuildCredentials.run(queryClient, {
+          ...writeParams,
+          expectedCiphertext: casVersion,
+        })
+      }
+      return insertAppBuildCredentials.run(queryClient, writeParams)
+    }
+    row = await withAdminPg(c, pg => input.verifyInTx
+      ? withPgTransaction(pg, async (txClient) => {
+          const locked = await lockAppOwnerForUpdate.run(txClient, { appId })
+          if (locked?.owner_org !== ownerOrg)
+            quickError(409, 'build_credentials_conflict', 'The app moved to another organization while its credentials were saving; retry the save.', { app_id: appId, platform }, undefined, { alert: false })
+          await input.verifyInTx!(txClient)
+          return executeWrite(txClient)
+        })
+      : executeWrite(pg))
   }
   catch (err) {
+    if (err && typeof err === 'object' && 'status' in err)
+      throw err
     error = err as { code?: string }
   }
   if (mode === 'merge' && ((!error && !row) || error?.code === '23505'))
@@ -419,20 +502,43 @@ async function storeBuildCredentials(c: Context, input: {
   await writeAuditLog(c, {
     orgId: ownerOrg,
     recordId: row.id,
-    operation: existing ? 'UPDATE' : 'INSERT',
+    operation: row.inserted ? 'INSERT' : 'UPDATE',
     actor,
     appId,
     platform,
-    oldSummary: existing ? existing.summary : null,
+    oldSummary: row.inserted
+      ? null
+      : known
+        ? summarizeCredentials(platform, known.credentials) as unknown as Json
+        : (existing?.summary ?? null),
     newSummary: summary as unknown as Json,
   })
 
-  return { app_id: appId, platform, mode, updated_at: row.updated_at, summary }
+  return {
+    response: { app_id: appId, platform, mode, updated_at: row.updated_at, summary },
+    version: sealed.ciphertext,
+    credentials: normalized,
+  }
 }
 
-function actorFromApikey(c: Context, apikey: ApikeyRow): AuditActor {
+/** Validate + encrypt + upsert. Shared by the API-key PUT and the token upload PUT. */
+export async function storeBuildCredentials(c: Context, input: StoreBuildCredentialsInput): Promise<BuildCredentialsWriteResponse> {
+  return (await storeBuildCredentialsWithVersion(c, input)).response
+}
+
+export function actorFromApikey(c: Context, apikey: ApikeyRow): AuditActor {
   const authKey = (c.get('auth')?.apikey as ApikeyRow | undefined) ?? apikey
   return { userId: apikey.user_id, apikeyId: authKey?.id ?? null, apikeyName: authKey?.name ?? null }
+}
+
+/** API key callers are audited by key; console sessions must be a signed-in user. */
+function resolveWriteActor(c: Context, apikey?: ApikeyRow): AuditActor {
+  if (apikey)
+    return actorFromApikey(c, apikey)
+  const auth = c.get('auth')
+  if (auth?.authType !== 'jwt' || !auth.userId)
+    quickError(401, 'unauthorized', 'A signed-in user is required')
+  return { userId: auth.userId, apikeyId: null, apikeyName: null }
 }
 
 // ---------------------------------------------------------------------------
@@ -452,17 +558,18 @@ export async function getBuildCredentialsStatus(c: Context): Promise<Response> {
   return c.json({ app_id: appId, platforms })
 }
 
-export async function putBuildCredentials(c: Context, apikey: ApikeyRow): Promise<Response> {
+export async function putBuildCredentials(c: Context, apikey?: ApikeyRow): Promise<Response> {
   const body = await readJsonBody(c)
   const appId = parseAppId(body.app_id)
   const platform = parsePlatform(body.platform)
   const mode = parseMode(body.mode)
   await requireAppPermission(c, WRITE_PERMISSION, appId)
-  const result = await storeBuildCredentials(c, { appId, platform, mode, incoming: body.credentials, actor: actorFromApikey(c, apikey) })
+  const actor = resolveWriteActor(c, apikey)
+  const result = await storeBuildCredentials(c, { appId, platform, mode, incoming: body.credentials, actor })
   return c.json(result)
 }
 
-export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Promise<Response> {
+export async function deleteBuildCredentials(c: Context, apikey?: ApikeyRow): Promise<Response> {
   let body: Record<string, unknown>
   try {
     body = await readJsonBody(c)
@@ -474,16 +581,14 @@ export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Pro
   const appId = parseAppId(body.app_id ?? query.app_id)
   const platform = parsePlatform(body.platform ?? query.platform)
   await requireAppPermission(c, WRITE_PERMISSION, appId)
+  const actor = resolveWriteActor(c, apikey)
 
-  type DeletedRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'owner_org' | 'summary'>
-  let data: DeletedRow[] | null = null
+  type DeletedRow = Pick<Database['public']['Tables']['app_build_credentials']['Row'], 'id' | 'owner_org' | 'summary' | 'updated_at'>
+  let deleted: DeletedRow | null = null
   let error: unknown = null
   try {
-    data = await withAdminPg(c, pg => queryJson<DeletedRow>(
-      pg,
-      'DELETE FROM public.app_build_credentials WHERE app_id = $1 AND platform = $2 RETURNING id, owner_org, summary',
-      [appId, platform],
-    ))
+    // Audited under the app's current organization: owner_org on the row is not updated by app transfers.
+    deleted = (await withAdminPg(c, pg => deleteAppBuildCredentials.run(pg, { appId, platform }))) as DeletedRow | null
   }
   catch (err) {
     error = err
@@ -492,7 +597,6 @@ export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Pro
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials delete failed', app_id: appId, platform, error })
     quickError(503, 'database_unavailable', 'Cannot delete build credentials')
   }
-  const deleted = data?.[0]
   if (!deleted)
     quickError(404, 'build_credentials_not_found', 'No stored build credentials for this app and platform', { app_id: appId, platform }, undefined, { alert: false })
 
@@ -501,13 +605,14 @@ export async function deleteBuildCredentials(c: Context, apikey: ApikeyRow): Pro
     orgId: deleted.owner_org,
     recordId: deleted.id,
     operation: 'DELETE',
-    actor: actorFromApikey(c, apikey),
+    actor,
     appId,
     platform,
     oldSummary: deleted.summary,
     newSummary: null,
   })
-  return c.json({ status: 'ok', app_id: appId, platform, deleted: true })
+  // The deleted row's version (server clock): clients hide cached copies up to it, not rows written after.
+  return c.json({ status: 'ok', app_id: appId, platform, deleted: true, deleted_updated_at: deleted.updated_at })
 }
 
 export async function createBuildCredentialsUploadUrl(c: Context, apikey: ApikeyRow): Promise<Response> {
@@ -554,25 +659,11 @@ async function assertUploadTokenStillAuthorized(c: Context, claims: BuildCredent
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute(sql`
-      SELECT
-        k.user_id::text AS user_id,
-        k.name AS name,
-        public.is_apikey_expired(k.expires_at) AS expired,
-        public.rbac_has_permission(
-          public.rbac_principal_apikey(),
-          k.rbac_id,
-          ${WRITE_PERMISSION},
-          a.owner_org,
-          a.app_id,
-          NULL::bigint
-        ) AS allowed
-      FROM public.apikeys AS k
-      JOIN public.apps AS a ON a.app_id = ${claims.app_id}
-      WHERE k.id = ${claims.apikey_id}
-      LIMIT 1
-    `)
-    const row = result.rows[0] as { user_id?: string, name?: string, expired?: boolean, allowed?: boolean } | undefined
+    const row = await checkBuildCredentialsUploadTokenAuth.run(pgClient, {
+      permission: WRITE_PERMISSION,
+      appId: claims.app_id,
+      apikeyId: claims.apikey_id,
+    })
     if (!row || row.user_id !== claims.user_id || row.expired === true || row.allowed !== true) {
       cloudlog({ requestId: c.get('requestId'), message: 'Build credentials upload token no longer authorized', app_id: claims.app_id, platform: claims.platform })
       quickError(403, 'permission_denied', `Capgo permission denied: you do not have ${WRITE_PERMISSION} for this app.`, { app_id: claims.app_id }, undefined, { alert: false })
@@ -601,22 +692,12 @@ async function consumeUploadToken(c: Context, claims: BuildCredentialsUploadClai
   let consumed = false
   try {
     pgClient = await getPgClient(c)
-    const result = await getDrizzleClient(pgClient).execute(sql`
-      WITH pruned AS (
-        DELETE FROM public.build_credentials_upload_token_uses
-        WHERE nonce IN (
-          SELECT nonce FROM public.build_credentials_upload_token_uses
-          WHERE expires_at < now()
-          ORDER BY expires_at
-          LIMIT 100
-        )
-      )
-      INSERT INTO public.build_credentials_upload_token_uses (nonce, app_id, expires_at)
-      VALUES (${claims.nonce}, ${claims.app_id}, to_timestamp(${claims.exp}))
-      ON CONFLICT (nonce) DO NOTHING
-      RETURNING nonce
-    `)
-    consumed = result.rows.length === 1
+    const row = await consumeBuildCredentialsUploadToken.run(pgClient, {
+      nonce: claims.nonce,
+      appId: claims.app_id,
+      expSeconds: claims.exp,
+    })
+    consumed = row !== null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Build credentials upload token consume failed', app_id: claims.app_id, error: serializeError(error) })

@@ -175,7 +175,7 @@ async function getGuard() {
 }
 
 describe('auth guard MFA assurance', () => {
-  it.concurrent('redirects enrolled TOTP users at aal1 to complete MFA', async () => {
+  it('redirects enrolled TOTP users at aal1 to complete MFA', async () => {
     await withTestContext(async (context) => {
       const guard = await getGuard()
       const next = vi.fn()
@@ -196,7 +196,7 @@ describe('auth guard MFA assurance', () => {
     })
   })
 
-  it.concurrent('redirects to login when verify_mfa returns an RPC error', async () => {
+  it('redirects to login when verify_mfa returns an RPC error', async () => {
     await withTestContext(async (context) => {
       const verifyMfaError = { message: 'MFA verification failed' }
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -230,7 +230,7 @@ describe('auth guard MFA assurance', () => {
 
   // The guard never trusts client-side factor data for impersonation: verify_mfa
   // only passes aal1 for session_ids registered by platform-admin log_as.
-  it.concurrent('allows aal1 when verify_mfa returns true for a registered impersonation session', async () => {
+  it('allows aal1 when verify_mfa returns true for a registered impersonation session', async () => {
     await withTestContext(async (context) => {
       context.mockRpc.mockImplementation(async (name: string) => {
         if (name === 'verify_mfa')
@@ -254,7 +254,7 @@ describe('auth guard MFA assurance', () => {
     })
   })
 
-  it.concurrent('redirects to login when getAuthenticatorAssuranceLevel fails', async () => {
+  it('redirects to login when getAuthenticatorAssuranceLevel fails', async () => {
     await withTestContext(async (context) => {
       const aalLookupError = { message: 'AAL lookup failed' }
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -284,7 +284,7 @@ describe('auth guard MFA assurance', () => {
     })
   })
 
-  it.concurrent('allows users who already completed MFA at aal2', async () => {
+  it('allows users who already completed MFA at aal2', async () => {
     await withTestContext(async (context) => {
       context.mockGetAuthenticatorAssuranceLevel.mockResolvedValue({
         data: {

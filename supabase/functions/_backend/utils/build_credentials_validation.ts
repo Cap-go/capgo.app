@@ -114,7 +114,7 @@ const BOOLEAN_KEYS = [
   'CAPGO_IOS_AUTOMATIC_RELEASE',
 ] as const
 
-const IOS_DISTRIBUTION_MODES = ['app_store', 'ad_hoc'] as const
+const IOS_DISTRIBUTION_MODES = ['app_store', 'ad_hoc', 'unsigned'] as const
 export const ANDROID_PLAY_STORE_TRACKS = ['internal', 'alpha', 'beta', 'production'] as const
 export const ANDROID_PLAY_STORE_RELEASE_STATUSES = ['draft', 'completed', 'inProgress', 'halted'] as const
 
@@ -457,66 +457,72 @@ export function checkCredentialRequirements(platform: BuildPlatform, input: Cred
     if (creds.CAPGO_STORE_SUBMIT_REVIEW === 'true' && distributionMode !== 'app_store')
       missing.push('--submit-to-store-review on iOS requires --ios-distribution app_store')
 
-    if (!creds.BUILD_CERTIFICATE_BASE64)
-      missing.push('BUILD_CERTIFICATE_BASE64 (or --build-certificate-base64)')
-
-    const hasLegacyProvisioning = !!(creds.BUILD_PROVISION_PROFILE_BASE64 || creds.APPLE_PROFILE_NAME)
-    if (hasLegacyProvisioning && !creds.CAPGO_IOS_PROVISIONING_MAP)
-      return { missing, fatal: LEGACY_PROVISIONING_MESSAGE, credentials: creds }
-
-    if (!creds.CAPGO_IOS_PROVISIONING_MAP)
-      missing.push('CAPGO_IOS_PROVISIONING_MAP (use --ios-provisioning-profile or save via "build credentials save")')
-
-    if (distributionMode === 'app_store') {
-      const hasAppleKeyId = !!creds.APPLE_KEY_ID
-      const hasAppleIssuerId = !!creds.APPLE_ISSUER_ID
-      const hasAppleKeyContent = !!creds.APPLE_KEY_CONTENT
-      const anyAppleApiField = hasAppleKeyId || hasAppleIssuerId || hasAppleKeyContent
-      const hasCompleteAppleApiKey = hasAppleKeyId && hasAppleIssuerId && hasAppleKeyContent
-      const hasFastlaneUser = !!creds.FASTLANE_USER
-      const hasAppSpecificPassword = !!creds.FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD
-      const hasAppleAppId = !!creds.APPLE_APP_ID
-      const anyAppSpecificField = hasFastlaneUser || hasAppSpecificPassword || hasAppleAppId
-      const hasCompleteAppSpecificPassword = hasFastlaneUser && hasAppSpecificPassword && hasAppleAppId
-
-      if (creds.CAPGO_STORE_SUBMIT_REVIEW === 'true' && !hasCompleteAppleApiKey)
-        missing.push('App Store Connect API key (APPLE_KEY_ID/APPLE_ISSUER_ID/APPLE_KEY_CONTENT) is required for --submit-to-store-review on iOS')
-      if (hasAppleAppId && !/^\d+$/.test(String(creds.APPLE_APP_ID).trim()))
-        missing.push('APPLE_APP_ID must be the app\'s numeric App Store Connect id (digits only, e.g. 1234567890)')
-
-      if (hasCompleteAppleApiKey || hasCompleteAppSpecificPassword) {
-        // Upload auth present.
-      }
-      else if (anyAppSpecificField) {
-        const fields: string[] = []
-        if (!hasFastlaneUser)
-          fields.push('FASTLANE_USER (or --apple-id)')
-        if (!hasAppSpecificPassword)
-          fields.push('FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD (or --apple-app-specific-password)')
-        if (!hasAppleAppId)
-          fields.push('APPLE_APP_ID (or --apple-app-id)')
-        missing.push(`Incomplete app-specific password credentials - missing: ${fields.join(', ')}`)
-      }
-      else if (anyAppleApiField) {
-        const fields: string[] = []
-        if (!hasAppleKeyId)
-          fields.push('APPLE_KEY_ID (or --apple-key-id)')
-        if (!hasAppleIssuerId)
-          fields.push('APPLE_ISSUER_ID (or --apple-issuer-id)')
-        if (!hasAppleKeyContent)
-          fields.push('APPLE_KEY_CONTENT (or --apple-key-content)')
-        missing.push(`Incomplete App Store Connect API key - missing: ${fields.join(', ')}`)
-      }
-      else if (creds.BUILD_OUTPUT_UPLOAD_ENABLED !== 'true') {
-        missing.push('App Store Connect API key (APPLE_KEY_ID/APPLE_ISSUER_ID/APPLE_KEY_CONTENT) or app-specific password (FASTLANE_USER + FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD + APPLE_APP_ID) or BUILD_OUTPUT_UPLOAD_ENABLED=true (or --output-upload) (build has no output destination - enable either TestFlight upload or Capgo download link)')
-      }
-      else if (creds.SKIP_BUILD_NUMBER_BUMP !== 'true' || creds.SKIP_MARKETING_VERSION_BUMP !== 'true') {
-        missing.push('App Store Connect API key (APPLE_KEY_ID/APPLE_ISSUER_ID/APPLE_KEY_CONTENT) or app-specific password or --skip-build-number-bump and --skip-marketing-version-bump (iOS versions cannot be auto-incremented without App Store Connect credentials)')
-      }
+    if (distributionMode === 'unsigned') {
+      if (creds.BUILD_OUTPUT_UPLOAD_ENABLED !== 'true')
+        missing.push('BUILD_OUTPUT_UPLOAD_ENABLED=true (or --output-upload) is required for --ios-distribution unsigned so you can download and locally re-sign the IPA')
     }
+    else {
+      if (!creds.BUILD_CERTIFICATE_BASE64)
+        missing.push('BUILD_CERTIFICATE_BASE64 (or --build-certificate-base64)')
 
-    if (!creds.APP_STORE_CONNECT_TEAM_ID)
-      missing.push('APP_STORE_CONNECT_TEAM_ID (or --app-store-connect-team-id)')
+      const hasLegacyProvisioning = !!(creds.BUILD_PROVISION_PROFILE_BASE64 || creds.APPLE_PROFILE_NAME)
+      if (hasLegacyProvisioning && !creds.CAPGO_IOS_PROVISIONING_MAP)
+        return { missing, fatal: LEGACY_PROVISIONING_MESSAGE, credentials: creds }
+
+      if (!creds.CAPGO_IOS_PROVISIONING_MAP)
+        missing.push('CAPGO_IOS_PROVISIONING_MAP (use --ios-provisioning-profile or save via "build credentials save")')
+
+      if (distributionMode === 'app_store') {
+        const hasAppleKeyId = !!creds.APPLE_KEY_ID
+        const hasAppleIssuerId = !!creds.APPLE_ISSUER_ID
+        const hasAppleKeyContent = !!creds.APPLE_KEY_CONTENT
+        const anyAppleApiField = hasAppleKeyId || hasAppleIssuerId || hasAppleKeyContent
+        const hasCompleteAppleApiKey = hasAppleKeyId && hasAppleIssuerId && hasAppleKeyContent
+        const hasFastlaneUser = !!creds.FASTLANE_USER
+        const hasAppSpecificPassword = !!creds.FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD
+        const hasAppleAppId = !!creds.APPLE_APP_ID
+        const anyAppSpecificField = hasFastlaneUser || hasAppSpecificPassword || hasAppleAppId
+        const hasCompleteAppSpecificPassword = hasFastlaneUser && hasAppSpecificPassword && hasAppleAppId
+
+        if (creds.CAPGO_STORE_SUBMIT_REVIEW === 'true' && !hasCompleteAppleApiKey)
+          missing.push('App Store Connect API key (APPLE_KEY_ID/APPLE_ISSUER_ID/APPLE_KEY_CONTENT) is required for --submit-to-store-review on iOS')
+        if (hasAppleAppId && !/^\d+$/.test(String(creds.APPLE_APP_ID).trim()))
+          missing.push('APPLE_APP_ID must be the app\'s numeric App Store Connect id (digits only, e.g. 1234567890)')
+
+        if (hasCompleteAppleApiKey || hasCompleteAppSpecificPassword) {
+          // Upload auth present.
+        }
+        else if (anyAppSpecificField) {
+          const fields: string[] = []
+          if (!hasFastlaneUser)
+            fields.push('FASTLANE_USER (or --apple-id)')
+          if (!hasAppSpecificPassword)
+            fields.push('FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD (or --apple-app-specific-password)')
+          if (!hasAppleAppId)
+            fields.push('APPLE_APP_ID (or --apple-app-id)')
+          missing.push(`Incomplete app-specific password credentials - missing: ${fields.join(', ')}`)
+        }
+        else if (anyAppleApiField) {
+          const fields: string[] = []
+          if (!hasAppleKeyId)
+            fields.push('APPLE_KEY_ID (or --apple-key-id)')
+          if (!hasAppleIssuerId)
+            fields.push('APPLE_ISSUER_ID (or --apple-issuer-id)')
+          if (!hasAppleKeyContent)
+            fields.push('APPLE_KEY_CONTENT (or --apple-key-content)')
+          missing.push(`Incomplete App Store Connect API key - missing: ${fields.join(', ')}`)
+        }
+        else if (creds.BUILD_OUTPUT_UPLOAD_ENABLED !== 'true') {
+          missing.push('App Store Connect API key (APPLE_KEY_ID/APPLE_ISSUER_ID/APPLE_KEY_CONTENT) or app-specific password (FASTLANE_USER + FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD + APPLE_APP_ID) or BUILD_OUTPUT_UPLOAD_ENABLED=true (or --output-upload) (build has no output destination - enable either TestFlight upload or Capgo download link)')
+        }
+        else if (creds.SKIP_BUILD_NUMBER_BUMP !== 'true' || creds.SKIP_MARKETING_VERSION_BUMP !== 'true') {
+          missing.push('App Store Connect API key (APPLE_KEY_ID/APPLE_ISSUER_ID/APPLE_KEY_CONTENT) or app-specific password or --skip-build-number-bump and --skip-marketing-version-bump (iOS versions cannot be auto-incremented without App Store Connect credentials)')
+        }
+      }
+
+      if (!creds.APP_STORE_CONNECT_TEAM_ID)
+        missing.push('APP_STORE_CONNECT_TEAM_ID (or --app-store-connect-team-id)')
+    }
   }
   else {
     if (!creds.ANDROID_KEYSTORE_FILE)
@@ -598,7 +604,12 @@ function flatToOptionValue(kind: OptionKind, value: string): unknown {
 
 export interface MergeStoredCredentialsInput {
   platform: BuildPlatform
-  /** Decrypted stored credentials (lowest priority). */
+  /**
+   * Request body fallback_credentials (CLI local saved file): lowest priority, below stored,
+   * so a key stored after the CLI looked up the stored set still wins.
+   */
+  fallbackCredentials?: CredentialRecord
+  /** Decrypted stored credentials (above fallback). */
   stored: CredentialRecord
   /** Request body build_credentials (overrides stored). */
   requestCredentials: CredentialRecord
@@ -613,12 +624,33 @@ export interface MergeStoredCredentialsResult {
   buildCredentials: CredentialRecord
 }
 
+/** Keys that trigger TestFlight upload in the builder; stripped on ad_hoc and unsigned builds so stored ASC keys never trigger TestFlight. */
+const IOS_STORE_UPLOAD_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  'APPLE_KEY_ID',
+  'APPLE_ISSUER_ID',
+  'APPLE_KEY_CONTENT',
+  'FASTLANE_USER',
+  'FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD',
+  'APPLE_APP_ID',
+])
+
+/** Signing keys stripped on unsigned builds so stored Apple Developer credentials are never forwarded. */
+const IOS_SIGNING_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  'BUILD_CERTIFICATE_BASE64',
+  'BUILD_PROVISION_PROFILE_BASE64',
+  'APPLE_PROFILE_NAME',
+  'P12_PASSWORD',
+  'APP_STORE_CONNECT_TEAM_ID',
+  'CAPGO_IOS_PROVISIONING_MAP',
+])
+
 /**
  * Merge stored credentials under the request's values, validate the merged set with the
  * CLI matrix and split it back into build_options / build_credentials (CLI splitPayload).
  *
- * Precedence, lowest to highest (same as CLI saved < env < flags):
- *   stored credentials < request build_credentials < request build_options fields that are present.
+ * Precedence, lowest to highest (CLI: local saved file < stored < env < flags):
+ *   request fallback_credentials < stored credentials < request build_credentials
+ *   < request build_options fields that are present.
  * Stored non-secret option keys (CAPGO_IOS_DISTRIBUTION, BUILD_OUTPUT_UPLOAD_ENABLED, ...) fill
  * build_options fields the request left undefined; they never reach build_credentials.
  *
@@ -627,7 +659,12 @@ export interface MergeStoredCredentialsResult {
 export function mergeStoredCredentialsForBuild(input: MergeStoredCredentialsInput): MergeStoredCredentialsResult {
   const { platform, requestBuildOptions } = input
   // Stored values never carry loader/interpreter env names; request values (--build-env) may.
-  const flat: CredentialRecord = { ...withoutStoredReservedEnvKeys(input.stored), ...input.requestCredentials }
+  // Fallback values come from the user's local saved file, which never holds them either.
+  const flat: CredentialRecord = {
+    ...withoutStoredReservedEnvKeys(input.fallbackCredentials ?? {}),
+    ...withoutStoredReservedEnvKeys(input.stored),
+    ...input.requestCredentials,
+  }
   for (const [option, key, kind] of OPTION_KEY_MAP) {
     const value = optionToFlatValue(kind, requestBuildOptions[option])
     if (value !== undefined)
@@ -663,10 +700,17 @@ export function mergeStoredCredentialsForBuild(input: MergeStoredCredentialsInpu
   if (buildOptions.platform === undefined)
     buildOptions.platform = platform
 
+  const stripIosStoreUploadAuth = platform === 'ios' && (credentials.CAPGO_IOS_DISTRIBUTION === 'ad_hoc' || credentials.CAPGO_IOS_DISTRIBUTION === 'unsigned')
+  const stripIosSigningCreds = platform === 'ios' && credentials.CAPGO_IOS_DISTRIBUTION === 'unsigned'
   const buildCredentials: CredentialRecord = {}
   for (const [key, value] of Object.entries(credentials)) {
-    if (!NON_CREDENTIAL_KEYS.has(key))
-      buildCredentials[key] = value
+    if (NON_CREDENTIAL_KEYS.has(key))
+      continue
+    if (stripIosStoreUploadAuth && IOS_STORE_UPLOAD_CREDENTIAL_KEYS.has(key))
+      continue
+    if (stripIosSigningCreds && IOS_SIGNING_CREDENTIAL_KEYS.has(key))
+      continue
+    buildCredentials[key] = value
   }
   return { buildOptions, buildCredentials }
 }

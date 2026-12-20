@@ -7,7 +7,7 @@ import { getEnv } from './utils.ts'
 // GoTrue user auth over plain fetch, replacing the anon supabase-js client
 // (`auth.signInWithPassword`, `auth.signUp`, `auth.verifyOtp`). Same requests,
 // result shapes and errors as auth-js, so callers only swap the client.
-// Routed like gotrue_admin.ts: GOTRUE binding when present, else hosted Supabase Auth.
+// Routed by gotrueFetch (gotrue_admin.ts).
 
 export interface GotrueSession {
   access_token: string

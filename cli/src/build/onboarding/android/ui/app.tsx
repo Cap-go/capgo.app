@@ -2250,7 +2250,8 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
         // to inject apiHost (parity with main's bespoke requesting-build,
         // which passed the host directly to requestBuildInternal).
         requestBuildInternal: (id, options, silent, logger) =>
-          requestBuildInternal(id, { ...options, apiHost, builderJourneyId: journeyId }, silent, logger),
+          // Onboarding just saved fresh local credentials: build with them, not older stored ones.
+          requestBuildInternal(id, { useStoredCredentials: false, ...options, apiHost, builderJourneyId: journeyId }, silent, logger),
 
         // ── streaming / telemetry / preload sinks (forwarded into the shared tail) ──
         // The rich streaming BuildLogger requesting-build forwards into

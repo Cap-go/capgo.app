@@ -50,62 +50,36 @@ function skipSqlComment(sql: string, index: number): number {
   return index
 }
 
-interface IfArgWalk {
-  depth: number
-  arg: string
-}
-
-function skipQuotedOrCommentedArg(sql: string, index: number, walk: IfArgWalk): number | null {
-  if (sql[index] === "'") {
-    const next = skipSqlQuote(sql, index)
-    if (walk.depth >= 1)
-      walk.arg += sql.slice(index, next)
-    return next
-  }
-  const afterComment = skipSqlComment(sql, index)
-  return afterComment === index ? null : afterComment
-}
-
-function consumeIfArgChar(walk: IfArgWalk, char: string): boolean | null {
-  if (char === '(') {
-    walk.depth++
-    if (walk.depth > 1)
-      walk.arg += char
-    return null
-  }
-  if (char === ',' && walk.depth === 1) {
-    if (isBareNullArg(walk.arg))
-      return true
-    walk.arg = ''
-    return null
-  }
-  if (char === ')') {
-    if (walk.depth === 1)
-      return isBareNullArg(walk.arg)
-    walk.arg += char
-    walk.depth--
-    return null
-  }
-  if (walk.depth >= 1)
-    walk.arg += char
-  return null
-}
-
-function ifCallHasBareNullArg(sql: string, openParenIndex: number): boolean {
-  const walk: IfArgWalk = { depth: 0, arg: '' }
-  let i = openParenIndex
-  while (i < sql.length) {
-    const skipped = skipQuotedOrCommentedArg(sql, i, walk)
-    if (skipped !== null) {
-      i = skipped
-      continue
+function extractParenArgs(strippedSql: string, openParenIndex: number): string[] {
+  const args: string[] = []
+  let depth = 0
+  let start = openParenIndex + 1
+  for (let i = openParenIndex; i < strippedSql.length; i++) {
+    const char = strippedSql[i]
+    if (char === '(') {
+      depth++
     }
-    const found = consumeIfArgChar(walk, sql[i] ?? '')
-    if (found !== null)
-      return found
-    i++
+    else if (char === ',' && depth === 1) {
+      args.push(strippedSql.slice(start, i).trim())
+      start = i + 1
+    }
+    else if (char === ')') {
+      if (depth === 1) {
+        args.push(strippedSql.slice(start, i).trim())
+        return args
+      }
+      depth--
+    }
   }
-  return false
+  return args
+}
+
+function collectIfCallArgs(rawSql: string): string[][] {
+  const sql = stripSqlCommentsAndStrings(rawSql)
+  const calls: string[][] = []
+  for (const match of sql.matchAll(/\bif\s*\(/gi))
+    calls.push(extractParenArgs(sql, match.index + match[0].length - 1))
+  return calls
 }
 
 function sqlHasBareCall(sql: string, call: RegExp): boolean {
@@ -129,27 +103,115 @@ function sqlHasBareCall(sql: string, call: RegExp): boolean {
 }
 
 function hasUntypedNullIfBranch(sql: string): boolean {
-  const ifOpen = /^if\s*\(/i
-  let i = 0
-  while (i < sql.length) {
-    if (sql[i] === "'") {
-      i = skipSqlQuote(sql, i)
-      continue
-    }
-    const afterComment = skipSqlComment(sql, i)
-    if (afterComment !== i) {
-      i = afterComment
-      continue
-    }
-    const prev = i === 0 ? '' : sql[i - 1]
-    if ((sql[i] === 'i' || sql[i] === 'I') && !/\w/.test(prev ?? '')) {
-      const match = ifOpen.exec(sql.slice(i))
-      if (match && ifCallHasBareNullArg(sql, i + match[0].length - 1))
-        return true
-    }
-    i++
+  return collectIfCallArgs(sql).some(args => args.some(isBareNullArg))
+}
+
+function stripOuterParens(expr: string): string {
+  let current = expr.trim()
+  while (current.startsWith('(') && current.endsWith(')')) {
+    if (!callSpansWholeExpr(current, 0))
+      break
+    current = current.slice(1, -1).trim()
   }
-  return false
+  return current
+}
+
+function callSpansWholeExpr(expr: string, openParenIndex: number): boolean {
+  if (!expr.endsWith(')'))
+    return false
+  let depth = 0
+  for (let i = openParenIndex; i < expr.length - 1; i++) {
+    if (expr[i] === '(')
+      depth++
+    else if (expr[i] === ')')
+      depth--
+    if (depth === 0)
+      return false
+  }
+  return depth === 1
+}
+
+function splitTopLevelArithmetic(expr: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i]
+    if (ch === '(') {
+      depth++
+    }
+    else if (ch === ')') {
+      depth--
+    }
+    else if (depth === 0 && (ch === '*' || ch === '/' || ch === '+' || ch === '-')) {
+      const left = expr.slice(start, i).trim()
+      if (left.length > 0) {
+        parts.push(left)
+        start = i + 1
+      }
+    }
+  }
+  if (parts.length > 0)
+    parts.push(expr.slice(start).trim())
+  return parts
+}
+
+const INTEGER_LITERAL = /^[+-]?\d+$/
+const DOUBLE_LITERAL = /^[+-]?\d+\.\d+$/
+const DOUBLE_COLUMN = /^double\d+$/i
+const INTEGER_COLUMN = /^_sample_interval$/i
+const INTEGER_CAST_CALL = /^to(?:U?Int(?:8|16|32|64)|UnixTimestamp)\s*\(/i
+const DOUBLE_CAST_CALL = /^toFloat(?:32|64)\s*\(/i
+const IF_CALL_PREFIX = /^if\s*\(/i
+
+function inferCallBranchType(expr: string): 'double' | 'integer' | 'other' {
+  const intCast = INTEGER_CAST_CALL.exec(expr)
+  if (intCast && callSpansWholeExpr(expr, intCast[0].length - 1))
+    return 'integer'
+  const doubleCast = DOUBLE_CAST_CALL.exec(expr)
+  if (doubleCast && callSpansWholeExpr(expr, doubleCast[0].length - 1))
+    return 'double'
+  const ifMatch = IF_CALL_PREFIX.exec(expr)
+  if (ifMatch && callSpansWholeExpr(expr, ifMatch[0].length - 1)) {
+    const args = extractParenArgs(expr, ifMatch[0].length - 1)
+    if (args.length === 3) {
+      const left = inferNumericIfBranchType(args[1]!)
+      const right = inferNumericIfBranchType(args[2]!)
+      if (left === 'double' || right === 'double')
+        return 'double'
+      if (left === 'integer' && right === 'integer')
+        return 'integer'
+    }
+  }
+  return 'other'
+}
+
+function inferNumericIfBranchType(rawExpr: string): 'double' | 'integer' | 'other' {
+  const expr = stripOuterParens(rawExpr)
+  if (!expr)
+    return 'other'
+  if (INTEGER_LITERAL.test(expr) || INTEGER_COLUMN.test(expr))
+    return 'integer'
+  if (DOUBLE_LITERAL.test(expr) || DOUBLE_COLUMN.test(expr))
+    return 'double'
+  const parts = splitTopLevelArithmetic(expr)
+  if (parts.length > 1) {
+    const types = parts.map(inferNumericIfBranchType)
+    if (types.includes('double'))
+      return 'double'
+    return types.every(t => t === 'integer') ? 'integer' : 'other'
+  }
+  return inferCallBranchType(expr)
+}
+
+function hasDoubleIntegerIfMismatch(sql: string): boolean {
+  return collectIfCallArgs(sql).some((args) => {
+    if (args.length !== 3)
+      return false
+    const left = inferNumericIfBranchType(args[1]!)
+    const right = inferNumericIfBranchType(args[2]!)
+    return (left === 'double' && right === 'integer') || (left === 'integer' && right === 'double')
+  })
 }
 
 function hasConditionalAggIf(sql: string): boolean {
@@ -248,6 +310,11 @@ export const ANALYTICS_ENGINE_SQL_LINT_RULES: AnalyticsEngineSqlLintRule[] = [
     id: 'no-if-untyped-null',
     test: hasUntypedNullIfBranch,
     message: 'Analytics Engine SQL IF() branches must share a type; untyped NULL cannot pair with Double or DateTime',
+  },
+  {
+    id: 'no-if-double-integer-mismatch',
+    test: hasDoubleIntegerIfMismatch,
+    message: 'Analytics Engine SQL IF() branches must share a type; Double and Integer cannot be mixed (use 0.0 / 1.0 or an explicit integer cast)',
   },
   {
     id: 'no-conditional-agg-if',

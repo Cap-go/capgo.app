@@ -7,6 +7,7 @@ import { invokeCapgoApi } from '~/services/capgoApi'
 import { CHINA_API_HOST, getConsoleApiHost, isOnGlobalConsoleWebHost, shouldSuggestChinaConsole } from '~/services/consoleApiHost'
 import { createConsoleAuthClient, resolveConsoleApiBase } from '~/services/consoleAuth'
 import { createConsoleClient } from '~/services/consoleClient'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { sortCreditPricingSteps } from './creditPricing'
 
 export { CHINA_CONSOLE_URL, getConsoleApiHost } from '~/services/consoleApiHost'
@@ -63,7 +64,7 @@ export function getLocalConfig() {
   const stripeEnabledEnv = import.meta.env.VITE_STRIPE_ENABLED as string | undefined
   return {
     apiHost: getConsoleApiHost(),
-    host: import.meta.env.VITE_APP_URL as string,
+    host: getRuntimeConfig().appUrl as string,
     hostWeb: import.meta.env.LANDING_URL as string,
     stripeEnabled: stripeEnabledEnv === undefined ? true : stripeEnabledEnv !== 'false',
   } as CapgoConfig
@@ -531,8 +532,9 @@ export async function isPayingOrg(orgId: string): Promise<boolean> {
   return data ?? false
 }
 
-// regional_price_ids is server-only (checkout picks the price); its Json type also exceeds Vue's ref unwrapping depth.
-export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids'>
+// regional_price_ids and price_amounts are server-only (checkout picks the price, revenue tracking
+// reads the billed amounts); their Json type also exceeds Vue's ref unwrapping depth.
+export type Plan = Omit<Database['public']['Tables']['plans']['Row'], 'regional_price_ids' | 'price_amounts'>
 
 export async function getPlans(): Promise<Plan[]> {
   try {
@@ -571,9 +573,11 @@ export interface CreditCostCalculationRequest {
   bandwidth: number
   storage: number
   build_time?: number
+  /** Cloud terminal seconds. */
+  terminal_time?: number
   org_id?: string
   // Plan-included usage per metric; overage is priced from this point of the tier ladder.
-  included?: Partial<Record<'mau' | 'bandwidth' | 'storage' | 'build_time', number>>
+  included?: Partial<Record<'mau' | 'bandwidth' | 'storage' | 'build_time' | 'terminal_time', number>>
 }
 
 export interface CreditCostCalculationResponse {
@@ -584,6 +588,7 @@ export interface CreditCostCalculationResponse {
     bandwidth: number
     storage: number
     build_time: number
+    terminal_time: number
   }
 }
 
@@ -651,6 +656,7 @@ export async function calculateCreditCost(request: CreditCostCalculationRequest)
     body: {
       ...request,
       build_time: request.build_time ?? 0,
+      terminal_time: request.terminal_time ?? 0,
     },
   })
 
@@ -688,6 +694,15 @@ export async function getPlanUsagePercent(orgId?: string): Promise<PlanUsage> {
 
 const DEFAULT_PLAN_NAME = 'Solo'
 
+/** Cloud terminal seconds billed to the org between two times (ended sessions). */
+export async function getOrgTerminalTimeUnit(orgId: string, start: string, end: string): Promise<number> {
+  const { data, error } = await useConsole()
+    .rpc('get_org_terminal_time_unit', { p_org_id: orgId, p_start_date: start, p_end_date: end })
+  if (error)
+    throw new Error(error.message)
+  return Number(data ?? 0)
+}
+
 export async function getCurrentPlanNameOrg(orgId?: string): Promise<string> {
   if (!orgId)
     return DEFAULT_PLAN_NAME
@@ -700,14 +715,12 @@ export async function getCurrentPlanNameOrg(orgId?: string): Promise<string> {
   return data ?? DEFAULT_PLAN_NAME
 }
 
-export async function findBestPlan(stats: Database['public']['Functions']['find_best_plan_v3']['Args']): Promise<string> {
-  // console.log('findBestPlan', stats)
-  // const storage = bytesToGb(stats.storage)
-  // const bandwidth = bytesToGb(stats.bandwidth)
+/** Smallest plan that fits MAU and storage. Bandwidth is unlimited on every plan, so it never counts. */
+export async function findBestPlan(stats: Pick<Database['public']['Functions']['find_best_plan_v3']['Args'], 'mau' | 'storage'>): Promise<string> {
   const { data, error } = await useConsole()
     .rpc('find_best_plan_v3', {
       mau: stats.mau ?? 0,
-      bandwidth: stats.bandwidth,
+      bandwidth: 0,
       storage: stats.storage,
     })
     .single()

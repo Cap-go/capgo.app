@@ -1,0 +1,10 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>You started Capgo Build but stopped before your first native build finished.</p>
+<p>Without it, native work stays on your side:</p>
+<ul><li><strong>Mac and Xcode:</strong> every iOS build needs a machine you maintain.</li><li><strong>Android SDKs:</strong> local versions drift and CI breaks.</li><li><strong>Signing:</strong> certificates, profiles and keystores, where one wrong step fails the build.</li><li><strong>Store releases:</strong> every plugin, permission, icon or binary change waits on your laptop.</li></ul>
+<p>With Capgo Build, you run iOS and Android builds in the cloud from your terminal, with live logs. After a one-time credentials setup, signing is handled, and you can push to TestFlight or Google Play when you need a store binary.</p>
+<p>Live updates cover JS, CSS and HTML. Capgo Build covers the native side.</p>
+<p>To pick it back up, run:</p>
+<p><code>npx @capgo/cli@latest build init</code></p>
+<p><a href="https://capgo.app/docs/cli/cloud-build/getting-started/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Read the Capgo Build guide</a></p>
+<p>Or watch the <a href="https://youtu.be/M_gXaLB-Muc">full native build walkthrough</a>. If credentials or signing stopped you, reply to this email and I will help.</p>

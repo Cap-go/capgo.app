@@ -5,17 +5,22 @@ import type { PgClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { sql } from 'drizzle-orm'
 import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
 import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
-import { schema } from '../../utils/postgres_schema.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
 import { validateExpirationAgainstOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import {
+  deleteApikeyRoleBindings,
+  getOwnedApikeyPublic,
+  regenerateHashedApikeyForUser,
+  regeneratePlainApikey,
+  updateOwnedApikeyFields,
+} from '../app_queries.generated.ts'
 import { apiKeyBindingsAllowOrgCreate, assertApiKeyCanKeepOrgCreateGrant, parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
 import { apiKeyManagerPrincipal, assertApiKeyManagerCanAssignBindings, assertApiKeyManagerCanRotateTarget, ensureApiKeyCanManageTargetOrgIds, ensureApiKeyManagementAllowed, getApiKeyBindingOrgIds, isValidApiKeyIdFormat, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings, selectOwnedApiKeyByIdentifier } from './scope.ts'
 
@@ -62,19 +67,6 @@ function parseBindingsForUpdate(body: ApiKeyPut, requestId: string): BindingInpu
   return sanitizeClientBindings(body.bindings)
 }
 
-function toDrizzleApiKeyUpdate(updateData: ApiKeyUpdateData): Partial<typeof schema.apikeys.$inferInsert> {
-  const drizzleUpdate: Partial<typeof schema.apikeys.$inferInsert> = {}
-
-  if (updateData.name !== undefined) {
-    drizzleUpdate.name = updateData.name
-  }
-  if (updateData.expires_at !== undefined) {
-    drizzleUpdate.expires_at = updateData.expires_at === null ? null : new Date(updateData.expires_at)
-  }
-
-  return drizzleUpdate
-}
-
 /**
  * 403 on the first org (in input order) where the caller lacks
  * org.update_user_roles. All orgs are checked with one batched statement.
@@ -82,11 +74,11 @@ function toDrizzleApiKeyUpdate(updateData: ApiKeyUpdateData): Partial<typeof sch
 async function assertCanUpdateUserRolesInOrgs(
   c: Context<MiddlewareKeyVariables>,
   orgIds: string[],
-  pg?: { drizzle: ReturnType<typeof getDrizzleClient>, userId: string },
+  pg?: { pgSession: ReturnType<typeof getPgExecutor>, userId: string },
 ) {
   const checks = orgIds.map(orgId => ({ permission: 'org.update_user_roles' as const, scope: { orgId } }))
   const allowed = pg
-    ? await checkPermissionsBatchPg(c, checks, pg.drizzle, pg.userId)
+    ? await checkPermissionsBatchPg(c, checks, pg.pgSession, pg.userId)
     : await checkPermissionsBatch(c, checks)
   const deniedOrgId = orgIds.find((_orgId, idx) => !allowed[idx])
   if (deniedOrgId !== undefined) {
@@ -122,35 +114,35 @@ async function replaceApiKeyBindings(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
     if (globalPermissions !== undefined) {
       validateApiKeyGlobalPermissionsForBindings(globalPermissions, bindings, c.get('requestId'))
     }
 
-    await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as ReturnType<typeof getDrizzleClient>
-      await lockRbacOrgs(txDrizzle, affectedOrgIds)
+    await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacOrgs(txPgSession, affectedOrgIds)
 
-      await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { drizzle: txDrizzle, userId: auth.userId })
+      await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
       if (updateData && Object.keys(updateData).length > 0) {
-        const result = await tx
-          .update(schema.apikeys)
-          .set(toDrizzleApiKeyUpdate(updateData))
-          .where(sql`${schema.apikeys.id} = ${apikey.id} AND ${schema.apikeys.user_id} = ${auth.userId}::uuid`)
-          .returning({ id: schema.apikeys.id })
+        const updated = await updateOwnedApikeyFields.run(tx, {
+          name: updateData.name ?? null,
+          updateExpiresAt: updateData.expires_at !== undefined,
+          expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
+          apikeyId: apikey.id,
+          userId: auth.userId,
+        })
 
-        if (result.length === 0) {
+        if (!updated) {
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
         }
       }
 
-      await tx
-        .delete(schema.role_bindings)
-        .where(sql`${schema.role_bindings.principal_type} = public.rbac_principal_apikey() AND ${schema.role_bindings.principal_id} = ${apikey.rbac_id}::uuid`)
+      await deleteApikeyRoleBindings.run(tx, { apikeyRbacId: apikey.rbac_id })
 
       // Resolve every role once for the whole binding set.
       const batchCache = createRoleBindingBatchCache()
-      await prefetchRolesForBindings(txDrizzle, batchCache, bindings.map(binding => binding.role_name))
+      await prefetchRolesForBindings(txPgSession, batchCache, bindings.map(binding => binding.role_name))
 
       for (const binding of bindings) {
         const bindingParams: CreateBindingParams = {
@@ -165,7 +157,7 @@ async function replaceApiKeyBindings(
         }
 
         const result = await createRoleBindingForPrincipal(
-          txDrizzle,
+          txPgSession,
           bindingParams,
           auth.userId,
           'jwt',
@@ -240,21 +232,23 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
 
-    await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as ReturnType<typeof getDrizzleClient>
-      await lockRbacOrgs(txDrizzle, currentBindingOrgIds)
+    await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacOrgs(txPgSession, currentBindingOrgIds)
 
-      await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { drizzle: txDrizzle, userId: auth.userId })
+      await assertCanUpdateUserRolesInOrgs(c, currentBindingOrgIds, { pgSession: txPgSession, userId: auth.userId })
       if (updateData && Object.keys(updateData).length > 0) {
-        const result = await tx
-          .update(schema.apikeys)
-          .set(toDrizzleApiKeyUpdate(updateData))
-          .where(sql`${schema.apikeys.id} = ${apikey.id} AND ${schema.apikeys.user_id} = ${auth.userId}::uuid`)
-          .returning({ id: schema.apikeys.id })
+        const updated = await updateOwnedApikeyFields.run(tx, {
+          name: updateData.name ?? null,
+          updateExpiresAt: updateData.expires_at !== undefined,
+          expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
+          apikeyId: apikey.id,
+          userId: auth.userId,
+        })
 
-        if (result.length === 0) {
+        if (!updated) {
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
         }
       }
@@ -289,16 +283,13 @@ async function replaceApiKeyGlobalPermissionsForExistingBindings(
   }
 }
 
-const PUBLIC_SELECT_SQL = APIKEY_PUBLIC_COLUMNS.split(', ').map(column => `"${column}"`).join(', ')
+export const PUBLIC_SELECT_SQL = APIKEY_PUBLIC_COLUMNS.split(', ').map(column => `"${column}"`).join(', ')
 
 async function selectPublicApiKey(c: Context<MiddlewareKeyVariables>, principal: RlsPrincipal, apikeyId: number, userId: string): Promise<{ data: ApiKeyPublicSelectRow | null, error: unknown }> {
   try {
-    const data = await withRlsContext(c, principal, client => queryJsonOne<ApiKeyPublicSelectRow>(
-      client,
-      `SELECT ${PUBLIC_SELECT_SQL} FROM public.apikeys WHERE id = $1 AND user_id = $2::uuid`,
-      [apikeyId, userId],
-    ))
-    return { data, error: null }
+    const row = await withRlsContext(c, principal, client =>
+      getOwnedApikeyPublic.run(client, { apikeyId, userId }))
+    return { data: row ? { ...row, id: Number(row.id) } : null, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -316,7 +307,7 @@ async function runServiceQuery<T>(c: Context<MiddlewareKeyVariables>, run: (pgCl
   }
   finally {
     if (pgClient)
-      closeClient(c, pgClient)
+      await closeClient(c, pgClient)
   }
 }
 
@@ -336,11 +327,14 @@ function updateOwnedApiKey<T>(
 }
 
 function regenerateHashedApiKey(c: Context<MiddlewareKeyVariables>, apikeyId: number, userId: string) {
-  return runServiceQuery<ApiKeyRow>(c, pgClient => queryJsonOne<ApiKeyRow>(
-    pgClient,
-    'SELECT r.* FROM public.regenerate_hashed_apikey_for_user(p_apikey_id => $1, p_user_id => $2::uuid) AS r',
-    [apikeyId, userId],
-  ))
+  // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
+  // from its query cache without running it, returning an earlier key.
+  return runServiceQuery<ApiKeyRow>(c, pgClient => withPgTransaction(pgClient, async (tx) => {
+    const row = await regenerateHashedApikeyForUser.run(tx, { apikeyId, userId })
+    if (row.id === null)
+      return null
+    return { ...row, id: Number(row.id) } as ApiKeyRow
+  }))
 }
 
 async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
@@ -374,26 +368,32 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   // Validate expiration date format (throws if invalid)
   validateExpirationDate(expires_at)
 
-  // Build update data from only explicitly-provided fields.
-  // Note: empty arrays are meaningful and should clear the list.
-  const updateData: ApiKeyUpdateData = {}
-  if (name !== undefined) {
-    updateData.name = name
-  }
-  // Handle expires_at: null means remove expiration, undefined means don't update.
-  if (expires_at !== undefined) {
-    updateData.expires_at = expires_at
-  }
-
-  const hasUpdates = Object.keys(updateData).length > 0
-
   if (name !== undefined && typeof name !== 'string') {
     throw simpleError('name_must_be_a_string', 'Name must be a string', { requestId })
+  }
+
+  const trimmedName = name?.trim()
+  if (name !== undefined && !trimmedName) {
+    throw simpleError('name_is_required', 'Name is required', { requestId })
   }
 
   if (regenerate !== undefined && typeof regenerate !== 'boolean') {
     throw simpleError('regenerate_must_be_boolean', 'regenerate must be a boolean', { requestId })
   }
+
+  // Build update data from only explicitly-provided fields.
+  // Note: empty arrays are meaningful and should clear the list.
+  const updateData: ApiKeyUpdateData = {}
+  if (trimmedName !== undefined) {
+    updateData.name = trimmedName
+  }
+  // Handle expires_at: null means remove expiration, undefined means don't update.
+  // Normalize non-null dates to ISO-8601 UTC for Reylo's strict timestamptz parameter check.
+  if (expires_at !== undefined) {
+    updateData.expires_at = expires_at === null ? null : new Date(expires_at).toISOString()
+  }
+
+  const hasUpdates = Object.keys(updateData).length > 0
 
   if (!hasUpdates && !regenerate && !hasBindingUpdates && !hasGlobalPermissionUpdates) {
     throw simpleError('no_valid_fields_provided_for_update', 'No valid fields provided for update. Provide name, expires_at, bindings, global_permissions, or regenerate.', { requestId })
@@ -484,11 +484,10 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
 
     // Under PostgREST a placeholder key made `apikeys_force_server_key()` generate the new
     // key, but that trigger skips the postgres session user, so generate it the same way here.
-    const { data: updatedData, error: updateError } = await runServiceQuery<ApiKeyRow>(c, pgClient => queryJsonOne<ApiKeyRow>(
-      pgClient,
-      'UPDATE public.apikeys SET key = pg_catalog.gen_random_uuid()::text, key_hash = NULL WHERE id = $1 AND user_id = $2::uuid RETURNING *',
-      [existingApikey.id, auth.userId],
-    ))
+    const { data: updatedData, error: updateError } = await runServiceQuery<ApiKeyRow>(c, async (pgClient) => {
+      const row = await regeneratePlainApikey.run(pgClient, { apikeyId: existingApikey.id, userId: auth.userId })
+      return row ? ({ ...row, id: Number(row.id) } as ApiKeyRow) : null
+    })
 
     if (updateError || !updatedData) {
       throw quickError(500, 'failed_to_update_apikey', 'Failed to regenerate API key', { requestId, supabaseError: updateError })

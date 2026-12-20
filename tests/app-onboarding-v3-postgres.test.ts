@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { persistAppOnboarding } from '../supabase/functions/_backend/public/app/put.ts'
 import { lockAppOnboardingForWrite } from '../supabase/functions/_backend/utils/appOnboardingWriteLock.ts'
-import { getDrizzleClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { executeSQL, getPostgresClient, POSTGRES_URL } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())
@@ -37,17 +37,17 @@ describe('v3 checklist SQL security and bounded lookups', () => {
         return (originalQuery as any)(...args)
       }) as any)
       restoreQuery = () => querySpy.mockRestore()
-      await expect(persistAppOnboarding(context, appId, patch, apikey, client, false, { name: 'After' })).rejects.toMatchObject({ cause: { message: 'Injected progress merge failure' } })
+      await expect(persistAppOnboarding(context, appId, patch, apikey, client, false, { name: 'After' })).rejects.toMatchObject({ message: 'Injected progress merge failure' })
       expect(injected).toBe(true)
       restoreQuery()
       expect((await client.query('SELECT name, onboarding FROM public.apps WHERE app_id = $1', [appId])).rows[0]).toEqual(before)
 
-      // Settings beside an onboarding patch go through Drizzle, which drops columns missing from its schema.
+      // Settings and onboarding must persist atomically, including optional app columns.
       const settings = { name: 'After', allow_preview: true, default_upload_channel: 'beta', bundle_incompatible_alert: 'all' as const }
       const result = await persistAppOnboarding(context, appId, patch, apikey, client, false, settings)
       expect(result?.app.name).toBe('After')
       // New apps use the OTA v4 checklist, which nests steps under steps.ota.
-      expect((result?.app.onboarding as any).setup.steps.ota.add_code.status).toBe('done')
+      expect(result?.app.onboarding).toHaveProperty('setup.steps.ota.add_code.status', 'done')
       const committed = (await client.query('SELECT name, onboarding, allow_preview, default_upload_channel, bundle_incompatible_alert FROM public.apps WHERE app_id = $1', [appId])).rows[0]
       expect(committed.name).toBe('After')
       expect(committed.allow_preview).toBe(true)
@@ -94,7 +94,7 @@ describe('v3 checklist SQL security and bounded lookups', () => {
       await writer.query('BEGIN')
       const pid = (await writer.query('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0].pid
       pendingWrite = (async () => {
-        expect(await lockAppOnboardingForWrite(getDrizzleClient(writer, { logger: false }), appId)).toMatchObject({ owner_org: orgId })
+        expect(await lockAppOnboardingForWrite(getPgExecutor(writer, { logger: false }), appId)).toMatchObject({ owner_org: orgId })
         return (await writer.query(permissionQuery, [userId, orgId])).rows[0].allowed as boolean
       })()
       await expect.poll(async () => (await revoker.query('SELECT wait_event FROM pg_catalog.pg_stat_activity WHERE pid = $1', [pid])).rows[0]?.wait_event).toBe('advisory')

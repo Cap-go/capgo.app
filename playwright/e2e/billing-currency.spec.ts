@@ -28,17 +28,19 @@ test('credits display the billing currency and block purchases when pricing is u
   await page.route('**/private/credits/auto-top-up', route => route.fulfill(json({ enabled: false, threshold: 10, monthlyLimit: 0, monthlyTotal: 0, hasPaymentMethod: true })))
   await page.goto('/settings/organization/credits')
   await expect(page.getByText('Billed in EUR', { exact: false })).toBeVisible()
+  await page.locator('[data-test="credits-add-button"]').click()
   await expect(page.getByText('Subtotal: €92.00.', { exact: false })).toBeVisible()
   await expect(page.locator('[data-test="credits-top-up-submit"]')).toBeEnabled()
   if (process.env.CAPGO_PR_SCREENSHOTS) {
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/credits-eur.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/credits-eur.png' })
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/credits-mobile.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/credits-mobile.png' })
   }
   unavailable = true
   await page.reload()
   await expect(page.getByText('Could not load prices in your billing currency.', { exact: false })).toBeVisible()
+  await page.locator('[data-test="credits-add-button"]').click()
   await expect(page.locator('[data-test="credits-top-up-submit"]')).toBeDisabled()
 })
 
@@ -62,7 +64,7 @@ test('offers USD after the yearly currency limit and requires reviewing prices b
   await expect(alert).toContainText('Switch to USD')
   if (process.env.CAPGO_PR_SCREENSHOTS) {
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/checkout-limit.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/checkout-limit.png' })
   }
   await alert.getByRole('button', { name: 'Show prices in USD' }).click()
   await expect(page.locator('[data-test="plans-currency-select"]')).toHaveValue('usd')
@@ -84,7 +86,7 @@ test('changes currency immediately without a subscription', async ({ page }) => 
   await expect(dialog).toContainText('No payment is taken now')
   await expect(dialog.getByRole('button', { name: 'Save currency' })).toBeEnabled()
   if (process.env.CAPGO_PR_SCREENSHOTS)
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/change-currency.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/change-currency.png' })
   await dialog.getByRole('button', { name: 'Save currency' }).click()
   await expect(dialog).not.toBeVisible()
   await expect(page.locator('[data-test="billing-currency"]')).toContainText('USD')
@@ -107,7 +109,7 @@ test('confirms the automatic currency replacement and renewal price', async ({ p
   await dialog.getByRole('checkbox').check()
   await expect(submit).toBeEnabled()
   if (process.env.CAPGO_PR_SCREENSHOTS)
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/change-subscription-currency.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/change-subscription-currency.png' })
   await submit.click()
   await expect(dialog).not.toBeVisible()
   await expect(page.locator('[data-test="billing-currency-pending"]')).toContainText('USD')
@@ -116,7 +118,7 @@ test('confirms the automatic currency replacement and renewal price', async ({ p
   await expect(page.locator('[data-test="billing-subscription"]')).toContainText('Automatically renews in USD')
   await expect(page.locator('[data-test="billing-currency-pending"]')).toContainText('No restart is needed')
   if (process.env.CAPGO_PR_SCREENSHOTS)
-    await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/pending-currency.png' })
+    await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/pending-currency.png' })
 })
 
 test('retains the current currency and offers a retry after a failed change', async ({ page }) => {
@@ -137,7 +139,7 @@ for (const scenario of ['trial', 'Solo']) {
     const note = page.getByRole('dialog').locator('[data-test="billing-currency-regional-note"]')
     await expect(note).toContainText('credit card issued in the same eligible country as your billing address')
     if (process.env.CAPGO_PR_SCREENSHOTS && scenario === 'trial')
-      await page.screenshot({ animations: 'disabled', path: 'docs/pr-screenshots/billing-currency/currency-trial-discount.png' })
+      await page.screenshot({ animations: 'disabled', path: '.context/pr-screenshots/billing-currency/currency-trial-discount.png' })
   })
 }
 
@@ -159,5 +161,6 @@ test('can disable automatic top-up even when the credit quote is unavailable', a
   await toggle.uncheck()
   await expect(toggle).not.toBeChecked()
   await expect.poll(() => saved).toMatchObject({ enabled: false, threshold: 10, monthlyLimit: 100 })
+  await page.locator('[data-test="credits-add-button"]').click()
   await expect(page.locator('[data-test="credits-top-up-submit"]')).toBeDisabled()
 })

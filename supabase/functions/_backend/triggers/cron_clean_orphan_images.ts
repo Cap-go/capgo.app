@@ -7,6 +7,11 @@ import { BRES, middlewareAPISecret } from '../utils/hono.ts'
 import { listImageFolder, removeImageFolder, removeImages } from '../utils/image_storage.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
+import {
+  listExistingAppsByIds,
+  listExistingOrgsLogoByIds,
+  listExistingUsersImageUrlByIds,
+} from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -104,11 +109,10 @@ interface CleanupStats {
   orgFoldersProcessed: number
 }
 
-async function fetchExisting<Row extends Record<string, unknown>>(pg: PgClient, ids: string[], queryText: string) {
+async function fetchExistingChunked<Row>(ids: string[], runChunk: (idsChunk: string[]) => Promise<Row[]>) {
   const rows: Row[] = []
   for (const idsChunk of chunk(ids, LOOKUP_CHUNK_SIZE)) {
-    const result = await pg.query<Row>(queryText, [idsChunk])
-    rows.push(...result.rows)
+    rows.push(...await runChunk(idsChunk))
   }
   return rows
 }
@@ -208,7 +212,7 @@ async function cleanOrgFolder(
     if (appIds.length === 0)
       return
 
-    const existingApps = await fetchExisting<{ app_id: string }>(pg, appIds, 'SELECT app_id FROM public.apps WHERE app_id = ANY($1::varchar[])')
+    const existingApps = await fetchExistingChunked(appIds, idsChunk => listExistingAppsByIds.run(pg, { appIds: idsChunk }))
     const existingAppIds = new Set(existingApps.map(row => row.app_id))
 
     const orphanedAppIds = appIds.filter(appId => !existingAppIds.has(appId))
@@ -242,7 +246,7 @@ async function cleanUserImages(c: Context<MiddlewareKeyVariables>, pg: PgClient,
   if (userIds.length === 0)
     return
 
-  const users = await fetchExisting<{ id: string, image_url: string | null }>(pg, userIds, 'SELECT id, image_url FROM public.users WHERE id = ANY($1::uuid[])')
+  const users = await fetchExistingChunked(userIds, idsChunk => listExistingUsersImageUrlByIds.run(pg, { userIds: idsChunk }))
   const usersById = new Map(users.map(user => [user.id, user]))
 
   stats.userFoldersProcessed = await runWithDeadline(
@@ -260,7 +264,7 @@ async function cleanOrgImages(c: Context<MiddlewareKeyVariables>, pg: PgClient, 
   if (orgIds.length === 0)
     return
 
-  const orgs = await fetchExisting<{ id: string, logo: string | null }>(pg, orgIds, 'SELECT id, logo FROM public.orgs WHERE id = ANY($1::uuid[])')
+  const orgs = await fetchExistingChunked(orgIds, idsChunk => listExistingOrgsLogoByIds.run(pg, { orgIds: idsChunk }))
   const orgsById = new Map(orgs.map(org => [org.id, org]))
 
   stats.orgFoldersProcessed = await runWithDeadline(

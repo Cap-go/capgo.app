@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { builderPayloadTestUtils } from '../supabase/functions/_backend/public/build/request.ts'
+import { BUILD_ZIP_MIN_CLI_VERSION, builderPayloadTestUtils } from '../supabase/functions/_backend/public/build/request.ts'
 
-const { buildBuilderPayload, normalizeIosDependencyManager, parseMachineVersionUnavailable } = builderPayloadTestUtils
+const { buildBuilderPayload, normalizeIosDependencyManager, parseBuilderRejection, parseMachineVersionUnavailable } = builderPayloadTestUtils
 
 const baseInput = {
   orgId: 'org-123',
@@ -175,7 +175,32 @@ describe('builder payload shape', () => {
       buildOptions: { platform: 'ios', timeoutSeconds: 999999 },
     })
 
-    expect(payload.buildOptions).toEqual({ platform: 'ios' })
+    expect(payload.buildOptions).toEqual({ platform: 'ios', cliVersion: BUILD_ZIP_MIN_CLI_VERSION })
+  })
+
+  // Hosted MCP / API builds upload a `build zip` archive and send build_options without cliVersion,
+  // which the builder requires: it rejected every such build with 400 "invalid payload".
+  it.concurrent('fills cliVersion for build_options from build zip (hosted MCP), keeps the CLI value', () => {
+    const mcp = buildBuilderPayload({
+      ...baseInput,
+      buildOptions: { platform: 'ios', buildMode: 'release', iosSourceDir: 'ios', submitToStoreReview: true },
+    })
+    expect(mcp.buildOptions.cliVersion).toBe('8.97.3')
+    expect(buildBuilderPayload({ ...baseInput, buildOptions: { platform: 'ios', cliVersion: ' ' } }).buildOptions.cliVersion).toBe('8.97.3')
+    expect(buildBuilderPayload({ ...baseInput, buildOptions: { platform: 'ios', cliVersion: '8.122.1' } }).buildOptions.cliVersion).toBe('8.122.1')
+  })
+
+  it.concurrent('reports a builder 4xx as a rejected request with its reason, not as an outage', () => {
+    expect(parseBuilderRejection(400, JSON.stringify({ error: 'invalid payload', detail: 'buildOptions.cliVersion: Required' }))).toEqual({
+      status: 400,
+      message: 'Capgo Build rejected this build request: invalid payload: buildOptions.cliVersion: Required',
+    })
+    expect(parseBuilderRejection(409, JSON.stringify({ error: 'duplicate job' }))).toEqual({ status: 409, message: 'Capgo Build rejected this build request: duplicate job' })
+    expect(parseBuilderRejection(418, 'not json')).toEqual({ status: 400, message: 'Capgo Build rejected this build request (HTTP 418)' })
+    expect(parseBuilderRejection(400, JSON.stringify({ error: 'x'.repeat(2000) }))!.message.length).toBeLessThan(1100)
+    // Our own builder URL or key being wrong, or a builder outage, stays "unavailable".
+    for (const status of [401, 403, 404, 500, 502, 200])
+      expect(parseBuilderRejection(status, JSON.stringify({ error: 'nope' }))).toBeNull()
   })
 
   it.concurrent('passes through buildOptions and buildCredentials contents unchanged', () => {

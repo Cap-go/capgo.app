@@ -10,8 +10,44 @@ import { setSnippetIpLimitHeader } from './snippetEdgeAnswer.ts'
 const UPDATE_ENUMERATION_SLOT_PATH = '/rate-limit/update-enumeration/slot'
 const UPDATE_ENUMERATION_LIMIT_PATH = '/rate-limit/update-enumeration/limited'
 const UPDATE_ENUMERATION_TTL_SECONDS = 60 * 15
+const UPDATE_ENUMERATION_SLOT_MEMORY_TTL_MS = 10 * 60 * 1000
+const UPDATE_ENUMERATION_SLOT_MEMORY_MAX_ENTRIES = 20_000
 const DEFAULT_UPDATE_ENUMERATION_MISS_LIMIT = 5
 const UPDATE_ENUMERATION_SLOT_MULTIPLIER = 4
+
+// Bounded in-isolate LRU of `(cacheHost, ip, slot)` keys already written to
+// Cache API and confirmed non-limited. Repeat misses from a legitimate on-prem
+// app behind the same IP skip the 20-way slot fan-out while still checking the
+// IP-wide limit marker first so cross-isolate bans apply immediately.
+const seenMissSlots = new Map<string, number>()
+
+function hasFreshSeenMissSlot(slotUrl: string, nowMs: number): boolean {
+  const expiresAt = seenMissSlots.get(slotUrl)
+  if (expiresAt === undefined)
+    return false
+  if (expiresAt <= nowMs) {
+    seenMissSlots.delete(slotUrl)
+    return false
+  }
+  seenMissSlots.delete(slotUrl)
+  seenMissSlots.set(slotUrl, expiresAt)
+  return true
+}
+
+function rememberSeenMissSlot(slotUrl: string, nowMs: number): void {
+  if (seenMissSlots.has(slotUrl))
+    seenMissSlots.delete(slotUrl)
+  seenMissSlots.set(slotUrl, nowMs + UPDATE_ENUMERATION_SLOT_MEMORY_TTL_MS)
+  if (seenMissSlots.size > UPDATE_ENUMERATION_SLOT_MEMORY_MAX_ENTRIES) {
+    const oldest = seenMissSlots.keys().next().value
+    if (oldest !== undefined)
+      seenMissSlots.delete(oldest)
+  }
+}
+
+export function resetUpdateEnumerationMemoryForTests(): void {
+  seenMissSlots.clear()
+}
 
 interface UpdateEnumerationSlotData {
   resetAt: number
@@ -179,8 +215,14 @@ export async function recordUpdateEnumerationMiss(c: Context, appId: string): Pr
     // Slot markers are idempotent writes. Concurrent misses cannot overwrite a
     // shared counter, and the keyed hash prevents useful precomputed slot collisions.
     const slotRequest = buildUpdateEnumerationSlotRequest(cacheEntry.helper, cacheEntry.ip, slot)
+    const nowMs = Date.now()
+    if (hasFreshSeenMissSlot(slotRequest.url, nowMs))
+      return { limited: false }
+
     await cacheEntry.helper.putJson(slotRequest, { resetAt }, UPDATE_ENUMERATION_TTL_SECONDS)
     missState = await countOccupiedMissSlots(c, cacheEntry.helper, cacheEntry.ip, slotCount)
+    if (missState.count < limit)
+      rememberSeenMissSlot(slotRequest.url, nowMs)
   }
   catch (error) {
     cloudlog({

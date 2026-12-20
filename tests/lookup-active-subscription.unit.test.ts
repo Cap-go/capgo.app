@@ -1,15 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // Answers the stripe_info lookup from a supabase-js style `{ data, error }` result.
 function mockStripeInfo(result: { data: unknown, error: unknown }) {
-  return (async (_c: unknown, _principal: unknown, run: (client: any) => Promise<unknown>) => run({
-    query: async (text: string) => {
-      expect(text).toContain('FROM public.stripe_info')
-      if (result.error)
-        throw result.error
-      return { rows: result.data ? [result.data] : [] }
-    },
-  })) as any
+  return (async (_c: unknown, _principal: unknown, run: (client: any) => Promise<unknown>) => run(mockPgClient(async (text: string) => {
+    expect(text).toContain('FROM public.stripe_info')
+    if (result.error)
+      throw result.error
+    return { rows: result.data ? [result.data as Record<string, unknown>] : [] }
+  }))) as any
 }
 
 describe('lookupActiveSubscriptionId', () => {

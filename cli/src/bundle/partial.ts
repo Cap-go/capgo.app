@@ -2,21 +2,23 @@ import type { manifestType } from '../utils'
 import type { OptionsUpload } from './upload_interface'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { createReadStream, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { platform as osPlatform } from 'node:os'
-import { join, posix, win32 } from 'node:path'
-import { buffer as readBuffer } from 'node:stream/consumers'
-import { createBrotliCompress } from 'node:zlib'
+import { extname, join, posix, win32 } from 'node:path'
+import { promisify } from 'node:util'
+import { brotliCompress, constants as zlibConstants } from 'node:zlib'
 import { parse } from '@std/semver'
 // @ts-expect-error - No type definitions available for micromatch
 import * as micromatch from 'micromatch'
 import * as tus from 'tus-js-client'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
-import { encryptChecksum, encryptChecksumV3, encryptSource } from '../api/crypto'
+import { encryptSource } from '../api/crypto'
+import { createRsaV4Signer, signChecksumsBatch } from '../api/rsa-pool'
 import { CliUserError } from '../shared/cli-user-error'
 import { isTransientNetworkError } from '../shared/network-error'
 import { defaultCpuConcurrency, runWorkerPool } from '../shared/worker-pool'
 import { appAddHintMessage, BROTLI_MIN_UPDATER_VERSION_V5, BROTLI_MIN_UPDATER_VERSION_V6, BROTLI_MIN_UPDATER_VERSION_V7, deltaManifestTooLargeMessage, findProjectRoot, formatVerboseError, generateManifest, getContentType, getInstalledVersion, isAppNotFoundError, isDeprecatedPluginVersion, MAX_MANIFEST_ENTRIES, TUS_UPLOAD_RETRY_DELAYS } from '../utils'
+import type { ChecksumSignatureFormat } from './checksum-signature'
 import type { ManifestUploadRequestEntry, ResolvedManifestUpload, ResolvedManifestUploadEntry } from './manifest-upload'
 import type { ManifestPayloadCache } from './manifest-payload-cache'
 import { getUploadReporter } from './reporter'
@@ -140,9 +142,65 @@ export async function fileExistsAtUploadTarget(existenceCheckUrlPrefix: string, 
   return { exists: false }
 }
 
+const brotliCompressAsync = promisify(brotliCompress)
+
 // Minimum size for Brotli compression according to RFC
 // Files smaller than this won't be compressed with Brotli
 const BROTLI_MIN_SIZE = 8192
+
+/**
+ * Brotli quality 6 trades a modest compressed-size increase (~7-10% on JS/CSS/WASM
+ * vs libbrotli's default quality 11) for ~50x-140x faster delta upload compression.
+ */
+export const DELTA_BROTLI_QUALITY = 6
+
+/**
+ * Extensions whose formats are already strongly compressed, so running Brotli
+ * wastes CPU and rarely meets the size-savings threshold. Compressible binaries
+ * and media (.wasm, .svg, .ttf, .otf, .bmp, .wav, .png, .webp) are intentionally
+ * excluded so flat/UI PNG/WebP and vector/uncompressed assets still benefit.
+ */
+export const PRECOMPRESSED_BROTLI_EXTENSIONS = new Set([
+  // Images (PNG/WebP intentionally omitted — UI PNG/WebP assets still shrink meaningfully under Brotli)
+  '.jpg',
+  '.jpeg',
+  '.avif',
+  '.gif',
+  // Fonts (WOFF2 is already Brotli-compressed)
+  '.woff2',
+  // Video
+  '.mp4',
+  '.m4v',
+  '.webm',
+  '.mov',
+  // Audio
+  '.mp3',
+  '.aac',
+  '.ogg',
+  '.m4a',
+  '.flac',
+  // Already-compressed archives and streams
+  '.zip',
+  '.gz',
+  '.tgz',
+  '.br',
+  '.bz2',
+  '.xz',
+  '.7z',
+  '.rar',
+])
+
+export type BrotliExcludeMatcher = (filePath: string) => boolean
+type BrotliCompressBuffer = (buffer: Buffer, fileSize: number) => Promise<Buffer>
+
+async function compressBufferWithBrotli(buffer: Buffer, fileSize: number): Promise<Buffer> {
+  return brotliCompressAsync(buffer, {
+    params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: DELTA_BROTLI_QUALITY,
+      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: fileSize,
+    },
+  })
+}
 
 // Check if the updater version supports .br extension
 async function getUpdaterVersion(uploadOptions: OptionsUpload): Promise<{ version: string | null, supportsBrotliV2: boolean }> {
@@ -165,13 +223,42 @@ async function getUpdaterVersion(uploadOptions: OptionsUpload): Promise<{ versio
   return { version: `${coerced.major}.${coerced.minor}.${coerced.patch}`, supportsBrotliV2 }
 }
 
+/** Parse a comma-separated `noBrotliPatterns` string into trimmed, non-empty glob patterns. */
+export function parseNoBrotliPatterns(noBrotliPatterns?: string): string[] {
+  if (!noBrotliPatterns) {
+    return []
+  }
+
+  return noBrotliPatterns.split(',').map(p => p.trim()).filter(p => !!p)
+}
+
+/** Compile `noBrotliPatterns` once per batch into a reusable matcher function. */
+export function compileNoBrotliMatcher(noBrotliPatterns?: string | readonly string[]): BrotliExcludeMatcher | null {
+  const patterns = typeof noBrotliPatterns === 'string'
+    ? parseNoBrotliPatterns(noBrotliPatterns)
+    : noBrotliPatterns
+  if (!patterns || patterns.length === 0) {
+    return null
+  }
+
+  return micromatch.matcher([...patterns]) as BrotliExcludeMatcher
+}
+
 // Check if a file should be excluded from brotli compression
-function shouldExcludeFromBrotli(filePath: string, noBrotliPatterns?: string): boolean {
+export function shouldExcludeFromBrotli(
+  filePath: string,
+  noBrotliPatterns?: string | readonly string[] | BrotliExcludeMatcher,
+): boolean {
   if (!noBrotliPatterns) {
     return false
   }
+  if (typeof noBrotliPatterns === 'function') {
+    return noBrotliPatterns(filePath)
+  }
 
-  const patterns = noBrotliPatterns.split(',').map(p => p.trim()).filter(p => !!p)
+  const patterns = typeof noBrotliPatterns === 'string'
+    ? parseNoBrotliPatterns(noBrotliPatterns)
+    : noBrotliPatterns
   if (patterns.length === 0) {
     return false
   }
@@ -180,23 +267,18 @@ function shouldExcludeFromBrotli(filePath: string, noBrotliPatterns?: string): b
 }
 
 // Function to determine if a file should use Brotli compression (for version >= 7.0.37)
-async function shouldUseBrotli(
+export async function shouldUseBrotli(
   filePath: string,
   filePathUnix: string,
   options: OptionsUpload,
+  compiledNoBrotliPatterns?: string | readonly string[] | BrotliExcludeMatcher | null,
+  compressBuffer: BrotliCompressBuffer = compressBufferWithBrotli,
 ): Promise<{ buffer: Buffer, useBrotli: boolean }> {
-  const stats = statSync(filePath)
-  const fileSize = stats.size
-  const originalBuffer = await readBuffer(createReadStream(filePath))
+  const originalBuffer = await readFile(filePath)
+  const fileSize = originalBuffer.length
 
   if (fileSize === 0) {
     // Empty files - just return the original content (which is empty)
-    return { buffer: originalBuffer, useBrotli: false }
-  }
-
-  // Skip brotli if file matches exclusion patterns
-  if (shouldExcludeFromBrotli(filePathUnix, options.noBrotliPatterns)) {
-    // Don't compress excluded files - just return the original content
     return { buffer: originalBuffer, useBrotli: false }
   }
 
@@ -206,9 +288,23 @@ async function shouldUseBrotli(
     return { buffer: originalBuffer, useBrotli: false }
   }
 
+  // Skip brotli for already-compressed binary formats
+  if (PRECOMPRESSED_BROTLI_EXTENSIONS.has(extname(filePathUnix).toLowerCase())) {
+    return { buffer: originalBuffer, useBrotli: false }
+  }
+
+  // Skip brotli if file matches exclusion patterns
+  if (compiledNoBrotliPatterns !== null) {
+    const noBrotliPatterns = compiledNoBrotliPatterns ?? options.noBrotliPatterns
+    if (shouldExcludeFromBrotli(filePathUnix, noBrotliPatterns)) {
+      // Don't compress excluded files - just return the original content
+      return { buffer: originalBuffer, useBrotli: false }
+    }
+  }
+
   try {
     // Try Brotli compression
-    const compressedBuffer = await readBuffer(createReadStream(filePath).pipe(createBrotliCompress({})))
+    const compressedBuffer = await compressBuffer(originalBuffer, fileSize)
 
     // If compression isn't effective, don't use Brotli and don't compress
     if (compressedBuffer.length >= fileSize - 10) {
@@ -227,23 +323,28 @@ async function shouldUseBrotli(
 /**
  * Build the delta manifest (per-file sha256, optionally signed with the v2 key).
  * Local only: shared by the online delta upload and the offline `bundle zip --delta-pack`.
+ * V4 hashes also sign the encrypted bytes, so `prepareManifestUploadEntries` signs them once those bytes exist.
  */
 export async function generateDeltaManifest(
   path: string,
   encryptionMethod: 'none' | 'v2' | 'v1',
   finalKeyData: string,
-  supportsHexChecksum: boolean = false,
+  checksumSignature: boolean | ChecksumSignatureFormat = false,
 ): Promise<manifestType> {
+  const signatureFormat: ChecksumSignatureFormat = checksumSignature === true ? 'v3' : checksumSignature === false ? 'v2' : checksumSignature
   const spinner = getUploadReporter().spinner()
-  spinner.start(encryptionMethod !== 'v2' ? 'Generating the update manifest' : `Generating the update manifest with ${supportsHexChecksum ? 'V3' : 'V2'} encryption`)
+  spinner.start(encryptionMethod !== 'v2' ? 'Generating the update manifest' : `Generating the update manifest with ${signatureFormat.toUpperCase()} encryption`)
   const manifest = await generateManifest(path)
 
-  if (encryptionMethod === 'v2') {
-    for (const file of manifest) {
+  if (encryptionMethod === 'v2' && signatureFormat !== 'v4') {
+    const signedHashes = await signChecksumsBatch(
+      signatureFormat === 'v3' ? 'v3' : 'v2',
+      manifest.map(file => file.hash),
+      finalKeyData,
+    )
+    for (let i = 0; i < manifest.length; i++) {
       // Use V3 for new plugin versions, V2 for old versions
-      file.hash = supportsHexChecksum
-        ? encryptChecksumV3(file.hash, finalKeyData)
-        : encryptChecksum(file.hash, finalKeyData)
+      manifest[i]!.hash = signedHashes[i]!
     }
   }
 
@@ -262,7 +363,15 @@ function convertToUnixPath(windowsPath: string): string {
 export interface PartialEncryptionOptions {
   sessionKey: Buffer
   ivSessionKey: string
+  /**
+   * RSA private key for V4 file hashes (updater 9+ and 5.55.0+, 6.55.0+, 7.55.0+, 8.55.0+). When set, each manifest hash must still be the
+   * plain SHA-256 and is replaced by a signature over that digest and the SHA-256 of the uploaded bytes.
+   */
+  checksumV4PrivateKey?: string
 }
+
+/** Plain SHA-256 of manifest entries whose hash was replaced by a V4 signature, so a second preparation signs the same digest. */
+const v4PlainHashes = new WeakMap<manifestType[number], string>()
 
 interface PreparedPartialPayload {
   buffer: Buffer
@@ -304,12 +413,13 @@ async function preparePartialPayload(
   path: string,
   encryptionOptions: PartialEncryptionOptions | undefined,
   options: OptionsUpload,
+  compiledNoBrotliPatterns?: string | readonly string[] | BrotliExcludeMatcher | null,
 ): Promise<PreparedPartialPayload> {
   const finalFilePath = join(path, file.file)
   const filePathUnix = convertToUnixPath(file.file)
   const transformed = options.disableBrotli
-    ? { buffer: await readBuffer(createReadStream(finalFilePath)), useBrotli: false }
-    : await shouldUseBrotli(finalFilePath, filePathUnix, options)
+    ? { buffer: await readFile(finalFilePath), useBrotli: false }
+    : await shouldUseBrotli(finalFilePath, filePathUnix, options, compiledNoBrotliPatterns)
   const buffer = encryptionOptions
     ? encryptSource(transformed.buffer, encryptionOptions.sessionKey, encryptionOptions.ivSessionKey)
     : transformed.buffer
@@ -353,31 +463,46 @@ export async function prepareManifestUploadEntries(
     return emitChain
   }
 
-  return runWorkerPool(manifest.length, defaultCpuConcurrency(), async (id) => {
-    const file = manifest[id]!
-    const payload = await preparePartialPayload(file, path, encryptionOptions, options)
-    const entry: ManifestUploadRequestEntry = {
-      id,
-      file_name: payload.fileName,
-      compression: payload.compression,
-      file_hash: file.hash,
-      uploaded_bytes_sha256: payload.uploadedBytesSha256,
-      uploaded_bytes_size: payload.uploadedBytesSize,
-    }
-    if (payloadCache) {
-      await payloadCache.set(id, {
-        fileName: payload.fileName,
+  const noBrotliMatcher = options.disableBrotli ? null : compileNoBrotliMatcher(options.noBrotliPatterns)
+  const v4Signer = encryptionOptions?.checksumV4PrivateKey
+    ? createRsaV4Signer(encryptionOptions.checksumV4PrivateKey, manifest.length)
+    : undefined
+
+  try {
+    return await runWorkerPool(manifest.length, defaultCpuConcurrency(), async (id) => {
+      const file = manifest[id]!
+      const payload = await preparePartialPayload(file, path, encryptionOptions, options, noBrotliMatcher)
+      if (v4Signer) {
+        const plainHash = v4PlainHashes.get(file) ?? file.hash
+        v4PlainHashes.set(file, plainHash)
+        file.hash = await v4Signer.sign(plainHash, payload.uploadedBytesSha256)
+      }
+      const entry: ManifestUploadRequestEntry = {
+        id,
+        file_name: payload.fileName,
         compression: payload.compression,
-        uploadedBytesSha256: payload.uploadedBytesSha256,
-        uploadedBytesSize: payload.uploadedBytesSize,
-      }, payload.buffer)
-    }
-    if (onPayload) {
-      ready.set(id, { entry, buffer: payload.buffer })
-      await emitReady()
-    }
-    return entry
-  })
+        file_hash: file.hash,
+        uploaded_bytes_sha256: payload.uploadedBytesSha256,
+        uploaded_bytes_size: payload.uploadedBytesSize,
+      }
+      if (payloadCache) {
+        await payloadCache.set(id, {
+          fileName: payload.fileName,
+          compression: payload.compression,
+          uploadedBytesSha256: payload.uploadedBytesSha256,
+          uploadedBytesSize: payload.uploadedBytesSize,
+        }, payload.buffer)
+      }
+      if (onPayload) {
+        ready.set(id, { entry, buffer: payload.buffer })
+        await emitReady()
+      }
+      return entry
+    })
+  }
+  finally {
+    await v4Signer?.close()
+  }
 }
 
 function assertPreparedPayloadMatches(entry: ResolvedManifestUploadEntry, payload: Omit<PreparedPartialPayload, 'buffer'>) {
@@ -431,6 +556,7 @@ export async function uploadPartial(
     spinner.message(`Uploading ${totalFiles} files using TUS protocol`)
 
     // Only files that are really uploaded need their bytes; reuse and existing files never read them.
+    const noBrotliMatcher = options.disableBrotli ? null : compileNoBrotliMatcher(options.noBrotliPatterns)
     const loadUploadBytes = async (file: manifestType[number], manifestUploadEntry: ResolvedManifestUploadEntry): Promise<Buffer> => {
       const cached = payloadCache?.get(manifestUploadEntry.request.id)
       if (cached) {
@@ -440,7 +566,7 @@ export async function uploadPartial(
           return bytes
         }
       }
-      const payload = await preparePartialPayload(file, path, encryptionOptions, options)
+      const payload = await preparePartialPayload(file, path, encryptionOptions, options, noBrotliMatcher)
       assertPreparedPayloadMatches(manifestUploadEntry, payload)
       return payload.buffer
     }

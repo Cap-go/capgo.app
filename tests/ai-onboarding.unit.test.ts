@@ -75,6 +75,8 @@ describe('onboarding setup mode', () => {
     expect(shouldRedirectToAiOnboarding({ ...base, path: AI_ONBOARDING_PATH })).toBe(false)
     expect(shouldRedirectToAiOnboarding({ ...base, path: '/app/new' })).toBe(false)
     expect(shouldRedirectToAiOnboarding({ ...base, path: '/settings/organization/plans' })).toBe(false)
+    expect(shouldRedirectToAiOnboarding({ ...base, path: '/more' })).toBe(false)
+    expect(shouldRedirectToAiOnboarding({ ...base, path: '/apikeys' })).toBe(false)
   })
 
   it.concurrent('pre-fills a valid organization name', () => {
@@ -82,14 +84,41 @@ describe('onboarding setup mode', () => {
     expect(defaultAiOrganizationName('  Ada  ', 'My organization', template)).toBe('Ada\'s organization')
     expect(defaultAiOrganizationName(null, 'My organization', template)).toBe('My organization')
     expect(defaultAiOrganizationName('', 'My organization', template)).toBe('My organization')
+    expect(defaultAiOrganizationName(null, 'My organization', template, 'alex.smith@gmail.com')).toBe('Alex\'s organization')
+    expect(defaultAiOrganizationName(null, 'My organization', template, 'alex.smith+capgo@gmail.com')).toBe('Alex\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@acme-studio.com')).toBe('Acme Studio')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@mail.acme.com')).toBe('Acme')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@mail.acme.co.uk')).toBe('Acme')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@app.com.au')).toBe('App')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@email.com.br')).toBe('Email')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@dev.edu.au')).toBe('Dev')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@mail.yahoo.com')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@t-online.de')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@cox.net')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'qwzkfhbnrt@aleeas.com')).toBe('My organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@yahoo.fr')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@hotmail.co.uk')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@aol.com')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@msn.com')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'john@mail.ru')).toBe('John\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'jane@hey.com')).toBe('Jane\'s organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'info@gmail.com')).toBe('My organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'no-reply@gmail.com')).toBe('My organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'no-reply+capgo@gmail.com')).toBe('My organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, '12345@gmail.com')).toBe('My organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'abc123xyz@privaterelay.appleid.com')).toBe('My organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'qwzkfhbnrt@privaterelay.appleid.com')).toBe('My organization')
+    expect(defaultAiOrganizationName('', 'My organization', template, 'a@gmail.com')).toBe('My organization')
     expect(defaultAiOrganizationName('A', 'My organization', () => 'A')).toBe('My organization')
   })
 
   it.concurrent('ships every AI onboarding message key the screens use', () => {
     const used = new Set<string>()
-    for (const file of ['src/components/dashboard/OnboardingSetupModeChoice.vue', 'src/pages/onboarding/ai.vue']) {
+    for (const file of ['src/components/dashboard/OnboardingSetupModeChoice.vue', 'src/pages/onboarding/ai.vue', 'src/services/paymentRequired.ts']) {
       const source = readFileSync(resolve(__dirname, '..', file), 'utf8')
       for (const match of source.matchAll(/t\(['`](ai-onboarding-[\w-]+?)(?:\$\{|['`])/g))
+        used.add(match[1]!)
+      for (const match of source.matchAll(/'(ai-onboarding-[\w-]+)'/g))
         used.add(match[1]!)
     }
     // Keys built from a variable: every goal option and goal-specific task must exist.

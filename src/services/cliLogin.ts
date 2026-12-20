@@ -418,3 +418,49 @@ export function createCliLoginKeyDependencies(
     },
   }
 }
+
+export interface TrackedApiKeySession {
+  createKey: CliLoginKeyDependencies['createKey']
+  commit: () => void
+  discard: () => Promise<void>
+}
+
+export function createTrackedApiKeySession(
+  capgo: ConsoleClient,
+  deleteErrorMessage: string,
+): TrackedApiKeySession {
+  let createdKeyId: number | null = null
+
+  const createKey: CliLoginKeyDependencies['createKey'] = async (input) => {
+    const { data, error } = await invokeCapgoApi<{ id?: number, key?: string | null }>('apikey', {
+      client: capgo,
+      method: 'POST',
+      body: input,
+    })
+    if (error)
+      throw error
+    createdKeyId = typeof data?.id === 'number' ? data.id : null
+    return { key: data?.key ?? null }
+  }
+
+  return {
+    createKey,
+    commit: () => {
+      createdKeyId = null
+    },
+    discard: async () => {
+      if (createdKeyId === null)
+        return
+      const id = createdKeyId
+      createdKeyId = null
+      try {
+        const { error } = await invokeCapgoApi(`apikey/${id}`, { client: capgo, method: 'DELETE' })
+        if (error)
+          console.error(deleteErrorMessage, error)
+      }
+      catch (error) {
+        console.error(deleteErrorMessage, error)
+      }
+    },
+  }
+}

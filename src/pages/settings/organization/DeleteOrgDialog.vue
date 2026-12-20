@@ -29,13 +29,13 @@ async function open() {
         role: 'cancel',
       },
       {
-        text: t('button-confirm'),
+        text: t('delete-org'),
         id: 'confirm-button',
         role: 'danger',
         preventClose: true,
         handler: async () => {
           if (props.org) {
-            if (deleteInput.value !== (props.org.name ?? '')) {
+            if (deleteInput.value.trim() !== (props.org.name ?? '').trim()) {
               toast.error(t('wrong-name-org-del').replace('%1', props.org.name ?? ''))
             }
             else {
@@ -47,7 +47,7 @@ async function open() {
               }
               else {
                 toast.success(t('org-deleted'))
-                dialogStore.closeDialog({ text: t('button-confirm'), role: 'danger' })
+                dialogStore.closeDialog({ text: t('delete-org'), role: 'danger' })
                 await organizationStore.fetchOrganizations()
                 await organizationStore.setCurrentOrganizationToFirst()
                 router.push('/apps')

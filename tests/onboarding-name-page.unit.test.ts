@@ -5,6 +5,8 @@ import NamePage from '../src/pages/onboarding/name.vue'
 
 const mocks = vi.hoisted(() => ({
   valid: false,
+  fastProfileMode: false,
+  receivedFastMode: undefined as boolean | undefined,
   persist: vi.fn(),
   toastError: vi.fn(),
   save: vi.fn(),
@@ -39,10 +41,12 @@ vi.mock('~/services/userOnboardingWriteQueue', async importOriginal => ({
 vi.mock('~/components/OnboardingProfile.vue', async () => {
   const { defineComponent, h, ref } = await import('vue')
   return { default: defineComponent({
+    props: { fastMode: Boolean },
     emits: ['fieldInput', 'saveFailed'],
-    setup: (_, { expose, emit }) => {
+    setup: (props, { expose, emit }) => {
+      mocks.receivedFastMode = props.fastMode
       mocks.profileEmit = emit as typeof mocks.profileEmit
-      expose({ isValid: ref(mocks.valid), resetDraft: mocks.reset, save: async () => {
+      expose({ isFastProfileMode: ref(mocks.fastProfileMode), isValid: ref(mocks.valid), resetDraft: mocks.reset, save: async () => {
         const saved = await mocks.save()
         if (!saved)
           emit('saveFailed')
@@ -77,6 +81,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   main.authGeneration = 1
   mocks.valid = false
+  mocks.fastProfileMode = false
+  mocks.receivedFastMode = undefined
   mocks.dialog.lastButtonRole = ''
   mocks.dialog.openDialog.mockImplementation((options: { id: string }) => {
     mocks.dialog.dialogOptions.id = options.id
@@ -97,6 +103,7 @@ afterEach(() => {
   app?.unmount()
   app = undefined
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('required About you', () => {
@@ -328,5 +335,64 @@ describe('required About you', () => {
     expect(mocks.capture).toHaveBeenCalledWith('onboarding_last_name_entered', expect.objectContaining({ step: 'name', field_length: 5, onboarding_version: 6 }))
     expect(mocks.capture).toHaveBeenCalledWith('onboarding_company_name_entered', expect.objectContaining({ step: 'name', field_length: 15, onboarding_version: 6 }))
     expect(JSON.stringify(mocks.capture.mock.calls)).not.toMatch(/Alice|Smith|Example Company/)
+  })
+
+  it('skips the standalone name screen on phones and redirects straight to /onboarding/app', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    main.user.onboarding = { ...main.user.onboarding, profile_draft: { first_name: 'Draft', last_name: '' } }
+    const container = await mount(false)
+    await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalledWith('/onboarding/app'))
+    expect(container.querySelector('form')).toBeNull()
+    expect(mocks.dialog.openDialog).not.toHaveBeenCalled()
+    expect(mocks.capture).not.toHaveBeenCalled()
+  })
+
+  it('uses fast mode, 2-step header, and hides the dev environment grid when editing on phones heading to mobile onboarding', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    mocks.route.query = { edit: '1' }
+    mocks.valid = true
+    mocks.fastProfileMode = true
+    const container = await mount(false)
+    expect(mocks.receivedFastMode).toBe(true)
+    expect(container.querySelector('[data-test="onboarding-name-development-environment"]')).toBeNull()
+    const steps = container.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')
+    expect(steps).toHaveLength(2)
+    expect(steps[0].textContent).toContain('unified-onboarding-step-about-you')
+    expect(steps[1].textContent).toContain('ai-onboarding-step-mode')
+
+    await submit(container)
+    await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalled())
+    expect(main.user.onboarding).toMatchObject({
+      profile_completed_at: expect.any(String),
+      profile_fast_mode: true,
+      profile_development_environment: null,
+    })
+    const completedCall = mocks.capture.mock.calls.find(call => call[0] === 'onboarding_step_completed' && call[1]?.step === 'name')
+    expect(completedCall?.[1]).not.toHaveProperty('development_environment')
+  })
+
+  it('keeps the full form and dev environment grid on desktop browsers', async () => {
+    mocks.valid = true
+    mocks.fastProfileMode = false
+    const container = await mount(false)
+    expect(mocks.receivedFastMode).toBe(false)
+    expect(container.querySelector('[data-test="onboarding-name-development-environment"]')).not.toBeNull()
+
+    await submit(container)
+    await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalled())
+    expect(main.user.onboarding).not.toHaveProperty('profile_fast_mode')
+    const completedCall = mocks.capture.mock.calls.find(call => call[0] === 'onboarding_step_completed' && call[1]?.step === 'name')
+    expect(completedCall?.[1]).toMatchObject({ development_environment: 'skipped' })
+  })
+
+  it('keeps the 4-step header and dev environment grid when editing on phones that opted into standard setup', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148' })
+    mocks.route.query = { edit: '1' }
+    main.user.onboarding = { ...main.user.onboarding, mobile_path: 'this_phone', mobile_path_completed_at: '2026-12-13T18:00:00Z' }
+    const container = await mount(false)
+    expect(mocks.receivedFastMode).toBe(true)
+    expect(container.querySelector('[data-test="onboarding-name-development-environment"]')).not.toBeNull()
+    const steps = container.querySelectorAll('nav[aria-label="app-onboarding-progress-label"] li')
+    expect(steps).toHaveLength(4)
   })
 })

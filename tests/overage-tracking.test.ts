@@ -42,7 +42,7 @@ describe('overage Tracking - Duplicate Prevention', () => {
   })
 
   it('should not create duplicate overage records when called multiple times with same values', async () => {
-    const testMetric = 'bandwidth' as const
+    const testMetric = 'storage' as const
     const overageAmount = 163066288 // Same value from the CSV data
     const billingStart = new Date('2025-10-07')
     const billingEnd = new Date('2025-11-07')
@@ -65,6 +65,25 @@ describe('overage Tracking - Duplicate Prevention', () => {
 
     // Should only create 1 record, not 5
     expect(await countOverageEvents(testMetric, billingStart, billingEnd)).toBe(1)
+  })
+
+  it('never records or bills a bandwidth overage (bandwidth is unlimited)', async () => {
+    const billingStart = new Date('2025-09-07')
+    const billingEnd = new Date('2025-10-07')
+    const { data, error } = await callRpc(() => capgo.rpc('apply_usage_overage', {
+      p_org_id: ORG_ID_OVERAGE,
+      p_metric: 'bandwidth',
+      p_overage_amount: 1_099_511_627_776_000, // 1 PB
+      p_billing_cycle_start: billingStart.toISOString(),
+      p_billing_cycle_end: billingEnd.toISOString(),
+      p_details: { limit: 0, usage: 1_099_511_627_776_000 },
+    }))
+
+    expect(error).toBeNull()
+    const row = Array.isArray(data) ? data[0] : data
+    expect(Number(row?.credits_required ?? 0)).toBe(0)
+    expect(Number(row?.overage_unpaid ?? 0)).toBe(0)
+    expect(await countOverageEvents('bandwidth', billingStart, billingEnd)).toBe(0)
   })
 
   it('should create new record when overage amount increases significantly', async () => {

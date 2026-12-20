@@ -4,24 +4,27 @@ import type { TableColumn } from '../comp_def'
 import type { Database } from '~/types/database.types'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconSettings from '~icons/heroicons/cog-8-tooth'
-import IconTrash from '~icons/heroicons/trash'
 import AiAgentTaskCard from '~/components/dashboard/AiAgentTaskCard.vue'
 import ChannelIntroduction from '~/components/dashboard/ChannelIntroduction.vue'
 import FormField from '~/components/forms/FormField.vue'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
+import IconSettings from '~/icons/settings.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { checkPermissions, checkPermissionsBatch } from '~/services/permissions'
 import { refetchIfPageOutOfRange } from '~/services/tablePagination'
+import { useAppAlertsStore } from '~/stores/appAlerts'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   appId: string
@@ -95,16 +98,16 @@ const currentVersionsNumber = computed(() => {
 })
 const { currentOrganization } = storeToRefs(organizationStore)
 
-async function addChannel(name: string) {
+async function addChannel(name: string): Promise<boolean> {
   if (!name || !main.user)
-    return
+    return false
   try {
     console.log('addChannel', name, versionId.value, main.user)
     const currentGid = organizationStore.currentOrganization?.gid
     if (!currentGid)
-      return
+      return false
     // { name: channelId, app_id: appId, version: data.id, created_by: userId }
-    const { data: dataChannel } = await capgo
+    const { data: dataChannel, error } = await capgo
       .from('channels')
       .insert([
         {
@@ -116,16 +119,25 @@ async function addChannel(name: string) {
         },
       ])
       .select()
-    if (!dataChannel)
-      return
+    if (error || !dataChannel?.length) {
+      console.error('addChannel failed', error)
+      toast.error(t('cannot-create-channel'))
+      return false
+    }
+    toast.success(t('channel-created'))
     refreshData(true)
+    return true
   }
   catch (error) {
     console.error(error)
+    toast.error(t('cannot-create-channel'))
+    return false
   }
 }
 
+let requestedPage = 0
 async function getData() {
+  requestedPage = currentPage.value
   const requestId = ++dataRequestId
   const appId = props.appId
   const requestedSearch = search.value
@@ -324,27 +336,36 @@ columns.value = [
       const className = canRead
         ? 'w-full text-left hover:underline'
         : 'w-full text-left text-gray-400 dark:text-gray-500 cursor-not-allowed'
-      return h('button', {
-        type: 'button',
-        class: className,
-        disabled: !canRead,
-        title,
-        onClick: () => {
-          if (canRead)
-            openOne(elem)
-        },
-      }, [
+      const to = `/app/${props.appId}/channel/${elem.id}`
+      const tag = canRead ? 'a' : 'button'
+      const attrs = canRead
+        ? {
+            href: resolveRouterHref(router, to),
+            class: `block ${className}`,
+            title,
+            onClick: (event: MouseEvent) => {
+              event.stopPropagation()
+              handleNavigationClick(event, () => openOne(elem))
+            },
+          }
+        : {
+            type: 'button',
+            class: className,
+            disabled: true,
+            title,
+          }
+      return h(tag, attrs, [
         elem.name,
         // Download default = where new devices land; upload default = where CLI uploads go.
         elem.public
           ? h('span', {
-              class: 'ml-2 my-0.5 inline-block whitespace-nowrap px-1.5 py-0.5 text-[10px] font-semibold uppercase align-middle rounded border border-azure-500/40 bg-azure-500/10 text-blue-700 dark:text-azure-300',
+              class: 'ml-2 my-0.5 inline-block whitespace-nowrap px-2 py-0.5 text-xs font-medium align-middle rounded-full bg-slate-100 text-slate-700 dark:bg-white/10 dark:text-slate-200',
               title: t('channel-default-badge-hint'),
             }, t('channel-default-badge'))
           : null,
         defaultUploadChannel.value === elem.name
           ? h('span', {
-              class: 'ml-2 my-0.5 inline-block whitespace-nowrap px-1.5 py-0.5 text-[10px] font-semibold uppercase align-middle rounded border border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300',
+              class: 'ml-2 my-0.5 inline-block whitespace-nowrap px-2 py-0.5 text-xs font-medium align-middle rounded-full bg-slate-100 text-slate-700 dark:bg-white/10 dark:text-slate-200',
               title: t('channel-default-upload-badge-hint'),
             }, t('channel-default-upload-badge'))
           : null,
@@ -376,6 +397,7 @@ columns.value = [
       const percent = `${formatNumberValue((elem.rollout_percentage_bps ?? 0) / 100, { maximumFractionDigits: 2 })}%`
       return t('channel-version-with-rollout', { fallback: stable, target, percent })
     },
+    to: (elem: Element) => servedBundlePath(elem),
     onClick: (elem: Element) => openOneVersion(elem),
   },
   {
@@ -387,7 +409,7 @@ columns.value = [
       ? h('span', {
           class: 'inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300',
           title: t('channel-status-misconfigured-hint'),
-        }, `⚠ ${t('misconfigured')}`)
+        }, [h(IconAlertTriangle, { class: 'size-4' }), t('misconfigured')])
       : h('span', { class: 'text-slate-500 dark:text-slate-400' }, t('ok')),
   },
   {
@@ -401,6 +423,7 @@ columns.value = [
         title: (elem: Element) => (canReadChannel.value[elem.id]
           ? t('settings')
           : t('channel-permission-read-required')),
+        to: (elem: Element) => (canReadChannel.value[elem.id] ? `/app/${props.appId}/channel/${elem.id}` : null),
         onClick: (elem: Element) => openOne(elem),
       },
       {
@@ -413,15 +436,6 @@ columns.value = [
   },
 ]
 
-async function reload() {
-  try {
-    elements.value.length = 0
-    await getData()
-  }
-  catch (error) {
-    console.error(error)
-  }
-}
 async function showAddModal() {
   if (!currentOrganization.value || !canCreateChannel.value) {
     toast.error(t('no-permission'))
@@ -437,7 +451,7 @@ async function showAddModal() {
         role: 'cancel',
       },
       {
-        text: t('button-confirm'),
+        text: t('channel-create'),
         role: 'primary',
         handler: async () => {
           const name = newChannelName.value.trim()
@@ -447,7 +461,8 @@ async function showAddModal() {
             return false
           }
           void rememberSetupMethod('manual')
-          await addChannel(name)
+          // Keep the dialog open on failure so the name can be fixed and retried.
+          return await addChannel(name)
         },
       },
     ],
@@ -523,21 +538,40 @@ onBeforeUnmount(() => {
   stopWatchingAgentChannel()
 })
 
-async function openOneVersion(one: Element) {
+function servedBundlePath(one: Element): string | null {
   const servingRollout = !!one.rollout_enabled
     && one.rollout_version != null
     && !one.rollout_paused_at
     && (one.rollout_percentage_bps ?? 0) > 0
   const servedId = servingRollout ? one.rollout_version_info?.id : one.version?.id
-  if (servedId)
-    router.push(`/app/${props.appId}/bundle/${servedId}`)
+  return servedId ? `/app/${props.appId}/bundle/${servedId}` : null
+}
+
+async function openOneVersion(one: Element) {
+  const path = servedBundlePath(one)
+  if (path)
+    router.push(path)
 }
 
 async function openOne(one: Element) {
   router.push(`/app/${props.appId}/channel/${one.id}`)
 }
-watch(props, async () => {
-  await refreshData()
+const appAlertsStore = useAppAlertsStore()
+
+// The child restores URL controls on mount and already debounces search.
+onMounted(() => {
+  watch([() => props.appId, search], () => refreshData())
+  watch(columns, () => refreshData(true))
+  watch(currentPage, (page) => {
+    // Reset and page clamping already request the corrected page.
+    if (page !== requestedPage)
+      void refreshData(true)
+  })
+  void refreshData(true)
+})
+watch(() => appAlertsStore.deployedVersion, () => {
+  if (appAlertsStore.lastDeployedAppId === props.appId)
+    void refreshData(true)
 })
 </script>
 
@@ -547,6 +581,7 @@ watch(props, async () => {
     <DataTable
       v-show="!showIntroduction"
       v-model:filters="filters" v-model:columns="columns" v-model:current-page="currentPage" v-model:search="search"
+      :auto-reload="false"
       :total="total" :offset="offset" :element-list="elements"
       :show-add="canCreateChannel"
       add-button-test-id="channel-add"
@@ -554,7 +589,7 @@ watch(props, async () => {
       :is-loading="isLoading"
       :search-placeholder="t('search-by-name')"
       @add="showAddModal"
-      @reload="reload()" @reset="refreshData()"
+      @reset="refreshData()"
     />
 
     <!-- Teleport Content for Add Channel Modal -->

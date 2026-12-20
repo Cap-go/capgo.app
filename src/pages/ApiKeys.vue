@@ -1,32 +1,37 @@
 <script setup lang="ts">
 import type { TableColumn } from '~/components/comp_def'
 import type { Database } from '~/types/database.types'
-import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { useDark, useNow } from '@vueuse/core'
 import dayjs from 'dayjs'
-import { computed, h, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconArrowPath from '~icons/heroicons/arrow-path'
-import IconCalendar from '~icons/heroicons/calendar'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconCommandLine from '~icons/heroicons/command-line'
-import IconLockClosed from '~icons/heroicons/lock-closed'
-import IconPencil from '~icons/heroicons/pencil'
-import IconShield from '~icons/heroicons/shield-check'
-import IconTrash from '~icons/heroicons/trash'
-import IconXMark from '~icons/heroicons/x-mark'
 import ApiKeyHiddenScopeNotice from '~/components/ApiKeyHiddenScopeNotice.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
-import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
+import { VueDatePicker } from '~/components/lazyDatePicker'
+import { useAnchorPopover } from '~/composables/useAnchorPopover'
+import { datePickerIcons } from '~/constants/datePickerIcons'
+import IconApps from '~/icons/apps.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBuilding from '~/icons/building.svg?component'
+import IconCalendar from '~/icons/calendar.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconLockClosed from '~/icons/lock.svg?component'
+import IconPencil from '~/icons/pencil.svg?component'
+import IconArrowPath from '~/icons/refresh.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconCommandLine from '~/icons/terminal.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconXMark from '~/icons/x.svg?component'
 import {
   clearApiKeyScopeFilters,
   confirmApiKeyDeletion,
   confirmApiKeyRegeneration,
   filterApiKeyListRows,
   isApiKeyExpired,
-  showApiKeySecretModal,
   sortApiKeyRows,
 } from '~/services/apikeys'
 import { invokeCapgoApi } from '~/services/capgoApi'
@@ -42,7 +47,8 @@ import { useMainStore } from '~/stores/main'
 import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
-import '@vuepic/vue-datepicker/dist/main.css'
+
+const ChannelPermissionOverridesPanel = defineAsyncComponent(() => import('~/components/permissions/ChannelPermissionOverridesPanel.vue'))
 
 interface Role {
   id: string
@@ -72,8 +78,6 @@ interface ScopeBadgeItem {
 interface ScopePickerState {
   title: string
   items: ScopeBadgeItem[]
-  x: number
-  y: number
   width: number
 }
 
@@ -110,6 +114,17 @@ const hasUserChangedScopeFilters = ref(false)
 const hasInitialScopeFilterInUrl = new URLSearchParams(window.location.search).has('filter')
 const defaultScopeFilterKey = ref<string | null>(null)
 const scopePicker = ref<ScopePickerState | null>(null)
+const scopePickerPanel = shallowRef<HTMLElement | null>(null)
+const scopePickerTrigger = shallowRef<HTMLButtonElement | null>(null)
+// Shared anchored-panel behavior: placement between the native bars and keyboard,
+// outside click, Escape, and repositioning on scroll, resize and keyboard changes.
+const {
+  isOpen: scopePickerOpen,
+  popoverStyle: scopePickerStyle,
+  openPanel: openScopePanel,
+  closePanel: closeScopePanel,
+  updatePopoverPosition: placeScopePicker,
+} = useAnchorPopover({ triggerRef: scopePickerTrigger, popoverRef: scopePickerPanel, defaultWidth: 340 })
 const scopePickerQuery = ref('')
 const capgo = useConsole()
 const keys = ref<ApiKeyRow[]>([])
@@ -142,9 +157,6 @@ const newApiKeyNameErrors = computed(() => {
 })
 const editingApiKey = ref<ApiKeyRow | null>(null)
 
-// State for hashed key creation
-const createAsHashed = ref(false)
-
 // State for expiration date
 const setExpirationCheckbox = ref(false)
 const expirationDate = ref<Date | null>(null)
@@ -163,8 +175,8 @@ const manageableOrgIds = ref(new Set<string>())
 const appKeyManageableAppIds = ref(new Set<string>())
 const appKeyManageableOrgIds = ref(new Set<string>())
 const pendingAppBindings = ref<Record<string, string>>({})
-const showOrgDropdown = ref(false)
-const showAppDropdown = ref(false)
+const orgSearch = ref('')
+const appSearch = ref('')
 const selectedApiKeyForChannelPermissions = ref<ApiKeyRow | null>(null)
 const channelPermissionAppOptions = ref<ApiKeyAppAccessOption[]>([])
 const selectedChannelPermissionAppUuid = ref('')
@@ -207,9 +219,20 @@ function getRoleDisplayName(roleName: string): string {
 
 const systemApiKeyOrgReaderRole = 'apikey_org_reader'
 
-// Get bindings for a specific key
+const bindingsByPrincipal = computed(() => {
+  const groups = new Map<string, RoleBindingRow[]>()
+  for (const binding of allBindings.value) {
+    const group = groups.get(binding.principal_id)
+    if (group)
+      group.push(binding)
+    else
+      groups.set(binding.principal_id, [binding])
+  }
+  return groups
+})
+
 function getBindingsForKey(key: Database['public']['Tables']['apikeys']['Row']): RoleBindingRow[] {
-  return allBindings.value.filter(b => b.principal_id === key.rbac_id)
+  return bindingsByPrincipal.value.get(key.rbac_id) ?? []
 }
 
 // Older app-only keys can retain apikey_org_reader for compatibility; show
@@ -368,6 +391,7 @@ function isScopeItemActive(item: ScopeBadgeItem) {
 }
 
 function closeScopePicker() {
+  closeScopePanel()
   scopePicker.value = null
   scopePickerQuery.value = ''
 }
@@ -381,25 +405,23 @@ function selectScopeItem(item: ScopeBadgeItem) {
 }
 
 function openScopePicker(event: MouseEvent, label: string, items: ScopeBadgeItem[]) {
-  const trigger = event.currentTarget as HTMLElement
-  const rect = trigger.getBoundingClientRect()
-  const width = Math.min(340, window.innerWidth - 32)
-  const estimatedHeight = Math.min(384, 76 + items.length * 44)
-  const x = Math.min(Math.max(16, rect.left), window.innerWidth - width - 16)
-  const belowY = rect.bottom + 8
-  const y = belowY + estimatedHeight <= window.innerHeight
-    ? belowY
-    : Math.max(16, rect.top - estimatedHeight - 8)
-
+  scopePickerTrigger.value = event.currentTarget as HTMLButtonElement
   scopePicker.value = {
     title: `${capitalizeLabel(label)} (${items.length})`,
     items,
-    x,
-    y,
-    width,
+    width: Math.min(340, window.innerWidth - 32),
   }
   scopePickerQuery.value = ''
+  void openScopePanel()
 }
+
+// Outside click or Escape closed the panel: drop the picker state too.
+watch(scopePickerOpen, (open) => {
+  if (!open) {
+    scopePicker.value = null
+    scopePickerQuery.value = ''
+  }
+})
 
 const filteredScopePickerItems = computed(() => {
   if (!scopePicker.value)
@@ -410,6 +432,12 @@ const filteredScopePickerItems = computed(() => {
     return scopePicker.value.items
 
   return scopePicker.value.items.filter(item => item.label.toLowerCase().includes(query))
+})
+
+// A search changes the list height: re-place once it renders.
+watch(filteredScopePickerItems, () => {
+  if (scopePicker.value)
+    void nextTick(placeScopePicker)
 })
 
 function renderScopeBadges(items: ScopeBadgeItem[], visibleCount: number, overflowLabel: string) {
@@ -486,13 +514,6 @@ function cacheAppNames(apps: { id: string | null, app_id: string, name: string |
 function getOrgNameById(orgId: string) {
   return orgCache.value.get(orgId) || organizationNameById.value.get(orgId) || orgId
 }
-
-const selectedOrgNamesForCreation = computed(() => {
-  const orgById = new Map(organizationStore.organizations.map(org => [org.gid, org.name]))
-  return selectedOrgsForCreation.value
-    .map(orgId => orgById.get(orgId) || getOrgNameById(orgId))
-    .join(', ')
-})
 
 // Computed property to get unique organization IDs from all API keys
 const uniqueOrgIds = computed(() => {
@@ -720,6 +741,22 @@ const orgRoleOptions = computed(() =>
 // Selected orgs where the caller only manages keys for some apps: the key must
 // be app-scoped and cannot carry roles reserved to role managers.
 const requiresAppOnlyScope = computed(() => selectedOrgsForCreation.value.some(orgId => !manageableOrgIds.value.has(orgId)))
+const apiKeyScopeOptions = computed(() => [
+  {
+    value: false,
+    icon: IconBuilding,
+    label: t('api-key-scope-organization'),
+    description: t('api-key-scope-organization-description'),
+    disabled: requiresAppOnlyScope.value,
+  },
+  {
+    value: true,
+    icon: IconApps,
+    label: t('api-key-scope-apps'),
+    description: t('api-key-scope-apps-description'),
+    disabled: false,
+  },
+])
 const APP_ROLES_RESERVED_TO_ROLE_MANAGERS = new Set(['app_admin', 'app_preview'])
 
 // Also re-applied when the modal resets appOnlyScope on open.
@@ -808,6 +845,37 @@ const canEnableOrgCreation = computed(() =>
   && selectedOrgsForCreation.value.some(orgId => rolesWithOrgCreateAccess.has(getOrgRoleForBinding(orgId))),
 )
 const selectedAppIds = computed(() => Object.keys(pendingAppBindings.value))
+
+function getInitials(name: string) {
+  return name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase()
+}
+
+function matchesSearch(query: string, ...values: Array<string | null | undefined>) {
+  const needle = query.trim().toLowerCase()
+  return !needle || values.some(value => value?.toLowerCase().includes(needle))
+}
+
+// Selectable organizations first; the ones the user cannot manage stay listed, greyed out.
+const visibleOrgsForCreation = computed(() =>
+  organizationStore.organizations
+    .filter(org => matchesSearch(orgSearch.value, org.name))
+    .sort((a, b) => Number(canSelectOrgForKey(b.gid)) - Number(canSelectOrgForKey(a.gid))),
+)
+
+// Apps of the selected organizations, plus already-bound apps outside them (edit mode).
+const appsForAccessList = computed(() => {
+  const apps = [...filteredAppsForSelectedOrgs.value]
+  for (const appId of selectedAppIds.value) {
+    const app = availableApps.value.find(candidate => candidate.id === appId)
+    if (app && !apps.some(candidate => candidate.id === appId))
+      apps.push(app)
+  }
+  return apps
+})
+
+const visibleAppsForAccessList = computed(() =>
+  appsForAccessList.value.filter(app => matchesSearch(appSearch.value, app.name, app.app_id, getOrgNameById(app.owner_org))),
+)
 const selectedChannelPermissionApp = computed(() =>
   channelPermissionAppOptions.value.find(app => app.appUuid === selectedChannelPermissionAppUuid.value),
 )
@@ -1005,7 +1073,7 @@ async function fetchAllBindings() {
 
   const { data, error } = await capgo
     .from('role_bindings')
-    .select('id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name)')
+    .select('id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name), apps(id, app_id, name)')
     .eq('principal_type', 'apikey')
     .in('principal_id', rbacIds)
 
@@ -1015,7 +1083,11 @@ async function fetchAllBindings() {
     return
   }
 
-  allBindings.value = ((data || []) as any[]).map(row => ({
+  // Populate labels before the list renders. Missing embeds still use the
+  // batched lookup in fetchOrgAndAppNames.
+  const rows = data ?? []
+  cacheAppNames(rows.flatMap(row => row.apps ? [row.apps] : []))
+  allBindings.value = rows.map(row => ({
     id: row.id,
     principal_type: 'apikey',
     principal_id: row.principal_id,
@@ -1105,8 +1177,6 @@ function validateApiKeyScope() {
 }
 
 async function createApiKey() {
-  const isHashed = createAsHashed.value
-
   if (!validateApiKeyScope())
     return false
 
@@ -1128,14 +1198,12 @@ async function createApiKey() {
 
     const bindings = buildApiKeyBindingsFromForm()
 
-    let plainKeyForDisplay: string | null = null
-
     const { data, error } = await invokeCapgoApi('apikey', {
       method: 'POST',
       body: {
         name: newApiKeyName.value.trim(),
         expires_at: expiresAt,
-        hashed: isHashed,
+        hashed: true,
         bindings,
         global_permissions: buildApiKeyGlobalPermissionsFromForm(),
       },
@@ -1148,19 +1216,15 @@ async function createApiKey() {
     }
 
     const createdKey = data
-    if (isHashed)
-      plainKeyForDisplay = typeof data.key === 'string' ? data.key : null
-
-    // For hashed keys, clear the key field before adding to the list
-    if (isHashed) {
-      createdKey.key = null as any
-    }
+    const plainKeyForDisplay = typeof data.key === 'string' ? data.key : null
+    // Keys are always hashed: never keep the plain value in the list
+    createdKey.key = null as any
     keys.value?.unshift(createdKey)
     await fetchAllBindings()
     await fetchOrgAndAppNames()
 
-    // For hashed keys, show the key one time in a modal
-    if (isHashed && plainKeyForDisplay) {
+    // Show the key one time in a modal
+    if (plainKeyForDisplay) {
       await showOneTimeKeyModal(plainKeyForDisplay)
     }
 
@@ -1174,10 +1238,56 @@ async function createApiKey() {
   }
 }
 
-async function showOneTimeKeyModal(plainKey: string) {
-  return showApiKeySecretModal(dialogStore, t, plainKey, () => {
+// The plain key exists only in this ref while the one-time dialog is open.
+const revealedApiKey = ref('')
+const revealedApiKeyCopied = ref(false)
+
+async function copyRevealedApiKey() {
+  const key = revealedApiKey.value
+  try {
+    await navigator.clipboard.writeText(key)
+    // Only mark the key that was written: another reveal may have replaced it meanwhile.
+    if (revealedApiKey.value !== key)
+      return
+    revealedApiKeyCopied.value = true
     toast.success(t('key-copied'))
+  }
+  catch {
+    toast.error(t('cannot-copy'))
+  }
+}
+
+// The copy box is rendered by this page. If a create or rotate request
+// finishes after the user left the page, show the key in the global dialog text instead.
+let pageMounted = true
+onBeforeUnmount(() => {
+  pageMounted = false
+})
+
+async function showOneTimeKeyModal(plainKey: string) {
+  if (!pageMounted) {
+    dialogStore.openDialog({
+      title: t('secure-key-created'),
+      description: `${t('secure-key-warning')}\n\n${t('your-api-key')}: ${plainKey}`,
+      size: 'lg',
+      preventAccidentalClose: true,
+      buttons: [{ text: t('done'), role: 'primary' }],
+    })
+    await dialogStore.onDialogDismiss()
+    return
+  }
+  revealedApiKey.value = plainKey
+  revealedApiKeyCopied.value = false
+  dialogStore.openDialog({
+    id: 'api-key-secret',
+    title: t('secure-key-created'),
+    description: t('secure-key-warning'),
+    size: 'lg',
+    preventAccidentalClose: true,
+    buttons: [{ text: t('done'), role: 'primary' }],
   })
+  await dialogStore.onDialogDismiss()
+  revealedApiKey.value = ''
 }
 
 function buildApiKeyBindingsFromForm(): ApiKeyBindingInput[] {
@@ -1228,7 +1338,6 @@ async function addNewApiKey() {
   // Clear state
   editingApiKey.value = null
   newApiKeyName.value = ''
-  createAsHashed.value = false
   allowOrgCreation.value = false
   appOnlyScope.value = false
   setExpirationCheckbox.value = false
@@ -1236,8 +1345,8 @@ async function addNewApiKey() {
   selectedOrgRole.value = 'org_member'
   selectedOrgRolesById.value = {}
   pendingAppBindings.value = {}
-  showOrgDropdown.value = false
-  showAppDropdown.value = false
+  orgSearch.value = ''
+  appSearch.value = ''
 
   await Promise.all([loadAllApps(), fetchRoles(), loadManageableOrganizations()])
   await loadAppKeyManageableApps()
@@ -1260,15 +1369,14 @@ async function editApiKey(key: Database['public']['Tables']['apikeys']['Row']) {
   try {
     editingApiKey.value = key
     newApiKeyName.value = key.name || ''
-    createAsHashed.value = isHashedKey(key)
     allowOrgCreation.value = hasOrgCreatePermission(key as ApiKeyRow)
     appOnlyScope.value = false
     setExpirationCheckbox.value = !!key.expires_at
     expirationDate.value = key.expires_at ? new Date(key.expires_at) : null
     selectedOrgRolesById.value = {}
     pendingAppBindings.value = {}
-    showOrgDropdown.value = false
-    showAppDropdown.value = false
+    orgSearch.value = ''
+    appSearch.value = ''
 
     await Promise.all([loadAllApps(), fetchRoles(), loadManageableOrganizations(), fetchAllBindings()])
     await loadAppKeyManageableApps()
@@ -1389,6 +1497,7 @@ async function regenrateKey(apikey: Database['public']['Tables']['apikeys']['Row
 
   if (!userId) {
     console.log('Not logged in, cannot regenerate API key')
+    toast.error(t('failed-to-regenerate-api-key'))
     return
   }
 
@@ -1427,13 +1536,19 @@ async function deleteKey(key: Database['public']['Tables']['apikeys']['Row']) {
   if (!await confirmApiKeyDeletion(dialogStore, t))
     return
 
-  const { error } = await capgo
+  const { data: deleted, error } = await capgo
     .from('apikeys')
     .delete()
     .eq('id', key.id)
+    .select('id')
 
-  if (error)
-    throw error
+  // No error but no deleted row means nothing was removed (for example no access):
+  // never report success for zero rows.
+  if (error || !deleted?.length) {
+    console.error('Cannot delete API key', error)
+    toast.error(t('cannot-delete-apikey'))
+    return
+  }
 
   toast.success(t('removed-apikey'))
   keys.value = keys.value?.filter(filterKey => filterKey.id !== key.id)
@@ -1472,7 +1587,7 @@ async function showEditKeyModal() {
         role: 'cancel',
       },
       {
-        text: t('button-confirm'),
+        text: t('save'),
         role: 'primary',
         handler: () => {
           return updateApiKey()
@@ -1512,16 +1627,6 @@ function onAppRoleChange(appId: string, event: Event) {
 
 function hasIncompleteAppBindings() {
   return Object.values(pendingAppBindings.value).some(roleName => !roleName)
-}
-
-function getAppNameById(appId: string) {
-  const app = availableApps.value.find(a => a.id === appId)
-  return app ? (app.name || app.app_id) : appId
-}
-
-function getAppOrgNameById(appId: string) {
-  const app = availableApps.value.find(a => a.id === appId)
-  return app?.owner_org ? getOrgNameById(app.owner_org) : ''
 }
 
 function getApiKeyAdminOrgIds(key: Database['public']['Tables']['apikeys']['Row']) {
@@ -1743,7 +1848,7 @@ getKeys()
 <template>
   <div>
     <div class="h-full pb-4 overflow-hidden">
-      <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+      <div class="w-full h-full px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
         <div class="flex flex-col">
           <SectionIntro section="apikeys" />
           <section
@@ -1771,7 +1876,7 @@ getKeys()
                     {{ t(cliLoginGuidanceDescriptionKey) }}
                   </p>
                   <RouterLink to="/mcp" data-test="cli-login-guidance-mcp-link" class="mt-2 inline-block text-sm font-medium text-primary-500 hover:underline dark:text-primary-400">
-                    {{ t('cli-login-guidance-mcp-link') }}
+                    {{ t('cli-login-guidance-mcp-link') }} <IconArrowRight class="inline size-4" />
                   </RouterLink>
                 </div>
               </div>
@@ -1794,7 +1899,6 @@ getKeys()
 
           <div
             class="flex flex-col overflow-hidden overflow-y-auto bg-white md:rounded-xl md:border md:shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60"
-            :class="{ 'md:mt-5': !showCliLoginGuidance }"
           >
             <DataTable
               v-model:current-page="currentPage"
@@ -1848,18 +1952,19 @@ getKeys()
 
       <Teleport to="body">
         <div
-          v-if="scopePicker"
+          v-if="scopePicker && scopePickerOpen"
           class="fixed inset-0 z-40"
           @click="closeScopePicker"
         />
         <div
-          v-if="scopePicker"
-          class="fixed z-50 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
-          :style="{ left: `${scopePicker.x}px`, top: `${scopePicker.y}px`, width: `${scopePicker.width}px` }"
+          v-if="scopePicker && scopePickerOpen"
+          ref="scopePickerPanel"
+          class="fixed z-50 flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-800"
+          :style="{ ...scopePickerStyle, width: `${scopePicker.width}px` }"
           role="dialog"
           :aria-label="scopePicker.title"
         >
-          <div class="flex items-center justify-between gap-3 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
+          <div class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-3 py-2 dark:border-slate-700">
             <h2 class="min-w-0 truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
               {{ scopePicker.title }}
             </h2>
@@ -1872,7 +1977,7 @@ getKeys()
               <IconXMark class="size-4" />
             </button>
           </div>
-          <div v-if="scopePicker.items.length > 8" class="border-b border-slate-200 p-2 dark:border-slate-700">
+          <div v-if="scopePicker.items.length > 8" class="shrink-0 border-b border-slate-200 p-2 dark:border-slate-700">
             <label for="scope-picker-search" class="sr-only">{{ t('search-scope-items') }}</label>
             <input
               id="scope-picker-search"
@@ -1883,7 +1988,7 @@ getKeys()
               :aria-label="t('search-scope-items')"
             >
           </div>
-          <ul class="max-h-80 overflow-y-auto p-2">
+          <ul class="max-h-80 min-h-0 overflow-y-auto p-2">
             <li v-for="item in filteredScopePickerItems" :key="`${item.type ?? 'item'}-${item.id}`">
               <button
                 type="button"
@@ -1922,49 +2027,11 @@ getKeys()
             />
           </div>
 
-          <!-- Create as Secure (Hashed) Key -->
-          <div v-if="!isEditingApiKey" class="p-4 border border-blue-200 rounded-lg bg-blue-50 dark:bg-blue-900/20 dark:border-blue-700">
-            <div class="flex items-start gap-3">
-              <input
-                id="create-as-hashed"
-                v-model="createAsHashed"
-                type="checkbox"
-                class="mt-1 border-blue-500 dark:border-blue-400 d-checkbox d-checkbox-primary"
-              >
-              <div>
-                <label for="create-as-hashed" class="font-medium text-blue-800 cursor-pointer dark:text-blue-200">
-                  {{ t('create-secure-key') }}
-                </label>
-                <p class="mt-1 text-sm text-blue-600 dark:text-blue-300">
-                  {{ t('create-secure-key-description') }}
-                </p>
-              </div>
-            </div>
-          </div>
           <p v-if="bindingsLocked" data-test="edit-key-bindings-locked" class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
             {{ t('api-key-bindings-locked') }}
           </p>
           <!-- Native fieldset: disables every scope/access control at once -->
           <fieldset :disabled="bindingsLocked" class="min-w-0 space-y-6">
-            <div class="rounded-lg border border-azure-200 bg-azure-50 p-4 dark:border-azure-500/30 dark:bg-azure-500/10">
-              <label class="flex items-start gap-3 cursor-pointer">
-                <input
-                  v-model="appOnlyScope"
-                  type="checkbox"
-                  data-test="create-key-app-only-scope"
-                  class="mt-1 d-checkbox d-checkbox-primary d-checkbox-sm"
-                  :disabled="requiresAppOnlyScope"
-                >
-                <span>
-                  <span class="block text-sm font-medium text-slate-800 dark:text-white">
-                    {{ t('api-key-selected-apps-only') }}
-                  </span>
-                  <span class="mt-1 block text-sm text-slate-600 dark:text-slate-300">
-                    {{ t('api-key-selected-apps-only-description') }}
-                  </span>
-                </span>
-              </label>
-            </div>
             <!-- Organizations Selection (all checked by default) -->
             <div>
               <h3 class="mb-2 text-sm font-semibold uppercase text-slate-500">
@@ -1973,49 +2040,91 @@ getKeys()
               <p v-if="appOnlyScope" class="mb-2 text-sm text-slate-500">
                 {{ t('api-key-selected-apps-only-org-filter-description') }}
               </p>
-              <div class="relative">
-                <button
-                  type="button"
-                  data-test="create-key-org-dropdown"
-                  class="flex items-center justify-between w-full gap-3 px-3 py-2 text-sm text-left bg-white border rounded-lg border-slate-300 dark:bg-gray-800 dark:border-slate-600 focus:ring-2 focus:ring-primary-500 focus:outline-none"
-                  :aria-expanded="showOrgDropdown"
-                  @click="showOrgDropdown = !showOrgDropdown"
-                >
-                  <span class="flex-1 truncate" :class="selectedOrgsForCreation.length ? 'text-slate-800 dark:text-white' : 'text-slate-500'">
-                    {{ selectedOrgNamesForCreation || t('select-organization') }}
+              <div class="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+                <div class="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-white/[0.03]">
+                  <input
+                    v-model="orgSearch"
+                    type="search"
+                    :placeholder="t('search-organizations')"
+                    :aria-label="t('search-organizations')"
+                    class="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-800"
+                  >
+                  <span data-test="create-key-org-count" class="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {{ selectedOrgsForCreation.length }} {{ t('selected') }}
                   </span>
-                  <svg class="w-4 h-4 text-slate-500 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
-                  </svg>
-                </button>
-                <div v-if="showOrgDropdown" class="fixed inset-0 z-10" @click="showOrgDropdown = false" />
-                <div
-                  v-if="showOrgDropdown"
-                  class="absolute z-20 w-full mt-1 overflow-y-auto bg-white border rounded-lg shadow-lg top-full dark:bg-gray-800 border-slate-200 dark:border-slate-700 max-h-64"
-                >
+                </div>
+                <div class="max-h-60 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-700/60">
                   <label
-                    v-for="org in organizationStore.organizations"
+                    v-for="org in visibleOrgsForCreation"
                     :key="org.gid"
-                    class="flex items-center gap-3 px-4 py-2.5 transition-colors"
-                    :class="canSelectOrgForKey(org.gid) ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700' : 'cursor-not-allowed text-slate-400'"
+                    class="relative flex items-center gap-3 px-3 py-2.5 transition-colors"
+                    :class="!canSelectOrgForKey(org.gid)
+                      ? 'cursor-not-allowed opacity-60'
+                      : selectedOrgsForCreation.includes(org.gid)
+                        ? 'cursor-pointer bg-azure-50 dark:bg-azure-500/10'
+                        : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-white/5'"
                   >
                     <input
                       type="checkbox"
                       data-test="create-key-org-checkbox"
                       :data-org-id="org.gid"
-                      class="d-checkbox d-checkbox-sm d-checkbox-primary"
+                      class="peer absolute inset-0 size-full cursor-[inherit] opacity-0"
                       :checked="selectedOrgsForCreation.includes(org.gid)"
                       :disabled="!canSelectOrgForKey(org.gid)"
                       @change="toggleOrgSelection(org.gid)"
                     >
-                    <span class="flex-1 text-sm truncate">
-                      {{ org.name }}
-                      <span v-if="!canSelectOrgForKey(org.gid)" class="text-xs text-slate-400">
-                        ({{ t('cannot-manage-org-api-keys') }})
-                      </span>
+                    <span
+                      class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors"
+                      :class="selectedOrgsForCreation.includes(org.gid) ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
+                      aria-hidden="true"
+                    >
+                      <IconCheck v-if="selectedOrgsForCreation.includes(org.gid)" class="size-3.5" />
+                    </span>
+                    <span class="flex size-7 shrink-0 items-center justify-center rounded-md bg-slate-200 text-xs font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-200" aria-hidden="true">
+                      {{ getInitials(org.name) }}
+                    </span>
+                    <span class="flex-1 truncate text-sm font-medium text-slate-800 dark:text-white">{{ org.name }}</span>
+                    <span v-if="!canSelectOrgForKey(org.gid)" class="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500 dark:bg-white/5 dark:text-slate-400">
+                      {{ t('cannot-manage-org-api-keys') }}
                     </span>
                   </label>
                 </div>
+              </div>
+            </div>
+
+            <!-- Access scope: whole organization or selected apps only -->
+            <div>
+              <h3 class="mb-2 text-sm font-semibold uppercase text-slate-500">
+                {{ t('api-key-access-scope') }}
+              </h3>
+              <div role="radiogroup" :aria-label="t('api-key-access-scope')" class="grid gap-3 sm:grid-cols-2">
+                <label
+                  v-for="option in apiKeyScopeOptions"
+                  :key="option.value ? 'apps' : 'org'"
+                  class="relative flex gap-3 rounded-lg border p-4 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-azure-500"
+                  :class="[
+                    appOnlyScope === option.value
+                      ? 'border-azure-500 bg-azure-50 ring-1 ring-azure-500/40 dark:bg-azure-500/10'
+                      : 'border-slate-200 bg-white hover:border-azure-300 dark:border-slate-700 dark:bg-transparent dark:hover:border-azure-500/50',
+                    option.disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                  ]"
+                >
+                  <input
+                    v-model="appOnlyScope"
+                    type="radio"
+                    name="create-key-scope"
+                    class="absolute inset-0 size-full cursor-[inherit] opacity-0"
+                    :value="option.value"
+                    :disabled="option.disabled"
+                    :data-test="option.value ? 'create-key-app-only-scope' : 'create-key-org-scope'"
+                  >
+                  <component :is="option.icon" class="mt-0.5 size-5 shrink-0" :class="appOnlyScope === option.value ? 'text-azure-500' : 'text-slate-400'" aria-hidden="true" />
+                  <span class="min-w-0">
+                    <span class="block text-sm font-medium text-slate-800 dark:text-white">{{ option.label }}</span>
+                    <span class="mt-1 block text-sm text-slate-500 dark:text-slate-400">{{ option.description }}</span>
+                  </span>
+                  <IconCheck v-if="appOnlyScope === option.value" class="absolute right-3 top-3 size-4 text-azure-500" aria-hidden="true" />
+                </label>
               </div>
             </div>
 
@@ -2027,27 +2136,30 @@ getKeys()
               <p class="mb-3 text-sm text-slate-500">
                 {{ t('select-user-role') }}
               </p>
-              <div class="space-y-2">
+              <div role="radiogroup" :aria-label="t('role')" class="divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200 dark:divide-slate-700/60 dark:border-slate-700">
                 <div
                   v-for="role in orgRoleOptions"
                   :key="role.id"
-                  class="flex items-center gap-2"
+                  class="flex items-center gap-3 px-3 py-2.5 transition-colors"
+                  :class="selectedOrgRole === role.name ? 'bg-azure-50 dark:bg-azure-500/10' : 'hover:bg-slate-50 dark:hover:bg-white/5'"
                 >
-                  <label
-                    class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md border p-3 transition-colors"
-                    :class="selectedOrgRole === role.name
-                      ? 'border-primary bg-primary/5 ring-1 ring-primary/30 dark:bg-primary/10'
-                      : 'border-slate-200 bg-white hover:border-primary/60 dark:border-slate-700 dark:bg-transparent'"
-                  >
+                  <label class="relative flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                     <input
                       v-model="selectedOrgRole"
                       type="radio"
                       :data-test="`create-key-org-role-${role.name}`"
-                      class="d-radio d-radio-primary d-radio-sm"
+                      class="peer absolute inset-0 size-full cursor-pointer opacity-0"
                       name="create-org-role"
                       :value="role.name"
                     >
-                    <span class="text-sm font-medium dark:text-white text-slate-800">{{ role.description }}</span>
+                    <span
+                      class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-full border-2 transition-colors"
+                      :class="selectedOrgRole === role.name ? 'border-azure-500' : 'border-slate-300 dark:border-slate-600'"
+                      aria-hidden="true"
+                    >
+                      <span v-if="selectedOrgRole === role.name" class="size-2.5 rounded-full bg-azure-500" />
+                    </span>
+                    <span class="text-sm font-medium text-slate-800 dark:text-white">{{ role.description }}</span>
                   </label>
                   <RoleCapabilitiesHint :role-name="role.name" />
                 </div>
@@ -2056,14 +2168,21 @@ getKeys()
 
             <!-- Global organization permissions -->
             <div v-if="!appOnlyScope && !hideOrgCreationPermission" class="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/10 dark:bg-white/[0.03]">
-              <label class="flex items-start gap-3" :class="canEnableOrgCreation ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'">
+              <label class="relative flex items-start gap-3" :class="canEnableOrgCreation ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'">
                 <input
                   v-model="allowOrgCreation"
                   type="checkbox"
                   data-test="create-key-org-create-permission"
-                  class="mt-1 d-checkbox d-checkbox-primary d-checkbox-sm"
+                  class="peer absolute inset-0 size-full cursor-[inherit] opacity-0"
                   :disabled="!canEnableOrgCreation"
                 >
+                <span
+                  class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors mt-0.5"
+                  :class="allowOrgCreation ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
+                  aria-hidden="true"
+                >
+                  <IconCheck v-if="allowOrgCreation" class="size-3.5" />
+                </span>
                 <span>
                   <span class="block text-sm font-medium text-slate-800 dark:text-white">
                     {{ t('allow-api-key-create-organizations') }}
@@ -2084,123 +2203,104 @@ getKeys()
                 {{ t(appOnlyScope ? 'api-key-selected-apps-only-app-access' : 'app-access-member-only') }}
               </p>
 
-              <!-- Add app dropdown -->
-              <div class="flex justify-end mb-4">
-                <div class="relative">
-                  <button
-                    data-test="create-key-add-app"
-                    class="gap-2 d-btn d-btn-sm d-btn-outline"
-                    type="button"
-                    @click="showAppDropdown = !showAppDropdown"
+              <div v-if="appsForAccessList.length === 0" class="rounded-lg border border-dashed border-slate-300 py-6 text-center text-sm text-slate-500 dark:border-slate-600">
+                {{ t('no-apps') }}
+              </div>
+              <div v-else class="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+                <div class="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-white/[0.03]">
+                  <input
+                    v-model="appSearch"
+                    type="search"
+                    :placeholder="t('search-apps')"
+                    :aria-label="t('search-apps')"
+                    class="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-800"
                   >
-                    <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                      <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000 1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z" />
-                    </svg>
-                    {{ t('add-app') }}
-                  </button>
-                  <div v-if="showAppDropdown" class="fixed inset-0 z-10" @click="showAppDropdown = false" />
+                  <span class="shrink-0 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {{ selectedAppIds.length }} {{ t('selected') }}
+                  </span>
+                </div>
+                <div class="max-h-72 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-700/60">
                   <div
-                    v-if="showAppDropdown"
-                    class="absolute right-0 top-full mt-1 z-20 bg-white dark:bg-gray-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg min-w-[240px] max-h-60 overflow-y-auto"
+                    v-for="app in visibleAppsForAccessList"
+                    :key="app.id"
+                    :data-test="app.id in pendingAppBindings ? 'create-key-selected-app' : 'create-key-app-row'"
+                    class="flex items-center gap-3 px-3 py-2.5 transition-colors"
+                    :class="app.id in pendingAppBindings ? 'bg-azure-50 dark:bg-azure-500/10' : 'hover:bg-slate-50 dark:hover:bg-white/5'"
                   >
-                    <div v-if="filteredAppsForSelectedOrgs.length === 0" class="px-4 py-3 text-sm text-slate-500">
-                      {{ t('no-apps') }}
-                    </div>
-                    <label
-                      v-for="app in filteredAppsForSelectedOrgs"
-                      :key="app.id"
-                      class="flex items-center gap-3 px-4 py-2.5 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-                    >
+                    <label class="relative flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                       <input
                         type="checkbox"
                         data-test="create-key-app-checkbox"
                         :data-app-id="app.id"
-                        class="d-checkbox d-checkbox-sm d-checkbox-primary"
+                        class="peer absolute inset-0 size-full cursor-pointer opacity-0"
                         :checked="app.id in pendingAppBindings"
                         @change="toggleApp(app.id)"
                       >
-                      <div>
-                        <div class="text-sm font-medium dark:text-white text-slate-800">
-                          {{ app.name || app.app_id }}
-                        </div>
-                        <div v-if="app.name" class="text-xs text-slate-500">
-                          {{ app.app_id }}
-                        </div>
-                        <div class="text-xs text-slate-500">
-                          {{ getOrgNameById(app.owner_org) }}
-                        </div>
-                      </div>
+                      <span
+                        class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors"
+                        :class="app.id in pendingAppBindings ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
+                        aria-hidden="true"
+                      >
+                        <IconCheck v-if="app.id in pendingAppBindings" class="size-3.5" />
+                      </span>
+                      <span class="flex size-7 shrink-0 items-center justify-center rounded-md bg-slate-200 text-xs font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-200" aria-hidden="true">
+                        {{ getInitials(app.name || app.app_id) }}
+                      </span>
+                      <span class="min-w-0">
+                        <span class="block truncate text-sm font-medium text-slate-800 dark:text-white">{{ app.name || app.app_id }}</span>
+                        <span class="block truncate text-xs text-slate-500">{{ app.app_id }} · {{ getOrgNameById(app.owner_org) }}</span>
+                      </span>
                     </label>
+                    <template v-if="app.id in pendingAppBindings">
+                      <select
+                        :id="`create-key-app-role-${app.id}`"
+                        data-test="create-key-app-role-select"
+                        :aria-label="t('select-role')"
+                        class="d-select d-select-sm d-select-bordered w-40 shrink-0"
+                        :class="{ 'd-select-error': !pendingAppBindings[app.id] }"
+                        :value="pendingAppBindings[app.id] || ''"
+                        @change="onAppRoleChange(app.id, $event)"
+                      >
+                        <option value="" disabled>
+                          {{ t('select-role') }}
+                        </option>
+                        <option
+                          v-for="role in appRoleOptionsFor(app.id)"
+                          :key="role.id"
+                          :value="role.name"
+                        >
+                          {{ role.description }}
+                        </option>
+                      </select>
+                      <RoleCapabilitiesHint
+                        v-if="pendingAppBindings[app.id]"
+                        :role-name="pendingAppBindings[app.id]"
+                      />
+                    </template>
                   </div>
-                </div>
-              </div>
-
-              <!-- Selected apps with role selection -->
-              <div v-if="selectedAppIds.length === 0" class="py-4 text-sm text-slate-500">
-                {{ t('app-access-none') }}
-              </div>
-              <div v-else class="overflow-hidden border rounded-lg border-slate-200 dark:border-slate-700">
-                <div
-                  v-for="appId in selectedAppIds"
-                  :key="appId"
-                  data-test="create-key-selected-app"
-                  class="flex items-center gap-3 px-4 py-2.5 border-b last:border-0 border-slate-100 dark:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-700/20"
-                >
-                  <span class="flex-1 text-sm font-medium truncate dark:text-white text-slate-800">
-                    {{ getAppNameById(appId) }}
-                    <span v-if="getAppOrgNameById(appId)" class="block text-xs font-normal text-slate-500">
-                      {{ getAppOrgNameById(appId) }}
-                    </span>
-                  </span>
-                  <select
-                    :id="`create-key-app-role-${appId}`"
-                    data-test="create-key-app-role-select"
-                    :aria-label="t('select-role')"
-                    class="d-select d-select-sm d-select-bordered"
-                    :value="pendingAppBindings[appId] || ''"
-                    @change="onAppRoleChange(appId, $event)"
-                  >
-                    <option value="">
-                      {{ t('select-role') }}
-                    </option>
-                    <option
-                      v-for="role in appRoleOptionsFor(appId)"
-                      :key="role.id"
-                      :value="role.name"
-                    >
-                      {{ role.description }}
-                    </option>
-                  </select>
-                  <RoleCapabilitiesHint
-                    v-if="pendingAppBindings[appId]"
-                    :role-name="pendingAppBindings[appId]"
-                  />
-                  <button
-                    class="text-red-500 d-btn d-btn-xs d-btn-ghost shrink-0"
-                    type="button"
-                    :aria-label="t('remove')"
-                    @click="toggleApp(appId)"
-                  >
-                    <IconTrash class="w-4 h-4" />
-                  </button>
                 </div>
               </div>
             </div>
           </fieldset>
 
           <!-- Set Expiration Date -->
-          <div class="flex items-center gap-2">
+          <label class="relative flex w-fit cursor-pointer items-center gap-3">
             <input
               id="set-expiration"
               v-model="setExpirationCheckbox"
               type="checkbox"
-              class="border-gray-500 dark:border-gray-700 d-checkbox"
+              class="peer absolute inset-0 size-full cursor-pointer opacity-0"
             >
-            <label for="set-expiration" class="text-sm">
-              {{ t('set-expiration-date') }}
-            </label>
-          </div>
-          <div v-if="setExpirationCheckbox" class="pl-6">
+            <span
+              class="flex size-5 shrink-0 peer-focus-visible:ring-2 peer-focus-visible:ring-azure-500 peer-focus-visible:ring-offset-2 dark:peer-focus-visible:ring-offset-slate-800 items-center justify-center rounded-md border transition-colors"
+              :class="setExpirationCheckbox ? 'border-azure-500 bg-azure-500 text-white' : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-transparent'"
+              aria-hidden="true"
+            >
+              <IconCheck v-if="setExpirationCheckbox" class="size-3.5" />
+            </span>
+            <span class="text-sm text-slate-800 dark:text-white">{{ t('set-expiration-date') }}</span>
+          </label>
+          <div v-if="setExpirationCheckbox" class="pl-8">
             <label class="block mb-2 text-sm font-medium text-gray-700 dark:text-gray-200">
               {{ t('expiration-date') }}
             </label>
@@ -2230,9 +2330,42 @@ getKeys()
                   </span>
                 </button>
               </template>
+              <template v-for="(icon, slot) in datePickerIcons" #[slot] :key="slot">
+                <component :is="icon" class="size-4" />
+              </template>
             </VueDatePicker>
           </div>
         </div>
+      </Teleport>
+
+      <!-- One-time API key reveal: the whole box copies the key -->
+      <Teleport v-if="dialogStore.showDialog && dialogStore.dialogOptions?.id === 'api-key-secret'" defer to="#dialog-v2-content">
+        <button
+          type="button"
+          data-test="api-key-secret-copy"
+          class="group w-full cursor-pointer rounded-xl border-2 p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+          :class="revealedApiKeyCopied
+            ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
+            : 'border-dashed border-azure-300 bg-azure-50 hover:border-solid hover:border-azure-500 hover:bg-azure-100 dark:border-azure-500/40 dark:bg-azure-500/10 dark:hover:border-azure-400 dark:hover:bg-azure-500/20'"
+          :aria-label="t('copy-api-key')"
+          @click="copyRevealedApiKey"
+        >
+          <span class="flex items-center justify-between gap-3">
+            <span class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{{ t('your-api-key') }}</span>
+            <span
+              class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors"
+              :class="revealedApiKeyCopied
+                ? 'bg-emerald-500 text-white'
+                : 'bg-white text-azure-600 shadow-sm group-hover:bg-azure-500 group-hover:text-white dark:bg-slate-800 dark:text-azure-300'"
+            >
+              <IconCheck v-if="revealedApiKeyCopied" class="size-3.5" aria-hidden="true" />
+              <IconCopy v-else class="size-3.5" aria-hidden="true" />
+              {{ revealedApiKeyCopied ? t('copied') : t('click-to-copy') }}
+            </span>
+          </span>
+          <!-- Buttons are unselectable app-wide; keep the key selectable in case clipboard access is denied. -->
+          <code class="mt-3 block select-all break-all font-mono text-base text-slate-900 [-webkit-touch-callout:default] dark:text-white">{{ revealedApiKey }}</code>
+        </button>
       </Teleport>
 
       <!-- Teleport Content for API Key Channel Permissions -->

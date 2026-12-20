@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
 import type { TableColumn } from '~/components/comp_def'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconTrash from '~icons/heroicons/trash'
-import IconWrench from '~icons/heroicons/wrench'
 import DataTable from '~/components/DataTable.vue'
+import PageHeader from '~/components/PageHeader.vue'
+import IconTrash from '~/icons/trash.svg?component'
+import IconWrench from '~/icons/wrench.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -28,23 +29,6 @@ interface GroupRow extends Group {
   org_role: string | null
 }
 
-interface Role {
-  id: string
-  name: string
-  scope_type: string
-  description: string | null
-  priority_rank: number
-}
-
-interface RoleBinding {
-  id: string
-  principal_type: string
-  principal_id: string
-  role_name: string
-  scope_type: string
-  app_id: string | null
-}
-
 const props = defineProps<{
   orgId: string
   canManage: boolean
@@ -57,20 +41,14 @@ const dialogStore = useDialogV2Store()
 
 const isLoading = ref(false)
 const isSubmitting = ref(false)
-const groups = ref<Group[]>([])
-const roles = ref<Role[]>([])
-const roleBindings = ref<RoleBinding[]>([])
+const groupRows = shallowRef<GroupRow[]>([])
+let loadGeneration = 0
+let loadedOrgId: string | null = null
+let isDeleteFlowActive = false
 
 const search = ref('')
 const currentPage = ref(1)
 const columns: Ref<TableColumn[]> = ref<TableColumn[]>([])
-
-const groupRows = computed<GroupRow[]>(() =>
-  groups.value.map((group: Group) => ({
-    ...group,
-    org_role: getGroupOrgRoleName(group.id),
-  })),
-)
 
 const filteredGroups = computed(() => {
   if (!search.value)
@@ -121,6 +99,7 @@ const dynamicColumns = computed<TableColumn[]>(() => {
         {
           icon: IconWrench,
           title: t('manage'),
+          to: (group: GroupRow) => `/settings/organization/groups/${group.id}`,
           onClick: (group: GroupRow) => router.push(`/settings/organization/groups/${group.id}`),
         },
         {
@@ -141,7 +120,10 @@ watch(dynamicColumns, (newColumns: TableColumn[]) => {
 
 watch(() => props.orgId, async (orgId: string) => {
   if (!orgId) {
-    groups.value = []
+    loadGeneration += 1
+    loadedOrgId = null
+    groupRows.value = []
+    isLoading.value = false
     return
   }
   search.value = ''
@@ -150,88 +132,81 @@ watch(() => props.orgId, async (orgId: string) => {
 }, { immediate: true })
 
 async function refreshData() {
-  if (!props.orgId)
+  const targetOrgId = props.orgId
+  if (!targetOrgId)
     return
 
+  if (loadedOrgId !== targetOrgId) {
+    loadedOrgId = null
+    groupRows.value = []
+  }
+
+  const generation = ++loadGeneration
   isLoading.value = true
   try {
-    await Promise.all([
-      fetchGroups(),
-      fetchRoles(),
-      fetchRoleBindings(),
+    const [loadedGroups, orgRoles] = await Promise.all([
+      fetchGroups(targetOrgId),
+      fetchGroupOrgRoles(targetOrgId),
     ])
+    if (generation !== loadGeneration || props.orgId !== targetOrgId)
+      return
+    loadedOrgId = targetOrgId
+    groupRows.value = loadedGroups.map(group => ({
+      ...group,
+      org_role: orgRoles.get(group.id) ?? null,
+    }))
   }
   catch (error) {
+    if (generation !== loadGeneration || props.orgId !== targetOrgId)
+      return
     console.error('Error loading groups:', error)
     toast.error(t('error-fetching-groups'))
   }
   finally {
-    isLoading.value = false
+    if (generation === loadGeneration)
+      isLoading.value = false
   }
 }
 
-async function fetchGroups() {
+async function fetchGroups(targetOrgId = props.orgId): Promise<Group[]> {
   const { data, error } = await capgo
     .from('groups')
     .select('id, org_id, name, description, created_at, is_system')
-    .eq('org_id', props.orgId)
+    .eq('org_id', targetOrgId)
     .order('name', { ascending: true })
 
   if (error)
     throw error
 
-  groups.value = (Array.isArray(data) ? data : []).map(group => ({
+  return (Array.isArray(data) ? data : []).map(group => ({
     ...group,
     is_system: group.is_system === true,
   })) as Group[]
 }
 
-async function fetchRoles() {
-  const { data, error } = await capgo
-    .from('roles')
-    .select('id, name, scope_type, description, priority_rank')
-    .eq('is_assignable', true)
-    .in('scope_type', ['org', 'app'])
-    .order('priority_rank', { ascending: false })
-
-  if (error)
-    throw error
-
-  roles.value = (data || []) as Role[]
-}
-
-async function fetchRoleBindings() {
+async function fetchGroupOrgRoles(targetOrgId: string) {
   const { data, error } = await capgo
     .from('role_bindings')
-    .select('id, principal_type, principal_id, scope_type, app_id, role_id, roles(name)')
-    .eq('org_id', props.orgId)
+    .select('principal_id, roles(name)')
+    .eq('org_id', targetOrgId)
     .eq('principal_type', 'group')
+    .eq('scope_type', 'org')
 
   if (error)
     throw error
 
-  roleBindings.value = ((data || []) as any[]).map(row => ({
-    id: row.id,
-    principal_type: row.principal_type,
-    principal_id: row.principal_id,
-    scope_type: row.scope_type,
-    app_id: row.app_id,
-    role_name: row.roles?.name || '',
-  }))
+  const orgRoles = new Map<string, string | null>()
+  for (const binding of data ?? []) {
+    // Match the first binding even when its joined role is unavailable.
+    if (!orgRoles.has(binding.principal_id))
+      orgRoles.set(binding.principal_id, binding.roles?.name || null)
+  }
+  return orgRoles
 }
 
 function getRoleDisplayName(roleName: string): string {
   const i18nKey = getRbacRoleI18nKey(roleName)
   return i18nKey ? t(i18nKey) : roleName.replaceAll('_', ' ')
-}
-
-function getGroupOrgRoleName(groupId: string): string | null {
-  const binding = roleBindings.value.find((b: RoleBinding) =>
-    b.principal_type === 'group'
-    && b.principal_id === groupId
-    && b.scope_type === 'org',
-  )
-  return binding?.role_name || null
 }
 
 function navigateToCreate() {
@@ -258,7 +233,7 @@ async function toastForGroupDeleteError(error: unknown) {
 }
 
 async function deleteGroup(group: GroupRow) {
-  if (!props.canManage)
+  if (!props.canManage || isSubmitting.value || isDeleteFlowActive)
     return
 
   if (group.is_system) {
@@ -266,48 +241,54 @@ async function deleteGroup(group: GroupRow) {
     return
   }
 
-  dialogStore.openDialog({
-    id: 'delete-group-confirmation',
-    title: t('remove-group'),
-    description: t('remove-group-confirmation'),
-    buttons: [
-      {
-        text: t('button-cancel'),
-        role: 'cancel',
-      },
-      {
-        text: t('remove'),
-        role: 'danger',
-      },
-    ],
-  })
-
-  const wasCanceled = await dialogStore.onDialogDismiss()
-  if (wasCanceled || dialogStore.lastButtonRole !== 'danger')
-    return
-
-  isSubmitting.value = true
+  isDeleteFlowActive = true
   try {
-    // Direct PostgREST delete / delete_group_with_bindings hit GROUP_DELETE_FORBIDDEN
-    // for JWT callers; private API deletes as an internal request role.
-    const { error } = await invokeCapgoApi(`private/groups/${group.id}`, {
-      method: 'DELETE',
+    dialogStore.openDialog({
+      id: 'delete-group-confirmation',
+      title: t('remove-group'),
+      description: t('remove-group-confirmation'),
+      buttons: [
+        {
+          text: t('button-cancel'),
+          role: 'cancel',
+        },
+        {
+          text: t('remove'),
+          role: 'danger',
+        },
+      ],
     })
 
-    if (error) {
-      await toastForGroupDeleteError(error)
+    const wasCanceled = await dialogStore.onDialogDismiss()
+    if (wasCanceled || dialogStore.lastButtonRole !== 'danger')
       return
-    }
 
-    toast.success(t('group-removed'))
-    await refreshData()
-  }
-  catch (error) {
-    console.error('Error deleting group:', error)
-    toast.error(t('error-removing-group'))
+    isSubmitting.value = true
+    try {
+      // Direct PostgREST delete / delete_group_with_bindings hit GROUP_DELETE_FORBIDDEN
+      // for JWT callers; private API deletes as an internal request role.
+      const { error } = await invokeCapgoApi(`private/groups/${group.id}`, {
+        method: 'DELETE',
+      })
+
+      if (error) {
+        await toastForGroupDeleteError(error)
+        return
+      }
+
+      toast.success(t('group-removed'))
+      await refreshData()
+    }
+    catch (error) {
+      console.error('Error deleting group:', error)
+      toast.error(t('error-removing-group'))
+    }
+    finally {
+      isSubmitting.value = false
+    }
   }
   finally {
-    isSubmitting.value = false
+    isDeleteFlowActive = false
   }
 }
 
@@ -318,26 +299,30 @@ async function reload() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:p-8 md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="flex justify-between gap-3 w-full mb-5 px-2 md:px-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('groups') }}
-        </h2>
-      </div>
-      <DataTable
-        v-model:columns="columns"
-        v-model:current-page="currentPage"
-        v-model:search="search"
-        :show-add="props.canManage"
-        :total="filteredGroups.length"
-        :element-list="filteredGroups"
-        :search-placeholder="t('search-groups')"
-        :is-loading="isLoading"
-        :auto-reload="false"
-        @reload="reload"
-        @reset="refreshData"
-        @add="navigateToCreate"
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <PageHeader
+        class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
+        :title="t('groups')"
+        :help="t('groups-create-description')"
+        docs-url="https://capgo.app/docs/webapp/organization-roles/"
       />
+      <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+        <DataTable
+          v-model:columns="columns"
+          v-model:current-page="currentPage"
+          v-model:search="search"
+          :show-add="props.canManage"
+          add-to="/settings/organization/groups/new"
+          :total="filteredGroups.length"
+          :element-list="filteredGroups"
+          :search-placeholder="t('search-groups')"
+          :is-loading="isLoading"
+          :auto-reload="false"
+          @reload="reload"
+          @reset="refreshData"
+          @add="navigateToCreate"
+        />
+      </div>
     </div>
   </div>
 </template>

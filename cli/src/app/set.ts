@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { intro, log, outro } from '@clack/prompts'
 import { checkAppExistsAndHasPermissionOrgErr, resolveAppSetIconPath, uploadAppIconHttp } from '../api/app'
 import { assertChannelExists, disableDownloadChannels as disableAllDownloadChannels, setDefaultDownloadChannel } from './default-channels'
+import { canConfirmStoreListings, detectAndSaveStoreListings } from './store-listings'
 import { normalizeStoreUrl } from './store-url'
 import { CliUserError } from '../shared/cli-user-error'
 import {
@@ -235,6 +236,33 @@ export async function setAppInternal(appId: string, options: Options, silent = f
     await disableAllDownloadChannels(channelHttp, appId)
   else if (defaultDownloadChannel)
     await setDefaultDownloadChannel(channelHttp, appId, defaultDownloadChannel)
+
+  // Fill in missing store links the user did not set explicitly in this run.
+  if (!silent && (iosStoreUrl === undefined || androidStoreUrl === undefined)) {
+    // Detection is optional: a failed read skips it instead of failing a run
+    // whose settings were already saved.
+    const { data: currentApp } = await invokeCapgoCliApi<{ ios_store_url?: string | null, android_store_url?: string | null }>(`app/${encodeURIComponent(appId)}`, {
+      apikey: options.apikey!,
+      method: 'GET',
+      apiHost: options.apiHost,
+    }).catch(() => ({ data: null }))
+    if (currentApp) {
+      // A flag passed in this run, even an empty one that clears the link, wins over detection.
+      const saved = {
+        ios_store_url: iosStoreUrl !== undefined ? 'explicit' : currentApp.ios_store_url,
+        android_store_url: androidStoreUrl !== undefined ? 'explicit' : currentApp.android_store_url,
+      }
+      if (!saved.ios_store_url || !saved.android_store_url) {
+        await detectAndSaveStoreListings({
+          apikey: options.apikey!,
+          appId,
+          apiHost: options.apiHost,
+          saved,
+          interactive: canConfirmStoreListings(silent),
+        })
+      }
+    }
+  }
 
   await sendEvent(options.apikey, {
     channel: 'app',

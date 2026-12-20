@@ -139,13 +139,15 @@ SELECT
         'is_bandwidth_exceeded_by_org test - bandwidth not exceeded'
     );
 
--- Test is_bandwidth_exceeded_by_org negative case
+-- Bandwidth is unlimited: is_bandwidth_exceeded_by_org is always false,
+-- even for a non-existent org
 SELECT
-    ok(
+    is(
         is_bandwidth_exceeded_by_org(
             '00000000-0000-0000-0000-000000000000'
-        ) IS NULL,
-        'is_bandwidth_exceeded_by_org test - non-existent org returns null'
+        ),
+        FALSE,
+        'is_bandwidth_exceeded_by_org test - bandwidth is unlimited'
     );
 
 -- Test is_storage_exceeded_by_org

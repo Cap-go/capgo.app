@@ -6,6 +6,54 @@ import { servingCachePartition } from './servingPolicyAdmission.ts'
 
 const CACHE_METHOD = 'GET'
 
+/**
+ * Alias hosts routed to `capgo_plugin-eu-prod` (and `capgo_files-prod` on the
+ * `capgo.app` zone) share `plugin.eu.capgo.app` for Cache API keys:
+ * - Cache API entries keyed on `api.capgo.app` never persist in Cloudflare
+ *   (measured in production 2026-12-02; see cloudflare_workers/snippet/index.js).
+ * - `snippetEdgeReplay.ts` replays edge-answered `/updates` and `/stats`
+ *   events against `plugin.capgo.app`, while live snippet forwards and
+ *   `pluginStatePrewarm.ts` use `plugin.eu.capgo.app` in the same placement colo.
+ * - `api.capgo.com.cn` and `updater.capgo.com.cn` route to `capgo_plugin-eu-prod`
+ *   under the `capgo.app` zone as well.
+ * Regional hosts (`plugin.na.capgo.app`, ...), preprod/dev, localhost, and
+ * self-hosted domains keep their own hostname unchanged.
+ */
+const CANONICAL_CACHE_HOSTS: Readonly<Record<string, string>> = {
+  'api.capgo.app': 'plugin.eu.capgo.app',
+  'plugin.capgo.app': 'plugin.eu.capgo.app',
+  'api.capgo.com.cn': 'plugin.eu.capgo.app',
+  'updater.capgo.com.cn': 'plugin.eu.capgo.app',
+}
+
+const PROD_PLUGIN_ENV_RE = /^capgo_plugin-([a-z]{2})-prod$/
+
+function isLocalOrPreprodHostname(lower: string): boolean {
+  return lower === 'localhost'
+    || lower === '127.0.0.1'
+    || lower === '::1'
+    || lower.endsWith('.localhost')
+    || lower.includes('.preprod.')
+}
+
+/**
+ * Normalize known non-persisting or alias plugin hostnames (and custom domains
+ * routed to a regional production plugin worker) onto their canonical Cache API
+ * host so live requests and snippet replays share one cache namespace.
+ */
+export function canonicalCacheHostname(hostname: string, envName?: string): string {
+  const lower = hostname.toLowerCase()
+  const mapped = CANONICAL_CACHE_HOSTS[lower]
+  if (mapped)
+    return mapped
+  if (envName && !isLocalOrPreprodHostname(lower)) {
+    const match = PROD_PLUGIN_ENV_RE.exec(envName)
+    if (match)
+      return `plugin.${match[1]}.capgo.app`
+  }
+  return hostname
+}
+
 /** Hot-path Cache API reads must not block /updates P999 when CF Cache stalls. */
 export const CACHE_MATCH_TIMEOUT_MS = 20
 /** Cache puts also run under waitUntil and inflate Workers Wall Time charts. */
@@ -130,6 +178,8 @@ export class CacheHelper {
 
   buildRequest(path: string, params: CacheKeyParams = {}) {
     const url = new URL(this.context.req.url)
+    const rawEnvName = (this.context.env as Record<string, unknown> | undefined)?.ENV_NAME
+    url.hostname = canonicalCacheHostname(url.hostname, typeof rawEnvName === 'string' ? rawEnvName : undefined)
     url.pathname = path
     url.search = ''
     const servingPartition = servingCachePartition(this.context)
@@ -242,29 +292,57 @@ export class CacheHelper {
     return result !== TIMEOUT && result
   }
 
+  /**
+   * Write a pre-serialized JSON string to Cache API without re-running
+   * JSON.stringify. Shares the same headers, tags, and timeout semantics as putJson.
+   */
+  async putSerializedJson(key: Request, serialized: string, ttlSeconds: number, options?: CachePutOptions): Promise<boolean> {
+    if (options?.timeoutMs == null)
+      return this.putSerializedJsonUnbound(key, serialized, ttlSeconds, options?.tags, options?.headers)
+    const result = await withTimeout(this.putSerializedJsonUnbound(key, serialized, ttlSeconds, options.tags, options.headers), options.timeoutMs)
+    return result !== TIMEOUT && result
+  }
+
   private async putJsonUnbound(key: Request, payload: unknown, ttlSeconds: number, tags?: string[], extraHeaders?: Record<string, string>): Promise<boolean> {
     try {
       const cache = await this.ensureCache()
       if (!cache)
         return false
-      const headers = new Headers({
-        ...extraHeaders,
-        'Content-Type': 'application/json',
-        'Cache-Control': this.buildCacheControl(ttlSeconds),
-      })
-      if (tags?.length) {
-        headers.set('Cache-Tag', tags.join(','))
-        if (isLocalCacheEnv(this.context))
-          rememberLocalTaggedKey(tags.map(tag => tag.toLowerCase()), key.url)
-      }
-      const response = new Response(JSON.stringify(payload), { headers })
-      await cache.put(key, response.clone())
-      return true
+      return await this.putSerializedJsonWithCache(cache, key, JSON.stringify(payload), ttlSeconds, tags, extraHeaders)
     }
     catch (error) {
       this.logCacheError('Error writing cached response', error)
       return false
     }
+  }
+
+  private async putSerializedJsonUnbound(key: Request, serialized: string, ttlSeconds: number, tags?: string[], extraHeaders?: Record<string, string>): Promise<boolean> {
+    try {
+      const cache = await this.ensureCache()
+      if (!cache)
+        return false
+      return await this.putSerializedJsonWithCache(cache, key, serialized, ttlSeconds, tags, extraHeaders)
+    }
+    catch (error) {
+      this.logCacheError('Error writing cached response', error)
+      return false
+    }
+  }
+
+  private async putSerializedJsonWithCache(cache: Cache, key: Request, serialized: string, ttlSeconds: number, tags?: string[], extraHeaders?: Record<string, string>): Promise<boolean> {
+    const headers = new Headers({
+      ...extraHeaders,
+      'Content-Type': 'application/json',
+      'Cache-Control': this.buildCacheControl(ttlSeconds),
+    })
+    if (tags?.length) {
+      headers.set('Cache-Tag', tags.join(','))
+      if (isLocalCacheEnv(this.context))
+        rememberLocalTaggedKey(tags.map(tag => tag.toLowerCase()), key.url)
+    }
+    const response = new Response(serialized, { headers })
+    await cache.put(key, response.clone())
+    return true
   }
 
   /** Resolves false when there is no cache or the delete failed (the error is logged). */

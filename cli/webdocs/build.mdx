@@ -3,13 +3,13 @@ title: 🔹 build
 description: "Build native iOS and Android apps with Capgo Cloud."
 sidebar_label: build
 sidebar:
-  order: 15
+  order: 16
 ---
 
 Build native iOS and Android apps with Capgo Cloud.
 
 Capgo Build is generally available for production iOS and Android releases.
-Build, sign, and submit Capacitor apps from Windows, Linux, macOS, CI, or an AI coding agent. No local Mac or Xcode required.
+Build, sign, and submit Capacitor apps from any OS or CI — no Mac needed.
 One CLI covers 2 native platforms, guided signing setup, live build logs, and optional App Store Connect and Google Play submission.
 For AI-assisted setup, configure your agent's MCP client to launch npx @capgo/cli@latest mcp, then ask it to call start_capgo_builder_onboarding.
 Client configuration: https://capgo.app/docs/cli/reference/mcp/
@@ -28,12 +28,11 @@ npx @capgo/cli@latest build needed
 ```
 
 Print "yes" and exit with code 1 if a native build is required. Otherwise print "no" and exit with code 0. Command failures exit with code 2.
-  npx @capgo/cli@latest build needed com.example.app --channel production --verbose
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build needed com.example.app --channel production --verbose
 ```
 
 **Options:**
@@ -77,24 +76,41 @@ npx @capgo/cli@latest build request
 Request a native build from Capgo Cloud.
 The project is zipped and uploaded for a remote native build. The finished artifact can be sent to the app store, uploaded to Capgo for a time-limited download, or both.
 Credentials are uploaded only for the build. Their temporary server copies are deleted after it finishes.
+Credential precedence, per key (highest first):
+  1. command flags
+  2. environment variables
+  3. credentials stored on Capgo ("build credentials push")
+  4. the local saved file (.capgo-credentials.json, then ~/.capgo-credentials/credentials.json)
+Stored credentials are used automatically when no signing credential for the build platform is
+given by flag or env var, they exist for the platform, and the API key has app admin rights; otherwise the build
+falls back to the local saved file. --use-stored-credentials requires them,
+--use-local-credentials never uses them. The output names the source of each key (never values).
 Before your first build:
   npx @capgo/cli@latest build init
-Examples:
-  iOS build:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --path .
-  Android artifact without Play upload:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform android --no-playstore-upload --output-upload
-  iOS artifact without TestFlight upload:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --ios-distribution ad_hoc --output-upload
-  Disable the Xcode compilation cache:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --no-cache
-  Use a separate compilation cache:
-    npx @capgo/cli@latest build request com.example.app \
-      --platform ios --cache-key prod
+
+**Example:**
+
+```bash
+# iOS build
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --path .
+
+# Android artifact without Play upload
+npx @capgo/cli@latest build request com.example.app \
+  --platform android --no-playstore-upload --output-upload
+
+# iOS artifact without TestFlight upload
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --ios-distribution ad_hoc --output-upload
+
+# Disable the Xcode compilation cache
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --no-cache
+
+# Use a separate compilation cache
+npx @capgo/cli@latest build request com.example.app \
+  --platform ios --cache-key prod
+```
 
 **Options:**
 
@@ -116,8 +132,11 @@ Examples:
 | **--ios-scheme** | <code>string</code> | iOS: Xcode scheme to build (default: App) |
 | **--ios-target** | <code>string</code> | iOS: Xcode target for reading build settings (default: same as scheme) |
 | **--xcode-version** | <code>string</code> | iOS: build on a machine with this Xcode version (e.g. 26, 26.0.1, 27). A major version accepts any minor. Default: any machine. Precedence: CLI > env (CAPGO_IOS_XCODE_VERSION) > saved credentials |
-| **--ios-distribution** | <code>string</code> | iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install. Use ad_hoc with --output-upload when the App Store app does not exist yet or you only need an IPA download. |
-| **--use-stored-credentials** | <code>boolean</code> | Use the signing credentials stored on Capgo for this app (see "build credentials push"). Requires app admin rights (app settings permission) on the app. Credentials given by flags, env or a local saved file still take precedence; Capgo validates the merged set. |
+| **--ios-distribution** | <code>string</code> | iOS: Distribution mode. app_store (default) uploads to TestFlight/App Store; ad_hoc skips store upload and builds an Ad Hoc IPA for device install; unsigned compiles an unsigned IPA with no Apple Developer account so you can re-sign and install locally with a free Apple ID (`build ios install`). |
+| **--install** | <code>boolean</code> | iOS (--ios-distribution unsigned): after the cloud build finishes, download the unsigned IPA, re-sign locally with a free or paid Apple ID, and install onto a connected iPhone over USB or Wi-Fi |
+| **--udid** | <code>string</code> | iOS (with --install): target iPhone UDID when multiple devices are connected |
+| **--use-stored-credentials** | <code>boolean</code> | Require the signing credentials stored on Capgo for this app (see "build credentials push"); fails if none are stored or you lack app admin rights (app settings permission). Without this flag they are already used automatically when the command gives no signing credential by flag or env var. Precedence per key: flags > env vars > Capgo stored > local saved file. |
+| **--use-local-credentials** | <code>boolean</code> | Never use the credentials stored on Capgo: sign with flags, env vars and the local saved file only (the behavior before stored credentials became the default) |
 | **--ios-provisioning-profile** | <code>string</code> | iOS: Provisioning profile path or bundleId=path mapping (repeatable) |
 | **--no-cache** | <code>boolean</code> | Disable Xcode compilation cache for this build (default: cache enabled) |
 | **--cache-key** | <code>string</code> | Custom compilation cache key for this build (e.g. rc, prod, feature-branch). Use to share or isolate cache between environments. Precedence over the default appId-only key; ignored when --no-cache is set. |
@@ -193,6 +212,145 @@ npx @capgo/cli@latest build zip com.example.app --platform ios --json
 | **--output** | <code>string</code> | Path of the zip file to write (default: <appId>_<platform>_native.zip) |
 | **-j** | <code>boolean</code> | Output in JSON |
 
+### <a id="build-ios"></a> 🔹 **Ios**
+
+Local iOS IPA re-signing and USB/Wi-Fi device installation using a free or paid Apple ID.
+Your Apple ID password and 2FA code stay strictly on this machine and are never sent to Capgo servers.
+Free Apple ID signatures last 7 days (up to 3 active sideloaded apps per iPhone); renew anytime with `build ios refresh`.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build ios devices
+npx @capgo/cli@latest build ios install --job <jobId> --app-id com.example.app
+npx @capgo/cli@latest build ios resign ./unsigned.ipa --output ./signed.ipa
+npx @capgo/cli@latest build ios refresh --list
+```
+
+#### <a id="build-ios-devices"></a> 🔹 **Devices**
+
+```bash
+npx @capgo/cli@latest build ios devices
+```
+
+List iOS devices visible to this machine over USB or Wi-Fi syncing (usbmuxd).
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build ios devices
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-j** | <code>boolean</code> | Output JSON |
+
+#### <a id="build-ios-install"></a> 🔹 **Install**
+
+```bash
+npx @capgo/cli@latest build ios install
+```
+
+Re-sign an unsigned or existing iOS .ipa locally using your Apple ID (free Personal Team or paid Apple Developer account) and install it onto a connected iPhone over USB or Wi-Fi.
+Your Apple ID password and 2FA code stay strictly on this machine and are never sent to Capgo servers.
+Free Apple ID signatures last 7 days (up to 3 active sideloaded apps per iPhone); renew anytime with `build ios refresh`.
+
+**Example:**
+
+```bash
+# Install from a Capgo unsigned cloud build
+npx @capgo/cli@latest build ios install --job <jobId> --app-id com.example.app
+
+# Install a local .ipa file
+npx @capgo/cli@latest build ios install ./App.ipa --apple-id you@icloud.com
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--job** | <code>string</code> | Download the unsigned IPA from a finished Capgo cloud build job |
+| **--app-id** | <code>string</code> | Capgo app ID (used with --job; defaults to capacitor.config) |
+| **--apple-id** | <code>string</code> | Apple ID email (free or paid; stays strictly local, never sent to Capgo) |
+| **--udid** | <code>string</code> | Target iPhone UDID (optional when one device is connected) |
+| **--team-id** | <code>string</code> | Apple team ID when the Apple ID belongs to multiple teams |
+| **--anisette-url** | <code>string</code> | Custom Anisette v3 server URL |
+| **--storage-dir** | <code>string</code> | Store generated development certificate state in a directory instead of the OS keyring |
+| **--revoke-oldest-cert** | <code>boolean</code> | Automatically revoke the oldest development certificate if Apple's certificate limit is reached |
+| **--no-cache-ipa** | <code>boolean</code> | Do not keep a local copy of the downloaded unsigned IPA for 7-day refresh |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **-j** | <code>boolean</code> | Output JSON |
+
+#### <a id="build-ios-resign"></a> 🔹 **Resign**
+
+```bash
+npx @capgo/cli@latest build ios resign
+```
+
+Re-sign an unsigned or existing iOS .ipa locally using your Apple ID and write the signed .ipa to disk without installing.
+Your Apple ID credentials stay strictly on this machine and are never sent to Capgo servers.
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build ios resign ./unsigned.ipa --output ./signed.ipa --apple-id you@icloud.com
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **-o** | <code>string</code> | Destination path for the re-signed .ipa archive |
+| **--apple-id** | <code>string</code> | Apple ID email (free or paid; stays strictly local, never sent to Capgo) |
+| **--udid** | <code>string</code> | Optional device UDID to register on the provisioning profile |
+| **--device-name** | <code>string</code> | Optional device name used when registering --udid |
+| **--team-id** | <code>string</code> | Apple team ID when the Apple ID belongs to multiple teams |
+| **--anisette-url** | <code>string</code> | Custom Anisette v3 server URL |
+| **--storage-dir** | <code>string</code> | Store generated development certificate state in a directory instead of the OS keyring |
+| **--revoke-oldest-cert** | <code>boolean</code> | Automatically revoke the oldest development certificate if Apple's certificate limit is reached |
+| **-j** | <code>boolean</code> | Output JSON |
+
+#### <a id="build-ios-refresh"></a> 🔹 **Refresh**
+
+```bash
+npx @capgo/cli@latest build ios refresh
+```
+
+List tracked free-Apple-ID iOS installs on this machine and re-sign + re-install apps expiring within 48 hours (or all tracked apps with --all) over USB or Wi-Fi.
+
+**Example:**
+
+```bash
+# Inspect expiration dates
+npx @capgo/cli@latest build ios refresh --list
+
+# Refresh apps expiring within 48 hours
+npx @capgo/cli@latest build ios refresh
+
+# Refresh a specific app
+npx @capgo/cli@latest build ios refresh --bundle-id com.example.app
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--list** | <code>boolean</code> | List tracked free-Apple-ID installs and their remaining validity without re-signing |
+| **--all** | <code>boolean</code> | Re-sign and re-install all tracked apps regardless of remaining validity |
+| **--bundle-id** | <code>string</code> | Refresh only the app matching this bundle ID |
+| **--udid** | <code>string</code> | Refresh only apps installed on this iPhone UDID |
+| **--apple-id** | <code>string</code> | Override the Apple ID email used for renewal |
+| **--team-id** | <code>string</code> | Override the Apple team ID |
+| **--anisette-url** | <code>string</code> | Custom Anisette v3 server URL |
+| **--storage-dir** | <code>string</code> | Store generated development certificate state in a directory instead of the OS keyring |
+| **--revoke-oldest-cert** | <code>boolean</code> | Automatically revoke the oldest development certificate if Apple's certificate limit is reached |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **-j** | <code>boolean</code> | Output JSON |
+
 ### <a id="build-sync-ios-version"></a> 🔹 **Sync-ios-version**
 
 ```bash
@@ -201,12 +359,11 @@ npx @capgo/cli@latest build sync-ios-version
 
 Sync the local iOS app version from package.json.
 Updates MARKETING_VERSION or CFBundleShortVersionString based on the Xcode Info.plist configuration.
-  npx @capgo/cli@latest build sync-ios-version --path .
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build sync-ios-version --path .
 ```
 
 **Options:**
@@ -225,12 +382,11 @@ npx @capgo/cli@latest build prescan
 Scan your project and saved credentials for problems that would fail a cloud build — before uploading anything.
 Checks credentials, project state, and platform configuration. This scan runs
 automatically inside `build request`; use this command to run it separately.
-  npx @capgo/cli@latest build prescan com.example.app --platform ios
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build prescan com.example.app --platform ios
 ```
 
 **Options:**
@@ -261,11 +417,15 @@ Read the build output record written by a previous `build request --output-recor
 Prints the full JSON by default, a single field with --field, or the ASCII QR
 code with --qr. Useful in CI to grab the download URL or QR for posting back
 to a PR or issue.
-Examples:
-  npx @capgo/cli@latest build last-output --path /tmp/build.json
-  npx @capgo/cli@latest build last-output --path /tmp/build.json --field outputUrl
-  npx @capgo/cli@latest build last-output --path /tmp/build.json --field symbolsUrl
-  npx @capgo/cli@latest build last-output --path /tmp/build.json --qr
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build last-output --path /tmp/build.json
+npx @capgo/cli@latest build last-output --path /tmp/build.json --field outputUrl
+npx @capgo/cli@latest build last-output --path /tmp/build.json --field symbolsUrl
+npx @capgo/cli@latest build last-output --path /tmp/build.json --qr
+```
 
 **Options:**
 
@@ -286,9 +446,13 @@ The list comes live from the Capgo build machines, so it always shows what is
 available right now. Pin a build to one with `build request --xcode-version <version>`.
 In an interactive terminal, `build request` offers the same list when no Xcode
 version is set.
-Examples:
-  npx @capgo/cli@latest build variants
-  npx @capgo/cli@latest build variants --json
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build variants
+npx @capgo/cli@latest build variants --json
+```
 
 **Options:**
 
@@ -323,12 +487,11 @@ Opens a native window that walks you through Apple's App Store Connect UI in an
 embedded browser, auto-captures the Issuer ID + Key ID, intercepts the one-time
 .p8, validates it against Apple, and saves it to ~/.appstoreconnect/private_keys.
 Progress statistics are forwarded to Capgo analytics (disable with CAPGO_DISABLE_TELEMETRY).
-  npx @capgo/cli@latest build credentials apple-key --appId com.example.app
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials apple-key --appId com.example.app
 ```
 
 **Options:**
@@ -349,12 +512,11 @@ npx @capgo/cli@latest build credentials ios-provisioning
 Set up provisioning profiles for every signable iOS target.
 Reuses an eligible saved wildcard profile after confirmation, or generates
 missing App Store profiles with the saved App Store Connect .p8 key.
-  npx @capgo/cli@latest build credentials ios-provisioning
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials ios-provisioning
 ```
 
 **Options:**
@@ -376,21 +538,26 @@ current project's .capgo-credentials.json file instead.
 Setup guides:
   iOS: https://capgo.app/docs/cli/cloud-build/ios/
   Android: https://capgo.app/docs/cli/cloud-build/android/
-Examples:
-  iOS app with a widget extension:
-    npx @capgo/cli@latest build credentials save \
-      --appId com.example.app --platform ios \
-      --certificate ./cert.p12 --p12-password "password" \
-      --ios-provisioning-profile ./profile.mobileprovision \
-      --ios-provisioning-profile com.example.widget=./Widget.mobileprovision \
-      --apple-key ./AuthKey.p8 --apple-key-id "KEY123" \
-      --apple-issuer-id "issuer-uuid" --apple-team-id "team-id"
-  Android:
-    npx @capgo/cli@latest build credentials save \
-      --appId com.example.app --platform android \
-      --keystore ./release.keystore --keystore-alias "my-key" \
-      --keystore-key-password "key-pass" \
-      --play-config ./service-account.json
+
+**Example:**
+
+```bash
+# iOS app with a widget extension
+npx @capgo/cli@latest build credentials save \
+  --appId com.example.app --platform ios \
+  --certificate ./cert.p12 --p12-password "password" \
+  --ios-provisioning-profile ./profile.mobileprovision \
+  --ios-provisioning-profile com.example.widget=./Widget.mobileprovision \
+  --apple-key ./AuthKey.p8 --apple-key-id "KEY123" \
+  --apple-issuer-id "issuer-uuid" --apple-team-id "team-id"
+
+# Android
+npx @capgo/cli@latest build credentials save \
+  --appId com.example.app --platform android \
+  --keystore ./release.keystore --keystore-alias "my-key" \
+  --keystore-key-password "key-pass" \
+  --play-config ./service-account.json
+```
 
 **Options:**
 
@@ -435,10 +602,14 @@ npx @capgo/cli@latest build credentials list
 
 List saved build credentials (passwords masked).
 Shows what credentials are currently saved (both global and local).
-Examples:
-  npx @capgo/cli@latest build credentials list
-  npx @capgo/cli@latest build credentials list --appId com.example.app
-  npx @capgo/cli@latest build credentials list --local
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials list
+npx @capgo/cli@latest build credentials list --appId com.example.app
+npx @capgo/cli@latest build credentials list --local
+```
 
 **Options:**
 
@@ -456,10 +627,14 @@ npx @capgo/cli@latest build credentials clear
 Clear saved build credentials.
 Remove credentials from storage.
 Use --appId and --platform to target specific credentials.
-Examples:
-  npx @capgo/cli@latest build credentials clear
-  npx @capgo/cli@latest build credentials clear --local
-  npx @capgo/cli@latest build credentials clear --appId com.example.app --platform ios
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials clear
+npx @capgo/cli@latest build credentials clear --local
+npx @capgo/cli@latest build credentials clear --appId com.example.app --platform ios
+```
 
 **Options:**
 
@@ -478,9 +653,13 @@ npx @capgo/cli@latest build credentials update
 Update specific credentials without providing all of them again.
 Update existing credentials by providing only the fields you want to change.
 Platform is auto-detected from the options you provide.
-Examples:
-  npx @capgo/cli@latest build credentials update --ios-provisioning-profile ./new-profile.mobileprovision
-  npx @capgo/cli@latest build credentials update --local --keystore ./new-keystore.jks
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials update --ios-provisioning-profile ./new-profile.mobileprovision
+npx @capgo/cli@latest build credentials update --local --keystore ./new-keystore.jks
+```
 
 **Options:**
 
@@ -527,11 +706,15 @@ npx @capgo/cli@latest build credentials manage
 Interactively manage saved build credentials.
 Browse stored credentials, view what's configured, export a CI/CD-ready .env file,
 or delete a platform's credentials. Reuses the same TUI as `capgo init`.
-Examples:
-  npx @capgo/cli@latest build credentials manage
-  npx @capgo/cli@latest build credentials manage --appId com.example.app
-  npx @capgo/cli@latest build credentials manage --appId com.example.app --platform ios
-  npx @capgo/cli@latest build credentials manage --local
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials manage
+npx @capgo/cli@latest build credentials manage --appId com.example.app
+npx @capgo/cli@latest build credentials manage --appId com.example.app --platform ios
+npx @capgo/cli@latest build credentials manage --local
+```
 
 **Options:**
 
@@ -551,12 +734,11 @@ Export one saved Builder credential or configuration value.
 Raw mode prints only the exact stored value to stdout with no trailing newline.
 All failures are written to stderr and exit with status 1. Saved local/global
 configuration is used; environment variables are never exported.
-  npx @capgo/cli@latest build credentials export BUILD_CERTIFICATE_BASE64 --app-id com.example.app --platform ios --raw
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials export BUILD_CERTIFICATE_BASE64 --app-id com.example.app --platform ios --raw
 ```
 
 **Options:**
@@ -581,12 +763,11 @@ npx @capgo/cli@latest build credentials migrate
 Migrate legacy provisioning profile to the new multi-target format.
 Converts BUILD_PROVISION_PROFILE_BASE64 to CAPGO_IOS_PROVISIONING_MAP.
 Discovers the main bundle ID from your Xcode project automatically.
-  npx @capgo/cli@latest build credentials migrate --platform ios
 
 **Example:**
 
 ```bash
-Example:
+npx @capgo/cli@latest build credentials migrate --platform ios
 ```
 
 **Options:**
@@ -604,14 +785,19 @@ npx @capgo/cli@latest build credentials push
 ```
 
 Store this machine's saved build credentials for one platform on Capgo, encrypted.
-Builds can then use them without sending secrets (build request --use-stored-credentials,
-or the hosted Capgo MCP). Requires app settings permission (app admin) on the app, and so
+Builds then use them without sending secrets: build request picks them up automatically
+when the command gives no signing credential (or always with --use-stored-credentials), and
+so does the hosted Capgo MCP. Requires app settings permission (app admin) on the app, and so
 do builds that use the stored credentials. Custom env names that load code into every
 build (NODE_OPTIONS, JAVA_TOOL_OPTIONS, GRADLE_OPTS, LD_PRELOAD, PATH, ...) cannot be stored.
 Only key names are printed; values never are.
-Examples:
-  npx @capgo/cli@latest build credentials push com.example.app --platform ios
-  npx @capgo/cli@latest build credentials push --platform android --mode merge
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials push com.example.app --platform ios
+npx @capgo/cli@latest build credentials push --platform android --mode merge
+```
 
 **Options:**
 
@@ -668,6 +854,34 @@ npx @capgo/cli@latest build credentials remote-delete com.example.app --platform
 | -------------- | ------------- | -------------------- |
 | **--platform** | <code>string</code> | Platform to delete: ios or android (required) |
 | **-y** | <code>boolean</code> | Do not ask for confirmation |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+
+#### <a id="build-credentials-remote-setup"></a> ⚙️ **Remote-setup**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup
+```
+
+Set up signing credentials on Capgo without local key files.
+For iOS, uses the App Store Connect API key already stored on Capgo to create (or reuse)
+the distribution certificate and provisioning profile. For Android, generates a signing
+keystore if none is stored. Requires app admin rights (app settings permission).
+
+**Example:**
+
+```bash
+npx @capgo/cli@latest build credentials remote-setup --platform ios
+npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store
+```
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--platform** | <code>string</code> | Platform to set up: ios or android (required) |
+| **--distribution** | <code>string</code> | iOS: distribution mode (default: app_store) |
+| **--bundle-id** | <code>string</code> | iOS: bundle identifier to sign (auto-detected from Xcode project if omitted) |
 | **-a** | <code>string</code> | API key to link to your account |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 

@@ -6,6 +6,7 @@ import { createApp } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { routes } from 'vue-router/auto-routes'
 import { isGuestRoutePath } from '~/constants/guestRoutes'
+import selectChevron from '~/icons/chevron-down.svg?raw'
 import { i18n } from '~/modules/i18n'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
 import { createChunkErrorRecovery, showToastSafely } from '~/services/chunkErrorRecovery'
@@ -15,7 +16,7 @@ import { isDocumentNavigationPending, replaceDocument } from '~/services/documen
 import { getNativeExternalPurchaseRedirect, isNativeAppStoreContext, isNativeExternalPurchaseRestrictedPath } from '~/services/nativeCompliance'
 import { posthogLoader } from '~/services/posthog'
 import { captureConsoleAttributionFromLocation } from '~/services/signupAttribution'
-import { getErrorMessage, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage } from '~/services/staleAssetErrors'
+import { consumeChunkReloadToastPending, getErrorMessage, hasChunkReloadToastPending, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage } from '~/services/staleAssetErrors'
 import { installConsoleImageFallback } from '~/services/storage'
 import { getAllowedConfirmationHosts, resolveConfirmationUrl } from '~/utils/safeRedirect'
 import App from './App.vue'
@@ -148,6 +149,16 @@ const newRoutes = routes.map((route) => {
   else {
     route.meta ??= {}
     route.meta.middleware = 'auth'
+  }
+  // A page folder (src/pages/oauth/, src/pages/agent/) becomes a parent route with no
+  // component, and setupLayouts wraps that parent in the default dashboard layout. A child's
+  // `layout: naked` then renders inside the dashboard shell, with its sidebar, trial offer and
+  // update dialog on top of the MCP consent page. Give the folder the layout its pages declare.
+  const children = route.children ?? []
+  if (!route.meta.layout && !route.component && children.length > 0 && children.every(child => child.meta?.layout === 'naked')) {
+    route.meta.layout = 'naked'
+    for (const child of children)
+      delete child.meta!.layout
   }
   return route
 })
@@ -327,33 +338,54 @@ const moduleSetup = Promise.allSettled(Object.values(import.meta.glob<{ install:
 app.use(router)
 void installDeepLinkHandler(router)
 
-void Promise.all([router.isReady(), moduleSetup]).then(async () => {
+void Promise.all([router.isReady(), moduleSetup]).then(() => {
   if (isDocumentNavigationPending())
     return
 
+  // A native select cannot contain a Vue component. Its background SVG
+  // has no inherited color, so give the same chevron a neutral stroke.
+  const chevron = selectChevron.replaceAll('currentColor', '#78889f')
+  document.documentElement.style.setProperty('--select-chevron', `url("data:image/svg+xml,${encodeURIComponent(chevron)}")`)
   app.mount('#app')
   appMounted = true
 
-  // Wait for vue-sonner component to be mounted
-  setTimeout(async () => {
+  // A page left because its own chunk kept failing shows the clear cache toast
+  // instead of the "App updated!" one.
+  const failedToastPending = chunkErrorRecovery.consumeFailedToastPending()
+  if (failedToastPending)
+    chunkErrorRecovery.clearReloadToastPending()
+  else if (!hasChunkReloadToastPending())
+    return
+
+  // Toast.vue is loaded via defineAsyncComponent; wait until vue-sonner's
+  // Toaster element is in the DOM instead of using a fixed 500ms timeout
+  // that can fire before Toaster subscribes under slow CPU/network load.
+  const deadline = Date.now() + 10_000
+  const flushChunkReloadToast = async () => {
     if (isDocumentNavigationPending())
       return
-
-    if (chunkErrorRecovery.consumeFailedToastPending()) {
-      chunkErrorRecovery.clearReloadToastPending()
+    const toasterMounted = Boolean(
+      document.querySelector('[data-test="toast"], section[aria-label^="Notifications"]'),
+    )
+    if (!toasterMounted && Date.now() < deadline) {
+      setTimeout(() => {
+        void flushChunkReloadToast()
+      }, 100)
+      return
+    }
+    if (failedToastPending) {
       await showChunkLoadFailedToast()
       return
     }
-
-    const key = chunkErrorRecovery.hasReloadToastPending()
-    console.log('Checking for chunk reload toast...', key)
-    // Show toast if we just reloaded due to chunk error
-    if (key) {
-      chunkErrorRecovery.clearReloadToastPending()
-      await showToastSafely(async () => {
-        const { toast } = await import('vue-sonner')
-        toast.info('App updated! Page was refreshed to load the latest version.')
-      })
-    }
-  }, 500)
+    if (!consumeChunkReloadToastPending())
+      return
+    // Never rejects, so a broken vue-sonner chunk cannot feed back into recovery.
+    await showToastSafely(async () => {
+      const { toast } = await import('vue-sonner')
+      toast.info('App updated! Page was refreshed to load the latest version.')
+    })
+  }
+  setTimeout(() => {
+    void flushChunkReloadToast()
+  }, 50)
 })

@@ -3,13 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconEmail from '~icons/oui/email'
 import { authGhostButtonClass, authInsetCardClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconEmail from '~/icons/mail.svg?component'
 import { useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { getEmailOtpSendErrorMessage, getRecentEmailOtpVerification, parseEmailOtpSendError, sendEmailOtpVerification, verifyEmailOtp } from '~/services/emailOtp'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { useMainStore } from '~/stores/main'
 import { CONSOLE_CAPTCHA_INIT_TIMEOUT_MS } from '~/utils/consoleTurnstileCaptcha'
@@ -25,7 +26,7 @@ const main = useMainStore()
 const isLoading = ref(false)
 const resendCaptchaToken = ref('')
 const resendCaptchaRef = ref<InstanceType<typeof VueTurnstile> | null>(null)
-const resendCaptchaStatus = ref<'disabled' | 'loading' | 'ready' | 'unavailable'>(import.meta.env.VITE_CAPTCHA_KEY ? 'loading' : 'disabled')
+const resendCaptchaStatus = ref<'disabled' | 'loading' | 'ready' | 'unavailable'>(getRuntimeConfig().captchaKey ? 'loading' : 'disabled')
 let resendCaptchaInitTimeout: ReturnType<typeof setTimeout> | null = null
 const isLoadingMain = ref(route.query.reason === 'email_not_verified')
 const otpStep = ref<'send' | 'verify'>('send')
@@ -44,13 +45,13 @@ const resendEmail = ref('')
 const resendSubmitted = ref(false)
 const resendFormErrors = ref<string[]>([])
 const otpSubmitted = ref(false)
-const resendEmailErrors = computed(() => validateField(resendEmail.value, [rules.required(t('email'), { trim: true })]))
+const resendEmailErrors = computed(() => validateField(resendEmail.value, [rules.required(t('email'), { trim: true }), rules.email()]))
 const otpCodeErrors = computed(() => validateField(otpVerificationCode.value, [
   rules.required(t('email-otp-code-required'), { trim: true }),
   rules.length(t('email-otp-code-required'), 6),
 ]))
 let otpSendCooldownTimer: ReturnType<typeof setInterval> | null = null
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const currentUserId = ref('')
 const currentUserEmail = ref('')
 const emailVerificationBlockingReason = computed(() => route.query.reason === 'email_not_verified')
@@ -182,22 +183,33 @@ function startOtpSendCooldown(seconds: number) {
   }, 1000)
 }
 
+function getResendErrorMessage(error: unknown) {
+  return error instanceof Error && error.message ? error.message : t('confirm-email-send-failed')
+}
+
+async function submitCaptchaFallback(email: string) {
+  isLoading.value = true
+  try {
+    const { error } = await requestConsoleCaptchaFallbackEmail(email, 'resend_signup')
+    if (error)
+      showResendError(t('confirm-email-send-failed'))
+    else
+      toast.success(t('confirm-email-sent'))
+  }
+  catch (error) {
+    showResendError(getResendErrorMessage(error))
+  }
+  finally {
+    isLoading.value = false
+  }
+}
+
 async function submit(form: { email: string }) {
   if (isLoading.value)
     return
 
   if (resendCaptchaStatus.value === 'unavailable') {
-    isLoading.value = true
-    try {
-      const { error } = await requestConsoleCaptchaFallbackEmail(form.email, 'resend_signup')
-      if (error)
-        showResendError(t('confirm-email-send-failed'))
-      else
-        toast.success(t('confirm-email-sent'))
-    }
-    finally {
-      isLoading.value = false
-    }
+    await submitCaptchaFallback(form.email)
     return
   }
 
@@ -218,7 +230,7 @@ async function submit(form: { email: string }) {
     else toast.success(t('confirm-email-sent'))
   }
   catch (error) {
-    showResendError(error instanceof Error && error.message ? error.message : t('confirm-email-send-failed'))
+    showResendError(getResendErrorMessage(error))
   }
   finally {
     isLoading.value = false
@@ -232,7 +244,7 @@ function onResendSubmit() {
   resendFormErrors.value = []
   if (resendEmailErrors.value.length)
     return
-  return submit({ email: resendEmail.value })
+  return submit({ email: resendEmail.value.trim() })
 }
 
 async function loadEmailVerificationState() {
@@ -443,10 +455,7 @@ onBeforeUnmount(() => {
             :aria-busy="otpSending ? 'true' : 'false'"
             @click="sendOtpCode"
           >
-            <svg v-if="otpSending" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <Spinner v-if="otpSending" inline class="mr-1 h-5 w-5 align-middle text-white" />
             {{
               otpSendCooldownSeconds > 0
                 ? t('email-otp-send-wait', { seconds: otpSendCooldownSeconds })
@@ -486,10 +495,7 @@ onBeforeUnmount(() => {
               :disabled="otpVerificationLoading || otpSending"
               :aria-busy="otpVerificationLoading ? 'true' : 'false'"
             >
-              <svg v-if="otpVerificationLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-              </svg>
+              <Spinner v-if="otpVerificationLoading" inline class="mr-1 h-5 w-5 align-middle text-white" />
               {{ t('validate-email') }}
             </button>
 
@@ -552,17 +558,7 @@ onBeforeUnmount(() => {
 
           <div>
             <button type="submit" :disabled="isLoading" :aria-busy="isLoading ? 'true' : 'false'" :class="authPrimaryButtonClass">
-              <svg v-if="isLoading" class="inline-block mr-1 h-5 w-5 animate-spin align-middle text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                <circle
-                  class="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  stroke-width="4"
-                />
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-              </svg>
+              <Spinner v-if="isLoading" inline class="mr-1 h-5 w-5 align-middle text-white" />
               {{ t('resend') }}
             </button>
           </div>

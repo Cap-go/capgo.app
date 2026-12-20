@@ -9,12 +9,23 @@ import { quickError, simpleError } from '../../utils/hono.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
 import { cloudlogErr } from '../../utils/logging.ts'
 import { parseOrgOnboardingDevelopmentEnvironment, parseOrgOnboardingIntent } from '../../utils/org_onboarding_intent.ts'
-import type { PgClient } from '../../utils/pg.ts'
+import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from '../../utils/pg.ts'
-import { authPrincipal, queryJsonOne, setRequestApikeyHeader, withRlsContext } from '../../utils/pg_rls.ts'
+import { authPrincipal, setRequestApikeyHeader, withRlsContext } from '../../utils/pg_rls.ts'
+import { limit, orderBy, where } from '../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
+import { deleteStripeInfoByCustomerId, plansFull } from '../../utils/shared_queries/billing.generated.ts'
+import { getUserEmailById } from '../../utils/shared_queries/lookups.ts'
 import { getPlanProductId } from '../../utils/stripe.ts'
 import { canChooseUsBillingAccount, resolveNewOrgBillingAccount } from '../../utils/stripe_billing.ts'
+import {
+  checkApikeyGlobalOrgCreatePermission,
+  checkApikeyOrgCreateCapability,
+  getOrgSuperAdminRoleId,
+  grantApikeyOrgSuperAdminBinding,
+  insertOrganization,
+  insertPendingStripeInfo,
+} from '../queries.generated.ts'
 import { normalizeWebsiteUrl } from './website.ts'
 
 const MAX_ESTIMATED_MAU = 1_000_000
@@ -25,8 +36,8 @@ const estimatedMauSchema = z.number().int().min(0).refine(
 )
 
 const bodySchema = z.object({
-  name: z.string().min(3),
-  email: z.email().optional(),
+  name: z.string().trim().min(3),
+  email: z.string().trim().toLowerCase().pipe(z.email()).optional(),
   estimatedMau: estimatedMauSchema.optional(),
   website: z.string().optional(),
   intent: z.enum(['ota', 'builder', 'both', 'exploring', 'publish', 'unknown']).optional(),
@@ -35,19 +46,12 @@ const bodySchema = z.object({
   billingAccount: z.enum(['ee', 'us']).optional(),
 })
 
-interface PgTransactionClient {
-  query: <T = unknown>(text: string, params?: unknown[]) => Promise<{ rows: T[], rowCount?: number | null }>
-}
-
 async function getInitialPlanForMau(pg: PgClient, estimatedMau: number) {
   let plan: { name: string, stripe_id: string, stripe_id_us: string | null, mau: number } | null = null
   let error: unknown = null
   try {
-    plan = await queryJsonOne(
-      pg,
-      'SELECT name, stripe_id, stripe_id_us, mau FROM public.plans WHERE mau >= $1 ORDER BY mau ASC LIMIT 1',
-      [estimatedMau],
-    )
+    const [row] = await plansFull.extend(where`${plansFull.$mau} >= ${estimatedMau}`, orderBy`${plansFull.$mau} asc`, limit(1)).run(pg)
+    plan = row ? { ...row, mau: Number(row.mau) } : null
   }
   catch (planError) {
     error = planError
@@ -88,11 +92,12 @@ async function createPendingStripeInfo(c: Context<MiddlewareKeyVariables>, pg: P
   })
 
   try {
-    await pg.query(
-      `INSERT INTO public.stripe_info (customer_id, product_id, billing_account, trial_at, status, is_good_plan)
-       VALUES ($1, $2, $3, $4, NULL, true)`,
-      [pendingCustomerId, getPlanProductId(plan, billingAccount), billingAccount, trialAt.toISOString()],
-    )
+    await insertPendingStripeInfo.run(pg, {
+      customerId: pendingCustomerId,
+      productId: getPlanProductId(plan, billingAccount),
+      billingAccount,
+      trialAt: trialAt.toISOString(),
+    })
   }
   catch (error) {
     throw simpleError('cannot_create_org_plan', 'Cannot create org plan', { error: (error as Error).message, estimatedMau, plan: plan.name })
@@ -104,34 +109,26 @@ async function createPendingStripeInfo(c: Context<MiddlewareKeyVariables>, pg: P
 async function getOwnerEmail(c: Context<MiddlewareKeyVariables>, auth: AuthInfo) {
   if (auth.authType === 'jwt') {
     const principal = authPrincipal(c, auth)
-    let self: { email: string | null } | null = null
+    let email: string | null = null
     let error: unknown = null
     try {
-      self = await withRlsContext(c, principal, client => queryJsonOne<{ email: string | null }>(
-        client,
-        'SELECT email FROM public.users WHERE id = $1',
-        [auth.userId],
-      ))
+      email = await withRlsContext(c, principal, client => getUserEmailById(client, auth.userId))
     }
     catch (lookupError) {
       error = lookupError
     }
 
-    if (error || !self?.email) {
+    if (error || !email) {
       throw simpleError('cannot_get_user', 'Cannot get user', { error: (error as Error | null)?.message })
     }
 
-    return self.email
+    return email
   }
 
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ email: string }>(
-      'SELECT email FROM public.users WHERE id = $1::uuid LIMIT 1',
-      [auth.userId],
-    )
-    const email = result.rows[0]?.email
+    const email = await getUserEmailById(pgClient, auth.userId)
     if (!email) {
       throw simpleError('cannot_get_user', 'Cannot get user')
     }
@@ -140,7 +137,7 @@ async function getOwnerEmail(c: Context<MiddlewareKeyVariables>, auth: AuthInfo)
   }
   finally {
     if (pgClient) {
-      closeClient(c, pgClient)
+      await closeClient(c, pgClient)
     }
   }
 }
@@ -158,17 +155,14 @@ async function ensureApiKeyCanCreateOrganization(c: Context<MiddlewareKeyVariabl
   let pgClient
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ allowed: boolean }>(
-      'SELECT public.apikey_has_global_permission($1::text, public.rbac_perm_org_create()) AS allowed',
-      [apikeyString],
-    )
-    if (result.rows[0]?.allowed !== true) {
+    const row = await checkApikeyGlobalOrgCreatePermission.run(pgClient, { apikey: apikeyString })
+    if (row.allowed !== true) {
       throw quickError(403, 'permission_denied', 'Permission denied: org.create')
     }
   }
   finally {
     if (pgClient) {
-      closeClient(c, pgClient)
+      await closeClient(c, pgClient)
     }
   }
 }
@@ -197,16 +191,13 @@ async function insertOrgForApiKey(
 
   // API-key Supabase clients run as anon, so this checked endpoint owns the write path instead of reopening direct anon RLS inserts.
   let pgPool: Awaited<ReturnType<typeof getPgClient>> | null = null
-  let dbClient: PgTransactionClient | null = null
+  let dbClient: PgQueryClient | null = null
   let transactionStarted = false
   try {
     pgPool = await getPgClient(c)
-    dbClient = await checkoutPgClient(pgPool) as PgTransactionClient
-    const capabilityResult = await dbClient.query<{ allowed: boolean }>(
-      'SELECT public.apikey_has_current_org_create_capability($1::uuid) AS allowed',
-      [apikeyRbacId],
-    )
-    if (capabilityResult.rows[0]?.allowed !== true) {
+    dbClient = await checkoutPgClient(pgPool)
+    const capabilityRow = await checkApikeyOrgCreateCapability.run(dbClient, { rbacId: apikeyRbacId })
+    if (capabilityRow.allowed !== true) {
       throw quickError(403, 'permission_denied', 'Permission denied: org.create')
     }
 
@@ -214,53 +205,27 @@ async function insertOrgForApiKey(
     transactionStarted = true
     await setRequestApikeyHeader(dbClient, apikeyValue)
 
-    const roleResult = await dbClient.query<{ id: string }>(
-      'SELECT id FROM public.roles WHERE name = public.rbac_role_org_super_admin() AND scope_type = public.rbac_scope_org() LIMIT 1',
-    )
-    const orgSuperAdminRoleId = roleResult.rows[0]?.id
+    const roleRow = await getOrgSuperAdminRoleId.run(dbClient, {})
+    const orgSuperAdminRoleId = roleRow?.id
     if (!orgSuperAdminRoleId) {
       throw simpleError('cannot_create_org', 'Cannot create org', { error: 'missing_org_super_admin_role' })
     }
 
-    await dbClient.query(
-      `INSERT INTO public.orgs (
-         id,
-         name,
-         created_by,
-         management_email,
-         website,
-         onboarding
-       )
-       VALUES ($1::uuid, $2::varchar, $3::uuid, $4::varchar, $5::varchar, $6::jsonb)`,
-      [org.id, org.name, org.created_by, org.management_email, org.website, JSON.stringify(org.onboarding)],
-    )
+    await insertOrganization.run(dbClient, {
+      id: org.id,
+      name: org.name,
+      createdBy: org.created_by,
+      managementEmail: org.management_email,
+      website: org.website ?? null,
+      onboarding: org.onboarding,
+    })
 
-    await dbClient.query(
-      `INSERT INTO public.role_bindings (
-         principal_type,
-         principal_id,
-         role_id,
-         scope_type,
-         org_id,
-         granted_by,
-         granted_at,
-         reason,
-         is_direct
-       )
-       VALUES (
-         public.rbac_principal_apikey(),
-         $1::uuid,
-         $2::uuid,
-         public.rbac_scope_org(),
-         $3::uuid,
-         $4::uuid,
-         pg_catalog.now(),
-         'Auto-granted to API key on org creation',
-         true
-       )
-       ON CONFLICT DO NOTHING`,
-      [apikeyRbacId, orgSuperAdminRoleId, org.id, auth.userId],
-    )
+    await grantApikeyOrgSuperAdminBinding.run(dbClient, {
+      apikeyRbacId,
+      roleId: orgSuperAdminRoleId,
+      orgId: org.id,
+      grantedBy: auth.userId,
+    })
 
     await dbClient.query('COMMIT')
   }
@@ -278,7 +243,7 @@ async function insertOrgForApiKey(
   finally {
     releasePgClient(pgPool, dbClient)
     if (pgPool) {
-      closeClient(c, pgPool)
+      await closeClient(c, pgPool)
     }
   }
 }
@@ -339,11 +304,14 @@ export async function post(
         const { id, name, created_by, management_email, website: orgWebsite, onboarding: orgOnboarding } = newOrg
         const principal = authPrincipal(c, auth)
         try {
-          await withRlsContext(c, principal, client => client.query(
-            `INSERT INTO public.orgs (id, name, created_by, management_email, website, onboarding)
-             VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
-            [id, name, created_by, management_email, orgWebsite, JSON.stringify(orgOnboarding)],
-          ))
+          await withRlsContext(c, principal, client => insertOrganization.run(client, {
+            id,
+            name,
+            createdBy: created_by,
+            managementEmail: management_email,
+            website: orgWebsite ?? null,
+            onboarding: orgOnboarding,
+          }))
         }
         catch (errorOrg) {
           throw simpleError('cannot_create_org', 'Cannot create org', { error: (errorOrg as Error).message })
@@ -351,7 +319,7 @@ export async function post(
       }
     }
     catch (error) {
-      await pg.query('DELETE FROM public.stripe_info WHERE customer_id = $1', [pendingCustomerId]).catch((cleanupError: unknown) => {
+      await deleteStripeInfoByCustomerId.run(pg, { customerId: pendingCustomerId }).catch((cleanupError: unknown) => {
         cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot clean up pending stripe_info', pendingCustomerId, error: cleanupError })
       })
 
@@ -361,6 +329,6 @@ export async function post(
     return c.json({ id: orgId })
   }
   finally {
-    closeClient(c, pg)
+    await closeClient(c, pg)
   }
 }

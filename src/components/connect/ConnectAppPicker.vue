@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconCheck from '~icons/heroicons/check'
-import IconSearch from '~icons/heroicons/magnifying-glass'
+import IconCheck from '~/icons/check.svg?component'
+import IconSearch from '~/icons/search.svg?component'
 
 export interface ConnectApp {
   id: string

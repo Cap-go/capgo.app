@@ -3,11 +3,12 @@ import { Capacitor } from '@capacitor/core'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconPlay from '~icons/lucide/play'
-import IconSmartphone from '~icons/lucide/smartphone'
-import { buildDeferredPreviewInstallReferrerUrl } from '~/services/previewLinks'
+import IconPlay from '~/icons/play.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import { buildDeferredPreviewInstallReferrerUrl, canonicalizePreviewLink } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 import { buildPreviewQrCodeDataUrl } from '~/services/previewQrCode'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 
 const APP_STORE_URL = 'https://apps.apple.com/pt/app/capgo/id1602316563'
 const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=ee.forgr.capacitor_go'
@@ -56,7 +57,11 @@ async function openPreview() {
 }
 
 onMounted(() => {
-  const currentPreviewUrl = globalThis.location.href
+  const currentPreviewUrl = canonicalizePreviewLink(globalThis.location.href, {
+    configuredAppUrl: getRuntimeConfig().appUrl,
+    isNativePlatform,
+    locationOrigin: globalThis.location.origin,
+  })
   previewUrl.value = currentPreviewUrl
   androidStoreUrl.value = buildAndroidStoreUrl(currentPreviewUrl)
   mobileAppDownloadUrl.value = buildMobileAppDownloadUrl(currentPreviewUrl)
@@ -65,7 +70,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-950 px-6 py-8 text-center text-white">
+  <div class="flex min-h-dvh flex-col items-center justify-center gap-4 bg-slate-950 px-6 py-8 text-center text-white">
     <IconSmartphone class="h-14 w-14 text-blue-400" />
     <h1 class="text-xl font-semibold">
       {{ t('preview-download-title') }}

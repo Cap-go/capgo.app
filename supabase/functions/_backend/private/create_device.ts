@@ -1,14 +1,13 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { eq } from 'drizzle-orm'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { createStatsDevices } from '../utils/stats.ts'
+import { appByAppId } from '../utils/shared_queries/lookups.ts'
 
 const bodySchema = z.object({
   device_id: z.uuid(),
@@ -46,13 +45,9 @@ app.post('/', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const appResult = await drizzleClient
-      .select({ ownerOrg: schema.apps.owner_org })
-      .from(schema.apps)
-      .where(eq(schema.apps.app_id, safeBody.app_id))
-      .limit(1)
-    appOwnerOrg = appResult[0]?.ownerOrg ?? null
+    const pgDb = getPgExecutor(pgClient)
+    const [appRow] = await appByAppId(safeBody.app_id).run(pgDb)
+    appOwnerOrg = appRow?.owner_org ?? null
   }
   catch (error) {
     throw simpleError('internal_db_error', 'Cannot get app', { error, appId: safeBody.app_id })

@@ -40,7 +40,7 @@ afterAll(async () => {
   }
 })
 
-async function fixture(onboarding: Json = {}) {
+async function fixture(onboarding: NonNullable<Json> = {}) {
   const appId = `com.test.cicd.method.${randomUUID()}`
   apps.push(appId)
   expect((await admin.from('apps').insert({ app_id: appId, owner_org: orgId, name: 'CI/CD method', icon_url: '', need_onboarding: false })).error).toBeNull()

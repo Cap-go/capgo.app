@@ -74,6 +74,7 @@ describe('release live helpers', () => {
     const start = Date.parse('2026-09-29T10:00:00.000Z')
     const end = Date.parse('2026-09-29T11:00:00.000Z')
     const series = releaseLiveTestUtils.buildSeriesQueryCF('com.demo\'app', '1.0.0\' OR 1=1 --', start, end, 5)
+    expect(lintAnalyticsEngineSql(series)).toEqual([])
     expect(series).toContain('index1 = \'com.demo\'\'app\'')
     expect(series).toContain('blob2 = \'1.0.0\'\' OR 1=1 --\'')
     expect(series).toContain('INTERVAL \'5\' MINUTE')
@@ -81,11 +82,13 @@ describe('release live helpers', () => {
     expect(series).not.toContain('blob5')
 
     const channelSeries = releaseLiveTestUtils.buildSeriesQueryCF('com.demo.app', '1.0.0', start, end, 5, { id: 7, name: 'prod\'uction' })
+    expect(lintAnalyticsEngineSql(channelSeries)).toEqual([])
     expect(channelSeries).toContain('(blob5 = \'7\' OR (blob5 = \'\' AND blob4 = \'prod\'\'uction\'))')
     // Legacy `get` rows written before /updates recorded the channel stay visible.
     expect(channelSeries).toContain('OR (blob3 = \'get\' AND blob4 = \'\' AND blob5 = \'\')')
 
     const failures = releaseLiveTestUtils.buildFailuresQueryCF('com.demo.app', '1.0.0', start, end, { id: 7, name: 'prod\'uction' })
+    expect(lintAnalyticsEngineSql(failures)).toEqual([])
     expect(failures).toContain('blob3 = \'1.0.0\'')
     expect(failures).toContain('LIKE \'%fail%\'')
     expect(failures).toContain(`AND ${NOT_LEGACY_DOWNLOAD_FAIL_CF}`)
@@ -117,9 +120,9 @@ describe('release live helpers', () => {
     expect(sb).toContain('max(date_trunc(\'second\', s.created_at)) FILTER (WHERE s.action = \'set\') AS last_set')
     expect(sb).toContain('count(*) FILTER (WHERE d.last_set >= d.first_fail) AS recovered')
     expect(sb).toContain('count(*) FILTER (WHERE d.last_set IS NULL OR d.last_set < d.first_fail) AS stuck')
-    expect(sb).toContain('(s.action::text LIKE \'%\\_fail\' OR s.action::text = ANY($6::text[]))')
+    expect(sb).toContain('(s.action::text LIKE \'%\\_fail\' OR s.action::text = ANY($5::text[]))')
     // Channel scope sits inside the failure branch only.
-    expect(sb.indexOf('EXISTS')).toBeGreaterThan(sb.indexOf('ANY($6::text[])'))
+    expect(sb.indexOf('EXISTS')).toBeGreaterThan(sb.indexOf('ANY($5::text[])'))
     expect(sb).toContain('s.action = \'set\'\n      OR (')
     expect(sb).toContain('WHERE d.first_fail IS NOT NULL')
     expect(releaseLiveTestUtils.EXTRA_FAILURE_ACTIONS).toEqual(['insufficient_disk_space', 'cannotGetBundle', 'blocked_by_server_url', 'backend_refusal'])

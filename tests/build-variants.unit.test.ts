@@ -20,7 +20,7 @@ const builderBody = {
   variants: [
     { platform: 'ios', id: 'xcode-27.1-linux', xcodeVersion: '27.1', macosVersion: null, backend: 'linux', runners: 1, online: 1, default: false },
     { platform: 'ios', id: 'xcode-27.1-fast', xcodeVersion: '27.1', macosVersion: null, backend: 'fast', runners: 1, online: 1, default: false },
-    { platform: 'ios', id: 'xcode-26.2-macos-26.1', xcodeVersion: '26.2', macosVersion: '26.1', backend: 'mac', runners: 3, online: 2, default: true },
+    { platform: 'ios', id: 'xcode-26.2', xcodeVersion: '26.2', backend: 'mac', runners: 3, online: 2, default: true },
   ],
 }
 
@@ -38,9 +38,14 @@ describe('toBuildVariantsResponse', () => {
       default_xcode_major: '26',
       variants: [
         { platform: 'ios', id: 'xcode-27.1-fast', xcode_version: '27.1', macos_version: null, backend: 'fast', runners: 1, online: 1, default: false },
-        { platform: 'ios', id: 'xcode-26.2-macos-26.1', xcode_version: '26.2', macos_version: '26.1', backend: 'mac', runners: 3, online: 2, default: true },
+        { platform: 'ios', id: 'xcode-26.2', xcode_version: '26.2', macos_version: null, backend: 'mac', runners: 3, online: 2, default: true },
       ],
     })
+  })
+
+  it('keeps macos_version for API compatibility while the builder still reports it', () => {
+    const body = { ...builderBody, variants: [{ ...builderBody.variants[2], id: 'xcode-26.2-macos-26.1', macosVersion: '26.1' }] }
+    expect(toBuildVariantsResponse(body).variants[0]).toMatchObject({ xcode_version: '26.2', macos_version: '26.1' })
   })
 
   it('rejects an unexpected builder body', () => {

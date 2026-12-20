@@ -1,21 +1,30 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
-import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
+import { gotrueAdmin } from '../utils/gotrue_admin.ts'
+import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { captureOrganizationInvitationPosthogEvent, sanitizeOrganizationInvitationFailureReason } from '../utils/organization_invitation_posthog.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJsonOne } from '../utils/pg_rls.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { getRequestCountry } from '../utils/request_country.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
-import { gotrueAdmin } from '../utils/gotrue_admin.ts'
-import { gotrueAuth } from '../utils/gotrue_auth.ts'
+import { findUserByEmail, userById } from '../utils/shared_queries/lookups.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { getEnv } from '../utils/utils.ts'
+import {
+  acceptTmpUserInvitation,
+  deleteOrgUsersForUser,
+  deleteRoleBindingsForUser,
+  deleteUserById,
+  findTmpUserByMagicString,
+  insertInvitedUser,
+  insertInvitedUserLegacy,
+} from './auth_queries.generated.ts'
+import { orgById } from './identity_queries.ts'
 
 interface AcceptInvitation {
   password: string
@@ -75,21 +84,21 @@ function isMissingCreatedViaInviteColumnError(err: unknown): boolean {
   return code === 'PGRST204' || code === '42703' || msg.includes('created_via_invite')
 }
 
-type UserRow = Database['public']['Tables']['users']['Row']
-type InvitationRow = Database['public']['Tables']['tmp_users']['Row']
+type UserRow = insertInvitedUser.Row
+type InvitationRow = findTmpUserByMagicString.Row
 
 async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string) {
   // Best-effort rollback so users can retry the invite flow if something fails mid-way.
   try {
-    await pg.query('DELETE FROM public.role_bindings WHERE principal_type = $1 AND principal_id = $2', ['user', userId])
+    await deleteRoleBindingsForUser.run(pg, { principalType: 'user', principalId: userId })
   }
   catch {}
   try {
-    await pg.query('DELETE FROM public.org_users WHERE user_id = $1', [userId])
+    await deleteOrgUsersForUser.run(pg, { userId })
   }
   catch {}
   try {
-    await pg.query('DELETE FROM public.users WHERE id = $1', [userId])
+    await deleteUserById.run(pg, { userId })
   }
   catch {}
   try {
@@ -98,13 +107,23 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string) {
   catch {}
 }
 
-async function insertUserRow(pg: PgClient, payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean }) {
-  const columns = Object.keys(payload) as (keyof typeof payload)[]
-  return queryJsonOne<UserRow>(
-    pg,
-    `INSERT INTO public.users (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING *`,
-    columns.map(column => payload[column]),
-  )
+async function insertUserRow(pg: PgClient, payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean }): Promise<UserRow> {
+  const baseParams = {
+    id: payload.id,
+    email: payload.email,
+    firstName: payload.first_name,
+    lastName: payload.last_name,
+    country: payload.country ?? null,
+    enableNotifications: payload.enable_notifications,
+    optForNewsletters: payload.opt_for_newsletters,
+  }
+  if (payload.created_via_invite !== undefined) {
+    return insertInvitedUser.run(pg, {
+      ...baseParams,
+      createdViaInvite: payload.created_via_invite,
+    })
+  }
+  return insertInvitedUserLegacy.run(pg, baseParams)
 }
 
 async function ensurePublicUserRowExists(
@@ -114,15 +133,15 @@ async function ensurePublicUserRowExists(
   invitation: InvitationRow,
   optForNewsletters: boolean,
 ) {
-  let existingRows: { id: string }[]
+  let existingRow: { id: string } | null
   try {
-    ({ rows: existingRows } = await pg.query<{ id: string }>('SELECT id FROM public.users WHERE id = $1', [userId]))
+    existingRow = (await userById(userId).run(pg))[0] ?? null
   }
   catch (existingError) {
     return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing user row', { error: (existingError as Error).message })
   }
 
-  if (existingRows.length > 0)
+  if (existingRow)
     return
 
   const insertPayload = {
@@ -179,13 +198,15 @@ async function ensureOrgMembership(
   userId: string,
   invitation: { invite_magic_string: string, org_id: string },
 ) {
-  let status: string | undefined
+  let status: string | null | undefined
   try {
-    const result = await pg.query<{ accept_tmp_user_invitation: string }>(
-      `SELECT public.accept_tmp_user_invitation($1, $2::uuid) AS accept_tmp_user_invitation`,
-      [invitation.invite_magic_string, userId],
-    )
-    status = result.rows[0]?.accept_tmp_user_invitation
+    // In a transaction: Hyperdrive can answer a bare SELECT of a writing
+    // function from its query cache without running it.
+    const result = await withPgTransaction(pg, tx => acceptTmpUserInvitation.run(tx, {
+      inviteMagicString: invitation.invite_magic_string,
+      userId,
+    }))
+    status = result.accept_tmp_user_invitation
   }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -235,6 +256,7 @@ async function ensureOrgMembership(
 }
 
 app.post('/', async (c) => {
+  let creationError: { status: number, code?: string } | undefined
   let membershipFinalized = false
   let telemetryUserId: string | undefined
   let telemetryInvitationId: number | undefined
@@ -256,12 +278,11 @@ app.post('/', async (c) => {
     pg = await getPgClient(c)
 
     // Get the invitation to find the org_id
-    let invitation: InvitationRow | undefined
+    let invitation: InvitationRow | null
     try {
-      ({ rows: [invitation] } = await pg.query<InvitationRow>(
-        'SELECT * FROM public.tmp_users WHERE invite_magic_string = $1 LIMIT 1',
-        [baseBody.magic_invite_string],
-      ))
+      invitation = await findTmpUserByMagicString.run(pg, {
+        magicInviteString: baseBody.magic_invite_string,
+      })
     }
     catch (invitationError) {
       return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation get tmp_users', { error: (invitationError as Error).message })
@@ -273,9 +294,9 @@ app.post('/', async (c) => {
 
     telemetryInvitationId = invitation.id
 
-    let existingUser: { id: string } | undefined
+    let existingUser: { id: string } | null
     try {
-      ({ rows: [existingUser] } = await pg.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 1', [invitation.email]))
+      existingUser = await findUserByEmail(pg, invitation.email)
     }
     catch (existingUserError) {
       return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing account', { error: (existingUserError as Error).message })
@@ -287,9 +308,9 @@ app.post('/', async (c) => {
     }
 
     // Get the org's password policy
-    let org: { password_policy_config: unknown } | undefined
+    let org: { password_policy_config: unknown } | null
     try {
-      ({ rows: [org] } = await pg.query<{ password_policy_config: unknown }>('SELECT password_policy_config FROM public.orgs WHERE id = $1', [invitation.org_id]))
+      org = (await orgById(invitation.org_id).run(pg))[0] ?? null
     }
     catch (orgError) {
       return quickError(500, 'failed_to_accept_invitation', 'Failed to get org password policy', { error: (orgError as Error).message })
@@ -419,6 +440,7 @@ app.post('/', async (c) => {
           error: userError?.message ?? 'User already exists',
         })
       }
+      creationError = { status: userError?.status ?? 0, code: userError?.code }
       return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation createUser', { error: userError?.message ?? 'Unknown error' })
     }
 
@@ -530,7 +552,8 @@ app.post('/', async (c) => {
     if (telemetryUserId && !membershipFinalized) {
       await captureOrganizationInvitationPosthogEvent(c, {
         event: 'organization_membership_invitation_failed',
-        failureReason: sanitizeOrganizationInvitationFailureReason(error, 'acceptance_failed'),
+        creationError,
+        failureReason: creationError ? 'account_creation_failed' : sanitizeOrganizationInvitationFailureReason(error, 'acceptance_failed'),
         flow: 'new_user_magic_link',
         pendingInvitationCount: 1,
         userId: telemetryUserId,

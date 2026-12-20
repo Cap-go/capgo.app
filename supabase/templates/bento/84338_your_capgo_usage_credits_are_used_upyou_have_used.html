@@ -1,0 +1,17 @@
+{% assign credit_threshold = event.details.threshold | default: event.details.percent | plus: 0 %}
+<p>Hi {{ visitor.first_name | default: 'there' | escape }},</p>
+{% if credit_threshold >= 100 %}
+<p>Your organization has used all of its usage credits.</p>
+<p>If usage also goes over your plan’s included limits, add credits or upgrade your plan to keep live updates available.</p>
+{% elsif credit_threshold > 0 %}
+<p>Your organization has used at least <strong>{{ credit_threshold }}% of its usage credits</strong>.</p>
+{% if credit_threshold >= 90 %}
+<p>Your credits are nearly used up. Check your balance and add credits if you expect more usage.</p>
+{% else %}
+<p>Check your remaining balance and expected usage so you can add credits before they run out.</p>
+{% endif %}
+{% else %}
+<p>Please check your organization’s credit balance and recent usage.</p>
+{% endif %}
+<p><a href="{{ event.details.credits_url | default: 'https://console.capgo.app/settings/organization/credits' }}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Review credits</a></p>
+<p>Reply to this email if you have questions.</p>

@@ -1,0 +1,24 @@
+{% assign current_plan = event.details.plan_name | default: '' | downcase %}
+{% assign exceeded_count = 0 %}{% if event.details.build_time_exceeded == 'true' %}{% assign exceeded_count = exceeded_count | plus: 1 %}{% endif %}{% if event.details.mau_exceeded == 'true' %}{% assign exceeded_count = exceeded_count | plus: 1 %}{% endif %}{% if event.details.storage_exceeded == 'true' %}{% assign exceeded_count = exceeded_count | plus: 1 %}{% endif %}
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+{% if event.details.is_trial == 'true' %}
+<p>Your trial includes the limits of the {{ event.details.plan_name | default: "chosen" | escape }} plan. Your organization went over {% if exceeded_count > 1 %}these limits:{% elsif exceeded_count == 1 %}this limit:{% else %}a limit.{% endif %}</p>
+{% else %}
+<p>Your organization went over its {{ event.details.plan_name | default: "current" | escape }} plan, and usage credits do not cover the extra usage{% if exceeded_count > 0 %}:{% else %}.{% endif %}</p>
+{% endif %}
+{% if exceeded_count > 0 %}
+<ul>
+{% if event.details.build_time_exceeded == 'true' %}<li><strong>Build time:</strong> new native builds are paused.</li>{% endif %}
+{% if event.details.mau_exceeded == 'true' %}<li><strong>Monthly active users:</strong> live updates are paused for all your users, and new bundle uploads are blocked.</li>{% endif %}
+{% if event.details.storage_exceeded == 'true' %}<li><strong>Storage:</strong> new bundle uploads are paused.</li>{% endif %}
+</ul>
+{% else %}
+<p>What is paused depends on the limit: build time pauses new native builds, monthly active users pause live updates for all your users and new bundle uploads, and storage pauses new bundle uploads. Your usage page shows which limit it is.</p>
+{% endif %}
+{% if current_plan == 'enterprise' %}
+<p>To lift the pause, add usage credits or more monthly active users to your Enterprise plan.</p>
+{% else %}
+<p>To lift the pause, choose the {{ event.details.best_name | default: "next" | escape }} plan or add usage credits.</p>
+{% endif %}
+<p><a href="{{ event.details.plans_url | default: 'https://console.capgo.app/settings/organization/plans' }}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">{% if current_plan == 'enterprise' %}Review usage and credits{% else %}Choose a plan{% endif %}</a></p>
+<p>Not sure which plan fits? Reply to this email and I will help.</p>

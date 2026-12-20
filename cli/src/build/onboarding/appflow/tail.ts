@@ -133,7 +133,8 @@ export function toAppflowTailDeps(
     generateWorkflow,
     writeWorkflowFile,
     requestBuildInternal: (id, opts, silent, logger) =>
-      requestBuildInternal(id, { ...opts, apiHost: options.apiHost, builderJourneyId: options.journeyId }, silent, logger),
+      // Onboarding just saved fresh local credentials: build with them, not older stored ones.
+      requestBuildInternal(id, { useStoredCredentials: false, ...opts, apiHost: options.apiHost, builderJourneyId: options.journeyId }, silent, logger),
     getPackageScripts,
     findProjectType,
     findBuildCommandForProjectType,

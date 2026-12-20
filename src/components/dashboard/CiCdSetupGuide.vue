@@ -7,28 +7,27 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/ion/copy-outline'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconBot from '~icons/lucide/bot'
-import IconCheck from '~icons/lucide/check'
-import IconFileText from '~icons/lucide/file-text'
-import IconGitBranch from '~icons/lucide/git-branch'
-import IconGitMerge from '~icons/lucide/git-merge'
-import IconGitPullRequest from '~icons/lucide/git-pull-request'
-import IconInfo from '~icons/lucide/info'
-import IconKey from '~icons/lucide/key-round'
-import IconLoader from '~icons/lucide/loader-2'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconTerminal from '~icons/lucide/terminal'
-import IconTriangleAlert from '~icons/lucide/triangle-alert'
-import IconAndroid from '~icons/mdi/android'
-import IconApple from '~icons/mdi/apple'
-import IconAzure from '~icons/simple-icons/azurepipelines'
-import IconBitbucket from '~icons/simple-icons/bitbucket'
-import IconCircleci from '~icons/simple-icons/circleci'
-import IconGithub from '~icons/simple-icons/githubactions'
-import IconGitlab from '~icons/simple-icons/gitlab'
+import IconTriangleAlert from '~/icons/alert-triangle.svg?component'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconBot from '~/icons/assistant.svg?component'
+import IconAndroid from '~/icons/brands/android.svg?component'
+import IconApple from '~/icons/brands/apple.svg?component'
+import IconAzure from '~/icons/brands/azurepipelines.svg?component'
+import IconBitbucket from '~/icons/brands/bitbucket.svg?component'
+import IconCircleci from '~/icons/brands/circleci.svg?component'
+import IconGithub from '~/icons/brands/githubactions.svg?component'
+import IconGitlab from '~/icons/brands/gitlab.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconFileText from '~/icons/file-text.svg?component'
+import IconGitBranch from '~/icons/git-branch.svg?component'
+import IconGitMerge from '~/icons/git-merge.svg?component'
+import IconGitPullRequest from '~/icons/git-pull-request.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconKey from '~/icons/key.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconTerminal from '~/icons/terminal.svg?component'
 import { createDefaultApiKey } from '~/services/apikeys'
 import { getCapgoApiErrorCode } from '~/services/capgoApi'
 import { setCiCdReminderDismissed } from '~/services/cicdReminder'
@@ -115,8 +114,9 @@ const productionChannels = computed(() => {
 const productionChannel = computed(() => productionChannels.value.join(', '))
 const productionTargetMissing = computed(() => product.value === 'ota' && productionChannels.value.length === 0)
 const showTesterChannel = computed(() => product.value === 'ota' && strategy.value === 'main_preprod')
-const testerChannelInvalid = computed(() => showTesterChannel.value && !isCiChannelSupported(preprodChannel.value))
-const testerChannelCollision = computed(() => showTesterChannel.value && productionChannels.value.includes(preprodChannel.value))
+const normalizedPreprodChannel = computed(() => preprodChannel.value.trim())
+const testerChannelInvalid = computed(() => showTesterChannel.value && !isCiChannelSupported(normalizedPreprodChannel.value))
+const testerChannelCollision = computed(() => showTesterChannel.value && productionChannels.value.includes(normalizedPreprodChannel.value))
 
 // Encrypted apps need the private key in CI, or the CLI uploads plaintext
 // bundles (or fails when the organization enforces encryption).
@@ -124,6 +124,18 @@ const encryptionRequired = ref(false)
 const encryptionEvidence = computed(() => ciProductionEncryptionEvidence(productionChannels.value.flatMap(name => channelBundles.value[name] ?? [null])))
 const encryptionDetected = computed(() => encryptionEvidence.value === 'encrypted')
 const encryptionStatus = ref<LoadStatus>('loading')
+const encryptionDisabled = computed(() => encryptionRequired.value || channelStatus.value !== 'ready' || encryptionStatus.value !== 'ready')
+const encryptionDisabledTitle = computed(() => {
+  if (!encryptionDisabled.value)
+    return undefined
+  if (encryptionRequired.value)
+    return t('cicd-guide-encrypted-required')
+  if (encryptionStatus.value === 'error')
+    return t('cicd-guide-encryption-error')
+  if (channelStatus.value === 'error')
+    return t('cicd-guide-channels-error')
+  return t('cicd-guide-encrypted-disabled-loading')
+})
 const encryptedChoice = ref<boolean | null>(null)
 const encrypted = computed(() => encryptionRequired.value || (encryptedChoice.value ?? encryptionDetected.value))
 const encryptionChoiceRequired = computed(() => product.value === 'ota' && channelStatus.value === 'ready' && encryptionStatus.value === 'ready'
@@ -146,7 +158,7 @@ const guideOptions = computed<CiGuideOptions | null>(() => provider.value && !pr
       provider: provider.value,
       platforms: platforms.value,
       productionChannels: productionChannels.value,
-      preprodChannel: preprodChannel.value,
+      preprodChannel: normalizedPreprodChannel.value,
       encrypted: encrypted.value,
       productionBranch: productionBranch.value,
       preprodBranch: preprodBranch.value,
@@ -225,7 +237,7 @@ interface KeyRegistration {
 }
 const keyRegistrations = reactive<Partial<Record<CiKeySlot, KeyRegistration>>>({})
 
-watch([product, strategy, provider, platforms, productionBranch, preprodBranch, preprodChannel, selectedProductionChannel, setupMethod], () => {
+watch([product, strategy, provider, platforms, productionBranch, preprodBranch, normalizedPreprodChannel, selectedProductionChannel, setupMethod], () => {
   if (!provider.value)
     return
   saveCiGuideSelection(userId.value, props.appId, {
@@ -235,7 +247,7 @@ watch([product, strategy, provider, platforms, productionBranch, preprodBranch, 
     platforms: platforms.value,
     productionBranch: productionBranch.value,
     preprodBranch: preprodBranch.value,
-    preprodChannel: preprodChannel.value,
+    preprodChannel: normalizedPreprodChannel.value,
     productionChannel: selectedProductionChannel.value,
     setupMethod: setupMethod.value,
   })
@@ -269,10 +281,26 @@ function togglePlatform(platform: CiPlatform, event: Event) {
     event.target.checked = true
 }
 
-async function copy(text: string, event?: string) {
+const copiedFeedback = ref<{ id: string, text: string } | null>(null)
+let copiedFeedbackTimer: ReturnType<typeof setTimeout> | undefined
+
+function isCopied(id: string, text: string) {
+  return copiedFeedback.value?.id === id && copiedFeedback.value.text === text
+}
+
+async function copy(text: string, event?: string, feedbackId?: string) {
   try {
     await navigator.clipboard.writeText(text)
     toast.success(t('copied-to-clipboard'))
+    if (feedbackId) {
+      copiedFeedback.value = { id: feedbackId, text }
+      if (copiedFeedbackTimer)
+        clearTimeout(copiedFeedbackTimer)
+      copiedFeedbackTimer = setTimeout(() => {
+        if (copiedFeedback.value?.id === feedbackId && copiedFeedback.value.text === text)
+          copiedFeedback.value = null
+      }, 2000)
+    }
     if (event)
       track(event)
   }
@@ -524,6 +552,12 @@ async function refreshStatus() {
         track('onboarding_cicd_detected', { via: cicdState.value.detectedVia ?? 'unknown' })
     }
   }
+  catch (error) {
+    if (generation !== statusGeneration || appId !== props.appId)
+      return
+    console.error('Cannot refresh CI/CD setup status', error)
+    statusError.value = true
+  }
   finally {
     if (generation === statusGeneration)
       statusLoading.value = false
@@ -646,6 +680,8 @@ onUnmounted(() => {
   methodWriteGeneration += 1
   if (statusTimer)
     clearInterval(statusTimer)
+  if (copiedFeedbackTimer)
+    clearTimeout(copiedFeedbackTimer)
 })
 
 const stepIds = computed(() => {
@@ -677,7 +713,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
           {{ t('cicd-guide-back') }}
         </RouterLink>
         <button type="button" :class="secondaryLinkClass" :disabled="skipping" data-test="cicd-guide-skip" @click="skipGuide">
-          <IconLoader v-if="skipping" class="size-4 motion-safe:animate-spin" aria-hidden="true" />
+          <Spinner v-if="skipping" inline class="size-4" aria-hidden="true" />
           {{ t('skip') }}
         </button>
       </div>
@@ -706,7 +742,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
         data-test="cicd-mark-done"
         @click="markDone"
       >
-        <IconLoader v-if="markingDone" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-if="markingDone" inline class="h-4 w-4" aria-hidden="true" />
         <IconCheck v-else class="h-4 w-4" aria-hidden="true" />
         {{ t('cicd-guide-mark-done') }}
       </button>
@@ -726,8 +762,12 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
         </div>
       </fieldset>
       <div v-else-if="product === 'ota'" class="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1" data-test="cicd-encryption">
-        <label class="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm font-medium text-slate-800 dark:text-slate-100" :class="choiceClass(encrypted)">
-          <input type="checkbox" class="d-checkbox d-checkbox-sm" :checked="encrypted" :disabled="encryptionRequired || channelStatus !== 'ready' || encryptionStatus !== 'ready'" data-test="cicd-encrypted" @change="encryptedChoice = ($event.target as HTMLInputElement).checked">
+        <label
+          class="inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 text-sm font-medium text-slate-800 dark:text-slate-100"
+          :class="[choiceClass(encrypted), encryptionDisabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer']"
+          :title="encryptionDisabledTitle"
+        >
+          <input type="checkbox" class="d-checkbox d-checkbox-sm" :checked="encrypted" :disabled="encryptionDisabled" data-test="cicd-encrypted" @change="encryptedChoice = ($event.target as HTMLInputElement).checked">
           {{ t('cicd-guide-encrypted') }}
         </label>
         <span v-if="encryptionRequired || encryptionDetected" class="text-sm text-slate-500 dark:text-slate-400">
@@ -753,9 +793,40 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
       </fieldset>
     </section>
 
+    <section aria-labelledby="cicd-question-provider" class="space-y-3">
+      <h2 id="cicd-question-provider" class="text-lg font-semibold text-slate-950 dark:text-white">
+        <span class="mr-2 text-slate-400" aria-hidden="true">1.</span>{{ t('cicd-guide-question-provider') }}
+      </h2>
+      <fieldset class="min-w-0 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-labelledby="cicd-question-provider">
+        <button
+          v-for="option in CI_PROVIDERS"
+          :key="option"
+          type="button"
+          :aria-pressed="provider === option"
+          class="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl border px-3 py-4 text-center shadow-sm transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500"
+          :class="choiceClass(provider === option)"
+          :data-test="`cicd-provider-${option}`"
+          @click="provider = option"
+        >
+          <component :is="providerIcons[option]" class="h-7 w-7 text-slate-800 dark:text-slate-100" aria-hidden="true" />
+          <span class="text-sm font-medium leading-5 text-slate-900 dark:text-white">{{ t(`cicd-guide-provider-${option}`) }}</span>
+        </button>
+      </fieldset>
+      <output v-if="provider && channelUnsupported" class="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="cicd-channel-unsupported">
+        <IconTriangleAlert class="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1">
+          {{ t('cicd-guide-channel-unsupported', { channel: unsupportedChannel }) }}
+          <RouterLink :to="`/app/${encodeURIComponent(appId)}/channels`" class="ml-1 font-medium underline underline-offset-4">{{ t('cicd-guide-open-channels') }}</RouterLink>
+        </span>
+      </output>
+      <p v-if="!provider" class="rounded-2xl border border-dashed border-slate-300 px-6 py-5 text-center text-sm text-slate-500 dark:border-white/15 dark:text-slate-400" data-test="cicd-choose-provider">
+        {{ t('cicd-guide-choose-provider') }}
+      </p>
+    </section>
+
     <section aria-labelledby="cicd-question-strategy" class="space-y-3">
       <h2 id="cicd-question-strategy" class="text-lg font-semibold text-slate-950 dark:text-white">
-        <span class="mr-2 text-slate-400" aria-hidden="true">1.</span>{{ t('cicd-guide-question-strategy') }}
+        <span class="mr-2 text-slate-400" aria-hidden="true">2.</span>{{ t('cicd-guide-question-strategy') }}
       </h2>
       <fieldset class="min-w-0 grid gap-3 md:grid-cols-3" aria-labelledby="cicd-question-strategy">
         <button
@@ -797,37 +868,6 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
       </div>
     </section>
 
-    <section aria-labelledby="cicd-question-provider" class="space-y-3">
-      <h2 id="cicd-question-provider" class="text-lg font-semibold text-slate-950 dark:text-white">
-        <span class="mr-2 text-slate-400" aria-hidden="true">2.</span>{{ t('cicd-guide-question-provider') }}
-      </h2>
-      <fieldset class="min-w-0 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-labelledby="cicd-question-provider">
-        <button
-          v-for="option in CI_PROVIDERS"
-          :key="option"
-          type="button"
-          :aria-pressed="provider === option"
-          class="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl border px-3 py-4 text-center shadow-sm transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500"
-          :class="choiceClass(provider === option)"
-          :data-test="`cicd-provider-${option}`"
-          @click="provider = option"
-        >
-          <component :is="providerIcons[option]" class="h-7 w-7 text-slate-800 dark:text-slate-100" aria-hidden="true" />
-          <span class="text-sm font-medium leading-5 text-slate-900 dark:text-white">{{ t(`cicd-guide-provider-${option}`) }}</span>
-        </button>
-      </fieldset>
-      <output v-if="provider && channelUnsupported" class="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm leading-6 text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="cicd-channel-unsupported">
-        <IconTriangleAlert class="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-        <span class="min-w-0 flex-1">
-          {{ t('cicd-guide-channel-unsupported', { channel: unsupportedChannel }) }}
-          <RouterLink :to="`/app/${encodeURIComponent(appId)}/channels`" class="ml-1 font-medium underline underline-offset-4">{{ t('cicd-guide-open-channels') }}</RouterLink>
-        </span>
-      </output>
-      <p v-if="!provider" class="rounded-2xl border border-dashed border-slate-300 px-6 py-5 text-center text-sm text-slate-500 dark:border-white/15 dark:text-slate-400" data-test="cicd-choose-provider">
-        {{ t('cicd-guide-choose-provider') }}
-      </p>
-    </section>
-
     <section v-if="provider" class="rounded-2xl border border-azure-500/30 bg-azure-500/5 p-5 sm:p-6 dark:border-azure-400/30 dark:bg-azure-500/10" aria-labelledby="cicd-ai-title" data-test="cicd-setup-method">
       <div class="flex items-start gap-4">
         <span class="flex size-11 shrink-0 items-center justify-center rounded-xl bg-azure-500/10 text-sky-700 dark:text-azure-300">
@@ -845,7 +885,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
           </p>
           <div class="mt-4 flex flex-wrap gap-3">
             <button type="button" class="d-btn h-auto min-h-11 gap-2 whitespace-normal rounded-lg border-azure-500 bg-azure-500 px-4 py-2 text-sm font-medium text-white shadow-none hover:border-azure-600 hover:bg-azure-600 focus-visible:ring-2 focus-visible:ring-azure-500 focus-visible:ring-offset-2 disabled:opacity-50 dark:focus-visible:ring-offset-slate-900" :disabled="!aiPrompt || copyingAiPrompt" data-test="cicd-copy-ai" @click="copyAiPrompt">
-              <IconLoader v-if="copyingAiPrompt" class="size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+              <Spinner v-if="copyingAiPrompt" inline class="size-4 shrink-0" aria-hidden="true" />
               <IconCheck v-else-if="aiPromptCopied" class="size-4 shrink-0" aria-hidden="true" />
               <IconCopy v-else class="size-4 shrink-0" aria-hidden="true" />
               {{ t(aiPromptCopied ? 'cicd-guide-ai-copied' : 'cicd-guide-ai-copy') }}
@@ -949,10 +989,11 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                 type="button"
                 :class="commandClass"
                 :aria-label="`${t('copy')}: ${builderCredentialsPushCommand(appId, platform)}`"
-                @click="copy(builderCredentialsPushCommand(appId, platform), 'onboarding_cicd_credentials_copied')"
+                @click="copy(builderCredentialsPushCommand(appId, platform), 'onboarding_cicd_credentials_copied', `cred-${platform}`)"
               >
                 <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ builderCredentialsPushCommand(appId, platform) }}</code>
-                <IconCopy class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
+                <IconCheck v-if="isCopied(`cred-${platform}`, builderCredentialsPushCommand(appId, platform))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
               </button>
             </div>
             <p class="mt-3 text-sm text-slate-500 dark:text-slate-400">
@@ -987,12 +1028,13 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   <span class="ml-auto rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200">{{ t('cicd-guide-key-role', { role: t(roleLabels[spec.role]) }) }}</span>
                 </div>
                 <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                  {{ t(spec.purpose === 'preview' && spec.role === 'app_admin' ? 'cicd-guide-key-why-app_admin-preview' : `cicd-guide-key-why-${spec.role}`, { channel: preprodChannel }) }}
+                  {{ t(spec.purpose === 'preview' && spec.role === 'app_admin' ? 'cicd-guide-key-why-app_admin-preview' : `cicd-guide-key-why-${spec.role}`, { channel: normalizedPreprodChannel }) }}
                 </p>
                 <template v-if="createdKeys[keySlot(spec)]">
-                  <button type="button" class="mt-3" :class="[commandClass]" :aria-label="t('cicd-guide-key-copy')" :data-test="`cicd-key-value-${spec.secret}`" @click="copy(createdKeys[keySlot(spec)]!, 'onboarding_cicd_key_copied')">
+                  <button type="button" class="mt-3" :class="[commandClass]" :aria-label="t('cicd-guide-key-copy')" :data-test="`cicd-key-value-${spec.secret}`" @click="copy(createdKeys[keySlot(spec)]!, 'onboarding_cicd_key_copied', `key-${spec.secret}`)">
                     <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ createdKeys[keySlot(spec)] }}</code>
-                    <IconCopy class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
+                    <IconCheck v-if="isCopied(`key-${spec.secret}`, createdKeys[keySlot(spec)]!)" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                    <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                   </button>
                   <output class="mt-2 flex items-start gap-2 text-sm font-medium text-amber-700 dark:text-amber-400">
                     <IconTriangleAlert class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1007,7 +1049,7 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   :data-test="`cicd-create-key-${spec.secret}`"
                   @click="createKey(spec)"
                 >
-                  <IconLoader v-if="creatingKey[keySlot(spec)]" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                  <Spinner v-if="creatingKey[keySlot(spec)]" inline class="h-4 w-4" aria-hidden="true" />
                   <IconKey v-else class="h-4 w-4" aria-hidden="true" />
                   {{ creatingKey[keySlot(spec)] ? t('cicd-guide-key-creating') : t('cicd-guide-key-create', { secret: spec.secret }) }}
                 </button>
@@ -1055,13 +1097,15 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
               </li>
               <li v-if="pipeline.extraSecrets.length" data-test="cicd-encryption-secret">
                 {{ t('cicd-guide-secret-encryption', { secret: CI_ENCRYPTION_SECRET }) }}
-                <button type="button" class="mt-2" :class="commandClass" :aria-label="`${t('copy')}: ${encryptionSecretCommand(provider === 'github' ? 'github' : 'other')}`" @click="copy(encryptionSecretCommand(provider === 'github' ? 'github' : 'other'))">
+                <button type="button" class="mt-2" :class="commandClass" :aria-label="`${t('copy')}: ${encryptionSecretCommand(provider === 'github' ? 'github' : 'other')}`" @click="copy(encryptionSecretCommand(provider === 'github' ? 'github' : 'other'), undefined, 'enc-main')">
                   <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ encryptionSecretCommand(provider === 'github' ? 'github' : 'other') }}</code>
-                  <IconCopy class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
+                  <IconCheck v-if="isCopied('enc-main', encryptionSecretCommand(provider === 'github' ? 'github' : 'other'))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                 </button>
-                <button v-if="provider === 'github' && strategy === 'pull_request'" type="button" class="mt-2" :class="commandClass" :aria-label="`${t('copy')}: ${encryptionSecretCommand('github', 'preview')}`" @click="copy(encryptionSecretCommand('github', 'preview'))">
+                <button v-if="provider === 'github' && strategy === 'pull_request'" type="button" class="mt-2" :class="commandClass" :aria-label="`${t('copy')}: ${encryptionSecretCommand('github', 'preview')}`" @click="copy(encryptionSecretCommand('github', 'preview'), undefined, 'enc-preview')">
                   <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ encryptionSecretCommand('github', 'preview') }}</code>
-                  <IconCopy class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
+                  <IconCheck v-if="isCopied('enc-preview', encryptionSecretCommand('github', 'preview'))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                 </button>
                 <p v-if="provider === 'github' && strategy === 'pull_request'" class="mt-2">
                   {{ t('cicd-guide-secret-github-encryption', { secret: CI_ENCRYPTION_SECRET, scope: previewScope }) }}
@@ -1117,10 +1161,11 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   type="button"
                   :class="commandClass"
                   :aria-label="`${t('copy')}: ${githubSecretCommand(spec.secret, spec.purpose, product, encrypted)}`"
-                  @click="copy(githubSecretCommand(spec.secret, spec.purpose, product, encrypted))"
+                  @click="copy(githubSecretCommand(spec.secret, spec.purpose, product, encrypted), undefined, `gh-${spec.secret}`)"
                 >
                   <code class="min-w-0 break-all font-mono text-sm leading-6 text-sky-200">{{ githubSecretCommand(spec.secret, spec.purpose, product, encrypted) }}</code>
-                  <IconCopy class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
+                  <IconCheck v-if="isCopied(`gh-${spec.secret}`, githubSecretCommand(spec.secret, spec.purpose, product, encrypted))" class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <IconCopy v-else class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-white" aria-hidden="true" />
                 </button>
               </div>
             </template>
@@ -1151,9 +1196,10 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
                   <IconFileText class="h-4 w-4 shrink-0" aria-hidden="true" />
                   <code class="break-all" data-test="cicd-pipeline-file">{{ pipeline.file ?? 'shell' }}</code>
                 </span>
-                <button type="button" class="d-btn d-btn-sm min-h-9 shrink-0 border-white/15 bg-white/10 text-sm text-white hover:border-white/25 hover:bg-white/20" :aria-label="t(pipeline.file ? 'cicd-guide-copy-file' : 'cicd-guide-copy-commands')" data-test="cicd-copy-pipeline" @click="copy(pipeline.content, 'onboarding_cicd_pipeline_copied')">
-                  <IconCopy class="h-4 w-4" aria-hidden="true" />
-                  <span class="hidden sm:inline" aria-hidden="true">{{ t(pipeline.file ? 'cicd-guide-copy-file' : 'cicd-guide-copy-commands') }}</span>
+                <button type="button" class="d-btn d-btn-sm min-h-9 shrink-0 border-white/15 bg-white/10 text-sm text-white hover:border-white/25 hover:bg-white/20" :aria-label="t(pipeline.file ? 'cicd-guide-copy-file' : 'cicd-guide-copy-commands')" data-test="cicd-copy-pipeline" @click="copy(pipeline.content, 'onboarding_cicd_pipeline_copied', 'pipeline')">
+                  <IconCheck v-if="isCopied('pipeline', pipeline.content)" class="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  <IconCopy v-else class="h-4 w-4" aria-hidden="true" />
+                  <span class="hidden sm:inline" aria-hidden="true">{{ isCopied('pipeline', pipeline.content) ? t('cicd-guide-copied') : t(pipeline.file ? 'cicd-guide-copy-file' : 'cicd-guide-copy-commands') }}</span>
                 </button>
               </div>
               <pre class="max-h-[28rem] overflow-auto p-4 text-[13px] leading-6 text-sky-100"><code data-test="cicd-pipeline-content">{{ pipeline.content }}</code></pre>
@@ -1250,16 +1296,20 @@ const secondaryLinkClass = 'd-btn d-btn-ghost h-auto min-h-11 gap-2 rounded-lg b
       <output class="mt-4 flex flex-wrap items-center gap-3 rounded-xl px-4 py-3 text-sm" :class="detectedAt ? 'bg-emerald-50 dark:bg-emerald-500/10' : 'bg-slate-50 dark:bg-slate-950/60'" aria-live="polite" data-test="cicd-detection">
         <IconCheck v-if="detectedAt" class="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
         <IconTriangleAlert v-else-if="statusError" class="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-        <IconLoader v-else class="h-4 w-4 shrink-0 text-slate-400 motion-safe:animate-spin" aria-hidden="true" />
+        <Spinner v-else inline class="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
         <span class="min-w-0 flex-1 text-slate-700 dark:text-slate-200">
           <template v-if="detectedAt">{{ detectedLabel }}</template>
           <template v-else-if="statusError">{{ t('cicd-guide-status-error') }}</template>
           <template v-else>{{ t(product === 'ota' ? 'cicd-guide-waiting-ota' : 'cicd-guide-waiting-builder') }}</template>
         </span>
-        <button v-if="!detectedAt" type="button" class="d-btn d-btn-ghost d-btn-sm min-h-9 text-sky-700 dark:text-azure-300" :disabled="statusLoading" data-test="cicd-detection-refresh" @click="refreshStatus">
-          <IconRefresh class="h-4 w-4" :class="{ 'motion-safe:animate-spin': statusLoading }" aria-hidden="true" />
-          {{ t('cicd-guide-refresh') }}
-        </button>
+        <RefreshButton
+          v-if="!detectedAt"
+          size="sm"
+          :label="t('cicd-guide-refresh')"
+          :loading="statusLoading"
+          data-test="cicd-detection-refresh"
+          @click="refreshStatus"
+        />
       </output>
       <div class="mt-3 flex flex-wrap gap-2">
         <RouterLink :to="`/app/${encodeURIComponent(appId)}/${product === 'ota' ? 'bundles' : 'builds'}`" :class="secondaryLinkClass">

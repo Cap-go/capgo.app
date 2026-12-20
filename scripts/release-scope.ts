@@ -19,6 +19,7 @@ const capgoRootMatchers = [
   /^bunfig\.toml$/,
   /^tsconfig\.json$/,
   /^vitest\.config\.ts$/,
+  /^vitest\.config\.unit\.ts$/,
   /^vitest\.config\.cloudflare\.ts$/,
   /^vitest\.config\.cloudflare-plugin\.ts$/,
 ]
@@ -28,9 +29,8 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     ...capgoRootMatchers,
     /^\.github\/workflows\/build_and_deploy\.yml$/,
     /^\.github\/workflows\/build_mobile_ios\.yml$/,
-    /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope)\.ts$/,
+    /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope|native-release)\.ts$/,
     /^scripts\/push-release-migrations\.sh$/,
-    /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^aliproxy\//,
     /^android\//,
     /^assets\//,
@@ -38,8 +38,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^scripts\/snippet\//,
     /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
     /^configs\.json$/,
-    /^deno-env\.d\.ts$/,
-    /^deno\.lock$/,
     /^icons\//,
     /^index\.html$/,
     /^internal\//,
@@ -48,7 +46,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^jean\.json$/,
     /^messages\//,
     /^public\//,
-    /^read_replicate\//,
     /^scriptable\//,
     /^scripts\/ensure-native-notification-queues\.ts$/,
     /^scripts\/ensure-r2-inventory-queues\.ts$/,
@@ -58,7 +55,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^supabase\//,
     /^capacitor\.config\.ts$/,
     /^vite\.config\.mts$/,
-    /^wrangler\.jsonc$/,
   ],
   cli: [
     /^cli\/src\//,
@@ -70,7 +66,12 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^cli\/\.npmrc$/,
   ],
   notifications: [
-    /^packages\/capacitor-notifications\//,
+    // Match build inputs and shipped native files. README edits ship with
+    // the next plugin release and must not trigger a native app rebuild.
+    /^packages\/capacitor-notifications\/(?:package\.json|tsconfig\.json|Package\.swift|[^/]+\.podspec)$/,
+    /^packages\/capacitor-notifications\/src\/.+\.ts$/,
+    /^packages\/capacitor-notifications\/(?:ios\/Sources|android\/src\/main)\//,
+    /^packages\/capacitor-notifications\/android\/(?:build\.gradle(?:\.kts)?|gradle\.properties|consumer-rules\.pro)$/,
   ],
 }
 
@@ -110,7 +111,8 @@ function getCommitShas(before: string, after: string, run: GitRunner = runGit): 
 }
 
 function getChangedFiles(commit: string, run: GitRunner = runGit): string[] {
-  const files = run(['show', '--format=', '--name-only', commit])
+  // A rename out of a shipped directory removes a release input. Keep both paths.
+  const files = run(['show', '--format=', '--name-only', '--no-renames', commit])
   return files ? files.split('\n').filter(Boolean) : []
 }
 
@@ -196,21 +198,19 @@ export function resolveReleaseScope(component: Component, before: string, after:
 export function resolvePendingReleaseScope(
   component: Component,
   after: string,
-  includePrereleaseTags: boolean,
   run: GitRunner = runGit,
 ): PendingReleaseScope {
-  const describeArgs = includePrereleaseTags
-    ? ['describe', '--tags', '--match', `${component}-*-alpha.*`, '--abbrev=0', after]
-    : [
-        'describe',
-        '--tags',
-        '--match',
-        `${component}-[0-9]*`,
-        '--exclude',
-        `${component}-*-alpha.*`,
-        '--abbrev=0',
-        after,
-      ]
+  // Old prerelease (alpha) tags stay in the repository; the baseline is the last stable tag.
+  const describeArgs = [
+    'describe',
+    '--tags',
+    '--match',
+    `${component}-[0-9]*`,
+    '--exclude',
+    `${component}-*-alpha.*`,
+    '--abbrev=0',
+    after,
+  ]
 
   let base: string | null = null
   try {
@@ -239,13 +239,12 @@ if (import.meta.main) {
   const after = process.argv[4] ?? 'HEAD'
 
   if (componentArg !== 'capgo' && componentArg !== 'cli' && componentArg !== 'notifications') {
-    console.error('Usage: bun scripts/release-scope.ts <capgo|cli|notifications> [--latest-stable|--latest-alpha|before] [after]')
+    console.error('Usage: bun scripts/release-scope.ts <capgo|cli|notifications> [--latest-stable|before] [after]')
     process.exit(1)
   }
 
-  const isLatestMode = modeOrBefore === '--latest-stable' || modeOrBefore === '--latest-alpha'
-  const scope = isLatestMode
-    ? resolvePendingReleaseScope(componentArg, after, modeOrBefore === '--latest-alpha')
+  const scope = modeOrBefore === '--latest-stable'
+    ? resolvePendingReleaseScope(componentArg, after)
     : resolveReleaseScope(componentArg, modeOrBefore, after)
 
   if ('base' in scope)

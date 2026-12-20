@@ -58,7 +58,10 @@ describe('build credentials crypto', () => {
   it.concurrent('round-trips and binds the ciphertext to app_id + platform', async () => {
     const sealed = await sealBuildCredentials({ secret: SECRET, appId: 'com.test.app', platform: 'ios', credentials: completeIos })
     expect(sealed.ciphertext).toMatch(/^v1:/)
-    expect(sealed.ciphertext).not.toContain('cert')
+    // Plaintext JSON would contain quoted keys; base64url ciphertext never contains a quote.
+    // (A short value such as 'cert' can appear by chance in random base64url output.)
+    expect(sealed.ciphertext).not.toContain('"BUILD_CERTIFICATE_BASE64"')
+    expect(sealed.ciphertext).toMatch(/^v1:[\w-]+:[\w-]+$/)
     expect(sealed.keyVersion).toBe(await buildCredentialsKeyVersion(SECRET))
 
     const opened = await openBuildCredentials({ keyring: { current: SECRET }, appId: 'com.test.app', platform: 'ios', ...sealed })
@@ -223,7 +226,7 @@ describe('build credentials normalizers', () => {
   })
 
   it.concurrent('rejects invalid values with CLI messages', () => {
-    expectValidationError(() => normalizeCredentialValues('ios', { CAPGO_IOS_DISTRIBUTION: 'enterprise' }), 'Invalid CAPGO_IOS_DISTRIBUTION value: \'enterprise\'. Must be one of: app_store, ad_hoc')
+    expectValidationError(() => normalizeCredentialValues('ios', { CAPGO_IOS_DISTRIBUTION: 'enterprise' }), 'Invalid CAPGO_IOS_DISTRIBUTION value: \'enterprise\'. Must be one of: app_store, ad_hoc, unsigned')
     expectValidationError(() => normalizeCredentialValues('ios', { CAPGO_IOS_XCODE_VERSION: 'latest' }), 'Use a version like 26, 26.1 or 16.4.1')
     expectValidationError(() => normalizeCredentialValues('android', { PLAY_STORE_TRACK: 'nightly' }), 'android-track must be one of: internal, alpha, beta, production')
     expectValidationError(() => normalizeCredentialValues('android', { PLAY_STORE_IN_APP_UPDATE_PRIORITY: '9' }), 'in-app-update-priority must be an integer between 0 and 5')
@@ -257,10 +260,14 @@ describe('build credentials requirement matrix', () => {
     expect(checkCredentialRequirements('ios', { ...base, BUILD_OUTPUT_UPLOAD_ENABLED: 'true' }).missing[0]).toMatch(/--skip-build-number-bump and --skip-marketing-version-bump/)
     expect(checkCredentialRequirements('ios', { ...base, BUILD_OUTPUT_UPLOAD_ENABLED: 'true', SKIP_BUILD_NUMBER_BUMP: 'true', SKIP_MARKETING_VERSION_BUMP: 'true' }).missing).toEqual([])
     expect(checkCredentialRequirements('ios', { ...base, CAPGO_IOS_DISTRIBUTION: 'ad_hoc' }).missing).toEqual([])
+    expect(checkCredentialRequirements('ios', { CAPGO_IOS_DISTRIBUTION: 'unsigned', BUILD_OUTPUT_UPLOAD_ENABLED: 'true' }).missing).toEqual([])
+    expect(checkCredentialRequirements('ios', { CAPGO_IOS_DISTRIBUTION: 'unsigned' }).missing[0]).toMatch(/BUILD_OUTPUT_UPLOAD_ENABLED=true .*--ios-distribution unsigned/)
   })
 
   it.concurrent('requires app_store + API key for iOS store review submission', () => {
     expect(checkCredentialRequirements('ios', { ...completeIos, CAPGO_IOS_DISTRIBUTION: 'ad_hoc', CAPGO_STORE_SUBMIT_REVIEW: 'true' }).missing)
+      .toContain('--submit-to-store-review on iOS requires --ios-distribution app_store')
+    expect(checkCredentialRequirements('ios', { CAPGO_IOS_DISTRIBUTION: 'unsigned', BUILD_OUTPUT_UPLOAD_ENABLED: 'true', CAPGO_STORE_SUBMIT_REVIEW: 'true' }).missing)
       .toContain('--submit-to-store-review on iOS requires --ios-distribution app_store')
   })
 
@@ -297,6 +304,53 @@ describe('mergeStoredCredentialsForBuild', () => {
     expect(result.buildCredentials).not.toHaveProperty('BUILD_OUTPUT_UPLOAD_ENABLED')
   })
 
+  it.concurrent('strips TestFlight upload auth on iOS ad_hoc builds so stored ASC keys never trigger TestFlight upload', () => {
+    const result = mergeStoredCredentialsForBuild({
+      platform: 'ios',
+      stored: {
+        ...completeIos,
+        CAPGO_IOS_DISTRIBUTION: 'ad_hoc',
+        BUILD_OUTPUT_UPLOAD_ENABLED: 'true',
+        FASTLANE_USER: 'dev@example.com',
+        FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD: 'app-pass',
+        APPLE_APP_ID: '123456',
+      },
+      requestCredentials: {},
+      requestBuildOptions: { iosDistribution: 'ad_hoc', outputUploadEnabled: true },
+    })
+    expect(result.buildOptions.iosDistribution).toBe('ad_hoc')
+    expect(result.buildCredentials.BUILD_CERTIFICATE_BASE64).toBe('cert')
+    expect(result.buildCredentials.CAPGO_IOS_PROVISIONING_MAP).toBe(provisioningMap)
+    expect(result.buildCredentials.APP_STORE_CONNECT_TEAM_ID).toBe('TEAM123')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_KEY_ID')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_ISSUER_ID')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_KEY_CONTENT')
+    expect(result.buildCredentials).not.toHaveProperty('FASTLANE_USER')
+    expect(result.buildCredentials).not.toHaveProperty('FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD')
+    expect(result.buildCredentials).not.toHaveProperty('APPLE_APP_ID')
+  })
+
+  it.concurrent('allows unsigned iOS builds with zero stored credentials and strips any stored Apple signing/upload keys', () => {
+    const emptyStored = mergeStoredCredentialsForBuild({
+      platform: 'ios',
+      stored: {},
+      requestCredentials: {},
+      requestBuildOptions: { iosDistribution: 'unsigned', outputUploadEnabled: true },
+    })
+    expect(emptyStored.buildOptions.iosDistribution).toBe('unsigned')
+    expect(emptyStored.buildOptions.outputUploadEnabled).toBe(true)
+    expect(emptyStored.buildCredentials).toEqual({})
+
+    const withStored = mergeStoredCredentialsForBuild({
+      platform: 'ios',
+      stored: { ...completeIos, SENTRY_AUTH_TOKEN: 'keep-me' },
+      requestCredentials: {},
+      requestBuildOptions: { iosDistribution: 'unsigned', outputUploadEnabled: true },
+    })
+    expect(withStored.buildOptions.iosDistribution).toBe('unsigned')
+    expect(withStored.buildCredentials).toEqual({ SENTRY_AUTH_TOKEN: 'keep-me' })
+  })
+
   it.concurrent('keeps symbols upload off by default and maps the stored opt-in to build_options', () => {
     const base = { platform: 'ios', requestCredentials: {}, requestBuildOptions: {} } as const
     expect(mergeStoredCredentialsForBuild({ ...base, stored: completeIos }).buildOptions.symbolsUploadEnabled).toBe(false)
@@ -320,6 +374,21 @@ describe('mergeStoredCredentialsForBuild', () => {
   it.concurrent('throws the CLI missing-credentials message', () => {
     expect(() => mergeStoredCredentialsForBuild({ platform: 'android', stored: { KEYSTORE_KEY_ALIAS: 'a' }, requestCredentials: {}, requestBuildOptions: {} }))
       .toThrow(/^Missing required credentials for android: ANDROID_KEYSTORE_FILE \(or --android-keystore-file\)/)
+  })
+
+  it.concurrent('puts fallback credentials (CLI local file) under stored ones', () => {
+    const result = mergeStoredCredentialsForBuild({
+      platform: 'android',
+      // The CLI sent a local PLAY_CONFIG_JSON as a fallback before the stored set gained one.
+      fallbackCredentials: { PLAY_CONFIG_JSON: 'local-play', CAPGO_ANDROID_FLAVOR: 'local-flavor', NODE_OPTIONS: '--require /tmp/evil.js' },
+      stored: { ...completeAndroid, PLAY_CONFIG_JSON: 'stored-play' },
+      requestCredentials: { KEYSTORE_KEY_ALIAS: 'request-alias' },
+      requestBuildOptions: {},
+    })
+    expect(result.buildCredentials.PLAY_CONFIG_JSON).toBe('stored-play')
+    expect(result.buildCredentials.KEYSTORE_KEY_ALIAS).toBe('request-alias')
+    expect(result.buildOptions.androidFlavor).toBe('local-flavor')
+    expect(result.buildCredentials).not.toHaveProperty('NODE_OPTIONS')
   })
 
   it.concurrent('drops PLAY_CONFIG_JSON with playstoreUpload=false (--no-playstore-upload)', () => {
@@ -376,5 +445,16 @@ describe('sensitive URL helpers', () => {
       expect(isSecretBodyRoute(url)).toBe(true)
     for (const url of ['https://api.capgo.app/build/start/job', 'https://api.capgo.app/build/requests', 'https://api.capgo.app/bundle'])
       expect(isSecretBodyRoute(url)).toBe(false)
+  })
+})
+
+describe('merge with an explicit empty value', () => {
+  it('clears the stored certificate password when a passwordless certificate replaces it', () => {
+    // The console sends P12_PASSWORD: '' with a new certificate whose password field is empty.
+    const stored = { BUILD_CERTIFICATE_BASE64: 'b2xk', P12_PASSWORD: 'old-password' }
+    const incoming = parseCredentialRecord({ BUILD_CERTIFICATE_BASE64: 'bmV3', P12_PASSWORD: '' })
+    const merged = normalizeCredentialValues('ios', { ...stored, ...incoming })
+    expect(merged.BUILD_CERTIFICATE_BASE64).toBe('bmV3')
+    expect(merged).not.toHaveProperty('P12_PASSWORD')
   })
 })

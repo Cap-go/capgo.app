@@ -54,6 +54,21 @@ async function settle() {
 }
 
 describe('automatic serving-region settings status', () => {
+  it('checks status in browsers without Promise.withResolvers', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Promise, 'withResolvers')
+    try {
+      Reflect.deleteProperty(Promise, 'withResolvers')
+      mount()
+    }
+    finally {
+      if (descriptor)
+        Object.defineProperty(Promise, 'withResolvers', descriptor)
+    }
+    await settle()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(status()).toContain(messages['serving-region-status-active'])
+  })
+
   it.each([
     'https://plugin.eu.capgo.app/serving_policy/',
     'https://plugin.preprod.capgo.app/serving_policy/',

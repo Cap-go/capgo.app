@@ -1,19 +1,21 @@
-import type { SQL } from 'drizzle-orm'
 import type { Context } from 'hono'
 import type { JWTClaims } from '../utils/hono.ts'
 import type { PgQueryClient } from '../utils/pg.ts'
 import type { ConsoleQueryRequest, ConsoleQueryResult, QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from './console_query_sql.ts'
-import { sql } from 'drizzle-orm'
-import { escapeLiteral } from 'pg'
+import { escapeLiteral } from '../plugin_runtime/utils/pg_driver.ts'
 import { CONSOLE_RPCS } from '../utils/console_query_allowlist.ts'
+import { LEGACY_CLI_REST_RPCS } from '../utils/legacy_cli_rest_allowlist.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { readPgErrorField } from '../utils/pg_errors.ts'
 import { compileConsoleQuery, ConsoleQueryError, consoleQueryFailure, functionFromCatalogRow, shapeConsoleQueryResult } from './console_query_sql.ts'
+import { readConsoleQueryCatalog as readConsoleQueryCatalogQuery } from './queries.generated.ts'
 
 // Console reads and writes stay on the primary. RLS calls auth.uid() and other
 // functions that logical replicas do not have.
-export type ConsoleQuerySession = { role: 'authenticated', claims: JWTClaims } | { role: 'anon' }
+// An anon session may carry the request headers PostgREST would expose to SQL.
+// Legacy CLIs authenticate with the `capgkey` header, which get_apikey_header() reads.
+export type ConsoleQuerySession = { role: 'authenticated', claims: JWTClaims } | { role: 'anon', headers?: Record<string, string> }
 
 interface FunctionRow {
   name: string
@@ -38,77 +40,6 @@ interface CatalogQueryRow {
   functions: FunctionRow[] | null
 }
 
-// One statement. A cold isolate pays one round trip, then the result stays in memory.
-const CATALOG_SQL = `
-SELECT
-  COALESCE((
-    SELECT json_agg(json_build_object(
-      'table_name', c.relname,
-      'column_name', a.attname,
-      'udt', t.typname
-    ))
-    FROM pg_catalog.pg_attribute AS a
-    JOIN pg_catalog.pg_class AS c ON c.oid = a.attrelid
-    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
-    JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
-    WHERE n.nspname = 'public'
-      AND c.relkind IN ('r', 'p', 'v')
-      AND a.attnum > 0
-      AND NOT a.attisdropped
-  ), '[]'::json) AS columns,
-  COALESCE((
-    SELECT json_agg(json_build_object(
-      'name', con.conname,
-      'sourceTable', src.relname,
-      'sourceColumn', sa.attname,
-      'targetTable', dst.relname,
-      'targetColumn', da.attname,
-      'unique', EXISTS (
-        SELECT 1
-        FROM pg_catalog.pg_constraint AS uniq
-        WHERE uniq.conrelid = con.conrelid
-          AND uniq.contype IN ('u', 'p')
-          AND uniq.conkey = con.conkey
-      )
-    ))
-    FROM pg_catalog.pg_constraint AS con
-    JOIN pg_catalog.pg_class AS src ON src.oid = con.conrelid
-    JOIN pg_catalog.pg_namespace AS sn ON sn.oid = src.relnamespace
-    JOIN pg_catalog.pg_class AS dst ON dst.oid = con.confrelid
-    JOIN pg_catalog.pg_namespace AS dn ON dn.oid = dst.relnamespace
-    JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS sk(attnum, ord) ON true
-    JOIN pg_catalog.pg_attribute AS sa ON sa.attrelid = src.oid AND sa.attnum = sk.attnum
-    JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS dk(attnum, ord) ON dk.ord = sk.ord
-    JOIN pg_catalog.pg_attribute AS da ON da.attrelid = dst.oid AND da.attnum = dk.attnum
-    WHERE con.contype = 'f'
-      AND sn.nspname = 'public'
-      AND dn.nspname = 'public'
-      AND cardinality(con.conkey) = 1
-  ), '[]'::json) AS foreign_keys,
-  COALESCE((
-    SELECT json_agg(json_build_object(
-      'name', p.proname,
-      'returns_set', p.proretset,
-      'arg_count', p.pronargs,
-      'default_count', p.pronargdefaults,
-      'arg_names', p.proargnames,
-      'arg_modes', p.proargmodes,
-      'return_kind', ret.typtype,
-      'arg_types', ARRAY(
-        SELECT typ.typname::text
-        FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS args(oid, ord)
-        JOIN pg_catalog.pg_type AS typ ON typ.oid = args.oid
-        ORDER BY args.ord
-      )
-    ))
-    FROM pg_catalog.pg_proc AS p
-    JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-    JOIN pg_catalog.pg_type AS ret ON ret.oid = p.prorettype
-    WHERE n.nspname = 'public'
-      AND p.proname = ANY($1::text[])
-  ), '[]'::json) AS functions
-`
-
 export function catalogFromPayload(row: CatalogQueryRow): QueryCatalog {
   const columnMap = new Map<string, QueryColumn[]>()
   for (const column of row.columns ?? []) {
@@ -125,88 +56,22 @@ export function catalogFromPayload(row: CatalogQueryRow): QueryCatalog {
   return { columns: columnMap, foreignKeys: row.foreign_keys ?? [], functions }
 }
 
-async function readCatalog(client: PgQueryClient): Promise<QueryCatalog> {
-  const result = await client.query<CatalogQueryRow>(CATALOG_SQL, [[...CONSOLE_RPCS]])
-  const row = result.rows[0]
-  if (!row)
-    throw new Error('console catalog query returned no row')
-  return catalogFromPayload(row)
+export async function readConsoleQueryCatalog(client: PgQueryClient): Promise<QueryCatalog> {
+  const row = await readConsoleQueryCatalogQuery.run(client, {
+    rpcNames: [...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_REST_RPCS])],
+  })
+  return catalogFromPayload(row as unknown as CatalogQueryRow)
 }
 
 function loadCatalog(client: PgQueryClient): Promise<QueryCatalog> {
   // Schema changes show up after the next isolate. A failed read is not cached.
   if (!catalogTask) {
-    catalogTask = readCatalog(client).catch((error: unknown) => {
+    catalogTask = readConsoleQueryCatalog(client).catch((error: unknown) => {
       catalogTask = null
       throw error
     })
   }
   return catalogTask
-}
-
-function bindValue(value: unknown): SQL {
-  // sql`${array}` becomes a parenthesized list of parameters. `.in()` needs one array value.
-  return Array.isArray(value) ? sql`${sql.param(value)}` : sql`${value}`
-}
-
-// Placeholders are $N outside quotes. A $N inside a literal or identifier
-// (a JSON key "$1", or the characters $1 in a quoted label) is text.
-export function drizzleFrom(text: string, values: unknown[]): SQL {
-  const chunks: SQL[] = []
-  let raw = ''
-  const pushRaw = () => {
-    if (!raw)
-      return
-    chunks.push(sql.raw(raw))
-    raw = ''
-  }
-  const takeQuote = (quote: '\'' | '"', from: number): number => {
-    raw += quote
-    for (let index = from; index < text.length; index++) {
-      raw += text[index]
-      if (text[index] !== quote)
-        continue
-      if (text[index + 1] === quote) {
-        raw += text[index + 1]
-        index++
-        continue
-      }
-      return index
-    }
-    return text.length - 1
-  }
-  for (let index = 0; index < text.length; index++) {
-    const char = text[index]
-    if (char === '\'' || char === '"') {
-      index = takeQuote(char, index + 1)
-      continue
-    }
-    if (char === '$') {
-      const dollarQuote = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(index))
-      if (dollarQuote) {
-        const closer = dollarQuote[0]
-        const end = text.indexOf(closer, index + closer.length)
-        const stop = end === -1 ? text.length : end + closer.length
-        raw += text.slice(index, stop)
-        index = stop - 1
-        continue
-      }
-      const placeholder = /^\$(\d+)/.exec(text.slice(index))
-      if (placeholder) {
-        pushRaw()
-        chunks.push(bindValue(values[Number(placeholder[1]) - 1]))
-        index += placeholder[0].length - 1
-        continue
-      }
-    }
-    raw += char
-  }
-  pushRaw()
-  if (chunks.length === 1)
-    return chunks[0]
-  if (!chunks.length)
-    return sql.raw('')
-  return sql.join(chunks, sql.raw(''))
 }
 
 function rowsOf(result: unknown): Array<Record<string, unknown>> {
@@ -253,7 +118,7 @@ function driverMessage(error: unknown): string {
 }
 
 // Connection and node failures stay thrown so a read can retry. Only a driver
-// SQLSTATE becomes the PostgREST-shaped body, and never the Drizzle wrapper text.
+// SQLSTATE becomes the PostgREST-shaped body, and never a query wrapper message.
 export function readSqlError(error: unknown): { code: string, message: string } | null {
   let current: unknown = error
   for (let depth = 0; depth < 8 && current; depth++) {
@@ -298,7 +163,7 @@ export function finishConsoleQuery(result: ConsoleQueryResult): ConsoleQueryResu
   return result
 }
 
-// Claims are escaped literals in one simple query with BEGIN. A parameterized
+// Claims are escaped literals in the same pipeline as BEGIN. A parameterized
 // multi-statement query is rejected by Postgres. The role word is one of the
 // two fixed roles, never a value from the token.
 export function consoleRoleSetupSql(session: ConsoleQuerySession): string {
@@ -306,21 +171,21 @@ export function consoleRoleSetupSql(session: ConsoleQuerySession): string {
     ? { ...session.claims, sub: session.claims.sub, role: 'authenticated' }
     : { role: 'anon' }
   const role = session.role === 'anon' ? 'anon' : 'authenticated'
+  const headers = session.role === 'anon' ? session.headers ?? {} : {}
   return `SELECT
-    pg_catalog.set_config('request.jwt.claims', ${escapeLiteral(JSON.stringify(claims))}, true),
-    pg_catalog.set_config('request.jwt.claim.sub', ${escapeLiteral(session.role === 'authenticated' ? session.claims.sub : '')}, true),
-    pg_catalog.set_config('request.jwt.claim.role', ${escapeLiteral(role)}, true),
-    pg_catalog.set_config('request.jwt.claim.email', ${escapeLiteral(session.role === 'authenticated' ? session.claims.email ?? '' : '')}, true),
-    pg_catalog.set_config('request.jwt.claim.aal', ${escapeLiteral(session.role === 'authenticated' ? session.claims.aal ?? '' : '')}, true),
-    pg_catalog.set_config('request.headers', ${escapeLiteral('{}')}, true);
+    pg_catalog.set_config('request.jwt.claims', ${escapeLiteral(JSON.stringify(claims))}, true) AS setting_request_jwt_claims,
+    pg_catalog.set_config('request.jwt.claim.sub', ${escapeLiteral(session.role === 'authenticated' ? session.claims.sub : '')}, true) AS setting_request_jwt_claim_sub,
+    pg_catalog.set_config('request.jwt.claim.role', ${escapeLiteral(role)}, true) AS setting_request_jwt_claim_role,
+    pg_catalog.set_config('request.jwt.claim.email', ${escapeLiteral(session.role === 'authenticated' ? session.claims.email ?? '' : '')}, true) AS setting_request_jwt_claim_email,
+    pg_catalog.set_config('request.jwt.claim.aal', ${escapeLiteral(session.role === 'authenticated' ? session.claims.aal ?? '' : '')}, true) AS setting_request_jwt_claim_aal,
+    pg_catalog.set_config('request.headers', ${escapeLiteral(JSON.stringify(headers))}, true) AS setting_request_headers;
 SET LOCAL ROLE ${role};
 SET LOCAL row_security = on`
 }
 
 async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeof compileConsoleQuery>): Promise<ConsoleQueryResult> {
   // Filters carry emails and search text. Keep them out of the query log.
-  const db = getDrizzleClient(client, { logger: false })
-  const result = await db.execute(drizzleFrom(compiled.text, compiled.values))
+  const result = await client.query(compiled.text, compiled.values)
   return finishConsoleQuery(shapeConsoleQueryResult(compiled, rowsOf(result)))
 }
 

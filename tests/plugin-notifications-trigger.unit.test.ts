@@ -13,7 +13,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
-  sendNotifOrg: sendNotifOrgMock,
+  sendNotifOrgWithResult: sendNotifOrgMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
@@ -22,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () =>
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: vi.fn(pgClient => ({ pgClient })),
+  getPgExecutor: vi.fn(pgClient => ({ pgClient })),
   getPgClient: vi.fn(() => ({ id: 'pg-client' })),
 }))
 
@@ -85,7 +85,7 @@ describe('plugin notification trigger', () => {
   })
 
   it('returns non-2xx when a queued org notification is not delivered', async () => {
-    sendNotifOrgMock.mockResolvedValue(false)
+    sendNotifOrgMock.mockResolvedValue({ sent: false })
 
     const response = await requestPluginNotifications([orgQueueItem()])
     const body = await response.text()
@@ -108,14 +108,27 @@ describe('plugin notification trigger', () => {
     expect(body.results).toEqual([{ status: 'throttled', lastSendAt }])
   })
 
+  it('returns persisted claim lastSendAt when a queued org notification is delivered', async () => {
+    const claimedAt = '2026-06-07T23:59:59.000Z'
+    sendNotifOrgMock.mockResolvedValue({ sent: true, lastSendAt: claimedAt })
+
+    const response = await requestPluginNotifications([orgQueueItem()])
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ lastSendAt?: string, status: string }>, throttled: number }
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ processed: 1, failed: 0, throttled: 0 })
+    expect(body.results).toEqual([{ status: 'delivered', lastSendAt: claimedAt }])
+  })
+
   it('accepts delivered org member notifications after durable per-recipient delivery', async () => {
     sendNotifToOrgMembersOnceMock.mockResolvedValue('sent')
 
     const response = await requestPluginNotifications([orgMembersQueueItem()])
-    const body = await response.json() as { processed: number, failed: number }
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ reason?: string, status: string }> }
 
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ processed: 1, failed: 0 })
+    expect(body.results).toEqual([{ status: 'delivered' }])
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledTimes(1)
     expect(sendNotifToOrgMembersOnceMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -133,11 +146,11 @@ describe('plugin notification trigger', () => {
     sendNotifToOrgMembersOnceMock.mockResolvedValue(outcome)
 
     const response = await requestPluginNotifications([orgMembersQueueItem()])
-    const body = await response.json() as { processed: number, failed: number, results: Array<{ status: string }> }
+    const body = await response.json() as { failed: number, processed: number, results: Array<{ reason?: string, status: string }> }
 
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ processed: 1, failed: 0 })
-    expect(body.results).toEqual([{ status: 'settled' }])
+    expect(body.results).toEqual([{ status: 'settled', reason: outcome }])
   })
 
   it('keeps transient org member notification failures retryable', async () => {
@@ -188,5 +201,41 @@ describe('plugin notification trigger', () => {
     expect(response.status).toBe(400)
     expect(body).toContain('Too many plugin notification items')
     expect(sendNotifOrgMock).not.toHaveBeenCalled()
+  })
+
+  it('processes batch items concurrently up to PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY while preserving result order', async () => {
+    const { PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY } = await import('../supabase/functions/_backend/triggers/plugin_notifications.ts')
+    let active = 0
+    let maxActive = 0
+    sendNotifOrgMock.mockImplementation(async (_c: unknown, eventName: string) => {
+      active++
+      maxActive = Math.max(maxActive, active)
+      const index = Number(eventName.split('-')[1])
+      // Finish higher indices sooner to prove results stay index-aligned.
+      const delayMs = Math.max(1, 20 - index * 2)
+      await new Promise(resolve => setTimeout(resolve, delayMs))
+      active--
+      if (index === 3)
+        return { sent: false }
+      return { sent: true, lastSendAt: `2026-06-07T00:00:0${index}.000Z` }
+    })
+
+    const items = Array.from({ length: 10 }, (_, index) => ({
+      ...orgQueueItem(),
+      eventName: `event-${index}`,
+      uniqId: `uniq-${index}`,
+    }))
+
+    const { deliverQueuedPluginNotifications } = await import('../supabase/functions/_backend/triggers/plugin_notifications.ts')
+    const result = await deliverQueuedPluginNotifications({ get: () => 'req-1' } as any, items)
+
+    expect(maxActive).toBeGreaterThan(1)
+    expect(maxActive).toBeLessThanOrEqual(PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY)
+    expect(result).toMatchObject({ processed: 9, failed: 1, throttled: 0, invalid: 0 })
+    expect(result.results).toHaveLength(10)
+    expect(result.results[3]).toEqual({ status: 'failed' })
+    expect(result.results[0]).toEqual({ status: 'delivered', lastSendAt: '2026-06-07T00:00:00.000Z' })
+    expect(result.results[9]).toEqual({ status: 'delivered', lastSendAt: '2026-06-07T00:00:09.000Z' })
+    expect(closeClientMock).toHaveBeenCalledTimes(1)
   })
 })

@@ -2,6 +2,10 @@ import type { Mock } from 'vitest'
 import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000123'
+const USER_ID = '00000000-0000-4000-8000-000000000101'
 
 const {
   checkPermissionMock,
@@ -66,11 +70,11 @@ function createContext(options?: {
     get: (key: string) => {
       if (key === 'auth') {
         return options?.auth ?? {
-          userId: 'user-123',
+          userId: USER_ID,
           authType: 'jwt',
           apikey: null,
           jwt: 'jwt-token',
-          claims: { sub: 'user-123', role: 'authenticated', aal: 'aal2', amr: [{ method: 'totp' }] },
+          claims: { sub: USER_ID, role: 'authenticated', aal: 'aal2', amr: [{ method: 'totp' }] },
         }
       }
       if (key === 'capgkey')
@@ -85,9 +89,12 @@ function createContext(options?: {
 }
 
 function createOrgRow(overrides: Partial<OrgRow> = {}): OrgRow {
-  const baseOrgRow: OrgRow = {
+  // The optional key lets this compile against the committed types and the production-generated
+  // ones, which have the column. Without it the schema sync defers: its types don't compile.
+  const baseOrgRow: OrgRow & { default_channels_enabled?: boolean } = {
     created_at: null,
-    created_by: 'user-123',
+    default_channels_enabled: false,
+    created_by: USER_ID,
     customer_id: 'cus_123',
     email_preferences: {},
     enforce_encrypted_bundles: false,
@@ -98,7 +105,7 @@ function createOrgRow(overrides: Partial<OrgRow> = {}): OrgRow {
     auto_top_up_threshold: 10,
     auto_top_up_monthly_limit: 0,
     has_usage_credits: false,
-    id: 'org-123',
+    id: ORG_ID,
     last_stats_updated_at: null,
     logo: null,
     management_email: 'billing@capgo.app',
@@ -187,7 +194,11 @@ function recordDirectOrganizationUpdate(builder: OrganizationUpdateBuilder, text
 }
 
 function mockOrganizationUpdates() {
-  const query = vi.fn(async (text: string, params?: unknown[]) => {
+  const query = vi.fn(async (text: string, params?: unknown[], options?: { mode?: 'buffer' | 'object' }) => {
+    const respond = (result: { rows: Record<string, unknown>[] }) => encodeMockQueryResult(result, options as any)
+    if (text.includes('set_config')) {
+      return respond({ rows: [{ ok: '' }] })
+    }
     if (text.includes('strip_html')) {
       const raw = String(params?.[0] ?? '')
       // Fixture map only — avoid regex "sanitization" that CodeQL flags.
@@ -196,31 +207,33 @@ function mockOrganizationUpdates() {
         'New Name': 'New Name',
         '<b></b>': '',
       }
-      return { rows: [{ strip_html: fixtures[raw] ?? raw }] }
+      return respond({ rows: [{ strip_html: fixtures[raw] ?? raw }] })
     }
-    if (text.startsWith('SELECT * FROM public.orgs')) {
+    if (/^select\b/i.test(text) && text.includes('FROM public.orgs')) {
       const builder = pendingOrganizationSelects.shift()
       if (!builder)
-        return { rows: [] }
+        return respond({ rows: [] })
       const { data, error } = await builder.maybeSingle()
       if (error)
         throw new Error(error.message)
-      return { rows: data ? [data] : [] }
+      return respond({ rows: data ? [data as Record<string, unknown>] : [] })
     }
     if (text.startsWith('UPDATE public.orgs')) {
       const builder = pendingOrganizationUpdates.shift()
       if (!builder)
-        return { rows: [] }
+        return respond({ rows: [] })
       recordDirectOrganizationUpdate(builder, text, params)
       const { data, error } = await builder.maybeSingle()
       if (error)
         throw new Error(error.message)
-      return { rows: data ? [data] : [] }
+      return respond({ rows: data ? [data as Record<string, unknown>] : [] })
     }
-    return { rows: [] }
+    return respond({ rows: [] })
   })
   organizationUpdateQueryMock = query
   const client = {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     query,
     release: vi.fn(),
   }
@@ -253,7 +266,7 @@ function mockJwtClient(...builders: unknown[]) {
 }
 
 function putRename(body: Record<string, unknown> = {}) {
-  return put(createContext(), { orgId: 'org-123', name: 'New Name', ...body }, undefined)
+  return put(createContext(), { orgId: ORG_ID, name: 'New Name', ...body }, undefined)
 }
 
 describe('organization put Stripe sync', () => {
@@ -281,7 +294,8 @@ describe('organization put Stripe sync', () => {
       name: 'hashed org update key',
       rbac_id: 'rbac-apikey-123',
       updated_at: null,
-      user_id: 'user-123',
+      user_id: USER_ID,
+      check_apikey_hashed_key_enforcement: null,
     } satisfies Database['public']['Tables']['apikeys']['Row']
     const updateBuilder = createOrgUpdateBuilder(createOrgRow({
       enforce_hashed_api_keys: true,
@@ -294,19 +308,19 @@ describe('organization put Stripe sync', () => {
 
     const response = await put(createContext({
       auth: {
-        userId: 'user-123',
+        userId: USER_ID,
         authType: 'apikey',
         apikey: hashedApikey,
         jwt: null,
       },
       capgkey: rawKey,
     }), {
-      orgId: 'org-123',
+      orgId: ORG_ID,
       enforce_hashed_api_keys: true,
     }, hashedApikey)
 
     expect(response.status).toBe(200)
-    expect(apikeyHasOrgRightWithPolicyMock).toHaveBeenCalledWith(expect.anything(), hashedApikey, 'org-123', { kind: 'apikey', apikey: rawKey })
+    expect(apikeyHasOrgRightWithPolicyMock).toHaveBeenCalledWith(expect.anything(), hashedApikey, ORG_ID, { kind: 'apikey', apikey: rawKey })
     expect(supabaseAdminMock).not.toHaveBeenCalled()
     expect(updateBuilder.update).toHaveBeenCalledWith({ enforce_hashed_api_keys: true })
   })
@@ -314,7 +328,7 @@ describe('organization put Stripe sync', () => {
   it('updates the org row before syncing Stripe customer name', async () => {
     const selectBuilder = createOrgSelectBuilder(createOrgRow())
     const updateBuilder = createOrgUpdateBuilder({
-      id: 'org-123',
+      id: ORG_ID,
       name: 'New Name',
       customer_id: 'cus_123',
       logo: null,
@@ -323,7 +337,7 @@ describe('organization put Stripe sync', () => {
     mockJwtClient(selectBuilder, updateBuilder)
 
     const response = await put(createContext(), {
-      orgId: 'org-123',
+      orgId: ORG_ID,
       name: '  <b>New Name</b>  ',
     }, undefined)
 
@@ -336,8 +350,8 @@ describe('organization put Stripe sync', () => {
     // One pg_rls applyRlsContext round trip: claims, sub, claim role, request.headers, then the role switch.
     const roleCallIndex = organizationUpdateQueryMock.mock.calls.findIndex(([text]) => typeof text === 'string' && text.includes('request.jwt.claims') && text.includes('set_config(\'role\''))
     expect(organizationUpdateQueryMock.mock.calls[roleCallIndex]?.[1]).toEqual([
-      JSON.stringify({ sub: 'user-123', role: 'authenticated', aal: 'aal2', amr: [{ method: 'totp' }] }),
-      'user-123',
+      JSON.stringify({ sub: USER_ID, role: 'authenticated', aal: 'aal2', amr: [{ method: 'totp' }] }),
+      USER_ID,
       'authenticated',
       '{}',
       'authenticated',
@@ -375,7 +389,7 @@ describe('organization put Stripe sync', () => {
     expect(updateCustomerOrganizationNameMock).not.toHaveBeenCalled()
     expect(error.cause.moreInfo).toMatchObject({
       error: 'org_name_changed',
-      orgId: 'org-123',
+      orgId: ORG_ID,
     })
   })
 
@@ -416,7 +430,7 @@ describe('organization put Stripe sync', () => {
     getStripeCustomerNameMock.mockResolvedValueOnce('Old Name')
 
     const error = await put(createContext(), {
-      orgId: 'org-123',
+      orgId: ORG_ID,
       name: 'New Name',
       website: 'https://new.example',
     }, undefined).catch(caught => caught)
@@ -528,7 +542,7 @@ describe('organization put Stripe sync', () => {
     supabaseClientMock.mockReturnValue({ from, rpc })
 
     const error = await put(createContext(), {
-      orgId: 'org-123',
+      orgId: ORG_ID,
       name: '<b></b>',
     }, undefined).catch(caught => caught)
 
@@ -549,7 +563,7 @@ describe('organization put Stripe sync', () => {
         name: 'New Name',
         customer_id: 'pending_org-123',
       }),
-      id: 'org-123',
+      id: ORG_ID,
       logo: null,
     })
 

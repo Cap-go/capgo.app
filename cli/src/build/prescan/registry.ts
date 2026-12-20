@@ -68,6 +68,7 @@ import {
   appiconEmptyOrPlaceholder,
   appiconMarketingMissing,
   appiconReferencedFileMissing,
+  cocoapodsReadOnly,
   podsCapacitorMissing,
   podsLockMissing,
   podsNotInstalled,
@@ -138,6 +139,8 @@ export const ALL_CHECKS: PrescanCheck[] = [
   sdkFloors, targetSdkPlay, minSdkCapacitor, minSdkDependencies, versionFields,
   // store-access (remote)
   playSaAccess, ascKeyAccess,
+  // ios dependency manager (CocoaPods trunk read-only)
+  cocoapodsReadOnly,
   ...IOS_EXPANSION_CHECKS,
 ]
 

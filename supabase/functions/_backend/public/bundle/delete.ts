@@ -9,7 +9,16 @@ import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { where } from '../../utils/reylo_clauses.ts'
+import { channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import {
+  checkBundleIsActive,
+  findActiveBundleIdsByName,
+  findLatestActiveBundleIdByName,
+  listChannelsLinkedToBundle,
+  softDeleteBundleById,
+} from '../app_queries.generated.ts'
 
 interface GetLatest {
   app_id: string
@@ -18,18 +27,15 @@ interface GetLatest {
 }
 
 async function getLinkedChannelVersionIds(client: PgQueryClient, appId: string) {
-  let rows: { version: string | null, rollout_version: string | null }[]
+  let rows: channelsRef.Row[]
   try {
-    rows = (await client.query<{ version: string | null, rollout_version: string | null }>(
-      'SELECT version, rollout_version FROM public.channels WHERE app_id = $1',
-      [appId],
-    )).rows
+    rows = await channelsRef.extend(where`${channelsRef.$app_id} = ${appId}`).run(client)
   }
   catch (error) {
     throw simpleError('cannot_check_linked_channels', 'Cannot check linked channels', { supabaseError: error })
   }
 
-  return new Set(rows.flatMap(channel => [channel.version, channel.rollout_version]).filter(id => id !== null).map(Number))
+  return new Set(rows.flatMap(channel => [channel.version, channel.rollout_version]).filter((id): id is bigint => id !== null).map(Number))
 }
 
 /** True when the caller opted into the 2026-10-22 delete contract. Invalid headers keep the default. */
@@ -102,31 +108,20 @@ async function deleteBundleByNameInTransaction(
   appId: string,
   name: string,
 ): Promise<DeleteByNameOutcome> {
-  const found = await dbClient.query<{ id: string | number }>(
-    `SELECT id FROM public.app_versions
-     WHERE app_id = $1 AND name = $2 AND deleted = false
-     ORDER BY id DESC
-     LIMIT 1`,
-    [appId, name],
-  )
-  if (!found.rows.length)
+  const found = await findLatestActiveBundleIdByName.run(dbClient, { appId, name })
+  if (!found)
     return { status: 'not_found' }
-  const id = Number(found.rows[0].id)
+  const id = Number(found.id)
 
   await lockBundleLifecycles(dbClient, [id])
   // Re-read under the lock: it may have been deleted while we waited.
-  const live = await dbClient.query('SELECT 1 FROM public.app_versions WHERE id = $1 AND deleted = false', [id])
-  if (!live.rows.length)
+  const live = await checkBundleIsActive.run(dbClient, { id })
+  if (!live)
     return { status: 'not_found' }
 
-  const channels = await dbClient.query<{ name: string }>(
-    `SELECT name FROM public.channels
-     WHERE app_id = $1 AND (version = $2 OR rollout_version = $2)
-     ORDER BY name`,
-    [appId, id],
-  )
-  if (channels.rows.length)
-    return { status: 'linked', id, channels: channels.rows.map(row => row.name) }
+  const channels = await listChannelsLinkedToBundle.run(dbClient, { versionId: id, appId })
+  if (channels.length)
+    return { status: 'linked', id, channels: channels.map(row => row.name) }
 
   await softDeleteLockedBundles(dbClient, effectiveApikey, appId, [id], false)
   return { status: 'deleted', id }
@@ -193,12 +188,9 @@ export async function deleteBundle(c: Context<MiddlewareKeyVariables>, body: Get
   await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (client) => {
     let versionId: number | null = null
     try {
-      const found = await client.query<{ id: string }>(
-        'SELECT id FROM public.app_versions WHERE app_id = $1 AND name = $2 AND deleted = false',
-        [body.app_id, body.version],
-      )
-      if (found.rows.length === 1)
-        versionId = Number(found.rows[0].id)
+      const found = await findActiveBundleIdsByName.run(client, { appId: body.app_id, version: body.version! })
+      if (found)
+        versionId = Number(found.id)
     }
     catch (versionError) {
       throw simpleError('cannot_delete_version', 'Cannot delete version', { supabaseError: versionError })
@@ -210,14 +202,14 @@ export async function deleteBundle(c: Context<MiddlewareKeyVariables>, body: Get
     if (linkedVersionIds.has(versionId))
       throw simpleError('cannot_delete_linked_version', 'Cannot delete a bundle linked to a channel', { app_id: body.app_id, version: body.version })
 
-    let updated = 0
+    let updated = false
     try {
-      updated = (await client.query('UPDATE public.app_versions SET deleted = true WHERE id = $1 RETURNING id', [versionId])).rows.length
+      updated = (await softDeleteBundleById.run(client, { id: versionId })) !== null
     }
     catch (dbError) {
       throw simpleError('cannot_delete_version', 'Cannot delete version', { supabaseError: dbError })
     }
-    if (updated !== 1)
+    if (!updated)
       throw simpleError('cannot_delete_version', 'Cannot delete version', { supabaseError: null })
   })
 

@@ -96,7 +96,7 @@ export function bootstrapState(environment: Environment, repository: string, cur
       try {
         target = resolveDeployTag(run.head_branch, git)
         const workflow = git(['show', `${target.sha}:.github/workflows/build_and_deploy.yml`])
-        if (target.sha !== run.head_sha || target.isAlpha !== (environment === 'alpha')
+        if (target.sha !== run.head_sha
           || !workflow.includes('resolve-deploy-tag.ts --resolve "' + '$' + '{{ github.ref_name }}"')) {
           continue
         }
@@ -147,14 +147,14 @@ if (import.meta.main) {
   const target = resolveDeployTag(evidence.tag)
   if (target.sha !== evidence.sha)
     throw new Error('Resolved deployment tag/SHA mismatch')
-  const environment = target.isAlpha ? 'alpha' : 'stable'
+  const environment = 'stable'
   const repository = z.string().regex(/^[\w.-]+\/[\w.-]+$/).parse(process.env.GITHUB_REPOSITORY)
   const snapshot = readState(environment)
   if (mode === 'begin') {
     const state = snapshot.oid === null ? bootstrapState(environment, repository, evidence.runId) : snapshot.state
     validateStateTargets(state)
     const result = resolveDeployScopeFromGit(evidence.sha, state)
-    const keys = keysForEnvironment(environment).filter(key => result.scope[key.startsWith('plugins_') ? 'plugins' : z.enum(['supabase', 'api', 'translation', 'files', 'gotrue']).parse(key)])
+    const keys = keysForEnvironment(environment).filter(key => result.scope[key.startsWith('plugins_') ? 'plugins' : z.enum(['supabase', 'api', 'translation', 'files', 'gotrue', 'terminal']).parse(key)])
     const next = beginDeployment(state, evidence, keys, (base, head) => isAncestor(base, head, runGit))
     const oid = writeState(snapshot, next)
     console.log(`state_oid=${oid}`)

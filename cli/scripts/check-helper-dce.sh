@@ -20,7 +20,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-NODE_ENV=production bun run build >/dev/null
+if [ "${SKIP_CLI_DCE_BUILD:-false}" != "true" ] || [ ! -f dist/index.js ]; then
+  NODE_ENV=production bun run build >/dev/null
+fi
 
 if grep -q 'CAPGO_KEYCHAIN_HELPER_PATH' dist/index.js; then
   echo "FAIL: the dev-only keychain-helper override survived dead-code elimination" >&2

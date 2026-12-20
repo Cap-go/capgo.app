@@ -37,16 +37,15 @@ vi.mock('~/components/dashboard/AiAgentTaskCard.vue', async () => {
 })
 vi.mock('~/components/dashboard/BuildLiveProgress.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('~/components/dashboard/TechnicalTeammateInviteCard.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('~icons/lucide/arrow-left', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/check-circle-2', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/clipboard', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/external-link', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/loader-2', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/play', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/settings-2', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/lucide/terminal-square', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/mdi/android', () => ({ default: { setup: () => () => null } }))
-vi.mock('~icons/mdi/apple', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/arrow-left.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/check-circle.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/clipboard.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/external-link.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/play.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/sliders.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/terminal-square.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/brands/android.svg?component', () => ({ default: { setup: () => () => null } }))
+vi.mock('~/icons/brands/apple.svg?component', () => ({ default: { setup: () => () => null } }))
 vi.mock('~/services/console', () => ({
   getLocalConfig: () => ({ apiHost: 'https://api.capgo.app', host: 'https://console.capgo.app', hostWeb: '', stripeEnabled: true }),
   getConsoleApiHost: () => 'https://api.capgo.app',
@@ -67,7 +66,6 @@ const variant = (xcode: string, extra: Record<string, unknown> = {}) => ({
   platform: 'ios',
   id: `xcode-${xcode}`,
   xcode_version: xcode,
-  macos_version: '26.1',
   runners: 1,
   online: 1,
   default: false,
@@ -104,12 +102,14 @@ describe('StepsBuild Xcode variant selector', () => {
   const optionValues = () => Array.from(selector()?.querySelectorAll('option') ?? [], option => option.getAttribute('value') ?? '')
 
   it('lists the builder variants for iOS and adds the chosen Xcode to the command', async () => {
-    invokeCapgoApiMock.mockResolvedValue({ data: { variants: [variant('27.1', { backend: 'fast', macos_version: null }), variant('26.2', { default: true })] }, error: null })
+    invokeCapgoApiMock.mockResolvedValue({ data: { variants: [variant('27.1', { backend: 'fast' }), variant('26.2', { default: true })] }, error: null })
     await mount()
     await vi.waitFor(() => expect(selector()).toBeTruthy())
     expect(invokeCapgoApiMock).toHaveBeenCalledWith('build/variants?platform=ios', expect.objectContaining({ method: 'GET' }))
     expect(optionValues()).toEqual(['', '27.1', '26.2'])
     expect(requestCommand()).not.toContain('--xcode-version')
+    const optionLabels = Array.from(selector()!.querySelectorAll('option'), option => option.textContent?.trim())
+    expect(optionLabels.slice(1)).toEqual(['Xcode 27.1 · build-variant-fast', 'Xcode 26.2 · build-variant-default'])
 
     selector()!.value = '26.2'
     selector()!.dispatchEvent(new Event('change'))

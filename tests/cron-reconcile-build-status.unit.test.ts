@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const API_SECRET = 'testsecret'
+const PURGED_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const SLOW_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const RECENT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const DOWN_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -18,7 +23,7 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
 }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getPgClient: vi.fn(async () => ({ query: mocks.query })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, values) => mocks.query(sql, values ? [...values] : []))),
 }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
@@ -46,10 +51,10 @@ function configureSupabase(builds: ReturnType<typeof staleBuild>[]) {
     if (text.includes('FROM public.apps'))
       return { rows: [] }
     if (text.includes('FROM public.build_requests'))
-      return { rows: builds.map(row => ({ row })) }
+      return { rows: builds }
     if (text.includes('UPDATE public.build_requests')) {
-      const id = values[0] as string
-      updates.push({ id, values: { status: values[2], last_error: values[3] } })
+      const id = values[8] as string
+      updates.push({ id, values: { status: values[0], last_error: values[1] } })
       return { rows: [{ id }] }
     }
     throw new Error(`Unexpected query ${text}`)
@@ -73,7 +78,7 @@ describe('cron_reconcile_build_status', () => {
   })
 
   it('settles old builds whose builder job no longer exists instead of retrying forever', async () => {
-    const updates = configureSupabase([staleBuild('purged', Date.now() - 48 * HOUR)])
+    const updates = configureSupabase([staleBuild(PURGED_ID, Date.now() - 48 * HOUR)])
     const bodies: Response[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       const response = new Response(JSON.stringify({ error: 'job not found' }), { status: 500 })
@@ -84,7 +89,7 @@ describe('cron_reconcile_build_status', () => {
     const response = await runReconcile()
 
     expect(response.status).toBe(200)
-    expect(updates).toEqual([{ id: 'purged', values: expect.objectContaining({ status: 'failed', last_error: 'Build job no longer exists in builder' }) }])
+    expect(updates).toEqual([{ id: PURGED_ID, values: expect.objectContaining({ status: 'failed', last_error: 'Build job no longer exists in builder' }) }])
     expect(mocks.checklist).toHaveBeenCalledWith(expect.anything(), { appId: 'com.test.reconcile', platform: 'ios', status: 'failed' })
     expect(mocks.cloudlogErr).not.toHaveBeenCalledWith(expect.objectContaining({ message: 'Error reconciling build' }))
     // Error bodies must be consumed so Workers does not cancel them as stalled.
@@ -92,7 +97,7 @@ describe('cron_reconcile_build_status', () => {
   })
 
   it('tells the builder a timed-out build is stopped for its build time limit, not by a user', async () => {
-    configureSupabase([staleBuild('slow', Date.now() - HOUR)])
+    configureSupabase([staleBuild(SLOW_ID, Date.now() - HOUR)])
     const cancels: Array<{ url: string, body: string }> = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
@@ -105,17 +110,17 @@ describe('cron_reconcile_build_status', () => {
 
     await runReconcile()
 
-    expect(cancels).toEqual([{ url: 'https://builder.test/jobs/job-slow/cancel', body: JSON.stringify({ reason: 'timeout' }) }])
+    expect(cancels).toEqual([{ url: `https://builder.test/jobs/job-${SLOW_ID}/cancel`, body: JSON.stringify({ reason: 'timeout' }) }])
   })
 
   it('keeps retrying recent missing jobs and other builder errors, draining their bodies', async () => {
     const updates = configureSupabase([
-      staleBuild('recent', Date.now() - 10 * 60 * 1000),
-      staleBuild('builder-down', Date.now() - 48 * HOUR),
+      staleBuild(RECENT_ID, Date.now() - 10 * 60 * 1000),
+      staleBuild(DOWN_ID, Date.now() - 48 * HOUR),
     ])
     const bodies: Response[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const response = String(input).includes('job-recent')
+      const response = String(input).includes(`job-${RECENT_ID}`)
         ? new Response(JSON.stringify({ error: 'job not found' }), { status: 500 })
         : new Response('upstream exploded', { status: 500 })
       bodies.push(response)
@@ -126,10 +131,10 @@ describe('cron_reconcile_build_status', () => {
 
     expect(response.status).toBe(200)
     expect(updates).toEqual([])
-    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'Error reconciling build', buildId: 'recent' }))
+    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'Error reconciling build', buildId: RECENT_ID }))
     expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({
       message: 'Error reconciling build',
-      buildId: 'builder-down',
+      buildId: DOWN_ID,
       error: 'Error: Builder status fetch failed: 500 upstream exploded',
     }))
     expect(bodies.every(body => body.bodyUsed)).toBe(true)

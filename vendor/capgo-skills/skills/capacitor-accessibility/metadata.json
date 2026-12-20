@@ -1,0 +1,27 @@
+{
+  "version": "1.1.1",
+  "organization": "Capgo",
+  "date": "October 2026",
+  "abstract": "Accessibility for Capacitor apps: WebView-specific gaps (Dynamic Type, Android font scale, zoom, SPA announcements, native views under the WebView), @capacitor/screen-reader and @capacitor/text-zoom, native plugin view accessibility, device and automated testing commands, WCAG 2.2 checklist.",
+  "triggers": [
+    "capacitor accessibility",
+    "voiceover capacitor",
+    "talkback capacitor",
+    "dynamic type webview",
+    "larger text not working capacitor",
+    "android font scale layout broken",
+    "screen reader route change",
+    "@capacitor/screen-reader",
+    "@capacitor/text-zoom",
+    "wcag 2.2 mobile app",
+    "accessibility audit capacitor"
+  ],
+  "references": [
+    "https://capacitorjs.com/docs/apis/screen-reader",
+    "https://capacitorjs.com/docs/apis/text-zoom",
+    "https://www.w3.org/WAI/WCAG22/quickref/",
+    "https://developer.apple.com/accessibility/",
+    "https://developer.android.com/guide/topics/ui/accessibility",
+    "https://github.com/dequelabs/axe-core-npm"
+  ]
+}

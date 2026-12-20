@@ -21,6 +21,8 @@ jobs:
         with:
           node-version: 24.x
       - uses: actions/checkout@v6
+      - name: Fetch store assets submodule
+        run: git submodule update --init --depth 1 fastlane/store-assets
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: 2.7.8

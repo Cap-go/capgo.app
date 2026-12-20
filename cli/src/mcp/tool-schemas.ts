@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CLI_PROJECT_MODES } from '../framework/mode'
 import { buildCacheKeyOptionSchema, buildCacheOptionSchema } from '../schemas/build'
+import { migrateAppflowOptionsSchema } from '../schemas/migrate'
 import {
   buildMonitorOptionsSchema,
   capacitorConfigOptionSchema,
@@ -46,6 +47,7 @@ export const mcpUploadBundleInputSchema = z.object({
   autoSetBundle: z.boolean().optional(),
   autoBump: z.enum(['major', 'minor', 'patch', 'metadata', 'ai']).optional().describe('Semver part to bump from latest remote version (default minor when set via CLI without value); ai classifies via Capgo Workers AI'),
   encrypt: z.boolean().optional(),
+  useKeyVault: z.boolean().optional().describe('[Beta] Sign with the OTA private key stored in the Capgo key vault. It is decrypted in memory with the CAPGO_KEY_VAULT_SECRET environment variable of this MCP server; Capgo never sees the secret.'),
   acceptIncompatible: z.boolean().optional().describe('Accept native-package incompatibility as handled (still checks and warns, continues, skips the crash-warning email)'),
   delta: z.boolean().optional().describe('Also upload the per-file manifest for delta (differential) updates'),
   deltaOnly: z.boolean().optional().describe('Upload only the delta manifest files, without the full zip'),
@@ -86,6 +88,7 @@ export const mcpAddChannelInputSchema = z.object({
   channelId: z.string().describe('Channel name to create'),
   default: z.boolean().describe('Set as default channel').optional(),
   selfAssign: z.boolean().describe('Allow devices to self-assign to this channel').optional(),
+  createOnly: z.boolean().describe('Only create the channel if it does not already exist; preserve existing channels').optional(),
 })
 
 export const mcpUpdateChannelInputSchema = z.object({
@@ -203,7 +206,7 @@ export const mcpRequestBuildInputSchema = z.object({
   platform: z.enum(['ios', 'android']),
   path: z.string().optional(),
   nodeModules: z.string().optional(),
-  useStoredCredentials: z.boolean().optional().describe('Use the signing credentials stored on Capgo for this app (saved with "build credentials push"; needs app admin rights) instead of only the locally saved ones'),
+  useStoredCredentials: z.boolean().optional().describe('Signing credentials stored on Capgo for this app (saved with "build credentials push"; needs app admin rights). Omit: used automatically when stored and permitted, else the locally saved ones. true: require them. false: only the locally saved ones. Stored values win over the local saved file.'),
   cache: buildCacheOptionSchema.describe('When false, disables compilation cache for this build. Omit or true to use the default (cache enabled).'),
   cacheKey: buildCacheKeyOptionSchema.describe('Custom compilation cache key (e.g. rc, prod) to share or isolate cache between environments.'),
 })
@@ -216,3 +219,13 @@ export const mcpGenerateEncryptionKeysInputSchema = z.object({
 export const mcpProbeInputSchema = z.object({
   platform: z.enum(['ios', 'android']).describe('Target platform to probe'),
 })
+
+export const mcpMigrateAppflowInputSchema = migrateAppflowOptionsSchema
+  .pick({
+    apply: true,
+    createChannels: true,
+    appId: true,
+  })
+  .extend({
+    exportPath: migrateAppflowOptionsSchema.shape.export.describe('Optional path to an Ionic Appflow export .zip archive or .json file (relative paths resolve from the selected project directory)'),
+  })

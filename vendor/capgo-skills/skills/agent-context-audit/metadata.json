@@ -1,0 +1,17 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "Audit agent-facing prose (AGENTS.md, CLAUDE.md, skills, Cursor rules, spec docs): classify every claim as restating code, mechanically enforceable, or irreducible judgment; convert enforceable rules into lints, types, tests and CI checks proven to fail on violations; then run a pre-registered, blinded ablation eval (full vs domain-only vs minimal instructions, 3 isolated replicates each, leak audit of opened files, separate judge model on anonymized diffs plus hidden probe tests) and delete whatever fails the prune rule.",
+  "triggers": [
+    "audit AGENTS.md",
+    "prune agent instructions",
+    "which skills actually help",
+    "context window cost",
+    "cursor rules cleanup",
+    "ablation eval instructions",
+    "convert docs to lints",
+    "instructions ignored by agent"
+  ],
+  "references": []
+}

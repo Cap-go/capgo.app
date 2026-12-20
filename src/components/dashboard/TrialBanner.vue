@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ComponentPublicInstance } from 'vue'
 /**
  * TrialBanner Component
  *
@@ -12,9 +13,9 @@
  * - Organization has at least 1 app
  */
 
-import type { ComponentPublicInstance } from 'vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconSparkles from '~/icons/sparkles.svg?component'
 import { getLocalConfig, useConsole } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { pushEvent } from '~/services/posthog'
@@ -233,7 +234,7 @@ onUnmounted(() => {
 
     <!-- CTA button with sparkle particles -->
     <div class="cta-wrapper sparkles-active">
-      <span v-for="i in 6" :key="i" class="sparkle" :class="`sparkle-${i}`" aria-hidden="true">✦</span>
+      <span v-for="i in 6" :key="i" class="sparkle" :class="`sparkle-${i}`" aria-hidden="true"><IconSparkles class="size-[1em]" /></span>
       <router-link
         ref="ctaRef"
         to="/settings/organization/plans"
@@ -337,27 +338,33 @@ onUnmounted(() => {
   color: white;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   transition:
-    all 0.25s ease,
-    box-shadow 0.3s ease,
-    transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+    background-color 200ms ease,
+    box-shadow 200ms ease,
+    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
   overflow: hidden;
 }
 
-.cta-button:hover {
-  background-color: #0d8ae6;
-  box-shadow:
-    0 4px 6px -1px rgba(0, 0, 0, 0.1),
-    0 2px 4px -2px rgba(0, 0, 0, 0.1);
+.cta-button:active {
+  transform: scale(0.97);
 }
 
-.cta-button:focus {
+@media (hover: hover) and (pointer: fine) {
+  .cta-button:hover {
+    background-color: #0d8ae6;
+    box-shadow:
+      0 4px 6px -1px rgba(0, 0, 0, 0.1),
+      0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  }
+}
+
+.cta-button:focus-visible {
   outline: none;
   box-shadow:
     0 0 0 2px #60a5fa,
     0 0 0 4px white;
 }
 
-.dark .cta-button:focus {
+.dark .cta-button:focus-visible {
   box-shadow:
     0 0 0 2px #60a5fa,
     0 0 0 4px #112244;
@@ -437,7 +444,7 @@ onUnmounted(() => {
 @keyframes sparkle-float {
   0% {
     opacity: 0;
-    transform: scale(0) rotate(0deg);
+    transform: scale(0.5) rotate(0deg);
   }
   15% {
     opacity: 1;
@@ -494,5 +501,17 @@ onUnmounted(() => {
   right: -10px;
   font-size: 11px;
   animation: sparkle-float 1.4s ease-in-out 0.6s infinite;
+}
+
+/* Decorative loops: drop them for people who asked for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .cta-sparkle::before,
+  .sparkles-active .sparkle {
+    animation: none;
+  }
+
+  .sparkles-active .sparkle {
+    opacity: 0;
+  }
 }
 </style>

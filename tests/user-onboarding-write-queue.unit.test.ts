@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { mergeUserOnboardingProgress, serializeUserOnboardingWrite } from '../src/services/userOnboardingWriteQueue'
+import { describe, expect, it, vi } from 'vitest'
+import { mergeUserOnboardingProgress, replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '../src/services/userOnboardingWriteQueue'
+
+const consoleFrom = vi.hoisted(() => vi.fn())
+vi.mock('~/services/console', () => ({ useConsole: () => ({ from: consoleFrom }) }))
 
 function deferred() {
   let resolve!: () => void
@@ -156,5 +159,12 @@ describe('user onboarding write queue', () => {
     await expect(second).resolves.toBe('persisted')
     firstWrite.resolve()
     await first
+  })
+
+  it('does not write a null onboarding into the NOT NULL column', async () => {
+    const result = await replaceUserOnboardingWithRetry('user-1', { step: 'setup' }, () => null, () => true)
+
+    expect(result).toEqual({ status: 'error', error: new Error('onboarding_write_null') })
+    expect(consoleFrom).not.toHaveBeenCalled()
   })
 })

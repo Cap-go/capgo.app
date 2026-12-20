@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { RlsPrincipal } from './pg_rls.ts'
+import { getDevicePluginVersion } from './queries.generated.ts'
 import { parse } from '@std/semver'
 import { getRuntimeKey } from 'hono/adapter'
 import { CacheHelper } from './cache.ts'
@@ -44,6 +45,8 @@ interface ChannelSelfOverridePayload {
   channel_id: number
   updated_at: string
 }
+
+type ChannelSelfOverrideCacheEntry = ChannelSelfOverridePayload | { missing: true }
 
 type ChannelSelfContext = Context<MiddlewareKeyVariables>
 type ChannelSelfOverrideSyncInput = Omit<ChannelSelfOverrideWrite, 'plugin_version'>
@@ -130,13 +133,8 @@ function shouldDeleteChannelSelfOverrideForPluginVersion(pluginVersion: string |
 async function getChannelSelfOverridePluginVersion(c: ChannelSelfContext, principal: RlsPrincipal, appId: string, deviceId: string) {
   try {
     return await withRlsContext(c, principal, async (client) => {
-      const result = await client.query<{ plugin_version: string | null }>(
-        'SELECT plugin_version FROM public.devices WHERE app_id = $1 AND device_id = $2 LIMIT 2',
-        [appId, deviceId.toLowerCase()],
-      )
-      if (result.rows.length > 1)
-        throw new Error('Multiple devices matched')
-      return result.rows[0]?.plugin_version ?? null
+      const row = await getDevicePluginVersion.run(client, { appId, deviceId: deviceId.toLowerCase() })
+      return row?.plugin_version ?? null
     })
   }
   catch (error) {
@@ -201,8 +199,10 @@ export async function getChannelSelfOverride(c: ChannelSelfContext, appId: strin
 
   const cache = new CacheHelper(c)
   const cacheRequest = buildChannelSelfCacheRequest(cache, appId, deviceId)
-  const cachedPayload = await cache.matchJson<ChannelSelfOverridePayload>(cacheRequest)
-  const cachedOverride = fromPayload(appId, deviceId, cachedPayload)
+  const cachedEntry = await cache.matchJson<ChannelSelfOverrideCacheEntry>(cacheRequest)
+  if (cachedEntry && 'missing' in cachedEntry && cachedEntry.missing === true)
+    return null
+  const cachedOverride = fromPayload(appId, deviceId, cachedEntry && !('missing' in cachedEntry) ? cachedEntry : null)
   if (cachedOverride)
     return cachedOverride
 
@@ -213,8 +213,11 @@ export async function getChannelSelfOverride(c: ChannelSelfContext, appId: strin
       cacheTtl: CHANNEL_SELF_KV_CACHE_TTL_SECONDS,
     })
     const override = fromPayload(appId, deviceId, payload)
-    if (override)
-      await cache.putJson(cacheRequest, payload, CHANNEL_SELF_CACHE_TTL_SECONDS)
+    await cache.putJson(
+      cacheRequest,
+      override && payload ? payload : { missing: true },
+      CHANNEL_SELF_CACHE_TTL_SECONDS,
+    )
     return override
   }
   catch (error) {

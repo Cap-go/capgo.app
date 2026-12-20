@@ -4,23 +4,25 @@ import type { SsoManagedAccess } from '~/services/ssoManaged'
 import type { ExtendedOrganizationMember } from '~/stores/organization'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, h, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconInformation from '~icons/heroicons/information-circle'
-import IconSearch from '~icons/heroicons/magnifying-glass'
-import IconShield from '~icons/heroicons/shield-check'
-import IconTrash from '~icons/heroicons/trash'
-import IconWrench from '~icons/heroicons/wrench'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import RoleSelect from '~/components/forms/RoleSelect.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconInformation from '~/icons/info.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconWrench from '~/icons/wrench.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { organizationIdentityKey } from '~/services/organizationWatchKeys'
 import { checkPermissions } from '~/services/permissions'
-import { fetchSsoManagedAccess } from '~/services/ssoManaged'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
+import { fetchSsoManagedAccess, requireSsoManagedAccess } from '~/services/ssoManaged'
 import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
@@ -105,7 +107,7 @@ const canUpdateUserRoles = computedAsync(async () => {
 }, false)
 const captchaElement = ref<InstanceType<typeof VueTurnstile> | null>(null)
 const isSubmittingInvite = ref(false)
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const dialogRef = ref()
 
 // Super Admin Delegation modal
@@ -118,7 +120,7 @@ const ssoManaged = ref<SsoManagedAccess>(new Map())
 function isSsoManaged(member: OrganizationMemberRow) {
   return !!member.uid && ssoManaged.value.has(member.uid)
 }
-let memberImageLoadRun = 0
+let memberLoadRun = 0
 
 interface MemberImageSource {
   key: string
@@ -151,7 +153,7 @@ async function loadMemberImages(sources: MemberImageSource[], run: number) {
     }
   }))
 
-  if (run !== memberImageLoadRun)
+  if (run !== memberLoadRun)
     return
 
   const signedImages = new Map<string, string>()
@@ -172,7 +174,8 @@ const isInviteFormValid = computed(() => {
 
 const appAccessMember = ref<OrganizationMemberRow | null>(null)
 const appAccessSearch = ref('')
-const appAccessSelectedAppIds = ref<string[]>([])
+const appAccessSelection = ref(new Set<string>())
+const appAccessSelectedAppIds = computed(() => [...appAccessSelection.value])
 const appAccessSelectedRole = ref('')
 const appAccessApps = ref<OrgApp[]>([])
 const appAccessBindings = ref<RoleBinding[]>([])
@@ -235,10 +238,10 @@ function updateInviteNewUserButton() {
 }
 
 const filteredMembers = computed(() => {
-  if (!search.value)
+  const searchLower = search.value.trim().toLowerCase()
+  if (!searchLower)
     return members.value
 
-  const searchLower = search.value.toLowerCase()
   return members.value.filter((member) => {
     const emailMatch = member.email.toLowerCase().includes(searchLower)
     return emailMatch
@@ -349,6 +352,8 @@ columns.value = [
     renderFunction: (member: OrganizationMemberRow) => {
       const avatar = member.image_url
         ? h('img', {
+            loading: 'lazy',
+            decoding: 'async',
             src: member.image_url,
             alt: `Profile picture for ${member.email}`,
             class: 'rounded-sm shrink-0 d-mask d-mask-squircle',
@@ -413,7 +418,7 @@ columns.value = [
 
 async function reloadData() {
   isLoading.value = true
-  const imageLoadRun = ++memberImageLoadRun
+  const loadRun = ++memberLoadRun
   try {
     if (!currentOrganization.value)
       return
@@ -424,7 +429,7 @@ async function reloadData() {
       fetchSsoManagedAccess(orgId),
     ])
     // The org may have changed while loading.
-    if (currentOrganization.value?.gid !== orgId)
+    if (loadRun !== memberLoadRun || currentOrganization.value?.gid !== orgId)
       return
     ssoManaged.value = managed
 
@@ -454,19 +459,26 @@ async function reloadData() {
         is_invite: isInvite,
       }
     })
-    void loadMemberImages(memberImageSources, imageLoadRun)
+    void loadMemberImages(memberImageSources, loadRun)
   }
   catch (error) {
+    if (loadRun !== memberLoadRun)
+      return
     console.error('Error reloading members:', error)
     toast.error(t('error-fetching-members'))
   }
   finally {
-    isLoading.value = false
+    if (loadRun === memberLoadRun)
+      isLoading.value = false
   }
 }
 
 // Reload on organization switch (or role change), not on every refreshed copy.
-watch(() => organizationIdentityKey(currentOrganization.value), reloadData)
+watch(() => organizationIdentityKey(currentOrganization.value), () => {
+  members.value = []
+  ssoManaged.value = new Map()
+  void reloadData()
+})
 
 watch([isInviteFormValid, isSubmittingInvite, isInviteNewUserDialogOpen], ([_valid, _submitting, open]) => {
   if (!open)
@@ -597,7 +609,7 @@ async function showInviteModal() {
         id: 'confirm-button',
         role: 'primary',
         handler: () => {
-          email = emailInput.value
+          email = emailInput.value.trim()
 
           if (!email) {
             toast.error(t('missing-email'))
@@ -727,10 +739,11 @@ async function handleSendInvitationOutput(output: string, email: string, type: s
   }
 }
 
-async function rescindInvitation(email: string) {
+async function rescindInvitation(email: string, targetOrgId?: string) {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid ?? ''
   const { data, error } = await capgo.rpc('rescind_invitation', {
     email,
-    org_id: currentOrganization.value?.gid ?? '',
+    org_id: orgId,
   })
 
   if (error) {
@@ -743,7 +756,8 @@ async function rescindInvitation(email: string) {
     // Handle different response codes from the rescind_invitation function
     if (data === 'OK') {
       toast.success(t('invitation-rescinded'))
-      await reloadData()
+      if (!orgId || currentOrganization.value?.gid === orgId)
+        await reloadData()
     }
     else {
       toast.warning(`${t('unexpected-rescind-response')}: ${data}`)
@@ -807,24 +821,35 @@ async function cannotDeleteOwner() {
                 text: t('delegate'),
                 role: 'primary',
                 id: 'confirm-button',
-                handler: () => {
+                handler: async () => {
                   if (!selectedUserToDelegateAdmin.value) {
                     toast.error(t('please-select-user'))
                     return false
                   }
 
+                  const targetOrgId = currentOrganization.value?.gid
                   const selectedUser = members.value.find(m => m.id === selectedUserToDelegateAdmin.value)
                   const currentMember = members.value.find(m => m.uid === main.user?.id)
-                  if (!selectedUser || !currentMember) {
+                  if (!targetOrgId || !selectedUser || !currentMember) {
                     toast.error(t('something-went-wrong-try-again-later'))
                     return false
                   }
 
-                  _changeMemberPermission(selectedUser, 'org_super_admin')
+                  const selectionVersionBeforeDelegation = organizationStore.selectionVersion
+                  const promoted = await _changeMemberPermission(selectedUser, 'org_super_admin', targetOrgId)
+                  if (!promoted)
+                    return false
+
+                  const deleted = await _deleteMember(currentMember, targetOrgId)
+                  if (!deleted)
+                    return false
+
                   selectedUserToDelegateAdmin.value = null
-                  _deleteMember(currentMember)
-                  // redirect to /app
-                  router.push('/apps')
+                  const userSwitchedOrg = organizationStore.selectionVersion !== selectionVersionBeforeDelegation
+                    && currentOrganization.value?.gid === organizationStore.lastSelectedOrgId
+                    && currentOrganization.value?.gid !== targetOrgId
+                  if (!userSwitchedOrg)
+                    await router.push('/apps')
 
                   return true
                 },
@@ -856,8 +881,8 @@ function handleDeleteMemberRoleError(error: { message: string }) {
   toast.error(`${t('cannot-delete-member')}: ${error.message}`)
 }
 
-async function deleteRbacMember(member: OrganizationMemberRow) {
-  const orgId = currentOrganization.value?.gid
+async function deleteRbacMember(member: OrganizationMemberRow, targetOrgId?: string) {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid
   if (!orgId) {
     toast.error(t('cannot-delete-member'))
     return false
@@ -898,44 +923,67 @@ async function deleteRbacMember(member: OrganizationMemberRow) {
   return true
 }
 
-async function deletePersistedMember(member: OrganizationMemberRow) {
-  return await deleteRbacMember(member)
+async function deletePersistedMember(member: OrganizationMemberRow, targetOrgId?: string) {
+  return await deleteRbacMember(member, targetOrgId)
 }
 
-async function refreshAfterMemberDeletion(member: OrganizationMemberRow) {
+async function refreshAfterMemberDeletion(member: OrganizationMemberRow, removedOrgId?: string) {
   if (member.uid !== main.user?.id) {
-    await reloadData()
+    if (!removedOrgId || currentOrganization.value?.gid === removedOrgId)
+      await reloadData()
     return
   }
 
-  await organizationStore.fetchOrganizations()
+  const wasCurrentOrg = !removedOrgId || currentOrganization.value?.gid === removedOrgId
+  const selectionVersionBeforeRefresh = organizationStore.selectionVersion
   try {
-    organizationStore.setCurrentOrganizationToMain()
+    await organizationStore.fetchOrganizations()
+    const userSwitchedOrg = organizationStore.selectionVersion !== selectionVersionBeforeRefresh
+      && currentOrganization.value?.gid === organizationStore.lastSelectedOrgId
+      && currentOrganization.value?.gid !== removedOrgId
+    if (wasCurrentOrg && !userSwitchedOrg) {
+      try {
+        organizationStore.setCurrentOrganizationToMain()
+      }
+      catch {
+        organizationStore.setCurrentOrganizationToFirst()
+      }
+    }
   }
-  catch {
-    organizationStore.setCurrentOrganizationToFirst()
+  catch (refreshError) {
+    console.error('Failed to refresh organizations after self-deletion:', refreshError)
+    if (removedOrgId)
+      organizationStore.evictOrganization(removedOrgId)
   }
 }
 
-async function _deleteMember(member: OrganizationMemberRow) {
+async function _deleteMember(member: OrganizationMemberRow, targetOrgId?: string): Promise<boolean> {
   isLoading.value = true
+  const orgId = targetOrgId ?? currentOrganization.value?.gid
 
   try {
     if (member.is_tmp) {
-      await rescindInvitation(member.email)
-      return
+      await rescindInvitation(member.email, orgId)
+      return true
     }
 
-    const deleted = await deletePersistedMember(member)
+    const deleted = await deletePersistedMember(member, orgId)
     if (!deleted)
-      return
+      return false
 
     toast.success(t('member-deleted'))
-    await refreshAfterMemberDeletion(member)
+    try {
+      await refreshAfterMemberDeletion(member, orgId)
+    }
+    catch (refreshError) {
+      console.error('Failed to refresh after member deletion:', refreshError)
+    }
+    return true
   }
   catch (error) {
     console.error('Deletion failed:', error)
     toast.error(t('deletion-failed'))
+    return false
   }
   finally {
     isLoading.value = false
@@ -943,6 +991,7 @@ async function _deleteMember(member: OrganizationMemberRow) {
 }
 
 async function deleteMember(member: OrganizationMemberRow) {
+  const targetOrgId = currentOrganization.value?.gid
   const numberOfSuperAdmins = members.value.filter(m => !isInviteMember(m) && isSuperAdminRole(m.role)).length
   if (numberOfSuperAdmins === 1 && !isInviteMember(member) && isSuperAdminRole(member.role)) {
     await cannotDeleteOwner()
@@ -958,7 +1007,7 @@ async function deleteMember(member: OrganizationMemberRow) {
     return
   }
 
-  _deleteMember(member)
+  await _deleteMember(member, targetOrgId)
 }
 
 function handleRbacRoleUpdateError(error: { message?: string }) {
@@ -1000,9 +1049,15 @@ function handleRbacInviteUpdateError(error: { message?: string }, options: { toa
   return toastMessage
 }
 
-async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string) {
+async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string, targetOrgId?: string): Promise<boolean> {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid ?? ''
+  if (!orgId) {
+    toast.error(t('cannot-change-permission'))
+    return false
+  }
+
   const { data, error } = await capgo.rpc('update_org_member_role', {
-    p_org_id: currentOrganization.value?.gid ?? '',
+    p_org_id: orgId,
     p_user_id: member.uid,
     p_new_role_name: perm,
   })
@@ -1010,20 +1065,25 @@ async function updateRbacMemberRole(member: OrganizationMemberRow, perm: string)
   if (error) {
     console.error('Error updating RBAC role:', error)
     handleRbacRoleUpdateError(error)
-    return
+    return false
   }
 
   if (data === 'OK') {
     toast.success(t('permission-changed'))
-    await reloadData()
+    if (currentOrganization.value?.gid === orgId)
+      await reloadData()
+    return true
   }
+
+  toast.error(t('cannot-change-permission'))
+  return false
 }
 
-async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string) {
-  const orgId = currentOrganization.value?.gid ?? ''
+async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string, targetOrgId?: string): Promise<boolean> {
+  const orgId = targetOrgId ?? currentOrganization.value?.gid ?? ''
   if (!orgId) {
     toast.error(t('cannot-change-permission'))
-    return
+    return false
   }
 
   const { data, error } = member.is_tmp
@@ -1041,13 +1101,14 @@ async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string)
   if (error) {
     console.error('Error updating RBAC invite role:', error)
     handleRbacInviteUpdateError(error)
-    return
+    return false
   }
 
   if (data === 'OK') {
     toast.success(t('permission-changed'))
-    await reloadData()
-    return
+    if (currentOrganization.value?.gid === orgId)
+      await reloadData()
+    return true
   }
 
   if (data) {
@@ -1056,39 +1117,72 @@ async function updateRbacInviteRole(member: OrganizationMemberRow, perm: string)
     const toastMessage = handleRbacInviteUpdateError({ message: responseMessage }, { toast: false })
     toast.error(toastMessage)
   }
+  return false
 }
 
-async function _changeMemberPermission(member: OrganizationMemberRow, perm: string) {
+async function _changeMemberPermission(member: OrganizationMemberRow, perm: string, targetOrgId?: string): Promise<boolean> {
   isLoading.value = true
+  const orgId = targetOrgId ?? currentOrganization.value?.gid
   try {
-    if (!currentOrganization.value) {
+    if (!orgId) {
       toast.error(t('no-permission'))
-      return
+      return false
     }
 
     if (isInviteMember(member)) {
-      await updateRbacInviteRole(member, perm as string)
+      return await updateRbacInviteRole(member, perm as string, orgId)
     }
     else {
-      await updateRbacMemberRole(member, perm as string)
+      return await updateRbacMemberRole(member, perm as string, orgId)
     }
   }
   catch (error) {
     console.error('Permission change failed:', error)
     toast.error(t('permission-change-failed'))
+    return false
   }
   finally {
     isLoading.value = false
   }
 }
+let editorRequest = 0
+onScopeDispose(() => {
+  editorRequest++
+})
+
+// Local searches do not refresh SSO mappings. Recheck before opening either editor.
+async function refreshEditorAccess() {
+  const orgId = currentOrganization.value?.gid
+  const run = memberLoadRun
+  const request = ++editorRequest
+  const isCurrent = () => request === editorRequest && run === memberLoadRun && currentOrganization.value?.gid === orgId
+  if (!orgId)
+    return false
+  try {
+    const managed = await requireSsoManagedAccess(orgId)
+    if (!isCurrent())
+      return false
+    ssoManaged.value = managed
+    return true
+  }
+  catch {
+    if (isCurrent())
+      toast.error(t('error-fetching-members'))
+    return false
+  }
+}
+
 async function changeMemberPermission(member: OrganizationMemberRow) {
+  const targetOrgId = currentOrganization.value?.gid
   const isInvite = isInviteMember(member)
+  if (!isInvite && (!await refreshEditorAccess() || isSsoManaged(member)))
+    return
   const perm = await showPermModal(isInvite, undefined, member.role)
 
   if (!perm)
     return
 
-  _changeMemberPermission(member, perm)
+  await _changeMemberPermission(member, perm, targetOrgId)
 }
 
 function acronym(email: string) {
@@ -1283,9 +1377,11 @@ async function openAppAccessModal(member: OrganizationMemberRow) {
     return
   }
 
+  if (!await refreshEditorAccess())
+    return
   appAccessMember.value = member
   appAccessSearch.value = ''
-  appAccessSelectedAppIds.value = []
+  appAccessSelection.value = new Set()
   appAccessSelectedRole.value = ''
   appAccessRoleTouched.value = false
 
@@ -1501,30 +1597,28 @@ async function handleInviteNewUserSubmit() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:p-8 md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="w-full px-4 mb-5 md:px-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('members') }}
-        </h2>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          {{ t('members-page-description') }}
-        </p>
-      </div>
-      <DataTable
-        v-model:columns="columns"
-        v-model:current-page="currentPage"
-        v-model:search="search"
-        show-add
-        :total="filteredMembers.length"
-        :element-list="filteredMembers"
-        :search-placeholder="t('search-by-name-or-email')"
-        :is-loading="isLoading"
-        @reload="reloadData"
-        @add="showInviteModal"
-        @update:search="search = $event"
-        @update:current-page="currentPage = $event"
-        @update:columns="columns = $event"
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <PageHeader
+        class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
+        :title="t('members')"
+        :help="t('members-page-description')"
+        docs-url="https://capgo.app/docs/webapp/organization-roles/"
       />
+      <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+        <DataTable
+          v-model:columns="columns"
+          v-model:current-page="currentPage"
+          v-model:search="search"
+          :auto-reload="false"
+          show-add
+          :total="filteredMembers.length"
+          :element-list="filteredMembers"
+          :search-placeholder="t('search-by-name-or-email')"
+          :is-loading="isLoading"
+          @reset="reloadData"
+          @add="showInviteModal"
+        />
+      </div>
     </div>
 
     <!-- Teleport for email input dialog -->
@@ -1694,10 +1788,10 @@ async function handleInviteNewUserSubmit() {
                     v-for="app in filteredAppAccessApps"
                     :key="app.id"
                     class="flex items-start gap-3 p-3 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800"
-                    :class="{ 'bg-gray-50 dark:bg-gray-800': appAccessSelectedAppIds.includes(app.id) }"
+                    :class="{ 'bg-gray-50 dark:bg-gray-800': appAccessSelection.has(app.id) }"
                   >
                     <input
-                      v-model="appAccessSelectedAppIds"
+                      v-model="appAccessSelection"
                       type="checkbox"
                       name="app-access-app"
                       :value="app.id"

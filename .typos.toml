@@ -26,9 +26,13 @@ extend-exclude = [
   "*.lock",
   "bun.lockb",
 
+  # Vendored verbatim from Cap-go/capgo-skills (checked upstream; bytes must match the MCP catalog)
+  "vendor/capgo-skills/",
+
   # Generated files
   "*.gen.ts",
   "*.generated.ts",
+  "*.generated.js",
   "src/typed-router.d.ts",
   "src/components.d.ts",
   "supabase/tests/00-supabase_test_helpers.sql",
@@ -100,7 +104,7 @@ jod = "jod" # ISO 4217 Jordanian dinar (three-decimal Stripe currency in stripe-
 
 # Cloudflare colo identifiers and a city name in the routing data are intentional.
 [type.cloudflare-colo-map]
-extend-glob = ["**/servingRegionIngress.ts"]
+extend-glob = ["**/servingRegionIngress.ts", "**/snippet-colo-routing.unit.test.ts"]
 
 [type.cloudflare-colo-map.extend-words]
 ANC = "ANC"

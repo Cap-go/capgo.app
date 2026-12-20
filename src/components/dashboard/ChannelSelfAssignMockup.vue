@@ -4,23 +4,24 @@ import gsap from 'gsap'
 import { MotionPathPlugin } from 'gsap/MotionPathPlugin'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconBatteryFull from '~icons/lucide/battery-full'
-import IconCheck from '~icons/lucide/check'
-import IconChevronLeft from '~icons/lucide/chevron-left'
-import IconCode from '~icons/lucide/code-2'
-import IconDatabase from '~icons/lucide/database'
-import IconFlask from '~icons/lucide/flask-conical'
-import IconHome from '~icons/lucide/house'
-import IconLock from '~icons/lucide/lock-keyhole'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconGear from '~icons/lucide/settings'
-import IconShield from '~icons/lucide/shield-check'
-import IconSignal from '~icons/lucide/signal'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconWifi from '~icons/lucide/wifi'
 import { useOnboardingChannelAnimation } from '~/composables/useOnboardingChannelAnimation'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconBatteryFull from '~/icons/battery-full.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronLeft from '~/icons/chevron-left.svg?component'
+import IconCode from '~/icons/code.svg?component'
+import IconDatabase from '~/icons/database.svg?component'
+import IconFlask from '~/icons/flask.svg?component'
+import IconHome from '~/icons/house.svg?component'
+import IconLock from '~/icons/lock.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconGear from '~/icons/settings.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconSignal from '~/icons/signal.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconTrendingUp from '~/icons/trending-up.svg?component'
+import IconWifi from '~/icons/wifi.svg?component'
 
 defineProps<{
   embedded?: boolean
@@ -406,7 +407,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
                 <div class="csa-app-icon relative col-start-2 flex flex-col items-center gap-1.5">
                   <div class="csa-app-icon-pulse pointer-events-none absolute left-1/2 top-5 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-emerald-300 bg-emerald-300/25" />
                   <div class="relative flex h-13 w-13 items-center justify-center rounded-[1rem] bg-gradient-to-br from-emerald-300 via-cyan-400 to-blue-600 shadow-lg shadow-cyan-950/30">
-                    <svg viewBox="0 0 32 32" class="h-7 w-7 text-white" fill="none" aria-hidden="true"><path d="M7 20.5 13.2 14l4.2 4.2L25 9.5" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" /><path d="M21 9.5h4v4" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    <IconTrendingUp class="h-7 w-7 text-white" aria-hidden="true" />
                   </div>
                   <span class="text-[0.58rem] font-medium drop-shadow">{{ t('channel-self-assign-app-name') }}</span>
                 </div>
@@ -973,7 +974,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: var(--csa-success-text);
   font-size: 0.43rem;
   font-weight: 800;
-  letter-spacing: 0.07em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -1023,7 +1024,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: var(--csa-muted-text);
   font-size: 0.5rem;
   font-weight: 800;
-  letter-spacing: 0.09em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -1176,7 +1177,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   color: var(--csa-muted-text);
   font-size: 0.58rem;
   font-weight: 850;
-  letter-spacing: 0.14em;
+  letter-spacing: 0;
   text-transform: uppercase;
   transform: translateX(-50%);
 }
@@ -1307,7 +1308,7 @@ const { continueOnboarding, goBack, replay } = useOnboardingChannelAnimation({
   background: rgb(36 171 129 / 11%);
   font-size: 0.4rem;
   font-weight: 850;
-  letter-spacing: 0.06em;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 

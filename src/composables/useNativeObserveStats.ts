@@ -13,20 +13,37 @@ export function useNativeObserveStats<T>(
   const { t } = useI18n()
   const stats = ref<T | null>(null) as Ref<T | null>
   const statsLoading = ref(false)
+  const statsError = ref<string | null>(null)
   let latestRequest = 0
+  let loadedAppId: string | null = null
 
   async function fetchStats() {
     const currentAppId = toValue(appId)
-    if (!currentAppId)
+    if (!currentAppId) {
+      latestRequest += 1
+      loadedAppId = null
+      stats.value = null
+      statsError.value = null
+      statsLoading.value = false
       return
+    }
+
+    if (currentAppId !== loadedAppId) {
+      stats.value = null
+      loadedAppId = null
+    }
 
     const requestId = ++latestRequest
+    statsError.value = null
     statsLoading.value = true
     try {
       const { data: sessionData } = await capgo.auth.getSession()
+      if (requestId !== latestRequest)
+        return
       if (!sessionData.session) {
-        if (requestId === latestRequest)
-          toast.error(t('not-authenticated'))
+        const message = t('not-authenticated')
+        statsError.value = message
+        toast.error(message)
         return
       }
 
@@ -47,18 +64,29 @@ export function useNativeObserveStats<T>(
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
+        if (requestId !== latestRequest)
+          return
         console.error(`Failed to fetch ${logContext}:`, errorData)
-        toast.error(t('failed-to-fetch-native-observe-stats'))
+        const message = t('failed-to-fetch-native-observe-stats')
+        statsError.value = message
+        toast.error(message)
         return
       }
 
-      stats.value = await response.json() as T
+      const payload = await response.json() as T
+      if (requestId !== latestRequest)
+        return
+      stats.value = payload
+      loadedAppId = currentAppId
+      statsError.value = null
     }
     catch (error) {
       if (requestId !== latestRequest)
         return
       console.error(`Error fetching ${logContext}:`, error)
-      toast.error(t('failed-to-fetch-native-observe-stats'))
+      const message = t('failed-to-fetch-native-observe-stats')
+      statsError.value = message
+      toast.error(message)
     }
     finally {
       if (requestId === latestRequest)
@@ -66,5 +94,5 @@ export function useNativeObserveStats<T>(
     }
   }
 
-  return { stats, statsLoading, fetchStats }
+  return { stats, statsLoading, statsError, fetchStats }
 }

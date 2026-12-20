@@ -13,6 +13,9 @@ ios/App/App/GoogleService-Info.plist
 android/app/google-services.json
 android/google-play-key.json
 
+# Reylo query analysis cache
+reylo/.cache
+
 # Supabase
 supabase/.branches
 supabase/.temp
@@ -29,6 +32,7 @@ fastlane/metadata/review_information/phone_number.txt
 .capgo_key
 .capgo_key.pub
 .wrangler
+.cloudflare
 
 
 test-results
@@ -50,7 +54,6 @@ cloudflare_workers_deno/.denoflare
 .vars
 src/types/database.types.ts
 supabase/functions/_backend/utils/supabase.types.ts
-.env.alpha
 # AI agent directories
 .sisyphus/
 .claude/
@@ -83,6 +86,7 @@ internal/forgr-key.jks
 internal/forgr-key.jks.base64
 internal/electric/.env.prod
 scripts/*.json
+!scripts/published-cli-rpc-floor.json
 scripts/*.txt
 scripts/*.csv
 test-runner-profile

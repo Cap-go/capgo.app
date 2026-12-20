@@ -2,28 +2,30 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconEmail from '~icons/oui/email'
-import IconPassword from '~icons/ph/key'
 import { authGhostButtonClass, authInlineLinkClass, authPanelClass, authPrimaryButtonClass } from '~/components/auth/pageStyles'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
+import IconPassword from '~/icons/key.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
 import { getCapgoApiErrorCode } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { registerAccount } from '~/services/registration'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { rules, validateField } from '~/utils/formValidation'
 
 const router = useRouter()
 const capgo = useConsole()
 const { t } = useI18n()
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const registerCaptcha = useConsoleTurnstileCaptcha(captchaKey)
 const {
   turnstileToken,
   shouldBlockForCaptcha,
   handleCaptchaUnavailable,
+  resetCaptchaWidget,
 } = registerCaptcha
 const isLoading = ref(false)
 const email = ref('')
@@ -46,6 +48,24 @@ if (window.location.host === 'console.capgo.app') {
   window.location.href = 'https://capgo.app/register/'
 }
 
+const REGISTER_ERROR_KEYS: Record<string, string> = {
+  account_deleted: 'used-to-create',
+  email_exists: 'register-email-exists',
+  captcha_failed: 'captcha-fail',
+  too_many_requests: 'register-too-many-requests',
+}
+
+async function registerErrorMessage(error: unknown): Promise<string> {
+  const code = await getCapgoApiErrorCode(error)
+  if (code === 'weak_password' && error instanceof FunctionsHttpError && error.context instanceof Response) {
+    // The server explains which password rule failed (for example a leaked password).
+    const body = await error.context.clone().json().catch(() => null)
+    if (body && typeof body === 'object' && 'message' in body && typeof body.message === 'string')
+      return body.message
+  }
+  return t((code && REGISTER_ERROR_KEYS[code]) || 'register-failed')
+}
+
 async function submit(form: { password: string, email: string }) {
   if (isLoading.value)
     return
@@ -62,14 +82,10 @@ async function submit(form: { password: string, email: string }) {
       throw error
   }
   catch (error) {
-    const code = await getCapgoApiErrorCode(error)
-    let message = t('account-error')
-    if (error instanceof FunctionsHttpError && error.context instanceof Response) {
-      const body = await error.context.clone().json().catch(() => null)
-      if (body && typeof body === 'object' && 'message' in body && typeof body.message === 'string')
-        message = body.message
-    }
-    formErrors.value = [code === 'account_deleted' ? t('used-to-create') : message]
+    const message = await registerErrorMessage(error)
+    formErrors.value = [message]
+    // The captcha token was spent on this attempt: get a fresh one so a retry can succeed.
+    resetCaptchaWidget()
     // Re-enable only after the error is shown, so a quick second click cannot start another signup.
     isLoading.value = false
     return
@@ -94,7 +110,7 @@ function onSubmit() {
   formErrors.value = []
   if (emailErrors.value.length || passwordErrors.value.length)
     return
-  return submit({ email: email.value, password: password.value })
+  return submit({ email: email.value.trim(), password: password.value })
 }
 </script>
 
@@ -186,7 +202,7 @@ function onSubmit() {
             {{ t('already-account') }}
           </p>
           <router-link to="/login" :class="authInlineLinkClass">
-            {{ t('back-to-login-page') }}
+            {{ t('log-in') }}
           </router-link>
         </div>
       </div>

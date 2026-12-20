@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
+import { isAuthFlowPath } from '~/utils/authFlowRoutes'
 import {
   dismissOnboardingExplorationReminder,
   markOnboardingExplorationReminderShown,
@@ -14,11 +15,13 @@ const props = defineProps<{ appId: string }>()
 const main = useMainStore()
 const dialogStore = useDialogV2Store()
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 
-watch([() => props.appId, () => main.user?.id ?? main.auth?.id, () => dialogStore.showDialog], ([appId, userId, dialogOpen]) => {
+watch([() => props.appId, () => main.user?.id ?? main.auth?.id, () => dialogStore.showDialog, () => route.path], ([appId, userId, dialogOpen, path]) => {
   const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
-  if (!userId || !appId || dialogOpen || !shouldShowOnboardingExplorationReminder({ appId, userId, navigationType: navigation?.type }))
+  // Never on top of a sign-in or authorization page (CLI login, MCP connect).
+  if (!userId || !appId || dialogOpen || isAuthFlowPath(path) || !shouldShowOnboardingExplorationReminder({ appId, userId, navigationType: navigation?.type }))
     return
 
   markOnboardingExplorationReminderShown()

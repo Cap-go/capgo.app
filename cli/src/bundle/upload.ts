@@ -18,6 +18,7 @@ import { trackEvent } from '../analytics/track'
 import { fetchChannelCompatibilityContext } from '../api/channels'
 import { fetchCliChannels, fetchLatestBundle } from '../api/cli-data'
 import { printAgentUploadTrialNote, runCliPreflight } from '../api/preflight'
+import { signedChecksumContentKey } from '../api/crypto'
 import { checkAlerts } from '../api/update'
 import { fetchBundleVersionRow, upsertAppVersion } from '../api/versions'
 import { loadSavedCredentials } from '../build/credentials'
@@ -45,6 +46,7 @@ import { ManifestUploadAbandonError, resolveManifestUploadAbandonScope } from '.
 import { formatUploadChannels, getChannelsToAssignByChecksum, parseUploadChannels } from './upload-channels'
 import { buildNativePackagesPayload, prepareBundleArtifact, resolveDeltaEncryptionSettings } from './upload-artifact'
 import { loadUploadProjectConfig } from './upload-config'
+import { assertKeyVaultOptions, loadPrivateKeyFromVault } from '../key/vault'
 
 type CapgoClientType = Awaited<ReturnType<typeof createCapgoClient>>
 type pmType = ReturnType<typeof getPMAndCommand>
@@ -429,8 +431,10 @@ async function getChannelsToAssignAfterChecksumCheck(
   channels: string[],
   currentChecksum: string,
   httpOptions?: { apiHost?: string },
+  contentKey: (checksum: string) => string = checksum => checksum,
 ): Promise<string[]> {
   const remoteChecksums = new Map<string, string | null>()
+  const currentContent = contentKey(currentChecksum)
 
   for (const targetChannel of channels) {
     const s = getUploadReporter().spinner()
@@ -443,7 +447,7 @@ async function getChannelsToAssignAfterChecksumCheck(
       continue
     }
 
-    if (remoteChecksum === currentChecksum) {
+    if (contentKey(remoteChecksum) === currentContent) {
       s.stop(`Channel ${targetChannel} already has this bundle checksum`)
       continue
     }
@@ -451,7 +455,7 @@ async function getChannelsToAssignAfterChecksumCheck(
     s.stop(`Checksum compatible with ${targetChannel} channel`)
   }
 
-  const { channelsAlreadyCurrent, channelsToAssign } = getChannelsToAssignByChecksum(channels, currentChecksum, remoteChecksums)
+  const { channelsAlreadyCurrent, channelsToAssign } = getChannelsToAssignByChecksum(channels, currentChecksum, remoteChecksums, contentKey)
 
   if (channelsToAssign.length === 0) {
     const channelLabel = formatUploadChannels(channels)
@@ -1411,6 +1415,15 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
   if (options.verbose)
     log.info(`[Verbose] App ID: ${appid}, Build path: ${path}`)
 
+  if (options.keyVault) {
+    assertKeyVaultOptions(options)
+    // Decrypted in memory only; the key file never touches the disk.
+    options.keyDataV2 = await loadPrivateKeyFromVault(appid, { apikey, apiHost: options.apiHost, vaultSecretFile: options.vaultSecretFile })
+    options.keyVault = false
+    // Encryption is now on: rerun the checks that depend on it (for example --force-crc32-checksum).
+    checkValidOptions(options)
+  }
+
   if (normalizeAutoBumpInput(options.autoBump) && options.bundle)
     uploadFail('Cannot use --bundle (-b) and --auto-bump together. Omit --bundle to auto-increment from the latest remote version.')
 
@@ -1575,7 +1588,12 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
     if (shouldCheckChecksum) {
       if (options.verbose)
         log.info(`[Verbose] Checking for duplicate checksum...`)
-      channelsToAssign = await getChannelsToAssignAfterChecksumCheck(apikey, appid, channels, preparedBundle.checksum, options)
+      // V4 checksums sign bytes encrypted with a fresh session key: compare the signed plaintext digest instead.
+      const signingKey = preparedBundle.encryptionMethod === 'v2' ? preparedBundle.finalKeyData : ''
+      const contentKey = signingKey
+        ? (checksum: string) => signedChecksumContentKey(checksum, signingKey)
+        : undefined
+      channelsToAssign = await getChannelsToAssignAfterChecksumCheck(apikey, appid, channels, preparedBundle.checksum, options, contentKey)
       if (options.verbose)
         log.info(`[Verbose] Checksum is unique or already satisfied across target channels`)
     }
@@ -1739,17 +1757,18 @@ async function uploadBundleInternalWithReporter(preAppid: string, options: Optio
       log.info(`[Verbose] Delta updates: ${options.delta ? 'enabled' : 'disabled'}`)
   }
 
-  const { supportsHexChecksum } = await resolveDeltaEncryptionSettings(options, encryptionMethod)
+  const { supportsHexChecksum, checksumSignatureFormat } = await resolveDeltaEncryptionSettings(options, encryptionMethod)
 
   if (options.verbose && options.delta)
     log.info(`[Verbose] Preparing delta update manifest...`)
 
-  const manifest: manifestType = options.delta ? await generateDeltaManifest(path, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, supportsHexChecksum) : []
+  const manifest: manifestType = options.delta ? await generateDeltaManifest(path, options.encryptDelta ? encryptionMethod : 'none', finalKeyData, checksumSignatureFormat) : []
 
   const encryptionData = versionData.session_key && options.encryptDelta && sessionKey
     ? {
         sessionKey,
         ivSessionKey: versionData.session_key,
+        ...(checksumSignatureFormat === 'v4' && { checksumV4PrivateKey: finalKeyData }),
       }
     : undefined
   const shouldRequestManifestUpload = !!(options.delta && !options.dryUpload && !s3UploadConfig)
@@ -2198,7 +2217,7 @@ export function checkValidOptions(options: OptionsUpload) {
   const noKey = options.key === false
   const hasUploadRollout = options.rollout != null || options.rolloutPercentageBps != null || options.rolloutAdvance === true
   const forceCrc32 = options.forceCrc32Checksum === true
-  const hasEncryptionKey = (options.keyV2 || options.keyDataV2 || existsSync(baseKeyV2))
+  const hasEncryptionKey = (options.keyV2 || options.keyDataV2 || options.keyVault || existsSync(baseKeyV2))
 
   if (options.ivSessionKey && !options.external) {
     uploadFail('You need to provide an external url if you want to use the --iv-session-key option')

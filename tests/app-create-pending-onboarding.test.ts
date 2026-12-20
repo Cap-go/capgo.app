@@ -9,12 +9,7 @@ import {
   USER_ID,
 } from './test-utils.ts'
 
-const USE_CLOUDFLARE = process.env.USE_CLOUDFLARE_WORKERS === 'true'
-// Cloudflare workers can resolve freshly created API keys against a lagging replica.
-// This coverage targets the Supabase edge create/complete path used by the CLI.
-const describeBackend = describe.skipIf(USE_CLOUDFLARE)
-
-describeBackend('app create with leftover pending onboarding app', () => {
+describe('app create with leftover pending onboarding app', () => {
   const pendingAppId = `com.test.pending.onboarding.${randomUUID()}`
   const newAppId = `com.test.create.with.pending.${randomUUID()}`
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { PoolClient } from 'pg'
-import { Pool } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { retryTransientSqlError } from './sql-retry.ts'
 import { POSTGRES_URL, USER_ID, USER_PASSWORD_HASH, withAuthenticatedUser } from './test-utils.ts'
@@ -327,7 +327,7 @@ describe('org.read_billing default + redaction', () => {
       JOIN public.groups g ON g.id = gm.group_id
       WHERE gm.user_id = $1::uuid
         AND g.org_id = $2::uuid
-        AND g.name LIKE '\_\_capgo.sys.billing\_read\_backfill%' ESCAPE '\'
+        AND g.name LIKE '__capgo.sys.billing_read_backfill%' ESCAPE ''
     `, [alreadyHasBillingId, orgId])
     expect(groupMembership.rows[0].cnt).toBe(0)
   })

@@ -1,12 +1,18 @@
 import type { Context } from 'hono'
-import type { getDrizzleClient } from './pg.ts'
+import type { getPgExecutor } from './pg.ts'
 import { parseCronExpression } from 'cron-schedule'
-import { and, eq, sql } from 'drizzle-orm'
+import {
+  deleteNotificationClaim as deleteNotificationClaimQuery,
+  getNotification as getNotificationQuery,
+  insertNotificationClaim as insertNotificationClaimQuery,
+  rollbackInsertedNotificationClaim,
+  rollbackUpdatedNotificationClaim,
+  updateNotificationClaim,
+} from '../notification_queries.generated.ts'
 import { trackBentoEvent } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog } from './logging.ts'
-import { closeClient, getDrizzleClient as createDrizzleClient, getPgClient, logPgError } from './pg.ts'
-import * as schema from './postgres_schema.ts'
+import { closeClient, getPgExecutor as createPgSession, getPgClient, logPgError } from './pg.ts'
 import { logSkippedSupabaseWrite, shouldQueuePluginNotifications, shouldSkipSupabaseNotificationWrites } from './supabase_write_guard.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -75,33 +81,19 @@ function isSendable(c: Context, last: string, cron: string) {
 }
 
 /**
- * Get notification from database using drizzle (read replica)
+ * Get notification from database using pgSession (read replica)
  */
 async function getNotification(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   orgId: string,
   eventName: string,
   uniqId: string,
-): Promise<{ last_send_at: Date, last_send_at_exact: string, total_send: number } | null | undefined> {
+): Promise<{ last_send_at: string, last_send_at_exact: string, total_send: number } | null | undefined> {
   try {
-    const notif = await drizzleClient
-      .select({
-        last_send_at: schema.notifications.last_send_at,
-        // Keep PostgreSQL microseconds for the claim; Date is only for cron and response formatting.
-        last_send_at_exact: sql<string>`${schema.notifications.last_send_at}::text`,
-        total_send: schema.notifications.total_send,
-      })
-      .from(schema.notifications)
-      .where(and(
-        eq(schema.notifications.owner_org, orgId),
-        eq(schema.notifications.event, eventName),
-        eq(schema.notifications.uniq_id, uniqId),
-      ))
-      .limit(1)
-      .then(data => data[0])
+    const notif = await getNotificationQuery.run(pgDb, { orgId, eventName, uniqId })
 
-    return notif ?? null
+    return notif ? { ...notif, total_send: Number(notif.total_send) } : null
   }
   catch (e: unknown) {
     logPgError(c, 'getNotification', e)
@@ -111,54 +103,41 @@ async function getNotification(
 
 export async function hasNotifOrgClaim(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   eventName: string,
   orgId: string,
   uniqId: string,
 ): Promise<boolean | null> {
-  const notif = await getNotification(c, drizzleClient, orgId, eventName, uniqId)
+  const notif = await getNotification(c, pgDb, orgId, eventName, uniqId)
   if (notif === undefined)
     return null
   return notif !== null
 }
 
 async function insertNotificationClaim(
-  writeClient: ReturnType<typeof getDrizzleClient>,
+  writeClient: ReturnType<typeof getPgExecutor>,
   eventName: string,
   orgId: string,
   uniqId: string,
   claimedAt: Date = new Date(),
 ): Promise<boolean> {
-  const inserted = await writeClient
-    .insert(schema.notifications)
-    .values({
-      event: eventName,
-      uniq_id: uniqId,
-      owner_org: orgId,
-      last_send_at: claimedAt,
-      total_send: 1,
-    })
-    .onConflictDoNothing({
-      target: [schema.notifications.owner_org, schema.notifications.event, schema.notifications.uniq_id],
-    })
-    .returning()
+  const inserted = await insertNotificationClaimQuery.run(writeClient, {
+    eventName,
+    uniqId,
+    orgId,
+    claimedAt: claimedAt.toISOString(),
+  })
 
-  return inserted.length > 0
+  return inserted !== null
 }
 
 async function deleteNotificationClaim(
-  writeClient: ReturnType<typeof getDrizzleClient>,
+  writeClient: ReturnType<typeof getPgExecutor>,
   eventName: string,
   orgId: string,
   uniqId: string,
 ) {
-  await writeClient
-    .delete(schema.notifications)
-    .where(and(
-      eq(schema.notifications.event, eventName),
-      eq(schema.notifications.uniq_id, uniqId),
-      eq(schema.notifications.owner_org, orgId),
-    ))
+  await deleteNotificationClaimQuery.run(writeClient, { eventName, uniqId, orgId })
 }
 
 type NotificationClaimRollback
@@ -167,7 +146,7 @@ type NotificationClaimRollback
 
 async function rollbackNotificationClaim(
   c: Context,
-  writeClient: ReturnType<typeof getDrizzleClient>,
+  writeClient: ReturnType<typeof getPgExecutor>,
   eventName: string,
   orgId: string,
   uniqId: string,
@@ -175,29 +154,23 @@ async function rollbackNotificationClaim(
 ) {
   try {
     if (claim.kind === 'insert') {
-      await writeClient
-        .delete(schema.notifications)
-        .where(and(
-          eq(schema.notifications.event, eventName),
-          eq(schema.notifications.uniq_id, uniqId),
-          eq(schema.notifications.owner_org, orgId),
-          eq(schema.notifications.last_send_at, claim.claimedAt),
-        ))
+      await rollbackInsertedNotificationClaim.run(writeClient, {
+        eventName,
+        uniqId,
+        orgId,
+        claimedAt: claim.claimedAt.toISOString(),
+      })
       return true
     }
 
-    await writeClient
-      .update(schema.notifications)
-      .set({
-        last_send_at: sql`${claim.previousLastSendAtExact}::timestamptz`,
-        total_send: claim.previousTotalSend,
-      })
-      .where(and(
-        eq(schema.notifications.event, eventName),
-        eq(schema.notifications.uniq_id, uniqId),
-        eq(schema.notifications.owner_org, orgId),
-        eq(schema.notifications.last_send_at, claim.claimedAt),
-      ))
+    await rollbackUpdatedNotificationClaim.run(writeClient, {
+      previousLastSendAtExact: claim.previousLastSendAtExact,
+      previousTotalSend: claim.previousTotalSend,
+      eventName,
+      uniqId,
+      orgId,
+      claimedAt: claim.claimedAt.toISOString(),
+    })
     return true
   }
   catch (e: unknown) {
@@ -214,7 +187,7 @@ export async function sendNotifOrg(
   uniqId: string,
   cron: string,
   managementEmail: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<boolean | { sent: false, lastSendAt: string }> {
   if (shouldSkipSupabaseNotificationWrites(c)) {
     logSkippedSupabaseWrite(c, 'sendNotifOrg')
@@ -222,13 +195,13 @@ export async function sendNotifOrg(
   }
 
   // Check if notification has already been sent (read from replica)
-  const notif = await getNotification(c, drizzleClient, orgId, eventName, uniqId)
+  const notif = await getNotification(c, pgDb, orgId, eventName, uniqId)
   if (notif === undefined) {
     cloudlog({ requestId: c.get('requestId'), message: 'notif lookup failed', event: eventName, orgId, uniqId })
     return false
   }
 
-  // Create write-capable drizzle client for mutations (acquire inside try so connect
+  // Create write-capable pgSession client for mutations (acquire inside try so connect
   // failures are logged like other PG errors instead of rejecting the caller).
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   let shouldSend = false
@@ -237,7 +210,7 @@ export async function sendNotifOrg(
 
   try {
     pgClient = await getPgClient(c)
-    const writeClient = createDrizzleClient(pgClient)
+    const writeClient = createPgSession(pgClient)
 
     if (!notif) {
       // First time: use insert with onConflictDoNothing to avoid error logs
@@ -254,7 +227,7 @@ export async function sendNotifOrg(
     }
     else {
       // Notification exists, check if sendable
-      const lastSendAtStr = notif.last_send_at.toISOString()
+      const lastSendAtStr = new Date(notif.last_send_at).toISOString()
       if (!isSendable(c, lastSendAtStr, cron)) {
         cloudlog({ requestId: c.get('requestId'), message: 'notif already sent', event: eventName, orgId })
         return { sent: false, lastSendAt: lastSendAtStr }
@@ -262,22 +235,17 @@ export async function sendNotifOrg(
 
       // Atomically update ONLY if timestamp hasn't changed (optimistic locking to prevent race)
       const claimedAt = new Date()
-      const updated = await writeClient
-        .update(schema.notifications)
-        .set({
-          last_send_at: claimedAt,
-          total_send: notif.total_send + 1,
-        })
-        .where(and(
-          eq(schema.notifications.event, eventName),
-          eq(schema.notifications.uniq_id, uniqId),
-          eq(schema.notifications.owner_org, orgId),
-          eq(schema.notifications.last_send_at, sql`${notif.last_send_at_exact}::timestamptz`), // Optimistic lock: only update if timestamp unchanged
-        ))
-        .returning()
+      const updated = await updateNotificationClaim.run(writeClient, {
+        claimedAt: claimedAt.toISOString(),
+        totalSend: notif.total_send + 1,
+        eventName,
+        uniqId,
+        orgId,
+        previousLastSendAtExact: notif.last_send_at_exact,
+      })
 
       // Only send if we successfully claimed it (update succeeded)
-      shouldSend = updated.length > 0
+      shouldSend = updated !== null
       if (!shouldSend) {
         cloudlog({ requestId: c.get('requestId'), message: 'notif update race lost', event: eventName, orgId })
         return false
@@ -303,7 +271,7 @@ export async function sendNotifOrg(
   }
   catch (e: unknown) {
     if (claimRollback && pgClient) {
-      const writeClient = createDrizzleClient(pgClient)
+      const writeClient = createPgSession(pgClient)
       await rollbackNotificationClaim(c, writeClient, eventName, orgId, uniqId, claimRollback)
     }
     logPgError(c, 'sendNotifOrg', e)
@@ -320,7 +288,7 @@ export async function claimNotifOrgOnce(
   eventName: string,
   orgId: string,
   uniqId: string,
-  writeClient?: ReturnType<typeof createDrizzleClient>,
+  writeClient?: ReturnType<typeof createPgSession>,
 ): Promise<boolean> {
   if (shouldSkipSupabaseNotificationWrites(c)) {
     logSkippedSupabaseWrite(c, 'claimNotifOrgOnce')
@@ -330,7 +298,7 @@ export async function claimNotifOrgOnce(
   let ownedPgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     ownedPgClient = writeClient ? undefined : await getPgClient(c)
-    const effectiveWriteClient = writeClient ?? createDrizzleClient(ownedPgClient!)
+    const effectiveWriteClient = writeClient ?? createPgSession(ownedPgClient!)
     const claimed = await insertNotificationClaim(effectiveWriteClient, eventName, orgId, uniqId)
     if (!claimed) {
       cloudlog({ requestId: c.get('requestId'), message: 'notif once already claimed', event: eventName, orgId, uniqId })
@@ -354,8 +322,8 @@ export async function sendNotifOrgOnce(
   orgId: string,
   uniqId: string,
   recipientEmail: string,
-  _drizzleClient: ReturnType<typeof getDrizzleClient>,
-  writeClient?: ReturnType<typeof createDrizzleClient>,
+  _pgDb: ReturnType<typeof getPgExecutor>,
+  writeClient?: ReturnType<typeof createPgSession>,
 ): Promise<SendNotifOrgOnceResult> {
   if (shouldSkipSupabaseNotificationWrites(c)) {
     logSkippedSupabaseWrite(c, 'sendNotifOrgOnce')
@@ -365,7 +333,7 @@ export async function sendNotifOrgOnce(
   let ownedPgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     ownedPgClient = writeClient ? undefined : await getPgClient(c)
-    const effectiveWriteClient = writeClient ?? createDrizzleClient(ownedPgClient!)
+    const effectiveWriteClient = writeClient ?? createPgSession(ownedPgClient!)
 
     const claimed = await claimNotifOrgOnce(c, eventName, orgId, uniqId, effectiveWriteClient)
     if (!claimed)
@@ -429,7 +397,7 @@ export async function sendNotifOrgCached(
   uniqId: string,
   cron: string,
   managementEmail: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<boolean> {
   if (shouldQueuePluginNotifications(c)) {
     const { queuePluginOrgNotification } = await import('./plugin_notification_queue.ts')
@@ -445,7 +413,7 @@ export async function sendNotifOrgCached(
   }
 
   // Cache miss, call the actual function
-  const result = await sendNotifOrg(c, eventName, eventData, orgId, uniqId, cron, managementEmail, drizzleClient)
+  const result = await sendNotifOrg(c, eventName, eventData, orgId, uniqId, cron, managementEmail, pgDb)
 
   // Handle the "not sendable" case with lastSendAt for proper TTL calculation
   if (typeof result === 'object' && result.sent === false && result.lastSendAt) {

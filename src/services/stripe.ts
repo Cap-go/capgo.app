@@ -2,8 +2,8 @@ import type { Stripe } from '@stripe/stripe-js'
 import type { BillingCurrencyPreview, BillingCurrencyState, BillingDetails, BillingProfile, BillingTaxId } from '../../supabase/functions/shared/billing-profile'
 import type { InvoiceDocument } from '../../supabase/functions/shared/invoice-document'
 import { loadStripe } from '@stripe/stripe-js'
-import { toast } from 'vue-sonner'
 import { i18n } from '~/modules/i18n'
+import { getAffonsoReferral, getDatafastAttribution } from '~/services/attributionCookies'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { getFormatLocale } from '~/services/formatLocale'
@@ -14,14 +14,19 @@ interface CheckoutSessionResponse {
   clientSecret?: string | null
   publishableKey?: string
   sessionId?: string
+  bankTransfer?: 'invoice' | 'renewal'
 }
 
-// Embedded sessions mount in Capgo; hosted is only returned by the local Stripe emulator.
+// Embedded card checkout mounts in Capgo. A hosted URL is the local Stripe emulator, or a bank-transfer invoice page.
+// A yearly bank transfer either opens that invoice or switches the next renewal.
 export type CheckoutSession
   = | { kind: 'embedded', clientSecret: string, publishableKey: string, sessionId: string }
     | { kind: 'hosted', url: string }
+    | { kind: 'bank_transfer_renewal' }
 
 function toCheckoutSession(data: CheckoutSessionResponse): CheckoutSession | null {
+  if (data.bankTransfer === 'renewal')
+    return { kind: 'bank_transfer_renewal' }
   if (data.clientSecret && data.publishableKey && data.sessionId)
     return { kind: 'embedded', clientSecret: data.clientSecret, publishableKey: data.publishableKey, sessionId: data.sessionId }
   if (data.url)
@@ -49,36 +54,6 @@ export function getStripeJs(publishableKey: string) {
   return instance
 }
 
-async function getCookieValue(name: string) {
-  if ('cookieStore' in globalThis && globalThis.cookieStore)
-    return (await globalThis.cookieStore.get(name))?.value
-
-  if (typeof document === 'undefined')
-    return undefined
-
-  const encodedName = `${encodeURIComponent(name)}=`
-  const cookie = document.cookie.split('; ').find(cookie => cookie.startsWith(encodedName))
-  return cookie ? decodeURIComponent(cookie.slice(encodedName.length)) : undefined
-}
-
-export async function getDatafastAttribution() {
-  return {
-    visitorId: await getCookieValue('datafast_visitor_id'),
-    sessionId: await getCookieValue('datafast_session_id'),
-  }
-}
-
-export async function getAffonsoReferral() {
-  try {
-    const referral = await getCookieValue('affonso_referral')
-    // Stripe metadata values are capped at 500 characters.
-    return referral && referral.length <= 500 ? referral : ''
-  }
-  catch {
-    return ''
-  }
-}
-
 export interface SubscriptionCheckoutRequest {
   priceId: string
   successUrl: string
@@ -90,6 +65,21 @@ export interface SubscriptionCheckoutRequest {
   currency?: string
   // Buy the full price instead of the regional discount.
   standardPrice?: boolean
+  paymentMethod?: 'card' | 'bank_transfer'
+}
+
+const BANK_TRANSFER_ERROR_CODES = new Set([
+  'billing_email_required',
+  'billing_address_required',
+  'bank_transfer_unavailable',
+  'bank_transfer_yearly_only',
+  'bank_transfer_schedule',
+])
+
+export class BankTransferCheckoutError extends Error {
+  constructor(readonly code: string) {
+    super(code)
+  }
 }
 
 export class CheckoutAmountLimitError extends Error {
@@ -116,6 +106,7 @@ export async function startSubscriptionCheckout(request: SubscriptionCheckoutReq
       ...(request.extraMau ? { extraMau: request.extraMau } : {}),
       ...(request.currency ? { currency: request.currency } : {}),
       ...(request.standardPrice ? { standardPrice: true } : {}),
+      ...(request.paymentMethod === 'bank_transfer' ? { paymentMethod: 'bank_transfer' } : {}),
     }),
   })
   if (error || !data) {
@@ -123,6 +114,8 @@ export async function startSubscriptionCheckout(request: SubscriptionCheckoutReq
       const body = await error.context.clone().json().catch(() => null) as { error?: string, moreInfo?: { canSwitchToUsd?: boolean } } | null
       if (body?.error === 'checkout_amount_limit')
         throw new CheckoutAmountLimitError(body.moreInfo?.canSwitchToUsd === true)
+      if (body?.error && BANK_TRANSFER_ERROR_CODES.has(body.error))
+        throw new BankTransferCheckoutError(body.error)
     }
     console.error('Cannot start subscription checkout', error)
     return null
@@ -153,7 +146,6 @@ export async function startCreditTopUp(orgId: string, quantity = 100): Promise<C
   const session = !error && data ? toCheckoutSession(data) : null
   if (!session) {
     console.error('Cannot start credit top-up checkout', error ?? data)
-    toast.error(i18n.global.t('billing-checkout-error'))
     throw error ?? new Error('Missing checkout session')
   }
   return session
@@ -163,24 +155,15 @@ export async function completeCreditTopUp(orgId: string, sessionId?: string | nu
   if (!orgId)
     return null
 
-  try {
-    const { data, error } = await invokeCapgoApi('private/credits/complete-top-up', {
-      body: JSON.stringify({
-        orgId,
-        ...(sessionId ? { sessionId } : {}),
-      }),
-    })
-    if (error) {
-      console.error('Failed to complete credit top-up', error)
-      throw error
-    }
-    return data?.grant ?? null
-  }
-  catch (error) {
-    console.error('Cannot complete credit top-up', error)
-    toast.error('Cannot finalize credit checkout')
+  const { data, error } = await invokeCapgoApi('private/credits/complete-top-up', {
+    body: JSON.stringify({
+      orgId,
+      ...(sessionId ? { sessionId } : {}),
+    }),
+  })
+  if (error)
     throw error
-  }
+  return data?.grant ?? null
 }
 
 export async function getCreditAutoTopUp(orgId: string) {
@@ -262,6 +245,9 @@ export interface BillingSubscription {
   cancelAtPeriodEnd: boolean
   cancelAt: string | null
   currentPeriodEnd: string | null
+  interval?: 'month' | 'year' | null
+  canSwitchToYearly?: boolean
+  pausedUntil?: string | null
 }
 
 export interface BillingInvoice {
@@ -274,13 +260,13 @@ export interface BillingInvoice {
   status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void' | null
 }
 
-// The onboarding plan that starts (and is first charged) when the free trial ends.
+// The plan that starts (and is first charged) when the free trial ends.
 export interface TrialPlan {
   planName: string
   productId: string
   amount: number
   currency: string
-  interval: 'month'
+  interval: 'month' | 'year'
   startsAt: string
   scheduled: boolean
 }
@@ -290,9 +276,20 @@ export interface TrialPlanOption {
   productId: string
   planName: string
   amount: number
+  yearlyAmount?: number
   currency: string
-  // Full price when a regional discount applies (it needs a card and billing address from that region).
+  // Full monthly price when a regional discount applies (it needs a card and billing address from that region).
   regularAmount?: number
+  regularYearlyAmount?: number
+}
+
+export interface TrialPlanResponse {
+  cardTrialActive?: boolean
+  card: BillingCard | null
+  plan: TrialPlan | null
+  plans: TrialPlanOption[]
+  requiresCardForTrial?: boolean
+  trialDays?: number
 }
 
 export interface BillingOverview {
@@ -349,16 +346,35 @@ export function getBillingOverview(orgId: string) {
   return callBilling<BillingOverview>('overview', { orgId })
 }
 
-export function getTrialPlan(orgId: string) {
-  return callBilling<{ card: BillingCard | null, plan: TrialPlan | null, plans: TrialPlanOption[] }>('trial-plan', { orgId })
+export function getTrialEligibility(orgId: string) {
+  return callBilling<{ requiresCardForTrial: boolean }>('trial-eligibility', { orgId })
 }
 
-export async function scheduleTrialPlan(orgId: string, productId?: string) {
+export function getTrialPlan(orgId: string, currency?: string, standardPrice?: boolean) {
+  return callBilling<TrialPlanResponse>('trial-plan', { orgId, currency, standardPrice })
+}
+
+export async function scheduleTrialPlan(orgId: string, productId?: string, interval?: 'month' | 'year') {
   const datafastAttribution = await getDatafastAttribution()
   const affonsoReferral = await getAffonsoReferral()
   return callBilling<{ plan: TrialPlan }>('trial-plan/schedule', {
     orgId,
     ...(productId ? { productId } : {}),
+    ...(interval ? { interval } : {}),
+    affonsoReferral,
+    datafastVisitorId: datafastAttribution.visitorId,
+    datafastSessionId: datafastAttribution.sessionId,
+  })
+}
+
+export async function startTrialWithCard(orgId: string, productId: string, interval: 'month' | 'year', quote: { currency: string, amount: number, standardPrice: boolean }) {
+  const datafastAttribution = await getDatafastAttribution()
+  const affonsoReferral = await getAffonsoReferral()
+  return callBilling<{ plan: TrialPlan, trialEndsAt: string }>('trial-plan/start-with-card', {
+    ...quote,
+    orgId,
+    productId,
+    interval,
     affonsoReferral,
     datafastVisitorId: datafastAttribution.visitorId,
     datafastSessionId: datafastAttribution.sessionId,
@@ -366,12 +382,15 @@ export async function scheduleTrialPlan(orgId: string, productId?: string) {
 }
 
 // Starts the trial plan today: charges the saved card now and restarts the billing cycle.
-export async function startTrialPlanNow(orgId: string, productId?: string) {
+export async function startTrialPlanNow(orgId: string, plan: TrialPlan) {
   const datafastAttribution = await getDatafastAttribution()
   const affonsoReferral = await getAffonsoReferral()
   return callBilling<{ plan: TrialPlan, subscriptionId: string }>('trial-plan/start-now', {
     orgId,
-    ...(productId ? { productId } : {}),
+    productId: plan.productId || undefined,
+    interval: plan.interval,
+    currency: plan.currency,
+    amount: plan.amount,
     affonsoReferral,
     datafastVisitorId: datafastAttribution.visitorId,
     datafastSessionId: datafastAttribution.sessionId,
@@ -399,13 +418,22 @@ export function removeBackupCard(orgId: string, paymentMethodId: string) {
   return callBilling<{ card: BillingCard | null, backupCard: BillingCard | null }>('remove-backup-card', { orgId, paymentMethodId })
 }
 
-// Discount offered to stay instead of canceling a monthly plan.
+export interface DowngradePlanOption {
+  planName: string
+  productId: string
+  amount: number
+  currency: string
+  interval: 'month' | 'year'
+}
+
+// Discount offered to stay instead of canceling a subscription (monthly or yearly).
 // The offer depends on the cancel reason: a discount to keep the plan, or (for
-// customers who barely use it) credits worth one month to replace the plan.
+// monthly customers who barely use it) credits worth one month to replace the plan.
 export type CancelSaveOffer
   = | {
     id: string
     type: 'discount'
+    interval?: 'month' | 'year'
     percentOff: number
     durationMonths: number
     // Minor units, like every Stripe amount.
@@ -428,7 +456,21 @@ export type AcceptCancelSaveOfferResult
 // attemptId: the recorded cancel attempt (null if it could not be saved), passed back
 // on cancel and on the founder call click so the admin report can measure each outcome.
 export function getCancelSaveOffer(orgId: string, reason: CancelReason) {
-  return callBilling<{ offer: CancelSaveOffer | null, founderCall?: boolean, attemptId?: string | null }>('cancel-offer', { orgId, reason })
+  return callBilling<{
+    offer: CancelSaveOffer | null
+    founderCall?: boolean
+    attemptId?: string | null
+    pauseAvailable?: boolean
+    downgradeOption?: DowngradePlanOption | null
+  }>('cancel-offer', { orgId, reason })
+}
+
+export function pauseSubscription(orgId: string, months: 1 | 2 | 3) {
+  return callBilling<{ subscription: BillingSubscription | null }>('pause', { orgId, months })
+}
+
+export function downgradeSubscription(orgId: string, targetProductId: string) {
+  return callBilling<{ subscription: BillingSubscription | null, planName: string }>('downgrade', { orgId, targetProductId })
 }
 
 export function recordFounderCallClick(orgId: string, attemptId: string) {
@@ -447,6 +489,10 @@ export function cancelSubscriptionWithReason(orgId: string, reason: CancelReason
 
 export function resumeSubscription(orgId: string) {
   return callBilling<{ subscription: BillingSubscription | null }>('resume', { orgId })
+}
+
+export function switchSubscriptionToYearly(orgId: string) {
+  return callBilling<{ subscription: BillingSubscription | null, planName: string }>('switch-to-yearly', { orgId })
 }
 
 // Pays the open renewal invoice with the saved card and finishes 3DS in place when asked.

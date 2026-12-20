@@ -3,7 +3,7 @@ title: 🔹 organization
 description: "🏢 Manage your organizations in Capgo Cloud for team collaboration and app management."
 sidebar_label: organization
 sidebar:
-  order: 13
+  order: 14
 ---
 
 🏢 Manage your organizations in Capgo Cloud for team collaboration and app management.
@@ -173,6 +173,10 @@ Security settings require super_admin role.
 
 ```bash
 npx @capgo/cli@latest organization set ORG_ID --name "New Name"
+npx @capgo/cli@latest organization set ORG_ID --enforce-2fa
+npx @capgo/cli@latest organization set ORG_ID --password-policy --min-length 12
+npx @capgo/cli@latest organization set ORG_ID --require-apikey-expiration --max-apikey-expiration-days 90
+npx @capgo/cli@latest organization set ORG_ID --enforce-hashed-api-keys
 ```
 
 **Options:**

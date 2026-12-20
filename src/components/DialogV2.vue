@@ -3,7 +3,7 @@ import type { WatchStopHandle } from 'vue'
 import type { DialogV2Button } from '~/stores/dialogv2'
 import { computed, nextTick, onMounted, onUnmounted, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconClose from '~icons/lucide/x'
+import IconClose from '~/icons/x.svg?component'
 import { useDialogV2Store } from '~/stores/dialogv2'
 
 const dialogStore = useDialogV2Store()
@@ -132,6 +132,13 @@ function close(button?: DialogV2Button) {
   dialogStore.closeDialog(button)
 }
 
+// Show progress on the button whose action is running, so a slow save never looks frozen.
+function isButtonPending(button: DialogV2Button) {
+  return dialogStore.pendingDialogAction
+    && button.role !== 'cancel'
+    && dialogStore.lastButtonRole === (button.id ?? button.role ?? '')
+}
+
 function handleButtonClick(button: DialogV2Button, event?: Event) {
   if (button.disabled) {
     event?.preventDefault()
@@ -201,7 +208,7 @@ onUnmounted(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="dialogStore.showDialog" class="fixed inset-0 z-50 flex items-end justify-center p-4 sm:items-center">
+    <div v-if="dialogStore.showDialog" class="modal-overlay-insets fixed inset-0 z-50 flex items-end justify-center px-4 sm:items-center">
       <!-- Backdrop -->
       <div
         class="dialog-v2-backdrop fixed inset-0 bg-slate-950/60"
@@ -217,7 +224,7 @@ onUnmounted(() => {
         tabindex="-1"
         aria-modal="true"
         :aria-labelledby="dialogStore.dialogOptions?.title ? titleId : undefined"
-        class="dialog-v2-panel relative m-0 flex w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-base-100 p-0 text-base-content shadow-2xl outline-none max-h-[calc(100dvh-2rem)] sm:max-h-[90vh] dark:border-slate-700"
+        class="dialog-v2-panel relative m-0 flex w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-base-100 p-0 text-base-content shadow-2xl outline-none modal-overlay-panel sm:[--modal-panel-cap:90vh] dark:border-slate-700"
         :class="[
           sizeClasses[dialogStore.dialogOptions?.size || 'md'],
         ]"
@@ -286,8 +293,10 @@ onUnmounted(() => {
                   :class="getButtonClasses(button)"
                   :disabled="button.disabled"
                   :data-test="button.id"
+                  :aria-busy="isButtonPending(button) || undefined"
                   @click="handleButtonClick(button, $event)"
                 >
+                  <Spinner v-if="isButtonPending(button)" inline class="size-4" aria-hidden="true" />
                   {{ button.text }}
                 </button>
 

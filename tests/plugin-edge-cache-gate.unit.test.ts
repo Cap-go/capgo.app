@@ -228,12 +228,12 @@ describe('plugin edge cache gate (UPDATES_EDGE_CACHE)', () => {
     expect(getPgClientMock).toHaveBeenCalledTimes(1)
   })
 
-  it('blocks replayed /stats from provider networks of apps that block them', async () => {
+  it('does not return 429 provider_infrastructure_request_blocked on /stats even when block_provider_infra_requests is enabled', async () => {
     const { getAppStatus } = await import('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts')
     const { markSnippetEdgeReplay } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
     const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
     vi.mocked(getAppStatus).mockResolvedValueOnce({ status: 'cloud', cacheHit: true, allow_device_custom_id: true, block_provider_infra_requests: true } as any)
-    invalidIpInfoMock.mockResolvedValueOnce({ blocked: true, provider: 'cloud-provider' })
+    invalidIpInfoMock.mockClear()
     const request = new Request('http://plugin.example.test/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '198.51.100.9' },
@@ -241,9 +241,9 @@ describe('plugin edge cache gate (UPDATES_EDGE_CACHE)', () => {
     })
     markSnippetEdgeReplay(request, { endpoint: 'stats' })
     const response = await app.fetch(request, {}, { waitUntil: () => {} } as any)
-    expect(response.status).toBe(429)
-    expect(await response.json()).toMatchObject({ error: 'provider_infrastructure_request_blocked' })
-    expect(invalidIpInfoMock).toHaveBeenCalledWith('198.51.100.9', expect.anything())
+    const body = await response.json() as { error?: string }
+    expect(body.error).not.toBe('provider_infrastructure_request_blocked')
+    expect(invalidIpInfoMock).not.toHaveBeenCalled()
   })
 
   it('retries a replayed /stats whose owner lookup failed instead of marking the app on-prem', async () => {

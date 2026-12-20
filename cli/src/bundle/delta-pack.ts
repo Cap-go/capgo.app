@@ -1,9 +1,10 @@
 import type { ManifestUploadFileHashFormat, ManifestUploadRequestEntry } from './manifest-upload'
 import type { PartialEncryptionOptions } from './partial'
 import type { OptionsUpload } from './upload_interface'
+import type { ParallelZipEntryInput } from '../shared/parallel-zip'
 import { Buffer } from 'node:buffer'
 import { writeFileSync } from 'node:fs'
-import AdmZip from 'adm-zip'
+import { buildZipBufferParallel } from '../shared/parallel-zip'
 import { MANIFEST_UPLOAD_PROTOCOL_VERSION, manifestUploadFileHashFormat } from './manifest-upload'
 import { generateDeltaManifest, prepareManifestUploadEntries } from './partial'
 import { resolveDeltaEncryptionSettings } from './upload-artifact'
@@ -57,19 +58,24 @@ export async function writeDeltaPack(
   bundle: DeltaPackBundleInput,
   options: OptionsUpload,
 ): Promise<DeltaPackResult> {
-  const { supportsHexChecksum } = await resolveDeltaEncryptionSettings(options, bundle.encryptionMethod)
-  const manifest = await generateDeltaManifest(path, options.encryptDelta ? bundle.encryptionMethod : 'none', bundle.finalKeyData, supportsHexChecksum)
+  const { supportsHexChecksum, checksumSignatureFormat } = await resolveDeltaEncryptionSettings(options, bundle.encryptionMethod)
+  const manifest = await generateDeltaManifest(path, options.encryptDelta ? bundle.encryptionMethod : 'none', bundle.finalKeyData, checksumSignatureFormat)
 
   // Same condition as upload.ts: session key present + delta encryption on.
   const encryptionData: PartialEncryptionOptions | undefined = bundle.ivSessionKey && options.encryptDelta && bundle.sessionKey
-    ? { sessionKey: bundle.sessionKey, ivSessionKey: bundle.ivSessionKey }
+    ? {
+        sessionKey: bundle.sessionKey,
+        ivSessionKey: bundle.ivSessionKey,
+        ...(checksumSignatureFormat === 'v4' && { checksumV4PrivateKey: bundle.finalKeyData }),
+      }
     : undefined
 
-  const zip = new AdmZip()
+  const zipEntries: ParallelZipEntryInput[] = []
   const entries: DeltaPackEntry[] = []
   await prepareManifestUploadEntries(manifest, path, encryptionData, options, (entry, uploadedBytes) => {
     const packPath = `files/${entry.id}`
-    addStoredFile(zip, packPath, uploadedBytes)
+    // STORE: the bytes are already brotli/encrypted exactly as they will be uploaded.
+    zipEntries.push({ name: packPath, data: uploadedBytes, store: true })
     entries.push({ ...entry, pack_path: packPath })
   })
 
@@ -79,16 +85,12 @@ export async function writeDeltaPack(
     delta_encryption: { enabled: !!encryptionData },
     entries,
   }
-  addStoredFile(zip, DELTA_PACK_MANIFEST_FILE, Buffer.from(`${JSON.stringify(packManifest, null, 2)}\n`, 'utf-8'))
-  writeFileSync(filename, zip.toBuffer())
+  zipEntries.push({
+    name: DELTA_PACK_MANIFEST_FILE,
+    data: Buffer.from(`${JSON.stringify(packManifest, null, 2)}\n`, 'utf-8'),
+    store: true,
+  })
+  writeFileSync(filename, await buildZipBufferParallel(zipEntries, { sort: false }))
 
   return { filename, manifest: packManifest }
-}
-
-function addStoredFile(zip: AdmZip, entryName: string, data: Buffer) {
-  zip.addFile(entryName, data)
-  const entry = zip.getEntry(entryName)
-  // STORE: the bytes are already brotli/encrypted exactly as they will be uploaded.
-  if (entry)
-    entry.header.method = 0
 }

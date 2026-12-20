@@ -1,5 +1,6 @@
 import type { LocationQuery } from 'vue-router'
 import { getConsoleApiHost } from '~/services/consoleApiHost'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { isLocalDevHost } from './urlSafety'
 
 function hasControlCharacters(path: string): boolean {
@@ -137,7 +138,7 @@ export function resolveConfirmationUrl(query: LocationQuery, options: {
 export function getAllowedConfirmationHosts() {
   const hosts = new Set<string>()
 
-  addConfiguredHost(hosts, import.meta.env.VITE_APP_URL)
+  addConfiguredHost(hosts, getRuntimeConfig().appUrl)
   addConfiguredHost(hosts, getConsoleApiHost())
 
   // Production fallbacks only; the repo config file stays out of the bundle (it carries backend keys).

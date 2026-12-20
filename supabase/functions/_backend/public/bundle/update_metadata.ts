@@ -3,6 +3,8 @@ import { middlewareKey } from '../../utils/hono_middleware.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { where } from '../../utils/reylo_clauses.ts'
+import { appVersionsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 
 export const app = honoFactory.createApp()
 
@@ -42,8 +44,11 @@ app.post('/', middlewareKey(), async (c) => {
   await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (client) => {
     let versionFound = false
     try {
-      const result = await client.query('SELECT id FROM public.app_versions WHERE app_id = $1 AND id = $2', [body.app_id, body.version_id])
-      versionFound = result.rows.length === 1
+      const found = await appVersionsRef.extend(
+        where`${appVersionsRef.$app_id} = ${body.app_id}`,
+        where`${appVersionsRef.$id} = ${body.version_id}`,
+      ).run(client)
+      versionFound = found.length > 0
     }
     catch (versionError) {
       throw simpleError('cannot_find_version', 'Cannot find version', { supabaseError: versionError })
@@ -57,14 +62,19 @@ app.post('/', middlewareKey(), async (c) => {
       throw simpleError('no_fields_to_update', 'No fields to update')
     }
 
+    let updatedRows = 0
     try {
-      await client.query(
+      const updateResult = await client.query(
         `UPDATE public.app_versions SET ${columns.map((column, i) => `${column} = $${i + 3}`).join(', ')} WHERE app_id = $1 AND id = $2`,
         [body.app_id, body.version_id, ...columns.map(column => updateData[column])],
       )
+      updatedRows = updateResult.rowCount ?? 0
     }
     catch (updateError) {
       throw simpleError('cannot_update_version_metadata', 'Cannot update version metadata', { supabaseError: updateError })
+    }
+    if (updatedRows !== 1) {
+      throw simpleError('cannot_update_version_metadata', 'Cannot update version metadata', { supabaseError: null })
     }
   })
 

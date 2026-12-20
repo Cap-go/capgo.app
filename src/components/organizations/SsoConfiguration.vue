@@ -3,13 +3,13 @@ import type { SsoRoleMapping } from '~/components/organizations/SsoRoleMappingDi
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/heroicons/document-duplicate'
-import IconGlobeAlt from '~icons/heroicons/globe-alt'
-import IconLink from '~icons/heroicons/link'
-import IconTrash from '~icons/heroicons/trash'
-import IconXMark from '~icons/heroicons/x-mark'
 import SsoRoleMappingDialog from '~/components/organizations/SsoRoleMappingDialog.vue'
 import Spinner from '~/components/Spinner.vue'
+import IconCopy from '~/icons/copy.svg?component'
+import IconGlobeAlt from '~/icons/globe.svg?component'
+import IconLink from '~/icons/link.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconXMark from '~/icons/x.svg?component'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -454,7 +454,13 @@ async function deleteProvider(provider: SsoProvider) {
   })
 }
 
+const updatingStatusProviderIds = ref(new Set<string>())
+const togglingEnforceProviderIds = ref(new Set<string>())
+
 async function updateProviderStatus(providerId: string, status: 'active' | 'disabled') {
+  if (updatingStatusProviderIds.value.has(providerId))
+    return false
+  updatingStatusProviderIds.value = new Set(updatingStatusProviderIds.value).add(providerId)
   try {
     const headers = await getAuthHeaders()
     const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${providerId}`, {
@@ -481,12 +487,25 @@ async function updateProviderStatus(providerId: string, status: 'active' | 'disa
     toast.error(t('sso-error-updating'))
     return false
   }
+  finally {
+    const next = new Set(updatingStatusProviderIds.value)
+    next.delete(providerId)
+    updatingStatusProviderIds.value = next
+  }
 }
 
-async function toggleEnforceSso(provider: SsoProvider) {
+async function toggleEnforceSso(provider: SsoProvider, event: Event) {
+  const input = event.target as HTMLInputElement | null
+  if (togglingEnforceProviderIds.value.has(provider.id)) {
+    if (input)
+      input.checked = provider.enforce_sso
+    return
+  }
+  const previousValue = provider.enforce_sso
+  const newValue = !previousValue
+  togglingEnforceProviderIds.value = new Set(togglingEnforceProviderIds.value).add(provider.id)
   try {
     const headers = await getAuthHeaders()
-    const newValue = !provider.enforce_sso
     const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${provider.id}`, {
       method: 'PATCH',
       headers,
@@ -494,6 +513,8 @@ async function toggleEnforceSso(provider: SsoProvider) {
     })
 
     if (!response.ok) {
+      if (input)
+        input.checked = previousValue
       toast.error(await readApiError(response, t('sso-error-updating')))
       return
     }
@@ -506,8 +527,15 @@ async function toggleEnforceSso(provider: SsoProvider) {
     toast.success(newValue ? t('sso-enforcement-enabled') : t('sso-enforcement-disabled'))
   }
   catch (error) {
+    if (input)
+      input.checked = previousValue
     console.error('Error toggling SSO enforcement:', error)
     toast.error(t('sso-error-updating'))
+  }
+  finally {
+    const next = new Set(togglingEnforceProviderIds.value)
+    next.delete(provider.id)
+    togglingEnforceProviderIds.value = next
   }
 }
 
@@ -887,9 +915,11 @@ defineExpose({
             v-if="provider.status === 'verified'"
             type="button"
             class="d-btn d-btn-success d-btn-sm"
+            :disabled="updatingStatusProviderIds.has(provider.id)"
             @click="updateProviderStatus(provider.id, 'active')"
           >
-            {{ t('sso-activate') }}
+            <Spinner v-if="updatingStatusProviderIds.has(provider.id)" size="w-4 h-4" />
+            <span>{{ t('sso-activate') }}</span>
           </button>
 
           <!-- Deactivate button (active) -->
@@ -897,9 +927,11 @@ defineExpose({
             v-if="provider.status === 'active'"
             type="button"
             class="d-btn d-btn-warning d-btn-outline d-btn-sm"
+            :disabled="updatingStatusProviderIds.has(provider.id)"
             @click="updateProviderStatus(provider.id, 'disabled')"
           >
-            {{ t('sso-deactivate') }}
+            <Spinner v-if="updatingStatusProviderIds.has(provider.id)" size="w-4 h-4" />
+            <span>{{ t('sso-deactivate') }}</span>
           </button>
 
           <!-- Re-activate button (disabled) -->
@@ -907,9 +939,11 @@ defineExpose({
             v-if="provider.status === 'disabled'"
             type="button"
             class="d-btn d-btn-success d-btn-outline d-btn-sm"
+            :disabled="updatingStatusProviderIds.has(provider.id)"
             @click="updateProviderStatus(provider.id, 'active')"
           >
-            {{ t('sso-reactivate') }}
+            <Spinner v-if="updatingStatusProviderIds.has(provider.id)" size="w-4 h-4" />
+            <span>{{ t('sso-reactivate') }}</span>
           </button>
 
           <!-- Enforce SSO toggle (active only) -->
@@ -921,8 +955,9 @@ defineExpose({
             <input
               type="checkbox"
               :checked="provider.enforce_sso"
+              :disabled="togglingEnforceProviderIds.has(provider.id)"
               class="d-toggle d-toggle-primary"
-              @change="toggleEnforceSso(provider)"
+              @change="toggleEnforceSso(provider, $event)"
             >
             <span class="text-slate-700 dark:text-slate-300">{{ t('sso-enforce') }}</span>
           </label>
