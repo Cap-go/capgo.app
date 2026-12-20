@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
@@ -6,8 +7,6 @@ const mocks = vi.hoisted(() => ({
   cloudlogErr: vi.fn(),
   deleteObjectsWithPrefix: vi.fn(),
   expireSimulatorSessions: vi.fn(),
-  list: vi.fn(),
-  remove: vi.fn(),
   removeImageFolder: vi.fn(),
 }))
 
@@ -39,27 +38,26 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const APP_ID = 'com.example.app'
 
 // Direct Postgres: the owner_org lookup returns the org, every delete succeeds.
-const pgClient = {
-  query: vi.fn(async (_text: string): Promise<{ rows: { row: { owner_org: string } }[] }> => ({ rows: [] })),
-}
+const pgQuery = vi.fn(async (_text: string, _values?: readonly unknown[]): Promise<{ rows: Record<string, unknown>[] }> => ({ rows: [] }))
+const pgClient = mockPgClient(pgQuery)
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   getPgClient: vi.fn(async () => pgClient),
   withPgTransaction: async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => run(pgClient),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
-  supabaseAdmin: () => ({
-    storage: {
-      from: (bucket: string) => ({
-        list: (prefix: string, options: unknown) => mocks.list(bucket, prefix, options),
-        remove: (paths: string[]) => mocks.remove(bucket, paths),
-      }),
-    },
-  }),
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+  getEnv: () => '',
 }))
+
+// The app delete request makes no HTTP call: no Supabase Storage, no R2 over S3.
+const fetchMock = vi.fn(async (url: string) => {
+  throw new Error(`unexpected fetch ${url}`)
+})
+vi.stubGlobal('fetch', fetchMock)
 
 const { deleteApp } = await import('../supabase/functions/_backend/public/app/delete.ts')
 
@@ -70,31 +68,17 @@ function createContext() {
   } as any
 }
 
-function file(name: string) {
-  return { id: `id-${name}`, name }
-}
-
 describe('app delete storage cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    pgClient.query.mockImplementation(async text => ({ rows: text.includes('SELECT owner_org FROM public.apps') ? [{ row: { owner_org: ORG_ID } }] : [] }))
+    pgQuery.mockImplementation(async text => ({ rows: /FROM public\.apps\s+\) reylo_query/.test(text) ? [{ owner_org: ORG_ID }] : [] }))
     mocks.checkPermission.mockResolvedValue(true)
     mocks.deleteObjectsWithPrefix.mockResolvedValue(0)
-    mocks.remove.mockResolvedValue({ data: [], error: null })
-    mocks.list.mockResolvedValue({ data: [], error: null })
     mocks.removeImageFolder.mockResolvedValue(0)
     mocks.expireSimulatorSessions.mockResolvedValue(undefined)
   })
 
-  it('leaves R2 cleanup to on_app_delete and paginates the legacy apps bucket', async () => {
-    mocks.list.mockImplementation(async (bucket: string, prefix: string) => {
-      if (bucket === 'apps' && prefix === `${USER_ID}/${APP_ID}`)
-        return { data: [{ id: null, name: 'versions' }], error: null }
-      if (bucket === 'apps' && prefix === `${USER_ID}/${APP_ID}/versions`)
-        return { data: [file('1.0.0.zip'), file('1.0.1.zip')], error: null }
-      return { data: [], error: null }
-    })
-
+  it('leaves storage cleanup to on_app_delete and never calls Supabase Storage', async () => {
     const response = await deleteApp(createContext(), APP_ID, { key: 'test-key', user_id: USER_ID } as any)
 
     expect(response.status).toBe(200)
@@ -103,25 +87,10 @@ describe('app delete storage cleanup', () => {
     // on_app_delete trigger; the request no longer lists or deletes them itself.
     expect(mocks.deleteObjectsWithPrefix).not.toHaveBeenCalled()
     expect(mocks.removeImageFolder).not.toHaveBeenCalled()
-    // Images no longer go through Supabase Storage.
-    expect(mocks.list).not.toHaveBeenCalledWith('images', expect.anything(), expect.anything())
-    expect(mocks.remove).not.toHaveBeenCalledWith('images', expect.anything())
-    expect(mocks.remove).toHaveBeenCalledWith('apps', [
-      `${USER_ID}/${APP_ID}/versions/1.0.0.zip`,
-      `${USER_ID}/${APP_ID}/versions/1.0.1.zip`,
-    ])
+    // The legacy Supabase Storage `apps` bucket is no longer touched.
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(mocks.cloudlogErr).not.toHaveBeenCalled()
-    expect(pgClient.query).toHaveBeenCalledWith('DELETE FROM public.apps WHERE app_id = $1', [APP_ID])
-  })
-
-  it('logs legacy apps bucket errors returned by storage', async () => {
-    mocks.list.mockResolvedValue({ data: null, error: { message: 'storage unavailable' } })
-
-    const response = await deleteApp(createContext(), APP_ID, { key: 'test-key', user_id: USER_ID } as any)
-
-    expect(response.status).toBe(200)
-    expect(mocks.remove).not.toHaveBeenCalled()
-    expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'error deleting legacy user-scoped app storage' }))
+    expect(pgQuery).toHaveBeenCalledWith(expect.stringMatching(/^DELETE FROM public\.apps\s+WHERE app_id = \$1$/), [APP_ID])
   })
 
   it('settles simulator sessions whose device stopped before the app delete settles the rest', async () => {
@@ -129,9 +98,9 @@ describe('app delete storage cleanup', () => {
     mocks.expireSimulatorSessions.mockImplementation(async () => {
       order.push('settle')
     })
-    pgClient.query.mockImplementation(async (text: string) => {
-      if (text.includes('SELECT owner_org FROM public.apps'))
-        return { rows: [{ row: { owner_org: ORG_ID } }] }
+    pgQuery.mockImplementation(async (text: string) => {
+      if (/FROM public\.apps\s+\) reylo_query/.test(text))
+        return { rows: [{ owner_org: ORG_ID }] }
       if (text.startsWith('DELETE FROM public.apps'))
         order.push('delete app')
       return { rows: [] }
@@ -142,12 +111,12 @@ describe('app delete storage cleanup', () => {
     expect(response.status).toBe(200)
     expect(mocks.expireSimulatorSessions).toHaveBeenCalledWith(expect.anything(), ORG_ID)
     expect(order).toEqual(['settle', 'delete app'])
-    expect(pgClient.query.mock.calls.filter(([text]) => text.includes('SELECT owner_org FROM public.apps'))).toHaveLength(1)
+    expect(pgQuery.mock.calls.filter(([text]) => /FROM public\.apps\s+\) reylo_query/.test(text))).toHaveLength(1)
   })
 
   it('still deletes the app when the simulator owner lookup fails', async () => {
-    pgClient.query.mockImplementation(async (text) => {
-      if (text.includes('SELECT owner_org FROM public.apps'))
+    pgQuery.mockImplementation(async (text) => {
+      if (/FROM public\.apps\s+\) reylo_query/.test(text))
         throw new Error('temporary lookup failure')
       return { rows: [] }
     })
@@ -155,7 +124,7 @@ describe('app delete storage cleanup', () => {
     expect(response.status).toBe(200)
     expect(mocks.expireSimulatorSessions).not.toHaveBeenCalled()
     expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'error settling simulator sessions' }))
-    expect(pgClient.query).toHaveBeenCalledWith('DELETE FROM public.apps WHERE app_id = $1', [APP_ID])
+    expect(pgQuery).toHaveBeenCalledWith(expect.stringMatching(/^DELETE FROM public\.apps\s+WHERE app_id = \$1$/), [APP_ID])
   })
 
   it('still deletes the app when simulator settlement fails', async () => {
@@ -165,6 +134,6 @@ describe('app delete storage cleanup', () => {
 
     expect(response.status).toBe(200)
     expect(mocks.cloudlogErr).toHaveBeenCalledWith(expect.objectContaining({ message: 'error settling simulator sessions' }))
-    expect(pgClient.query).toHaveBeenCalledWith('DELETE FROM public.apps WHERE app_id = $1', [APP_ID])
+    expect(pgQuery).toHaveBeenCalledWith(expect.stringMatching(/^DELETE FROM public\.apps\s+WHERE app_id = \$1$/), [APP_ID])
   })
 })

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const retryGetMock = vi.fn()
 const createStatsBandwidthMock = vi.fn()
@@ -23,7 +23,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getAppOwnerPostgres: vi.fn(),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getPgClient: getPgClientMock,
 }))
 
@@ -76,6 +76,9 @@ describe('files bandwidth tracking', () => {
     vi.resetModules()
     vi.clearAllMocks()
     queryMock.mockResolvedValue({ rows: [] })
+    // Self-hosted: the handler counts every read it serves. getEnv reads
+    // process.env under Node (hono's env() sees no Workers runtime).
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '')
     globalThis.caches = {
       default: {
         match: async (request: Request) => {
@@ -86,6 +89,10 @@ describe('files bandwidth tracking', () => {
         put: async () => { },
       },
     } as any
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
   })
 
   it('calculates full object bytes when Cloudflare returns an empty range shape', async () => {
@@ -141,6 +148,22 @@ describe('files bandwidth tracking', () => {
     )
 
     expect(response.status).toBe(200)
+    expect(createStatsBandwidthMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves bandwidth to the zone analytics when FILES_BANDWIDTH_ZONE_TAGS is set', async () => {
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce')
+    retryGetMock.mockResolvedValue(createR2Object(3_478_395, { suffix: undefined } as unknown as R2Range))
+    const appGlobal = await createFilesApp('/files')
+
+    const response = await appGlobal.fetch(
+      new Request('http://localhost/files/read/attachments/orgs/test-org/apps/com.test.app/bundle.zip?device_id=device-1'),
+      { ATTACHMENT_BUCKET: {} },
+      { waitUntil: () => { } } as any,
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-length')).toBe('3478395')
     expect(createStatsBandwidthMock).not.toHaveBeenCalled()
   })
 

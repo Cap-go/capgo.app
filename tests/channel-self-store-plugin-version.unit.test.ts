@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { shouldSyncChannelSelfOverrideForPluginVersion, syncLegacyChannelSelfOverrideDeleteForDevice, syncLegacyChannelSelfOverrideForDevice } from '../supabase/functions/_backend/utils/channelSelfStore.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function createContext(store: { put: ReturnType<typeof vi.fn>, delete: ReturnType<typeof vi.fn> }) {
   return {
@@ -24,23 +25,23 @@ function createStore() {
   }
 }
 
-const deviceLookup = vi.hoisted(() => ({ pluginVersion: null as string | null }))
+const deviceLookup = vi.hoisted(() => new WeakMap<object, string | null>())
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   withRlsContext: vi.fn(async (_c: unknown, principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     expect(principal).toEqual({ kind: 'apikey', apikey: 'test-key' })
-    return run({
-      query: vi.fn(async (text: string) => {
-        expect(text).toContain('FROM public.devices')
-        return { rows: deviceLookup.pluginVersion ? [{ plugin_version: deviceLookup.pluginVersion }] : [] }
-      }),
-    })
+    const pluginVersion = deviceLookup.get(principal as object) ?? null
+    return run(mockPgClient(vi.fn(async (text: string) => {
+      expect(text).toContain('FROM public.devices')
+      return { rows: pluginVersion ? [{ plugin_version: pluginVersion }] : [] }
+    })))
   }),
 }))
 
 function createDeviceClient(pluginVersion: string | null) {
-  deviceLookup.pluginVersion = pluginVersion
-  return { kind: 'apikey', apikey: 'test-key' }
+  const principal = { kind: 'apikey', apikey: 'test-key' }
+  deviceLookup.set(principal, pluginVersion)
+  return principal
 }
 
 const pluginVersionCases: [string | null, boolean][] = [

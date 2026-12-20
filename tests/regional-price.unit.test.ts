@@ -57,7 +57,7 @@ describe('regional price guard', () => {
   })
 
   it('raises a discount paid with a card from a more expensive country and invoices the difference', async () => {
-    const { stripe, update } = fakeStripe('DE', null, subscription('p50', { currency: 'eur' }))
+    const { stripe, update } = fakeStripe('AX', null, subscription('p50', { currency: 'eur' }))
     await expect(enforceRegionalPrice(context(), stripe, 'ee', subscription('p50'))).resolves.toBe(true)
     expect(update).toHaveBeenCalledWith('sub_1', { items: [{ id: 'si_1', price: 'price_solo_m_p85' }], proration_behavior: 'always_invoice' })
   })
@@ -95,7 +95,7 @@ describe('regional price guard', () => {
   })
 
   it('rechecks the customer subscriptions when the billing details change', async () => {
-    const { stripe, update } = fakeStripe('IN', 'DE', subscription('p50', { currency: 'eur' }))
+    const { stripe, update } = fakeStripe('IN', 'AX', subscription('p50', { currency: 'eur' }))
     await expect(enforceRegionalPriceForCustomer(context(), stripe, 'ee', 'cus_1')).resolves.toBe(true)
     expect(stripe.subscriptions.list).toHaveBeenCalledWith({ customer: 'cus_1', status: 'all', limit: 100 })
     expect(update).toHaveBeenCalledTimes(1)
@@ -124,21 +124,22 @@ describe('regional price guard', () => {
 
   it('offers the tier of the most expensive known country', () => {
     expect(getRequestPriceTier(context('IN'))).toBe('p50')
-    expect(getRequestPriceTier(context('IN'), ['FR'])).toBe('p70')
+    expect(getRequestPriceTier(context('IN'), ['RE'])).toBe('p70')
+    expect(getRequestPriceTier(context('IN'), ['FR'])).toBe('p100')
     expect(getRequestPriceTier(context(null))).toBe('p100')
   })
 
   it('sells a regional price only in its region\'s currency, or USD where Stripe lacks it', () => {
-    expect(isRegionalCurrency(['FR'], 'p70', 'eur', SOLD_CURRENCIES)).toBe(true)
-    expect(isRegionalCurrency(['FR'], 'p70', 'usd', SOLD_CURRENCIES)).toBe(false)
+    expect(isRegionalCurrency(['RE'], 'p70', 'eur', SOLD_CURRENCIES)).toBe(true)
+    expect(isRegionalCurrency(['RE'], 'p70', 'usd', SOLD_CURRENCIES)).toBe(false)
     expect(isRegionalCurrency(['GH'], 'p50', 'usd', SOLD_CURRENCIES)).toBe(true)
     expect(isRegionalCurrency(['GH'], 'p50', 'eur', SOLD_CURRENCIES)).toBe(false)
     // Without the sold currencies, USD only passes for countries without a known currency.
     expect(isRegionalCurrency(['GH'], 'p50', 'usd', null)).toBe(false)
     expect(isRegionalCurrency(['US'], 'p100', 'eur', SOLD_CURRENCIES)).toBe(true)
-    // The country granting the tier decides: an Indian card does not make EUR regional for France.
-    expect(priceTierForCurrency(['IN', 'FR'], 'eur', SOLD_CURRENCIES)).toBe('p70')
-    expect(priceTierForCurrency(['IN', 'FR'], 'inr', SOLD_CURRENCIES)).toBe('p100')
+    // The country granting the tier decides: an Indian card does not make EUR regional for Reunion.
+    expect(priceTierForCurrency(['IN', 'RE'], 'eur', SOLD_CURRENCIES)).toBe('p70')
+    expect(priceTierForCurrency(['IN', 'RE'], 'inr', SOLD_CURRENCIES)).toBe('p100')
   })
 
   it('reads the country of cards and debit mandates', () => {

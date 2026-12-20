@@ -1,7 +1,7 @@
 Hi,
 
-Thank you for registering with Capgo.app.
+Thanks for signing up for Capgo. Confirm your email to finish creating your account.
 
-To complete your account setup, please confirm your email address by following the link below:
+Confirm your email: {{ confirmation_link }}
 
-{{ confirmation_link }}
+If you did not sign up, you can ignore this email.

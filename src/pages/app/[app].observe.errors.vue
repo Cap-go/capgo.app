@@ -8,22 +8,26 @@ import { computed, ref, useId, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconActivity from '~icons/lucide/activity'
-import IconAlertTriangle from '~icons/lucide/alert-triangle'
-import IconDownload from '~icons/lucide/download'
-import IconExternalLink from '~icons/lucide/external-link'
-import IconLayers from '~icons/lucide/layers'
-import IconSmartphone from '~icons/lucide/smartphone'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import { Bar } from '~/components/dashboard/lazyCharts'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import InfoPopover from '~/components/InfoPopover.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
-import { defaultApiHost, useConsole } from '~/services/console'
+import IconActivity from '~/icons/activity.svg?component'
+import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
+import IconDownload from '~/icons/download.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
+import IconLayers from '~/icons/layers.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import { invokeCapgoApi } from '~/services/capgoApi'
+import { useConsole } from '~/services/console'
+import { FunctionsHttpError } from '~/services/consoleClient'
 import { formatLocalDateShort, formatLocalDateTime } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, updaterFailureCategory, updaterFailureHelpKey, updaterInsightActions } from '~/services/statsActions'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface LogInsightSummary {
   total: number
@@ -89,6 +93,8 @@ const id = ref('')
 const lastPath = ref('')
 const isLoading = ref(false)
 const insightsLoading = ref(false)
+const insightsFailed = ref(false)
+const insightsErrorMessage = ref<string | null>(null)
 const { days: selectedDays } = usePeriodDaysQuery()
 const selectedVersionName = ref('')
 const bundleNames = ref<string[]>([])
@@ -226,8 +232,13 @@ function failureHelp(action: string) {
   return key ? t(key) : ''
 }
 
+const nativeLocation = computed(() => ({
+  path: `/app/${appRouteSegment.value}/observe/native`,
+  query: { days: String(selectedDays.value) },
+}))
+
 function openNative() {
-  router.push({ path: `/app/${appRouteSegment.value}/observe/native`, query: { days: String(selectedDays.value) } })
+  router.push(nativeLocation.value)
 }
 
 function formatCount(value: number | null | undefined) {
@@ -286,6 +297,49 @@ async function loadAppInfo() {
   }
 }
 
+interface RetryInfo {
+  retryAfterSeconds?: unknown
+  rateLimitResetAt?: unknown
+}
+
+async function getInsightsRetrySeconds(response: Response): Promise<number> {
+  const body = await response.clone().json().catch(() => null) as (RetryInfo & { moreInfo?: RetryInfo }) | null
+  const seconds = body?.moreInfo?.retryAfterSeconds ?? body?.retryAfterSeconds
+  if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0)
+    return Math.ceil(seconds)
+
+  const header = response.headers.get('retry-after')?.trim()
+  if (header) {
+    const delay = Number(header)
+    if (/^\d+$/.test(header) && Number.isSafeInteger(delay) && delay > 0)
+      return delay
+    const deadline = new Date(header)
+    const remaining = deadline.getTime() - Date.now()
+    if (remaining > 0 && deadline.toUTCString() === header)
+      return Math.ceil(remaining / 1000)
+  }
+
+  const reset = body?.moreInfo?.rateLimitResetAt ?? body?.rateLimitResetAt
+  const resetMs = typeof reset === 'string' ? Date.parse(reset) : reset
+  if (typeof resetMs === 'number' && Number.isFinite(resetMs))
+    return Math.max(1, Math.ceil((resetMs - Date.now()) / 1000))
+  return 0
+}
+
+async function formatInsightsError(error: unknown): Promise<string> {
+  if (error instanceof FunctionsHttpError && error.context instanceof Response && error.context.status === 429) {
+    const retrySeconds = await getInsightsRetrySeconds(error.context)
+    if (retrySeconds >= 60) {
+      return t('failed-to-fetch-log-insights-rate-limited-minutes', { minutes: Math.ceil(retrySeconds / 60) })
+    }
+    if (retrySeconds > 0) {
+      return t('failed-to-fetch-log-insights-rate-limited-seconds', { seconds: retrySeconds })
+    }
+    return t('failed-to-fetch-log-insights-rate-limited')
+  }
+  return t('failed-to-fetch-log-insights')
+}
+
 async function fetchInsights() {
   if (!id.value)
     return
@@ -300,42 +354,51 @@ async function fetchInsights() {
       return
     }
 
-    const response = await fetch(`${defaultApiHost}/private/stats/insights`, {
+    const { data: payload, error } = await invokeCapgoApi<LogInsightsResponse>('/private/stats/insights', {
       method: 'POST',
+      client: capgo,
+      retries: 0,
       headers: {
-        'Content-Type': 'application/json',
-        'authorization': `Bearer ${sessionData.session.access_token}`,
+        authorization: `Bearer ${sessionData.session.access_token}`,
       },
-      body: JSON.stringify({
+      body: {
         appId: id.value,
         days: selectedDays.value,
         actions: updaterInsightActions,
         ...(selectedVersionName.value ? { versionName: selectedVersionName.value } : {}),
-      }),
+      },
     })
 
     if (requestId !== latestInsightsRequest)
       return
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
+    if (error || !payload) {
+      const message = await formatInsightsError(error)
       if (requestId !== latestInsightsRequest)
         return
-      console.error('Failed to fetch log insights:', errorData)
-      toast.error(t('failed-to-fetch-log-insights'))
+      insights.value = null
+      insightsFailed.value = true
+      insightsErrorMessage.value = message
+      console.error('Failed to fetch log insights:', error)
+      toast.error(message)
       return
     }
 
-    const payload = await response.json() as LogInsightsResponse
-    if (requestId !== latestInsightsRequest)
-      return
+    insightsFailed.value = false
+    insightsErrorMessage.value = null
     insights.value = payload
   }
   catch (error) {
     if (requestId !== latestInsightsRequest)
       return
+    const message = await formatInsightsError(error)
+    if (requestId !== latestInsightsRequest)
+      return
+    insights.value = null
+    insightsFailed.value = true
+    insightsErrorMessage.value = message
     console.error(error)
-    toast.error(t('failed-to-fetch-log-insights'))
+    toast.error(message)
   }
   finally {
     if (requestId === latestInsightsRequest)
@@ -380,12 +443,20 @@ function logQuery(action?: string) {
   }
 }
 
+function logsLocation(action?: string) {
+  return { path: `/app/${appRouteSegment.value}/observe/logs`, query: logQuery(action) }
+}
+
 function openLogs(action?: string) {
-  router.push({ path: `/app/${appRouteSegment.value}/observe/logs`, query: logQuery(action) })
+  router.push(logsLocation(action))
+}
+
+function deviceLogsLocation(device: LogInsightDevice) {
+  return { path: `/app/${appRouteSegment.value}/device/${device.device_id}/logs`, query: logQuery(device.action) }
 }
 
 function openDeviceLogs(device: LogInsightDevice) {
-  router.push({ path: `/app/${appRouteSegment.value}/device/${device.device_id}/logs`, query: logQuery(device.action) })
+  router.push(deviceLogsLocation(device))
 }
 
 watchEffect(async () => {
@@ -417,80 +488,93 @@ watch(() => [
   <div>
     <PageLoader v-if="isLoading" />
     <div v-else-if="app" class="w-full h-full px-4 pt-4 mx-auto mb-8 sm:px-6 lg:px-8 max-w-9xl max-h-fit">
-      <div class="flex flex-col gap-4">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="flex flex-wrap items-center min-w-0 gap-x-3 gap-y-2">
-            <label :for="versionFilterId" class="sr-only">{{ t('version') }}</label>
-            <select
-              :id="versionFilterId"
-              class="w-full py-0 text-sm d-select d-select-bordered h-9 min-h-9 sm:w-56"
-              :value="selectedVersionName"
-              data-test="observe-updater-version-filter"
-              @change="onVersionSelectChange"
+      <div class="flex flex-col gap-5">
+        <PageHeader :title="t('observe-tab-errors')" :help="t('updater-failure-types-help')" docs-url="https://capgo.app/docs/webapp/log-insights/">
+          <p
+            class="mt-1 text-sm text-slate-500 dark:text-slate-400"
+            data-testid="observe-period-labels"
+            :data-count="insights?.period.labels.length ?? 0"
+            :title="t('log-insights-period-help')"
+          >
+            {{ selectedPeriodLabel }} · {{ periodRangeLabel }}
+          </p>
+          <template #actions>
+            <div class="min-w-0">
+              <label :for="versionFilterId" class="sr-only">{{ t('version') }}</label>
+              <select
+                :id="versionFilterId"
+                class="d-select d-select-bordered [--size:2.75rem] h-11 min-h-11 w-full max-w-44 [field-sizing:content] rounded-lg py-0 text-xs font-medium sm:w-auto"
+                :value="selectedVersionName"
+                data-test="observe-updater-version-filter"
+                @change="onVersionSelectChange"
+              >
+                <option value="">
+                  {{ t('all-versions') }}
+                </option>
+                <option v-for="name in bundleNames" :key="name" :value="name">
+                  {{ name }}
+                </option>
+              </select>
+            </div>
+            <PeriodDaySelector v-model="selectedDays" />
+            <a
+              :href="resolveRouterHref(router, logsLocation(topAction?.action))"
+              class="d-btn d-btn-ghost [--size:2.75rem] h-11 min-h-11 gap-2 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 hover:text-slate-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white shrink-0"
+              @click="handleNavigationClick($event, () => openLogs(topAction?.action))"
             >
-              <option value="">
-                {{ t('all-versions') }}
-              </option>
-              <option v-for="name in bundleNames" :key="name" :value="name">
-                {{ name }}
-              </option>
-            </select>
-            <p
-              class="text-sm text-slate-500 dark:text-slate-400"
-              data-testid="observe-period-labels"
-              :data-count="insights?.period.labels.length ?? 0"
-              :title="t('log-insights-period-help')"
-            >
-              {{ selectedPeriodLabel }} · {{ periodRangeLabel }}
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-3">
-            <button type="button" class="gap-2 d-btn d-btn-sm d-btn-outline shrink-0" @click="openLogs(topAction?.action)">
               <IconExternalLink class="w-4 h-4" />
               {{ topAction ? t('view-action-logs') : t('view-logs') }}
-            </button>
-            <PeriodDaySelector v-model="selectedDays" />
-          </div>
-        </div>
+            </a>
+          </template>
+        </PageHeader>
 
-        <div class="grid grid-cols-2 gap-3 xl:grid-cols-4" data-testid="observe-updater-summary">
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconDownload class="w-4 h-4" />
+        <div class="grid grid-cols-2 gap-4 xl:grid-cols-4" data-testid="observe-updater-summary">
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconDownload class="w-4 h-4 shrink-0" />
               {{ t('errors-in-period') }}
             </div>
-            <div class="mt-1 text-xl font-semibold" :class="totalErrors > 0 ? 'text-slate-900 dark:text-white' : 'text-emerald-600 dark:text-emerald-400'">
-              {{ formatCount(totalErrors) }}
+            <div
+              class="mt-2 text-2xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : totalErrors > 0 ? 'text-slate-900 dark:text-white' : 'text-emerald-600 dark:text-emerald-400'"
+            >
+              {{ insightsFailed ? '-' : formatCount(totalErrors) }}
             </div>
           </div>
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconSmartphone class="w-4 h-4" />
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconSmartphone class="w-4 h-4 shrink-0" />
               {{ t('affected-devices') }}
             </div>
-            <div class="mt-1 text-xl font-semibold text-slate-900 dark:text-white">
-              {{ formatCount(insights?.summary.device_count) }}
+            <div
+              class="mt-2 text-2xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
+            >
+              {{ insightsFailed ? '-' : formatCount(insights?.summary.device_count) }}
             </div>
           </div>
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconLayers class="w-4 h-4" />
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconLayers class="w-4 h-4 shrink-0" />
               {{ t('action-count') }}
             </div>
-            <div class="mt-1 text-xl font-semibold text-slate-900 dark:text-white">
-              {{ formatCount(insights?.summary.action_count) }}
+            <div
+              class="mt-2 text-2xl font-semibold"
+              :class="insightsFailed ? 'text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-white'"
+            >
+              {{ insightsFailed ? '-' : formatCount(insights?.summary.action_count) }}
             </div>
           </div>
-          <div class="px-4 py-3 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :title="topPriorityMessage">
-            <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
-              <IconAlertTriangle v-if="topAction" class="w-4 h-4 text-amber-500" />
-              <IconActivity v-else class="w-4 h-4" />
+          <div class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10" :title="topPriorityMessage">
+            <div class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+              <IconAlertTriangle v-if="topAction" class="w-4 h-4 text-amber-500 shrink-0" />
+              <IconActivity v-else class="w-4 h-4 shrink-0" />
               {{ t('top-priority') }}
             </div>
-            <div class="mt-1 text-xl font-semibold truncate text-slate-900 dark:text-white">
+            <div class="mt-2 text-2xl font-semibold truncate text-slate-900 dark:text-white">
               {{ topAction ? formatAction(topAction.action) : '-' }}
             </div>
-            <div v-if="topAction" class="text-xs text-slate-500 dark:text-slate-400">
+            <div v-if="topAction" class="mt-1 text-xs text-slate-500 dark:text-slate-400">
               {{ t('error-share', { share: formatPercent(topActionShare) }) }}
             </div>
           </div>
@@ -498,6 +582,16 @@ watch(() => [
 
         <div v-if="insightsLoading" class="flex items-center justify-center h-64 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
           <Spinner size="w-12 h-12" />
+        </div>
+
+        <div v-else-if="insightsFailed" role="alert" class="flex flex-col items-center justify-center gap-3 h-48 px-4 text-center bg-white border rounded-xl shadow-sm text-slate-600 dark:bg-slate-800/60 dark:text-slate-300 border-rose-200 dark:border-rose-900/60">
+          <IconAlertTriangle class="w-9 h-9 text-rose-500" />
+          <p class="font-medium text-slate-900 dark:text-white">
+            {{ insightsErrorMessage || t('failed-to-fetch-log-insights') }}
+          </p>
+          <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="fetchInsights">
+            {{ t('retry') }}
+          </button>
         </div>
 
         <div v-else-if="!insights || totalErrors === 0" class="flex flex-col items-center justify-center h-48 bg-white border rounded-xl shadow-sm text-slate-500 dark:bg-slate-800/60 dark:text-slate-400 border-slate-200 dark:border-white/10">
@@ -510,47 +604,46 @@ watch(() => [
 
         <template v-else>
           <div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-            <section class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <div class="flex items-center gap-1 mb-3">
-                <h3 class="text-base font-semibold text-slate-900 dark:text-white">
-                  {{ t('error-categories') }}
-                </h3>
-                <InfoPopover :label="t('updater-failures-note-title')">
-                  <div data-testid="observe-updater-failures-note">
-                    <div class="font-semibold text-slate-900 dark:text-slate-100">
-                      {{ t('updater-failures-note-title') }}
+            <section class="p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('error-categories')" class="mb-4">
+                <template #badges>
+                  <InfoPopover :label="t('updater-failures-note-title')">
+                    <div data-testid="observe-updater-failures-note">
+                      <div class="font-semibold text-slate-900 dark:text-slate-100">
+                        {{ t('updater-failures-note-title') }}
+                      </div>
+                      <p class="mt-1 text-slate-600 dark:text-slate-300">
+                        {{ t('updater-failures-note-body') }}
+                      </p>
+                      <ul class="flex flex-col gap-2 mt-3">
+                        <li v-for="category in failureCategories" :key="category" class="flex items-center gap-2">
+                          <span class="px-1.5 py-0.5 text-[11px] font-medium rounded border shrink-0" :class="failureBadgeClass[category]">{{ t(`updater-failure-${category}`) }}</span>
+                          <span class="text-xs text-slate-600 dark:text-slate-400">{{ t(`updater-failures-note-${category}`) }}</span>
+                        </li>
+                      </ul>
+                      <p class="mt-3 text-xs text-slate-600 dark:text-slate-400">
+                        {{ t('updater-failures-note-native') }}
+                        <a
+                          :href="resolveRouterHref(router, nativeLocation)"
+                          class="ml-1 underline text-sky-700 underline-offset-2 hover:text-sky-800 dark:text-sky-300 dark:hover:text-sky-200"
+                          data-testid="observe-updater-open-native"
+                          @click="handleNavigationClick($event, openNative)"
+                        >
+                          {{ t('updater-failures-note-native-link') }}
+                        </a>
+                      </p>
                     </div>
-                    <p class="mt-1 text-slate-600 dark:text-slate-300">
-                      {{ t('updater-failures-note-body') }}
-                    </p>
-                    <ul class="flex flex-col gap-2 mt-3">
-                      <li v-for="category in failureCategories" :key="category" class="flex items-center gap-2">
-                        <span class="px-1.5 py-0.5 text-[11px] font-medium rounded border shrink-0" :class="failureBadgeClass[category]">{{ t(`updater-failure-${category}`) }}</span>
-                        <span class="text-xs text-slate-600 dark:text-slate-400">{{ t(`updater-failures-note-${category}`) }}</span>
-                      </li>
-                    </ul>
-                    <p class="mt-3 text-xs text-slate-600 dark:text-slate-400">
-                      {{ t('updater-failures-note-native') }}
-                      <button
-                        type="button"
-                        class="ml-1 underline text-sky-700 underline-offset-2 hover:text-sky-800 dark:text-sky-300 dark:hover:text-sky-200"
-                        data-testid="observe-updater-open-native"
-                        @click="openNative"
-                      >
-                        {{ t('updater-failures-note-native-link') }}
-                      </button>
-                    </p>
-                  </div>
-                </InfoPopover>
-              </div>
+                  </InfoPopover>
+                </template>
+              </PageHeader>
               <div class="space-y-3">
-                <button
+                <a
                   v-for="action in visibleActions"
                   :key="action.action"
-                  type="button"
-                  class="w-full text-left group"
+                  :href="resolveRouterHref(router, logsLocation(action.action))"
+                  class="block w-full text-left group"
                   :title="[failureHelp(action.action), `${t('version-count')}: ${formatCount(action.version_count)}`, `${t('last-seen')}: ${formatLastSeen(action.last_seen)}`].filter(Boolean).join('\n')"
-                  @click="openLogs(action.action)"
+                  @click="handleNavigationClick($event, () => openLogs(action.action))"
                 >
                   <div class="flex items-center justify-between gap-3 text-sm">
                     <span class="flex items-center min-w-0 gap-2">
@@ -565,9 +658,9 @@ watch(() => [
                     </span>
                   </div>
                   <div class="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700">
-                    <div class="h-full transition-all rounded-full" :class="failureBarClass[updaterFailureCategory(action.action)]" :style="`width: ${Math.max(4, (action.total / totalErrors) * 100)}%`" />
+                    <div class="h-full transition-[width] duration-300 ease-out rounded-full" :class="failureBarClass[updaterFailureCategory(action.action)]" :style="`width: ${Math.max(4, (action.total / totalErrors) * 100)}%`" />
                   </div>
-                </button>
+                </a>
               </div>
               <button
                 v-if="insights.actions.length > PREVIEW_ROWS"
@@ -579,10 +672,8 @@ watch(() => [
               </button>
             </section>
 
-            <section class="flex flex-col p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <h3 class="mb-3 text-base font-semibold text-slate-900 dark:text-white">
-                {{ t('daily-error-trend') }}
-              </h3>
+            <section class="flex flex-col p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('daily-error-trend')" class="mb-4" />
               <div class="relative flex-1 min-h-56" data-testid="observe-daily-failures-chart">
                 <Bar :data="dailyChartData" :options="dailyChartOptions" />
               </div>
@@ -590,10 +681,8 @@ watch(() => [
           </div>
 
           <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            <section class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <h3 class="mb-3 text-base font-semibold text-slate-900 dark:text-white">
-                {{ t('top-error-versions') }}
-              </h3>
+            <section class="p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('top-error-versions')" class="mb-4" />
               <div class="overflow-x-auto">
                 <table class="min-w-full text-sm">
                   <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
@@ -651,17 +740,15 @@ watch(() => [
               </button>
             </section>
 
-            <section class="p-4 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-              <h3 class="mb-3 text-base font-semibold text-slate-900 dark:text-white">
-                {{ t('top-error-devices') }}
-              </h3>
+            <section class="p-5 bg-white border rounded-xl shadow-sm dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+              <PageHeader size="section" :title="t('top-error-devices')" class="mb-4" />
               <div class="space-y-2">
-                <button
+                <a
                   v-for="device in visibleDevices"
                   :key="`${device.action}-${device.device_id}`"
-                  type="button"
+                  :href="resolveRouterHref(router, deviceLogsLocation(device))"
                   class="flex items-center justify-between w-full gap-3 px-3 py-2 text-left border rounded-md border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-700/40"
-                  @click="openDeviceLogs(device)"
+                  @click="handleNavigationClick($event, () => openDeviceLogs(device))"
                 >
                   <div class="min-w-0">
                     <div class="text-sm font-medium truncate text-slate-900 dark:text-white">
@@ -674,7 +761,7 @@ watch(() => [
                   <div class="text-sm font-semibold text-slate-700 dark:text-slate-200 shrink-0">
                     {{ formatCount(device.total) }}
                   </div>
-                </button>
+                </a>
               </div>
               <button
                 v-if="insights.devices.length > PREVIEW_ROWS"

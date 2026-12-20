@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { ValidationIssue } from '../../utils/schema_validation.ts'
 import type { AuthInfo } from '../../utils/hono.ts'
-import type { PgClient } from '../../utils/pg.ts'
+import type { PgClient, PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
@@ -9,15 +9,25 @@ import { createSchema, makeIssue, safeParseSchema } from '../../utils/schema_val
 import { honoFactory, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
-import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { isTransientPgError } from '../../utils/pg_errors.ts'
-import { apikeyPrincipal, authPrincipal, queryJson, withRlsTransaction } from '../../utils/pg_rls.ts'
+import { closeClient, getPgClient, isBrokenPgConnectionError, isPgClientBroken, releasePgClient } from '../../utils/pg.ts'
+import { isFreshPgClientRetryError, isTransientDatabaseError } from '../../utils/pg_errors.ts'
+import { apikeyPrincipal, authPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError, isRetryablePostgrestResult, retryWithBackoff } from '../../utils/retry.ts'
 import { readNativeActiveDevicesSummary, readNativeDailyPlatformActive, readNativeVersionUsage } from '../../utils/stats.ts'
 import { isStatisticsRangeTooLarge, MAX_STATISTICS_RANGE_DAYS, statisticsRangeDays } from '../../utils/statistics_range.ts'
 import { isStripeConfigured } from '../../utils/utils.ts'
 import { buildDailyReportedCountsByName, convertCountsToPercentagesByName, fillMissingDailyCounts } from '../../utils/version_stats_helpers.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
+import {
+  checkOrgsPayingAndGoodPlan,
+  getAccessibleAppsForApikeyRpc,
+  getAppMetricsForApp,
+  getAppMetricsForOrg,
+  getUserOrgIdsRpc,
+  listDailyVersionBundleUsage,
+  listStatsAppsAccess,
+} from '../queries.generated.ts'
 
 dayjs.extend(utc)
 
@@ -184,8 +194,8 @@ interface AppOwnerOrgRow {
 const STATS_QUERY_RETRY_ATTEMPTS = 3
 const STATS_QUERY_RETRY_DELAY_MS = 250
 
-/** Runs one read as the caller and returns its rows as PostgREST would serialize them. */
-type StatsDb = <T>(text: string, values: unknown[]) => Promise<T[]>
+/** Runs one read inside an RLS transaction as the caller. */
+type StatsDb = <T>(runQuery: (client: PgQueryClient) => Promise<T>) => Promise<T>
 
 // Who the statistics reads run as: the API key, or the JWT of the authorization header.
 function getStatsPrincipal(c: Context, auth: AuthInfo): RlsPrincipal {
@@ -207,18 +217,22 @@ function getStatsPrincipal(c: Context, auth: AuthInfo): RlsPrincipal {
 const STATS_DB_LANES = 4
 
 function createStatsDb(c: Context, principal: RlsPrincipal) {
-  const lanes: { pg: Promise<PgClient>, tail: Promise<unknown>, pending: number }[] = []
-  const db: StatsDb = <T>(text: string, values: unknown[]) => {
+  interface StatsLane { pg: Promise<PgClient>, tail: Promise<unknown>, pending: number }
+  const lanes: StatsLane[] = []
+  const allLanes: StatsLane[] = []
+  const dropLane = (lane: StatsLane) => {
+    const index = lanes.indexOf(lane)
+    if (index >= 0)
+      lanes.splice(index, 1)
+  }
+  const db: StatsDb = <T>(runQuery: (client: PgQueryClient) => Promise<T>) => {
     let lane = lanes.find(l => l.pending === 0)
     if (!lane && lanes.length < STATS_DB_LANES) {
-      const created = { pg: getPgClient(c), tail: Promise.resolve() as Promise<unknown>, pending: 0 }
+      const created: StatsLane = { pg: getPgClient(c), tail: Promise.resolve(), pending: 0 }
       // A lane whose connection failed is dropped, so a retry opens a fresh one.
-      created.pg.catch(() => {
-        const index = lanes.indexOf(created)
-        if (index >= 0)
-          lanes.splice(index, 1)
-      })
+      created.pg.catch(() => dropLane(created))
       lanes.push(created)
+      allLanes.push(created)
       lane = created
     }
     lane ??= lanes.reduce((a, b) => (b.pending < a.pending ? b : a), lanes[0])
@@ -226,13 +240,24 @@ function createStatsDb(c: Context, principal: RlsPrincipal) {
     target.pending++
     const run = target.tail
       .then(() => target.pg)
-      .then(pg => withRlsTransaction(pg, principal, client => queryJson<T>(client, text, values)))
+      .then(async (pg) => {
+        try {
+          return await withRlsTransaction(pg, principal, runQuery)
+        }
+        catch (error) {
+          if (isBrokenPgConnectionError(error) || isPgClientBroken(pg)) {
+            releasePgClient(pg, pg, error instanceof Error ? error : true)
+            dropLane(target)
+          }
+          throw error
+        }
+      })
       .finally(() => { target.pending-- })
     target.tail = run.catch(() => {})
     return run
   }
   const close = async () => {
-    await Promise.all(lanes.map(async (lane) => {
+    await Promise.all(allLanes.map(async (lane) => {
       await lane.tail
       const pg = await lane.pg.catch(() => null)
       if (pg)
@@ -268,7 +293,7 @@ function getMissingAppStatsError(errors: unknown[]) {
 }
 
 function isRetryableStatsResult(result: QueryResult<unknown>) {
-  return isRetryablePostgrestResult(result) || isTransientPgError(result.error)
+  return isRetryablePostgrestResult(result) || isFreshPgClientRetryError(result.error)
 }
 
 async function executeStatsQueryWithRetry<T>(
@@ -311,7 +336,10 @@ async function resolveAppOwnerOrg(
   const { data, error } = await executeStatsQueryWithRetry<AppOwnerOrgRow>(
     c,
     'statistics_app_lookup',
-    async () => ({ data: (await db<AppOwnerOrgRow>('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId]))[0] ?? null, error: null }),
+    async () => ({
+      data: (await db(client => appByAppId(appId).run(client)))[0] ?? null,
+      error: null,
+    }),
   )
 
   if (error)
@@ -331,8 +359,10 @@ async function getStatsAppOwnerOrgOrThrow(
 ) {
   const { ownerOrg, error, notFound } = await resolveAppOwnerOrg(c, appId, db)
 
-  if (error)
-    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', { error })
+  if (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get app statistics (owner org lookup)', appId, error: serializeError(error) })
+    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', {}, error)
+  }
 
   if (notFound && auth.authType === 'apikey')
     throw quickError(401, 'no_access_to_app', 'No access to app', { data: auth.userId ?? null })
@@ -344,6 +374,21 @@ async function getStatsAppOwnerOrgOrThrow(
     await checkOrganizationAccess(c, ownerOrg, db)
 
   return ownerOrg
+}
+
+function normalizeAppMetricRow(row: getAppMetricsForApp.Row): AppMetricRow {
+  return {
+    app_id: row.app_id ?? '',
+    date: row.date ?? '',
+    mau: Number(row.mau ?? 0),
+    storage: Number(row.storage ?? 0),
+    bandwidth: Number(row.bandwidth ?? 0),
+    build_time_unit: Number(row.build_time_unit ?? 0),
+    get: Number(row.get ?? 0),
+    fail: Number(row.fail ?? 0),
+    install: Number(row.install ?? 0),
+    uninstall: Number(row.uninstall ?? 0),
+  }
 }
 
 async function fetchAppMetricsRows(
@@ -361,18 +406,24 @@ async function fetchAppMetricsRows(
   const { data, error, status } = await executeStatsQueryWithRetry<AppMetricRow[]>(
     c,
     params.appId ? 'get_app_metrics_for_app' : 'get_app_metrics_for_org',
-    async () => ({
-      data: params.appId
-        ? await db<AppMetricRow>(
-            'SELECT * FROM public.get_app_metrics(p_org_id => $1::uuid, p_app_id => $2::varchar, p_start_date => $3::date, p_end_date => $4::date) ORDER BY app_id ASC, date ASC',
-            [params.orgId, params.appId, params.startDate, params.endDate],
-          )
-        : await db<AppMetricRow>(
-            'SELECT * FROM public.get_app_metrics(org_id => $1::uuid, start_date => $2::date, end_date => $3::date) ORDER BY app_id ASC, date ASC',
-            [params.orgId, params.startDate, params.endDate],
-          ),
-      error: null,
-    }),
+    async () => {
+      const rows = params.appId
+        ? await db(client => getAppMetricsForApp.run(client, {
+            orgId: params.orgId,
+            appId: params.appId!,
+            startDate: params.startDate,
+            endDate: params.endDate,
+          }))
+        : await db(client => getAppMetricsForOrg.run(client, {
+            orgId: params.orgId,
+            startDate: params.startDate,
+            endDate: params.endDate,
+          }))
+      return {
+        data: rows.map(normalizeAppMetricRow),
+        error: null,
+      }
+    },
   )
 
   if (error)
@@ -421,20 +472,24 @@ async function checkOrganizationsAccess(c: Context, orgIds: string[], db: StatsD
     return
 
   // Use the existing PostgreSQL function to check organization payment and plan status
-  let rows: { ord: number | string, is_paying_and_good_plan_org: boolean | null }[]
-  try {
-    rows = await db<{ ord: number | string, is_paying_and_good_plan_org: boolean | null }>(
-      `SELECT input.ord, public.is_paying_and_good_plan_org(orgid => input.org_id) AS is_paying_and_good_plan_org
-       FROM unnest($1::uuid[]) WITH ORDINALITY AS input(org_id, ord)
-       ORDER BY input.ord`,
-      [orgIds],
-    )
-  }
-  catch (error) {
+  const { data: rowsData, error } = await executeStatsQueryWithRetry<{ ord: number | bigint | string, is_paying_and_good_plan_org: boolean | null }[]>(
+    c,
+    'statistics_org_access',
+    async () => ({
+      data: await db(client => checkOrgsPayingAndGoodPlan.run(client, { orgIds })),
+      error: null,
+    }),
+  )
+  if (error) {
+    if (isTransientDatabaseError(error)) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot check organization statistics access', error: serializeError(error) })
+      throw quickError(500, 'cannot_check_organization_access', 'Cannot check organization access', {}, error)
+    }
     throw quickError(404, 'organization_not_found', 'Organization not found or error checking status', {
       error,
     })
   }
+  const rows = rowsData ?? []
 
   // Match by input position: PostgreSQL returns uuids in lowercase canonical form, so keying by
   // the returned id would miss callers that pass an uppercase organization id.
@@ -750,27 +805,7 @@ async function getApiKeyAppsNormalStats(c: Context, appIds: string[], from: Date
     'statistics_apps_access_lookup',
     async () => ({
       // `apps` is read under RLS, like `resolveAppOwnerOrg`; an app missing here is reported as not found.
-      data: await db<StatsAppAccessRow>(
-        `WITH input AS (
-           SELECT apps.app_id, apps.owner_org
-           FROM public.apps
-           WHERE apps.app_id = ANY($1::varchar[])
-         ),
-         org_access AS (
-           SELECT orgs.owner_org, public.request_has_org_read_access(orgs.owner_org) AS org_read
-           FROM (SELECT DISTINCT input.owner_org FROM input WHERE input.owner_org IS NOT NULL) AS orgs
-         )
-         SELECT
-           input.app_id,
-           input.owner_org,
-           COALESCE(org_access.org_read, false) AS org_read,
-           CASE WHEN input.owner_org IS NULL THEN false
-             ELSE public.request_has_app_read_access(input.owner_org, input.app_id)
-           END AS app_read
-         FROM input
-         LEFT JOIN org_access ON org_access.owner_org = input.owner_org`,
-        [uniqueAppIds],
-      ),
+      data: await db(client => listStatsAppsAccess.run(client, { appIds: uniqueAppIds })),
       error: null,
     }),
   )
@@ -798,13 +833,20 @@ async function getApiKeyAppsNormalStats(c: Context, appIds: string[], from: Date
     if (group.orgRead) {
       const { data, error } = await fetchAppMetricsRows(c, db, { orgId, startDate, endDate })
       if (error)
-        return { appIds: group.appIds, rows: [] as AppMetricRow[], error }
+        return { appIds: group.appIds, rows: [] as AppMetricRow[], errorsByAppId: new Map(group.appIds.map(appId => [appId, error])) }
       const wanted = new Set(group.appIds)
-      return { appIds: group.appIds, rows: (data ?? []).filter(row => wanted.has(row.app_id)), error: null }
+      return { appIds: group.appIds, rows: (data ?? []).filter(row => wanted.has(row.app_id)), errorsByAppId: new Map<string, unknown>() }
     }
-    const results = await Promise.all(group.appIds.map(appId => fetchAppMetricsRows(c, db, { orgId, appId, startDate, endDate })))
-    const error = results.find(result => result.error)?.error ?? null
-    return { appIds: group.appIds, rows: results.flatMap(result => result.data ?? []), error }
+    const results = await Promise.all(group.appIds.map(async appId => ({
+      appId,
+      ...(await fetchAppMetricsRows(c, db, { orgId, appId, startDate, endDate })),
+    })))
+    const errorsByAppId = new Map<string, unknown>()
+    for (const result of results) {
+      if (result.error)
+        errorsByAppId.set(result.appId, result.error)
+    }
+    return { appIds: group.appIds, rows: results.flatMap(result => (result.error ? [] : result.data ?? [])), errorsByAppId }
   }))
 
   const metricGroups = await metricsTask
@@ -813,8 +855,9 @@ async function getApiKeyAppsNormalStats(c: Context, appIds: string[], from: Date
   const metricsErrorByAppId = new Map<string, unknown>()
   for (const group of metricGroups) {
     for (const appId of group.appIds) {
-      if (group.error)
-        metricsErrorByAppId.set(appId, group.error)
+      const appError = group.errorsByAppId.get(appId)
+      if (appError)
+        metricsErrorByAppId.set(appId, appError)
       metricsByAppId.set(appId, [])
     }
     for (const row of group.rows)
@@ -839,25 +882,34 @@ async function getApiKeyAppsNormalStats(c: Context, appIds: string[], from: Date
   })
 }
 
-async function getBundleUsage(appId: string, from: Date, to: Date, shouldGetLatestVersion: boolean, db: StatsDb) {
-  let dailyVersion: AppUsageByVersion[]
-  try {
-    // PostgREST max_rows capped this read at 1000 rows; keep that bound.
-    dailyVersion = await db<AppUsageByVersion>(
-      `SELECT date, app_id, version_name, get, install, uninstall
-       FROM public.daily_version
-       WHERE app_id = $1
-         AND date >= $2::date
-         AND date <= $3::date
-         AND version_name IS NOT NULL
-       ORDER BY date ASC
-       LIMIT 1000`,
-      [appId, from.toISOString(), to.toISOString()],
-    )
-  }
-  catch (dailyVersionError) {
+async function getBundleUsage(c: Context, appId: string, from: Date, to: Date, shouldGetLatestVersion: boolean, db: StatsDb) {
+  const { data: dailyVersionRows, error: dailyVersionError } = await executeStatsQueryWithRetry<AppUsageByVersion[]>(
+    c,
+    'statistics_bundle_usage',
+    async () => {
+      // PostgREST max_rows capped this read at 1000 rows; keep that bound.
+      const rows = await db(client => listDailyVersionBundleUsage.run(client, {
+        appId,
+        fromDate: from.toISOString(),
+        toDate: to.toISOString(),
+      }))
+      return {
+        data: rows.map(row => ({
+          date: row.date,
+          app_id: row.app_id,
+          version_name: row.version_name,
+          get: row.get === null ? null : Number(row.get),
+          install: row.install === null ? null : Number(row.install),
+          uninstall: row.uninstall === null ? null : Number(row.uninstall),
+        })),
+        error: null,
+      }
+    },
+  )
+  if (dailyVersionError) {
     return { data: null, error: dailyVersionError }
   }
+  const dailyVersion = dailyVersionRows ?? []
 
   // Get unique version names from the data
   const versions = [...new Set(dailyVersion.map(d => d.version_name).filter(Boolean))] as string[]
@@ -1263,7 +1315,8 @@ app.get('/app/:app_id', async (c) => {
   })
 
   if (statsError) {
-    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', { error: statsError })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get app statistics', appId, error: serializeError(statsError) })
+    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', {}, statsError)
   }
 
   return c.json(finalStats)
@@ -1297,7 +1350,8 @@ app.get('/org/:org_id', async (c) => {
   })
 
   if (error) {
-    throw quickError(500, 'cannot_get_organization_statistics', 'Cannot get organization statistics', { error })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get organization statistics', orgId, error: serializeError(error) })
+    throw quickError(500, 'cannot_get_organization_statistics', 'Cannot get organization statistics', {}, error)
   }
 
   return c.json(finalStats)
@@ -1316,10 +1370,11 @@ app.get('/app/:app_id/bundle_usage', async (c) => {
   assertStatisticsRange(body)
   const principal = await getAuthorizedStatsAppPrincipal(c, appId)
 
-  const { data, error } = await withStatsDb(c, principal, db => getBundleUsage(appId, body.from, body.to, useDashboard, db))
+  const { data, error } = await withStatsDb(c, principal, db => getBundleUsage(c, appId, body.from, body.to, useDashboard, db))
 
   if (error) {
-    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', { error })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get app bundle usage statistics', appId, error: serializeError(error) })
+    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', {}, error)
   }
 
   return c.json(data)
@@ -1340,7 +1395,8 @@ app.get('/app/:app_id/native_usage', async (c) => {
   const { data, error } = await getNativeVersionUsage(c, appId, body.from, body.to, principal)
 
   if (error) {
-    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', { error })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get app native usage statistics', appId, error: serializeError(error) })
+    throw quickError(500, 'cannot_get_app_statistics', 'Cannot get app statistics', {}, error)
   }
 
   return c.json(data)
@@ -1360,15 +1416,24 @@ app.get('/user', async (c) => {
   assertStatisticsRange(body)
 
   const stats = await withStatsDb<Array<{ data: any, error: any }>>(c, principal, async (db) => {
-    let orgs: { org_id: string }[]
-    try {
-      orgs = await db<{ org_id: string }>('SELECT * FROM public.get_user_org_ids()', [])
-    }
-    catch (orgsError) {
+    const { data: orgRows, error: orgsError } = await executeStatsQueryWithRetry<{ org_id: string | null }[]>(
+      c,
+      'statistics_user_orgs',
+      async () => ({
+        data: await db(client => getUserOrgIdsRpc.run(client, {})),
+        error: null,
+      }),
+    )
+    if (orgsError) {
+      if (isTransientDatabaseError(orgsError)) {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot load user organizations for statistics', error: serializeError(orgsError) })
+        throw quickError(500, 'cannot_get_user_statistics', 'Cannot get user statistics', {}, orgsError)
+      }
       throw quickError(404, 'user_not_found', 'User not found', { error: orgsError })
     }
+    const orgs = orgRows ?? []
 
-    const orgIds = Array.from(new Set(orgs.map(org => org.org_id)))
+    const orgIds = Array.from(new Set(orgs.map(org => org.org_id).filter((orgId): orgId is string => Boolean(orgId))))
 
     cloudlog({ requestId: c.get('requestId'), message: 'orgs', data: orgIds })
 
@@ -1381,14 +1446,23 @@ app.get('/user', async (c) => {
       await checkOrganizationsAccess(c, orgIds, db)
 
     if (auth.authType === 'apikey') {
-      let apps: { app_id: string }[]
-      try {
-        apps = await db<{ app_id: string }>('SELECT app_id FROM public.get_accessible_apps_for_apikey_v2(apikey => $1::text)', [c.get('capgkey') as string])
-      }
-      catch (appsError) {
+      const { data: appRows, error: appsError } = await executeStatsQueryWithRetry<{ app_id: string | null }[]>(
+        c,
+        'statistics_apikey_apps',
+        async () => ({
+          data: await db(client => getAccessibleAppsForApikeyRpc.run(client, { apikey: c.get('capgkey') as string })),
+          error: null,
+        }),
+      )
+      if (appsError) {
+        if (isTransientDatabaseError(appsError)) {
+          cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot load accessible apps for statistics', error: serializeError(appsError) })
+          throw quickError(500, 'cannot_get_user_statistics', 'Cannot get user statistics', {}, appsError)
+        }
         throw quickError(404, 'apps_not_found', 'Apps not found', { error: appsError })
       }
-      return await getApiKeyAppsNormalStats(c, apps.map(app => app.app_id), body.from, body.to, db, body.noAccumulate ?? false)
+      const apps = appRows ?? []
+      return await getApiKeyAppsNormalStats(c, apps.map(app => app.app_id).filter((appId): appId is string => Boolean(appId)), body.from, body.to, db, body.noAccumulate ?? false)
     }
     return await Promise.all(orgIds.map(orgId => getNormalStats(c, null, orgId, body.from, body.to, db, auth.authType === 'jwt', false, body.noAccumulate ?? false)))
   })
@@ -1399,7 +1473,9 @@ app.get('/user', async (c) => {
     if (missingAppError)
       throw quickError(404, 'app_not_found', 'App not found', { error: missingAppError })
 
-    throw quickError(500, 'cannot_get_user_statistics', 'Cannot get user statistics', { error: errors })
+    const primaryError = errors.find(err => !isTransientDatabaseError(err)) ?? errors[0]
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot get user statistics', errorCount: errors.length, error: serializeError(primaryError) })
+    throw quickError(500, 'cannot_get_user_statistics', 'Cannot get user statistics', {}, primaryError)
   }
 
   interface StatEntry {

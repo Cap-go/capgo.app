@@ -3,7 +3,6 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { createDirectApiKeyWithBindings, executeSQL, getEndpointUrl, ORG_ID, USER_PASSWORD_HASH } from './test-utils.ts'
 
 // Private event persistence is supported only by the Cloudflare API Worker.
-const itWorker = it.runIf(process.env.USE_CLOUDFLARE_WORKERS === 'true')
 
 interface OnboardingRow {
   onboarding: Record<string, unknown> & {
@@ -113,7 +112,7 @@ async function readChecklistOnboarding() {
   return rows[0]?.onboarding
 }
 
-itWorker('marks the version 2 login step from authenticated CLI and MCP PostHog signals', async () => {
+it('marks the version 2 login step from authenticated CLI and MCP PostHog signals', async () => {
   for (const signal of [
     { channel: 'user-login', event: 'User CLI login', source: 'cli' },
     { channel: 'cli-usage', event: 'CLI Command Invoked', source: 'cli' },
@@ -137,7 +136,7 @@ itWorker('marks the version 2 login step from authenticated CLI and MCP PostHog 
   }
 })
 
-itWorker('keeps notifyConsole login events out of the user Bento state', async () => {
+it('keeps notifyConsole login events out of the user Bento state', async () => {
   await setOnboarding({})
   const response = await postEvent({
     channel: 'user-login',
@@ -152,7 +151,7 @@ itWorker('keeps notifyConsole login events out of the user Bento state', async (
   expect(await readOnboarding()).not.toHaveProperty('bento_events')
 })
 
-itWorker('records legacy org-scoped events on the authenticated actor', async () => {
+it('records legacy org-scoped events on the authenticated actor', async () => {
   await setOnboarding({ legacy_actor: { keep: true } })
 
   const response = await postEvent({
@@ -175,7 +174,7 @@ itWorker('records legacy org-scoped events on the authenticated actor', async ()
   expect(await readOnboardingForUser(ORG_ID)).toBeUndefined()
 })
 
-itWorker('omits an unverified app id from actor Bento event details', async () => {
+it('omits an unverified app id from actor Bento event details', async () => {
   await setOnboarding({ unverified_app: { keep: true } })
 
   const response = await postEvent({
@@ -197,7 +196,7 @@ itWorker('omits an unverified app id from actor Bento event details', async () =
   expect(commandDetail).not.toHaveProperty('app_id')
 })
 
-itWorker('keeps a verified app id in actor Bento event details', async () => {
+it('keeps a verified app id in actor Bento event details', async () => {
   await setOnboarding({ verified_app: { keep: true } })
 
   const response = await postEvent({
@@ -227,7 +226,7 @@ itWorker('keeps a verified app id in actor Bento event details', async () => {
   })
 })
 
-itWorker('records only mapped CLI Bento events for the authenticated actor', async () => {
+it('records only mapped CLI Bento events for the authenticated actor', async () => {
   const initialOnboarding = {
     status: 'in_progress',
     step: 'details',

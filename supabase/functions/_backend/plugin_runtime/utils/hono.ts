@@ -2,7 +2,6 @@ import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { Bindings } from './cloudflare.ts'
 import type { Database } from './supabase.types.ts'
-import { getRuntimeKey } from 'hono/adapter'
 import { cors } from 'hono/cors'
 import { createFactory } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
@@ -10,6 +9,7 @@ import { requestId } from 'hono/request-id'
 import { Hono } from 'hono/tiny'
 import { cloudlog } from './logging.ts'
 import { onError } from './on_error.ts'
+import { collectConsoleWebOrigins } from './console_web_origins.ts'
 import { getEnv } from './utils.ts'
 
 import { version as CapgoVersion } from './version.ts'
@@ -131,6 +131,7 @@ function isLocalHttpOrigin(origin: string) {
 
 function getConfiguredCorsAllowedOrigins(c: Context) {
   return [
+  ...[...collectConsoleWebOrigins(c)],
     getEnv(c, 'WEBAPP_URL'),
     ...getEnv(c, 'CORS_ALLOWED_ORIGINS').split(','),
   ]
@@ -190,13 +191,8 @@ function isPreviewHost(hostname: string) {
 }
 
 export function createHono(functionName: string, _version: string) {
-  let appGlobal
-  if (getRuntimeKey() === 'deno') {
-    appGlobal = new Hono<MiddlewareKeyVariables>().basePath(`/${functionName}`)
-  }
-  else {
-    appGlobal = new Hono<MiddlewareKeyVariables>()
-  }
+  // Preserve Hono v4 hono/tiny trailing-slash-insensitive matching (e.g. /updates/ and /updates).
+  const appGlobal = new Hono<MiddlewareKeyVariables>({ strict: false })
 
   appGlobal.use('*', (c, next): Promise<any> => {
     // ADD HEADER TO IDENTIFY WORKER SOURCE

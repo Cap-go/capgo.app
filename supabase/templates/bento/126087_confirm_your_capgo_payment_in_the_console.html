@@ -1,0 +1,5 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>Your bank needs you to confirm a payment for your Capgo subscription.</p>
+<p>Open billing in Capgo, find the outstanding invoice, and follow the payment steps to complete your bank's confirmation.</p>
+<p><a href="https://console.capgo.app/settings/organization/billing{% if event.details.org_id != blank %}?oid={{ event.details.org_id | url_encode }}{% endif %}" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Open billing in Capgo</a></p>
+<p>If you already completed the payment, no further action is needed. If you need help, reply to this email. Please do not send card details by email.</p>

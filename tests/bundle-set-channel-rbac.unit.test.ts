@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionPgMock = vi.fn()
 const closeClientMock = vi.fn()
-const getDrizzleClientMock = vi.fn()
+const getPgExecutorMock = vi.fn()
 const logPgErrorMock = vi.fn()
 const queryMock = vi.fn()
 const releaseMock = vi.fn()
 const connectMock = vi.fn()
 const pgClientMock = { connect: connectMock }
-const transactionClientMock = { query: queryMock, release: releaseMock }
-const transactionDrizzleMock = {}
+const transactionClientMock = Object.assign(
+  mockPgClient((text, values) => values === undefined ? queryMock(text) : queryMock(text, values)),
+  { release: releaseMock },
+)
+const transactionPgExecutorMock = {}
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPg: (...args: unknown[]) => checkPermissionPgMock(...args),
@@ -18,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: (...args: unknown[]) => closeClientMock(...args),
-  getDrizzleClient: (...args: unknown[]) => getDrizzleClientMock(...args),
+  getPgExecutor: (...args: unknown[]) => getPgExecutorMock(...args),
   getPgClient: () => pgClientMock,
   logPgError: (...args: unknown[]) => logPgErrorMock(...args),
 }))
@@ -46,7 +50,7 @@ describe('bundle set channel RBAC guard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     checkPermissionPgMock.mockResolvedValue(true)
-    getDrizzleClientMock.mockReturnValue(transactionDrizzleMock)
+    getPgExecutorMock.mockReturnValue(transactionPgExecutorMock)
     queryMock.mockImplementation(async (text: string) => {
       if (text.includes('FROM public.channels')) {
         return { rowCount: 1, rows: [{ name: 'production', owner_org: '046a36ac-e03c-4590-9257-bd6c9dba9ee8' }] }
@@ -54,8 +58,17 @@ describe('bundle set channel RBAC guard', () => {
       if (text.includes('FROM public.app_versions')) {
         return { rowCount: 1, rows: [{ name: '1.0.0' }] }
       }
+      if (text.includes('pg_advisory_xact_lock')) {
+        return { rowCount: 1, rows: [{ pg_advisory_xact_lock: '' }] }
+      }
+      if (text.includes('set_config')) {
+        return { rowCount: 1, rows: [{ set_config: '' }] }
+      }
+      if (text.includes('UPDATE public.channels')) {
+        return { rowCount: 1, rows: [{ id: 42 }] }
+      }
       return {
-        rowCount: text.includes('UPDATE public.channels') ? 1 : undefined,
+        rowCount: undefined,
         rows: [],
       }
     })
@@ -73,12 +86,12 @@ describe('bundle set channel RBAC guard', () => {
 
     expect(response.status).toBe(200)
     expect(checkPermissionPgMock).toHaveBeenCalledTimes(1)
-    expect(getDrizzleClientMock).toHaveBeenCalledWith(transactionClientMock)
+    expect(getPgExecutorMock).toHaveBeenCalledWith(transactionClientMock)
     expect(checkPermissionPgMock).toHaveBeenCalledWith(
       c,
       'channel.promote_bundle',
       { appId: 'com.example.app', channelId: 42 },
-      transactionDrizzleMock,
+      transactionPgExecutorMock,
       'user-test',
       'test-apikey',
     )
@@ -99,12 +112,15 @@ describe('bundle set channel RBAC guard', () => {
 
     const queryTexts = queryMock.mock.calls.map(([text]) => String(text))
     const targetChannelQueryIndex = queryTexts.findIndex(text => text.includes('FROM public.channels'))
-    const bundleLockQueryIndex = queryTexts.findIndex(text => text.includes('pg_advisory_xact_lock'))
     const versionQueryIndex = queryTexts.findIndex(text => text.includes('FROM public.app_versions'))
+    const bundleLockQueryIndex = queryTexts.findIndex(text => text.includes('pg_advisory_xact_lock'))
+    const updateChannelQueryIndex = queryTexts.findIndex(text => text.includes('UPDATE public.channels'))
 
     expect(queryTexts[targetChannelQueryIndex]).toContain('FOR UPDATE')
-    expect(bundleLockQueryIndex).toBeGreaterThan(targetChannelQueryIndex)
-    expect(bundleLockQueryIndex).toBeLessThan(versionQueryIndex)
+    expect(queryTexts[versionQueryIndex]).toContain('FOR UPDATE')
+    expect(versionQueryIndex).toBeGreaterThan(targetChannelQueryIndex)
+    expect(bundleLockQueryIndex).toBeGreaterThan(versionQueryIndex)
+    expect(bundleLockQueryIndex).toBeLessThan(updateChannelQueryIndex)
     expect(queryMock).toHaveBeenCalledWith(
       'SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)',
       [7],

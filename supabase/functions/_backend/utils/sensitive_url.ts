@@ -7,14 +7,14 @@ import { tryDecodeURI } from 'hono/utils/url'
  * Every place that logs or reports a request URL must pass it through redactSensitiveUrl.
  */
 
-const SECRET_PATH_SEGMENT = /(\/build\/credentials\/upload\/)[^/?#\s]+/g
+const SECRET_PATH_SEGMENT = /(\/build\/(?:credentials\/upload|ios\/register|install)\/)[^/?#\s]+/g
 
 /** Replaces capability tokens carried in the URL path with `[redacted]`. */
 export function redactSensitiveUrl(url: string): string {
   return url.replace(SECRET_PATH_SEGMENT, '$1[redacted]')
 }
 
-const SECRET_BODY_ROUTE = /\/(?:build\/(?:credentials|request)|private\/assistant)(?:[/?#]|$)/
+const SECRET_BODY_ROUTE = /\/(?:build\/(?:credentials|code-sync|request)|private\/assistant)(?:[/?#]|$)/
 
 /**
  * Routes whose request body carries native build signing secrets or assistant conversations.

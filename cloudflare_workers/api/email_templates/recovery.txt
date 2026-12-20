@@ -1,9 +1,7 @@
 Hi,
 
-You have asked to reset your password for the Capgo.app account associated with this email address ({{ email }}).
+Use this link to reset the password of your Capgo account ({{ email }}). The link expires in 1 hour.
 
-To reset the password, please click on the following link:
+Reset your password: {{ confirmation_link }}
 
-{{ confirmation_link }}
-
-This link will expire in 1 hour for security reasons.
+If you did not ask for this, ignore this email. Your password stays the same.

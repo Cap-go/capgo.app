@@ -10,14 +10,13 @@ import type { Compatibility, CompatibilityDetails, IncompatibilityReason, Native
 import type { Organization } from './types/api'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir, platform as osPlatform } from 'node:os'
 import path, { dirname, join, relative, resolve, sep } from 'node:path'
 import { cwd, env, stdin, stdout } from 'node:process'
 import { findInstallCommand, findPackageManagerRunner, findPackageManagerType } from '@capgo/find-package-manager'
 import { log as clackLog, confirm as confirmC, isCancel, select, spinner as spinnerC } from '@clack/prompts'
 import { canParse, format, lessThan, parse, parseRange, rangeIntersects } from '@std/semver'
-import AdmZip from 'adm-zip'
 import { isCI } from 'ci-info'
 // Native fetch is available in Node.js >= 18
 import prettyjson from 'prettyjson'
@@ -28,6 +27,7 @@ import { createTimedFetch, isApiInstrumentationEnabled } from './analytics/api-p
 import { readCapgoCliApiErrorPayload } from './api/capgo-http-error-payload'
 import { CapgoApiHttpError } from './api/http-error'
 import { invokeCapgoCliApiResultWithRetry } from './shared/retryable-capgo-api-error'
+import { zipFolderParallel } from './shared/parallel-zip'
 import { assertMinCliVersion } from './api/min-cli-version'
 import { sendCliEvent } from './app/debug'
 import { getActiveUploadReporter } from './bundle/reporter'
@@ -35,6 +35,7 @@ import { findMonorepoRoot, findNXMonorepoRoot, isMonorepo, isNXMonorepo } from '
 import { getChecksum } from './checksum'
 import { loadConfig, loadConfigForWrite, writeConfig } from './config'
 import { setupDebug, setupError } from './onboarding/setup-diagnostics'
+import { calculateNativeFingerprint, hasSameNativeCode } from './native-fingerprint'
 import { IOS_SYNC_VALIDATION_FAILED_MESSAGE, isTruthyEnvValue } from './posthog'
 import { getCliLoginCommand } from './runner-command'
 import { nativePackageSchema } from './schemas/common'
@@ -795,6 +796,31 @@ function configApiHost(name: 'localApi' | 'localApiFiles', value: unknown): stri
   }
 }
 
+/**
+ * Returns the explicitly overridden Capgo API host from --api-host / SDK scope
+ * (`setCapgoHostOverride` / `withCapgoHosts`) or `CAPGO_API_HOST`, if set.
+ */
+export function getExplicitCapgoApiHostOverride(apiHost?: string): string | undefined {
+  const explicit = apiHost?.trim()
+  if (explicit)
+    return normalizeCapgoApiHost(explicit)
+  return currentHostOverride().apiHost ?? envHost('CAPGO_API_HOST')
+}
+
+/**
+ * Resolve the Capgo API host from statically extracted CapacitorUpdater values
+ * without runtime-evaluating executable JS/TS project configs.
+ */
+export function resolveLocalApiHostFromValues(values?: { localApi?: unknown, localSupa?: unknown }): string {
+  const localApi = configApiHost('localApi', values?.localApi)
+  if (!localApi && values?.localSupa && !currentHostOverride().apiHost && !envHost('CAPGO_API_HOST'))
+    throw new CliUserError('`localSupa` in capacitor.config is no longer supported. Set `localApi` to your Capgo API URL instead.')
+  return applyCapgoHostOverride({
+    hostApi: localApi ?? defaultApiHost,
+    hostFilesApi: localApi ?? defaultFileHost,
+  }).hostApi
+}
+
 export async function getLocalConfig(silent = false) {
   let extConfig: Awaited<ReturnType<typeof getConfig>> | undefined
   try {
@@ -873,7 +899,39 @@ function envHost(name: 'CAPGO_API_HOST' | 'CAPGO_FILES_HOST'): string | undefine
  * also serves files unless a files host is given: self-hosted backends (Edge
  * Functions, a single worker, a test server) expose both on one origin.
  */
-function applyCapgoHostOverride<T extends { hostApi: string, hostFilesApi: string }>(config: T): T {
+export const chinaApiHost = 'https://api.capgo.com.cn'
+const chinaHostWeb = 'https://console.capgo.com.cn'
+
+/** First party Capgo cloud API origins (global and China). */
+export function isCapgoCloudApiHost(host: string): boolean {
+  const normalized = host.replace(/\/+$/, '')
+  return normalized === defaultApiHost || normalized === chinaApiHost
+}
+
+/**
+ * Pick the Capgo API host from already collected sources with the same
+ * precedence as getLocalConfig: explicit (--api-host / SDK), then
+ * CAPGO_API_HOST, then capacitor config `localApi`, then Capgo cloud. For
+ * callers (background workers) that must not load the capacitor config again.
+ */
+export function pickCapgoApiHost(sources: { explicit?: string, env?: string, localApi?: string }): string {
+  const explicit = sources.explicit?.trim()
+  if (explicit)
+    return normalizeCapgoApiHost(explicit)
+  const fromEnv = sources.env?.trim()
+  if (fromEnv)
+    return normalizeCapgoApiHost(fromEnv)
+  return sources.localApi?.trim() || defaultApiHost
+}
+
+/** Console links for the China API point at the China console: the global one cannot reach its API from China. */
+export function consoleHostWebForApiHost(apiHost: string, hostWeb: string): string {
+  if (apiHost.replace(/\/+$/, '') === chinaApiHost && hostWeb.replace(/\/+$/, '') === defaultHostWeb)
+    return chinaHostWeb
+  return hostWeb
+}
+
+function applyCapgoHostOverride<T extends { hostApi: string, hostFilesApi: string, hostWeb?: string }>(config: T): T {
   const pinned = currentHostOverride()
   const apiHost = pinned.apiHost ?? envHost('CAPGO_API_HOST')
   // An explicit API host owns its files too: CAPGO_FILES_HOST must not send that key elsewhere.
@@ -882,6 +940,8 @@ function applyCapgoHostOverride<T extends { hostApi: string, hostFilesApi: strin
     config.hostApi = apiHost
     config.hostFilesApi = apiHost
   }
+  if (typeof config.hostWeb === 'string')
+    config.hostWeb = consoleHostWebForApiHost(config.hostApi, config.hostWeb)
   if (filesHost)
     config.hostFilesApi = filesHost
   return config
@@ -928,9 +988,10 @@ interface CapgoConfig {
   minCliVersion?: string
   minCliVersionReason?: string
 }
-// Remote config is per API host: concurrent clients on different backends never share it.
-const cachedRemoteConfig = new Map<string, CapgoConfig>()
-const remoteConfigInFlight = new Map<string, Promise<CapgoConfig>>()
+// Remote config metadata is cached per API host; caller-resolved hosts are
+// overlaid on every read so filesHost overrides never leak across clients.
+const cachedRemoteConfig = new Map<string, Partial<CapgoConfig>>()
+const remoteConfigInFlight = new Map<string, Promise<Partial<CapgoConfig>>>()
 
 /**
  * `/private/config` and `/files/config` only use the key for usage attribution.
@@ -943,55 +1004,116 @@ function configProbeKey(host: string, apikey?: string): string | undefined {
   return host === defaultApiHost || host === defaultFileHost ? findSavedKeySilent() : undefined
 }
 
-export async function getRemoteConfig(silent = false, signal?: AbortSignal, apikey?: string) {
+export async function getRemoteConfig(
+  silent = false,
+  signal?: AbortSignal,
+  apikey?: string,
+  options?: { apiHost?: string, filesHost?: string, fresh?: boolean, strict?: boolean, timeoutMs?: number },
+) {
   // call host + /api/get_config and parse the result as json using fetch
-  // Always return a shallow copy so callers cannot mutate the process-wide cache.
+  // Always overlay the caller's resolved hosts onto a defensive copy so
+  // callers cannot mutate the cache and filesHost overrides stay isolated.
+  const explicitApiHost = options?.apiHost ? normalizeCapgoApiHost(options.apiHost) : undefined
+  const explicitFilesHost = options?.filesHost ? normalizeCapgoApiHost(options.filesHost) : undefined
+  const fresh = Boolean(options?.fresh)
+  const strict = Boolean(options?.strict)
+  const timeoutMs = options?.timeoutMs
+  const localConfig: CapgoConfig = explicitApiHost
+    ? {
+        host: defaultHost,
+        hostWeb: consoleHostWebForApiHost(explicitApiHost, defaultHostWeb),
+        hostFilesApi: explicitFilesHost ?? (
+          explicitApiHost === defaultApiHost
+            ? (currentHostOverride().filesHost ?? envHost('CAPGO_FILES_HOST') ?? defaultFileHost)
+            : explicitApiHost
+        ),
+        hostApi: explicitApiHost,
+      }
+    : await getLocalConfig(silent)
   /**
    * Return a defensive copy after enforcing the API-published minimum CLI version.
    */
-  const finish = (config: CapgoConfig) => {
-    const copy = { ...config }
+  const finish = (remoteData: Partial<CapgoConfig>) => {
+    const copy = { ...remoteData, ...localConfig } as CapgoConfig
     assertMinCliVersion(copy, undefined, silent)
     return copy
   }
-  const localConfig = await getLocalConfig(silent)
   const host = localConfig.hostApi
   // A cached config needs no request, so callers with an abort signal (telemetry) reuse it too.
-  const cached = cachedRemoteConfig.get(host)
-  if (cached)
-    return finish(cached)
-  const inFlight = remoteConfigInFlight.get(host)
-  if (!signal && inFlight)
-    return inFlight.then(finish)
+  if (!fresh) {
+    const cached = cachedRemoteConfig.get(host)
+    if (cached)
+      return finish(cached)
+    const inFlight = remoteConfigInFlight.get(host)
+    if (!signal && !strict && timeoutMs === undefined && inFlight)
+      return inFlight.then(finish)
+  }
 
-  const run = (async () => {
+  const shouldShareInFlight = !fresh && !signal && !strict && timeoutMs === undefined
+  const run = (async (): Promise<Partial<CapgoConfig>> => {
+    const timeoutController = timeoutMs !== undefined ? new AbortController() : undefined
+    const effectiveSignal = timeoutController
+      ? (signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal)
+      : signal
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let activeResponse: Response | undefined
     try {
       const key = configProbeKey(host, apikey)
-      const response = await fetch(`${host}/private/config`, {
-        ...(signal ? { signal } : {}),
-        redirect: 'manual',
-        headers: buildCliRequestHeaders(key ? { capgkey: key } : undefined),
-      })
-      if (!response.ok)
-        throw new Error(`HTTP error! status: ${response.status}`)
-      const data = await response.json() as CapgoConfig
-      const merged = { ...data, ...localConfig } as CapgoConfig
-      cachedRemoteConfig.set(host, merged)
-      return { ...merged }
+      const fetchAndParse = async (): Promise<Partial<CapgoConfig>> => {
+        const response = await fetch(`${host}/private/config`, {
+          ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+          redirect: 'manual',
+          headers: buildCliRequestHeaders(key ? { capgkey: key } : undefined),
+        })
+        activeResponse = response
+        if (!response.ok)
+          throw new Error(`HTTP error! status: ${response.status}`)
+        const parsed = await response.json() as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          throw new Error('Invalid remote config response')
+        return parsed as Partial<CapgoConfig>
+      }
+
+      const data = timeoutMs !== undefined
+        ? await Promise.race([
+            fetchAndParse(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                const err = new Error(`Timed out after ${timeoutMs}ms waiting for ${host}/private/config`)
+                err.name = 'TimeoutError'
+                timeoutController?.abort(err)
+                void activeResponse?.body?.cancel().catch(() => {})
+                reject(err)
+              }, timeoutMs)
+              timer.unref?.()
+            }),
+          ])
+        : await fetchAndParse()
+
+      cachedRemoteConfig.set(host, { ...data })
+      return data
     }
-    catch {
+    catch (error) {
+      if (strict) {
+        const message = `Could not verify minimum Capgo CLI version from ${host}/private/config (${formatError(error)}). Refusing to continue without confirming backend compatibility.`
+        if (!silent)
+          log.error(message)
+        throw new CliUserError(message)
+      }
       if (!silent)
         log.info(`Local config ${formatError(localConfig)}`)
       // Do not cache fallbacks — a later call can recover after a transient failure.
-      return { ...localConfig }
+      return {}
     }
     finally {
-      if (!signal)
+      if (timer)
+        clearTimeout(timer)
+      if (shouldShareInFlight)
         remoteConfigInFlight.delete(host)
     }
   })()
 
-  if (!signal)
+  if (shouldShareInFlight)
     remoteConfigInFlight.set(host, run)
   return run.then(finish)
 }
@@ -1095,6 +1217,12 @@ export interface CapgoApiHosts {
  * env and capacitor config (see applyCapgoHostOverride), then Capgo cloud.
  */
 export async function resolveCapgoApiHosts(apiHost?: string, silent = true, filesHost?: string): Promise<CapgoApiHosts> {
+  if (apiHost && filesHost) {
+    return {
+      apiHost: normalizeCapgoApiHost(apiHost),
+      filesHost: normalizeCapgoApiHost(filesHost),
+    }
+  }
   const localConfig = await getLocalConfig(silent)
   const resolvedApi = apiHost ? normalizeCapgoApiHost(apiHost) : localConfig.hostApi
   const resolvedFiles = filesHost
@@ -1139,8 +1267,9 @@ export async function invokeCapgoCliApi<T = any>(
   options: CapgoCliInvokeOptions,
 ): Promise<{ data: T | null, error: Error | null }> {
   const method = (options.method ?? 'POST').toUpperCase()
-  const hosts = await resolveCapgoApiHosts(options.apiHost)
-  const base = options.useFilesHost ? hosts.filesHost : hosts.apiHost
+  const base = options.apiHost && !options.useFilesHost
+    ? normalizeCapgoApiHost(options.apiHost)
+    : (await resolveCapgoApiHosts(options.apiHost))[options.useFilesHost ? 'filesHost' : 'apiHost']
   const url = `${trimTrailingSlashes(base)}/${path.replace(/^\//, '')}`
   const doFetch = options.instrument !== false && isApiInstrumentationEnabled() ? createTimedFetch(path.replace(/^\//, '')) : fetch
   try {
@@ -1185,7 +1314,9 @@ export async function resolveCapgoPublicApiHost(
   options?: { apiHost?: string },
   silent = true,
 ): Promise<string> {
-  return (await resolveCapgoApiHosts(options?.apiHost, silent)).apiHost
+  if (options?.apiHost)
+    return normalizeCapgoApiHost(options.apiHost)
+  return (await resolveCapgoApiHosts(undefined, silent)).apiHost
 }
 
 /**
@@ -1198,10 +1329,12 @@ export interface CapgoClient extends CapgoApiHosts {
 
 export async function createCapgoClient(apikey: string, apiHost?: string, silent = false, signal?: AbortSignal, filesHost?: string): Promise<CapgoClient> {
   const key = validateCliRequestHeaderValue('capgkey', apikey)
-  const connect = async (): Promise<CapgoClient> => {
+  const connect = async (explicitHosts?: { apiHost: string, filesHost?: string }): Promise<CapgoClient> => {
     // Enforces the API-published minimum CLI version before any command runs.
-    await getRemoteConfig(silent, signal, key)
-    const hosts = await resolveCapgoApiHosts(undefined, silent)
+    const remoteConfig = await getRemoteConfig(silent, signal, key, explicitHosts)
+    const hosts = explicitHosts
+      ? { apiHost: remoteConfig.hostApi, filesHost: remoteConfig.hostFilesApi }
+      : await resolveCapgoApiHosts(undefined, silent)
     if (apiHost && !silent)
       log.info(`Using custom Capgo API ${hosts.apiHost}`)
     return { apikey: key, ...hosts }
@@ -1211,10 +1344,11 @@ export async function createCapgoClient(apikey: string, apiHost?: string, silent
   // The client keeps its own hosts; nothing process-wide changes.
   const current = currentHostOverride()
   const api = apiHost ? normalizeCapgoApiHost(apiHost) : current.apiHost
+  const resolvedFilesHost = filesHost ?? (api === current.apiHost ? current.filesHost : undefined)
   return withCapgoHosts({
     apiHost: api,
-    filesHost: filesHost ?? (api === current.apiHost ? current.filesHost : undefined),
-  }, connect)
+    filesHost: resolvedFilesHost,
+  }, () => connect(api ? { apiHost: api, filesHost: resolvedFilesHost } : undefined))
 }
 
 export async function fetchCliMembers2faStatus(
@@ -1731,36 +1865,13 @@ export async function zipFile(filePath: string): Promise<Buffer> {
   }
 }
 
-export function zipFileUnix(filePath: string) {
-  const zip = new AdmZip()
-  zip.addLocalFolder(filePath)
-  return zip.toBuffer()
+export async function zipFileUnix(filePath: string): Promise<Buffer> {
+  return zipFolderParallel(filePath)
 }
 
 export async function zipFileWindows(filePath: string): Promise<Buffer> {
   log.info('Zipping file windows mode')
-  const zip = new AdmZip()
-
-  const addToZip = (folderPath: string, zipPath: string) => {
-    const items = readdirSync(folderPath)
-
-    for (const item of items) {
-      const itemPath = join(folderPath, item)
-      const stats = statSync(itemPath)
-
-      if (stats.isFile()) {
-        const fileContent = readFileSync(itemPath)
-        zip.addFile(join(zipPath, item).split(sep).join('/'), fileContent)
-      }
-      else if (stats.isDirectory()) {
-        addToZip(itemPath, join(zipPath, item))
-      }
-    }
-  }
-
-  addToZip(filePath, '')
-
-  return zip.toBuffer()
+  return zipFolderParallel(filePath)
 }
 
 export function appAddHintMessage(appId: string): string {
@@ -1834,16 +1945,7 @@ export async function uploadTUS(apikey: string, data: Buffer, orgId: string, app
         spinner.message(`Uploaded ${percentage}%`)
       },
       // Callback for once the upload is completed
-      async onSuccess() {
-        await sendEvent(apikey, {
-          channel: 'app',
-          event: 'App TUS done',
-          org_id: orgId,
-          tracking_version: 2,
-          tags: {
-            'app-id': appId,
-          },
-        }).catch()
+      onSuccess() {
         resolve(true)
       },
     })
@@ -2628,10 +2730,12 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
       // Calculate platform checksums for native packages
       let ios_checksum: string | undefined
       let android_checksum: string | undefined
+      let native_fingerprint: string | undefined
       if (hasNativeFiles && foundDependencyPath) {
         const checksums = await calculatePlatformChecksums(foundDependencyPath)
         ios_checksum = checksums.ios_checksum
         android_checksum = checksums.android_checksum
+        native_fingerprint = calculateNativeFingerprint(foundDependencyPath)
       }
 
       return {
@@ -2641,6 +2745,7 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
         native: hasNativeFiles,
         ios_checksum,
         android_checksum,
+        native_fingerprint,
       }
     }))
 
@@ -2650,7 +2755,7 @@ export async function getLocalDependencies(packageJsonPath: string | undefined, 
     throw new Error('Missing dependencies or invalid dependencies')
   }
 
-  return dependenciesObject as { name: string, version: string, requested_version?: string, native: boolean, ios_checksum?: string, android_checksum?: string }[]
+  return dependenciesObject as { name: string, version: string, requested_version?: string, native: boolean, ios_checksum?: string, android_checksum?: string, native_fingerprint?: string }[]
 }
 
 export async function getRemoteDependencies(
@@ -2758,6 +2863,18 @@ export function getCompatibilityDetails(pkg: Compatibility): CompatibilityDetail
       compatible: false,
       reasons,
       message: `New native plugin added (requires app store update)`,
+    }
+  }
+
+  // Same native code under another version (docs or web code release): the installed
+  // binary already has everything this package needs.
+  if (hasSameNativeCode(pkg.localNativeFingerprint, pkg.remoteNativeFingerprint)) {
+    return {
+      compatible: true,
+      reasons: [],
+      message: pkg.localVersion === pkg.remoteVersion
+        ? 'Compatible'
+        : `version changed: ${pkg.remoteVersion} → ${pkg.localVersion}, same native code`,
     }
   }
 
@@ -2886,6 +3003,8 @@ export async function checkCompatibilityCloud(
           remoteIosChecksum: remotePackage.ios_checksum,
           localAndroidChecksum: local.android_checksum,
           remoteAndroidChecksum: remotePackage.android_checksum,
+          localNativeFingerprint: local.native_fingerprint,
+          remoteNativeFingerprint: remotePackage.native_fingerprint,
         }
       }
 
@@ -2896,6 +3015,7 @@ export async function checkCompatibilityCloud(
         remoteVersion: undefined,
         localIosChecksum: local.ios_checksum,
         localAndroidChecksum: local.android_checksum,
+        localNativeFingerprint: local.native_fingerprint,
       }
     })
 
@@ -2910,6 +3030,7 @@ export async function checkCompatibilityCloud(
       remoteRequestedVersion: pkg.requested_version,
       remoteIosChecksum: pkg.ios_checksum,
       remoteAndroidChecksum: pkg.android_checksum,
+      remoteNativeFingerprint: pkg.native_fingerprint,
     }))
 
   finalDependencies.push(...removeNotInLocal)
@@ -2943,6 +3064,8 @@ export async function checkCompatibilityNativePackages(
           remoteIosChecksum: remotePackage.ios_checksum,
           localAndroidChecksum: local.android_checksum,
           remoteAndroidChecksum: remotePackage.android_checksum,
+          localNativeFingerprint: local.native_fingerprint,
+          remoteNativeFingerprint: remotePackage.native_fingerprint,
         }
       }
 
@@ -2953,6 +3076,7 @@ export async function checkCompatibilityNativePackages(
         remoteVersion: undefined,
         localIosChecksum: local.ios_checksum,
         localAndroidChecksum: local.android_checksum,
+        localNativeFingerprint: local.native_fingerprint,
       }
     })
 
@@ -2967,6 +3091,7 @@ export async function checkCompatibilityNativePackages(
       remoteRequestedVersion: pkg.requested_version,
       remoteIosChecksum: pkg.ios_checksum,
       remoteAndroidChecksum: pkg.android_checksum,
+      remoteNativeFingerprint: pkg.native_fingerprint,
     }))
 
   finalDependencies.push(...removeNotInLocal)

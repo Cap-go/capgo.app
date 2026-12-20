@@ -2,10 +2,9 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import IconLoader from '~icons/lucide/loader-2'
-import IconTriangleAlert from '~icons/lucide/triangle-alert'
 import { authGhostButtonClass, authSecondaryButtonClass } from '~/components/auth/pageStyles'
-import { defaultApiHost } from '~/services/console'
+import IconTriangleAlert from '~/icons/alert-triangle.svg?component'
+import { getConsoleApiHost } from '~/services/console'
 import { resolveConsoleApiBase } from '~/services/consoleAuth'
 import { replaceDocument } from '~/services/documentNavigation'
 import { openSupport } from '~/services/support'
@@ -22,7 +21,7 @@ onMounted(() => {
     const confirmationUrl = resolveConfirmationUrl(route.query, {
       allowedHosts: allowedConfirmationHosts,
       allowLocalDev: import.meta.env.DEV,
-      apiHost: resolveConsoleApiBase(defaultApiHost),
+      apiHost: resolveConsoleApiBase(getConsoleApiHost()),
     })
     if (!confirmationUrl) {
       isRedirecting.value = false
@@ -47,7 +46,8 @@ onMounted(() => {
   >
     <div class="space-y-5 text-center">
       <div class="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl border border-slate-200/80 bg-slate-50/85 shadow-[0_20px_40px_-32px_rgba(15,23,42,0.45)] dark:border-slate-700/80 dark:bg-slate-900/80">
-        <component :is="isRedirecting ? IconLoader : IconTriangleAlert" class="h-8 w-8" :class="isRedirecting ? 'animate-spin text-[var(--color-azure-500)]' : 'text-red-500 dark:text-red-300'" />
+        <Spinner v-if="isRedirecting" inline class="h-8 w-8 text-[var(--color-azure-500)]" />
+        <IconTriangleAlert v-else class="h-8 w-8 text-red-500 dark:text-red-300" />
       </div>
 
       <div v-if="isRedirecting" class="space-y-3">

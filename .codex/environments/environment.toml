@@ -6,7 +6,7 @@ name = "capgo"
 script = "bun i"
 
 [cleanup]
-script = "bun run supabase:cleanup"
+script = "bun run db:down"
 
 [[actions]]
 name = "Run prod"
@@ -21,12 +21,9 @@ command = "bun run test:all"
 [[actions]]
 name = "Test SQL"
 icon = "tool"
-command = "bunx supabase db test"
+command = "bun run db:test"
 
 [[actions]]
 name = "Init backend"
 icon = "run"
-command = '''
-bunx supabase stop && bunx supabase start
-bunx supabase db reset
-'''
+command = "bun run reset"

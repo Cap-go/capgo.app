@@ -1,17 +1,64 @@
 import type { PluginStateAppDoc, PluginStateChannelRow, PluginStateManifestDoc } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
 import { getManifestDownloadSize } from '../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts'
 import { getAppVersionsByAppIdPg } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { abandonPluginStateRequest, createPluginStateDatabase, PluginStateMiss, PluginStateSession, shouldUsePluginState, startPluginStateRequest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { abandonPluginStateRequest, createPluginStateDatabase, PluginStateMiss, PluginStateSession, resetPluginStateMemory, shouldUsePluginState, startPluginStateRequest, syncPrewarmedAppToRegionDo } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
 import { evalAppVersion, evalChannelById, evalChannelDevice, evalCompatibleChannels, evalDefaultChannel, evalManifestSizeLookup, evalManifestVersionSizes, evalPlanValid } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateEval.ts'
-import { pluginStateAppKey, pluginStateDeviceKey, pluginStateDeviceKeyPrefix, pluginStateManifestKey, pluginStateVersionKey, pluginStateVersionKeyPrefix } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { pluginStateAppKey, pluginStateDeviceKey, pluginStateDeviceKeyPrefix, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey, pluginStateVersionKeyPrefix } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { PLUGIN_STATE_REGION_DO_TTL_MS } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import { putCachedPointer } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
 import { parsePluginStateShareBps, pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import { parsePluginStateApp, parsePluginStateManifest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateValidation.ts'
+import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts', () => ({
-  readPublishedPluginState: async (_context: unknown, store: { get: (key: string, options: object) => unknown }, key: string) => ({ value: await store.get(key, { type: 'json', cacheTtl: 30 }), revision: null }),
-}))
+const publishedGenerationState = {
+  current: null as string | null,
+  onReadGeneration: null as (() => string | null) | null,
+}
+
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts')>()
+  return {
+    ...actual,
+    // Pointer re-check after a cache write: controlled per-test via publishedGenerationState.
+    readPublishedGeneration: async () => (
+      publishedGenerationState.onReadGeneration
+        ? publishedGenerationState.onReadGeneration()
+        : publishedGenerationState.current
+    ),
+    readPublishedPluginState: async (
+      context: any,
+      store: { get: (key: string, options: object) => unknown },
+      key: string,
+      _onLate?: unknown,
+      options?: {
+        cacheTags?: readonly string[]
+        onPointer?: (info: { source: 'cache' | 'r2', pointer: { f: 1, generation: string, kvKey: string } | null }) => void
+        readRegionalCache?: (pointer: { f: 1, generation: string, kvKey: string }) => Promise<{ hit: true, value: unknown } | { hit: false }>
+      },
+    ) => {
+      const generation = publishedGenerationState.current
+      if (generation !== null) {
+        const kvKey = await pluginStateImmutableKey(key, generation)
+        const pointer = { f: 1 as const, generation, kvKey }
+        const tags = options?.cacheTags?.length ? options.cacheTags : undefined
+        const cached = tags ? await actual.matchCachedPointer(new CacheHelper(context), key, tags) : { hit: false as const }
+        options?.onPointer?.({ source: cached.hit ? 'cache' : 'r2', pointer })
+        if (options?.readRegionalCache) {
+          const regional = await options.readRegionalCache(pointer).catch(() => ({ hit: false as const }))
+          if (regional.hit)
+            return { value: regional.value, revision: generation }
+        }
+      }
+      return {
+        value: await store.get(key, { type: 'json', cacheTtl: 30 }),
+        revision: generation,
+      }
+    },
+  }
+})
 
 const APP_ID = 'com.example.pluginstate'
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
@@ -65,6 +112,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  publishedGenerationState.current = null
+  publishedGenerationState.onReadGeneration = null
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 })
@@ -180,6 +229,26 @@ describe('plugin state storage and selection boundaries', () => {
     expect((await app.request('/', undefined, { PLUGIN_STATE: { get: (key: string) => key === appKey ? appDoc() : null } })).status).toBe(200)
   })
 
+  it('lists inline overridden devices for snippet fills, never per-device ones', async () => {
+    const appKey = await pluginStateAppKey(APP_ID)
+    const inline = { 'device-a': 1, 'device-b': 1 }
+    for (const [overrides, limit, expected] of [
+      [inline, 64, ['device-a', 'device-b']],
+      [inline, 1, null],
+      [{}, 64, []],
+      [null, 64, null],
+    ] as const) {
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device')
+        expect(await session?.overriddenDeviceIds(limit)).toEqual(expected)
+        return c.json({ done: true })
+      })
+      const response = await app.request('/', undefined, { PLUGIN_STATE: { get: (key: string) => key === appKey ? { ...appDoc(), overrides } : null } })
+      expect(response.status).toBe(200)
+    }
+  })
+
   it('distinguishes an unsynced device override from an explicit no-override tombstone', async () => {
     const appKey = await pluginStateAppKey(APP_ID)
     for (const known of [false, true]) {
@@ -247,12 +316,17 @@ describe('plugin state storage and selection boundaries', () => {
 describe('plugin state query parity', () => {
   it('keeps subscription limits, null flags, credits and UTC trial boundaries', () => {
     const plan = { has_credits: false, customer_id: 'example-customer', stripe: { status: 'succeeded', trial_at: null, trial_date: null, mau_exceeded: false, bandwidth_exceeded: false, storage_exceeded: true } }
-    expect(evalPlanValid(plan, ['mau', 'bandwidth'], NOW)).toBe(true)
+    expect(evalPlanValid(plan, ['mau'], NOW)).toBe(true)
+    // Bandwidth is unlimited: a stale bandwidth_exceeded flag never blocks.
+    expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, bandwidth_exceeded: true } }, ['mau'], NOW)).toBe(true)
     expect(evalPlanValid(plan, ['storage'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, mau_exceeded: null } }, ['mau'], NOW)).toBe(false)
     expect(evalPlanValid({ ...plan, has_credits: true }, ['storage'], NOW)).toBe(true)
-    expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, trial_date: '2026-11-07' } }, ['storage'], NOW)).toBe(true)
-    expect(evalPlanValid({ ...plan, stripe: { ...plan.stripe, trial_date: '2026-11-06' } }, ['storage'], NOW)).toBe(false)
+    const trial = { ...plan, stripe: { ...plan.stripe, status: null, trial_date: '2026-11-07' } }
+    expect(evalPlanValid(trial, ['mau'], NOW)).toBe(true)
+    // A trial is limited to its plan: an exceeded flag blocks it like a subscription.
+    expect(evalPlanValid(trial, ['storage'], NOW)).toBe(false)
+    expect(evalPlanValid({ ...trial, stripe: { ...trial.stripe, trial_date: '2026-11-06' } }, ['mau'], NOW)).toBe(false)
   })
 
   it('preserves built-in left joins and rejects deleted channel bundle joins', () => {
@@ -415,10 +489,10 @@ describe('state read failures and boundaries', () => {
       const session = await startPluginStateRequest(c, APP_ID, 'device')
       if (!session)
         throw new Error('Expected state session')
-      const { drizzle, lazy } = createPluginStateDatabase(c, session)
+      const { pgSession, lazy } = createPluginStateDatabase(c, session)
       // This helper deliberately has no state implementation. Its legacy
       // catch must not turn a prohibited connection into an empty success.
-      await expect(getAppVersionsByAppIdPg(c, APP_ID, '1.0.0', drizzle, ['mau'])).rejects.toMatchObject({ cause: expect.any(PluginStateMiss) })
+      await expect(getAppVersionsByAppIdPg(c, APP_ID, '1.0.0', pgSession, ['mau'])).rejects.toBeInstanceOf(PluginStateMiss)
       expect(lazy.isConnected()).toBe(false)
       await lazy.close()
       return c.json({ done: true })
@@ -432,5 +506,322 @@ describe('state read failures and boundaries', () => {
     const keys = await Promise.all([pluginStateAppKey(long), pluginStateDeviceKey(APP_ID, long), pluginStateVersionKey(APP_ID, long)])
     expect(keys.every(key => new TextEncoder().encode(key).length <= 512)).toBe(true)
     expect(new Set(keys).size).toBe(3)
+  })
+})
+
+describe('regional DO integration in pluginState', () => {
+  function createStubCaches() {
+    const entries = new Map<string, Response>()
+    const cache = {
+      match: vi.fn(async (request: Request) => entries.get(request.url)?.clone()),
+      put: vi.fn(async (request: Request, response: Response) => { entries.set(request.url, response.clone()) }),
+      delete: vi.fn(async (request: Request) => entries.delete(request.url)),
+    }
+    vi.stubGlobal('caches', { open: async () => cache })
+    return { entries, cache }
+  }
+
+  async function seedPointerCache(kvKey: string, generation: string | null) {
+    const helper = new CacheHelper({
+      req: { url: 'https://plugin.eu.capgo.app/' },
+      env: { ENV_NAME: 'capgo_plugin-eu-prod' },
+    } as any)
+    await putCachedPointer(
+      helper,
+      kvKey,
+      [pluginStateAppCacheTag(APP_ID)],
+      generation === null
+        ? null
+        : { f: 1, generation, kvKey: await pluginStateImmutableKey(kvKey, generation) },
+    )
+  }
+
+  it('reads from the regional DO after pointer verification (cold R2 pointer miss and warm pointer hit), caps warmed TTL, and skips KV', async () => {
+    for (const seedPointer of [false, true] as const) {
+      resetPluginStateMemory()
+      const { entries } = createStubCaches()
+      const appKey = await pluginStateAppKey(APP_ID)
+      publishedGenerationState.current = '42'
+      if (seedPointer)
+        await seedPointerCache(appKey, '42')
+
+      const doStore = new Map<string, { revision: string | null, body: string, updatedAt: number }>()
+      const almostExpiredUpdatedAt = Date.now() - (PLUGIN_STATE_REGION_DO_TTL_MS - 120_000)
+      doStore.set(appKey, { revision: '42', body: JSON.stringify({ v: appDoc() }), updatedAt: almostExpiredUpdatedAt })
+
+      const doPaths: string[] = []
+      const doStubFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input))
+        doPaths.push(url.pathname)
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string, docs?: Array<{ cacheKey: string, revision: string | null, body: string }> }
+        if (url.pathname === '/get') {
+          const hit = payload.cacheKey ? doStore.get(payload.cacheKey) : undefined
+          return Response.json(hit ? { hit: true, doc: { cacheKey: payload.cacheKey, revision: hit.revision, body: hit.body, updatedAt: hit.updatedAt } } : { hit: false, doc: null })
+        }
+        if (url.pathname === '/put') {
+          for (const doc of payload.docs ?? [])
+            doStore.set(doc.cacheKey, { revision: doc.revision, body: doc.body, updatedAt: Date.now() })
+          return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
+        }
+        return Response.json({ deleted: 0 })
+      })
+      const ns = { idFromName: (name: string) => name, get: () => ({ fetch: doStubFetch }) }
+      const kvGet = vi.fn(() => { throw new Error('KV should not be called on DO hit') })
+
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+        return c.json({ served: Boolean(session), appId: session?.appId ?? null })
+      })
+      const res = await app.request('https://plugin.eu.capgo.app/', undefined, {
+        ENV_NAME: 'capgo_plugin-eu-prod',
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_REGION_DO: ns,
+      })
+      expect(await res.json()).toEqual({ served: true, appId: APP_ID })
+      expect(kvGet).not.toHaveBeenCalled()
+      expect(doPaths).toEqual(['/get'])
+      const warmedEntry = [...entries.entries()].find(([url]) => url.includes('/.plugin-state-app-v2'))?.[1]
+      expect(warmedEntry).toBeTruthy()
+      const sMaxAgeMatch = warmedEntry?.headers.get('Cache-Control')?.match(/s-maxage=(\d+)/)
+      expect(sMaxAgeMatch).not.toBeNull()
+      expect(Number(sMaxAgeMatch?.[1])).toBeGreaterThan(0)
+      expect(Number(sMaxAgeMatch?.[1])).toBeLessThanOrEqual(120)
+    }
+  })
+
+  it('deletes stale DO entries on pointer generation mismatch and backfills current revision from KV', async () => {
+    resetPluginStateMemory()
+    createStubCaches()
+    const appKey = await pluginStateAppKey(APP_ID)
+    const doCalls: string[] = []
+    const doDeletes: string[][] = []
+    const doPuts: Array<{ cacheKey: string, revision: string | null }> = []
+    const ns = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input))
+          doCalls.push(url.pathname)
+          const payload = JSON.parse(String(init?.body ?? '{}')) as { cacheKey?: string, cacheKeys?: string[], docs?: Array<{ cacheKey: string, revision: string | null }> }
+          if (url.pathname === '/get')
+            return Response.json({ hit: true, doc: { cacheKey: payload.cacheKey, revision: '42', body: JSON.stringify({ v: appDoc() }), updatedAt: Date.now() } })
+          if (url.pathname === '/delete') {
+            doDeletes.push(payload.cacheKeys ?? [])
+            return Response.json({ deleted: payload.cacheKeys?.length ?? 0 })
+          }
+          doPuts.push(...(payload.docs ?? []))
+          return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
+        },
+      }),
+    }
+    const kvGet = vi.fn(() => appDoc())
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+      return c.json({ served: Boolean(session) })
+    })
+
+    // Cold pointer ('50') vs stale DO revision ('42'): deletes stale DO entry, reads KV, and backfills DO '50'.
+    publishedGenerationState.current = '50'
+    const staleRes = await app.request('https://plugin.eu.capgo.app/', undefined, {
+      ENV_NAME: 'capgo_plugin-eu-prod',
+      PLUGIN_STATE: { get: kvGet },
+      PLUGIN_STATE_REGION_DO: ns,
+    })
+    expect(await staleRes.json()).toEqual({ served: true })
+    expect(doCalls).toContain('/get')
+    expect(doDeletes).toContainEqual([appKey])
+    expect(kvGet).toHaveBeenCalledTimes(1)
+    expect(doPuts).toContainEqual(expect.objectContaining({ cacheKey: appKey, revision: '50' }))
+  })
+
+  it('evicts DO when reconcileDocument sees superseded generation and skips DO put when cache write fails', async () => {
+    resetPluginStateMemory()
+    createStubCaches()
+    const appKey = await pluginStateAppKey(APP_ID)
+    const doPaths: string[] = []
+    const ns = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (input: RequestInfo | URL) => {
+          const path = new URL(String(input)).pathname
+          doPaths.push(path)
+          if (path === '/get')
+            return Response.json({ hit: false, doc: null })
+          if (path === '/delete')
+            return Response.json({ deleted: 1 })
+          return Response.json({ stored: 1, skippedStale: 0, skippedOversize: 0 })
+        },
+      }),
+    }
+    const kvGet = vi.fn(() => appDoc())
+    const app = new Hono()
+    app.get('/', async (c) => {
+      const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+      return c.json({ served: Boolean(session) })
+    })
+
+    // Read generation '42', then reconcile sees newer '99' -> superseded -> deletes DO instead of putting.
+    publishedGenerationState.current = '42'
+    publishedGenerationState.onReadGeneration = () => '99'
+    const supRes = await app.request('https://plugin.eu.capgo.app/', undefined, {
+      ENV_NAME: 'capgo_plugin-eu-prod',
+      PLUGIN_STATE: { get: kvGet },
+      PLUGIN_STATE_REGION_DO: ns,
+    })
+    expect(await supRes.json()).toEqual({ served: true })
+    expect(doPaths).toContain('/delete')
+    expect(doPaths).not.toContain('/put')
+
+    // Local cache put throws -> (!docStored && !pointerStored) returns 'not_cached' without putting to DO.
+    resetPluginStateMemory()
+    const { cache } = createStubCaches()
+    cache.put.mockImplementation(async () => { throw new Error('cache write disabled') })
+    doPaths.length = 0
+    publishedGenerationState.current = '42'
+    publishedGenerationState.onReadGeneration = null
+    const noCacheRes = await app.request('https://plugin.eu.capgo.app/', undefined, {
+      ENV_NAME: 'capgo_plugin-eu-prod',
+      PLUGIN_STATE: { get: kvGet },
+      PLUGIN_STATE_REGION_DO: ns,
+    })
+    expect(await noCacheRes.json()).toEqual({ served: true })
+    expect(doPaths).not.toContain('/put')
+    expect(appKey).toBeTruthy()
+  })
+
+  it('syncs prewarmed app state to DO without a cached pointer and skips when a newer pointer is already live', async () => {
+    resetPluginStateMemory()
+    const { cache } = createStubCaches()
+    const appKey = await pluginStateAppKey(APP_ID)
+    const calls: Array<{ path: string, body: unknown }> = []
+    const ns = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const path = new URL(String(input)).pathname
+          const body = JSON.parse(String(init?.body ?? '{}'))
+          calls.push({ path, body })
+          if (path === '/delete_app')
+            return Response.json({ deleted: 2 })
+          return Response.json({ stored: 1, skippedStale: 0, skippedOversize: 0 })
+        },
+      }),
+    }
+
+    const helper = new CacheHelper({
+      req: { url: 'https://plugin.eu.capgo.app/' },
+      env: { ENV_NAME: 'capgo_plugin-eu-prod' },
+    } as any)
+    await helper.putSerializedJson(
+      helper.buildRequest('/.plugin-state-app-v2', { app_id: APP_ID }),
+      JSON.stringify({ v: appDoc() }),
+      3600,
+      { tags: [pluginStateAppCacheTag(APP_ID)], headers: { 'X-Plugin-State-Revision': '50' } },
+    )
+    expect(cache.put).toHaveBeenCalled()
+
+    const c = {
+      req: { url: 'https://plugin.eu.capgo.app/plugin_state/prewarm' },
+      env: { ENV_NAME: 'capgo_plugin-eu-prod', PLUGIN_STATE_REGION_DO: ns },
+    } as any
+    await syncPrewarmedAppToRegionDo(c, APP_ID, '50')
+    expect(calls.map(entry => entry.path)).toEqual(['/delete_app', '/put'])
+    expect(calls[1]!.body).toMatchObject({
+      docs: [{ appId: APP_ID, cacheKey: appKey, revision: '50' }],
+    })
+
+    // Newer pointer already live ('60') -> skip prewarm DO sync completely.
+    calls.length = 0
+    await seedPointerCache(appKey, '60')
+    await syncPrewarmedAppToRegionDo(c, APP_ID, '50')
+    expect(calls).toEqual([])
+  })
+
+  it('fails open to R2/KV when regional DO misses, errors, or times out, and backfills DO', async () => {
+    for (const mode of ['miss', 'error', 'timeout'] as const) {
+      resetPluginStateMemory()
+      createStubCaches()
+      const appKey = await pluginStateAppKey(APP_ID)
+      await seedPointerCache(appKey, '42')
+      publishedGenerationState.current = '42'
+
+      const doPuts: Array<{ cacheKey: string, revision: string | null, body: string }> = []
+      const ns = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input))
+            if (url.pathname === '/get') {
+              if (mode === 'error')
+                throw new Error('DO down')
+              if (mode === 'timeout') {
+                return await new Promise<Response>((_resolve, reject) => {
+                  init?.signal?.addEventListener('abort', () => reject(new Error('timeout')))
+                })
+              }
+              return Response.json({ hit: false, doc: null })
+            }
+            if (url.pathname === '/put') {
+              const payload = JSON.parse(String(init?.body ?? '{}')) as { docs?: Array<{ cacheKey: string, revision: string | null, body: string }> }
+              doPuts.push(...(payload.docs ?? []))
+              return Response.json({ stored: payload.docs?.length ?? 0, skippedStale: 0, skippedOversize: 0 })
+            }
+            return Response.json({ deleted: 0 })
+          },
+        }),
+      }
+      const kvGet = vi.fn(() => appDoc())
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+        return c.json({ served: Boolean(session) })
+      })
+      const res = await app.request('https://plugin.eu.capgo.app/', undefined, {
+        ENV_NAME: 'capgo_plugin-eu-prod',
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_REGION_DO: ns,
+      })
+      expect(await res.json(), mode).toEqual({ served: true })
+      expect(kvGet).toHaveBeenCalledTimes(1)
+      expect(doPuts.length, mode).toBeGreaterThanOrEqual(1)
+      expect(doPuts[0]!.cacheKey).toBe(appKey)
+    }
+  })
+
+  it('bypasses regional DO reads and writes when PLUGIN_STATE_REGION_DO_ENABLED or PLUGIN_STATE_REGION_DO is off', async () => {
+    for (const [envProp, stubKey] of [
+      [{ PLUGIN_STATE_REGION_DO_ENABLED: 'off' }, null],
+      [{}, 'PLUGIN_STATE_REGION_DO'],
+      [{ PLUGIN_STATE_REGION_DO: 'off' }, null],
+    ] as const) {
+      resetPluginStateMemory()
+      if (stubKey)
+        vi.stubEnv(stubKey, 'off')
+      createStubCaches()
+
+      const doStubFetch = vi.fn()
+      const ns = { idFromName: (name: string) => name, get: () => ({ fetch: doStubFetch }) }
+      const kvGet = vi.fn(() => appDoc())
+      const app = new Hono()
+      app.get('/', async (c) => {
+        const session = await startPluginStateRequest(c, APP_ID, 'device-1')
+        return c.json({ served: Boolean(session) })
+      })
+      const res = await app.request('https://plugin.eu.capgo.app/', undefined, {
+        PLUGIN_STATE: { get: kvGet },
+        PLUGIN_STATE_REGION_DO: ns,
+        ...envProp,
+      })
+      expect(await res.json()).toEqual({ served: true })
+      expect(doStubFetch).not.toHaveBeenCalled()
+      expect(kvGet).toHaveBeenCalledTimes(1)
+      if (stubKey)
+        vi.unstubAllEnvs()
+      vi.stubEnv('PLUGIN_STATE_KV', 'on')
+      vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
+      vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
+    }
   })
 })

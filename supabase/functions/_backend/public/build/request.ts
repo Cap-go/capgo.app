@@ -8,10 +8,13 @@ import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { getPublicApiUrl } from '../../utils/publicApiUrl.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { sendEventToTracking } from '../../utils/tracking.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
+import { checkOrgBuildTimeActionAllowed, insertBuildRequest } from '../queries.generated.ts'
 import { assertNativeBuildConcurrencyAvailable, getPlansUpgradeUrl } from './concurrency.ts'
 import { loadStoredBuildCredentials } from './credentials.ts'
 import { resolveOrgNativeBuildQueuePriority } from './queue_priority.ts'
@@ -40,6 +43,11 @@ export interface RequestBuildBody {
   use_stored_credentials?: boolean
   /** With use_stored_credentials: false drops PLAY_CONFIG_JSON (CLI --no-playstore-upload). */
   playstore_upload?: boolean
+  /**
+   * With use_stored_credentials: values merged UNDER the stored set (CLI local saved file),
+   * so they only fill keys Capgo does not store. Ignored otherwise.
+   */
+  fallback_credentials?: Record<string, string>
 }
 
 type IosDependencyManager = 'cocoapods' | 'spm'
@@ -86,11 +94,19 @@ interface ValidBuildRequestBody {
   ios_dependency_manager: IosDependencyManager | null
   use_stored_credentials: boolean
   playstore_upload?: boolean
+  fallback_credentials: Record<string, string>
 }
 
 function throwBuilderUnavailable(message: string, moreInfo: Record<string, unknown> = {}, cause?: unknown): never {
   throw quickError(503, 'service_unavailable', message, moreInfo, cause, { alert: false })
 }
+
+/**
+ * cliVersion sent when build_options has none. The builder requires it (a minimum-version gate on
+ * the archive format) and only the CLI's own `build request` sets it; archives uploaded through the
+ * hosted MCP or the API come from `build zip`, which first shipped in @capgo/cli 8.97.3.
+ */
+export const BUILD_ZIP_MIN_CLI_VERSION = '8.97.3'
 
 /**
  * Construct the JSON body forwarded to the builder's POST /jobs endpoint.
@@ -110,6 +126,8 @@ export function buildBuilderPayload(input: {
 }) {
   const buildOptions = { ...input.buildOptions }
   delete buildOptions.timeoutSeconds
+  if (typeof buildOptions.cliVersion !== 'string' || !buildOptions.cliVersion.trim())
+    buildOptions.cliVersion = BUILD_ZIP_MIN_CLI_VERSION
 
   const trimmedCacheKey = input.cacheKey?.trim()
 
@@ -138,7 +156,7 @@ export function buildBuilderPayload(input: {
 }
 
 /** Exported for unit tests — follows bundleUsageTestUtils pattern. */
-export const builderPayloadTestUtils = { buildBuilderPayload, normalizeIosDependencyManager, parseMachineVersionUnavailable }
+export const builderPayloadTestUtils = { buildBuilderPayload, normalizeIosDependencyManager, parseBuilderRejection, parseMachineVersionUnavailable }
 
 function hasLegacyCredentials(body: RequestBuildBody): boolean {
   const credentials = Reflect.get(body, 'credentials')
@@ -158,6 +176,7 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
     ios_dependency_manager,
     use_stored_credentials,
     playstore_upload,
+    fallback_credentials,
   } = body
 
   cloudlog({
@@ -233,6 +252,8 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
       throw simpleError('invalid_parameter', 'build_options must be an object')
     if (!build_credentials || typeof build_credentials !== 'object' || Array.isArray(build_credentials))
       throw simpleError('invalid_parameter', 'build_credentials must be an object')
+    if (fallback_credentials !== undefined && (!fallback_credentials || typeof fallback_credentials !== 'object' || Array.isArray(fallback_credentials)))
+      throw simpleError('invalid_parameter', 'fallback_credentials must be an object')
   }
 
   return {
@@ -247,11 +268,13 @@ function validateBuildRequestBody(c: Context, body: RequestBuildBody, userId: st
     ios_dependency_manager: normalizeIosDependencyManager(platform, ios_dependency_manager),
     use_stored_credentials: use_stored_credentials === true,
     playstore_upload,
+    fallback_credentials: use_stored_credentials === true ? (fallback_credentials ?? {}) : {},
   }
 }
 
 /**
- * use_stored_credentials: stored (lowest) < request build_credentials < request build_options,
+ * use_stored_credentials: request fallback_credentials (lowest) < stored < request build_credentials
+ * < request build_options,
  * validated with the CLI matrix. Only called on the opt-in path so published CLIs are unaffected.
  */
 async function resolveStoredBuildCredentials(c: Context, input: {
@@ -259,11 +282,12 @@ async function resolveStoredBuildCredentials(c: Context, input: {
   platform: BuildPlatform
   buildOptions: Record<string, unknown>
   buildCredentials: Record<string, string>
+  fallbackCredentials: Record<string, string>
   playstoreUpload?: boolean
 }): Promise<{ buildOptions: Record<string, unknown>, buildCredentials: Record<string, string> }> {
   const stored = await loadStoredBuildCredentials(c, input.appId, input.platform)
   if (!stored) {
-    throw quickError(400, 'build_credentials_not_found', `No stored ${input.platform} build credentials for this app. Save them first: npx @capgo/cli@latest build credentials push --platform ${input.platform}`, {
+    throw quickError(400, 'build_credentials_not_found', `No stored ${input.platform} build credentials for this app. Save them first: npx @capgo/cli@latest build credentials push --platform ${input.platform}. If a build request in the last minute already got this error before you saved them, retry in a minute.`, {
       app_id: input.appId,
       platform: input.platform,
     }, undefined, { alert: false })
@@ -272,6 +296,7 @@ async function resolveStoredBuildCredentials(c: Context, input: {
     const result = mergeStoredCredentialsForBuild({
       platform: input.platform,
       stored,
+      fallbackCredentials: parseCredentialRecord(input.fallbackCredentials, 'fallback_credentials'),
       requestCredentials: parseCredentialRecord(input.buildCredentials, 'build_credentials'),
       requestBuildOptions: input.buildOptions,
       playstoreUpload: input.playstoreUpload,
@@ -283,6 +308,7 @@ async function resolveStoredBuildCredentials(c: Context, input: {
       platform: input.platform,
       stored_key_count: Object.keys(stored).length,
       request_key_count: Object.keys(input.buildCredentials).length,
+      fallback_key_count: Object.keys(input.fallbackCredentials).length,
     })
     return result
   }
@@ -312,11 +338,7 @@ export async function getBuildOwnerOrg(c: Context, principal: RlsPrincipal, appI
   let app: { owner_org: string } | null = null
   let appError: unknown = null
   try {
-    const rows = await withRlsContext(c, principal, async client => (await client.query<{ owner_org: string }>(
-      'SELECT owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )).rows)
-    app = rows[0] ?? null
+    app = (await withRlsContext(c, principal, client => appByAppId(appId).run(client)))[0] ?? null
   }
   catch (error) {
     appError = error
@@ -335,10 +357,11 @@ export async function ensureBuildTimePlanAllowed(c: Context, principal: RlsPrinc
   let buildTimeAllowed: boolean | null = null
   let buildTimePlanError: unknown = null
   try {
-    buildTimeAllowed = await withRlsContext(c, principal, async client => (await client.query<{ allowed: boolean | null }>(
-      `SELECT public.is_allowed_action_org_action(orgid => $1, actions => $2::public.action_type[], appid => $3) AS allowed`,
-      [orgId, ['build_time'], appId],
-    )).rows[0]?.allowed ?? null)
+    buildTimeAllowed = await withRlsContext(c, principal, async client => (await checkOrgBuildTimeActionAllowed.run(client, {
+      orgId,
+      actions: ['build_time'],
+      appId,
+    })).allowed ?? null)
   }
   catch (error) {
     buildTimePlanError = error
@@ -400,6 +423,32 @@ function parseMachineVersionUnavailable(status: number, body: string): string | 
   }
   catch {
     return null
+  }
+}
+
+const MAX_BUILDER_REJECTION_CHARS = 1_000
+
+/**
+ * A builder 4xx means it rejected this request (not that it is down): returns the status and a
+ * message to pass to the caller. 401/403/404 stay "unavailable": they mean our builder URL or key
+ * is wrong, which the caller cannot fix. The builder's error and zod detail name fields, not values.
+ */
+function parseBuilderRejection(status: number, body: string): { status: 400 | 409 | 422 | 429, message: string } | null {
+  if (status < 400 || status >= 500 || status === 401 || status === 403 || status === 404)
+    return null
+  let reason = ''
+  try {
+    const parsed = JSON.parse(body) as { error?: unknown, detail?: unknown }
+    reason = [parsed.error, parsed.detail].filter(part => typeof part === 'string' && part.length > 0).join(': ')
+  }
+  catch {
+    reason = ''
+  }
+  if (reason.length > MAX_BUILDER_REJECTION_CHARS)
+    reason = `${reason.slice(0, MAX_BUILDER_REJECTION_CHARS)}…`
+  return {
+    status: status === 409 || status === 422 || status === 429 ? status : 400,
+    message: `Capgo Build rejected this build request${reason ? `: ${reason}` : ` (HTTP ${status})`}`,
   }
 }
 
@@ -485,6 +534,15 @@ async function createBuilderJob(c: Context, input: {
         platform,
       }, undefined, { alert: false })
     }
+    // Any other 4xx is a rejection of this request: report it as such, not as an outage.
+    const rejection = parseBuilderRejection(builderResponse.status, errorText)
+    if (rejection) {
+      throw quickError(rejection.status, 'build_request_rejected', rejection.message, {
+        app_id: appId,
+        platform,
+        builder_status: builderResponse.status,
+      }, undefined, { alert: false })
+    }
     throwBuilderUnavailable('Build service unavailable (builder error)', {
       status: builderResponse.status,
       statusText: builderResponse.statusText,
@@ -492,7 +550,7 @@ async function createBuilderJob(c: Context, input: {
   }
   catch (error) {
     const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : undefined
-    if (status === 503 || status === 400) {
+    if (status === 503 || status === 400 || status === 409 || status === 422 || status === 429) {
       throw error
     }
     cloudlogErr({
@@ -523,7 +581,26 @@ function ensureBuilderUploadUrl(c: Context, builderUrl: string, builderApiKey: s
 }
 
 function getBuildUploadUrl(c: Context, builderJob: BuilderJobResponse) {
-  return `${getEnv(c, 'PUBLIC_URL') || 'https://api.capgo.app'}/build/upload/${builderJob.jobId}`
+  return `${getPublicApiUrl(c)}/build/upload/${builderJob.jobId}`
+}
+
+export function buildConfigWithIosDistribution(
+  buildConfig: Json,
+  platform: 'ios' | 'android',
+  buildOptions: Record<string, unknown> | undefined,
+): Json {
+  if (platform !== 'ios')
+    return buildConfig
+  const dist = typeof buildOptions?.iosDistribution === 'string' ? buildOptions.iosDistribution.trim() : ''
+  if (!dist)
+    return buildConfig
+  const base = (buildConfig && typeof buildConfig === 'object' && !Array.isArray(buildConfig))
+    ? (buildConfig as Record<string, Json>)
+    : {}
+  return {
+    ...base,
+    iosDistribution: dist,
+  }
 }
 
 async function persistBuildRequest(c: Context, input: {
@@ -559,36 +636,27 @@ async function persistBuildRequest(c: Context, input: {
     queue_priority,
   } = input
 
-  let buildRequestRow: Database['public']['Tables']['build_requests']['Row'] | null = null
+  let buildRequestRow: { id: string, status: string } | null = null
   let insertError: unknown = null
   let pg: PgClient | null = null
   try {
     pg = await getPgClient(c)
-    const rows = await queryJson<Database['public']['Tables']['build_requests']['Row']>(
-      pg,
-      `INSERT INTO public.build_requests (
-        app_id, owner_org, requested_by, platform, build_mode, build_config, ios_dependency_manager,
-        status, builder_job_id, upload_session_key, upload_path, upload_url, upload_expires_at, uses_stored_credentials, queue_priority
-      ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'pending', $8, $9, $10, $11, $12, $13, $14)
-      RETURNING *`,
-      [
-        app_id,
-        org_id,
-        requested_by,
-        platform,
-        build_mode,
-        build_config === null ? null : JSON.stringify(build_config),
-        ios_dependency_manager,
-        builder_job_id,
-        upload_session_key,
-        upload_path,
-        upload_url,
-        upload_expires_at.toISOString(),
-        uses_stored_credentials,
-        queue_priority,
-      ],
-    )
-    buildRequestRow = rows[0] ?? null
+    buildRequestRow = await insertBuildRequest.run(pg, {
+      appId: app_id,
+      ownerOrg: org_id,
+      requestedBy: requested_by,
+      platform,
+      buildMode: build_mode,
+      buildConfig: build_config ?? null,
+      iosDependencyManager: ios_dependency_manager ?? null,
+      builderJobId: builder_job_id,
+      uploadSessionKey: upload_session_key,
+      uploadPath: upload_path,
+      uploadUrl: upload_url,
+      uploadExpiresAt: upload_expires_at.toISOString(),
+      usesStoredCredentials: uses_stored_credentials,
+      queuePriority: queue_priority,
+    })
   }
   catch (error) {
     insertError = error
@@ -656,6 +724,7 @@ export async function requestBuild(
     ios_dependency_manager,
     use_stored_credentials,
     playstore_upload,
+    fallback_credentials,
   } = validateBuildRequestBody(c, body, apikey.user_id)
 
   await ensureBuildPermission(c, app_id, apikey.user_id)
@@ -669,6 +738,7 @@ export async function requestBuild(
         platform,
         buildOptions: requested_build_options,
         buildCredentials: requested_build_credentials,
+        fallbackCredentials: fallback_credentials,
         playstoreUpload: playstore_upload,
       })
     : { buildOptions: requested_build_options, buildCredentials: requested_build_credentials }
@@ -684,6 +754,14 @@ export async function requestBuild(
     appId: app_id,
     userId: apikey.user_id,
   })
+
+  // The builder cannot serve an empty Android credential set, even for debug builds.
+  if (platform === 'android' && (!build_credentials || Object.keys(build_credentials).length === 0)) {
+    throw quickError(400, 'invalid_build_credentials', 'Android builds require signing credentials. Provide build_credentials or set use_stored_credentials to true.', {
+      app_id,
+      platform,
+    }, undefined, { alert: false })
+  }
 
   cloudlog({
     requestId: c.get('requestId'),
@@ -732,7 +810,7 @@ export async function requestBuild(
     requested_by: apikey.user_id,
     platform,
     build_mode,
-    build_config,
+    build_config: buildConfigWithIosDistribution(build_config, platform, build_options),
     ios_dependency_manager,
     builder_job_id: builderJob.jobId,
     upload_session_key,

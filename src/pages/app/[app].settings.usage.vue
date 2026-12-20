@@ -48,7 +48,7 @@ watch(id, async (appId) => {
 
 <template>
   <AppPageFrame :found="!!app" :loading="isLoading">
-    <div v-if="id" class="px-4 sm:px-0">
+    <div v-if="id" class="px-4 pt-4 space-y-5 sm:px-0 md:pt-0">
       <Usage
         ref="usageComponent"
         :app-id="id"
@@ -61,6 +61,7 @@ watch(id, async (appId) => {
       <div v-if="usageComponent" class="grid grid-cols-1 gap-6 mb-6 sm:grid-cols-12">
         <BundleUploadsCard
           :app-id="id"
+          :app-name="app?.app_id === id ? app.name ?? undefined : undefined"
           :use-billing-period="chartPeriodProps.useBillingPeriod"
           :accumulated="chartPeriodProps.accumulated"
           :reload-trigger="chartPeriodProps.reloadTrigger"

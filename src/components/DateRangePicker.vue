@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { DateRangePreset, DateRangePresetGroupKey, RollingDateRangePreset } from '~/services/dateRange'
-import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { onClickOutside, onKeyStroke, useMutationObserver } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import CalendarDaysIcon from '~icons/heroicons/calendar-days'
-import ChevronDownIcon from '~icons/heroicons/chevron-down'
+import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import { datePickerIcons } from '~/constants/datePickerIcons'
+import CalendarDaysIcon from '~/icons/calendar.svg?component'
+import ChevronDownIcon from '~/icons/chevron-down.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import {
   clampDateRange,
@@ -14,7 +15,7 @@ import {
   DEFAULT_DATE_RANGE_PRESET,
   getDateRangeForPreset,
 } from '~/services/dateRange'
-import '@vuepic/vue-datepicker/dist/main.css'
+import { VueDatePicker } from './lazyDatePicker'
 
 const props = withDefaults(defineProps<{
   modelValue?: [Date, Date] | null
@@ -102,7 +103,6 @@ const returnFocusTarget = ref<HTMLElement | null>(null)
 const positionAnchor = ref<HTMLElement | null>(null)
 const draftMode = ref<DateRangePreset>(props.mode)
 const pickerRange = ref<Date[] | null>(null)
-const popoverStyle = ref<Record<string, string>>({})
 
 const boundFields = computed(() => [
   { id: 'start', label: t('start'), value: pickerRange.value?.[0] },
@@ -142,24 +142,16 @@ const effectiveMaxDate = computed(() => {
   return isOpen.value ? new Date() : undefined
 })
 
-function updatePopoverPosition() {
-  const anchor = positionAnchor.value?.isConnected ? positionAnchor.value : triggerRef.value
-  if (!anchor)
-    return
-  const rect = anchor.getBoundingClientRect()
-  const margin = 12
-  const width = popoverRef.value?.offsetWidth || Math.min(552, window.innerWidth - margin * 2)
-  const height = popoverRef.value?.offsetHeight || 0
-  // Right-align with the trigger, but never spill past either viewport edge.
-  const left = Math.min(Math.max(margin, rect.right - width), window.innerWidth - width - margin)
-  let top = rect.bottom + 8
-  if (height && top + height > window.innerHeight - margin)
-    top = Math.max(margin, Math.min(rect.top - height - 8, window.innerHeight - height - margin))
-  popoverStyle.value = {
-    top: `${Math.round(top)}px`,
-    left: `${Math.round(Math.max(margin, left))}px`,
-  }
-}
+// Shared placement (useAnchorPlacement): right-aligned under the invoker, kept
+// between the native bars and keyboard, height capped to that band so the
+// footer (Apply) stays reachable, repositioned on scroll/resize/keyboard.
+const { style: placementStyle, update: updatePopoverPosition } = useAnchorPlacement({
+  anchor: () => positionAnchor.value?.isConnected ? positionAnchor.value : triggerRef.value,
+  panelRef: popoverRef,
+  active: () => isOpen.value,
+  defaultWidth: Math.min(552, window.innerWidth - 24),
+  align: 'end',
+})
 
 function closePicker() {
   if (!isOpen.value)
@@ -169,6 +161,22 @@ function closePicker() {
   returnFocusTarget.value = null
   positionAnchor.value = null
   nextTick(() => target?.focus())
+}
+
+// The inline calendar focuses a time control on mount. Preserve the user’s
+// latest focus target even if they tabbed outside while the chunk loaded.
+let focusBeforeCalendar: HTMLElement | null = null
+function rememberPickerFocus() {
+  const active = document.activeElement
+  focusBeforeCalendar = active instanceof HTMLElement && active !== document.body ? active : null
+}
+
+async function onCalendarMounted() {
+  await nextTick()
+  updatePopoverPosition()
+  if (focusBeforeCalendar?.isConnected && popoverRef.value?.querySelector('.date-range-calendar')?.contains(document.activeElement))
+    focusBeforeCalendar.focus({ preventScroll: true })
+  focusBeforeCalendar = null
 }
 
 async function openPicker(invoker?: HTMLElement) {
@@ -198,22 +206,13 @@ onKeyStroke('Escape', (e) => {
   closePicker()
 })
 
-function onViewportChange() {
-  if (isOpen.value)
-    updatePopoverPosition()
-}
-
 onMounted(() => {
   syncThemeFromHtml()
   prefersDarkQuery?.addEventListener('change', syncThemeFromHtml)
-  window.addEventListener('resize', onViewportChange)
-  window.addEventListener('scroll', onViewportChange, true)
 })
 
 onUnmounted(() => {
   prefersDarkQuery?.removeEventListener('change', syncThemeFromHtml)
-  window.removeEventListener('resize', onViewportChange)
-  window.removeEventListener('scroll', onViewportChange, true)
 })
 
 function syncDraftFromProps() {
@@ -348,7 +347,7 @@ function presetButtonClass(active: boolean, disabled: boolean) {
         :aria-label="`${t('date-range')}: ${triggerLabel}`"
         class="date-range-popover fixed z-[100] m-0 w-[min(34.5rem,calc(100vw-1.5rem))] overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border p-0"
         :data-capgo-surface="isDark ? 'dark' : 'light'"
-        :style="popoverStyle"
+        :style="placementStyle"
       >
         <div class="flex flex-col md:flex-row">
           <div class="date-range-sidebar flex w-full shrink-0 flex-col border-b md:w-36 md:border-b-0 md:border-r">
@@ -403,8 +402,14 @@ function presetButtonClass(active: boolean, disabled: boolean) {
               :min-date="minDate"
               :max-date="effectiveMaxDate"
               :action-row="{ showSelect: false, showCancel: false, showNow: false, showPreview: false }"
+              @vue:before-mount="rememberPickerFocus"
+              @vue:mounted="onCalendarMounted"
               @update:model-value="onRangeUpdate"
-            />
+            >
+              <template v-for="(icon, slot) in datePickerIcons" #[slot] :key="slot">
+                <component :is="icon" class="size-4" />
+              </template>
+            </VueDatePicker>
           </div>
         </div>
 
@@ -501,18 +506,21 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   color: var(--drp-text);
 }
 
-.date-range-trigger:hover {
-  filter: brightness(1.05);
-}
-
 .date-range-trigger-icon,
 .date-range-trigger-chevron {
   color: var(--drp-text-muted);
 }
 
-.date-range-trigger:hover .date-range-trigger-icon,
-.date-range-trigger:hover .date-range-trigger-chevron {
-  color: var(--drp-text);
+/* Touch screens keep :hover after a tap; only mouse pointers get it. */
+@media (hover: hover) and (pointer: fine) {
+  .date-range-trigger:hover {
+    filter: brightness(1.05);
+  }
+
+  .date-range-trigger:hover .date-range-trigger-icon,
+  .date-range-trigger:hover .date-range-trigger-chevron {
+    color: var(--drp-text);
+  }
 }
 
 .date-range-popover {
@@ -690,7 +698,7 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   font-size: 0.7rem;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
   color: var(--drp-cal-header) !important;
 }
 
@@ -708,14 +716,10 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   color: var(--drp-cal-muted) !important;
 }
 
-.date-range-calendar :deep(.dp__range_start .dp__cell_inner),
-.date-range-calendar :deep(.dp__range_end .dp__cell_inner),
-.date-range-calendar :deep(.dp__active_date .dp__cell_inner),
-.date-range-calendar :deep(.dp--range-border-start .dp--cell-inner),
-.date-range-calendar :deep(.dp--range-border-end .dp--cell-inner),
-.date-range-calendar :deep(.dp--active .dp--cell-inner) {
-  background: var(--color-azure-500) !important;
-  color: #fff !important;
+/* An endpoint can also be disabled or belong to an adjacent month. */
+.date-range-calendar :deep(.dp--cell-inner.dp--active) {
+  background: var(--color-azure-900);
+  color: var(--dp-primary-text-color) !important;
   font-weight: 600;
 }
 
@@ -817,8 +821,9 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   border-radius: 0.375rem;
 }
 
-.date-range-calendar :deep(.dp--tp-inline-btn-bar) {
-  background-color: var(--drp-text-subtle) !important;
+.date-range-calendar :deep(.dp--inc-dec-button-inline) {
+  justify-content: center;
+  height: 1.25rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

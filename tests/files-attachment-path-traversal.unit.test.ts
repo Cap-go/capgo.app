@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const executeMock = vi.fn()
 const getPgClientMock = vi.fn((_c: unknown, _readOnly?: boolean) => ({}))
@@ -31,7 +32,7 @@ vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => Promise.resolve(),
-  getDrizzleClient: vi.fn(() => ({ execute: executeMock })),
+  getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),
 }))
@@ -107,16 +108,15 @@ describe('attachment upload routes reject traversal keys before authorization', 
     vi.clearAllMocks()
     executeMock.mockResolvedValue({
       rows: [{
-        id: 123,
+        id: 123n,
         created_at: new Date().toISOString(),
         user_id: '00000000-0000-0000-0000-000000000001',
         key: 'valid-upload-key',
-        key_hash: null,
         updated_at: null,
         name: 'test key',
-        limited_to_orgs: null,
-        limited_to_apps: null,
+        key_hash: null,
         expires_at: null,
+        rbac_id: null,
       }],
     })
   })

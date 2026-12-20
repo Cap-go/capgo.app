@@ -1,0 +1,8 @@
+<p>Hi,</p>
+<p>You recently ran Capgo CLI version {{ event.details.cli_version | escape }}. This version stops working on {{ event.details.cutoff_date | date: "%B %-d, %Y" }}.</p>
+<p>Capgo CLI versions up to 8.90.0 read our database directly. We are turning that access off so all traffic goes through the Capgo API. After that date, older CLIs cannot upload bundles, manage channels or read app data.</p>
+<p><strong>What to do:</strong> upgrade to version {{ event.details.minimum_cli_version | escape }} or later. In your project, run:</p>
+<p><code>{{ event.details.upgrade_command | escape }}</code></p>
+<p>Or use <code>npx @capgo/cli@latest</code> in your scripts. Update the version in your CI/CD pipelines too (GitHub Actions, Bitrise, Codemagic). That is where old CLIs are most often pinned.</p>
+<p>Your commands, API keys and app settings stay the same. See <a href="{{ event.details.changelog_url }}">what is new in the CLI</a>.</p>
+<p>Reply to this email if you have questions.</p>

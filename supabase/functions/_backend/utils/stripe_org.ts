@@ -1,12 +1,19 @@
 import type { Context } from 'hono'
 import type { BillingAccount } from './stripe.ts'
 import type { Database } from './supabase.types.ts'
+import {
+  getOrgWithCreatorCountry,
+  insertStripeInfo,
+  linkOrgCustomerCas,
+} from './billing_queries.generated.ts'
 import { resolveNewOrgTrialEnd } from './direct_offer.ts'
+import { findOrgBillingRow } from './billing_rows.ts'
 import { gotrueAdmin } from './gotrue_admin.ts'
 import type { PgQueryClient } from './pg.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { createCustomer, getPlanProductId, normalizeBillingAccount, planProductIdOrFilter } from './stripe.ts'
+import { deleteStripeInfoByCustomerId } from './shared_queries/billing.generated.ts'
 import { queryPlanByProductId } from './stripe_billing.ts'
 import { getDefaultPlan, getStripeCustomer } from './supabase.ts'
 
@@ -52,11 +59,20 @@ function isUniqueViolation(error: { code?: string, message?: string } | null | u
   return error.code === '23505' || Boolean(error.message?.toLowerCase().includes('duplicate'))
 }
 
+function toOrgWithCreatorCountry(row: getOrgWithCreatorCountry.Row): OrgWithCreatorCountry {
+  return {
+    ...row,
+    auto_top_up_threshold: Number(row.auto_top_up_threshold),
+    auto_top_up_monthly_limit: Number(row.auto_top_up_monthly_limit),
+  } as unknown as OrgWithCreatorCountry
+}
+
 async function requireOrg(c: Context, orgId: string) {
   let data: OrgWithCreatorCountry | null = null
   let errorMessage: string | undefined
   try {
-    data = (await adminQuery(c, client => queryJson<OrgWithCreatorCountry>(client, 'SELECT o.*, u.country AS creator_country FROM public.orgs o LEFT JOIN public.users u ON u.id = o.created_by WHERE o.id = $1', [orgId])))[0] ?? null
+    const row = await adminQuery(c, client => getOrgWithCreatorCountry.run(client, { orgId }))
+    data = row ? toOrgWithCreatorCountry(row) : null
   }
   catch (error) {
     errorMessage = error instanceof Error ? error.message : String(error)
@@ -76,11 +92,12 @@ async function requireOrg(c: Context, orgId: string) {
 // Compare-and-set on the customer_id we read, so a concurrent link wins cleanly.
 async function linkOrgCustomer(c: Context, orgId: string, observedCustomerId: string | null, customerId: string): Promise<{ data: { customer_id: string | null } | null, error: unknown }> {
   try {
-    const result = await adminQuery(c, client => client.query<{ customer_id: string | null }>(
-      'UPDATE public.orgs SET customer_id = $2 WHERE id = $1 AND customer_id IS NOT DISTINCT FROM $3 RETURNING customer_id',
-      [orgId, customerId, observedCustomerId],
-    ))
-    return { data: result.rows[0] ?? null, error: null }
+    const row = await adminQuery(c, client => linkOrgCustomerCas.run(client, {
+      orgId,
+      customerId,
+      observedCustomerId: observedCustomerId ?? null,
+    }))
+    return { data: row, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -89,7 +106,7 @@ async function linkOrgCustomer(c: Context, orgId: string, observedCustomerId: st
 
 async function deleteStripeInfo(c: Context, customerId: string) {
   try {
-    await adminQuery(c, client => client.query('DELETE FROM public.stripe_info WHERE customer_id = $1', [customerId]))
+    await adminQuery(c, client => deleteStripeInfoByCustomerId.run(client, { customerId }))
     return null
   }
   catch (error) {
@@ -136,8 +153,11 @@ async function resolveBillingAccountForCreate(c: Context, org: OrgRow): Promise<
   return 'ee'
 }
 
-async function trialPlanNameForCustomer(c: Context, customerId: string, fallbackPlanName?: string | null) {
-  const stripeInfo = await getStripeCustomer(c, customerId)
+async function resolvePlanNameFromStripeInfo(
+  c: Context,
+  stripeInfo: Awaited<ReturnType<typeof getStripeCustomer>>,
+  fallbackPlanName?: string | null,
+) {
   if (stripeInfo?.product_id) {
     const productId = stripeInfo.product_id
     // An invalid product id threw before; only lookup errors fall through to the fallback.
@@ -152,7 +172,25 @@ async function trialPlanNameForCustomer(c: Context, customerId: string, fallback
   return plan?.name ?? null
 }
 
-export async function createStripeCustomer(c: Context, org: OrgRow) {
+async function trialPlanNameForCustomer(c: Context, customerId: string, fallbackPlanName?: string | null) {
+  const stripeInfo = await getStripeCustomer(c, customerId)
+  return await resolvePlanNameFromStripeInfo(c, stripeInfo, fallbackPlanName)
+}
+
+/**
+ * Resolves the initial trial plan name when an org's Stripe customer was already
+ * provisioned before `on_organization_create` ran (for example via on-demand
+ * provisioning on a billing route). Returns `null` if the customer has already
+ * moved past initial trial state so delayed events never apply stale trial tags.
+ */
+export async function resolveTrialPlanNameForCustomer(c: Context, customerId: string) {
+  const stripeInfo = await getStripeCustomer(c, customerId)
+  if (stripeInfo?.paid_at || stripeInfo?.status)
+    return null
+  return await resolvePlanNameFromStripeInfo(c, stripeInfo)
+}
+
+export async function createStripeCustomer(c: Context, org: Pick<OrgRow, 'id'>) {
   const current = await requireOrg(c, org.id)
 
   if (isProvisionedStripeCustomerId(current.customer_id)) {
@@ -172,19 +210,21 @@ export async function createStripeCustomer(c: Context, org: OrgRow) {
     throw new Error('no default plan')
   }
 
-  // Direct-offer (paid ads) creators get no trial; everyone else gets the standard trial.
+  // Paid-ad signups keep their zero-length trial until card activation.
   // Resolve before creating the Stripe customer so a failed lookup retries cleanly.
-  const trial_at = await resolveNewOrgTrialEnd(c, gotrueAdmin(c), current.created_by)
+  const trial_at = await resolveNewOrgTrialEnd(c, gotrueAdmin(c), current.created_by, current.created_at)
   // This runs in a queue: its request location belongs to the worker, not the user.
   const customer = await createCustomer(c, current.management_email, current.created_by, current.id, current.name, billingAccount, current.creator_country ?? null)
   cloudlog({ requestId: c.get('requestId'), message: 'createInfo', plan: selectedPlan, customer, billingAccount })
 
   let createInfoError: { code?: string, message?: string } | null = null
   try {
-    await adminQuery(c, client => client.query(
-      'INSERT INTO public.stripe_info (product_id, customer_id, trial_at, billing_account) VALUES ($1, $2, $3, $4)',
-      [selectedPlan.stripe_id, customer.id, trial_at.toISOString(), billingAccount],
-    ))
+    await adminQuery(c, client => insertStripeInfo.run(client, {
+      productId: selectedPlan.stripe_id,
+      customerId: customer.id,
+      trialAt: trial_at.toISOString(),
+      billingAccount,
+    }))
   }
   catch (error) {
     createInfoError = error as { code?: string, message?: string }
@@ -228,31 +268,62 @@ export async function createStripeCustomer(c: Context, org: OrgRow) {
   throw new Error('createStripeCustomer customer_id link raced')
 }
 
-export async function finalizePendingStripeCustomer(c: Context, org: OrgRow) {
+async function finalizePendingStripeCustomerInternal(
+  c: Context,
+  org: Pick<OrgRow, 'id' | 'customer_id'>,
+): Promise<{ trialPlanName: string | null | undefined, customerId: string | null }> {
   const pendingCustomerId = org.customer_id
   if (!pendingCustomerId || !isPendingStripeCustomerId(pendingCustomerId)) {
     cloudlog({ requestId: c.get('requestId'), message: 'finalizePendingStripeCustomer: not a pending customer_id', pendingCustomerId })
-    return
+    return { trialPlanName: undefined, customerId: pendingCustomerId ?? null }
   }
 
   const trialPlanName = await createStripeCustomer(c, org)
 
-  const updatedOrg = await adminQuery(c, client => client.query<{ customer_id: string | null }>('SELECT customer_id FROM public.orgs WHERE id = $1', [org.id]))
-    .then(result => result.rows[0] ?? null, () => null)
+  const updatedOrg = await adminQuery(c, client => findOrgBillingRow(client, org.id))
+    .catch(() => null)
 
-  const linkedCustomerId = updatedOrg?.customer_id
+  const linkedCustomerId = updatedOrg?.customer_id ?? null
   if (!isProvisionedStripeCustomerId(linkedCustomerId) && !isLocalStripeCustomerId(linkedCustomerId)) {
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'finalizePendingStripeCustomer: org customer_id not finalized, skipping delete',
       linkedCustomerId,
     })
-    return
+    return { trialPlanName: undefined, customerId: null }
   }
 
   const deleteError = await deleteStripeInfo(c, pendingCustomerId)
   if (deleteError)
     cloudlogErr({ requestId: c.get('requestId'), message: 'finalizePendingStripeCustomer: orphan pending stripe_info', deleteError })
 
+  return { trialPlanName, customerId: linkedCustomerId }
+}
+
+export async function finalizePendingStripeCustomer(c: Context, org: OrgRow) {
+  const { trialPlanName } = await finalizePendingStripeCustomerInternal(c, org)
   return trialPlanName
+}
+
+/**
+ * Ensures an already-authorized organization has a usable Stripe customer ID.
+ * If `orgs.customer_id` is still a `pending_<orgId>` placeholder (async org
+ * creation queue has not finished or failed earlier), finalizes it on demand
+ * via the idempotent Stripe customer provisioning path so callers never pass
+ * `pending_*` IDs to Stripe.
+ */
+export async function ensureOrgStripeCustomerId(
+  c: Context,
+  orgId: string,
+  customerId: string | null | undefined,
+): Promise<string | null> {
+  if (!customerId)
+    return null
+  if (!isPendingStripeCustomerId(customerId))
+    return customerId
+  const { customerId: finalizedCustomerId } = await finalizePendingStripeCustomerInternal(c, {
+    id: orgId,
+    customer_id: customerId,
+  })
+  return finalizedCustomerId
 }

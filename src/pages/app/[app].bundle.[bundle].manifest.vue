@@ -1,16 +1,24 @@
+<script lang="ts">
+const MANIFEST_PAGE_SIZE = 1000
+const MANIFEST_TABLE_PAGE_SIZE = 100
+const manifestStringCollator = new Intl.Collator()
+</script>
+
 <script setup lang="ts">
 import type { TableColumn } from '~/components/comp_def'
 import type { BundleSummaryRow } from '~/services/bundleColumns'
 import type { Database } from '~/types/database.types'
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import EmptyState from '~/components/EmptyState.vue'
+import PageHeader from '~/components/PageHeader.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
-import { defaultApiHost, useConsole } from '~/services/console'
+import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatBytes } from '~/services/conversion'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type ManifestViewRow = Database['public']['Views']['version_manifest']['Row']
 // View columns are typed nullable; every row the view returns is complete.
@@ -41,17 +49,21 @@ const id = ref<number>(0)
 const loading = ref(true)
 const tableLoading = ref(false)
 const version = ref<BundleSummaryRow>()
-const manifestEntries = ref<ManifestEntry[]>([])
+// Loaded manifests are snapshots. Replace the array on refresh instead of
+// tracking every file property read during search, sorting and comparison.
+const manifestEntries = shallowRef<ManifestEntry[]>([])
+const manifestLoadError = ref<string | null>(null)
 const selectedCompareVersion = ref<VersionRow | null>(null)
-const compareManifestEntries = ref<ManifestEntry[]>([])
-const compareManifestCache = ref<Record<number, ManifestEntry[]>>({})
+const compareManifestEntries = shallowRef<ManifestEntry[]>([])
+const compareManifestCache = new Map<number, ManifestEntry[]>()
+const compareLoadError = ref<string | null>(null)
 const diffDownloadSize = ref<ManifestDownloadSizeResult | null>(null)
 const diffDownloadSizeLoading = ref(false)
 const diffDownloadSizeRequestId = ref(0)
 const pageLoadRequestId = ref(0)
 const search = ref('')
 const currentPage = ref(1)
-const MANIFEST_PAGE_SIZE = 1000
+let isTableHydrating = true
 const compareRequestId = ref(0)
 const compareVersionId = computed(() => selectedCompareVersion.value?.id ?? null)
 const deltaUploadCommand = 'npx @capgo/cli@latest bundle upload --delta'
@@ -114,43 +126,132 @@ const columns = ref<TableColumn[]>([
   },
 ])
 
-const diffEntries = computed(() => {
-  if (!compareVersionId.value)
-    return manifestEntries.value
-  const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
-  return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) !== entry.file_hash)
+const compareEntriesByName = computed(() => {
+  const map = new Map<string, string>()
+  for (const entry of compareManifestEntries.value)
+    map.set(entry.file_name, entry.file_hash)
+  return map
 })
 
-const unchangedEntries = computed(() => {
-  if (!compareVersionId.value)
-    return []
-  const compareMap = new Map(compareManifestEntries.value.map(entry => [entry.file_name, entry.file_hash]))
-  return manifestEntries.value.filter(entry => compareMap.get(entry.file_name) === entry.file_hash)
+const comparison = computed(() => {
+  const changed: ManifestEntry[] = []
+  const unchanged: ManifestEntry[] = []
+  if (compareVersionId.value && !compareLoadError.value) {
+    const compareMap = compareEntriesByName.value
+    for (const entry of manifestEntries.value) {
+      if (compareMap.get(entry.file_name) === entry.file_hash)
+        unchanged.push(entry)
+      else
+        changed.push(entry)
+    }
+  }
+  return { changed, unchanged }
 })
 
-const summaryEntries = computed(() => (compareVersionId.value ? diffEntries.value : manifestEntries.value))
+const diffEntries = computed(() => compareVersionId.value ? comparison.value.changed : manifestEntries.value)
+const unchangedEntries = computed(() => comparison.value.unchanged)
 const searchLower = computed(() => search.value.trim().toLowerCase())
 
 const displayEntries = computed(() => {
   if (!searchLower.value)
-    return summaryEntries.value
-  return summaryEntries.value.filter(entry => entry.file_name.toLowerCase().includes(searchLower.value) || entry.file_hash.toLowerCase().includes(searchLower.value))
+    return diffEntries.value
+  return diffEntries.value.filter(entry => entry.file_name.toLowerCase().includes(searchLower.value) || entry.file_hash.toLowerCase().includes(searchLower.value))
 })
 
-const sortedEntries = computed(() => {
+const activeSort = computed(() => {
   const sortColumn = columns.value.find(col => col.sortable === 'asc' || col.sortable === 'desc')
   if (!sortColumn)
+    return null
+  return {
+    key: sortColumn.key as 'file_name' | 'file_size' | 'file_hash',
+    direction: sortColumn.sortable as 'asc' | 'desc',
+  }
+})
+
+const activeSortKey = computed(() => (activeSort.value ? `${activeSort.value.key}:${activeSort.value.direction}` : ''))
+
+const sortedEntries = computed(() => {
+  const sort = activeSort.value
+  if (!sort)
     return displayEntries.value
-  const direction = sortColumn.sortable === 'asc' ? 1 : -1
-  const key = sortColumn.key as 'file_name' | 'file_size' | 'file_hash'
+  const direction = sort.direction === 'asc' ? 1 : -1
+  const key = sort.key
   return [...displayEntries.value].sort((a, b) => {
     if (key === 'file_size')
       return ((a.file_size ?? 0) - (b.file_size ?? 0)) * direction
-    return a[key].localeCompare(b[key]) * direction
+    return manifestStringCollator.compare(a[key], b[key]) * direction
   })
 })
 
 const total = computed(() => sortedEntries.value.length)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / MANIFEST_TABLE_PAGE_SIZE)))
+
+function clampPage(page: number, maxPage: number): number {
+  const normalized = Number.isFinite(page) ? Math.trunc(page) : 1
+  return Math.min(Math.max(1, normalized), maxPage)
+}
+
+const paginatedEntries = computed(() => {
+  const page = clampPage(currentPage.value, totalPages.value)
+  const start = (page - 1) * MANIFEST_TABLE_PAGE_SIZE
+  return sortedEntries.value.slice(start, start + MANIFEST_TABLE_PAGE_SIZE)
+})
+
+const isTableVisible = computed(() =>
+  !loading.value
+  && Boolean(version.value)
+  && !manifestLoadError.value
+  && manifestEntries.value.length > 0
+  && !compareLoadError.value,
+)
+let tableMountToken = 0
+let pendingComparePageReset = false
+
+watch(isTableVisible, (visible) => {
+  if (!visible) {
+    tableMountToken += 1
+    isTableHydrating = true
+  }
+}, { flush: 'sync' })
+
+watch(isTableVisible, async (visible) => {
+  if (!visible)
+    return
+  const mountToken = ++tableMountToken
+  // Let DataTable mount and hydrate search/sort/page from URL params before enabling
+  // interactive page-reset watchers so bookmarked ?page=N&sort_* / ?search= URLs survive.
+  await nextTick()
+  await nextTick()
+  if (mountToken === tableMountToken && isTableVisible.value)
+    isTableHydrating = false
+}, { flush: 'post' })
+
+watch(
+  [isTableVisible, tableLoading, compareLoadError],
+  async ([visible, isLoading, hasCompareError]) => {
+    if (!visible || isLoading || hasCompareError || !pendingComparePageReset)
+      return
+    const mountToken = tableMountToken
+    await nextTick()
+    if (mountToken !== tableMountToken || !isTableVisible.value || tableLoading.value || compareLoadError.value)
+      return
+    currentPage.value = 1
+    pendingComparePageReset = false
+  },
+  { flush: 'post' },
+)
+
+watch([searchLower, activeSortKey], () => {
+  if (isTableHydrating)
+    return
+  currentPage.value = 1
+})
+
+watch([totalPages, currentPage], ([maxPage, page]) => {
+  const clamped = clampPage(page, maxPage)
+  if (clamped !== page)
+    currentPage.value = clamped
+})
 
 function formatSizeLabel(entries: ManifestEntry[]): string {
   if (entries.length === 0)
@@ -191,7 +292,7 @@ const unchangedSizeLabel = computed(() => formatSizeLabel(unchangedEntries.value
 const totalBundleSizeLabel = computed(() => formatSizeLabel(manifestEntries.value))
 
 const compareStatusMessage = computed(() => {
-  if (!manifestEntries.value.length)
+  if (!manifestEntries.value.length || compareLoadError.value)
     return ''
   if (compareVersionId.value && tableLoading.value)
     return t('loading')
@@ -222,7 +323,7 @@ async function fetchManifestEntries(versionId: number) {
 
     if (error) {
       console.error('Failed to load manifest', error)
-      return []
+      throw error
     }
 
     const batch = (data ?? []) as ManifestEntry[]
@@ -248,10 +349,10 @@ function isManifestDownloadSizeResult(value: unknown): value is ManifestDownload
 }
 
 async function fetchManifestDownloadSize(entries: ManifestEntry[]): Promise<ManifestDownloadSizeResult | null> {
-  if (!defaultApiHost || !packageId.value || !version.value?.name)
+  if (!getConsoleApiHost() || !packageId.value || !version.value?.name)
     return null
 
-  const response = await fetch(`${defaultApiHost}/updates/manifest_size`, {
+  const response = await fetch(`${getConsoleApiHost()}/updates/manifest_size`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -311,29 +412,104 @@ async function getVersion() {
   }
 }
 
-async function loadManifest() {
-  if (!id.value)
+const isLoadingManifest = ref(false)
+const manifestRequestId = ref(0)
+
+async function loadManifest(requestId = pageLoadRequestId.value) {
+  const targetVersionId = id.value
+  if (!targetVersionId)
     return
-  manifestEntries.value = await fetchManifestEntries(id.value)
+  const loadId = ++manifestRequestId.value
+  manifestLoadError.value = null
+  isLoadingManifest.value = true
+  try {
+    const entries = await fetchManifestEntries(targetVersionId)
+    if (loadId !== manifestRequestId.value || requestId !== pageLoadRequestId.value || id.value !== targetVersionId)
+      return
+    manifestEntries.value = entries
+  }
+  catch {
+    if (loadId !== manifestRequestId.value || requestId !== pageLoadRequestId.value || id.value !== targetVersionId)
+      return
+    manifestEntries.value = []
+    manifestLoadError.value = t('error-loading-data')
+  }
+  finally {
+    if (loadId === manifestRequestId.value && requestId === pageLoadRequestId.value && id.value === targetVersionId)
+      isLoadingManifest.value = false
+  }
+}
+
+async function loadCompareManifest(versionId: number, options: { bypassCache?: boolean } = {}) {
+  const requestId = ++compareRequestId.value
+  compareLoadError.value = null
+
+  if (!options.bypassCache) {
+    const cached = compareManifestCache.get(versionId)
+    if (cached) {
+      compareManifestEntries.value = cached
+      tableLoading.value = false
+      return
+    }
+  }
+  else {
+    compareManifestCache.delete(versionId)
+  }
+
+  compareManifestEntries.value = []
+  tableLoading.value = true
+  try {
+    const entries = await fetchManifestEntries(versionId)
+    if (requestId !== compareRequestId.value)
+      return
+    compareManifestCache.set(versionId, entries)
+    compareManifestEntries.value = entries
+  }
+  catch {
+    if (requestId !== compareRequestId.value)
+      return
+    compareManifestEntries.value = []
+    compareLoadError.value = t('error-loading-data')
+    pendingComparePageReset = true
+  }
+  finally {
+    if (requestId === compareRequestId.value)
+      tableLoading.value = false
+  }
+}
+
+async function retryCompareManifest() {
+  if (!compareVersionId.value)
+    return
+  await loadCompareManifest(compareVersionId.value, { bypassCache: true })
 }
 
 async function reloadManifest() {
-  if (!id.value)
+  const targetVersionId = id.value
+  if (!targetVersionId)
     return
+  const pageReqId = pageLoadRequestId.value
+  const reloadToken = ++compareRequestId.value
   tableLoading.value = true
-  await loadManifest()
-  if (compareVersionId.value) {
-    const cached = compareManifestCache.value[compareVersionId.value]
-    compareManifestEntries.value = cached ?? await fetchManifestEntries(compareVersionId.value)
-    if (!cached)
-      compareManifestCache.value[compareVersionId.value] = compareManifestEntries.value
+  try {
+    await loadManifest(pageReqId)
+    if (reloadToken !== compareRequestId.value || pageReqId !== pageLoadRequestId.value || id.value !== targetVersionId)
+      return
+    if (compareVersionId.value) {
+      await loadCompareManifest(compareVersionId.value, { bypassCache: true })
+    }
   }
-  tableLoading.value = false
+  finally {
+    if (reloadToken === compareRequestId.value && pageReqId === pageLoadRequestId.value)
+      tableLoading.value = false
+  }
 }
 
 function resetCompareSelection() {
+  compareRequestId.value += 1
   selectedCompareVersion.value = null
   compareManifestEntries.value = []
+  compareLoadError.value = null
   diffDownloadSize.value = null
   diffDownloadSizeLoading.value = false
   diffDownloadSizeRequestId.value += 1
@@ -341,34 +517,24 @@ function resetCompareSelection() {
 }
 
 watch(compareVersionId, async (value) => {
-  const requestId = ++compareRequestId.value
   currentPage.value = 1
+  if (!loading.value && !isTableVisible.value)
+    pendingComparePageReset = true
   if (!value) {
+    compareRequestId.value += 1
+    compareLoadError.value = null
     compareManifestEntries.value = []
     tableLoading.value = false
     return
   }
 
-  const cached = compareManifestCache.value[value]
-  if (cached) {
-    compareManifestEntries.value = cached
-    tableLoading.value = false
-    return
-  }
-
-  tableLoading.value = true
-  const entries = await fetchManifestEntries(value)
-  if (requestId !== compareRequestId.value)
-    return
-  compareManifestCache.value[value] = entries
-  compareManifestEntries.value = entries
-  tableLoading.value = false
+  await loadCompareManifest(value)
 })
 
-watch([diffEntries, compareVersionId, tableLoading], async ([entries, compareId, isTableLoading]) => {
+watch([diffEntries, compareVersionId, tableLoading, compareLoadError], async ([entries, compareId, isTableLoading, isCompareError]) => {
   const requestId = ++diffDownloadSizeRequestId.value
   diffDownloadSize.value = null
-  if (!compareId || isTableLoading) {
+  if (!compareId || isTableLoading || isCompareError) {
     diffDownloadSizeLoading.value = false
     return
   }
@@ -404,12 +570,18 @@ watch(
   async ([appParam, bundleParam]) => {
     const requestId = ++pageLoadRequestId.value
     loading.value = true
+    isTableHydrating = true
     packageId.value = getRouteParam(appParam)
     id.value = Number(getRouteParam(bundleParam))
     version.value = undefined
     manifestEntries.value = []
+    manifestLoadError.value = null
+    isLoadingManifest.value = false
+    currentPage.value = 1
+    pendingComparePageReset = false
+    compareManifestCache.clear()
     resetCompareSelection()
-    await Promise.all([getVersion(), loadManifest()])
+    await Promise.all([getVersion(), loadManifest(requestId)])
     if (requestId !== pageLoadRequestId.value)
       return
     loading.value = false
@@ -424,148 +596,181 @@ watch(
   <div>
     <PageLoader v-if="loading" />
     <div v-else-if="version">
-      <div class="w-full h-full px-0 pt-0 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
-        <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
-          <div class="px-4 py-5 border-b border-slate-200 dark:border-slate-700 sm:px-6">
-            <h3 class="text-lg font-medium leading-6 text-gray-900 dark:text-gray-100">
-              {{ t('manifest') }}
-            </h3>
-            <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
-              {{ t('manifest-description') }}
-            </p>
-          </div>
-
-          <div v-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12">
-            <IconAlertCircle class="w-16 h-16 mb-4 text-amber-500" />
-            <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
-              {{ t('no-manifest-bundle') }}
-            </h4>
-            <p class="mt-2 max-w-xl text-center text-sm text-slate-600 dark:text-slate-300">
-              {{ t('manifest-no-manifest-body') }}
-            </p>
-            <div class="mt-6 w-full max-w-xl rounded-lg border border-slate-200 bg-slate-50 p-4 text-left text-sm text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200">
-              <div class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {{ t('manifest-delta-command-label') }}
-              </div>
-              <div class="mt-2 rounded-md bg-white px-3 py-2 font-mono text-xs text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">
-                {{ deltaUploadCommand }}
-              </div>
-              <div class="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {{ t('manifest-direct-update-config') }}
-              </div>
-              <pre class="mt-2 overflow-x-auto rounded-md bg-white px-3 py-2 text-xs font-mono text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">{{ directUpdateConfigSnippet }}</pre>
-            </div>
-            <a
-              class="mt-4 text-sm font-medium text-emerald-600 hover:underline dark:text-emerald-400"
-              :href="differentialsDocUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {{ t('manifest-docs-link') }}
-            </a>
-          </div>
-
-          <template v-else>
-            <div class="px-4 pt-4 pb-3 border-b border-slate-200 dark:border-slate-700">
-              <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-                <BundleCompareSelect
-                  v-model="selectedCompareVersion"
-                  :app-id="packageId"
-                  :current-version-id="id"
-                  :label="t('manifest-compare-label')"
-                  :none-label="t('manifest-compare-none')"
-                  :latest-label="t('manifest-compare-latest')"
-                  :results-label="t('manifest-compare-results')"
-                  :search-placeholder="t('search-by-name-or-bundle-id')"
-                  :no-results-label="t('no-versions-found')"
-                  :disabled="loading"
-                  :show-spinner="tableLoading"
-                />
-
-                <!-- Summary cards: show different layout when comparing vs not -->
-                <div v-if="!compareVersionId" class="grid w-full grid-cols-2 gap-4 text-right md:w-auto md:text-left">
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-summary-files') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ manifestEntries.length }}
-                    </div>
-                  </div>
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('size') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ totalBundleSizeLabel }}
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Comparison mode: show download vs unchanged stats -->
-                <div v-else class="grid w-full grid-cols-2 gap-3 text-right md:w-auto md:grid-cols-4 md:text-left">
-                  <!-- To download -->
-                  <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-to-download') }}
-                    </div>
-                    <div class="text-lg font-semibold text-emerald-900 dark:text-emerald-100">
-                      {{ diffEntries.length }} {{ t('manifest-files-short') }}
-                    </div>
-                    <div class="text-sm font-medium">
-                      {{ downloadSizeLabel }}
-                    </div>
-                  </div>
-                  <!-- Already cached / unchanged -->
-                  <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-already-cached') }}
-                    </div>
-                    <div class="text-lg font-semibold text-slate-900 dark:text-white">
-                      {{ unchangedEntries.length }} {{ t('manifest-files-short') }}
-                    </div>
-                    <div class="text-sm font-medium">
-                      {{ unchangedSizeLabel }}
-                    </div>
-                  </div>
-                  <!-- Total bundle -->
-                  <div class="col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-400 md:col-span-2">
-                    <div class="uppercase tracking-wide">
-                      {{ t('manifest-total-bundle') }}
-                    </div>
-                    <div class="text-base font-semibold text-slate-700 dark:text-slate-200">
-                      {{ manifestEntries.length }} {{ t('manifest-files-short') }} · {{ totalBundleSizeLabel }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <p v-if="compareStatusMessage" class="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                {{ compareStatusMessage }}
-              </p>
-              <p v-if="selectedCompareVersion" class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {{ t('manifest-download-estimate-note') }}
-              </p>
-            </div>
-
-            <div class="px-2 pb-2 relative">
-              <DataTable
-                v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
-                :total="total" :element-list="sortedEntries"
-                :is-loading="tableLoading"
-                :auto-reload="false"
-                :search-placeholder="t('search-by-name')"
-                @reload="reloadManifest"
-                @reset="reloadManifest"
-              />
-              <div
-                v-if="tableLoading"
-                class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70"
-              >
-                <Spinner size="w-10 h-10" />
-              </div>
-            </div>
+      <div class="w-full h-full px-4 pt-4 mx-auto mb-8 space-y-5 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
+        <PageHeader
+          :title="t('manifest')"
+          :help="t('manifest-description')"
+          :help-label="t('section-intro-question-manifest')"
+          docs-url="https://capgo.app/docs/webapp/bundles/"
+        >
+          <template v-if="!manifestLoadError && manifestEntries.length > 0" #actions>
+            <BundleCompareSelect
+              v-model="selectedCompareVersion"
+              :app-id="packageId"
+              :current-version-id="id"
+              :label="t('manifest-compare-label')"
+              :none-label="t('manifest-compare-none')"
+              :latest-label="t('manifest-compare-latest')"
+              :results-label="t('manifest-compare-results')"
+              :search-placeholder="t('search-by-name-or-bundle-id')"
+              :no-results-label="t('no-versions-found')"
+              :disabled="loading"
+              :show-spinner="tableLoading"
+            />
           </template>
+        </PageHeader>
+
+        <div
+          v-if="manifestLoadError"
+          role="alert"
+          data-test="manifest-load-error"
+          class="flex flex-col items-center justify-center gap-3 rounded-xl border border-red-200 bg-red-50 p-6 text-center text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+        >
+          <p>{{ manifestLoadError }}</p>
+          <button
+            type="button"
+            class="d-btn d-btn-sm d-btn-outline"
+            data-test="manifest-load-retry"
+            @click="reloadManifest"
+          >
+            {{ t('retry') }}
+          </button>
         </div>
+
+        <div v-else-if="isLoadingManifest && manifestEntries.length === 0" data-test="manifest-loading" class="flex items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <Spinner />
+        </div>
+
+        <div v-else-if="manifestEntries.length === 0" class="flex flex-col items-center justify-center px-4 py-12 bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+          <IconAlertCircle class="w-16 h-16 mb-4 text-amber-500" />
+          <h4 class="text-lg font-medium text-gray-900 dark:text-gray-100">
+            {{ t('no-manifest-bundle') }}
+          </h4>
+          <p class="mt-2 max-w-xl text-center text-sm text-slate-600 dark:text-slate-300">
+            {{ t('manifest-no-manifest-body') }}
+          </p>
+          <div class="mt-6 w-full max-w-xl rounded-lg border border-slate-200 bg-slate-50 p-4 text-left text-sm text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200">
+            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {{ t('manifest-delta-command-label') }}
+            </div>
+            <div class="mt-2 rounded-md bg-white px-3 py-2 font-mono text-xs text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">
+              {{ deltaUploadCommand }}
+            </div>
+            <div class="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              {{ t('manifest-direct-update-config') }}
+            </div>
+            <pre class="mt-2 overflow-x-auto rounded-md bg-white px-3 py-2 text-xs font-mono text-slate-800 shadow-sm dark:bg-slate-950 dark:text-slate-100">{{ directUpdateConfigSnippet }}</pre>
+          </div>
+          <a
+            class="mt-4 text-sm font-medium text-emerald-600 hover:underline dark:text-emerald-400"
+            :href="differentialsDocUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {{ t('manifest-docs-link') }}
+          </a>
+        </div>
+
+        <template v-else>
+          <div class="space-y-4">
+            <!-- Summary cards: show different layout when comparing vs not -->
+            <div v-if="!compareVersionId" class="grid grid-cols-2 gap-4">
+              <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('manifest-summary-files') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ manifestEntries.length }}
+                </div>
+              </div>
+              <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('size') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ totalBundleSizeLabel }}
+                </div>
+              </div>
+            </div>
+
+            <!-- Comparison mode: show download vs unchanged stats -->
+            <div v-else-if="!compareLoadError" class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <!-- To download -->
+              <div class="p-4 border rounded-xl border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                <div class="text-sm">
+                  {{ t('manifest-to-download') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-emerald-900 dark:text-emerald-100">
+                  {{ diffEntries.length }} {{ t('manifest-files-short') }}
+                </div>
+                <div class="mt-1 text-xs font-medium">
+                  {{ downloadSizeLabel }}
+                </div>
+              </div>
+              <!-- Already cached / unchanged -->
+              <div class="p-4 bg-white border rounded-xl shadow-sm border-slate-200 text-slate-600 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('manifest-already-cached') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ unchangedEntries.length }} {{ t('manifest-files-short') }}
+                </div>
+                <div class="mt-1 text-xs font-medium">
+                  {{ unchangedSizeLabel }}
+                </div>
+              </div>
+              <!-- Total bundle -->
+              <div class="col-span-2 p-4 bg-white border rounded-xl shadow-sm border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+                <div class="text-sm text-slate-600 dark:text-slate-400">
+                  {{ t('manifest-total-bundle') }}
+                </div>
+                <div class="mt-2 text-2xl font-semibold text-slate-900 dark:text-white">
+                  {{ manifestEntries.length }} {{ t('manifest-files-short') }} · {{ totalBundleSizeLabel }}
+                </div>
+              </div>
+            </div>
+            <div
+              v-if="compareVersionId && !tableLoading && compareLoadError"
+              role="alert"
+              data-test="manifest-compare-error"
+              class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200"
+            >
+              <span>{{ compareLoadError }}</span>
+              <button
+                type="button"
+                class="d-btn d-btn-sm d-btn-outline"
+                data-test="manifest-compare-retry"
+                @click="retryCompareManifest"
+              >
+                {{ t('retry') }}
+              </button>
+            </div>
+            <p v-if="compareStatusMessage" class="text-xs text-slate-500 dark:text-slate-400">
+              {{ compareStatusMessage }}
+            </p>
+            <p v-if="selectedCompareVersion && !compareLoadError" class="text-xs text-slate-500 dark:text-slate-400">
+              {{ t('manifest-download-estimate-note') }}
+            </p>
+          </div>
+
+          <div v-if="!compareLoadError" class="relative overflow-hidden bg-white border shadow-sm rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
+            <DataTable
+              v-model:search="search" v-model:current-page="currentPage" v-model:columns="columns"
+              :total="total" :offset="MANIFEST_TABLE_PAGE_SIZE" :element-list="paginatedEntries"
+              :is-loading="tableLoading"
+              :auto-reload="false"
+              :search-placeholder="t('search-by-name')"
+              @reload="reloadManifest"
+              @reset="reloadManifest"
+            />
+            <div
+              v-if="tableLoading"
+              class="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-900/70"
+            >
+              <Spinner size="w-10 h-10" />
+            </div>
+          </div>
+        </template>
       </div>
     </div>
     <EmptyState
@@ -576,9 +781,13 @@ watch(
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/bundles`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/bundles`))"
+        >
           {{ t('back-to-bundles') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
   </div>

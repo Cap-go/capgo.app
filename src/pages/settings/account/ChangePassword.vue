@@ -3,12 +3,15 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconPassword from '~icons/heroicons/key'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconPassword from '~/icons/key.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
+import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -26,7 +29,7 @@ const organizationStore = useOrganizationStore()
 const mainStore = useMainStore()
 const mfaCode = ref('')
 const turnstileToken = ref('')
-const captchaKey = ref(import.meta.env.VITE_CAPTCHA_KEY)
+const captchaKey = ref(getRuntimeConfig().captchaKey)
 const captchaComponent = ref<InstanceType<typeof VueTurnstile> | null>(null)
 const { t } = useI18n()
 const router = useRouter()
@@ -175,9 +178,11 @@ async function verifyPassword(form: { current_password: string }) {
       else if (result.error === 'password_does_not_meet_policy') {
         verifyFormErrors.value = [t('password-does-not-meet-requirements')]
       }
-      else if (result.error === 'org_requires_2fa') {
-        toast.error(t('2fa-setup-required'))
-        await router.push('/settings/account/manage-2fa?setup2fa=true')
+      else if (result.error === '2fa_required') {
+        verifyFormErrors.value = [t('password-compliance-2fa-required')]
+        resetCaptcha()
+        toast.error(t('password-compliance-2fa-required'))
+        await router.push('/settings/account?setup2fa=true')
       }
       else {
         verifyFormErrors.value = [result.message || t('verification-failed')]
@@ -193,6 +198,12 @@ async function verifyPassword(form: { current_password: string }) {
 
     verifyCurrentPassword.value = ''
     verifySubmitted.value = false
+  }
+  catch (error) {
+    console.error('Failed to verify password compliance', error)
+    const message = t('verification-failed')
+    verifyFormErrors.value = [message]
+    toast.error(message)
   }
   finally {
     isVerifying.value = false
@@ -230,6 +241,10 @@ async function runMfaChallenge() {
     preventAccidentalClose: true,
     buttons: [
       {
+        text: t('button-cancel'),
+        role: 'cancel',
+      },
+      {
         text: t('button-confirm'),
         role: 'primary',
         handler: async () => {
@@ -246,13 +261,18 @@ async function runMfaChallenge() {
       },
     ],
   })
-  await dialogStore.onDialogDismiss()
-  return true
+  const canceled = await dialogStore.onDialogDismiss()
+  return !canceled
 }
 
 async function ensureMfaIfNeeded() {
   const aal = await capgo.auth.mfa.getAuthenticatorAssuranceLevel()
-  const { currentLevel, nextLevel } = aal.data!
+  if (aal.error || !aal.data) {
+    console.error('Cannot check MFA assurance level', aal.error)
+    reportPasswordUpdateError(aal.error?.message || t('account-password-error'))
+    return false
+  }
+  const { currentLevel, nextLevel } = aal.data
   if (nextLevel !== currentLevel)
     return await runMfaChallenge()
   return true
@@ -365,6 +385,10 @@ async function submit(form: { current_password: string, password: string, passwo
     passwordConfirm.value = ''
     currentPasswordInput.value = ''
   }
+  catch (error) {
+    console.error('Failed to change password', error)
+    reportPasswordUpdateError(t('account-password-error'))
+  }
   finally {
     isLoading.value = false
   }
@@ -373,8 +397,9 @@ async function submit(form: { current_password: string, password: string, passwo
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div v-if="needs2FASetup" class="p-6 space-y-4 border-b border-slate-300 dark:border-slate-700">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <!-- 2FA comes first: the password check only accepts members who meet the org's 2FA requirement -->
+      <div v-if="needs2FASetup" data-test="change-password-2fa-required" class="px-4 py-4 space-y-4 border-b sm:px-0 md:pt-0 md:pb-6 border-slate-300 dark:border-slate-700">
         <div class="p-4 text-[#BB4D00] bg-[#FFFBEC] rounded-lg border border-orange-200">
           <h3 class="mb-2 text-lg font-semibold text-[#973C00]">
             {{ t('2fa-setup-required') }}
@@ -386,13 +411,13 @@ async function submit(form: { current_password: string, password: string, passwo
         <button
           type="button"
           class="d-btn d-btn-warning d-btn-sm"
-          @click="router.push('/settings/account/manage-2fa?setup2fa=true')"
+          @click="router.push('/settings/account?setup2fa=true')"
         >
           {{ t('setup-2fa-now') }}
         </button>
       </div>
       <!-- Password Verification Section (shown when user needs to verify) -->
-      <div v-else-if="needsPasswordVerification" class="p-6 space-y-6 border-b border-slate-300 dark:border-slate-700">
+      <div v-else-if="needsPasswordVerification" class="px-4 py-4 space-y-6 border-b sm:px-0 md:pt-0 md:pb-6 border-slate-300 dark:border-slate-700">
         <!-- Info banner with requirements -->
         <div class="p-4 text-[#BB4D00] bg-[#FFFBEC] rounded-lg border border-orange-200">
           <h3 class="mb-3 text-lg font-semibold text-[#973C00]">
@@ -406,27 +431,19 @@ async function submit(form: { current_password: string, password: string, passwo
             </p>
             <ul class="text-sm space-y-1">
               <li class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ passwordPolicy.min_length }} {{ t('characters-minimum') }}
               </li>
               <li v-if="passwordPolicy.require_uppercase" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ t('one-uppercase') }}
               </li>
               <li v-if="passwordPolicy.require_number" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ t('one-number') }}
               </li>
               <li v-if="passwordPolicy.require_special" class="flex items-center gap-2">
-                <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
-                  <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd" />
-                </svg>
+                <IconCheckCircle class="w-4 h-4 shrink-0" />
                 {{ t('one-special-character') }}
               </li>
             </ul>
@@ -480,10 +497,8 @@ async function submit(form: { current_password: string, password: string, passwo
       <!-- Change Password Section -->
       <form id="change-pass" novalidate @submit.prevent="onChangeSubmit">
         <!-- Panel body -->
-        <div class="p-6 space-y-6">
-          <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('account-password-heading') }}
-          </h2>
+        <div class="px-4 py-4 space-y-6 sm:px-0" :class="needsPasswordVerification ? 'md:pt-6' : 'md:py-0'">
+          <PageHeader :title="t('account-password-heading')" />
           <!-- Personal Info -->
           <section>
             <div class="mt-5 flex flex-col gap-4 sm:flex-row sm:flex-wrap">
@@ -568,6 +583,10 @@ async function submit(form: { current_password: string, password: string, passwo
             class="w-full d-input"
             maxlength="6"
             inputmode="numeric"
+            autocomplete="one-time-code"
+            autocapitalize="none"
+            autocorrect="off"
+            enterkeyhint="done"
           >
           <div class="text-sm text-gray-500">
             {{ t('enter-the-6-digit-code-from-your-authenticator-app') }}

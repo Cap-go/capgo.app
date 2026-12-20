@@ -3,8 +3,9 @@ export type OnboardingChannelStage
     | 'channel-self-assign'
     | 'channel-console-assign'
     | 'channel-create'
+    | 'channel-select'
 
-export type OnboardingChannelAnimationStage = Exclude<OnboardingChannelStage, 'channel-create'>
+export type OnboardingChannelAnimationStage = Exclude<OnboardingChannelStage, 'channel-create' | 'channel-select'>
 
 export type OnboardingChannelEvent
   = | 'onboarding_channel_animation_completed'
@@ -27,6 +28,10 @@ export type OnboardingChannelEvent
     | 'onboarding_channel_name_suggestion_selected'
     | 'onboarding_channel_name_validation_failed'
     | 'onboarding_channel_reduced_motion_shown'
+    | 'onboarding_channel_select_changed'
+    | 'onboarding_channel_select_continued'
+    | 'onboarding_channel_select_failed'
+    | 'onboarding_channel_select_submitted'
     | 'onboarding_channel_self_assign_toggled'
     | 'onboarding_channel_stage_backed'
     | 'onboarding_channel_stage_continued'
@@ -39,6 +44,7 @@ export interface OnboardingChannelEventProperties {
   animation_progress_percent?: number
   animation_run_index?: number
   animation_trigger?: 'automatic' | 'replay'
+  channel_count?: number
   channel_name_length?: number
   channel_name_source?: 'manual' | 'suggestion'
   channel_flow_origin?: 'onboarding' | 'todo_list'
@@ -50,13 +56,24 @@ export interface OnboardingChannelEventProperties {
   found_existing_channel?: boolean
   flow_exit_action?: 'closed' | 'completed'
   had_completed_animation?: boolean
+  kept_default_selection?: boolean
   navigation_direction?: 'backward' | 'forward'
   next_channel_stage?: OnboardingChannelStage | 'setup' | 'install'
   permission_state?: 'denied' | 'granted' | 'not_checked'
   reduced_motion?: boolean
   replay_count?: number
+  selected_channel?: AnalyticsChannelName
   selected_suggestion?: 'beta' | 'development' | 'production'
+  selection_change_count?: number
   watch_duration_ms?: number
+}
+
+const DEFAULT_CHANNEL_NAMES = ['production', 'beta', 'dev'] as const
+type AnalyticsChannelName = typeof DEFAULT_CHANNEL_NAMES[number] | 'custom'
+
+// Custom channel names are user content: only the default names reach analytics.
+export function analyticsChannelName(name: string): AnalyticsChannelName {
+  return (DEFAULT_CHANNEL_NAMES as readonly string[]).includes(name) ? name as AnalyticsChannelName : 'custom'
 }
 
 export function withOnboardingChannelOrigin(

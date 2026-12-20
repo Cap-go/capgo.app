@@ -13,6 +13,6 @@ document.notes.push('Illustrative comparison - fictional customer, number and am
 const definition = invoicePdfDefinition(document)
 const pdf = pdfMake.createPdf(definition, undefined, invoiceFonts, assets)
 const buffer = await new Promise<Uint8Array>(resolve => pdf.getBuffer(resolve))
-await mkdir('docs/pr-screenshots/owned-invoices', { recursive: true })
-await writeFile('docs/pr-screenshots/owned-invoices/after.pdf', buffer)
+await mkdir('.context/pr-screenshots/owned-invoices', { recursive: true })
+await writeFile('.context/pr-screenshots/owned-invoices/after.pdf', buffer)
 console.log('Generated fictional invoice example')

@@ -35,12 +35,16 @@ function appTargets(pbxContent: string): PbxTarget[] {
 // ── ios/xcode-deployment-target-capacitor ────────────────────────────────────
 
 // Build-breaking deployment-target floor per Capacitor major. Mirrors the
-// android-style Record<major, floor> + default pattern. Capacitor 5/6 require
-// iOS 13, 7/8 require iOS 14; unknown/newer majors default to 14.
-const CAP_IOS_DEPLOYMENT_FLOORS: Record<number, number> = { 5: 13, 6: 13, 7: 14, 8: 14 }
+// android-style Record<major, floor> pattern. Capacitor 5/6 require iOS 13,
+// 7/8 require iOS 14, 9 requires iOS 16. A major newer than the table uses the
+// newest known floor (a future major never lowers it); older ones use 14.
+const CAP_IOS_DEPLOYMENT_FLOORS: Record<number, number> = { 5: 13, 6: 13, 7: 14, 8: 14, 9: 16 }
 const CAP_IOS_DEPLOYMENT_DEFAULT = 14
+const CAP_IOS_NEWEST_KNOWN_MAJOR = Math.max(...Object.keys(CAP_IOS_DEPLOYMENT_FLOORS).map(Number))
 
 function capacitorDeploymentFloor(major: number): number {
+  if (major > CAP_IOS_NEWEST_KNOWN_MAJOR)
+    return CAP_IOS_DEPLOYMENT_FLOORS[CAP_IOS_NEWEST_KNOWN_MAJOR]
   return CAP_IOS_DEPLOYMENT_FLOORS[major] ?? CAP_IOS_DEPLOYMENT_DEFAULT
 }
 

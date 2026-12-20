@@ -104,8 +104,8 @@ const v2Output = formatAppTodoList(appId, { onboarding: { setup: { todo_list_ver
 assert.doesNotMatch(v2Output, /Next step:|Done when:/, 'v2 keeps the checklist without v3 guidance')
 const trial = { endsAt: Date.parse('2026-01-15T12:00:00Z'), plansUrl: 'https://console.example.com/settings/organization/plans?oid=todo-org' }
 const trialOutput = formatAppTodoList(appId, progress, { trial })
-assert.ok(trialOutput.includes('[ ] Pending: Deliver an update to a device\n[ ] Pending: Add a payment method before Jan 15, 2026 so live updates keep reaching devices after the free trial (no charge before then): https://console.example.com/settings/organization/plans?trial_card=1\n\nNext step: Create a channel'), trialOutput)
-assert.equal(trialOutput.replace(/\n\[ \] Pending: Add a payment method[^\n]+/, ''), output, 'the trial item is the only addition')
+assert.ok(trialOutput.includes('[ ] Pending: Deliver an update to a device\n[ ] Pending: Review your renewal settings before Jan 15, 2026 so live updates keep reaching devices after the free trial (no charge before then): https://console.example.com/settings/organization/billing?trial_card=1\n\nNext step: Create a channel'), trialOutput)
+assert.equal(trialOutput.replace(/\n\[ \] Pending: Review your renewal settings[^\n]+/, ''), output, 'the trial item is the only addition')
 assert.doesNotMatch(output, /payment method|trial_card/, 'the checklist has no trial item unless an agent asks for one')
 
 for (const [id, action, completion] of [

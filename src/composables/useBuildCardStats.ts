@@ -1,8 +1,28 @@
 import type { Ref } from 'vue'
 import type { BuildChartWindow } from '~/services/buildCharts'
-import { onMounted, ref, watch } from 'vue'
-import { getBuildChartWindow } from '~/services/buildCharts'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { fetchAllRows, getBuildChartWindow } from '~/services/buildCharts'
+import { useConsole } from '~/services/console'
 import { useOrganizationStore } from '~/stores/organization'
+
+// Props every build chart card takes.
+export const buildCardProps = {
+  appId: { type: String, default: '' },
+  // When set, aggregate across every app of the organization instead of one app.
+  orgId: { type: String, default: '' },
+  useBillingPeriod: { type: Boolean, default: false },
+  accumulated: { type: Boolean, default: false },
+  reloadTrigger: { type: Number, default: 0 },
+}
+
+export interface BuildRequestRow { created_at: string | null, platform: string | null, status: string | null }
+
+// What a card's load() gets besides the window: the console client and the
+// build requests of the app (or org) created inside that window.
+export interface BuildCardLoadContext {
+  capgo: ReturnType<typeof useConsole>
+  fetchBuildRequests: () => Promise<BuildRequestRow[]>
+}
 
 interface BuildCardProps {
   appId: string
@@ -18,11 +38,13 @@ interface BuildCardProps {
 export function useBuildCardStats<R>(
   props: BuildCardProps,
   emit: (event: 'update:loading', value: boolean) => void,
-  options: { empty: () => R, load: (window: BuildChartWindow) => Promise<R> },
+  options: { empty: () => R, load: (window: BuildChartWindow, context: BuildCardLoadContext) => Promise<R> },
 ) {
   const organizationStore = useOrganizationStore()
+  const capgo = useConsole()
   let latestRequestToken = 0
   const isLoading = ref(true)
+  const error = ref(false)
   const result = ref(options.empty()) as Ref<R>
 
   watch(isLoading, value => emit('update:loading', value), { immediate: true })
@@ -30,32 +52,57 @@ export function useBuildCardStats<R>(
   async function calculateStats() {
     const startTime = Date.now()
     const requestToken = ++latestRequestToken
+    error.value = false
+
+    const orgId = props.orgId?.trim() ?? ''
+    const appId = props.appId?.trim() ?? ''
+    if (!orgId && !appId) {
+      result.value = options.empty()
+      isLoading.value = false
+      return
+    }
+
     isLoading.value = true
 
     try {
       if (!organizationStore.currentOrganization)
         await organizationStore.awaitInitialLoad()
+      if (requestToken !== latestRequestToken)
+        return
 
-      const targetOrg = (props.orgId ? organizationStore.organizations.find(org => org.gid === props.orgId) : organizationStore.getOrgByAppId(props.appId))
+      const targetOrg = (orgId ? organizationStore.organizations.find(org => org.gid === orgId) : organizationStore.getOrgByAppId(appId))
         ?? organizationStore.currentOrganization
       const window = getBuildChartWindow(props.useBillingPeriod, targetOrg?.subscription_start)
-      const loaded = await options.load(window)
+      const loaded = await options.load(window, {
+        capgo,
+        fetchBuildRequests: () => fetchAllRows<BuildRequestRow>((from, to) => capgo
+          .from('build_requests')
+          .select('created_at, platform, status')
+          .eq(orgId ? 'owner_org' : 'app_id', orgId || appId)
+          .gte('created_at', window.startISO)
+          .lte('created_at', window.endISO)
+          .order('created_at')
+          .range(from, to)),
+      })
 
       if (requestToken !== latestRequestToken)
         return
       result.value = loaded
     }
-    catch (error) {
-      console.error('Error fetching build chart data:', error)
-      if (requestToken === latestRequestToken)
+    catch (err) {
+      console.error('Error fetching build chart data:', err)
+      if (requestToken === latestRequestToken) {
+        error.value = true
         result.value = options.empty()
+      }
     }
     finally {
       if (requestToken === latestRequestToken) {
         const elapsed = Date.now() - startTime
         if (elapsed < 300)
           await new Promise(resolve => setTimeout(resolve, 300 - elapsed))
-        isLoading.value = false
+        if (requestToken === latestRequestToken)
+          isLoading.value = false
       }
     }
   }
@@ -72,6 +119,9 @@ export function useBuildCardStats<R>(
       calculateStats()
   })
   onMounted(calculateStats)
+  onBeforeUnmount(() => {
+    latestRequestToken += 1
+  })
 
-  return { isLoading, result }
+  return { isLoading, result, error }
 }

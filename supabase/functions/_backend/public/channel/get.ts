@@ -2,9 +2,13 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { simpleError } from '../../utils/hono.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { fetchLimit, isValidAppId } from '../../utils/utils.ts'
+import {
+  getChannelWithVersionsByName,
+  listChannelsWithVersions,
+} from '../app_queries.generated.ts'
 
 interface GetDevice {
   app_id: string
@@ -12,53 +16,18 @@ interface GetDevice {
   page?: number
 }
 
-// Same columns and embeds as the PostgREST select it replaces; the embedded versions stay
-// subject to app_versions RLS because the subselects run as the caller.
-const CHANNEL_SELECT = `
-  SELECT
-    c.id,
-    c.created_at,
-    c.name,
-    c.app_id,
-    c.owner_org,
-    c.created_by,
-    c.updated_at,
-    c.public,
-    c.ios,
-    c.android,
-    c.disable_auto_update_under_native,
-    c.disable_auto_update,
-    c.update_package,
-    c.allow_device_self_set,
-    c.allow_emulator,
-    c.allow_device,
-    c.allow_dev,
-    c.allow_prod,
-    c.rollout_version,
-    c.rollout_percentage_bps,
-    c.rollout_enabled,
-    c.rollout_id,
-    c.rollout_paused_at,
-    c.rollout_pause_reason,
-    c.rollout_cache_ttl_seconds,
-    c.paused_at,
-    c.auto_pause_enabled,
-    c.auto_pause_window_minutes,
-    c.auto_pause_failure_rate_bps,
-    c.auto_pause_confidence,
-    c.auto_pause_min_attempts,
-    c.auto_pause_min_failures,
-    c.auto_pause_action,
-    c.auto_pause_cooldown_minutes,
-    c.auto_pause_last_triggered_at,
-    c.auto_pause_last_checked_at,
-    (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.rollout_version) AS rollout_version_info,
-    (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.version) AS version
-  FROM public.channels c`
-
 type ChannelRow = Omit<Database['public']['Tables']['channels']['Row'], 'version'> & {
   rollout_version_info: { name: string, id: number } | null
   version: { name: string, id: number } | null
+}
+
+function normalizeChannelRow(row: listChannelsWithVersions.Row): ChannelRow {
+  return {
+    ...row,
+    id: Number(row.id),
+    rollout_version: row.rollout_version !== null ? Number(row.rollout_version) : null,
+    auto_pause_confidence: Number(row.auto_pause_confidence),
+  } as unknown as ChannelRow
 }
 
 async function getAll(c: Context, body: GetDevice, apikey: Database['public']['Tables']['apikeys']['Row']) {
@@ -71,11 +40,9 @@ async function getAll(c: Context, body: GetDevice, apikey: Database['public']['T
   let dataChannels: ChannelRow[] | null = null
   let dbError: unknown = null
   try {
-    dataChannels = await withRlsContext(c, principal, client => queryJson<ChannelRow>(
-      client,
-      `${CHANNEL_SELECT} WHERE c.app_id = $1 ORDER BY c.created_at ASC LIMIT $2 OFFSET $3`,
-      [body.app_id, to - from + 1, from],
-    ))
+    const rows = await withRlsContext(c, principal, client =>
+      listChannelsWithVersions.run(client, { appId: body.app_id, limit: to - from + 1, offset: from }))
+    dataChannels = rows.map(normalizeChannelRow)
   }
   catch (error) {
     dbError = error
@@ -115,13 +82,9 @@ async function getOne(c: Context, body: GetDevice, apikey: Database['public']['T
   let dataChannel: ChannelRow | null = null
   let dbError: unknown = null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<ChannelRow>(
-      client,
-      `${CHANNEL_SELECT} WHERE c.app_id = $1 AND c.name = $2 LIMIT 2`,
-      [body.app_id, body.channel!],
-    ))
-    // single(): zero or several matches are both errors.
-    dataChannel = rows.length === 1 ? rows[0] : null
+    const row = await withRlsContext(c, principal, client =>
+      getChannelWithVersionsByName.run(client, { appId: body.app_id, name: body.channel! }))
+    dataChannel = row ? normalizeChannelRow(row) : null
   }
   catch (error) {
     dbError = error

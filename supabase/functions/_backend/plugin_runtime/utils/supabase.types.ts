@@ -2429,6 +2429,7 @@ export type Database = {
           name: string
           native_build_concurrency: number
           observe_events: number
+          price_amounts: Json
           price_m: number
           price_m_id: string
           price_y: number
@@ -2439,6 +2440,9 @@ export type Database = {
           storage: number
           stripe_id: string
           stripe_id_us: string | null
+          terminal_concurrency: number
+          terminal_max_session_minutes: number
+          terminal_time_unit: number
           updated_at: string
         }
         Insert: {
@@ -2456,6 +2460,7 @@ export type Database = {
           name?: string
           native_build_concurrency?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id: string
           price_y?: number
@@ -2466,6 +2471,9 @@ export type Database = {
           storage: number
           stripe_id?: string
           stripe_id_us?: string | null
+          terminal_concurrency?: number
+          terminal_max_session_minutes?: number
+          terminal_time_unit?: number
           updated_at?: string
         }
         Update: {
@@ -2483,6 +2491,7 @@ export type Database = {
           name?: string
           native_build_concurrency?: number
           observe_events?: number
+          price_amounts?: Json
           price_m?: number
           price_m_id?: string
           price_y?: number
@@ -2493,6 +2502,9 @@ export type Database = {
           storage?: number
           stripe_id?: string
           stripe_id_us?: string | null
+          terminal_concurrency?: number
+          terminal_max_session_minutes?: number
+          terminal_time_unit?: number
           updated_at?: string
         }
         Relationships: []
@@ -2887,6 +2899,7 @@ export type Database = {
           subscription_anchor_end: string
           subscription_anchor_start: string
           subscription_id: string | null
+          terminal_time_exceeded: boolean | null
           trial_at: string
           updated_at: string
           upgraded_at: string | null
@@ -2917,6 +2930,7 @@ export type Database = {
           subscription_anchor_end?: string
           subscription_anchor_start?: string
           subscription_id?: string | null
+          terminal_time_exceeded?: boolean | null
           trial_at?: string
           updated_at?: string
           upgraded_at?: string | null
@@ -2947,6 +2961,7 @@ export type Database = {
           subscription_anchor_end?: string
           subscription_anchor_start?: string
           subscription_id?: string | null
+          terminal_time_exceeded?: boolean | null
           trial_at?: string
           updated_at?: string
           upgraded_at?: string | null
@@ -3417,6 +3432,7 @@ export type Database = {
           app_id: string
           channel_id: number | null
           channel_name: string | null
+          id: number
           timestamp: string
           version_id: number | null
           version_name: string | null
@@ -3426,6 +3442,7 @@ export type Database = {
           app_id: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
@@ -3435,6 +3452,7 @@ export type Database = {
           app_id?: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
@@ -3852,7 +3870,6 @@ export type Database = {
       cleanup_expired_demo_apps: { Args: never; Returns: undefined }
       cleanup_frequent_job_details: { Args: never; Returns: undefined }
       cleanup_job_run_details_7days: { Args: never; Returns: undefined }
-      cleanup_net_http_response: { Args: never; Returns: undefined }
       cleanup_old_audit_logs: {
         Args: { batch_size?: number; max_batches?: number }
         Returns: undefined
@@ -3927,7 +3944,6 @@ export type Database = {
         Args: { group_id: string }
         Returns: undefined
       }
-      delete_http_response: { Args: { request_id: number }; Returns: undefined }
       delete_non_compliant_bundles: {
         Args: { org_id: string; required_key?: string }
         Returns: number
@@ -4444,6 +4460,10 @@ export type Database = {
           cycle_hours: number
           storage_byte_hours: number
         }[]
+      }
+      get_org_terminal_time_unit: {
+        Args: { p_end_date: string; p_org_id: string; p_start_date: string }
+        Returns: number
       }
       get_org_user_access_rbac: {
         Args: { p_org_id: string; p_user_id: string }
@@ -5434,7 +5454,12 @@ export type Database = {
         | "delta"
         | "zip_from_builtin"
         | "delta_from_builtin"
-      credit_metric_type: "mau" | "bandwidth" | "storage" | "build_time"
+      credit_metric_type:
+        | "mau"
+        | "bandwidth"
+        | "storage"
+        | "build_time"
+        | "terminal_time"
       credit_transaction_type:
         | "grant"
         | "purchase"
@@ -5716,7 +5741,13 @@ export const Constants = {
         "zip_from_builtin",
         "delta_from_builtin",
       ],
-      credit_metric_type: ["mau", "bandwidth", "storage", "build_time"],
+      credit_metric_type: [
+        "mau",
+        "bandwidth",
+        "storage",
+        "build_time",
+        "terminal_time",
+      ],
       credit_transaction_type: [
         "grant",
         "purchase",

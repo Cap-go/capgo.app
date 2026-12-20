@@ -273,6 +273,25 @@ describe('ios/xcode-deployment-target-capacitor', () => {
     expect(findings.length).toBe(1)
     expect(findings[0].severity).toBe('error')
   })
+  it('errors below the Capacitor 9 floor (16)', async () => {
+    const cap9 = JSON.stringify({ dependencies: { '@capacitor/core': '^9.0.0', '@capacitor/ios': '^9.0.0' } })
+    const dir = projectWith(makePbx({ projectSettings: { IPHONEOS_DEPLOYMENT_TARGET: '15.0', SDKROOT: 'iphoneos' } }), { 'package.json': cap9 })
+    const findings = await deploymentTargetCapacitor.run(ctx(dir))
+    expect(findings.length).toBe(1)
+    expect(findings[0].title).toContain('Capacitor 9 floor (16)')
+  })
+  it('passes at exactly the Capacitor 9 floor (16.0)', async () => {
+    const cap9 = JSON.stringify({ dependencies: { '@capacitor/core': '9.0.0' } })
+    const target = { IPHONEOS_DEPLOYMENT_TARGET: '16.0', PRODUCT_BUNDLE_IDENTIFIER: 'app.capgo.plugin.TutorialBuild', DEVELOPMENT_TEAM: 'UVTJ336J2D', CODE_SIGN_STYLE: 'Automatic', SWIFT_VERSION: '5.0' }
+    const dir = projectWith(makePbx({ targetDebug: { ...target }, targetRelease: { ...target }, projectSettings: { IPHONEOS_DEPLOYMENT_TARGET: '16.0', SDKROOT: 'iphoneos' } }), { 'package.json': cap9 })
+    expect(await deploymentTargetCapacitor.run(ctx(dir))).toEqual([])
+  })
+  it('keeps the newest known floor for a future Capacitor major', async () => {
+    const cap10 = JSON.stringify({ dependencies: { '@capacitor/core': '^10.0.0' } })
+    const dir = projectWith(makePbx({ projectSettings: { IPHONEOS_DEPLOYMENT_TARGET: '15.0', SDKROOT: 'iphoneos' } }), { 'package.json': cap10 })
+    const findings = await deploymentTargetCapacitor.run(ctx(dir))
+    expect(findings[0]?.title).toContain('(16)')
+  })
   it('appliesTo false when the key is absent everywhere (inherited)', async () => {
     const noTarget = { PRODUCT_BUNDLE_IDENTIFIER: 'app.capgo.plugin.TutorialBuild', DEVELOPMENT_TEAM: 'UVTJ336J2D', CODE_SIGN_STYLE: 'Automatic', SWIFT_VERSION: '5.0' }
     const dir = projectWith(makePbx({ projectSettings: { SDKROOT: 'iphoneos' }, targetDebug: { ...noTarget }, targetRelease: { ...noTarget } }))

@@ -1,12 +1,18 @@
 import type { Context } from 'hono'
 import type { BillingAccount } from '../../../supabase/functions/_backend/utils/stripe.ts'
 import { getInvoiceDocument } from '../../../supabase/functions/_backend/utils/invoice_document.ts'
+import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../../supabase/functions/_backend/utils/pg.ts'
 import { getStripe } from '../../../supabase/functions/_backend/utils/stripe.ts'
 import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
 import { renderInvoiceAttachment } from '../email_templates/invoice_pdf.ts'
 import { escapeHtml } from '../email_templates/render.ts'
-import { sendCloudflareEmail } from '../email_templates/send.ts'
+import { isRecipientSuppressedError, sendCloudflareEmail } from '../email_templates/send.ts'
+import {
+  completeInvoiceEmailDelivery,
+  selectInvoiceEmailDeliveryForUpdate,
+  updateInvoiceEmailDeliveryProgress,
+} from '../queries.generated.ts'
 
 interface Delivery {
   id: string
@@ -48,16 +54,16 @@ export async function sendInvoiceEmail(c: Context, deliveryId: string) {
   try {
     await withPgTransaction(pool, async (client) => {
       await client.query('SET LOCAL idle_in_transaction_session_timeout = 60000')
-      const { rows } = await client.query<Delivery>(`
-        SELECT d.*, COALESCE(p.enabled, true) AS enabled FROM public.invoice_email_deliveries d
-        LEFT JOIN public.invoice_email_preferences p ON p.org_id = d.org_id
-        WHERE d.id = $1 FOR UPDATE OF d
-      `, [deliveryId])
-      const delivery = rows[0]
-      if (!delivery || delivery.completed_at)
+      const deliveryRow = await selectInvoiceEmailDeliveryForUpdate.run(client, { deliveryId })
+      if (!deliveryRow || deliveryRow.completed_at)
         return
+      const delivery: Delivery = {
+        ...deliveryRow,
+        recipients: deliveryRow.recipients.filter((email): email is string => email !== null),
+        accepted_recipients: deliveryRow.accepted_recipients.filter((email): email is string => email !== null),
+      }
       if (!delivery.enabled || !delivery.recipients.length) {
-        await client.query('UPDATE public.invoice_email_deliveries SET completed_at = now() WHERE id = $1', [deliveryId])
+        await completeInvoiceEmailDelivery.run(client, { deliveryId })
         return
       }
       const pending = delivery.recipients.filter(email => !delivery.accepted_recipients.includes(email))
@@ -72,11 +78,23 @@ export async function sendInvoiceEmail(c: Context, deliveryId: string) {
         html: `<p>${escapeHtml(document.summary)}. Your invoice is attached.</p><p><a href="${escapeHtml(billingUrl.toString())}">Manage billing and invoice emails</a></p>`,
         attachments: [{ filename: `invoice-${document.number.replace(/[^\w-]/g, '_')}.pdf`, content, type: 'application/pdf', disposition: 'attachment' }],
       }, { invoiceDeliveryId: deliveryId }), 8000)))
+      const suppressedCount = results.filter(result => result.status === 'rejected' && isRecipientSuppressedError(result.reason)).length
+      if (suppressedCount > 0) {
+        cloudlog({
+          requestId: c.get('requestId'),
+          message: 'invoice email skipped: recipient suppressed by Cloudflare',
+          invoiceDeliveryId: deliveryId,
+          suppressedCount,
+        })
+      }
       const accepted = [...delivery.accepted_recipients, ...pending.filter((_, i) => results[i].status === 'fulfilled')]
-      failed = results.some(result => result.status === 'rejected')
+      failed = results.some(result => result.status === 'rejected' && !isRecipientSuppressedError(result.reason))
       // Commit partial successes before requesting a retry: already accepted recipients are skipped.
-      await client.query(`UPDATE public.invoice_email_deliveries SET accepted_recipients = $2,
-        completed_at = CASE WHEN $3 THEN NULL ELSE now() END WHERE id = $1`, [deliveryId, accepted, failed])
+      await updateInvoiceEmailDeliveryProgress.run(client, {
+        acceptedRecipients: accepted,
+        failed,
+        deliveryId,
+      })
     }, { appendSql: 'SET LOCAL statement_timeout = 2000; SET LOCAL lock_timeout = 2000' })
   }
   finally {

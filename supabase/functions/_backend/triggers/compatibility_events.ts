@@ -10,8 +10,6 @@ import { compareNativePackages, summarizeBundleCompatibility } from '../utils/bu
  * rows the handler should upsert / resolve. All I/O (loading `native_packages`,
  * upserting, auto-resolving) stays in `on_channel_update.ts` so this module is
  * trivially unit-testable.
- *
- * Source of truth: docs/superpowers/specs/2026-06-03-compatibility-events-design.md
  */
 
 type ChannelRow = Database['public']['Tables']['channels']['Row']
@@ -88,15 +86,6 @@ export interface CompatibilityEventInsert {
 }
 
 /**
- * Metadata strategy: when the default channel forces an exact version match the
- * native-compatibility verdict does not gate delivery, mirroring the Bento email
- * gating. Skip these entirely.
- */
-function usesMetadataStrategy(channel: Pick<ChannelRow, 'disable_auto_update'>): boolean {
-  return channel.disable_auto_update === 'version_number'
-}
-
-/**
  * A bundle contributes to the verdict only if it carries `native_packages`. A
  * missing/empty array means we cannot compute a meaningful diff, so we exclude
  * the comparison (matching the existing email behavior).
@@ -108,6 +97,12 @@ function hasNativePackages(bundle: CompatibilityBundle | null | undefined): bund
 /**
  * Compute the incompatible events to upsert for one channel change.
  *
+ * Every incompatible transition is recorded, whatever the channel's update
+ * strategy: the console decides when it reads the events whether the
+ * channel's current strategy keeps the bundle off the older store builds
+ * (`isEventGatedByChannelStrategy`), so a later looser strategy or lower
+ * minimum update version shows the problem again at once.
+ *
  * For each platform the new channel is currently default on, compare the current
  * default bundle (candidate, shipped OTA) against the previous default bundle
  * (baseline, already installed). Emit one event per platform that is
@@ -117,7 +112,6 @@ function hasNativePackages(bundle: CompatibilityBundle | null | undefined): bund
  * Exclusions (return no events for the platform):
  * - new channel is not public (not a default);
  * - the channel platform flag is false;
- * - `disable_auto_update = 'version_number'` (metadata strategy);
  * - either bundle is missing `native_packages`;
  * - current and previous bundle are the same bundle id (no real change).
  *
@@ -130,10 +124,6 @@ export function decideCompatibilityEvents(input: DecideCompatibilityEventsInput)
 
   // The new channel must be a default (public) for any platform to matter.
   if (!newChannel.public)
-    return []
-
-  // Metadata strategy disables the OTA-compatibility gate entirely.
-  if (usesMetadataStrategy(newChannel))
     return []
 
   // No current bundle metadata -> cannot compute a verdict.

@@ -12,6 +12,7 @@ import {
   resetAndSeedAppData,
   resetAppData,
   SUPABASE_ANON_KEY,
+  CLOUDFLARE_API_URL,
   SUPABASE_BASE_URL,
 } from './test-utils.ts'
 
@@ -235,13 +236,13 @@ describe('cli app preview lifecycle', () => {
 
     const cliOptions = {
       apikey: apiKey.key,
-      apiHost: `${SUPABASE_BASE_URL}/functions/v1`,
+      apiHost: CLOUDFLARE_API_URL,
     }
 
     await expect(addChannelInternal(DEFAULT_CHANNEL_NAME, APPNAME, {
       ...cliOptions,
       default: true,
-    }, true)).rejects.toThrow('Cannot create channel')
+    }, true)).rejects.toThrow('app.update_settings')
 
     const publicChannelResponse = await fetch(`${BASE_URL}/channel`, {
       method: 'POST',
@@ -256,7 +257,7 @@ describe('cli app preview lifecycle', () => {
       }),
     })
     expect(publicChannelResponse.status).toBe(400)
-    await expect(publicChannelResponse.json()).resolves.toMatchObject({ error: 'cannot_access_app' })
+    await expect(publicChannelResponse.json()).resolves.toMatchObject({ error: 'cannot_access_app', message: expect.stringContaining('app.update_settings') })
 
     const blockedPublicChannels = await executeSQL(
       `SELECT COUNT(*)::integer AS count
@@ -294,10 +295,10 @@ describe('cli app preview lifecycle', () => {
       bundle: BUNDLE_NAME,
       updatedChannels: [CHANNEL_NAME],
     })
-    const channelPostIndex = requests.findIndex(request => request.method === 'POST' && request.path === '/functions/v1/channel')
+    const channelPostIndex = requests.findIndex(request => request.method === 'POST' && request.path === '/channel')
     expect(channelPostIndex).toBeGreaterThanOrEqual(0)
     expect(requests).not.toContainEqual({ method: 'POST', path: '/rest/v1/rpc/get_app_versions' })
-    expect(requests.slice(channelPostIndex + 1)).not.toContainEqual({ method: 'GET', path: '/functions/v1/private/cli/channels' })
+    expect(requests.slice(channelPostIndex + 1)).not.toContainEqual({ method: 'GET', path: '/private/cli/channels' })
 
     const [createdChannel] = await executeSQL(
       `SELECT id, rbac_id::text AS rbac_id
@@ -345,7 +346,7 @@ describe('cli app preview lifecycle', () => {
     const otherApiKey = await createAppApiKey(`cli-app-preview-other-${id}`)
     const otherCliOptions = {
       apikey: otherApiKey.key,
-      apiHost: `${SUPABASE_BASE_URL}/functions/v1`,
+      apiHost: CLOUDFLARE_API_URL,
     }
     await expect(addChannelInternal(SECOND_CHANNEL_NAME, APPNAME, otherCliOptions, true))
       .resolves
@@ -414,7 +415,7 @@ describe('cli app preview lifecycle', () => {
     const apiKey = await createAppApiKey(`cli-app-preview-legacy-${id}`)
     const cliOptions = {
       apikey: apiKey.key,
-      apiHost: `${SUPABASE_BASE_URL}/functions/v1`,
+      apiHost: CLOUDFLARE_API_URL,
     }
     const originalFetch = globalThis.fetch
 
@@ -422,7 +423,7 @@ describe('cli app preview lifecycle', () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const response = await originalFetch(input, init)
         const request = requestTrace(input, init)
-        if (response.ok && request.method === 'POST' && request.path === '/functions/v1/channel') {
+        if (response.ok && request.method === 'POST' && request.path === '/channel') {
           return new Response(JSON.stringify({ status: 'ok' }), {
             status: response.status,
             headers: { 'content-type': 'application/json' },
@@ -458,10 +459,10 @@ describe('cli app preview lifecycle', () => {
       bundle: LEGACY_BUNDLE_NAME,
       updatedChannels: [LEGACY_CHANNEL_NAME],
     })
-    const channelPostIndex = requests.findIndex(request => request.method === 'POST' && request.path === '/functions/v1/channel')
+    const channelPostIndex = requests.findIndex(request => request.method === 'POST' && request.path === '/channel')
     expect(channelPostIndex).toBeGreaterThanOrEqual(0)
     expect(requests).not.toContainEqual({ method: 'POST', path: '/rest/v1/rpc/get_app_versions' })
-    expect(requests.slice(channelPostIndex + 1)).toContainEqual({ method: 'GET', path: '/functions/v1/private/cli/channels' })
+    expect(requests.slice(channelPostIndex + 1)).toContainEqual({ method: 'GET', path: '/private/cli/channels' })
 
     await expect(deleteChannelInternal(LEGACY_CHANNEL_NAME, APPNAME, {
       ...cliOptions,
@@ -473,7 +474,7 @@ describe('cli app preview lifecycle', () => {
     const apiKey = await createAppApiKey(`cli-app-preview-legacy-partial-${id}`)
     const cliOptions = {
       apikey: apiKey.key,
-      apiHost: `${SUPABASE_BASE_URL}/functions/v1`,
+      apiHost: CLOUDFLARE_API_URL,
     }
     // Resolve from the CLI package so the spy targets the module the CLI uses.
     const { log } = await import(pathToFileURL(createRequire(new URL('../cli/package.json', import.meta.url)).resolve('@clack/prompts')).href)
@@ -485,7 +486,7 @@ describe('cli app preview lifecycle', () => {
       const { upload, requests } = await (async () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
           const request = requestTrace(input, init)
-          if (createdChannelId != null && request.method === 'GET' && request.path === '/functions/v1/private/cli/channels') {
+          if (createdChannelId != null && request.method === 'GET' && request.path === '/private/cli/channels') {
             return new Response(JSON.stringify({ message: 'Readback unavailable' }), {
               status: 503,
               headers: { 'content-type': 'application/json' },
@@ -493,7 +494,7 @@ describe('cli app preview lifecycle', () => {
           }
 
           const response = await originalFetch(input, init)
-          if (response.ok && request.method === 'POST' && request.path === '/functions/v1/channel') {
+          if (response.ok && request.method === 'POST' && request.path === '/channel') {
             const createdChannel = await response.clone().json() as { id?: unknown }
             createdChannelId = Number(createdChannel.id)
             return new Response(JSON.stringify({ id: createdChannelId }), {
@@ -532,7 +533,7 @@ describe('cli app preview lifecycle', () => {
         bundle: LEGACY_PARTIAL_BUNDLE_NAME,
         updatedChannels: [LEGACY_PARTIAL_CHANNEL_NAME],
       })
-      expect(requests).toContainEqual({ method: 'GET', path: '/functions/v1/private/cli/channels' })
+      expect(requests).toContainEqual({ method: 'GET', path: '/private/cli/channels' })
       expect(logInfo).toHaveBeenCalledWith(expect.stringContaining(`Link device to this bundle to try it: `))
       expect(logInfo).toHaveBeenCalledWith(expect.stringContaining(`/app/${APPNAME}/channel/${createdChannelId}`))
     }
@@ -563,7 +564,7 @@ describe('cli app preview lifecycle', () => {
     })
     const cliOptions = {
       apikey: apiKey.key,
-      apiHost: `${SUPABASE_BASE_URL}/functions/v1`,
+      apiHost: CLOUDFLARE_API_URL,
     }
 
     const { data: canDeleteBundle, error: canDeleteBundleError } = await apiKeyClient.rpc('cli_check_permission', {

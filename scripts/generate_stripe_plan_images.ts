@@ -5,12 +5,15 @@
 // Stripe already renders the plan name and the thumbnail is ~48px.
 //
 // Usage: bun scripts/generate_stripe_plan_images.ts
-// Output: assets/stripe-plans/<plan>.svg and <plan>.png (1024x1024, needs rsvg-convert)
+// Output: assets/stripe-plans/<plan>.svg, plus <plan>.png (1024x1024, needs rsvg-convert)
+// in .context/stripe-plans/ for uploading to Stripe. PNG files are not committed here;
+// the uploaded copies are kept in fastlane/store-assets/marketing/stripe-plans/.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const OUT_DIR = join(import.meta.dirname, '..', 'assets', 'stripe-plans')
+const PNG_DIR = join(import.meta.dirname, '..', '.context', 'stripe-plans')
 const SIZE = 1024
 const SLOTS = 4
 const HALF_W = 230
@@ -95,9 +98,10 @@ function planSvg(lit: number, accent: boolean) {
 }
 
 mkdirSync(OUT_DIR, { recursive: true })
+mkdirSync(PNG_DIR, { recursive: true })
 for (const plan of plans) {
   const svgPath = join(OUT_DIR, `${plan.name}.svg`)
   writeFileSync(svgPath, planSvg(plan.lit, plan.accent))
-  execFileSync('rsvg-convert', ['-w', String(SIZE), '-h', String(SIZE), svgPath, '-o', join(OUT_DIR, `${plan.name}.png`)])
+  execFileSync('rsvg-convert', ['-w', String(SIZE), '-h', String(SIZE), svgPath, '-o', join(PNG_DIR, `${plan.name}.png`)])
   console.log(`wrote ${plan.name}`)
 }

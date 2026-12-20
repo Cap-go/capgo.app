@@ -1,0 +1,6 @@
+<p>Hi {{ visitor.first_name | default: "there" | escape }},</p>
+<p>Glad you used AI to set up Capgo. One security step before you keep shipping: rotate the API key you used for AI onboarding, and treat it as temporary.</p>
+<p>For GitHub Actions or ongoing deploys, create a different key: a <strong>restricted</strong> key with only the permissions you need, or an <strong>encrypted</strong> key for CI secrets. Do not leave the broad onboarding key in chat history, agent memory or CI.</p>
+<p><a href="https://console.capgo.app/apikeys/" style="display: inline-block; padding: 12px 20px; background-color: #2563eb; border-radius: 6px; color: #ffffff; text-decoration: none; font-weight: bold;">Manage API keys</a></p>
+<p>To keep using AI with Capgo, try our <a href="https://capgo.app/skills/">Capacitor skills</a> for Cursor, Claude Code, Codex and other agents. Capgo MCP is also built into the CLI, so agents can manage apps, bundles, channels and builds. See the <a href="https://capgo.app/capgo-cli/">Capgo CLI page</a>.</p>
+<p>Reply to this email if anything in the AI onboarding felt unclear.</p>

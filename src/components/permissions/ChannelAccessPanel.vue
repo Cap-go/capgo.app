@@ -2,10 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconPlus from '~icons/heroicons/plus'
-import IconTrash from '~icons/heroicons/trash'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import ChannelPermissionOverridesPanel from '~/components/permissions/ChannelPermissionOverridesPanel.vue'
+import IconPlus from '~/icons/plus.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { getRbacRoleI18nKey } from '~/stores/organization'
@@ -210,13 +210,18 @@ async function addChannelRole() {
 }
 
 async function updateChannelRole(binding: ChannelRoleBinding, event: Event) {
-  if (!props.editable)
+  const select = event.target as HTMLSelectElement
+  if (!props.editable) {
+    select.value = binding.role_name
     return
+  }
 
-  const roleName = (event.target as HTMLSelectElement).value
+  const roleName = select.value
   const role = channelRoles.value.find(item => item.name === roleName)
-  if (!role || role.id === binding.role_id)
+  if (!role || role.id === binding.role_id) {
+    select.value = binding.role_name
     return
+  }
 
   isSaving.value = true
   try {
@@ -233,6 +238,7 @@ async function updateChannelRole(binding: ChannelRoleBinding, event: Event) {
     emit('changed')
   }
   catch (error) {
+    select.value = binding.role_name
     console.error('Error updating channel role:', error)
     toast.error(t('error-assigning-role'))
   }

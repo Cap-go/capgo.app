@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { createPgliteEngine } from 'tinbase'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), getPgClient: vi.fn(), closeClient: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
@@ -37,16 +38,18 @@ beforeAll(async () => {
     );
     CREATE TABLE public.deploy_history (id bigint PRIMARY KEY, app_id text, version_id bigint);
   `)
+  await database.query('INSERT INTO public.app_versions(id, app_id) VALUES (123, $1)', [appId])
+  await database.query('INSERT INTO public.deploy_history VALUES (456, $1, 123)', [appId])
 }, 30_000)
 
 afterAll(async () => database?.close())
+// Roll back each case to the seed rows without rebuilding six tables' indexes.
+afterEach(async () => database.exec('ROLLBACK'))
 beforeEach(async () => {
   vi.clearAllMocks()
   mocks.query.mockImplementation((sql: string, params: unknown[]) => database.query(sql, params))
-  mocks.getPgClient.mockResolvedValue({ query: mocks.query })
-  await database.exec('TRUNCATE public.app_versions, public.manifest, public.delta_files, public.version_files, public.onboarding_demo_data, public.deploy_history')
-  await database.query('INSERT INTO public.app_versions(id, app_id) VALUES (123, $1)', [appId])
-  await database.query('INSERT INTO public.deploy_history VALUES (456, $1, 123)', [appId])
+  mocks.getPgClient.mockResolvedValue(mockPgClient(mocks.query))
+  await database.exec('BEGIN')
 })
 
 async function addManifest(paths: Array<string | null>) {
@@ -59,6 +62,14 @@ async function track(relation = 'app_versions', key = '123', app = appId) {
 }
 
 describe('version notification provenance on Postgres', () => {
+  it('skips releases of the internal replication probe app without a database read', async () => {
+    const probeAppId = 'com.capgo.e2e.automations.db.replication.test'
+    await database.query('INSERT INTO public.app_versions(id, app_id, checksum) VALUES (789, $1, $2)', [probeAppId, 'abc'])
+    expect(await shouldSkipVersionNotifications(context, probeAppId, 789)).toBe(true)
+    expect(await shouldSkipVersionNotifications(context, probeAppId, 789, 456)).toBe(true)
+    expect(mocks.getPgClient).not.toHaveBeenCalled()
+  })
+
   it('allows a real version whose manifest paths are not demo paths', async () => {
     await addManifest(['orgs/example/apps/example/index.html'])
     expect(await shouldSkipVersionNotifications(context, appId, 123)).toBe(false)

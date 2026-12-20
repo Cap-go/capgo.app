@@ -2,7 +2,7 @@ import { useDark } from '@vueuse/core'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTodayLimit } from '~/services/buildCharts'
-import { createLegendConfig, createStackedChartScales } from '~/services/chartConfig'
+import { createChartScales, createLegendConfig, createStackedChartScales } from '~/services/chartConfig'
 import { createTooltipConfig } from '~/services/chartTooltip'
 import { generateMonthDays, normalizeToUtcStartOfDay } from '~/services/date'
 import { useOrganizationStore } from '~/stores/organization'
@@ -16,7 +16,7 @@ interface BuildChartConfigProps {
 // Shared chart scaffolding for the build charts: the org-scoped billing cycle
 // (reactive to appId), the day labels, the today-line marker, and the Chart.js
 // options. Keeps BuildStatsChart and BuildTimeChart free of duplicated config.
-export function useBuildChartConfig(props: BuildChartConfigProps, options: { stacked: boolean, hasLegend: boolean }) {
+export function useBuildChartConfig(props: BuildChartConfigProps, options: { stacked: boolean, hasLegend: boolean, integerTicks?: boolean, percent?: boolean, totalCountLabel?: string }) {
   const isDark = useDark()
   const { t } = useI18n()
   const organizationStore = useOrganizationStore()
@@ -55,11 +55,13 @@ export function useBuildChartConfig(props: BuildChartConfigProps, options: { sta
 
   const chartOptions = computed(() => ({
     maintainAspectRatio: false,
-    scales: createStackedChartScales(isDark.value, options.stacked),
+    scales: options.percent
+      ? createChartScales(isDark.value, { max: 100, yPrecision: 0, yTickCallback: value => `${value}%` })
+      : createStackedChartScales(isDark.value, options.stacked, { yPrecision: options.integerTicks ? 0 : undefined }),
     plugins: {
       legend: createLegendConfig(isDark.value, options.hasLegend),
       title: { display: false },
-      tooltip: createTooltipConfig(options.hasLegend, props.accumulated, props.useBillingPeriod ? cycleStart.value : false, undefined),
+      tooltip: createTooltipConfig(options.hasLegend, props.accumulated, props.useBillingPeriod ? cycleStart.value : false, undefined, options.totalCountLabel),
       todayLine: todayLineOptions.value,
     },
   }))

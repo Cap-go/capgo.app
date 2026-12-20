@@ -79,10 +79,18 @@ export async function unlinkLinkedChannels(unlink: LinkedChannel[]) {
       update.rollout_paused_at = null
       update.rollout_pause_reason = null
     }
-    return await capgo
+    if (Object.keys(update).length === 0)
+      return { data: null, error: new Error(`Channel ${channel.name} has no linked bundle fields to clear`) }
+    const result = await capgo
       .from('channels')
       .update(update)
       .eq('id', channel.id)
+      .select('id')
+    if (result.error)
+      return result
+    if (!result.data?.length)
+      return { data: null, error: new Error(`Channel ${channel.name} could not be unlinked`) }
+    return result
   }))
 
   return results.find(({ error }) => error)?.error ?? null

@@ -6,6 +6,6 @@ import { renderEmailTemplate } from './render.ts'
 
 export function renderOrgInvitationEmail(isNewUser: boolean, details: Record<string, string>) {
   return renderEmailTemplate(isNewUser
-    ? { subject: '[Capgo]: Join {{ org_name }} org & create account', html: newHtml, text: newText }
-    : { subject: '[Capgo]: Join {{ org_name }} with your account', html: existingHtml, text: existingText }, details, ['invited_first_name', 'invited_last_name'])
+    ? { subject: 'Join {{ org_name }} on Capgo', html: newHtml, text: newText }
+    : { subject: 'Join {{ org_name }} on Capgo', html: existingHtml, text: existingText }, details, ['invited_first_name', 'invited_last_name'])
 }

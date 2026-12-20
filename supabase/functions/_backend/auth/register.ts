@@ -5,13 +5,14 @@ import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { normalizeOpenAIClickReference } from '../../shared/openai-click-reference.ts'
 import { checkRegistrationEmail, deleteUserProfile, getCaptchaSecret, isAuthRateLimitError, isCaptchaFailedError, isLeakedPasswordError, isWeakPasswordError, provisionUserProfile } from '../utils/accountProvisioning.ts'
+import { trackDatafastSignup } from '../utils/datafast.ts'
 import { isDirectOfferMetadata, persistDirectOffer } from '../utils/direct_offer.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
+import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, simpleErrorWithStatus, useCors } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
-import { emptySupabaseWithClientIP } from '../utils/supabase.ts'
 
 const DEFAULT_PASSWORD_POLICY = {
   min_length: 6,
@@ -37,13 +38,15 @@ const registerSchema = z.object({
   utm_term: z.string().trim().min(1).max(256).optional().catch(undefined),
   // Optional attribution must never block an otherwise valid registration.
   oppref: z.unknown().transform(normalizeOpenAIClickReference).optional(),
-  // Paid-ads signups send offer=direct (no free trial). Any other value is ignored.
+  // Paid-ads signups send offer=trial_card (or legacy offer=direct): card required to start 14-day free trial. Any other value is ignored.
   offer: z.string().max(64).optional(),
   opt_for_newsletters: z.boolean().default(false),
   captcha_token: z.string().min(1).optional(),
   registration_device_type: z.string().trim().min(1).optional(),
   registration_os: z.string().trim().min(1).optional(),
   registration_browser: z.string().trim().min(1).optional(),
+  // The website's `datafast_visitor_id` cookie, so the signup goal is recorded here instead of in the browser.
+  datafast_visitor_id: z.string().trim().max(128).optional().catch(undefined),
 })
 
 const ACCOUNT_DELETED_MESSAGE = 'Account is in error, please contact support at support@capgo.app'
@@ -152,8 +155,7 @@ app.post('/', async (c) => {
   if (body.registration_browser)
     userMetadata.registration_browser = body.registration_browser
 
-  const authClient = emptySupabaseWithClientIP(c)
-  const { data: signupData, error: signupError } = await authClient.auth.signUp({
+  const { data: signupData, error: signupError } = await gotrueAuth(c, { forwardClientIp: true }).signUp({
     email: normalizedEmail,
     password: body.password,
     options: {
@@ -217,8 +219,8 @@ app.post('/', async (c) => {
     return simpleErrorWithStatus(c, 500, 'registration_failed', 'Registration failed')
   }
 
-  // Paid-ads signups get no free trial. Store the offer in server-only app
-  // metadata (users can edit user_metadata) before the profile insert creates
+  // Paid-ads signups require a card to start their 14-day free trial. Store the normalized offer in server-only
+  // app metadata (users can edit user_metadata) before the profile insert creates
   // their first org, so the org trigger reads it.
   if (isDirectOfferMetadata({ offer: body.offer })) {
     try {
@@ -253,11 +255,15 @@ app.post('/', async (c) => {
     return simpleErrorWithStatus(c, 500, 'registration_failed', 'Registration failed')
   }
 
+  const datafastSignupTracked = await trackDatafastSignup(c, body.datafast_visitor_id, normalizedEmail)
+
   return c.json({
     user: { id: userId },
     session: {
       access_token: accessToken,
       refresh_token: refreshToken,
     },
+    // Tells the website not to send its own DataFast signup event as well.
+    ...(datafastSignupTracked ? { datafast_signup_tracked: true } : {}),
   })
 })

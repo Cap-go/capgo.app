@@ -3,14 +3,14 @@ import type { SsoRoleMapping } from '~/components/organizations/SsoRoleMappingDi
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/heroicons/document-duplicate'
-import IconGlobeAlt from '~icons/heroicons/globe-alt'
-import IconLink from '~icons/heroicons/link'
-import IconTrash from '~icons/heroicons/trash'
-import IconXMark from '~icons/heroicons/x-mark'
 import SsoRoleMappingDialog from '~/components/organizations/SsoRoleMappingDialog.vue'
 import Spinner from '~/components/Spinner.vue'
-import { defaultApiHost, useConsole } from '~/services/console'
+import IconCopy from '~/icons/copy.svg?component'
+import IconGlobeAlt from '~/icons/globe.svg?component'
+import IconLink from '~/icons/link.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconXMark from '~/icons/x.svg?component'
+import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { isSuperAdminRole, useOrganizationStore } from '~/stores/organization'
@@ -165,7 +165,7 @@ async function fetchProviders() {
   isLoading.value = true
   try {
     const headers = await getAuthHeaders()
-    const response = await fetch(`${defaultApiHost}/private/sso/providers/${orgId}`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${orgId}`, {
       method: 'GET',
       headers,
     })
@@ -196,7 +196,7 @@ async function fetchLinks() {
   const orgId = props.orgId
   try {
     const headers = await getAuthHeaders()
-    const response = await fetch(`${defaultApiHost}/private/sso/providers/${orgId}/links`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${orgId}/links`, {
       method: 'GET',
       headers,
     })
@@ -225,7 +225,7 @@ async function shareProvider(): Promise<boolean> {
     return false
   try {
     const headers = await getAuthHeaders()
-    const response = await fetch(`${defaultApiHost}/private/sso/providers/${provider.id}/links`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${provider.id}/links`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ org_id: org.gid }),
@@ -276,7 +276,7 @@ function stopSharing(providerId: string, orgId: string, domain: string, orgName:
         handler: async () => {
           try {
             const headers = await getAuthHeaders()
-            const response = await fetch(`${defaultApiHost}/private/sso/providers/${providerId}/links/${orgId}`, {
+            const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${providerId}/links/${orgId}`, {
               method: 'DELETE',
               headers,
             })
@@ -301,7 +301,7 @@ function stopSharing(providerId: string, orgId: string, domain: string, orgName:
 async function fetchSpMetadata() {
   try {
     const headers = await getAuthHeaders()
-    const response = await fetch(`${defaultApiHost}/private/sso/sp-metadata`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/sp-metadata`, {
       method: 'GET',
       headers,
     })
@@ -343,7 +343,7 @@ async function addProvider() {
   isSubmitting.value = true
   try {
     const headers = await getAuthHeaders()
-    const response = await fetch(`${defaultApiHost}/private/sso/providers`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/providers`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -383,7 +383,7 @@ async function verifyDns(providerId: string) {
   isVerifying.value = providerId
   try {
     const headers = await getAuthHeaders()
-    const response = await fetch(`${defaultApiHost}/private/sso/verify-dns`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/verify-dns`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ provider_id: providerId }),
@@ -428,7 +428,7 @@ async function deleteProvider(provider: SsoProvider) {
         handler: async () => {
           try {
             const headers = await getAuthHeaders()
-            const response = await fetch(`${defaultApiHost}/private/sso/providers/${provider.id}`, {
+            const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${provider.id}`, {
               method: 'DELETE',
               headers,
             })
@@ -454,10 +454,16 @@ async function deleteProvider(provider: SsoProvider) {
   })
 }
 
+const updatingStatusProviderIds = ref(new Set<string>())
+const togglingEnforceProviderIds = ref(new Set<string>())
+
 async function updateProviderStatus(providerId: string, status: 'active' | 'disabled') {
+  if (updatingStatusProviderIds.value.has(providerId))
+    return false
+  updatingStatusProviderIds.value = new Set(updatingStatusProviderIds.value).add(providerId)
   try {
     const headers = await getAuthHeaders()
-    const response = await fetch(`${defaultApiHost}/private/sso/providers/${providerId}`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${providerId}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({ status }),
@@ -481,19 +487,34 @@ async function updateProviderStatus(providerId: string, status: 'active' | 'disa
     toast.error(t('sso-error-updating'))
     return false
   }
+  finally {
+    const next = new Set(updatingStatusProviderIds.value)
+    next.delete(providerId)
+    updatingStatusProviderIds.value = next
+  }
 }
 
-async function toggleEnforceSso(provider: SsoProvider) {
+async function toggleEnforceSso(provider: SsoProvider, event: Event) {
+  const input = event.target as HTMLInputElement | null
+  if (togglingEnforceProviderIds.value.has(provider.id)) {
+    if (input)
+      input.checked = provider.enforce_sso
+    return
+  }
+  const previousValue = provider.enforce_sso
+  const newValue = !previousValue
+  togglingEnforceProviderIds.value = new Set(togglingEnforceProviderIds.value).add(provider.id)
   try {
     const headers = await getAuthHeaders()
-    const newValue = !provider.enforce_sso
-    const response = await fetch(`${defaultApiHost}/private/sso/providers/${provider.id}`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/sso/providers/${provider.id}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({ enforce_sso: newValue }),
     })
 
     if (!response.ok) {
+      if (input)
+        input.checked = previousValue
       toast.error(await readApiError(response, t('sso-error-updating')))
       return
     }
@@ -506,8 +527,15 @@ async function toggleEnforceSso(provider: SsoProvider) {
     toast.success(newValue ? t('sso-enforcement-enabled') : t('sso-enforcement-disabled'))
   }
   catch (error) {
+    if (input)
+      input.checked = previousValue
     console.error('Error toggling SSO enforcement:', error)
     toast.error(t('sso-error-updating'))
+  }
+  finally {
+    const next = new Set(togglingEnforceProviderIds.value)
+    next.delete(provider.id)
+    togglingEnforceProviderIds.value = next
   }
 }
 
@@ -887,9 +915,11 @@ defineExpose({
             v-if="provider.status === 'verified'"
             type="button"
             class="d-btn d-btn-success d-btn-sm"
+            :disabled="updatingStatusProviderIds.has(provider.id)"
             @click="updateProviderStatus(provider.id, 'active')"
           >
-            {{ t('sso-activate') }}
+            <Spinner v-if="updatingStatusProviderIds.has(provider.id)" size="w-4 h-4" />
+            <span>{{ t('sso-activate') }}</span>
           </button>
 
           <!-- Deactivate button (active) -->
@@ -897,9 +927,11 @@ defineExpose({
             v-if="provider.status === 'active'"
             type="button"
             class="d-btn d-btn-warning d-btn-outline d-btn-sm"
+            :disabled="updatingStatusProviderIds.has(provider.id)"
             @click="updateProviderStatus(provider.id, 'disabled')"
           >
-            {{ t('sso-deactivate') }}
+            <Spinner v-if="updatingStatusProviderIds.has(provider.id)" size="w-4 h-4" />
+            <span>{{ t('sso-deactivate') }}</span>
           </button>
 
           <!-- Re-activate button (disabled) -->
@@ -907,9 +939,11 @@ defineExpose({
             v-if="provider.status === 'disabled'"
             type="button"
             class="d-btn d-btn-success d-btn-outline d-btn-sm"
+            :disabled="updatingStatusProviderIds.has(provider.id)"
             @click="updateProviderStatus(provider.id, 'active')"
           >
-            {{ t('sso-reactivate') }}
+            <Spinner v-if="updatingStatusProviderIds.has(provider.id)" size="w-4 h-4" />
+            <span>{{ t('sso-reactivate') }}</span>
           </button>
 
           <!-- Enforce SSO toggle (active only) -->
@@ -921,8 +955,9 @@ defineExpose({
             <input
               type="checkbox"
               :checked="provider.enforce_sso"
+              :disabled="togglingEnforceProviderIds.has(provider.id)"
               class="d-toggle d-toggle-primary"
-              @change="toggleEnforceSso(provider)"
+              @change="toggleEnforceSso(provider, $event)"
             >
             <span class="text-slate-700 dark:text-slate-300">{{ t('sso-enforce') }}</span>
           </label>

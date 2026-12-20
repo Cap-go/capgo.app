@@ -10,6 +10,7 @@ import {
   markBuilderChecklistFromAnalytics,
   persistBuilderBuildOutcome,
 } from '../supabase/functions/_backend/utils/builder_onboarding_checklist.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   close: vi.fn(),
@@ -22,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: mocks.close,
-  getDrizzleClient: () => ({ transaction: mocks.transaction }),
+  getPgExecutor: () => ({ transaction: mocks.transaction }),
   getPgClient: () => ({}),
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))
@@ -139,7 +140,7 @@ function context() {
 function lockedRow(value: unknown) {
   mocks.execute
     .mockResolvedValueOnce({ rows: [{ owner_org: '22222222-2222-4222-8222-222222222222' }] })
-    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ lock_rbac_orgs: '' }] })
     .mockResolvedValueOnce({ rows: [{ onboarding: value, owner_org: '22222222-2222-4222-8222-222222222222', need_onboarding: true }] })
     .mockResolvedValue({ rows: [] })
 }
@@ -147,6 +148,12 @@ function lockedRow(value: unknown) {
 describe('builder checklist analytics mapping', () => {
   it.each(['ios', 'android'] as const)('maps the validated %s setup start', (platform) => {
     expect(getBuilderChecklistUpdateFromAnalytics(startSetupEvent(platform))).toEqual({ platform, step: 'start_setup', status: 'done' })
+  })
+
+  it.each(['ios', 'android'] as const)('maps the %s setup start sent by the MCP flow', (platform) => {
+    const input = startSetupEvent(platform)
+    input.tags.source = 'mcp'
+    expect(getBuilderChecklistUpdateFromAnalytics(input)).toEqual({ platform, step: 'start_setup', status: 'done' })
   })
 
   it.each([
@@ -379,7 +386,7 @@ describe('builder checklist analytics updates', () => {
 describe('builder checklist analytics authorization', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.transaction.mockImplementation(async (fn: any) => fn({ execute: mocks.execute }))
+    mocks.transaction.mockImplementation(async (fn: any) => fn(mockPgClient(mocks.execute)))
   })
 
   it.each(['ios', 'android'] as const)('checks write permissions under the app lock before updating %s setup start', async (platform) => {
@@ -493,7 +500,7 @@ describe('builder checklist analytics authorization', () => {
 describe('persisted builder cloud build outcomes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.transaction.mockImplementation(async (fn: any) => fn({ execute: mocks.execute }))
+    mocks.transaction.mockImplementation(async (fn: any) => fn(mockPgClient(mocks.execute)))
   })
 
   it('persists an eligible iOS outcome and emits system history', async () => {

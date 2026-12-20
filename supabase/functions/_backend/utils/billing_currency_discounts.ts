@@ -4,62 +4,112 @@ import { simpleError } from './hono.ts'
 
 export interface ReplacementDiscount {
   params: { discount: string } | { coupon: string }
+  previewParams: { coupon: string } | null
   end: number | null
+}
+
+function needsPreviewClone(coupon: Stripe.Coupon, startsAt: number): boolean {
+  const cutoff = Math.max(Math.floor(Date.now() / 1000), startsAt)
+  return coupon.valid === false
+    || Boolean((coupon as { deleted?: boolean }).deleted)
+    || (coupon.redeem_by != null && coupon.redeem_by <= cutoff)
+    || (coupon.max_redemptions != null && (coupon.times_redeemed ?? 0) >= coupon.max_redemptions)
+}
+
+async function reloadCouponTerms(stripe: Stripe, source: string | Stripe.Coupon, coupon: Stripe.Coupon, allowDeletedFallback?: boolean): Promise<Stripe.Coupon> {
+  if (typeof source === 'string')
+    return coupon
+  try {
+    return await stripe.coupons.retrieve(coupon.id, { expand: ['currency_options', 'applies_to'] }, billingRequestOptions)
+  }
+  catch (error) {
+    if (allowDeletedFallback && (error as { code?: string }).code === 'resource_missing')
+      return coupon
+    throw error
+  }
+}
+
+async function cloneDiscountCoupon(options: {
+  stripe: Stripe
+  discountId: string
+  source: string | Stripe.Coupon
+  coupon: Stripe.Coupon
+  currency: string
+  end: number | null
+  allowDeletedFallback?: boolean
+}): Promise<Stripe.Coupon> {
+  const { stripe, discountId, source, currency, end, allowDeletedFallback } = options
+  const couponId = `currency_${discountId}_${currency}`
+  try {
+    return await stripe.coupons.retrieve(couponId, {}, billingRequestOptions)
+  }
+  catch (error) {
+    if ((error as { code?: string }).code !== 'resource_missing')
+      throw error
+  }
+  // Even expanded coupons omit product restrictions unless requested. Reload
+  // all economic terms before cloning a percentage or fixed-amount offer.
+  const coupon = await reloadCouponTerms(stripe, source, options.coupon, allowDeletedFallback)
+  const amount = coupon.currency === currency ? coupon.amount_off : coupon.currency_options?.[currency]?.amount_off
+  if (!coupon.percent_off && !amount)
+    throw simpleError('billing_discount_currency', 'This discount is not available in the selected currency.')
+  return stripe.coupons.create({
+    id: couponId,
+    duration: coupon.duration === 'once' ? 'once' : 'forever',
+    ...(coupon.name ? { name: coupon.name } : {}),
+    // Keep every original amount so a later currency change can reuse it.
+    ...(coupon.percent_off ? { percent_off: coupon.percent_off } : { amount_off: coupon.amount_off!, currency: coupon.currency!, currency_options: coupon.currency_options }),
+    ...(coupon.applies_to ? { applies_to: coupon.applies_to } : {}),
+    metadata: { capgo_source_discount: discountId, ...(end ? { capgo_discount_end: String(end) } : {}) },
+  }, { ...billingRequestOptions, idempotencyKey: couponId })
+}
+
+async function customerReplacementDiscount(stripe: Stripe, discount: Stripe.Discount, currency: string, startsAt: number, wasTrial: boolean): Promise<ReplacementDiscount | null> {
+  if (discount.end && discount.end <= startsAt)
+    return null
+  const source = discount.source?.coupon
+  if (!source)
+    return { params: { discount: discount.id }, previewParams: null, end: discount.end }
+  const coupon = typeof source === 'string'
+    ? await stripe.coupons.retrieve(source, { expand: ['currency_options', 'applies_to'] }, billingRequestOptions)
+    : source
+  if (coupon.duration === 'once' && !wasTrial)
+    return null
+  const amount = coupon.currency === currency ? coupon.amount_off : coupon.currency_options?.[currency]?.amount_off
+  if (!coupon.percent_off && !amount)
+    throw simpleError('billing_discount_currency', 'This discount is not available in the selected currency.')
+  if (needsPreviewClone(coupon, startsAt)) {
+    const copied = await cloneDiscountCoupon({ stripe, discountId: discount.id, source, coupon, currency, end: discount.end, allowDeletedFallback: true })
+    return { params: { discount: discount.id }, previewParams: { coupon: copied.id }, end: discount.end }
+  }
+  return { params: { discount: discount.id }, previewParams: { coupon: coupon.id }, end: discount.end }
+}
+
+async function replaceSingleDiscount(stripe: Stripe, discount: string | Stripe.Discount, currency: string, startsAt: number, wasTrial: boolean): Promise<ReplacementDiscount | null> {
+  if (typeof discount === 'string')
+    throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
+  if (!discount.subscription && !discount.subscription_item)
+    return customerReplacementDiscount(stripe, discount, currency, startsAt, wasTrial)
+  const source = discount.source.coupon
+  if (!source)
+    throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
+  const coupon = typeof source === 'string' ? await stripe.coupons.retrieve(source, { expand: ['currency_options', 'applies_to'] }, billingRequestOptions) : source
+  const end = Number(coupon.metadata?.capgo_discount_end) || discount.end
+  if (end && end <= startsAt)
+    return null
+  // A once-only offer already paid on the old subscription must not renew.
+  if (coupon.duration === 'once' && !wasTrial)
+    return null
+  const copied = await cloneDiscountCoupon({ stripe, discountId: discount.id, source, coupon, currency, end })
+  return { params: { coupon: copied.id }, previewParams: { coupon: copied.id }, end }
 }
 
 // Old subscription/item discounts cannot be attached to a sibling. Copy their
 // economic terms to an internal coupon; schedule phases retain the original end.
 // Preparing a preview can create this idempotent coupon, but never a charge.
 export async function replacementDiscounts(stripe: Stripe, discounts: Array<string | Stripe.Discount>, currency: string, startsAt: number, wasTrial: boolean): Promise<ReplacementDiscount[]> {
-  const result: ReplacementDiscount[] = []
-  for (const discount of discounts) {
-    if (typeof discount === 'string')
-      throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
-    if (!discount.subscription && !discount.subscription_item) {
-      if (!discount.end || discount.end > startsAt)
-        result.push({ params: { discount: discount.id }, end: discount.end })
-      continue
-    }
-    const source = discount.source.coupon
-    let coupon = typeof source === 'string' ? await stripe.coupons.retrieve(source, { expand: ['currency_options', 'applies_to'] }, billingRequestOptions) : source
-    if (!coupon)
-      throw simpleError('billing_discount_unavailable', 'Could not load the current discount. Please retry.')
-    const end = Number(coupon.metadata?.capgo_discount_end) || discount.end
-    if (end && end <= startsAt)
-      continue
-    // A once-only offer already paid on the old subscription must not renew.
-    if (coupon.duration === 'once' && !wasTrial)
-      continue
-    const couponId = `currency_${discount.id}_${currency}`
-    let copied: Stripe.Coupon | undefined
-    try {
-      copied = await stripe.coupons.retrieve(couponId, {}, billingRequestOptions)
-    }
-    catch (error) {
-      if ((error as { code?: string }).code !== 'resource_missing')
-        throw error
-    }
-    if (!copied) {
-      // Even expanded coupons omit product restrictions unless requested. Reload
-      // all economic terms before cloning a percentage or fixed-amount offer.
-      if (typeof source !== 'string')
-        coupon = await stripe.coupons.retrieve(coupon.id, { expand: ['currency_options', 'applies_to'] }, billingRequestOptions)
-      const amount = coupon.currency === currency ? coupon.amount_off : coupon.currency_options?.[currency]?.amount_off
-      if (!coupon.percent_off && !amount)
-        throw simpleError('billing_discount_currency', 'This discount is not available in the selected currency.')
-      copied = await stripe.coupons.create({
-        id: couponId,
-        duration: coupon.duration === 'once' ? 'once' : 'forever',
-        ...(coupon.name ? { name: coupon.name } : {}),
-        // Keep every original amount so a later currency change can reuse it.
-        ...(coupon.percent_off ? { percent_off: coupon.percent_off } : { amount_off: coupon.amount_off!, currency: coupon.currency!, currency_options: coupon.currency_options }),
-        ...(coupon.applies_to ? { applies_to: coupon.applies_to } : {}),
-        metadata: { capgo_source_discount: discount.id, ...(end ? { capgo_discount_end: String(end) } : {}) },
-      }, { ...billingRequestOptions, idempotencyKey: couponId })
-    }
-    result.push({ params: { coupon: copied.id }, end })
-  }
-  return result
+  const entries = await Promise.all(discounts.map(discount => replaceSingleDiscount(stripe, discount, currency, startsAt, wasTrial)))
+  return entries.filter((entry): entry is ReplacementDiscount => entry !== null)
 }
 
 // Keep cancellation/resume self-service while an automatic replacement's discount

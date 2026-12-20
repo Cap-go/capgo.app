@@ -7,9 +7,18 @@ import { safeParseSchema } from '../utils/schema_validation.ts'
 import { syncLegacyChannelSelfOverrideDeleteForDevice, syncLegacyChannelSelfOverrideForDevice } from '../utils/channelSelfStore.ts'
 import { BRES, parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { cloudlogErr } from '../utils/logging.ts'
+import { isTransientDatabaseError, readPgErrorCode } from '../utils/pg_errors.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermission } from '../utils/rbac.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { channelDevicesRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { isValidAppId } from '../utils/utils.ts'
+import {
+  deleteChannelDeviceOverride as deleteChannelDeviceOverrideQuery,
+  upsertChannelDeviceOverride,
+} from './queries.generated.ts'
 
 const setBodySchema = z.object({
   app_id: z.string(),
@@ -76,18 +85,22 @@ async function getWritableChannel(c: Context<MiddlewareKeyVariables>, body: SetC
   let channel: ChannelRow | null = null
   let error: unknown = null
   try {
-    channel = await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ChannelRow>(
-      client,
-      'SELECT id, app_id, owner_org, public FROM public.channels WHERE app_id = $1 AND id = $2',
-      [body.app_id, body.channel_id],
-    ))
+    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), async client => atMostOne(await channelsRef.extend(
+      where`${channelsRef.$app_id} = ${body.app_id}`,
+      where`${channelsRef.$id} = ${body.channel_id}`,
+    ).run(client)))
+    channel = row ? { id: Number(row.id), app_id: row.app_id, owner_org: row.owner_org, public: row.public } : null
   }
   catch (channelError) {
     error = channelError
   }
 
+  if (error && isTransientDatabaseError(error)) {
+    quickError(500, 'channel_lookup_error', 'Error loading channel', {}, error)
+  }
+
   if (error || !channel) {
-    quickError(404, 'channel_not_found', 'Cannot find channel', { appId: body.app_id, channelId: body.channel_id, error })
+    quickError(404, 'channel_not_found', 'Cannot find channel', { appId: body.app_id, channelId: body.channel_id })
   }
 
   if (channel.public) {
@@ -101,14 +114,15 @@ async function getExistingChannelDeviceOverride(c: Context<MiddlewareKeyVariable
   assertValidAppId(body.app_id)
 
   try {
-    return await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => queryJsonOne<ChannelDeviceRow>(
-      client,
-      'SELECT app_id, channel_id, owner_org FROM public.channel_devices WHERE device_id = $1 AND app_id = $2',
-      [body.device_id.toLowerCase(), body.app_id],
-    ))
+    const row = await withRlsContext(c, authPrincipal(c, requireAuth(c)), async client => atMostOne(await channelDevicesRef.extend(
+      where`${channelDevicesRef.$device_id} = ${body.device_id.toLowerCase()}`,
+      where`${channelDevicesRef.$app_id} = ${body.app_id}`,
+    ).run(client)))
+    return row ? { app_id: row.app_id, channel_id: Number(row.channel_id), owner_org: row.owner_org } : null
   }
   catch (error) {
-    quickError(500, 'channel_device_error', 'Error loading channel override', { error })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error loading channel override', error })
+    quickError(500, 'channel_device_error', 'Error loading channel override', {}, error)
   }
 }
 
@@ -126,20 +140,19 @@ export async function setChannelDeviceOverride(c: Context<MiddlewareKeyVariables
   }
 
   try {
-    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => client.query(
-      `INSERT INTO public.channel_devices (app_id, channel_id, device_id, owner_org, is_self_set)
-      VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (app_id, device_id) DO UPDATE SET
-        app_id = EXCLUDED.app_id,
-        channel_id = EXCLUDED.channel_id,
-        device_id = EXCLUDED.device_id,
-        owner_org = EXCLUDED.owner_org,
-        is_self_set = EXCLUDED.is_self_set`,
-      [override.app_id, override.channel_id, override.device_id, override.owner_org, override.is_self_set],
-    ))
+    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => upsertChannelDeviceOverride.run(client, {
+      appId: override.app_id,
+      channelId: override.channel_id,
+      deviceId: override.device_id,
+      ownerOrg: override.owner_org,
+      isSelfSet: override.is_self_set,
+    }))
   }
   catch (error) {
-    quickError(500, 'channel_device_error', 'Error setting channel override', { error })
+    if (readPgErrorCode(error) === '23503')
+      quickError(404, 'channel_not_found', 'Cannot find channel', { appId: body.app_id, channelId: body.channel_id })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error setting channel override', error })
+    quickError(500, 'channel_device_error', 'Error setting channel override', {}, error)
   }
 
   if (!(await syncLegacyChannelSelfOverrideForDevice(c, authPrincipal(c, requireAuth(c)), override))) {
@@ -157,13 +170,14 @@ export async function deleteChannelDeviceOverride(c: Context<MiddlewareKeyVariab
     await requireManageDevices(c, body.app_id)
 
   try {
-    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => client.query(
-      'DELETE FROM public.channel_devices WHERE device_id = $1 AND app_id = $2',
-      [body.device_id.toLowerCase(), body.app_id],
-    ))
+    await withRlsContext(c, authPrincipal(c, requireAuth(c)), client => deleteChannelDeviceOverrideQuery.run(client, {
+      deviceId: body.device_id.toLowerCase(),
+      appId: body.app_id,
+    }))
   }
   catch (error) {
-    quickError(500, 'channel_device_error', 'Error deleting channel override', { error })
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Error deleting channel override', error })
+    quickError(500, 'channel_device_error', 'Error deleting channel override', {}, error)
   }
 
   if (!(await syncLegacyChannelSelfOverrideDeleteForDevice(c, authPrincipal(c, requireAuth(c)), body.app_id, body.device_id))) {

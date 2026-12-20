@@ -5,18 +5,19 @@ import { storeToRefs } from 'pinia'
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconBeaker from '~icons/heroicons/beaker'
-import IconCheck from '~icons/heroicons/check-circle'
-import IconChevronDown from '~icons/heroicons/chevron-down'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconClock from '~icons/heroicons/clock'
-import IconPencil from '~icons/heroicons/pencil'
-import IconPlus from '~icons/heroicons/plus'
-import IconTrash from '~icons/heroicons/trash'
-import IconX from '~icons/heroicons/x-circle'
+import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import WebhookDeliveryLog from '~/components/WebhookDeliveryLog.vue'
 import WebhookForm from '~/components/WebhookForm.vue'
+import IconCheck from '~/icons/check-circle.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconClock from '~/icons/clock.svg?component'
+import IconBeaker from '~/icons/flask.svg?component'
+import IconPencil from '~/icons/pencil.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconX from '~/icons/x-circle.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import { organizationIdentityKey } from '~/services/organizationWatchKeys'
 import { checkPermissions } from '~/services/permissions'
@@ -41,6 +42,10 @@ const editingWebhook = ref<Webhook | null>(null)
 const showDeliveryLog = ref(false)
 const selectedWebhookForLog = ref<Webhook | null>(null)
 const testingWebhookId = ref<string | null>(null)
+// Webhook ids with a toggle request in flight, one entry per row.
+const togglingWebhookIds = ref(new Set<string>())
+// Blocks a second create or update while the first one is still saving.
+const isSubmittingForm = ref(false)
 const expandedWebhookId = ref<string | null>(null)
 
 const canManageWebhooks = computedAsync(async () => {
@@ -61,6 +66,10 @@ watch(() => organizationIdentityKey(currentOrganization.value), async () => {
 })
 
 function openCreateForm() {
+  // The open form keeps the values it was opened with: switching its target (during a save or after a failed
+  // one) could send those values to another webhook. Close it first.
+  if (showForm.value)
+    return
   if (!canManageWebhooks.value) {
     toast.error(t('no-permission'))
     return
@@ -70,6 +79,10 @@ function openCreateForm() {
 }
 
 function openEditForm(webhook: Webhook) {
+  // The open form keeps the values it was opened with: switching its target (during a save or after a failed
+  // one) could send those values to another webhook. Close it first.
+  if (showForm.value)
+    return
   if (!canManageWebhooks.value) {
     toast.error(t('no-permission'))
     return
@@ -79,6 +92,18 @@ function openEditForm(webhook: Webhook) {
 }
 
 async function handleFormSubmit(data: { name: string, url: string, events: string[], enabled: boolean, deliveryVersion: 'legacy' | 'standard' }) {
+  if (isSubmittingForm.value)
+    return
+  isSubmittingForm.value = true
+  try {
+    await submitWebhookForm(data)
+  }
+  finally {
+    isSubmittingForm.value = false
+  }
+}
+
+async function submitWebhookForm(data: { name: string, url: string, events: string[], enabled: boolean, deliveryVersion: 'legacy' | 'standard' }) {
   if (editingWebhook.value) {
     // When editing, pass all fields including enabled
     const result = await webhooksStore.updateWebhook(editingWebhook.value.id, data)
@@ -159,7 +184,16 @@ async function toggleWebhook(webhook: Webhook) {
     return
   }
 
-  const result = await webhooksStore.toggleWebhook(webhook.id)
+  if (togglingWebhookIds.value.has(webhook.id))
+    return
+  togglingWebhookIds.value.add(webhook.id)
+  let result: Awaited<ReturnType<typeof webhooksStore.toggleWebhook>>
+  try {
+    result = await webhooksStore.toggleWebhook(webhook.id)
+  }
+  finally {
+    togglingWebhookIds.value.delete(webhook.id)
+  }
   if (result.success) {
     // After toggle, the webhook's enabled state is now the opposite
     toast.success(!webhook.enabled ? t('webhook-enabled') : t('webhook-disabled'))
@@ -283,28 +317,25 @@ function getWebhookDetailsId(webhookId: string) {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="p-6 space-y-6">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
         <!-- Header -->
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-              {{ t('webhooks') }}
-            </h2>
-            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {{ t('webhooks-description') }}
-            </p>
-          </div>
-          <button
-            v-if="canManageWebhooks"
-            type="button"
-            class="d-btn d-btn-primary gap-2"
-            @click="openCreateForm"
-          >
-            <IconPlus class="w-5 h-5" />
-            {{ t('add-webhook') }}
-          </button>
-        </div>
+        <PageHeader
+          :title="t('webhooks')"
+          :help="t('webhooks-description')"
+          docs-url="https://capgo.app/docs/builder/webhooks/"
+        >
+          <template v-if="canManageWebhooks" #actions>
+            <button
+              type="button"
+              class="d-btn d-btn-primary gap-2"
+              @click="openCreateForm"
+            >
+              <IconPlus class="w-5 h-5" />
+              {{ t('add-webhook') }}
+            </button>
+          </template>
+        </PageHeader>
 
         <!-- Loading State -->
         <div v-if="isLoading" class="flex items-center justify-center py-12">
@@ -342,7 +373,7 @@ function getWebhookDetailsId(webhookId: string) {
           <div
             v-for="webhook in webhooks"
             :key="webhook.id"
-            class="overflow-hidden border rounded-lg border-slate-200 dark:border-slate-700"
+            class="overflow-hidden bg-white border rounded-xl shadow-xs border-slate-200 dark:bg-slate-800/60 dark:border-white/10"
           >
             <!-- Webhook Header -->
             <button
@@ -537,6 +568,8 @@ function getWebhookDetailsId(webhookId: string) {
                   v-if="canManageWebhooks && !isMcpWebhook(webhook)"
                   type="button"
                   class="flex items-center gap-1 px-3 py-1.5 min-h-11 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700"
+                  :disabled="togglingWebhookIds.has(webhook.id)"
+                  :aria-busy="togglingWebhookIds.has(webhook.id) || undefined"
                   @click.stop="toggleWebhook(webhook)"
                 >
                   <IconCheck v-if="!webhook.enabled" class="w-4 h-4" />
@@ -572,6 +605,7 @@ function getWebhookDetailsId(webhookId: string) {
     <WebhookForm
       v-if="showForm"
       :webhook="editingWebhook"
+      :submitting="isSubmittingForm"
       @submit="handleFormSubmit"
       @close="showForm = false"
     />

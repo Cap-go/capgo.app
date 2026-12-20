@@ -1,0 +1,21 @@
+{
+  "version": "1.0.0",
+  "organization": "Capgo",
+  "date": "December 2026",
+  "abstract": "Keep shipping Capgo live updates across native dependency changes: classify added, removed and upgraded plugins, guard them at runtime with Capacitor.isPluginAvailable, native method headers and getPluginVersion / getBuiltinVersion version gates, degrade the UI on older binaries, remove plugins in two steps, upload with --accept-incompatible only when guarded, and verify on the previous store binary.",
+  "triggers": [
+    "add native plugin without app store release",
+    "bundle not compatible with channel",
+    "capgo accept-incompatible",
+    "live update new plugin",
+    "isPluginAvailable live update",
+    "plugin version check capgo",
+    "avoid breaking change live update"
+  ],
+  "references": [
+    "https://capgo.app/docs/cli/reference/bundle/",
+    "https://capgo.app/docs/live-updates/compatibility/",
+    "https://capgo.app/docs/plugins/updater/api/",
+    "https://capacitorjs.com/docs/core-apis/web"
+  ]
+}

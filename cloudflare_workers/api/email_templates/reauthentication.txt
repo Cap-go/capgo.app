@@ -1,5 +1,7 @@
 Hi,
 
-Please confirm your re-authentication with Capgo.app by using the token below:
+Enter this code in Capgo to confirm it is you:
 
 {{ token }}
+
+If you did not ask for this code, ignore this email.

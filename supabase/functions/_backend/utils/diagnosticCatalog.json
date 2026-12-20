@@ -7,14 +7,6 @@
     ],
     "docs_url": "https://capgo.app/docs/plugins/updater/debugging/#invalidip"
   },
-  "provider_infrastructure_request_blocked": {
-    "classification": "policy",
-    "meaning": "Your app is configured to block requests from known Google and Apple datacenter IP ranges. The protection applies to update checks, stats, and channel-self requests, so cloud-hosted probes and provider runners can receive this response even when the app configuration is otherwise valid.",
-    "next_steps": [
-      "Retry from a physical device on a normal user network. If the provider-originated traffic is intentional, temporarily disable **Block provider infrastructure requests** in the app's **Information** tab, then enable it again after the test. New apps enable this setting by default; existing apps retain their previous disabled setting until changed."
-    ],
-    "docs_url": "https://capgo.app/docs/plugins/updater/debugging/#provider_infrastructure_request_blocked"
-  },
   "needPlanUpgrade": {
     "classification": "error",
     "meaning": "Your organization reached its plan or device limit. The device will not receive updates until you upgrade or the next billing cycle resets usage.",

@@ -44,7 +44,7 @@ interface SaveCredentialsOptions {
   appleKeyId?: string
   appleIssuerId?: string
   appleTeamId?: string
-  iosDistribution?: 'app_store' | 'ad_hoc'
+  iosDistribution?: 'app_store' | 'ad_hoc' | 'unsigned'
   // iOS app-specific password upload (alternative to App Store Connect API key)
   appleId?: string
   appleAppSpecificPassword?: string
@@ -410,41 +410,46 @@ export async function saveCredentialsCommand(options: SaveCredentialsOptions): P
 
     if (platform === 'ios') {
       const rawDistributionMode = (fileCredentials.CAPGO_IOS_DISTRIBUTION || 'app_store') as string
-      const validModes = ['app_store', 'ad_hoc']
+      const validModes = ['app_store', 'ad_hoc', 'unsigned']
       if (!validModes.includes(rawDistributionMode)) {
         log.error(`❌ Invalid --ios-distribution value: '${rawDistributionMode}'. Must be one of: ${validModes.join(', ')}`)
         exit(1)
       }
       const distributionMode = rawDistributionMode
 
-      // iOS minimum requirements (all modes)
-      if (!fileCredentials.BUILD_CERTIFICATE_BASE64)
-        missingCreds.push('--certificate <path> (P12 certificate file)')
-      if (!fileCredentials.CAPGO_IOS_PROVISIONING_MAP)
-        missingCreds.push('--ios-provisioning-profile <path> (Provisioning profile file)')
+      if (distributionMode === 'unsigned') {
+        log.info('📦 Unsigned iOS distribution mode: no Apple signing certificate, profile, or Team ID required')
+      }
+      else {
+        // iOS minimum requirements (signed modes)
+        if (!fileCredentials.BUILD_CERTIFICATE_BASE64)
+          missingCreds.push('--certificate <path> (P12 certificate file)')
+        if (!fileCredentials.CAPGO_IOS_PROVISIONING_MAP)
+          missingCreds.push('--ios-provisioning-profile <path> (Provisioning profile file)')
 
-      // Upload auth: app_store mode needs either an App Store Connect API key OR
-      // an Apple ID + app-specific password (e.g. migrated Ionic Appflow apps).
-      if (distributionMode === 'app_store') {
-        const hasAppleApiKey = fileCredentials.APPLE_KEY_ID && fileCredentials.APPLE_ISSUER_ID && fileCredentials.APPLE_KEY_CONTENT
-        const hasAppSpecificPassword = fileCredentials.FASTLANE_USER && fileCredentials.FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD && fileCredentials.APPLE_APP_ID
-        if (!hasAppleApiKey && !hasAppSpecificPassword) {
-          if (fileCredentials.BUILD_OUTPUT_UPLOAD_ENABLED === 'false') {
-            missingCreds.push('--apple-key/--apple-key-id/--apple-issuer-id (App Store Connect API key) OR --apple-id/--apple-app-specific-password/--apple-app-id (app-specific password) OR --output-upload (Build has no output destination - enable either TestFlight upload or Capgo download link)')
-          }
-          else {
-            log.warn('⚠️  No App Store Connect API key or app-specific password provided - TestFlight auto-upload is disabled')
-            log.warn('   When building without either, you must also set --skip-build-number-bump')
-            log.warn('   To enable auto-upload, add either an API key (--apple-key ./AuthKey.p8 --apple-key-id KEY_ID --apple-issuer-id ISSUER_ID) or an app-specific password (--apple-id EMAIL --apple-app-specific-password PASSWORD --apple-app-id NUMERIC_ID)')
+        // Upload auth: app_store mode needs either an App Store Connect API key OR
+        // an Apple ID + app-specific password (e.g. migrated Ionic Appflow apps).
+        if (distributionMode === 'app_store') {
+          const hasAppleApiKey = fileCredentials.APPLE_KEY_ID && fileCredentials.APPLE_ISSUER_ID && fileCredentials.APPLE_KEY_CONTENT
+          const hasAppSpecificPassword = fileCredentials.FASTLANE_USER && fileCredentials.FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD && fileCredentials.APPLE_APP_ID
+          if (!hasAppleApiKey && !hasAppSpecificPassword) {
+            if (fileCredentials.BUILD_OUTPUT_UPLOAD_ENABLED === 'false') {
+              missingCreds.push('--apple-key/--apple-key-id/--apple-issuer-id (App Store Connect API key) OR --apple-id/--apple-app-specific-password/--apple-app-id (app-specific password) OR --output-upload (Build has no output destination - enable either TestFlight upload or Capgo download link)')
+            }
+            else {
+              log.warn('⚠️  No App Store Connect API key or app-specific password provided - TestFlight auto-upload is disabled')
+              log.warn('   When building without either, you must also set --skip-build-number-bump')
+              log.warn('   To enable auto-upload, add either an API key (--apple-key ./AuthKey.p8 --apple-key-id KEY_ID --apple-issuer-id ISSUER_ID) or an app-specific password (--apple-id EMAIL --apple-app-specific-password PASSWORD --apple-app-id NUMERIC_ID)')
+            }
           }
         }
-      }
-      else if (distributionMode === 'ad_hoc') {
-        log.info('📦 Ad-hoc distribution mode: App Store Connect API key not required')
-      }
+        else if (distributionMode === 'ad_hoc') {
+          log.info('📦 Ad-hoc distribution mode: App Store Connect API key not required')
+        }
 
-      if (!fileCredentials.APP_STORE_CONNECT_TEAM_ID)
-        missingCreds.push('--apple-team-id <id> (App Store Connect Team ID)')
+        if (!fileCredentials.APP_STORE_CONNECT_TEAM_ID)
+          missingCreds.push('--apple-team-id <id> (App Store Connect Team ID)')
+      }
     }
     else if (platform === 'android') {
       // Android minimum requirements

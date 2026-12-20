@@ -2,7 +2,7 @@
 BEGIN;
 
 
-SELECT plan(14);
+SELECT plan(16);
 
 -- Test get_current_plan_max_org
 SELECT
@@ -185,6 +185,35 @@ SELECT
     ok(
         find_best_plan_v3(-100, -1, -1, -1) IS NOT NULL,
         'find_best_plan_v3 test - negative usage returns valid plan'
+    );
+
+-- Bandwidth is unlimited: it never moves the best or fitting plan
+SELECT
+    is(
+        find_best_plan_v3(
+            (SELECT mau FROM plans WHERE id = '526e11d8-3c51-4581-ac92-4770c602f47c'),
+            (SELECT bandwidth FROM plans WHERE id = '745d7ab3-6cd6-4d65-b257-de6782d5ba50')::double precision * 100,
+            (SELECT storage FROM plans WHERE id = '526e11d8-3c51-4581-ac92-4770c602f47c'),
+            (SELECT build_time_unit FROM plans WHERE id = '526e11d8-3c51-4581-ac92-4770c602f47c')
+        ),
+        'Solo',
+        'find_best_plan_v3 test - bandwidth 100x above Enterprise still fits Solo'
+    );
+
+SELECT
+    is(
+        (
+            SELECT name
+            FROM find_fit_plan_v3(
+                (SELECT mau FROM plans WHERE id = '526e11d8-3c51-4581-ac92-4770c602f47c'),
+                (SELECT bandwidth FROM plans WHERE id = '745d7ab3-6cd6-4d65-b257-de6782d5ba50') * 100,
+                (SELECT storage FROM plans WHERE id = '526e11d8-3c51-4581-ac92-4770c602f47c'),
+                (SELECT build_time_unit FROM plans WHERE id = '526e11d8-3c51-4581-ac92-4770c602f47c')
+            )
+            LIMIT 1
+        ),
+        'Solo'::character varying,
+        'find_fit_plan_v3 test - bandwidth 100x above Enterprise still fits Solo'
     );
 
 SELECT *

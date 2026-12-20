@@ -6,8 +6,7 @@
 //
 // BATCH 0 (scaffolding) widens the transient surface (IosStepCtx) and the
 // injected-deps surface (IosEffectDeps) to the FULL driver-held shape the
-// per-step logic will need — see docs/superpowers/audits/2026-06-03-ios-
-// transition-graph.md "Ephemeral inventory". The actual per-step view-models,
+// per-step logic will need. The actual per-step view-models,
 // input mutations and async effects are still stubs, to be filled in by the
 // later batches:
 //   - iosViewForStep   → real per-step view-models      (BATCH 2/4/6 …)
@@ -1353,6 +1352,26 @@ export function iosViewForStep(
     return mapTailViewToIosStepView(tailViewForStep(step as TailStep, progress, (ctx ?? {}) as TailStepCtx), step)
 
   switch (step) {
+    // ── remote-credentials-select (choice) ────────────────────────────────────
+    case 'remote-credentials-select':
+      return {
+        step,
+        kind: 'choice',
+        title: `App Store Connect API key is already saved in Capgo for ${ctx?.appId ?? progress.appId}.`,
+        options: [
+          { value: 'setup-remote', label: 'Use saved Capgo API key (create certificate & profile automatically)' },
+          { value: 'local', label: 'Set up locally instead' },
+        ],
+      }
+
+    // ── setting-up-remote-signing (auto) ──────────────────────────────────────
+    case 'setting-up-remote-signing':
+      return {
+        step,
+        kind: 'auto',
+        title: 'Creating iOS certificate and provisioning profile on Capgo...',
+      }
+
     // ── setup-method-select (choice) ──────────────────────────────────────────
     // ui/steps/ios-credentials.tsx:98–118. The create-vs-import fork.
     case 'setup-method-select':

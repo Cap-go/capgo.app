@@ -1,11 +1,8 @@
 import type { Database } from '../src/types/database.types.ts'
 import { randomUUID } from 'node:crypto'
-import { env } from 'node:process'
 import { createClient } from './sql-data-client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, SUPABASE_ANON_KEY, SUPABASE_BASE_URL, USER_ID } from './test-utils.ts'
-
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 // Dedicated org: the shared test user is super admin, a fresh user is org_member.
 const TEST_ID = randomUUID().slice(0, 8)
@@ -123,7 +120,7 @@ afterAll(async () => {
     await capgo.auth.admin.deleteUser(memberId)
 })
 
-describe.skipIf(USE_CLOUDFLARE)('app creators and app-scoped API keys', () => {
+describe('app creators and app-scoped API keys', () => {
   it('makes an org_member admin of the app they create, and only of that one', async () => {
     const memberApp = await createApp(memberHeaders, 'member')
     expect(await appRolesOf(memberId, memberApp.id)).toEqual(['app_admin'])

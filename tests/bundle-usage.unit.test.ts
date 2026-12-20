@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bundleUsageTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
 
 describe('bundle usage helpers', () => {
@@ -45,10 +45,16 @@ describe('bundle usage helpers', () => {
     ])
   })
 
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('fillMissingDailyData preserves zeros for recent dates that may still be accumulating', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2024-11-02T12:00:00Z'))
     // Use today's date to test the "skip filling for today" behavior
-    const today = new Date().toISOString().split('T')[0]
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+    const today = '2024-11-02'
+    const yesterday = '2024-11-01'
 
     const sourceDatasets = [
       { label: 'v1', data: [10, 0] },

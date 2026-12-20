@@ -69,7 +69,7 @@ describe('auth.md agent identity endpoints', () => {
     vi.stubEnv('MCP_OAUTH_API_ORIGIN', 'https://api.capgo.app')
     const response = await apiWorker.fetch(new Request(`${API}/mcp/oauth/metadata`))
     const metadata = await response.json() as Record<string, any>
-    expect(metadata.grant_types_supported).toEqual(['authorization_code', AGENT_AUTH_CLAIM_GRANT])
+    expect(metadata.grant_types_supported).toEqual(['authorization_code', 'refresh_token', AGENT_AUTH_CLAIM_GRANT])
     // Endpoints sit on the issuer origin (capgo.app forwards them to the API worker), with the v0.1 aliases.
     expect(metadata.agent_auth).toEqual({
       skill: 'https://capgo.app/auth.md',

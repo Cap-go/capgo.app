@@ -1,3 +1,6 @@
+/** HARD RULE: backend retry loops must not exceed five attempts. */
+export const MAX_BACKEND_RETRY_ATTEMPTS = 5
+
 export interface RetryOptions<T> {
   attempts: number
   baseDelayMs: number
@@ -49,14 +52,29 @@ export function isRetryablePostgrestResult(result: RetryableResult | null | unde
   return isRetryablePostgrestStatus(status)
 }
 
+export function normalizeRetryAttempts(attempts: number): number {
+  if (!Number.isFinite(attempts))
+    return 1
+  return Math.max(1, Math.min(MAX_BACKEND_RETRY_ATTEMPTS, Math.trunc(attempts)))
+}
+
+/** Exponential backoff with symmetric jitter to avoid synchronized retry storms. */
+export function computeRetryDelayMs(baseDelayMs: number, attempt: number, randomUnit = Math.random()): number {
+  const base = Math.max(0, baseDelayMs) * 2 ** Math.max(0, attempt)
+  const jitterRange = Math.max(1, Math.floor(base * 0.1))
+  const jitter = Math.floor(randomUnit * (jitterRange * 2 + 1)) - jitterRange
+  return Math.max(0, base + jitter)
+}
+
 export async function retryWithBackoff<T>(
   operation: () => Promise<T>,
   options: RetryOptions<T>,
 ): Promise<RetryOutcome<T>> {
+  const attempts = normalizeRetryAttempts(options.attempts)
   let lastError: unknown
   let result: T | undefined
 
-  for (let attempt = 0; attempt < options.attempts; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       result = await operation()
       lastError = undefined
@@ -69,11 +87,11 @@ export async function retryWithBackoff<T>(
       lastError = error
     }
 
-    if (attempt < options.attempts - 1) {
-      const delayMs = options.baseDelayMs * (attempt + 1)
+    if (attempt < attempts - 1) {
+      const delayMs = computeRetryDelayMs(options.baseDelayMs, attempt)
       await new Promise(resolve => setTimeout(resolve, delayMs))
     }
   }
 
-  return { result, lastError, attempts: options.attempts }
+  return { result, lastError, attempts }
 }

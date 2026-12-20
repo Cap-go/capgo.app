@@ -9,6 +9,7 @@ const REQUIRED: Record<'ios' | 'android', string[]> = {
 export const credentialsSaved: PrescanCheck = {
   id: 'shared/credentials-saved',
   platforms: ['ios', 'android'],
+  appliesTo: ctx => !(ctx.platform === 'ios' && ctx.distributionMode === 'unsigned'),
   async run(ctx: ScanContext): Promise<Finding[]> {
     const creds = ctx.credentials
     if (!creds || Object.keys(creds).length === 0) {

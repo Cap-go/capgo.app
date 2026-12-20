@@ -103,7 +103,7 @@ watchEffect(async () => {
 <template>
   <div>
     <div v-if="app || isLoading || appNotFound">
-      <div class="relative w-full h-full px-4 pt-4 mb-8 overflow-x-hidden overflow-y-auto sm:px-6 lg:px-8 max-h-fit">
+      <div class="relative w-full h-full px-4 pt-3 mb-6 overflow-x-hidden overflow-y-auto sm:px-5 lg:px-6 max-h-fit">
         <FailedCard v-if="lacksSecurityAccess" />
 
         <div :class="{ 'blur-sm pointer-events-none select-none': appNotFound }">

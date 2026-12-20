@@ -4,9 +4,9 @@ import type { Database } from '~/types/database.types'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconDown from '~icons/ic/round-keyboard-arrow-down'
-import IconSearch from '~icons/ic/round-search'
 import FormField from '~/components/forms/FormField.vue'
+import IconDown from '~/icons/chevron-down.svg?component'
+import IconSearch from '~/icons/search.svg?component'
 import { chunkChannelIds, groupPreviousDeploysByChannel } from '~/services/bundleComparePrevious'
 import { useConsole } from '~/services/console'
 import { readAllConsoleRows } from '~/services/consoleRows'
@@ -208,7 +208,8 @@ async function loadPreferredCompareVersions() {
         p_app_id: props.appId,
         p_exclude_version_id: currentVersionId,
         p_channel_ids: chunk,
-        p_cutoffs: chunk.map(channelId => deployedAtByChannel.get(channelId) || null),
+        // The SQL takes a null cutoff per channel; the generated type cannot express null array items.
+        p_cutoffs: chunk.map(channelId => deployedAtByChannel.get(channelId) || null) as string[],
         p_per_channel: PREFERRED_LOOKBACK,
       })
       .range(from, to),

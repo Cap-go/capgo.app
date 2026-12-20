@@ -5,7 +5,7 @@ import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
 
 interface UseAppPageOptions {
-  routeName: '/app/[app].settings' | '/app/[app].settings.access' | '/app/[app].settings.usage' | '/app/[app].observe.logs' | '/app/[app].getting-started' | '/app/[app].ci-cd'
+  routeName: '/app/[app].settings' | '/app/[app].settings.access' | '/app/[app].settings.usage' | '/app/[app].observe.logs' | '/app/[app].getting-started' | '/app/[app].ci-cd' | '/app/[app].builds.credentials' | '/app/[app].builds.history' | '/app/[app].builds.simulators'
   navTitle?: string
 }
 

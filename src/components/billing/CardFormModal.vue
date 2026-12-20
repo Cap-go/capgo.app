@@ -2,11 +2,11 @@
 import type { StripeElements } from '@stripe/stripe-js'
 import type { BillingCard } from '~/services/stripe'
 import { useDark } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconLock from '~icons/heroicons/lock-closed'
 import BillingModal from '~/components/billing/BillingModal.vue'
+import IconLock from '~/icons/lock.svg?component'
 import { getCapgoApiErrorCode } from '~/services/capgoApi'
 import { createCardSetupIntent, getInvoicePaymentIntent, getStripeJs, savePaymentMethod } from '~/services/stripe'
 
@@ -15,6 +15,10 @@ const props = defineProps<{
   // setup: save a new default card. backup: save a fallback card. invoice: pay the open invoice with a new card (saved as default).
   mode: 'setup' | 'backup' | 'invoice'
   amountLabel?: string
+  customTitle?: string
+  customDescription?: string
+  customSubmitLabel?: string
+  customSuccessMessage?: string
 }>()
 
 const emit = defineEmits<{
@@ -29,28 +33,40 @@ const isLoading = ref(true)
 const isSubmitting = ref(false)
 const isComplete = ref(false)
 const errorMessage = ref('')
+const infoMessage = ref('')
 let elements: StripeElements | null = null
 let publishableKey = ''
+const formOrgId = props.orgId
 let disposed = false
 
 const title = computed(() => {
+  if (props.customTitle)
+    return props.customTitle
   if (props.mode === 'invoice')
     return t('billing-pay-invoice-title')
   return props.mode === 'backup' ? t('billing-backup-card-title') : t('billing-card-title')
 })
 const description = computed(() => {
+  if (props.customDescription)
+    return props.customDescription
   if (props.mode === 'invoice')
     return t('billing-pay-invoice-desc', { amount: props.amountLabel ?? '' })
   return props.mode === 'backup' ? t('billing-backup-card-desc') : t('billing-card-desc')
 })
 const successMessage = computed(() => {
+  if (props.customSuccessMessage)
+    return props.customSuccessMessage
   if (props.mode === 'invoice')
     return t('billing-invoice-paid')
   return props.mode === 'backup' ? t('billing-backup-card-saved') : t('billing-card-saved')
 })
-const submitLabel = computed(() => props.mode === 'invoice'
-  ? t('billing-pay-amount', { amount: props.amountLabel ?? '' })
-  : t('billing-save-card'))
+const submitLabel = computed(() => {
+  if (props.customSubmitLabel)
+    return props.customSubmitLabel
+  return props.mode === 'invoice'
+    ? t('billing-pay-amount', { amount: props.amountLabel ?? '' })
+    : t('billing-save-card')
+})
 
 onMounted(async () => {
   try {
@@ -74,12 +90,16 @@ onMounted(async () => {
     paymentElement.on('change', (event) => {
       isComplete.value = event.complete
       errorMessage.value = ''
+      infoMessage.value = ''
     })
     paymentElement.mount(container.value)
   }
   catch (error) {
     console.error('Cannot load card form', error)
-    errorMessage.value = t('billing-stripe-load-error')
+    if (props.mode === 'invoice' && await getCapgoApiErrorCode(error) === 'invoice_payment_processing')
+      infoMessage.value = t('billing-invoice-payment-processing')
+    else
+      errorMessage.value = t('billing-stripe-load-error')
   }
   finally {
     isLoading.value = false
@@ -93,13 +113,14 @@ onBeforeUnmount(() => {
 })
 
 async function submit() {
-  if (!elements || isSubmitting.value)
+  if (disposed || props.orgId !== formOrgId || !elements || isSubmitting.value)
     return
   const stripe = await getStripeJs(publishableKey)
-  if (!stripe)
+  if (!stripe || disposed || props.orgId !== formOrgId || isSubmitting.value)
     return
   isSubmitting.value = true
   errorMessage.value = ''
+  infoMessage.value = ''
   try {
     // Cards finish in place (3DS included); redirect methods come back to this page.
     const confirmParams = { return_url: globalThis.location.href }
@@ -120,9 +141,13 @@ async function submit() {
       }
       intentId = setupIntent.id
     }
+    // An organization switch can unmount this form while Stripe handles 3DS.
+    await nextTick()
+    if (disposed || props.orgId !== formOrgId)
+      return
     let card: BillingCard | null = null
     try {
-      card = (await savePaymentMethod(props.orgId, intentId, props.mode === 'backup' ? 'backup' : 'default')).card
+      card = (await savePaymentMethod(formOrgId, intentId, props.mode === 'backup' ? 'backup' : 'default')).card
     }
     catch (error) {
       // The invoice is already paid; only making the card the default failed.
@@ -130,6 +155,8 @@ async function submit() {
         throw error
       console.error('Cannot set default card after invoice payment', error)
     }
+    if (disposed || props.orgId !== formOrgId)
+      return
     toast.success(successMessage.value)
     emit('saved', card)
   }
@@ -150,10 +177,13 @@ async function submit() {
   <BillingModal :title="title" :description="description" :busy="isSubmitting" @close="emit('close')">
     <form data-test="billing-card-form" @submit.prevent="submit">
       <div v-if="isLoading" class="flex justify-center py-10">
-        <span class="d-loading d-loading-spinner d-loading-lg text-blue-500" />
+        <Spinner inline class="size-8 text-blue-500" />
       </div>
       <div ref="container" class="min-h-[1px]" data-test="billing-payment-element" />
-      <p v-if="errorMessage" class="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300" role="alert" data-test="billing-card-error">
+      <p v-if="infoMessage" class="mt-4 rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-500/10 dark:text-sky-200" role="status" data-test="billing-card-info">
+        {{ infoMessage }}
+      </p>
+      <p v-else-if="errorMessage" class="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300" role="alert" data-test="billing-card-error">
         {{ errorMessage }}
       </p>
       <p class="mt-4 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -170,7 +200,7 @@ async function submit() {
           :disabled="isLoading || isSubmitting || !isComplete"
           data-test="billing-card-submit"
         >
-          <span v-if="isSubmitting" class="d-loading d-loading-spinner d-loading-sm" />
+          <Spinner v-if="isSubmitting" inline class="size-5" />
           {{ submitLabel }}
         </button>
       </div>

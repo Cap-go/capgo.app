@@ -22,9 +22,9 @@ describe('24h report email', () => {
     const result = await render({ failure_count_24h: '2' })
     expect(result).toContain('Failure events were recorded.')
     expect(result).toContain('/app/com.example.app/observe/errors?version=1.2.3')
-    expect(result).toContain('not unique-device counts')
+    expect(result).toContain('are not unique devices')
     expect(result).not.toContain('{{')
-    expect(result).toContain('https://example.com/unsubscribe')
+    expect(result).not.toContain('https://example.com/unsubscribe')
   })
 
   it.concurrent.each([0, '0'])('renders measured zero %s without claiming a healthy release', async (failure_count_24h) => {

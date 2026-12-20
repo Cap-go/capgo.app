@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { TableColumn, TableSort } from '~/components/comp_def'
 import { computedAsync } from '@vueuse/core'
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { z } from 'zod'
 import { confirmAndRollbackChannel, readChannelRollbackContext } from '~/services/channelRollback'
@@ -78,6 +79,7 @@ const page = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
 const currentVersionId = ref<number | null>(null)
+let latestDeployHistoryRequestId = 0
 
 // Fetch current channel's version_id (only relevant for channel mode)
 async function fetchCurrentVersion(isCurrent: () => boolean = () => true): Promise<boolean> {
@@ -120,6 +122,7 @@ const columns = computed<TableColumn[]>(() => {
         mobile: true,
         sortable: false,
         displayFunction: item => item.channel?.name || '-',
+        to: (item: DeployHistory) => (item.channel?.id ? `/app/${props.appId}/channel/${item.channel.id}` : null),
         onClick: (item: DeployHistory) => openOneChannel(item),
       },
       {
@@ -133,7 +136,7 @@ const columns = computed<TableColumn[]>(() => {
         label: t('date'),
         key: 'deployed_at',
         mobile: true,
-        sortable: true,
+        sortable: sort.value.deployed_at ?? true,
         displayFunction: item => formatDate(item.deployed_at),
       },
       {
@@ -150,15 +153,16 @@ const columns = computed<TableColumn[]>(() => {
       label: t('bundle-number'),
       key: 'version.name',
       mobile: true,
-      sortable: true,
+      sortable: false,
       displayFunction: item => item.version.name,
+      to: (item: DeployHistory) => (!item.version?.deleted ? `/app/${props.appId}/bundle/${item.version_id}` : null),
       onClick: (item: DeployHistory) => openOneVersion(item),
     },
     {
       label: t('deploy-date'),
       key: 'deployed_at',
       mobile: true,
-      sortable: true,
+      sortable: sort.value.deployed_at ?? true,
       displayFunction: item => formatDate(item.deployed_at),
     },
     {
@@ -188,6 +192,9 @@ const columns = computed<TableColumn[]>(() => {
         if (!isCurrentVersion(item) && !item.version?.deleted) {
           handleRollback(item)
         }
+        else if (item.version?.deleted) {
+          toast.error(t('version-deleted-cannot-rollback'))
+        }
         else {
           toast.error(t('cannot-rollback-to-current-version'))
         }
@@ -212,30 +219,49 @@ const historyContext = createHistoryContextLoader({
 })
 
 async function fetchDeployHistory(options: { refreshCurrentVersion?: boolean } = {}) {
+  const requestId = ++latestDeployHistoryRequestId
+  const requestedAppId = props.appId
+  const requestedChannelId = props.channelId
+  const requestedBundleId = props.bundleId
+  const isCurrentRequest = () =>
+    requestId === latestDeployHistoryRequestId
+    && props.appId === requestedAppId
+    && props.channelId === requestedChannelId
+    && props.bundleId === requestedBundleId
+
   loading.value = true
   try {
-    deployHistory.value.length = 0
+    deployHistory.value = []
     await historyContext.load(options)
+    if (!isCurrentRequest())
+      return
 
-    if (isBundleMode.value) {
+    if (requestedBundleId) {
       // Bundle mode: fetch both assignments and removals
-      await fetchBundleHistory()
+      await fetchBundleHistory(requestedAppId, requestedBundleId, isCurrentRequest)
     }
     else {
       // Channel mode: only fetch assignments from deploy_history
-      await fetchChannelHistory()
+      await fetchChannelHistory(requestedAppId, requestedChannelId, isCurrentRequest)
     }
   }
   catch (error) {
+    if (!isCurrentRequest())
+      return
     console.error('Error fetching deploy history:', error)
     toast.error(t('error-fetching-deploy-history'))
   }
   finally {
-    loading.value = false
+    if (requestId === latestDeployHistoryRequestId)
+      loading.value = false
   }
 }
 
-async function fetchChannelHistory() {
+async function fetchChannelHistory(
+  requestedAppId: string,
+  requestedChannelId: number | undefined,
+  isCurrentRequest: () => boolean,
+) {
   const selectFields = `
     *,
     version:version_id (
@@ -247,14 +273,16 @@ async function fetchChannelHistory() {
     )
   `
 
+  const ascending = sort.value.deployed_at === 'asc'
+
   let query = capgo
     .from('deploy_history')
     .select(selectFields, { count: 'exact' })
-    .eq('app_id', props.appId)
-    .order(Object.keys(sort.value)[0], { ascending: Object.values(sort.value)[0] === 'asc' })
+    .eq('app_id', requestedAppId)
+    .order('deployed_at', { ascending })
 
-  if (props.channelId) {
-    query = query.eq('channel_id', props.channelId)
+  if (requestedChannelId) {
+    query = query.eq('channel_id', requestedChannelId)
   }
 
   if (search.value) {
@@ -263,6 +291,9 @@ async function fetchChannelHistory() {
 
   const { data, error, count } = await query
     .range((page.value - 1) * pageSize.value, page.value * pageSize.value - 1)
+
+  if (!isCurrentRequest())
+    return
 
   if (error) {
     console.error('Error fetching deploy history:', error)
@@ -285,40 +316,93 @@ async function fetchChannelHistory() {
   total.value = count ?? 0
 }
 
-async function fetchBundleHistory() {
-  // In bundle mode, we need to fetch both:
-  // 1. Assignments from deploy_history (when this bundle was assigned to channels)
-  // 2. Removals from audit_logs (when this bundle was replaced by another bundle)
-  // Both are paged in the database: the first page * pageSize rows of each, in the
-  // table's sort order, always contain the rows of the merged page.
+async function resolveMatchingChannelIds(
+  requestedAppId: string,
+  isCurrentRequest: () => boolean,
+): Promise<{ ok: true, channelIds: string[] | null } | { ok: false }> {
+  if (!search.value)
+    return { ok: true, channelIds: null }
+  const { data: matchingChannels, error: channelsError } = await capgo
+    .from('channels')
+    .select('id')
+    .eq('app_id', requestedAppId)
+    .ilike('name', `%${escapeIlike(search.value)}%`)
+    .limit(1000)
+  if (!isCurrentRequest())
+    return { ok: false }
+  if (channelsError) {
+    console.error('Error fetching channels:', channelsError)
+    toast.error(t('error-fetching-deploy-history'))
+    return { ok: false }
+  }
+  return { ok: true, channelIds: (matchingChannels ?? []).map(channel => String(channel.id)) }
+}
 
-  const bundleId = props.bundleId!
+async function buildBundleRemovals(
+  requestedAppId: string,
+  bundleId: number,
+  auditData: Array<{ id: number, record_id: string, user_id: string | null, created_at: string }>,
+  isCurrentRequest: () => boolean,
+): Promise<DeployHistory[] | null> {
+  if (!auditData.length)
+    return []
+
+  const removedChannelIds = [...new Set(auditData.map(audit => Number(audit.record_id)))]
+  const channelMap = new Map<number, { id: number, name: string }>()
+  const { data: channelsData } = await capgo
+    .from('channels')
+    .select('id, name')
+    .in('id', removedChannelIds)
+
+  if (!isCurrentRequest())
+    return null
+
+  for (const ch of channelsData ?? [])
+    channelMap.set(ch.id, { id: ch.id, name: ch.name })
+
+  return auditData.map((audit) => {
+    const channelId = Number(audit.record_id)
+    const channel = channelMap.get(channelId)
+    const member = members.value.find(m => m.uid === audit.user_id)
+    return {
+      id: Number(audit.id),
+      version_id: bundleId,
+      app_id: requestedAppId,
+      channel_id: channelId,
+      deployed_at: audit.created_at,
+      version: {
+        id: bundleId,
+        name: '',
+        app_id: requestedAppId,
+        created_at: '',
+      },
+      channel: channel || { id: channelId, name: `Channel #${channelId}` },
+      created_by: audit.user_id || '',
+      user: member || null,
+      event_type: 'removed' as const,
+    }
+  })
+}
+
+async function fetchBundleHistory(
+  requestedAppId: string,
+  bundleId: number,
+  isCurrentRequest: () => boolean,
+) {
   const ascending = Object.values(sort.value)[0] === 'asc'
-  const mergedRows = page.value * pageSize.value
+  const requestedPage = page.value
+  const mergedRows = requestedPage * pageSize.value
 
-  // A channel-name search narrows both sources to the matching channels.
-  let channelIds: string[] | null = null
-  if (search.value) {
-    const { data: matchingChannels, error: channelsError } = await capgo
-      .from('channels')
-      .select('id')
-      .eq('app_id', props.appId)
-      .ilike('name', `%${escapeIlike(search.value)}%`)
-      .limit(1000)
-    if (channelsError) {
-      console.error('Error fetching channels:', channelsError)
-      toast.error(t('error-fetching-deploy-history'))
-      return
-    }
-    channelIds = (matchingChannels ?? []).map(channel => String(channel.id))
-    if (!channelIds.length) {
-      deployHistory.value = []
-      total.value = 0
-      return
-    }
+  const channelSearch = await resolveMatchingChannelIds(requestedAppId, isCurrentRequest)
+  if (!channelSearch.ok)
+    return
+  const channelIds = channelSearch.channelIds
+  if (channelIds && !channelIds.length) {
+    deployHistory.value = []
+    total.value = 0
+    return
   }
 
-  // Fetch assignments from deploy_history; the inner join skips deleted channels.
   const assignmentSelectFields = `
     *,
     version:version_id (
@@ -337,15 +421,13 @@ async function fetchBundleHistory() {
   let assignmentQuery = capgo
     .from('deploy_history')
     .select(assignmentSelectFields, { count: 'exact' })
-    .eq('app_id', props.appId)
+    .eq('app_id', requestedAppId)
     .eq('version_id', bundleId)
   if (channelIds)
     assignmentQuery = assignmentQuery.in('channel_id', channelIds.map(Number))
 
-  // When a channel's version changes FROM this bundle TO another bundle, that's a removal.
-  // The RPC applies audit visibility once and uses the app/bundle JSON index.
   const removalQuery = capgo.rpc('get_bundle_channel_removals', {
-    p_app_id: props.appId,
+    p_app_id: requestedAppId,
     p_version_id: bundleId,
     p_limit: mergedRows,
     p_ascending: ascending,
@@ -360,6 +442,9 @@ async function fetchBundleHistory() {
     removalQuery,
   ])
 
+  if (!isCurrentRequest())
+    return
+
   const parsedRemovals = bundleRemovalsSchema.safeParse(removalResult)
   const auditData = parsedRemovals.success ? parsedRemovals.data.data : []
   const removalCount = parsedRemovals.success ? parsedRemovals.data.count : 0
@@ -370,82 +455,36 @@ async function fetchBundleHistory() {
     return
   }
 
-  if (auditError) {
+  if (auditError)
     console.error('Error fetching audit logs:', auditError)
-    // Don't fail completely, just show assignments
-  }
-  else if (!parsedRemovals.success) {
+  else if (!parsedRemovals.success)
     console.error('Invalid bundle removals response:', parsedRemovals.error)
-  }
 
-  // Process assignments
-  const assignments: DeployHistory[] = ((assignmentData ?? []) as unknown as DeployHistory[])
-    .map((item) => {
-      const member = members.value.find(m => m.uid === item.created_by)
-      return {
-        ...item,
-        event_type: 'assigned' as const,
-        user: member || null,
-      }
-    })
+  // Merge before enrichment. Equal timestamps keep assignments first, as in
+  // the original stable sort. Only the displayed page needs channel names.
+  const assignments = (assignmentData ?? []) as unknown as DeployHistory[]
+  const events = [
+    ...assignments.map(row => ({ time: Date.parse(row.deployed_at), assignment: row })),
+    ...auditData.map(row => ({ time: Date.parse(row.created_at), removal: row })),
+  ]
+  events.sort((a, b) => ascending ? a.time - b.time : b.time - a.time)
+  const visible = events.slice(mergedRows - pageSize.value, mergedRows)
+  const removalRows = visible.flatMap(event => 'removal' in event ? [event.removal] : [])
+  const removals = await buildBundleRemovals(requestedAppId, bundleId, removalRows, isCurrentRequest)
+  if (!removals || !isCurrentRequest())
+    return
 
-  // Process removals from audit_logs
-  const removals: DeployHistory[] = []
-  if (auditData?.length) {
-    // We need to fetch channel names for the removals
-    const removedChannelIds = [...new Set(auditData.map(audit => Number(audit.record_id)))]
-    const channelMap = new Map<number, { id: number, name: string }>()
-    const { data: channelsData } = await capgo
-      .from('channels')
-      .select('id, name')
-      .in('id', removedChannelIds)
-
-    if (channelsData) {
-      for (const ch of channelsData) {
-        channelMap.set(ch.id, { id: ch.id, name: ch.name })
-      }
+  let removalIndex = 0
+  deployHistory.value = visible.map((event) => {
+    if ('removal' in event)
+      return removals[removalIndex++]
+    const item = event.assignment
+    return {
+      ...item,
+      event_type: 'assigned' as const,
+      user: members.value.find(m => m.uid === item.created_by) || null,
     }
-
-    // Build removal entries
-    for (const audit of auditData) {
-      const channelId = Number(audit.record_id)
-      const channel = channelMap.get(channelId)
-      const member = members.value.find(m => m.uid === audit.user_id)
-
-      removals.push({
-        id: Number(audit.id),
-        version_id: bundleId,
-        app_id: props.appId,
-        channel_id: channelId,
-        deployed_at: audit.created_at,
-        version: {
-          id: bundleId,
-          name: '',
-          app_id: props.appId,
-          created_at: '',
-        },
-        channel: channel || { id: channelId, name: `Channel #${channelId}` },
-        created_by: audit.user_id || '',
-        user: member || null,
-        event_type: 'removed' as const,
-      })
-    }
-  }
-
-  // Merge and sort by date
-  const allHistory = [...assignments, ...removals]
-
-  allHistory.sort((a, b) => {
-    const aDate = new Date(a.deployed_at).getTime()
-    const bDate = new Date(b.deployed_at).getTime()
-    return ascending ? aDate - bDate : bDate - aDate
   })
-
-  // Apply pagination
-  const startIdx = (page.value - 1) * pageSize.value
-  const endIdx = startIdx + pageSize.value
-
-  deployHistory.value = allHistory.slice(startIdx, endIdx)
   total.value = (assignmentCount ?? 0) + (auditError ? 0 : removalCount ?? 0)
 }
 
@@ -486,13 +525,32 @@ async function handleRollback(item: DeployHistory) {
   fetchDeployHistory()
 }
 
-watch([() => props.channelId, () => props.bundleId, () => props.appId], () => {
-  fetchDeployHistory()
+function handleColumnsUpdate(nextColumns: TableColumn[]) {
+  const activeCol = nextColumns.find(col => col.sortable === 'asc' || col.sortable === 'desc')
+  const nextSort: TableSort = activeCol
+    ? { [activeCol.key]: activeCol.sortable as 'asc' | 'desc' }
+    : { deployed_at: 'desc' }
+  if (JSON.stringify(nextSort) === JSON.stringify(sort.value))
+    return
+  sort.value = nextSort
+}
+
+// DataTable restores URL controls in its mounted hook. Read those values once,
+// then let Vue batch page resets with the search or sort that triggered them.
+onMounted(() => {
+  const scope = [() => props.channelId, () => props.bundleId, () => props.appId, () => organizationStore.currentOrganization?.gid, search, sort]
+  watch(scope, () => {
+    page.value = 1
+  })
+  watch([...scope, page], () => {
+    void fetchDeployHistory()
+  }, { immediate: true })
 })
 </script>
 
 <template>
   <DataTable
+    :auto-reload="false"
     :is-loading="loading"
     :search="search"
     :search-placeholder="t('search-by-name')"
@@ -503,7 +561,7 @@ watch([() => props.channelId, () => props.bundleId, () => props.appId], () => {
     :element-list="deployHistory"
     @update:search="search = $event"
     @update:current-page="page = $event"
-    @update:columns="columns = $event"
-    @reload="fetchDeployHistory({ refreshCurrentVersion: true })"
+    @update:columns="handleColumnsUpdate"
+    @reset="fetchDeployHistory({ refreshCurrentVersion: true })"
   />
 </template>

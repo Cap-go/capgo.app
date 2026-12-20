@@ -26,7 +26,7 @@ function progress(steps: Record<string, unknown>, ids: readonly string[]) {
   const started = saved.filter(step => ['done', 'skipped', 'warning'].includes(String(step.status)))
   return {
     started: started.length > 0,
-    complete: saved.every(step => step.status === 'done' || step.status === 'skipped'),
+    complete: saved.length > 0 && saved.every(step => step.status === 'done' || step.status === 'skipped'),
     latest: Math.max(0, ...started.map(step => typeof step.at === 'string' ? Date.parse(step.at) || 0 : 0)),
   }
 }

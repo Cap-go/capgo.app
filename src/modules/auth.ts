@@ -2,6 +2,7 @@ import type { NavigationGuardNext, RouteLocationNormalized } from 'vue-router'
 import type { ConsoleClient } from '~/services/consoleClient'
 import type { UserModule } from '~/types'
 import { ADMIN_DASHBOARD_URL } from '~/constants/adminDashboard'
+import { sendAffonsoSignup } from '~/services/affonso'
 import { clearChartDataCache } from '~/services/chartDataCache'
 import { isAgentClaimPath, isCliLoginPath, isMcpAuthorizePath } from '~/services/cliLogin'
 import { getLocalConfig, useConsole } from '~/services/console'
@@ -16,7 +17,8 @@ import { clearWebsitePaidUserCookie } from '~/services/websiteAuthCookie'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
-import { needsInitialOnboardingName } from '~/utils/onboardingProfile'
+import { shouldKeepMobileVibeOnboardingOnAppPage } from '~/utils/mobileOnboarding'
+import { isCurrentBrowserPhone, needsInitialOnboardingName } from '~/utils/onboardingProfile'
 import { canExploreOnboardingDashboard, getOnboardingResumeRedirect, isNewOnboardingUser } from '~/utils/onboardingRedirect'
 import { AI_ONBOARDING_PATH, shouldRedirectToAiOnboarding } from '~/utils/onboardingSetupMode'
 import { hasPendingInviteSkip } from '~/utils/pendingInviteSkip'
@@ -100,6 +102,7 @@ async function updateUser(
 
     main.user = userRecord
     updatePosthogUser(userRecord.image_url)
+    void sendAffonsoSignup(userRecord.id)
 
     if (rawImageUrl && !immediateImageUrl) {
       void (async () => {
@@ -259,7 +262,7 @@ async function guard(
       return { path: '/login', query: { profile_unavailable: '1', to: to.fullPath } }
     // Scope is unknown after an org fetch failure. Never force an established
     // member into initial onboarding; the onboarding wizard re-checks names.
-    if (!organizationsLoaded || !needsInitialOnboardingName(main.user))
+    if (!organizationsLoaded || !needsInitialOnboardingName(main.user, false, { isPhone: isCurrentBrowserPhone() }))
       return null
     if (to.path === '/onboarding/name' || organizationStore.hasOrganizations)
       return null
@@ -299,10 +302,18 @@ async function guard(
   async function getPendingOnboardingRedirect(organizationsLoaded: boolean) {
     if (to.path === '/onboarding/name')
       return null
+    // Pending invites send every page here first. Resuming setup from here
+    // would bounce back and forth forever and leave the user on /login.
+    if (to.path.startsWith('/onboarding/invitation'))
+      return null
     if (isCliLoginRoute)
       return null
     // Creating another organization must not bounce back to pending setup.
     if (to.path === '/onboarding/app' && to.query.new_org === '1')
+      return null
+    // Phone users mid-way through the zero-computer flow stay on /onboarding/app across reloads
+    // (for example when switching to GitHub to generate a token).
+    if (shouldKeepMobileVibeOnboardingOnAppPage(main.user?.onboarding, to.path))
       return null
     if (!organizationsLoaded)
       return null
@@ -458,10 +469,14 @@ async function guard(
   }
   else if (from.path !== 'login' && !hasAuth) {
     main.auth = undefined
+    const hashIndex = to.fullPath.indexOf('#')
+    const rawHash = hashIndex >= 0 ? to.fullPath.slice(hashIndex + 1) : ''
+    const hasAuthHashToken = /(?:^|&)(?:access_token|refresh_token|provider_token|provider_refresh_token|error_description)=/.test(rawHash)
+    const loginReturnPath = hasAuthHashToken ? (to.fullPath.slice(0, hashIndex) || to.path) : to.fullPath
     next({
       path: '/login',
       query: {
-        to: to.fullPath,
+        to: loginReturnPath,
       },
     })
   }

@@ -7,8 +7,9 @@ import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { readDeviceVersionCounts, readStatsVersion } from '../utils/stats.ts'
-import { authPrincipal, queryJson, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { buildDailyReportedCountsByName, convertCountsToPercentagesByName, fillMissingDailyCounts } from '../utils/version_stats_helpers.ts'
+import { getChannelStatsChannel, listChannelDeployHistory } from './queries.generated.ts'
 
 dayjs.extend(utc)
 
@@ -251,14 +252,11 @@ app.post('/', middlewareAuth, async (c) => {
     const { channelData, channelError, deployHistory, deployError } = await withRlsContext(c, authPrincipal(c, auth), async (client) => {
       let channelData: { id: number, name: string, version: { name: string, created_at: string | null } | null } | null = null
       try {
-        channelData = await queryJsonOne<{ id: number, name: string, version: { name: string, created_at: string | null } | null }>(
-          client,
-          `SELECT ch.id, ch.name,
-            (SELECT pg_catalog.json_build_object('name', av.name, 'created_at', av.created_at) FROM public.app_versions av WHERE av.id = ch.version) AS version
-          FROM public.channels ch
-          WHERE ch.id = $1 AND ch.app_id = $2`,
-          [body.channel_id, body.app_id],
-        )
+        const row = await getChannelStatsChannel.run(client, {
+          channelId: body.channel_id,
+          appId: body.app_id,
+        })
+        channelData = row ? { ...row, id: Number(row.id) } : null
       }
       catch (error) {
         return { channelData: null, channelError: error, deployHistory: null, deployError: null }
@@ -267,16 +265,14 @@ app.post('/', middlewareAuth, async (c) => {
         return { channelData: null, channelError: null, deployHistory: null, deployError: null }
       try {
         // PostgREST capped this read at max_rows (1000).
-        const deployHistory = await queryJson<{ version_id: number | null, deployed_at: string | null, app_versions: { name: string } | null }>(
-          client,
-          `SELECT dh.version_id, dh.deployed_at,
-            (SELECT pg_catalog.json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = dh.version_id) AS app_versions
-          FROM public.deploy_history dh
-          WHERE dh.channel_id = $1 AND dh.app_id = $2
-          ORDER BY dh.deployed_at ASC
-          LIMIT 1000`,
-          [body.channel_id, body.app_id],
-        )
+        const rows = await listChannelDeployHistory.run(client, {
+          channelId: body.channel_id,
+          appId: body.app_id,
+        })
+        const deployHistory = rows.map(row => ({
+          ...row,
+          version_id: Number(row.version_id),
+        }))
         return { channelData, channelError: null, deployHistory, deployError: null }
       }
       catch (error) {

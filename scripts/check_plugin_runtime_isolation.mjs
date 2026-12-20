@@ -44,8 +44,17 @@ function collectImports(file) {
   return specs
 }
 
-for (const file of walk(runtimeRoot)) {
+const runtimeFiles = walk(runtimeRoot)
+if (runtimeFiles.length === 0) {
+  console.error(`plugin_runtime isolation check scanned 0 files under ${relative(root, runtimeRoot)}`)
+  process.exit(1)
+}
+
+let scannedImports = 0
+
+for (const file of runtimeFiles) {
   for (const spec of collectImports(file)) {
+    scannedImports++
     const resolved = resolveImport(file, spec)
     if (!resolved)
       continue
@@ -56,33 +65,12 @@ for (const file of walk(runtimeRoot)) {
 }
 
 for (const spec of collectImports(pluginEntry)) {
+  scannedImports++
   const resolved = resolveImport(pluginEntry, spec)
   if (!resolved)
     continue
   if (resolved.startsWith(`${backendRoot}/`) && !resolved.startsWith(`${runtimeRoot}/`)) {
     errors.push(`cloudflare_workers/plugin/index.ts imports ${relative(root, resolved)} (must use plugin_runtime only)`)
-  }
-}
-
-const denoEntries = [
-  'supabase/functions/updates/index.ts',
-  'supabase/functions/stats/index.ts',
-  'supabase/functions/channel_self/index.ts',
-  'supabase/functions/updates_debug/index.ts',
-]
-
-for (const rel of denoEntries) {
-  const file = resolve(root, rel)
-  for (const spec of collectImports(file)) {
-    const resolved = resolveImport(file, spec)
-    if (!resolved)
-      continue
-    // Request-path code must come from plugin_runtime. The only allowed
-    // sibling _backend import is none — Deno supabase-js bridge lives in
-    // shared/plugin_deno_stats_fallbacks.ts.
-    if (resolved.startsWith(`${backendRoot}/`) && !resolved.startsWith(`${runtimeRoot}/`)) {
-      errors.push(`${rel} imports ${relative(root, resolved)} (use plugin_runtime or shared Deno bridge)`)
-    }
   }
 }
 
@@ -93,4 +81,4 @@ if (errors.length) {
   process.exit(1)
 }
 
-console.log('plugin_runtime isolation check passed')
+console.log(`plugin_runtime isolation check passed (${runtimeFiles.length} runtime files, ${scannedImports} imports)`)

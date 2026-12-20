@@ -106,6 +106,33 @@ describe('analytics engine sql lint rules', () => {
     ).map(issue => issue.rule)).toContain('no-if-untyped-null')
   })
 
+  it.concurrent('flags IF() branches mixing Double and Integer', () => {
+    expect(lintAnalyticsEngineSql(
+      'SELECT sum(if(blob3 = \'get\', _sample_interval * if(double1 > 0, double1, 1.0), 0)) FROM version_usage',
+    ).map(issue => issue.rule)).toContain('no-if-double-integer-mismatch')
+    expect(lintAnalyticsEngineSql(
+      'SELECT if(double1 > 0, double1, 1) FROM version_usage',
+    ).map(issue => issue.rule)).toContain('no-if-double-integer-mismatch')
+    expect(lintAnalyticsEngineSql(
+      'SELECT if(blob3 = \'get\', 0, double1) FROM version_usage',
+    ).map(issue => issue.rule)).toContain('no-if-double-integer-mismatch')
+    expect(lintAnalyticsEngineSql(
+      'SELECT sum(if(blob3 = \'install\', _sample_interval, 0.0)) FROM version_usage',
+    ).map(issue => issue.rule)).toContain('no-if-double-integer-mismatch')
+    expect(lintAnalyticsEngineSql(
+      'SELECT sum(if(blob3 = \'get\', _sample_interval * if(double1 > 0, double1, 1.0), 0.0)) FROM version_usage',
+    ).map(issue => issue.rule)).not.toContain('no-if-double-integer-mismatch')
+    expect(lintAnalyticsEngineSql(
+      'SELECT toDateTime(if(double2 > 0, toUInt32(double2), toUInt32(toUnixTimestamp(timestamp)))) FROM bandwidth_usage',
+    ).map(issue => issue.rule)).not.toContain('no-if-double-integer-mismatch')
+    expect(lintAnalyticsEngineSql(
+      'SELECT sum(if(blob3 = \'install\', _sample_interval, 0)) FROM version_usage',
+    ).map(issue => issue.rule)).not.toContain('no-if-double-integer-mismatch')
+    expect(lintAnalyticsEngineSql(
+      'SELECT if(blob4 != \'\', blob4, if(double1 = 1, \'ios\', \'android\')) FROM device_usage',
+    ).map(issue => issue.rule)).not.toContain('no-if-double-integer-mismatch')
+  })
+
   it.concurrent('flags avgIf/sumIf/countIf because they expand to IF(..., NULL)', () => {
     expect(lintAnalyticsEngineSql(
       'SELECT avgIf(double1, blob2 IN (\'download_complete\', \'download_zip_complete\') AND double1 > 0) FROM app_log',

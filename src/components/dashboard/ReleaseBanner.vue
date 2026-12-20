@@ -3,10 +3,11 @@ import type { ReleaseLiveDeployment, ReleaseLiveRollout } from '~/composables/us
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconCheckCircle from '~icons/lucide/check-circle'
-import IconTrendingUp from '~icons/lucide/trending-up'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconTrendingUp from '~/icons/trending-up.svg?component'
 import { formatDistanceToNow } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 // Fed by the overview's release_live data so the banner, the KPI tile and the
 // Releases tab all show the same release and the same adoption: devices on the
@@ -45,26 +46,32 @@ const hasRecentRelease = computed(() => {
   return Date.now() - Date.parse(props.release.deployed_at) <= RECENT_RELEASE_MS
 })
 
-function viewLive() {
+const liveLocation = computed(() => {
   if (!props.release)
-    return
-  router.push({
+    return null
+  return {
     path: `/app/${encodeURIComponent(props.appId)}`,
     query: {
       version: props.release.version_name,
       ...(props.release.channel_id ? { channel: String(props.release.channel_id) } : {}),
     },
-  })
+  }
+})
+
+function viewLive() {
+  if (!liveLocation.value)
+    return
+  router.push(liveLocation.value)
 }
 </script>
 
 <template>
-  <button
-    v-if="hasRecentRelease"
-    type="button"
+  <a
+    v-if="hasRecentRelease && liveLocation"
+    :href="resolveRouterHref(router, liveLocation)"
     data-test="release-banner"
     class="flex items-center justify-between w-full gap-3 px-4 py-2 mb-4 text-left transition-colors border rounded-lg cursor-pointer min-h-11 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:bg-emerald-900/20 dark:border-emerald-800 dark:hover:bg-emerald-900/30"
-    @click="viewLive"
+    @click="handleNavigationClick($event, viewLive)"
   >
     <span class="flex items-center min-w-0 gap-3">
       <IconCheckCircle class="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -91,5 +98,5 @@ function viewLive() {
       <IconTrendingUp class="w-4 h-4" />
       {{ t('release-banner-watch-live') }}
     </span>
-  </button>
+  </a>
 </template>

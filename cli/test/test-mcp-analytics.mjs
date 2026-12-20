@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { flushAnalytics, setInvocationSource, withMcpToolTracking } from '../src/analytics/track.ts'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chdir, cwd } from 'node:process'
+import { flushAnalytics, setInvocationSource, trackEvent, withMcpToolTracking } from '../src/analytics/track.ts'
 
 console.log('🧪 Testing MCP tool tracking...\n')
 
@@ -8,6 +12,9 @@ const originalFetch = globalThis.fetch
 const originalDisable = process.env.CAPGO_DISABLE_TELEMETRY
 const originalDisablePosthog = process.env.CAPGO_DISABLE_POSTHOG
 const originalToken = process.env.CAPGO_TOKEN
+const originalApiHost = process.env.CAPGO_API_HOST
+const originalCwd = cwd()
+const tempDirs = []
 
 function stubFetch() {
   const requests = []
@@ -57,9 +64,62 @@ try {
   body = JSON.parse(findEvent(requests).init.body)
   assert.equal(body.tags.success, false)
 
+  // shouldTrack: false skips telemetry cleanly without affecting subsequent calls
+  requests = stubFetch()
+  const skippedHandler = withMcpToolTracking(
+    'capgo_migrate_appflow',
+    async () => ({ content: [{ type: 'text', text: 'preview' }] }),
+    { shouldTrack: input => Boolean(input?.apply) },
+  )
+  await skippedHandler({ apply: false })
+  await flushAnalytics()
+  assert.equal(requests.length, 0, 'suppressed preview call emits zero HTTP requests')
+  await skippedHandler({ apply: true })
+  await flushAnalytics()
+  assert.ok(findEvent(requests), 'subsequent non-suppressed call still emits telemetry')
+
+  // unresolved static API host skips telemetry (including owner lookup) unless CAPGO_API_HOST overrides it
+  const dynamicDir = mkdtempSync(join(tmpdir(), 'capgo-mcp-analytics-dyn-'))
+  tempDirs.push(dynamicDir)
+  writeFileSync(join(dynamicDir, 'capacitor.config.ts'), `
+export default {
+  appId: 'com.example.dynamic',
+  plugins: {
+    CapacitorUpdater: {
+      localApi: process.env.CUSTOM_API,
+    },
+  },
+};
+`)
+  chdir(dynamicDir)
+  delete process.env.CAPGO_API_HOST
+  requests = stubFetch()
+  await trackEvent({
+    channel: 'mcp',
+    event: 'MCP Server Started',
+    tags: { command_path: 'mcp', has_apikey: true },
+  })
+  await flushAnalytics()
+  assert.equal(requests.length, 0, 'unresolved static localApi skips owner lookup and telemetry')
+
+  // explicit CAPGO_API_HOST override restores telemetry to the chosen host
+  process.env.CAPGO_API_HOST = 'http://127.0.0.1:9191'
+  requests = stubFetch()
+  await trackEvent({
+    channel: 'mcp',
+    event: 'MCP Server Started',
+    tags: { command_path: 'mcp', has_apikey: true },
+  })
+  await flushAnalytics()
+  assert.ok(
+    requests.some(r => r.url === 'http://127.0.0.1:9191/private/events'),
+    'explicit CAPGO_API_HOST establishes destination even when static localApi is unresolved',
+  )
+
   console.log('✅ MCP tool tracking tests passed')
 }
 finally {
+  chdir(originalCwd)
   globalThis.fetch = originalFetch
   setInvocationSource('cli')
   if (originalDisable === undefined)
@@ -71,4 +131,9 @@ finally {
   if (originalToken === undefined)
     delete process.env.CAPGO_TOKEN
   else process.env.CAPGO_TOKEN = originalToken
+  if (originalApiHost === undefined)
+    delete process.env.CAPGO_API_HOST
+  else process.env.CAPGO_API_HOST = originalApiHost
+  for (const dir of tempDirs)
+    rmSync(dir, { recursive: true, force: true })
 }

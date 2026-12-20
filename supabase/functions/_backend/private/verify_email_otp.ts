@@ -1,15 +1,16 @@
 import type { Context } from 'hono'
 import { z } from 'zod'
-import { safeParseSchema } from '../utils/schema_validation.ts'
+import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { createHono, parseBody, quickError, simpleError, simpleRateLimit, useCors } from '../utils/hono.ts'
 import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { withRlsContext } from '../utils/pg_rls.ts'
 import { clearFailedAccountAuth, isAccountRateLimited, recordFailedAccountAuth } from '../utils/rate_limit.ts'
 import { buildRateLimitInfo } from '../utils/rateLimitInfo.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
-import { withRlsContext } from '../utils/pg_rls.ts'
-import { emptySupabase } from '../utils/supabase.ts'
+import { safeParseSchema } from '../utils/schema_validation.ts'
 import { version } from '../utils/version.ts'
+import { recordEmailOtpVerified, verifyEmailOtpAuth } from './auth_queries.generated.ts'
 
 const bodySchema = z.object({
   token: z.string().optional(),
@@ -28,8 +29,8 @@ export async function verifyEmailOtpAuthSession(c: Context, accessToken: string)
     return { verified: false, error: { message: 'Invalid JWT' } }
   try {
     const verified = await withRlsContext(c, { kind: 'jwt', userId: claims.sub, claims }, async (client) => {
-      const { rows } = await client.query<{ verified: boolean | null }>('SELECT public.verify_email_otp_auth() AS verified')
-      return rows[0]?.verified
+      const { verified: isVerified } = await verifyEmailOtpAuth.run(client)
+      return isVerified
     })
     return { verified: verified === true, error: null }
   }
@@ -90,11 +91,11 @@ app.post('/', middlewareAuth, async (c) => {
     return quickError(400, 'missing_email', 'Email is required to verify OTP')
   }
 
-  const supabase = emptySupabase(c)
-  let verifyData: Awaited<ReturnType<typeof supabase.auth.verifyOtp>>['data']
-  let verifyError: Awaited<ReturnType<typeof supabase.auth.verifyOtp>>['error']
+  const gotrue = gotrueAuth(c)
+  let verifyData: Awaited<ReturnType<typeof gotrue.verifyOtp>>['data']
+  let verifyError: Awaited<ReturnType<typeof gotrue.verifyOtp>>['error']
   if (tokenHash) {
-    ({ data: verifyData, error: verifyError } = await supabase.auth.verifyOtp({
+    ({ data: verifyData, error: verifyError } = await gotrue.verifyOtp({
       token_hash: tokenHash,
       type: otpType,
     }))
@@ -103,7 +104,7 @@ app.post('/', middlewareAuth, async (c) => {
     if (!email) {
       return quickError(400, 'missing_email', 'Email is required to verify OTP')
     }
-    ({ data: verifyData, error: verifyError } = await supabase.auth.verifyOtp({
+    ({ data: verifyData, error: verifyError } = await gotrue.verifyOtp({
       email,
       token,
       type: otpType,
@@ -148,9 +149,12 @@ app.post('/', middlewareAuth, async (c) => {
 
   const otpVerifiedAt = new Date().toISOString()
   let recordError: { message?: string } | null = null
+  const verifiedUserId = verifyData.user.id
   const pg = await getPgClient(c)
   try {
-    await pg.query('SELECT public.record_email_otp_verified(p_user_id => $1)', [verifyData.user.id])
+    // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
+    // from its query cache without running it.
+    await withPgTransaction(pg, tx => recordEmailOtpVerified.run(tx, { userId: verifiedUserId }))
   }
   catch (error) {
     recordError = error instanceof Error ? error : { message: String(error) }

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const sendEventToTrackingMock = vi.hoisted(() => vi.fn())
 const sendDiscordAlertMock = vi.hoisted(() => vi.fn())
@@ -15,13 +16,11 @@ vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
 
 // maybeSingleMock keeps its supabase-js `{ data, error }` shape; translate it to a pg query result.
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({
-    async query() {
-      const { data, error } = await maybeSingleMock()
-      if (error)
-        throw error
-      return { rows: data ? [data] : [] }
-    },
+  getPgClient: async () => mockPgClient(async () => {
+    const { data, error } = await maybeSingleMock()
+    if (error)
+      throw error
+    return { rows: data ? [data] : [] }
   }),
   closeClient: () => {},
 }))
@@ -36,12 +35,13 @@ vi.mock('../supabase/functions/_backend/utils/mcp_events.ts', () => ({
 
 const { emitBuildTransitionEvent } = await import('../supabase/functions/_backend/utils/build_tracking.ts')
 
+const USER_UUID = '00000000-0000-4000-8000-000000000001'
 const baseBuild = {
   app_id: 'com.example.app',
   platform: 'ios',
   build_mode: 'release',
   owner_org: 'org-uuid-1',
-  requested_by: 'user-uuid-1',
+  requested_by: USER_UUID,
 }
 
 function fakeContext() {
@@ -76,7 +76,7 @@ describe('emitBuildTransitionEvent', () => {
     expect(payload).toMatchObject({
       event: 'Build Started',
       channel: 'build-lifecycle',
-      user_id: 'user-uuid-1',
+      user_id: USER_UUID,
       groups: { organization: 'org-uuid-1' },
       tags: {
         app_id: 'com.example.app',

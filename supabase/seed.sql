@@ -14,6 +14,11 @@ INSERT INTO private.settings (name, value) VALUES
     ('apikey', 'testsecret')
 ON CONFLICT (name) DO NOTHING;
 
+-- Delta storage GC is on by migration; local stacks keep it off so the
+-- 10-second cron does not collect test fixtures. Tests enable it per case.
+INSERT INTO private.settings (name, value) VALUES ('CAPGO_DELTA_STORAGE_GC_ENABLED', 'false')
+ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value;
+
 -- We cannot use SET search_path = 'public, extensions' because the digest function is not available in the public schema
 CREATE OR REPLACE FUNCTION "public"."reset_and_seed_data" () RETURNS "void" LANGUAGE "plpgsql"
 SET
@@ -69,11 +74,11 @@ BEGIN
     INSERT INTO "public"."deleted_account" ("created_at", "email", "id") VALUES
     (NOW(), encode(extensions.digest('deleted@capgo.app'::bytea, 'sha256'::text)::bytea, 'hex'::text), '00000000-0000-0000-0000-000000000001');
 
-    INSERT INTO "public"."plans" ("created_at", "updated_at", "name", "description", "price_m", "price_y", "stripe_id", "credit_id", "id", "price_m_id", "price_y_id", "stripe_id_us", "price_m_id_us", "price_y_id_us", "credit_id_us", "storage", "bandwidth", "mau", "market_desc", "build_time_unit", "native_build_concurrency", "native_build_queue_priority", "observe_events") VALUES
-    (NOW(), NOW(), 'Maker', 'plan.maker.desc', 39, 396, 'prod_LQIs1Yucml9ChU', 'prod_TJRd2hFHZsBIPK', '440cfd69-0cfd-486e-b59b-cb99f7ae76a0', 'price_1KjSGyGH46eYKnWwL4h14DsK', 'price_1KjSKIGH46eYKnWwFG9u4tNi', 'prod_VDt2cnktX7IDVV', 'price_1UDRGQLr632EP5z4YI3A5cPV', 'price_1UDRGSLr632EP5z45R9qxkU8', 'prod_VDt2YB5GrYFnII', 3221225472, 268435456000, 10000, 'Best for small business owners', 7200, 3, 20, 3000000),
-    (NOW(), NOW(), 'Enterprise', 'plan.payasyougo.desc', 249, 2490, 'prod_MH5Jh6ajC9e7ZH', 'prod_TJRd2hFHZsBIPK', '745d7ab3-6cd6-4d65-b257-de6782d5ba50', 'price_1LYX8yGH46eYKnWwzeBjISvW', 'price_1LYX8yGH46eYKnWwzeBjISvW', 'prod_VDt2pia049SqpU', 'price_1UDRGaLr632EP5z4D02F4rLu', 'price_1UDRGcLr632EP5z4IxDyZuUK', 'prod_VDt2YB5GrYFnII', 12884901888, 3221225472000, 1000000, 'Best for scalling enterprises', 1200000, 6, 100, 600000000),
-    (NOW(), NOW(), 'Solo', 'plan.solo.desc', 14, 146, 'prod_LQIregjtNduh4q', 'prod_TJRd2hFHZsBIPK', '526e11d8-3c51-4581-ac92-4770c602f47c', 'price_1LVvuZGH46eYKnWwuGKOf4DK', 'price_1LVvuIGH46eYKnWwHMDCrxcH', 'prod_VDt1FTF7XJxyMR', 'price_1UDRGPLr632EP5z4ufTRBBzf', 'price_1UDRGULr632EP5z4OcZr5xpe', 'prod_VDt2YB5GrYFnII', 1073741824, 13958643712, 2000, 'Best for independent developers', 3600, 2, 10, 500000),
-    (NOW(), NOW(), 'Team', 'plan.team.desc', 99, 998, 'prod_LQIugvJcPrxhda', 'prod_TJRd2hFHZsBIPK', 'abd76414-8f90-49a5-b3a4-8ff4d2e12c77', 'price_1KjSIUGH46eYKnWwWHvg8XYs', 'price_1KjSLlGH46eYKnWwAwMW2wiW', 'prod_VDt2xM7OyLzhqV', 'price_1UDRGSLr632EP5z4n0Npf7P1', 'price_1UDRGSLr632EP5z4jYu6vC42', 'prod_VDt2YB5GrYFnII', 6442450944, 536870912000, 100000, 'Best for medium enterprises', 36000, 4, 40, 20000000);
+    INSERT INTO "public"."plans" ("created_at", "updated_at", "name", "description", "price_m", "price_y", "stripe_id", "credit_id", "id", "price_m_id", "price_y_id", "stripe_id_us", "price_m_id_us", "price_y_id_us", "credit_id_us", "storage", "bandwidth", "mau", "market_desc", "build_time_unit", "native_build_concurrency", "native_build_queue_priority", "observe_events", "terminal_time_unit", "terminal_concurrency", "terminal_max_session_minutes") VALUES
+    (NOW(), NOW(), 'Maker', 'plan.maker.desc', 39, 396, 'prod_LQIs1Yucml9ChU', 'prod_TJRd2hFHZsBIPK', '440cfd69-0cfd-486e-b59b-cb99f7ae76a0', 'price_1KjSGyGH46eYKnWwL4h14DsK', 'price_1KjSKIGH46eYKnWwFG9u4tNi', 'prod_VDt2cnktX7IDVV', 'price_1UDRGQLr632EP5z4YI3A5cPV', 'price_1UDRGSLr632EP5z45R9qxkU8', 'prod_VDt2YB5GrYFnII', 3221225472, 268435456000, 10000, 'Best for small business owners', 7200, 3, 20, 3000000, 60000, 2, 60),
+    (NOW(), NOW(), 'Enterprise', 'plan.payasyougo.desc', 249, 2490, 'prod_MH5Jh6ajC9e7ZH', 'prod_TJRd2hFHZsBIPK', '745d7ab3-6cd6-4d65-b257-de6782d5ba50', 'price_1LYX8yGH46eYKnWwzeBjISvW', 'price_1LYX8yGH46eYKnWwzeBjISvW', 'prod_VDt2pia049SqpU', 'price_1UDRGaLr632EP5z4D02F4rLu', 'price_1UDRGcLr632EP5z4IxDyZuUK', 'prod_VDt2YB5GrYFnII', 12884901888, 3221225472000, 1000000, 'Best for scalling enterprises', 1200000, 6, 100, 600000000, 1200000, 10, 120),
+    (NOW(), NOW(), 'Solo', 'plan.solo.desc', 14, 146, 'prod_LQIregjtNduh4q', 'prod_TJRd2hFHZsBIPK', '526e11d8-3c51-4581-ac92-4770c602f47c', 'price_1LVvuZGH46eYKnWwuGKOf4DK', 'price_1LVvuIGH46eYKnWwHMDCrxcH', 'prod_VDt1FTF7XJxyMR', 'price_1UDRGPLr632EP5z4ufTRBBzf', 'price_1UDRGULr632EP5z4OcZr5xpe', 'prod_VDt2YB5GrYFnII', 1073741824, 13958643712, 2000, 'Best for independent developers', 3600, 2, 10, 500000, 18000, 1, 60),
+    (NOW(), NOW(), 'Team', 'plan.team.desc', 99, 998, 'prod_LQIugvJcPrxhda', 'prod_TJRd2hFHZsBIPK', 'abd76414-8f90-49a5-b3a4-8ff4d2e12c77', 'price_1KjSIUGH46eYKnWwWHvg8XYs', 'price_1KjSLlGH46eYKnWwAwMW2wiW', 'prod_VDt2xM7OyLzhqV', 'price_1UDRGSLr632EP5z4n0Npf7P1', 'price_1UDRGSLr632EP5z4jYu6vC42', 'prod_VDt2YB5GrYFnII', 6442450944, 536870912000, 100000, 'Best for medium enterprises', 36000, 4, 40, 20000000, 300000, 5, 120);
 
     INSERT INTO
       "public"."capgo_credits_steps" (
@@ -235,7 +240,8 @@ BEGIN
       ('build_time', 30000, 60000, 0.06, 60, NULL), -- 500-1000 minutes (in seconds, displayed as minutes)
       ('build_time', 60000, 300000, 0.05, 60, NULL), -- 1000-5000 minutes (in seconds, displayed as minutes)
       ('build_time', 300000, 600000, 0.045, 60, NULL), -- 5000-10000 minutes (in seconds, displayed as minutes)
-      ('build_time', 600000, 9223372036854775807, 0.04, 60, NULL); -- 10000+ minutes (in seconds, displayed as minutes)
+      ('build_time', 600000, 9223372036854775807, 0.04, 60, NULL), -- 10000+ minutes (in seconds, displayed as minutes)
+      ('terminal_time', 0, 9223372036854775807, 0.01, 60, NULL); -- cloud terminal minutes (in seconds, displayed as minutes)
 
     INSERT INTO "storage"."buckets" ("id", "name", "owner", "created_at", "updated_at", "public") VALUES
     ('capgo', 'capgo', NULL, NOW(), NOW(), 't'),
@@ -997,9 +1003,45 @@ DECLARE
   END;
   v1_0_1_version_id bigint; v1_0_0_version_id bigint; v1_361_0_version_id bigint; v1_360_0_version_id bigint; v1_359_0_version_id bigint;
   production_channel_id bigint; beta_channel_id bigint; development_channel_id bigint; no_access_channel_id bigint; electron_only_channel_id bigint;
+  apikey_principal_ids uuid[] := '{}'::uuid[];
+  apikey_principal_id uuid;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext(p_app_id));
   EXECUTE 'DELETE FROM public.org_id_tombstones WHERE org_id = $1' USING org_id;
+
+  -- role_bindings triggers lock the API key principal, then the org. Two writes in
+  -- this function take principal locks: the reset below cascade-deletes the app's
+  -- app/bundle/channel bindings, and the clone further down copies the Demo org's
+  -- bindings of the seeded users' keys. Both run after locks that a concurrent test
+  -- or seed can hold in the other order (the orgs upsert takes the org lock first),
+  -- which deadlocked (40P01). Take every principal lock either write needs up front,
+  -- in UUID order, before any of them. The Demo org needs no clone: its bindings are
+  -- the source rows.
+  EXECUTE $sql_principals$
+    SELECT COALESCE(pg_catalog.array_agg(DISTINCT principal_id ORDER BY principal_id), '{}'::uuid[])
+    FROM (
+      SELECT rb.principal_id
+      FROM public.role_bindings rb
+      JOIN public.apps a ON a.id = rb.app_id
+      WHERE rb.principal_type = public.rbac_principal_apikey()
+        AND a.app_id = $1
+      UNION
+      SELECT rb.principal_id
+      FROM public.role_bindings rb
+      JOIN public.apikeys ak ON ak.rbac_id = rb.principal_id
+      WHERE $4
+        AND rb.principal_type = public.rbac_principal_apikey()
+        AND rb.scope_type = public.rbac_scope_org()
+        AND rb.org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'::uuid
+        AND ak.user_id IN ($2, $3)
+    ) AS principals
+  $sql_principals$ INTO apikey_principal_ids
+    USING p_app_id, user_id, admin_user_id, org_id <> '046a36ac-e03c-4590-9257-bd6c9dba9ee8'::uuid;
+
+  FOREACH apikey_principal_id IN ARRAY apikey_principal_ids LOOP
+    PERFORM public.lock_rbac_apikey_principal(apikey_principal_id);
+  END LOOP;
+
   PERFORM public.reset_app_data(p_app_id);
   -- Ensure the base Stripe customer and org exist so FK inserts are stable between tests
   INSERT INTO public.stripe_info (
@@ -1093,14 +1135,18 @@ BEGIN
     WHERE rb.principal_type = public.rbac_principal_apikey()
       AND rb.scope_type = public.rbac_scope_org()
       AND rb.org_id = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'::uuid
-      AND ak.user_id IN ($2, $3)
+      -- Only principals locked up front, and only the seeded users' keys: the locked
+      -- set also holds keys bound to this app, which are not cloned.
+      AND rb.principal_id = ANY($2)
+      AND ak.user_id IN ($3, $4)
+      AND $1 <> '046a36ac-e03c-4590-9257-bd6c9dba9ee8'::uuid
       AND NOT EXISTS (
         SELECT 1 FROM public.orgs o
         WHERE o.id = $1
           AND (o.require_apikey_expiration OR o.max_apikey_expiration_days IS NOT NULL)
       )
     ON CONFLICT DO NOTHING
-  $sql3$ USING org_id, user_id, admin_user_id;
+  $sql3$ USING org_id, apikey_principal_ids, user_id, admin_user_id;
 
   INSERT INTO public.apps (created_at, app_id, icon_url, name, last_version, updated_at, owner_org, user_id)
   VALUES (NOW(), p_app_id, '', 'Seeded App', '1.0.0', NOW(), org_id, user_id);
@@ -2129,6 +2175,7 @@ BEGIN
     -- The CASCADE from auth.users -> apps -> app_versions -> permissions clears this table
     RAISE NOTICE 'Repopulating RBAC permissions and role_permissions...';
 
+    -- RBAC catalog: begin (same statements as supabase/reference/rbac.sql; tests/rbac-reference.unit.test.ts compares them)
     INSERT INTO public.permissions (key, scope_type, description)
     VALUES
       (public.rbac_perm_org_read(), public.rbac_scope_org(), 'Read org level settings and metadata'),
@@ -2427,6 +2474,7 @@ BEGIN
     )
     WHERE r.name = public.rbac_role_channel_reader()
     ON CONFLICT DO NOTHING;
+    -- RBAC catalog: end
 
 
     -- Ensure dedicated apikey management test keys retain explicit RBAC bindings

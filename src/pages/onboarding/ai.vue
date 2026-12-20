@@ -3,16 +3,15 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconCircleCheck from '~icons/lucide/circle-check'
-import IconCopy from '~icons/lucide/copy'
-import IconLoader from '~icons/lucide/loader-2'
-import IconShieldCheck from '~icons/lucide/shield-check'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import AppOnboardingPageFrame from '~/components/dashboard/AppOnboardingPageFrame.vue'
 import { builderSetupAssistants, developmentEnvironmentOptions } from '~/components/dashboard/onboardingDevelopmentEnvironmentOptions'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCircleCheck from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconShieldCheck from '~/icons/shield-check.svg?component'
 import { createDefaultApiKey, findUsablePlainApiKey, shareInFlightApiKeyLoad } from '~/services/apikeys'
 import { buildAiOnboardingPrompt } from '~/services/cliAiPrompt'
 import { useConsole } from '~/services/console'
@@ -20,7 +19,9 @@ import { sendOnboardingEvent } from '~/services/onboardingTracking'
 import { replaceUserOnboardingWithRetry, serializeUserOnboardingWrite } from '~/services/userOnboardingWriteQueue'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
+import { isCurrentBrowserPhone, showsInitialNameStep } from '~/utils/onboardingProfile'
 import { allowOnboardingDashboardExploration, getAppGettingStartedPath, ONBOARDING_DASHBOARD_EXPLORED_EVENT } from '~/utils/onboardingRedirect'
 import { aiIntentEventProperties, readAiAgentProgress, readAiOnboardingGoal, withOnboardingSetupMode } from '~/utils/onboardingSetupMode'
 
@@ -29,6 +30,8 @@ const AI_ONBOARDING_API_KEY_NAME = 'ai-onboarding'
 const APP_POLL_INTERVAL_MS = 3000
 // Long enough to read the confirmation, short enough to feel automatic.
 const AUTO_OPEN_DELAY_MS = 2500
+const STALLED_CONNECTION_MS = 120_000
+const FAST_STALLED_CONNECTION_MS = 30_000
 const MASKED_KEY = 'capgo_••••••••••••••••'
 
 const { t } = useI18n()
@@ -43,23 +46,31 @@ const isLoading = ref(true)
 const isLoggingOut = ref(false)
 const isLeaving = ref(false)
 const loadFailed = ref(false)
+const isRetryingKey = ref(false)
 const orgLoadFailed = ref(false)
 const apiKey = ref<string | null>(null)
 const copied = ref(false)
+const stalledConnection = ref(false)
 const detectedApp = ref<{ app_id: string, name: string | null } | null>(null)
 const agentProgress = ref(readAiAgentProgress(main.user?.onboarding))
 const goal = readAiOnboardingGoal(main.user?.onboarding)
 const organization = computed(() => organizationStore.currentOrganization)
+const fastFirstAppTreatment = computed(() => hasFastFirstAppOnboardingTreatment(main.user))
+const stalledDelayMs = computed(() => fastFirstAppTreatment.value ? FAST_STALLED_CONNECTION_MS : STALLED_CONNECTION_MS)
 const assistantIcons = developmentEnvironmentOptions.find(option => option.value === 'ai_assistant')?.icons ?? []
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let autoOpenTimer: ReturnType<typeof setTimeout> | undefined
+let stalledTimer: ReturnType<typeof setTimeout> | undefined
+let isChecking = false
 let disposed = false
 
 // Existing users setting up another organization skipped "About you" and can go back
 // to their dashboard; first-time users only get a logout.
 const isAdditionalOrganization = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)).length > 1)
 const steps = computed(() => [
-  ...(isAdditionalOrganization.value ? [] : [{ id: 'name', label: t('unified-onboarding-step-about-you') }]),
+  ...(!isAdditionalOrganization.value && showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() })
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []),
   { id: 'mode', label: t('ai-onboarding-step-mode') },
   { id: 'plan', label: t('ai-onboarding-step-plan') },
   { id: 'agent', label: t('ai-onboarding-step-agent') },
@@ -110,9 +121,9 @@ async function ensureApiKey(userId: string, orgId: string) {
 async function loadApiKey() {
   const userId = main.user?.id ?? main.auth?.id
   const orgId = organization.value?.gid
-  if (!userId || !orgId)
+  if (!userId || !orgId || isRetryingKey.value)
     return
-  loadFailed.value = false
+  isRetryingKey.value = true
   try {
     // Right after signup the backend is still processing the new user and organization, and the
     // key insert can lose a database deadlock against that work. One retry covers it.
@@ -121,13 +132,21 @@ async function loadApiKey() {
       await new Promise(resolve => setTimeout(resolve, 1000))
       return load()
     })
-    if (!apiKey.value)
-      loadFailed.value = true
+    loadFailed.value = !apiKey.value
   }
   catch (error) {
     console.error('Cannot prepare API key for AI onboarding', error)
     loadFailed.value = true
   }
+  finally {
+    isRetryingKey.value = false
+  }
+}
+
+function clearStalledTimer() {
+  if (stalledTimer)
+    clearTimeout(stalledTimer)
+  stalledTimer = undefined
 }
 
 async function copyPrompt() {
@@ -136,6 +155,12 @@ async function copyPrompt() {
   try {
     await navigator.clipboard.writeText(prompt.value)
     copied.value = true
+    if (!agentProgress.value.agentConnected && !detectedApp.value && !stalledTimer) {
+      stalledTimer = setTimeout(() => {
+        if (!disposed && !agentProgress.value.agentConnected && !detectedApp.value)
+          stalledConnection.value = true
+      }, stalledDelayMs.value)
+    }
     toast.success(t('copied-to-clipboard'))
     sendOnboardingEvent('onboarding_ai_setup_prompt_copied', { org_id: organization.value?.gid ?? '', ...aiIntentEventProperties(goal) })
     void rememberSetupMethod('ai')
@@ -147,6 +172,15 @@ async function copyPrompt() {
   }
 }
 
+function handlePromptPreviewClick() {
+  if (!prompt.value || revealKey.value)
+    return
+  const selected = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
+  if (selected)
+    return
+  void copyPrompt()
+}
+
 async function refreshAgentProgress(userId: string) {
   const { data, error } = await capgo.from('users').select('onboarding').eq('id', userId).maybeSingle()
   if (disposed || error || !data)
@@ -154,6 +188,10 @@ async function refreshAgentProgress(userId: string) {
   // onboarding_ai_agent_connected / onboarding_ai_mcp_connected are sent by the backend when
   // it writes these markers, so they are counted even after the user leaves this page.
   agentProgress.value = readAiAgentProgress(data.onboarding)
+  if (agentProgress.value.agentConnected) {
+    stalledConnection.value = false
+    clearStalledTimer()
+  }
   // Keep the store current so later onboarding writes compare against the latest row.
   if (main.user?.id === userId)
     main.user = { ...main.user, onboarding: data.onboarding }
@@ -162,26 +200,34 @@ async function refreshAgentProgress(userId: string) {
 async function checkForApp() {
   const orgId = organization.value?.gid
   const userId = main.user?.id
-  if (disposed || !orgId || detectedApp.value || document.visibilityState === 'hidden')
+  if (disposed || isChecking || !orgId || detectedApp.value || document.visibilityState === 'hidden')
     return
-  const [{ data, error }] = await Promise.all([
-    capgo
-      .from('apps')
-      .select('app_id, name')
-      .eq('owner_org', orgId)
-      .order('created_at', { ascending: true })
-      .limit(1),
-    userId ? refreshAgentProgress(userId) : Promise.resolve(),
-  ])
-  if (disposed || error || !data?.[0] || detectedApp.value)
-    return
-  detectedApp.value = data[0]
-  stopPolling()
-  sendOnboardingEvent('onboarding_ai_app_detected', { org_id: orgId, app_id: data[0].app_id, ...aiIntentEventProperties(goal) })
-  // Getting started is where the agent's progress shows live, so go there on our own.
-  autoOpenTimer = setTimeout(() => {
-    openApp().catch(error => console.error('Failed to open setup progress after AI onboarding', error))
-  }, AUTO_OPEN_DELAY_MS)
+  isChecking = true
+  try {
+    const [{ data, error }] = await Promise.all([
+      capgo
+        .from('apps')
+        .select('app_id, name')
+        .eq('owner_org', orgId)
+        .order('created_at', { ascending: true })
+        .limit(1),
+      userId ? refreshAgentProgress(userId) : Promise.resolve(),
+    ])
+    if (disposed || error || !data?.[0] || detectedApp.value)
+      return
+    detectedApp.value = data[0]
+    stalledConnection.value = false
+    clearStalledTimer()
+    stopPolling()
+    sendOnboardingEvent('onboarding_ai_app_detected', { org_id: orgId, app_id: data[0].app_id, ...aiIntentEventProperties(goal) })
+    // Getting started is where the agent's progress shows live, so go there on our own.
+    autoOpenTimer = setTimeout(() => {
+      openApp().catch(error => console.error('Failed to open setup progress after AI onboarding', error))
+    }, AUTO_OPEN_DELAY_MS)
+  }
+  finally {
+    isChecking = false
+  }
 }
 
 function stopPolling() {
@@ -307,6 +353,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   disposed = true
   stopPolling()
+  clearStalledTimer()
   clearTimeout(autoOpenTimer)
 })
 </script>
@@ -340,7 +387,7 @@ onBeforeUnmount(() => {
                   {{ detectedApp.app_id }}
                 </p>
                 <p class="mt-2 flex items-center gap-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                  <IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <Spinner inline class="h-4 w-4" aria-hidden="true" />
                   {{ t('ai-onboarding-app-detected-desc') }}
                 </p>
               </div>
@@ -354,43 +401,60 @@ onBeforeUnmount(() => {
 
           <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95" data-test="onboarding-ai-prompt-card">
             <div class="space-y-5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="min-w-0 break-all text-sm font-semibold text-primary-500 dark:text-slate-300">
+                  {{ organization?.name }}
+                </p>
+                <button v-if="!detectedApp" type="button" class="d-btn min-h-11" :class="onboardingSecondaryButtonClass" :disabled="isLeaving" data-test="onboarding-ai-manual" @click="switchToManual">
+                  {{ t('ai-onboarding-switch-manual') }}
+                </button>
+              </div>
               <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                  <p class="text-sm font-semibold text-primary-500 dark:text-slate-300">
-                    {{ organization?.name }}
-                  </p>
-                  <h2 class="mt-2 text-2xl font-semibold text-slate-950 dark:text-white">
+                  <h2 class="text-2xl font-semibold text-slate-950 dark:text-white">
                     {{ t('ai-onboarding-prompt-title') }}
                   </h2>
                   <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
                     {{ t('ai-onboarding-prompt-subtitle') }}
                   </p>
                 </div>
-                <div class="flex shrink-0 -space-x-2" aria-hidden="true">
+                <div class="hidden shrink-0 -space-x-2 sm:flex" aria-hidden="true">
                   <img v-for="icon in assistantIcons" :key="icon" :src="icon" alt="" class="h-8 w-8 rounded-full border-2 border-white bg-white p-1 dark:border-slate-900">
                 </div>
               </div>
 
               <div v-if="loadFailed" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
                 {{ t('app-onboarding-toast-apikey-error') }}
-                <button type="button" class="ml-2 font-semibold underline" data-test="onboarding-ai-retry-key" @click="loadApiKey">
+                <button type="button" class="ml-2 inline-flex items-center gap-1 font-semibold underline disabled:opacity-50" :disabled="isRetryingKey" data-test="onboarding-ai-retry-key" @click="loadApiKey">
+                  <Spinner v-if="isRetryingKey" inline class="h-3.5 w-3.5" aria-hidden="true" />
                   {{ t('retry') }}
                 </button>
               </div>
 
-              <pre
-                v-else
-                class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-200 dark:border-white/10"
-                :class="{ 'select-all': revealKey }"
-                data-test="onboarding-ai-prompt"
-              >{{ promptPreview || '…' }}</pre>
+              <div v-else class="group relative">
+                <pre
+                  class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-200 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500 dark:border-white/10"
+                  :class="revealKey ? 'select-all' : 'cursor-pointer hover:border-azure-500/60'"
+                  :role="!revealKey && prompt ? 'button' : undefined"
+                  :tabindex="!revealKey && prompt ? 0 : undefined"
+                  :aria-label="!revealKey && prompt ? t('ai-onboarding-click-to-copy') : undefined"
+                  :title="!revealKey && prompt ? t('ai-onboarding-click-to-copy') : undefined"
+                  data-test="onboarding-ai-prompt"
+                  @click="handlePromptPreviewClick"
+                  @keydown.enter.prevent="handlePromptPreviewClick"
+                  @keydown.space.prevent="handlePromptPreviewClick"
+                >{{ promptPreview || '…' }}</pre>
+                <span v-if="!revealKey && prompt" class="pointer-events-none absolute right-3 top-3 rounded-md bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-300 opacity-0 ring-1 ring-white/10 transition group-hover:opacity-100">
+                  {{ copied ? t('ai-onboarding-prompt-copied') : t('ai-onboarding-click-to-copy') }}
+                </span>
+              </div>
 
               <div class="space-y-2" data-test="onboarding-ai-prompt-where">
                 <p class="text-sm leading-6 text-slate-600 dark:text-slate-300">
                   {{ t('ai-onboarding-prompt-where') }}
                 </p>
-                <ul class="flex flex-wrap gap-2">
-                  <li v-for="tool in builderSetupAssistants" :key="tool.client" class="d-badge d-badge-outline h-auto gap-1.5 border-slate-200 py-1 text-xs text-slate-700 dark:border-white/15 dark:text-slate-200">
+                <ul class="pointer-events-none flex flex-wrap gap-x-4 gap-y-1.5 select-none">
+                  <li v-for="tool in builderSetupAssistants" :key="tool.client" class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
                     <img v-if="tool.icon" :src="tool.icon" alt="" class="h-3.5 w-3.5 object-contain dark:brightness-0 dark:invert">
                     {{ tool.name }}
                   </li>
@@ -429,6 +493,32 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div
+            v-if="fastFirstAppTreatment && !detectedApp && !agentProgress.agentConnected"
+            class="flex flex-col gap-4 rounded-2xl border border-sky-200 bg-sky-50/70 p-5 sm:flex-row sm:items-center sm:justify-between dark:border-azure-400/30 dark:bg-azure-500/10"
+            data-test="onboarding-ai-fast-manual-card"
+          >
+            <div class="min-w-0">
+              <p class="text-sm font-semibold text-slate-950 dark:text-white">
+                {{ t('ai-onboarding-no-agent-title') }}
+              </p>
+              <p class="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
+                {{ t('ai-onboarding-no-agent-desc') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="d-btn shrink-0 min-h-11"
+              :class="onboardingSecondaryButtonClass"
+              :disabled="isLeaving"
+              data-test="onboarding-ai-fast-manual"
+              @click="switchToManual"
+            >
+              {{ t('ai-onboarding-fast-manual-cta') }}
+              <IconArrowRight class="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
           <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95">
             <h3 class="text-base font-semibold text-slate-950 dark:text-white">
               {{ t('ai-onboarding-tasks-title') }}
@@ -441,15 +531,20 @@ onBeforeUnmount(() => {
               </li>
             </ol>
             <div v-if="!detectedApp" class="mt-5 flex items-center gap-2 rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600 dark:bg-slate-950/60 dark:text-slate-300" role="status" data-test="onboarding-ai-waiting">
-              <IconLoader class="h-4 w-4 animate-spin text-primary-500" aria-hidden="true" />
+              <Spinner inline class="h-4 w-4 text-primary-500" aria-hidden="true" />
               {{ waitingMessage }}
+            </div>
+            <div v-if="stalledConnection && !detectedApp && !agentProgress.agentConnected" class="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="onboarding-ai-stalled-help">
+              <p class="font-semibold">
+                {{ t('ai-onboarding-stalled-title') }}
+              </p>
+              <p class="mt-1 leading-6">
+                {{ t('ai-onboarding-stalled-desc') }}
+              </p>
             </div>
           </div>
 
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <button type="button" class="d-btn min-h-11" :class="onboardingSecondaryButtonClass" :disabled="isLeaving" data-test="onboarding-ai-manual" @click="switchToManual">
-              {{ t('ai-onboarding-switch-manual') }}
-            </button>
+          <div class="flex justify-end">
             <button type="button" class="d-btn d-btn-ghost min-h-11 text-slate-600 dark:text-slate-300" data-test="onboarding-ai-explore" @click="exploreDashboard">
               {{ t('ai-onboarding-explore-dashboard') }}
             </button>

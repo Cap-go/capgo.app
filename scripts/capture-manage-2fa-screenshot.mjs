@@ -1,9 +1,9 @@
 import { chromium } from '@playwright/test'
-import { createClient } from '@supabase/supabase-js'
 import { readFileSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import keys from '../configs.json' with { type: 'json' }
+import { signInWithPassword } from './gotrue_password_sign_in.ts'
 
 const baseUrl = process.env.CAPGO_URL || 'http://localhost:5173'
 const email = process.env.CAPGO_EMAIL || 'test@capgo.app'
@@ -17,8 +17,14 @@ if (!outputPath) {
   process.exit(1)
 }
 
-const supabaseUrl = keys.supa_url[branch] || keys.supa_url.preprod
-const supabaseAnon = keys.supa_anon[branch] || keys.supa_anon.preprod
+// Never mix environments: a branch without its own auth URL (production has none) must not
+// send this branch's key and credentials to another environment.
+if (!keys.supa_url[branch] || !keys.supa_anon[branch]) {
+  console.error(`No auth URL configured for BRANCH=${branch}; this script supports: ${Object.keys(keys.supa_url).join(', ')}`)
+  process.exit(1)
+}
+const supabaseUrl = keys.supa_url[branch]
+const supabaseAnon = keys.supa_anon[branch]
 const supabaseId = supabaseUrl.split('//')[1].split('.')[0].split(':')[0]
 const storageKey = `sb-${supabaseId}-auth-token`
 
@@ -32,10 +38,7 @@ const sendCodeLabel = i18n['email-otp-send-code']
 
 await mkdir(outputPath.split('/').slice(0, -1).join('/') || '.', { recursive: true })
 
-const supabase = createClient(supabaseUrl, supabaseAnon)
-const { data, error } = await supabase.auth.signInWithPassword({ email, password })
-if (error || !data.session)
-  throw new Error(error?.message || 'Login failed')
+const session = await signInWithPassword(supabaseUrl, supabaseAnon, email, password)
 
 const browser = await chromium.launch({ headless: true })
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
@@ -92,7 +95,7 @@ await page.evaluate(({ storageKey, session }) => {
     token_type: session.token_type,
     user: session.user,
   }))
-}, { storageKey, session: data.session })
+}, { storageKey, session })
 
 await page.goto(`${baseUrl}/settings/account/manage-2fa`, { waitUntil: 'domcontentloaded' })
 await page.waitForSelector('h2', { timeout: 60000 })

@@ -163,7 +163,10 @@ export function buildDeps(
           const resolved = await resolveCompatibleUpdaterInstall(packageJsonPath, pm)
           if (!resolved.ok)
             throw new Error(resolved.error)
-          const install = spawnSync(pm.pm, ['add', `@capgo/capacitor-updater@${resolved.version}`], { cwd: projectDir, stdio: 'pipe' })
+          // npm rejects a peer range that lags a new Capacitor major (ERESOLVE); interactive `init`
+          // installs with --force for the same reason. Other package managers only warn.
+          const addArgs = ['add', `@capgo/capacitor-updater@${resolved.version}`, ...(pm.pm === 'npm' ? ['--force'] : [])]
+          const install = spawnSync(pm.pm, addArgs, { cwd: projectDir, stdio: 'pipe' })
           if (install.status !== 0)
             throw new Error(install.stderr?.toString() || 'Package install failed')
         }

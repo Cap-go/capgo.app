@@ -4,9 +4,15 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { throwIfChannelUpdatePackageMismatch } from '../../utils/channel_update_package.ts'
 import { simpleError } from '../../utils/hono.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, logPgError, releasePgClient } from '../../utils/pg.ts'
 import { checkPermissionPg } from '../../utils/rbac.ts'
+import { advisoryXactLockById, setLocalConfig } from '../../utils/shared_queries/ops.generated.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import {
+  lockActiveBundleName,
+  lockChannelForBundleSet,
+  updateChannelVersion as updateChannelVersionQuery,
+} from '../app_queries.generated.ts'
 
 export interface SetChannelBody {
   app_id: string
@@ -18,14 +24,12 @@ export interface PgQueryClient {
   query: <TRow = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<{ rowCount?: number | null, rows: TRow[] }>
 }
 
-interface ChannelRow { name: string, owner_org: string }
-
 export interface SetChannelResult {
   channelName: string
   versionName: string
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
 function validateSetChannelBody(body: SetChannelBody) {
   if (!body.app_id || !body.version_id || !body.channel_id) {
@@ -46,46 +50,33 @@ function getEffectiveApikey(c: Context<MiddlewareKeyVariables>, apikey: Database
 }
 
 async function fetchTargetChannel(dbClient: PgQueryClient, body: SetChannelBody) {
-  const channelResult = await dbClient.query<ChannelRow>(
-    `SELECT name, owner_org
-     FROM public.channels
-     WHERE id = $1
-       AND app_id = $2
-     FOR UPDATE`,
-    [body.channel_id, body.app_id],
-  )
-
-  return (channelResult.rowCount ?? 0) === 1 ? channelResult.rows[0] : null
+  return await lockChannelForBundleSet.run(dbClient, {
+    channelId: body.channel_id,
+    appId: body.app_id,
+  })
 }
 
 async function fetchVersionName(dbClient: PgQueryClient, body: SetChannelBody) {
-  const versionResult = await dbClient.query<{ name: string }>(
-    `SELECT name
-     FROM public.app_versions
-     WHERE id = $1
-       AND app_id = $2
-       AND deleted = false`,
-    [body.version_id, body.app_id],
-  )
+  const version = await lockActiveBundleName.run(dbClient, {
+    versionId: body.version_id,
+    appId: body.app_id,
+  })
 
-  if ((versionResult.rowCount ?? 0) !== 1) {
+  if (!version) {
     throw simpleError('cannot_find_version', 'Cannot find version')
   }
-  return versionResult.rows[0].name
+  return version.name
 }
 
 async function updateChannelVersion(dbClient: PgQueryClient, body: SetChannelBody, channelOwnerOrg: string) {
-  const updateResult = await dbClient.query(
-    `UPDATE public.channels
-     SET version = $1
-     WHERE id = $2
-       AND app_id = $3
-       AND owner_org = $4
-     RETURNING id`,
-    [body.version_id, body.channel_id, body.app_id, channelOwnerOrg],
-  )
+  const updated = await updateChannelVersionQuery.run(dbClient, {
+    versionId: body.version_id,
+    channelId: body.channel_id,
+    appId: body.app_id,
+    ownerOrg: channelOwnerOrg,
+  })
 
-  if ((updateResult.rowCount ?? 0) !== 1) {
+  if (!updated) {
     throw new Error('Channel update affected 0 rows')
   }
 }
@@ -97,12 +88,12 @@ export async function assertCanPromoteChannelInTransaction(
   dbClient: PgQueryClient,
   checkAppScope = false,
 ) {
-  const drizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+  const pgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
   const canPromote = await checkPermissionPg(
     c,
     'channel.promote_bundle',
     checkAppScope ? { appId: body.app_id } : { appId: body.app_id, channelId: body.channel_id },
-    drizzle,
+    pgSession,
     apikey.user_id,
     getEffectiveApikey(c, apikey),
   )
@@ -123,22 +114,19 @@ export async function setChannelInTransaction(
   const channel = await fetchTargetChannel(dbClient, body)
   await assertCanPromoteChannelInTransaction(c, body, apikey, dbClient, channel === null)
 
-  // The preview-delete route takes this same transaction-scoped lock before
-  // checking references and soft-deleting the bundle.
-  await dbClient.query(
-    'SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)',
-    [body.version_id],
-  )
+  // Lock app_versions FOR UPDATE before pg_advisory_xact_lock to match
+  // public.lock_channel_bundle_lifecycle and prevent lock-order deadlocks with deletes/cleanup.
   const versionName = await fetchVersionName(dbClient, body)
+  await advisoryXactLockById.run(dbClient, { lockId: body.version_id })
 
   if (!channel) {
     throw simpleError('cannot_find_channel', 'Cannot find channel')
   }
 
-  await dbClient.query(
-    'SELECT set_config(\'request.headers\', $1, true)',
-    [JSON.stringify({ capgkey: getEffectiveApikey(c, apikey) })],
-  )
+  await setLocalConfig.run(dbClient, {
+    name: 'request.headers',
+    value: JSON.stringify({ capgkey: getEffectiveApikey(c, apikey) }),
+  })
   await updateChannelVersion(dbClient, body, channel.owner_org)
   return { channelName: channel.name, versionName }
 }

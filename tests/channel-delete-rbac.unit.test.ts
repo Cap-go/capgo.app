@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionMock = vi.fn()
 const closeClientMock = vi.fn()
@@ -9,7 +10,8 @@ const releaseMock = vi.fn()
 const connectMock = vi.fn()
 const pgClientMock = { connect: connectMock }
 const PREVIEW_ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
-const TRANSFERRED_ORG = '7d456c9f-0957-4e9c-a5ca-99592dc32cf'
+const TRANSFERRED_ORG = '7d456c9f-0957-4e9c-a5ca-99592dc32cf0'
+const TEST_USER_ID = '11111111-1111-4111-8111-111111111111'
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => checkPermissionMock(...args),
@@ -20,19 +22,18 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   closeClient: (...args: unknown[]) => closeClientMock(...args),
   getPgClient: (...args: unknown[]) => getPgClientMock(...args),
   logPgError: (...args: unknown[]) => logPgErrorMock(...args),
-  getDrizzleClient: () => ({}),
+  getPgExecutor: () => ({}),
 }))
 
-const { jsonRows } = await import('./helpers/pg-checkout-release-mocks.ts')
 const { deleteChannel } = await import('../supabase/functions/_backend/public/channel/delete.ts')
 
 // Non-preview path: the lookup and the delete each run in their own API-key RLS transaction.
-function createChannelDeleteQuery(deletedRows: unknown[] = [{ id: 42 }]) {
+function createChannelDeleteQuery(deletedRows: Record<string, unknown>[] = [{ id: 42n }]) {
   return async (text: string) => {
     if (text.includes('DELETE FROM public.channels'))
-      return jsonRows(deletedRows)
-    if (text.includes('SELECT id FROM public.channels'))
-      return jsonRows([{ id: 42 }])
+      return { rowCount: deletedRows.length, rows: deletedRows }
+    if (text.includes('SELECT id') && text.includes('FROM public.channels'))
+      return { rowCount: 1, rows: [{ id: 42n }] }
     return { rowCount: 0, rows: [] }
   }
 }
@@ -54,7 +55,16 @@ function context() {
 
 function createPreviewDeleteQuery(appOwner = PREVIEW_ORG) {
   return async (text: string) => {
-    if (text.includes('SELECT owner_org') && text.includes('FROM public.channels') && !text.includes('FOR UPDATE')) {
+    if (text.includes('lock_rbac_orgs')) {
+      return { rowCount: 1, rows: [{ lock_rbac_orgs: '' }] }
+    }
+    if (text.includes('set_config')) {
+      return { rowCount: 1, rows: [{ set_config: '' }] }
+    }
+    if (text.includes('AND c.id <> $3')) {
+      return { rowCount: 0, rows: [] }
+    }
+    if (text.includes('FROM public.channels') && text.includes('reylo_query')) {
       return { rowCount: 1, rows: [{ owner_org: PREVIEW_ORG }] }
     }
     if (text.includes('FROM public.apps')) {
@@ -64,11 +74,11 @@ function createPreviewDeleteQuery(appOwner = PREVIEW_ORG) {
       return {
         rowCount: 1,
         rows: [{
-          id: 42,
+          id: 42n,
           app_id: 'com.example.app',
           owner_org: PREVIEW_ORG,
           rbac_id: 'c535b25e-55e2-4fb4-ae8c-53f6c3a9ee7a',
-          version: 7,
+          version: 7n,
           rollout_version: null,
         }],
       }
@@ -80,16 +90,16 @@ function createPreviewDeleteQuery(appOwner = PREVIEW_ORG) {
       return { rowCount: 1, rows: [{ id: 'binding-id' }] }
     }
     if (text.includes('UPDATE public.app_versions')) {
-      return { rowCount: 1, rows: [{ id: 7 }] }
+      return { rowCount: 1, rows: [{ id: 7n }] }
+    }
+    if (text.includes('created_by_apikey_rbac_id') && text.includes('FROM public.app_versions')) {
+      return { rowCount: 1, rows: [{ id: 7n, created_by_apikey_rbac_id: '45e18508-b1f6-4a85-b4c6-37ba102fbd10' }] }
     }
     if (text.includes('FROM public.app_versions')) {
-      return { rowCount: 1, rows: [{ id: 7, created_by_apikey_rbac_id: '45e18508-b1f6-4a85-b4c6-37ba102fbd10' }] }
-    }
-    if (text.includes('AND id <> $2')) {
-      return { rowCount: 0, rows: [] }
+      return { rowCount: 1, rows: [{ id: 7n }] }
     }
     if (text.includes('DELETE FROM public.channels')) {
-      return { rowCount: 1, rows: [{ id: 42 }] }
+      return { rowCount: 1, rows: [{ id: 42n }] }
     }
     return { rowCount: 0, rows: [] }
   }
@@ -102,7 +112,10 @@ describe('channel delete RBAC guard', () => {
     vi.clearAllMocks()
     queryMock.mockReset()
     getPgClientMock.mockReturnValue(pgClientMock)
-    connectMock.mockResolvedValue({ query: queryMock, release: releaseMock })
+    connectMock.mockResolvedValue(Object.assign(
+      mockPgClient((text, values) => values === undefined ? queryMock(text) : queryMock(text, values)),
+      { release: releaseMock },
+    ))
     queryMock.mockImplementation(createChannelDeleteQuery())
     c = context()
     checkPermissionMock.mockResolvedValue(true)
@@ -122,7 +135,7 @@ describe('channel delete RBAC guard', () => {
     })
     expect(channelDeleteCalls()).toHaveLength(1)
     expect(channelDeleteCalls()[0][1]).toEqual([42, 'com.example.app', 'production'])
-    // Both reads run as the API key, like the supabaseApikey client did: the context rides on BEGIN.
+    // Both reads run as the API key: the context rides on BEGIN.
     const contextCalls = queryMock.mock.calls.filter(([text]) => String(text).includes('request.headers'))
     expect(contextCalls).toHaveLength(2)
     for (const [text] of contextCalls) {
@@ -168,13 +181,13 @@ describe('channel delete RBAC guard', () => {
       delete_bundle: true,
     }, {
       key: 'test-apikey',
-      user_id: 'user-test',
+      user_id: TEST_USER_ID,
       rbac_id: '45e18508-b1f6-4a85-b4c6-37ba102fbd10',
     } as any)
 
     expect(response.status).toBe(200)
     const queryTexts = queryMock.mock.calls.map(([text]) => String(text))
-    const channelOwnerLookupIndex = queryTexts.findIndex(text => text.includes('SELECT owner_org') && text.includes('FROM public.channels'))
+    const channelOwnerLookupIndex = queryTexts.findIndex(text => text.includes('FROM public.channels') && text.includes('reylo_query'))
     const orgLockIndex = queryTexts.findIndex(text => text.includes('lock_rbac_orgs'))
     const appLockIndex = queryTexts.findIndex(text => text.includes('FROM public.apps'))
     const channelLockIndex = queryTexts.findIndex(text => text.includes('SELECT id, app_id, owner_org') && text.includes('FROM public.channels'))
@@ -201,7 +214,7 @@ describe('channel delete RBAC guard', () => {
       delete_bundle: true,
     }, {
       key: 'test-apikey',
-      user_id: 'user-test',
+      user_id: TEST_USER_ID,
       rbac_id: '45e18508-b1f6-4a85-b4c6-37ba102fbd10',
     } as any)).rejects.toHaveProperty('status', 400)
 

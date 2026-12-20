@@ -8,12 +8,12 @@ import type { PluginStateAppDoc, PluginStateChannelRow, PluginStateManifestDoc, 
  * them in step with the SQL.
  */
 
-export type PluginStatePlanAction = 'mau' | 'storage' | 'bandwidth'
+// Bandwidth is unlimited on every plan: it is never a plan action.
+export type PluginStatePlanAction = 'mau' | 'storage'
 
 const EXCEEDED_FLAGS: Record<PluginStatePlanAction, keyof PluginStateStripe> = {
   mau: 'mau_exceeded',
   storage: 'storage_exceeded',
-  bandwidth: 'bandwidth_exceeded',
 }
 
 type ChannelValues = PluginStateChannelRow['channels'] & Record<string, unknown>
@@ -24,8 +24,8 @@ export function pluginStateCurrentDate(nowMs: number) {
 }
 
 /**
- * buildPlanValidationExpression: usage credits, or a trial still running,
- * or a succeeded subscription without an exceeded limit for these actions,
+ * buildPlanValidationExpression: usage credits, or a trial still running or a
+ * succeeded subscription, without an exceeded limit for these actions,
  * or no Stripe customer at all.
  */
 export function evalPlanValid(plan: PluginStatePlan, actions: PluginStatePlanAction[], nowMs: number): boolean {
@@ -36,9 +36,9 @@ export function evalPlanValid(plan: PluginStatePlan, actions: PluginStatePlanAct
   const stripe = plan.stripe
   if (!stripe)
     return false
-  if (stripe.trial_date !== null && stripe.trial_date > pluginStateCurrentDate(nowMs))
-    return true
-  return stripe.status === 'succeeded' && actions.every(action => stripe[EXCEEDED_FLAGS[action]] === false)
+  const trialRunning = stripe.trial_date !== null && stripe.trial_date > pluginStateCurrentDate(nowMs)
+  // A trial is limited to its plan like a subscription: exceeded flags apply to both.
+  return (trialRunning || stripe.status === 'succeeded') && actions.every(action => stripe[EXCEEDED_FLAGS[action]] === false)
 }
 
 /** queryAppOwnerPostgres row before its missing-org fallback, or null (missing app / no action). */

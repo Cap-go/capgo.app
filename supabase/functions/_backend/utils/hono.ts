@@ -3,7 +3,6 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { Bindings } from './cloudflare.ts'
 import type { DeletePayload, InsertPayload, UpdatePayload } from './supabase.ts'
 import type { Database } from './supabase.types.ts'
-import { getRuntimeKey } from 'hono/adapter'
 import { cors } from 'hono/cors'
 import { createFactory } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
@@ -14,6 +13,7 @@ import { timingSafeEqual } from 'hono/utils/buffer'
 import { accessLog, cloudlog } from './logging.ts'
 import { onError } from './on_error.ts'
 import { redactSensitiveUrl } from './sensitive_url.ts'
+import { collectConsoleWebOrigins } from './console_web_origins.ts'
 import { getEnv } from './utils.ts'
 
 import { version as CapgoVersion } from './version.ts'
@@ -139,6 +139,7 @@ function isLocalHttpOrigin(origin: string) {
 
 function getConfiguredCorsAllowedOrigins(c: Context) {
   return [
+  ...[...collectConsoleWebOrigins(c)],
     getEnv(c, 'WEBAPP_URL'),
     ...getEnv(c, 'CORS_ALLOWED_ORIGINS').split(','),
   ]
@@ -310,14 +311,10 @@ function isPreviewHost(hostname: string) {
   return /^[^.]+\.preview(?:\.[^.]+)?\.(?:capgo\.app|usecapgo\.com)$/i.test(hostname)
 }
 
-export function createHono(functionName: string, _version: string) {
-  let appGlobal
-  if (getRuntimeKey() === 'deno') {
-    appGlobal = new Hono<MiddlewareKeyVariables>().basePath(`/${functionName}`)
-  }
-  else {
-    appGlobal = new Hono<MiddlewareKeyVariables>()
-  }
+/** probeRoutes: register the POST /ok and POST /ko probes (off for workers that expose no API surface, like mcp). */
+export function createHono(functionName: string, _version: string, { probeRoutes = true }: { probeRoutes?: boolean } = {}) {
+  // Preserve Hono v4 hono/tiny trailing-slash-insensitive matching (e.g. /app/ and /app).
+  const appGlobal = new Hono<MiddlewareKeyVariables>({ strict: false })
 
   // Plugin hot paths (/updates|/stats|/channel_self and the CF plugin worker).
   // HAR/CPU inspect showed middleware + logging dominating non-DB request cost.
@@ -326,14 +323,19 @@ export function createHono(functionName: string, _version: string) {
     || functionName === 'stats'
     || functionName === 'channel_self'
 
-  appGlobal.use('*', (c, next): Promise<any> => {
+  appGlobal.use('*', async (c, next) => {
     // ADD HEADER TO IDENTIFY WORKER SOURCE
     const name = `${getEnv(c, 'ENV_NAME') || functionName}-${CapgoVersion}`
     c.header('X-Worker-Source', name)
+    await next()
     const hostname = new URL(c.req.url).hostname
-    if (!isPreviewHost(hostname))
+    // Apply the strict API CSP after the handler only when the route did not set its own
+    // (for example standalone phone HTML pages). Setting it before next() lets Hono copy it
+    // over a route's custom CSP whenever DB or middleware helpers materialize c.res first.
+    const isWebSocketResponse = c.res.status === 101
+      || Boolean((c.res as Response & { webSocket?: unknown }).webSocket)
+    if (!isPreviewHost(hostname) && !isWebSocketResponse && !c.res.headers.has('Content-Security-Policy'))
       c.header('Content-Security-Policy', API_CONTENT_SECURITY_POLICY)
-    return next()
   })
 
   // Echo ACAO after the handler so Capacitor WebView origins work on routes
@@ -375,17 +377,19 @@ export function createHono(functionName: string, _version: string) {
     },
   }))
 
-  appGlobal.post('/ok', (c) => {
-    return c.json(BRES)
-  })
-  appGlobal.post('/ko', (c) => {
-    const defaultResponse: SimpleErrorResponse = {
-      error: 'unknown_error',
-      message: 'KO',
-      moreInfo: {},
-    }
-    return c.json(defaultResponse, 500)
-  })
+  if (probeRoutes) {
+    appGlobal.post('/ok', (c) => {
+      return c.json(BRES)
+    })
+    appGlobal.post('/ko', (c) => {
+      const defaultResponse: SimpleErrorResponse = {
+        error: 'unknown_error',
+        message: 'KO',
+        moreInfo: {},
+      }
+      return c.json(defaultResponse, 500)
+    })
+  }
 
   return appGlobal
 }

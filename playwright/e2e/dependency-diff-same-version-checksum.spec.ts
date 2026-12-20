@@ -222,12 +222,14 @@ test('captures same-version native checksum diff reasons in dependency diff tabl
   await expect(page.getByText(/Android checksum changed:/).first()).toBeVisible()
   await expect(page.getByText('Declared package constraint changed').first()).toBeVisible()
 
-  const screenshotDir = join(process.cwd(), 'artifacts')
-  if (!existsSync(screenshotDir))
-    mkdirSync(screenshotDir, { recursive: true })
+  if (process.env.CAPGO_PR_SCREENSHOTS) {
+    const screenshotDir = join(process.cwd(), 'artifacts')
+    if (!existsSync(screenshotDir))
+      mkdirSync(screenshotDir, { recursive: true })
 
-  await page.screenshot({
-    path: join(screenshotDir, 'dependency-diff-same-version-checksum.png'),
-    fullPage: true,
-  })
+    await page.screenshot({
+      path: join(screenshotDir, 'dependency-diff-same-version-checksum.png'),
+      fullPage: true,
+    })
+  }
 })

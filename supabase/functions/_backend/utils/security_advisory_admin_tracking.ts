@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import type { Advisory, AdvisoryAffected, AppAdvisoryMatch } from '../../shared/security_advisory.ts'
 import { loadAllAppsReportedPackages } from './app_native_packages.ts'
 import { closeClient, getPgClient } from './pg.ts'
-import { queryJsonOne } from './pg_rls.ts'
+import { getSecurityUpdatesOptInSummary } from './queries.generated.ts'
 import type { SecurityAdvisoryBentoEmailStats } from './security_advisory_bento_stats.ts'
 import { loadSecurityAdvisoryBentoEmailStatsBatch } from './security_advisory_bento_stats.ts'
 import { loadSecurityAdvisoryFeed } from './security_advisory_feed.ts'
@@ -58,25 +58,6 @@ export interface AdminSecurityUpdatesTrackingResponse {
   adoption_scope: AdoptionScope
 }
 
-const OPT_IN_SUMMARY_SQL = `WITH opted_users AS (
-        SELECT u.id
-        FROM public.users u
-        WHERE u.email_preferences @> '{"security_updates": true}'::jsonb
-      ),
-      opted_orgs AS (
-        SELECT DISTINCT ou.org_id
-        FROM public.org_users ou
-        INNER JOIN opted_users oui ON oui.id = ou.user_id
-      )
-      SELECT
-        (SELECT COUNT(*)::int FROM opted_users) AS users_opted_in,
-        (SELECT COUNT(*)::int FROM opted_orgs) AS orgs_opted_in,
-        (
-          SELECT COUNT(*)::int
-          FROM public.apps a
-          WHERE a.owner_org IN (SELECT org_id FROM opted_orgs)
-        ) AS apps_in_opted_in_orgs`
-
 export function flattenPatches(advisories: readonly Advisory[]): SecurityUpdatePatchRow[] {
   const rows: SecurityUpdatePatchRow[] = []
   for (const advisory of advisories) {
@@ -95,11 +76,15 @@ export function flattenPatches(advisories: readonly Advisory[]): SecurityUpdateP
   return rows.sort((a, b) => b.created_at.localeCompare(a.created_at))
 }
 
-async function loadOptInSummary(c: Context) {
+async function loadOptInSummary(c: Context): Promise<SecurityUpdatesOptInSummary> {
   const pg = await getPgClient(c)
   try {
-    const row = await queryJsonOne<SecurityUpdatesOptInSummary>(pg, OPT_IN_SUMMARY_SQL)
-    return row ?? { users_opted_in: 0, orgs_opted_in: 0, apps_in_opted_in_orgs: 0 }
+    const row = await getSecurityUpdatesOptInSummary.run(pg)
+    return {
+      users_opted_in: row.users_opted_in ?? 0,
+      orgs_opted_in: row.orgs_opted_in ?? 0,
+      apps_in_opted_in_orgs: row.apps_in_opted_in_orgs ?? 0,
+    }
   }
   finally {
     closeClient(c, pg)

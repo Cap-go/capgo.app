@@ -1,21 +1,34 @@
 import type { Context } from 'hono'
+import type { PgQueryClient } from './pg.ts'
+import { findPlanNameByProductIdPair } from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { servicePrincipal, withRlsContext } from './pg_rls.ts'
-import { getSubscriptionData, planProductIdOrFilter } from './stripe.ts'
+import { limit, where } from './reylo_clauses.ts'
+import { orgsBilling, stripeInfoRef } from './shared_queries/billing.generated.ts'
+import { getInvoiceSubscriptionId } from './stripe_event.ts'
+import { findLatestOpenSubscriptionInvoice, getStripe, isOpenSubscriptionInvoicePaymentProcessing, getSubscriptionData, planProductIdOrFilter } from './stripe.ts'
+import { isStripeConfiguredForAccount, normalizeBillingAccount } from './stripe_billing.ts'
 import { getCurrentPlanNameOrg } from './supabase.ts'
 
 function isActivePlanStatus(status: string | null | undefined): boolean {
   return status === 'succeeded'
 }
 
+const SINGLE_ROW_ERROR = { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' }
+
 // supabase-js `.single()`: `{ data, error }`, with an error unless exactly one row matched.
-async function selectSingle<T>(c: Context, text: string, values: unknown[]): Promise<{ data: T | null, error: unknown }> {
+async function selectSingle<T>(c: Context, run: (client: PgQueryClient) => Promise<T | T[] | null>): Promise<{ data: T | null, error: unknown }> {
   try {
-    const rows = await withRlsContext(c, servicePrincipal, async client => (await client.query(text, values)).rows as T[])
-    if (rows.length !== 1)
-      return { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } }
-    return { data: rows[0], error: null }
+    const result = await withRlsContext(c, servicePrincipal, run)
+    if (Array.isArray(result)) {
+      if (result.length !== 1)
+        return { data: null, error: SINGLE_ROW_ERROR }
+      return { data: result[0], error: null }
+    }
+    if (result === null)
+      return { data: null, error: SINGLE_ROW_ERROR }
+    return { data: result, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -23,7 +36,7 @@ async function selectSingle<T>(c: Context, text: string, values: unknown[]): Pro
 }
 
 async function getActivePlanNameOrg(c: Context, orgId: string, requirePaid = false): Promise<string | null> {
-  const { data: org, error: orgError } = await selectSingle<{ customer_id: string | null }>(c, 'SELECT customer_id FROM public.orgs WHERE id = $1 LIMIT 2', [orgId])
+  const { data: org, error: orgError } = await selectSingle(c, client => orgsBilling.extend(where`${orgsBilling.$id} = ${orgId}`, limit(2)).run(client))
   if (orgError || !org?.customer_id) {
     cloudlogErr({
       requestId: c.get('requestId'),
@@ -34,10 +47,9 @@ async function getActivePlanNameOrg(c: Context, orgId: string, requirePaid = fal
     return null
   }
 
-  const { data: stripeInfo, error: stripeError } = await selectSingle<{ status: string | null, is_good_plan: boolean | null, product_id: string | null, subscription_id: string | null, past_due_at: unknown }>(
+  const { data: stripeInfo, error: stripeError } = await selectSingle(
     c,
-    'SELECT status, is_good_plan, product_id, subscription_id, past_due_at FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-    [org.customer_id],
+    client => stripeInfoRef.extend(where`${stripeInfoRef.$customer_id} = ${org.customer_id!}`, limit(2)).run(client),
   )
   if (stripeError || !stripeInfo?.product_id) {
     cloudlogErr({
@@ -56,15 +68,40 @@ async function getActivePlanNameOrg(c: Context, orgId: string, requirePaid = fal
   if (requirePaid) {
     const subscriptionResult = await getSubscriptionData(c, org.customer_id, stripeInfo.subscription_id)
     const subscription = subscriptionResult.ok ? subscriptionResult.data : null
-    if (stripeInfo.past_due_at || subscription?.status !== 'active' || subscription?.productId !== stripeInfo.product_id)
+    let renewalPaymentProcessing = false
+    if (stripeInfo.past_due_at) {
+      const billingAccount = normalizeBillingAccount(stripeInfo.billing_account)
+      if (isStripeConfiguredForAccount(c, billingAccount)) {
+        try {
+          const openInvoice = await findLatestOpenSubscriptionInvoice(c, org.customer_id, billingAccount)
+          const invoiceSubscriptionId = openInvoice ? getInvoiceSubscriptionId(openInvoice) : undefined
+          const invoiceMatchesSubscription = !!stripeInfo.subscription_id
+            && invoiceSubscriptionId === stripeInfo.subscription_id
+          renewalPaymentProcessing = openInvoice?.id && invoiceMatchesSubscription
+            ? await isOpenSubscriptionInvoicePaymentProcessing(getStripe(c, billingAccount), openInvoice.id)
+            : false
+        }
+        catch (error) {
+          cloudlogErr({
+            requestId: c.get('requestId'),
+            message: 'Unable to check renewal payment processing for active plan check',
+            orgId,
+            customerId: org.customer_id,
+            error,
+          })
+        }
+      }
+    }
+    const subscriptionBlocking = subscription?.status !== 'active'
+      && !(renewalPaymentProcessing && subscription?.status === 'past_due')
+    if ((stripeInfo.past_due_at && !renewalPaymentProcessing) || subscriptionBlocking || subscription?.productId !== stripeInfo.product_id)
       return null
   }
 
   planProductIdOrFilter(stripeInfo.product_id)
-  const { data: plan, error: planError } = await selectSingle<{ name: string }>(
+  const { data: plan, error: planError } = await selectSingle(
     c,
-    'SELECT name FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 2',
-    [stripeInfo.product_id],
+    client => findPlanNameByProductIdPair.run(client, { productId: stripeInfo.product_id! }),
   )
   if (planError || !plan?.name) {
     cloudlogErr({
@@ -87,7 +124,7 @@ async function getActivePlanNameOrg(c: Context, orgId: string, requirePaid = fal
  * @param c - Hono context
  * @param orgId - Organization ID to validate
  * @param feature Feature name for the permission error
- * @param requirePaid Also verify the live Stripe subscription is active, with the same product and no past-due balance
+ * @param requirePaid Also verify the live Stripe subscription matches the billed product; past-due is allowed only while that subscription’s renewal payment is processing.
  * @throws {HTTPException} 403 if org is not on Enterprise plan
  */
 export async function requireEnterprisePlan(c: Context, orgId: string, feature = 'SSO', requirePaid = false): Promise<void> {

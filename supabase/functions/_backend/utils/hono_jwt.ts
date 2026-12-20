@@ -1,5 +1,4 @@
 import type { Context } from 'hono'
-import type { Bindings } from './cloudflare.ts'
 import type { AuthInfo, JWTClaims } from './hono.ts'
 import { decode, verifyWithJwks } from 'hono/jwt'
 import { gotrueFetch } from './gotrue_admin.ts'
@@ -62,7 +61,7 @@ const JWKS_TTL_MS = 10 * 60 * 1000
 const ASYMMETRIC_ALGORITHMS = ['ES256', 'RS256'] as const
 type Jwk = JsonWebKey & { kid?: string }
 
-const jwksCache = new Map<string, { keys: Jwk[], fetchedAt: number }>()
+let jwksCache: { keys: Jwk[], fetchedAt: number } | undefined
 
 function authHeaders(c: Context, bearer: string) {
   return { 'apikey': getEnv(c, 'SUPABASE_ANON_KEY'), 'Authorization': `Bearer ${bearer}`, 'X-Supabase-Api-Version': '2024-01-01' }
@@ -70,33 +69,34 @@ function authHeaders(c: Context, bearer: string) {
 
 // supabase-js fetchJwk: cached keys while fresh, else refetch. null means
 // "verify through /user instead"; a failed fetch throws (token rejected).
-async function signingKeys(c: Context, kid: string): Promise<Jwk[] | null> {
-  const cacheKey = (c.env as Partial<Bindings> | undefined)?.GOTRUE ? 'binding' : getEnv(c, 'SUPABASE_URL')
+async function signingKeys(c: Context, kid: string, admit?: () => Promise<boolean>): Promise<Jwk[] | null> {
   const now = Date.now()
-  const cached = jwksCache.get(cacheKey)
+  const cached = jwksCache
   if (cached && cached.fetchedAt + JWKS_TTL_MS > now && cached.keys.some(key => key.kid === kid))
     return cached.keys
 
+  if (admit && !await admit())
+    throw new Error('Remote verification quota exhausted')
   const response = await gotrueFetch(c, '.well-known/jwks.json', { headers: authHeaders(c, getEnv(c, 'SUPABASE_ANON_KEY')) })
   if (!response.ok)
     throw new Error(`JWKS fetch failed with ${response.status}`)
   const { keys } = await response.json() as { keys?: Jwk[] }
   if (!Array.isArray(keys) || keys.length === 0)
     return null
-  jwksCache.set(cacheKey, { keys, fetchedAt: now })
+  jwksCache = { keys, fetchedAt: now }
   return keys.some(key => key.kid === kid) ? keys : null
 }
 
 // Same checks as supabase-js getClaims(): exp, then the signature locally for
 // ES256/RS256 with a known kid, else GoTrue `/user` vouches for the token.
-async function verifyToken(c: Context, token: string): Promise<JWTClaims | null> {
+async function verifyToken(c: Context, token: string, admit?: () => Promise<boolean>): Promise<JWTClaims | null> {
   const { header, payload: decoded } = decode(token)
   const payload = decoded as unknown as JWTClaims
   if (typeof payload.exp !== 'number' || payload.exp <= Math.floor(Date.now() / 1000))
     return null
 
   const alg = header.alg as string | undefined
-  const keys = alg && !alg.startsWith('HS') && header.kid ? await signingKeys(c, header.kid) : null
+  const keys = alg && !alg.startsWith('HS') && header.kid ? await signingKeys(c, header.kid, admit) : null
   if (keys) {
     // Other algs throw here, as in getClaims(). It never checked iat, and
     // GoTrue/Worker clock skew must not 401 fresh tokens.
@@ -104,6 +104,8 @@ async function verifyToken(c: Context, token: string): Promise<JWTClaims | null>
     return payload
   }
 
+  if (admit && !await admit())
+    return null
   const response = await gotrueFetch(c, 'user', { headers: authHeaders(c, token) })
   return response.ok ? payload : null
 }
@@ -112,7 +114,7 @@ async function verifyToken(c: Context, token: string): Promise<JWTClaims | null>
  * Verify a user JWT and return its claims, like Supabase Auth `getClaims()`.
  * Kept out of hono.ts so plugin workers do not load it.
  */
-export async function getClaimsFromJWT(c: Context, jwt: string): Promise<JWTClaims | null> {
+export async function getClaimsFromJWT(c: Context, jwt: string, admit?: () => Promise<boolean>): Promise<JWTClaims | null> {
   try {
     const token = jwt.startsWith('Bearer ') ? jwt.slice(7) : jwt
     if (!token)
@@ -121,7 +123,7 @@ export async function getClaimsFromJWT(c: Context, jwt: string): Promise<JWTClai
     if (cached)
       return cached
 
-    const claims = await verifyToken(c, token)
+    const claims = await verifyToken(c, token, admit)
     if (!claims)
       return null
     storeCachedClaims(token, claims, Date.now())

@@ -9,7 +9,15 @@ FIXTURES_DIR="$SCRIPT_DIR"
 PACKAGE_NAME="@capgo/capacitor-updater"
 PACKAGE_VERSION="6.45.10"
 
+STAMP_FILE="$FIXTURES_DIR/.fixtures-ready-sha"
+CURRENT_HASH="$(node -e "const fs=require('fs'),c=require('crypto');console.log(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'))" "$0")"
+if [ "${1:-}" != "--force" ] && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$CURRENT_HASH" ] && [ -d "$FIXTURES_DIR/fake-version-trap/node_modules" ]; then
+  echo "✅ Test fixtures already up to date (cached); skipping package manager installs."
+  exit 0
+fi
+
 echo "🧹 Cleaning up old fixtures..."
+rm -f "$STAMP_FILE"
 rm -rf "$FIXTURES_DIR/npm-project"
 rm -rf "$FIXTURES_DIR/yarn-project"
 rm -rf "$FIXTURES_DIR/pnpm-project"
@@ -444,6 +452,8 @@ cat > apps/mobile/package.json << EOF
 }
 EOF
 echo "   ✓ monorepo fake version trap created (app package.json lies, node_modules has the fixture version)"
+
+printf '%s\n' "$CURRENT_HASH" > "$STAMP_FILE"
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

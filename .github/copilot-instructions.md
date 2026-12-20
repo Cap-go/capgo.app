@@ -15,19 +15,20 @@ Never ping a human while the PR is draft, CI is red/pending, AI review is unfini
 
 Capgo is a live update platform for Capacitor apps, consisting of:
 - **Frontend**: Vue 3 SPA built with Vite, Tailwind CSS, and DaisyUI
-- **Backend**: Multi-platform edge functions (Cloudflare Workers primary, Supabase backup)
-- **Database**: PostgreSQL via Supabase, with Cloudflare read path
+- **Backend**: Cloudflare Workers serve all endpoints, including triggers
+- **Database**: PostgreSQL on PlanetScale in production
 - **Mobile**: Capacitor iOS/Android apps with OTA update capabilities
 
 ## Critical Architecture Patterns
 
-### Multi-Platform Backend Deployment
+### Backend deployment
 
-The backend runs on **three platforms** with identical code:
-1. **Cloudflare Workers** (99% of production traffic, ports 8787/8788/8789 locally)
-2. **Supabase Edge Functions** (internal tasks, CRON jobs, local development)
+QueueDispatcher sends pgmq wakeups to Queue Durable Objects via `QUEUE_CONSUMER`.
+In prod, preprod and local development, `QUEUE_DO_ROUTING=on` routes cache
+purges and plugin state sync through `API_SELF`. Self-hosted Compose uses
+`capgo-proxy`. Capgo Cloud no longer deploys Supabase Edge Functions.
 
-Code lives in `supabase/functions/_backend/` and is deployed to all three platforms. Workers are split:
+Code lives in `supabase/functions/_backend/`. Workers are split:
 - **API Worker** (8787): `/bundle`, `/app`, `/device`, `/channel`, `/private/*`, `/triggers`
 - **Plugin Worker** (8788): `/updates`, `/channel_self`, `/stats` 
 - **Files Worker** (8789): File upload/download operations
@@ -36,9 +37,9 @@ Use `cloudflare_workers/{api,plugin,files}/index.ts` to see routing. All routes 
 
 ### Database Layer: Postgres
 
-Primary data stays in Postgres via Supabase, with read paths using region replicas and Cloudflare bindings.
-- **functions**: `pg.ts` - `getPgClient()`, `getDrizzleClient()` using `postgres` package
-- Schema defined in `utils/postgress_schema.ts` with Drizzle ORM
+Primary data stays in PostgreSQL, with read paths using region replicas and Cloudflare bindings.
+- **functions**: `pg.ts` - `getPgClient()`, `getPgExecutor()` using Drizzle's standalone PostgreSQL driver (`plugin_runtime/utils/pg_driver.ts`, `pg_sql.ts`, `pg_executor.ts`)
+- Static PostgreSQL queries live in `.sql` files compiled with Reylo (`bun run db:generate-queries`, `bun run db:check-queries`; see `docs/reylo.md`)
 
 **Never edit committed migrations** in `supabase/migrations/`. Create new migrations with `supabase migration new <feature_slug>`.
 
@@ -70,24 +71,21 @@ Use `cloudlog({ requestId: c.get('requestId'), message: '...' })` for structured
 ### Local Development Setup
 
 ```bash
-# Start Supabase (required for all development)
-bun run supabase:start
+# Start the local stack (required for all development): Postgres 18 + our GoTrue
+bun run db:up -- --auth
+bun run db:provision   # migrations + seed
 
-# Seed database with fresh test data
-bun run supabase:db:reset
+# Start again from a fresh seeded database
+bun run reset
 
 # Start frontend (localhost:5173)
 bun serve:local  # Uses local env
-bun serve:dev    # Uses development branch env
 
-# Start backend edge functions
-bun backend  # Supabase functions on :54321
-
-# Start Cloudflare Workers (optional, for testing CF deployment)
-./scripts/start-cloudflare-workers.sh
+# Start the backend: the local stack + local Cloudflare Workers
+bun backend  # API :8787, plugin :8788, files :8789, plus the local queue dispatcher by default
 ```
 
-Test accounts (after `bun run supabase:db:reset`):
+Test accounts (after `bun run reset`):
 - `test@capgo.app` / `testtest` (demo user with data)
 - `admin@capgo.app` / `adminadmin` (admin user)
 
@@ -95,18 +93,14 @@ Test accounts (after `bun run supabase:db:reset`):
 
 **Backend tests** (`tests/` directory, Vitest):
 ```bash
-bun test:all          # All tests against Supabase
-bun test:backend      # Exclude CLI tests
-bun test:cli          # Only CLI tests (requires LOCAL_CLI_PATH=true)
-
-# Cloudflare Workers testing
-bun test:cloudflare:all      # All tests against CF Workers
-bun test:cloudflare:backend  # Backend tests on CF Workers
+bun test:cloudflare:all      # All tests against the local Workers
+bun test:cloudflare:backend  # Backend tests (no CLI)
+bun test:cli                 # Only CLI tests (requires LOCAL_CLI_PATH=true)
 ```
 
 Tests use `tests/test-utils.ts` helpers:
 - `getEndpointUrl(path)` routes to correct worker based on endpoint
-- `USE_CLOUDFLARE_WORKERS=true` env var switches backend target
+- Integration tests always target the local Workers (`bun run backend:workers`)
 - Tests modify local database; always reset before test runs
 
 **Frontend tests** (Playwright):
@@ -132,9 +126,9 @@ bun types         # Generate Supabase types (after migrations)
 
 1. Create migration: `supabase migration new <feature_slug>`
 2. Edit the **single migration file** until feature ships
-3. Test locally: `bun run supabase:db:reset` (applies all migrations + seed)
+3. Test locally: `bun run reset` (applies all migrations + seed)
 4. Update `supabase/seed.sql` for new/changed test fixtures
-5. Push to cloud: `supabase db push --linked` (prod only)
+5. The release workflow applies migrations to the configured database.
 
 **Critical rules:**
 - One migration per feature, edit until merged
@@ -142,21 +136,22 @@ bun types         # Generate Supabase types (after migrations)
 - Seed data should support current tests, not historical states
 - Run `bun types` after schema changes to regenerate TypeScript types
 
-### Drizzle ORM Patterns
+### PostgreSQL Query Patterns
 
-Schema in `postgress_schema.ts` mirrors SQL tables:
+Put static PostgreSQL queries in `.sql` files in your domain's `queries/` directory, generate typed bindings with `bun run db:generate-queries` (`reylo generate typescript`), and execute them with `.run(client, params)` on `getPgClient()` or `getPgExecutor()` (checked in CI via `bun run db:check-queries`; see `docs/reylo.md`):
 ```typescript
-import { schema } from './postgress_schema.ts'
-const data = await drizzleClient
-  .select({ id: schema.apps.id, name: schema.apps.name })
-  .from(schema.apps)
-  .where(eq(schema.apps.owner_org, orgId))
-  .limit(1)
+import { getAppPreviewById } from './queries.generated.ts'
+
+const app = await getAppPreviewById.run(pgClient, { appId })
 ```
 
-Use `aliasV2()` for self-joins or multiple table references in same query.
-
 ## Frontend Conventions
+
+### Component Reuse & Composability
+
+Before creating any new component in `src/components/`, check **`docs/frontend-ui-components.md`** and **`AGENTS.md` → “Frontend UI Components & Reuse”**:
+- Reuse existing primitives (`AppPageFrame`, `PageHeader`, `SectionIntro`, `Tabs`, `DialogV2`, `BillingModal`, `InfoPopover`, `useAnchorPopover`, `DataTable`, `InfoRow`, `FormField`, `FormCheckbox`, `Toggle`, `SearchInput`, `PageLoader`, `Spinner`, `EmptyState`, `ChartCard`, `PeriodDaySelector`, `Toast`).
+- Make an existing component more composable (backward-compatible props, slots, variants, or composables) instead of creating a similar component for no reason.
 
 ### Vue 3 Composition API
 
@@ -192,16 +187,13 @@ Routes auto-generated from `src/pages/` via `unplugin-vue-router`:
 **Do not manually deploy or commit version bumps.** CI/CD handles:
 - Version bumping in `package.json`
 - `CHANGELOG.md` generation (semantic-release)
-- Deployment to Cloudflare/Supabase after merge to `main`
+- Cloudflare deployment and database migrations through the release workflow
 
 If deployment is needed (exceptional cases):
 ```bash
 # Cloudflare Workers
 bun deploy:cloudflare:api:prod
 bun deploy:cloudflare:plugins:prod
-
-# Supabase Functions  
-bun deploy:supabase:prod
 ```
 
 ## Key Files Reference
@@ -228,8 +220,7 @@ bun deploy:supabase:prod
 ## Environment Variables
 
 Managed in `configs.json` (local) and `internal/cloudflare/.env.*` (deployed):
-- `BRANCH=local|development|main` selects config environment
+- `BRANCH=local|preprod|main` selects config environment
 - Local: `bun serve:local` (localhost Supabase)
-- Dev: `bun serve:dev` (development branch config)
 
 Use `getRightKey(keyname)` to access environment-specific values.

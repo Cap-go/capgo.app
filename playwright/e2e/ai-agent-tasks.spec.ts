@@ -1,20 +1,7 @@
 import type { Page, Response } from '@playwright/test'
-import { env } from 'node:process'
-import { createClient } from '@supabase/supabase-js'
-import { getSupabaseWorktreeConfig } from '../../scripts/supabase-worktree-config'
-import { getSupabaseStatus } from '../../scripts/supabase-worktree-status'
 import { expect, test } from '../support/commands'
 import { consoleQueryFromResponse, consoleQueryJson, consoleQueryMethod, forwardConsoleQuery, routeConsoleQuery } from '../support/consoleQuery'
-
-function localAdminClient() {
-  const { ports } = getSupabaseWorktreeConfig()
-  const configured = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY
-  const status = configured ? null : getSupabaseStatus()
-  const key = configured || status?.SERVICE_ROLE_KEY || status?.SECRET_KEY
-  if (!key)
-    throw new Error('Local Supabase service key is required for AI agent task fixtures')
-  return createClient(`http://127.0.0.1:${ports.api}`, key, { auth: { persistSession: false } })
-}
+import { localSqlClient } from '../support/localSupabase'
 
 // The table's own channel load is also a `channels` query. The agent baseline is the
 // head count taken when the prompt is copied.
@@ -56,14 +43,27 @@ test.describe('AI agent alternatives to manual actions', () => {
     await expect(page.locator('[data-test="add-app-setup-mode"]')).toBeVisible()
 
     await page.click('[data-test="add-app-setup-mode-ai"]')
-    await page.locator('[data-test="ai-task-add-app"] [data-test="ai-task-copy-prompt"]').click()
+    // The waiting indicator appears before the newest-app query finishes.
+    // Inserting sooner can make the agent's new app part of the baseline.
+    const [baseline] = await Promise.all([
+      page.waitForResponse((response) => {
+        const query = consoleQueryFromResponse(response)
+        return query?.name === 'apps'
+          && query.operations.some(op => op.method === 'select' && op.args[0] === 'created_at')
+          && query.operations.some(op => op.method === 'order' && op.args[0] === 'created_at' && op.args[1]?.ascending === false)
+          && query.operations.some(op => op.method === 'limit' && op.args[0] === 1)
+      }),
+      page.locator('[data-test="ai-task-add-app"] [data-test="ai-task-copy-prompt"]').click(),
+    ])
+    expect(baseline.ok()).toBe(true)
+    expect((await baseline.json()).data).toEqual(expect.any(Array))
     const prompt = await readClipboard(page)
     expect(prompt).toContain('npx install-mcp \'npx @capgo/cli@latest mcp\'')
     expect(prompt).toContain('I want to add a new app to it')
     await expect(page.locator('[data-test="add-app-ai-waiting"]')).toBeVisible()
 
     // The page opens the app the agent registers, and only that new one.
-    const admin = localAdminClient()
+    const admin = localSqlClient()
     const { data: demo } = await admin.from('apps').select('owner_org').eq('app_id', 'com.demo.app').single()
     const appId = `com.agent.e2e${Date.now()}`
     const { error } = await admin.from('apps').insert({ app_id: appId, name: 'Agent app', owner_org: demo!.owner_org, icon_url: '' })
@@ -113,7 +113,7 @@ test.describe('AI agent alternatives to manual actions', () => {
     // The agent creates the channel, so the dialog closes and the list picks it up.
     await expect(card).toHaveCount(0)
     await baseline
-    const admin = localAdminClient()
+    const admin = localSqlClient()
     const { data: app } = await admin.from('apps').select('owner_org').eq('app_id', 'com.demo.app').single()
     const name = `agent-e2e-${Date.now()}`
     const { data: user } = await admin.from('users').select('id').eq('email', 'test@capgo.app').single()
@@ -165,7 +165,7 @@ test.describe('AI agent alternatives to manual actions', () => {
 
   test('native builds offer the AI agent first, plus a teammate invite', async ({ page }) => {
     // The demo app has no builds in the seed: add one so the Builds tab shows its table and "Add".
-    const admin = localAdminClient()
+    const admin = localSqlClient()
     const { data: app } = await admin.from('apps').select('owner_org').eq('app_id', 'com.demo.app').single()
     const { data: user } = await admin.from('users').select('id').eq('email', 'test@capgo.app').single()
     const now = new Date().toISOString()
@@ -187,7 +187,7 @@ test.describe('AI agent alternatives to manual actions', () => {
     }).select('id').single()
     expect(error).toBeNull()
     try {
-      await page.goto('/app/com.demo.app/builds')
+      await page.goto('/app/com.demo.app/builds/history')
       await page.getByRole('button', { name: 'Add', exact: true }).first().click()
       const card = page.locator('[data-test="ai-task-request-build"]')
       await expect(card).toBeVisible()

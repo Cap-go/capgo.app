@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import type { ReleaseLiveResponse } from '~/composables/useReleaseLive'
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import AlertsMenu from '~/components/dashboard/AlertsMenu.vue'
 import BundleInstallStatsPanel from '~/components/dashboard/BundleInstallStatsPanel.vue'
 import ChannelVersionChart from '~/components/dashboard/ChannelVersionChart.vue'
 import { provideChartCardCompact } from '~/components/dashboard/chartCardDensity'
@@ -15,10 +13,13 @@ import Spinner from '~/components/Spinner.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
-import { groupCompatibilityEvents } from '~/services/compatibilityEvents'
-import { defaultApiHost, useConsole } from '~/services/console'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import { loadProblemOccurrences } from '~/services/compatibilityEvents'
+import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, updaterInsightActions } from '~/services/statsActions'
+import { useAppAlertsStore } from '~/stores/appAlerts'
+import { useMainStore } from '~/stores/main'
 
 // The app landing page (Observe > Live release) and the channel statistics
 // page share this one screen. On a channel page it is locked to that channel:
@@ -41,6 +42,8 @@ provideChartCardCompact('dense')
 
 const { t } = useI18n()
 const capgo = useConsole()
+const main = useMainStore()
+const appAlertsStore = useAppAlertsStore()
 const { days } = usePeriodDaysQuery()
 const { collection: deviceDataCollection } = useDeviceDataCollection(() => props.appId)
 
@@ -72,7 +75,7 @@ async function fetchInsights() {
     const { data: sessionData } = await capgo.auth.getSession()
     if (!sessionData.session)
       return
-    const response = await fetch(`${defaultApiHost}/private/stats/insights`, {
+    const response = await fetch(`${getConsoleApiHost()}/private/stats/insights`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -117,14 +120,17 @@ async function fetchCompatibility() {
     return
   }
   const requestedAppId = props.appId
-  const { data, error } = await capgo
-    .from('compatibility_events')
-    .select('id, platform, channel_id, current_version_id, previous_version_id, source, change_occurred_at, created_at, resolved_at')
-    .eq('app_id', requestedAppId)
-    .is('resolved_at', null)
+  let count: number | null
+  try {
+    count = (await loadProblemOccurrences(capgo, requestedAppId, main.authGeneration)).length
+  }
+  catch (error) {
+    console.error('[LiveReleaseDashboard] Error loading compatibility events:', error)
+    count = null
+  }
   if (requestedAppId !== props.appId)
     return
-  compatibilityCount.value = error ? null : groupCompatibilityEvents(data ?? []).length
+  compatibilityCount.value = count
 }
 
 watch(() => props.appId, () => {
@@ -190,6 +196,28 @@ const healthTiles = computed(() => {
     },
   ]
 })
+
+watch(
+  () => [props.appId, props.forceDemo, isChannelView.value, live.value] as const,
+  ([appId, forceDemo, channelView, currentLive]) => {
+    if (forceDemo || channelView || !appId) {
+      appAlertsStore.clearLiveState(appId)
+      return
+    }
+    appAlertsStore.setLiveState({
+      appId,
+      release: currentLive?.release ?? null,
+      adoptionPercent: currentLive?.adoption?.percent ?? null,
+      rollout: currentLive?.rollout ?? null,
+      onDeployed: () => emit('deployed'),
+    })
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  appAlertsStore.clearLiveState(props.appId)
+})
 </script>
 
 <template>
@@ -198,18 +226,11 @@ const healthTiles = computed(() => {
       :app-id="appId"
       :channel-id="channelId"
       :force-demo="forceDemo"
+      :title="isChannelView ? t('statistics') : t('overview')"
       dense
       @live="live = $event"
     >
       <template #actions>
-        <AlertsMenu
-          v-if="!forceDemo && !isChannelView"
-          :app-id="appId"
-          :release="live?.release ?? null"
-          :adoption-percent="live?.adoption?.percent ?? null"
-          :rollout="live?.rollout ?? null"
-          @deployed="emit('deployed')"
-        />
         <PeriodDaySelector v-model="days" />
       </template>
     </ReleaseLivePanel>

@@ -1,6 +1,10 @@
-import { sql } from 'drizzle-orm'
-import type { getDrizzleClient } from '../../utils/pg.ts'
+import type { PostgresClient } from 'reylo'
 import { quickError, simpleError } from '../../utils/hono.ts'
+import {
+  checkApikeyOrgCreateCapability,
+  deleteApikeyGlobalPermissions,
+  upsertApikeyOrgCreatePermission,
+} from '../app_queries.generated.ts'
 
 export const APIKEY_GLOBAL_PERMISSION_ORG_CREATE = 'org.create'
 
@@ -18,7 +22,7 @@ interface ApiKeyGlobalPermissionBinding {
   scope_type: string
 }
 
-type DrizzleExecutor = Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+type QueryExecutor = PostgresClient
 
 export function parseApiKeyGlobalPermissions(value: unknown, requestId?: string): string[] | undefined {
   if (value === undefined) {
@@ -60,42 +64,22 @@ export function validateApiKeyGlobalPermissionsForBindings(
 }
 
 export async function replaceApiKeyGlobalPermissions(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   apikeyRbacId: string,
   permissions: string[],
   grantedBy: string,
 ) {
-  await db.execute(sql`
-    DELETE FROM public.apikey_global_permissions
-    WHERE apikey_rbac_id = ${apikeyRbacId}::uuid
-  `)
+  await deleteApikeyGlobalPermissions.run(db, { apikeyRbacId })
 
   if (!permissions.includes(APIKEY_GLOBAL_PERMISSION_ORG_CREATE)) {
     return
   }
 
-  await db.execute(sql`
-    INSERT INTO public.apikey_global_permissions (
-      apikey_rbac_id,
-      permission_key,
-      granted_by,
-      reason
-    )
-    VALUES (
-      ${apikeyRbacId}::uuid,
-      public.rbac_perm_org_create(),
-      ${grantedBy}::uuid,
-      'Granted from API key management'
-    )
-    ON CONFLICT (apikey_rbac_id, permission_key) DO UPDATE
-    SET
-      granted_by = EXCLUDED.granted_by,
-      reason = EXCLUDED.reason
-  `)
+  await upsertApikeyOrgCreatePermission.run(db, { apikeyRbacId, grantedBy })
 }
 
 export async function assertApiKeyCanKeepOrgCreateGrant(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   apikeyRbacId: string,
   permissions: string[],
   requestId?: string,
@@ -104,10 +88,8 @@ export async function assertApiKeyCanKeepOrgCreateGrant(
     return
   }
 
-  const result = await db.execute<{ allowed: boolean }>(sql`
-    SELECT public.apikey_has_current_org_create_capability(${apikeyRbacId}::uuid) AS allowed
-  `)
-  if (result.rows[0]?.allowed !== true) {
+  const result = await checkApikeyOrgCreateCapability.run(db, { apikeyRbacId })
+  if (result.allowed !== true) {
     throw quickError(400, 'invalid_global_permissions', 'org.create requires an org-scoped admin API key binding', { requestId })
   }
 }

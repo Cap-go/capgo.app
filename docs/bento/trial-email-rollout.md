@@ -55,7 +55,7 @@ If rollback is needed, restore only these node conditions from the backup.
 ## Template changes
 
 The HTML and exact subjects are versioned in
-`supabase/templates/bento/lifecycle-copy.json`. Upload each referenced HTML and
+`supabase/templates/bento/templates.json`. Upload each referenced HTML and
 subject together using Bento's template update tool, then fetch it again and
 compare. These edits affect future renders only; they cannot change sent mail.
 
@@ -86,9 +86,9 @@ the Liquid tests.
 
 | Template | Desktop | Mobile |
 | --- | --- | --- |
-| Post-trial value | [Before/after](../screenshots/bento-lifecycle/110589-desktop.png) | [Before/after](../screenshots/bento-lifecycle/110589-mobile.png) |
-| Bundle uploaded | [Before/after](../screenshots/bento-lifecycle/85770-desktop.png) | [Before/after](../screenshots/bento-lifecycle/85770-mobile.png) |
-| Onboarding help | [Before/after](../screenshots/bento-lifecycle/43121-desktop.png) | [Before/after](../screenshots/bento-lifecycle/43121-mobile.png) |
+| Post-trial value | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/110589-desktop.png) | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/110589-mobile.png) |
+| Bundle uploaded | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/85770-desktop.png) | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/85770-mobile.png) |
+| Onboarding help | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/43121-desktop.png) | [Before/after](https://raw.githubusercontent.com/Cap-go/pr-screenshots/5f7b16cbb01f7a8087ba14cbebb98474c2003444/capgo.app/4225/bento-lifecycle/43121-mobile.png) |
 
 ## Verification
 

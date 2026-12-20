@@ -8,9 +8,15 @@ import { simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
+import {
+  markBuildRequestFailedCas,
+  markBuildRequestFailedUnguarded,
+  markBuildRequestStartedCas,
+} from '../queries.generated.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 import { isNativeBuildConcurrencyLimitError, reserveNativeBuildSlot } from './concurrency.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
 
@@ -137,14 +143,7 @@ async function markBuildAsFailedWithClient(
   let row: FailedBuildRow | null = null
   let selectError: Error | null = null
   try {
-    const rows = await queryJson<FailedBuildRow>(
-      pg,
-      `SELECT status, platform, build_mode, owner_org, requested_by
-      FROM public.build_requests
-      WHERE builder_job_id = $1 AND app_id = $2
-      LIMIT 2`,
-      [jobId, appId],
-    )
+    const rows = await buildRequestsByJobAndApp(jobId, appId).run(pg)
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')
@@ -166,14 +165,14 @@ async function markBuildAsFailedWithClient(
     let platform: string | undefined
     let updateError: unknown = null
     try {
-      const result = await pg.query<{ platform: string }>(
-        `UPDATE public.build_requests
-        SET status = 'failed', last_error = $3, updated_at = $4
-        WHERE builder_job_id = $1 AND app_id = $2 AND NOT (status = ANY($5::text[]))
-        RETURNING platform`,
-        [jobId, appId, errorMessage, new Date().toISOString(), [...TERMINAL_BUILD_STATUSES]],
-      )
-      platform = result.rows[0]?.platform
+      const rows = await markBuildRequestFailedUnguarded.run(pg, {
+        jobId,
+        appId,
+        errorMessage,
+        updatedAt: new Date().toISOString(),
+        terminalStatuses: [...TERMINAL_BUILD_STATUSES],
+      })
+      platform = rows[0]?.platform
     }
     catch (error) {
       updateError = error
@@ -196,14 +195,14 @@ async function markBuildAsFailedWithClient(
   // the affected-row set is empty and we skip both the log and the emission.
   let updatedCount: number
   try {
-    const result = await pg.query(
-      `UPDATE public.build_requests
-      SET status = 'failed', last_error = $3, updated_at = $4
-      WHERE builder_job_id = $1 AND app_id = $2 AND status = $5
-      RETURNING id`,
-      [jobId, appId, errorMessage, new Date().toISOString(), previousStatus],
-    )
-    updatedCount = result.rowCount ?? 0
+    const rows = await markBuildRequestFailedCas.run(pg, {
+      jobId,
+      appId,
+      errorMessage,
+      updatedAt: new Date().toISOString(),
+      previousStatus,
+    })
+    updatedCount = rows.length
   }
   catch (updateError) {
     cloudlogErr({
@@ -282,14 +281,7 @@ export async function startBuild(
     type StartBuildRow = Pick<Database['public']['Tables']['build_requests']['Row'], 'id' | 'app_id' | 'owner_org' | 'requested_by' | 'status' | 'platform' | 'build_mode' | 'uses_stored_credentials'>
     let buildRequest: StartBuildRow | null
     try {
-      const rows = await withRlsContext(c, principal, client => queryJson<StartBuildRow>(
-        client,
-        `SELECT id, app_id, owner_org, requested_by, status, platform, build_mode, uses_stored_credentials
-        FROM public.build_requests
-        WHERE builder_job_id = $1 AND app_id = $2
-        LIMIT 2`,
-        [jobId, appId],
-      ))
+      const rows = await withRlsContext(c, principal, client => buildRequestsByJobAndApp(jobId, appId).run(client))
       // maybeSingle(): more than one row was an error under PostgREST
       if (rows.length > 1)
         throw new Error('JSON object requested, multiple (or no) rows returned')
@@ -402,14 +394,14 @@ export async function startBuild(
     try {
       pg = await getPgClient(c)
       // started_at is set later from the builder-reported run start (status/reconcile).
-      const result = await pg.query(
-        `UPDATE public.build_requests
-        SET status = $4, updated_at = $5
-        WHERE builder_job_id = $1 AND app_id = $2 AND status = $3
-        RETURNING id`,
-        [jobId, boundAppId, previousStatus, startedStatus, new Date().toISOString()],
-      )
-      updatedCount = result.rowCount ?? 0
+      const rows = await markBuildRequestStartedCas.run(pg, {
+        jobId,
+        appId: boundAppId,
+        previousStatus,
+        startedStatus,
+        updatedAt: new Date().toISOString(),
+      })
+      updatedCount = rows.length
     }
     catch (updateError) {
       updateFailed = true

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  generateWhsecSecret,
   isMcpSubscriptionCurrentlyActive,
   mapAuditLogToMcpEvent,
   MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG,
   MCP_EVENT_DEFAULT_TTL_MS,
+  resolveSubscriptionSecret,
 } from '../supabase/functions/_backend/utils/mcp_events.ts'
 import type { AuditLogData } from '../supabase/functions/_backend/utils/webhook.ts'
 
@@ -68,5 +70,20 @@ describe('mcp events mapping', () => {
     expect(isMcpSubscriptionCurrentlyActive({ enabled: true, expires_at: '2026-11-10T11:00:00.000Z' }, now)).toBe(false)
     expect(isMcpSubscriptionCurrentlyActive({ enabled: true, expires_at: '2026-11-10T13:00:00.000Z' }, now)).toBe(true)
     expect(isMcpSubscriptionCurrentlyActive({ enabled: true, expires_at: null }, now)).toBe(true)
+  })
+
+  it('requires an existing configured secret when requireExistingSecret is set', () => {
+    const existingSecret = generateWhsecSecret()
+    expect(resolveSubscriptionSecret(undefined, { secret: existingSecret }, { echoSecret: false, requireExistingSecret: true })).toBe(existingSecret)
+
+    let caught: { code?: string, message?: string } | null = null
+    try {
+      resolveSubscriptionSecret(undefined, undefined, { echoSecret: false, requireExistingSecret: true })
+    }
+    catch (error) {
+      caught = error as { code?: string, message?: string }
+    }
+    expect(caught?.code).toBe('secret_setup_required')
+    expect(caught?.message).toContain('events/subscribe')
   })
 })

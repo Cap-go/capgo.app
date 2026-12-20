@@ -4,11 +4,11 @@ import type { NativeReleasePlatform, NativeReleasePlatformFilter, NativeReleaseS
 import { useDark } from '@vueuse/core'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import { Bar } from '~/components/dashboard/lazyCharts'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
 import { createChartScales, createLegendConfig } from '~/services/chartConfig'
 import { chartLabelCountForPeriodDays, formatLocalDateShort, formatUtcDateParam, getLastNUtcDaysRange } from '~/services/date'
 import { formatNumberValue } from '~/services/formatLocale'
@@ -176,7 +176,7 @@ function formatDay(value: string | null) {
 
 <template>
   <section class="flex flex-col gap-4" data-testid="native-release-stats">
-    <PageHeader :title="t('native-release-stats-title')" :description="t('native-release-stats-help')">
+    <PageHeader size="section" :title="t('native-release-stats-title')" :help="t('native-release-stats-help')">
       <template #badges>
         <span
           v-if="forceDemo"

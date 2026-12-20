@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowLeft from '~icons/lucide/arrow-left'
-import IconCheck from '~icons/lucide/check'
-import IconSparkles from '~icons/lucide/sparkles'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -42,7 +42,7 @@ const stepProgress = computed(() => `${props.steps.length ? ((currentStepIndex.v
         {{ title }}
       </h1>
 
-      <nav class="mt-6" :aria-label="t('app-onboarding-progress-label')">
+      <nav v-if="steps.length > 1" class="mt-6" :aria-label="t('app-onboarding-progress-label')">
         <ol class="flex items-center gap-2">
           <li
             v-for="(entry, index) in steps"
@@ -71,7 +71,7 @@ const stepProgress = computed(() => `${props.steps.length ? ((currentStepIndex.v
           </li>
         </ol>
         <div class="mt-3 h-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" aria-hidden="true">
-          <div class="h-full rounded-full bg-primary-500 transition-all duration-300" :style="{ width: stepProgress }" />
+          <div class="h-full rounded-full bg-primary-500 transition-[width] duration-300 ease-out" :style="{ width: stepProgress }" />
         </div>
       </nav>
     </template>

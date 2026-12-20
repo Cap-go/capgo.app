@@ -10,6 +10,7 @@ import {
   normalizeRateLimitAccountIdentifier,
   reserveCaptchaFallbackQuota,
 } from '../utils/rate_limit.ts'
+import { collectConsoleWebOrigins } from '../utils/console_web_origins.ts'
 import { getEnv } from '../utils/utils.ts'
 import { isEmailDomainSsoEnforced } from './sso/domain-enforcement.ts'
 
@@ -28,32 +29,28 @@ function trimTrailingSlashes(value: string) {
   return value.slice(0, end)
 }
 
+function collectCaptchaFallbackAllowedOrigins(c: Context<MiddlewareKeyVariables>): Set<string> {
+  const allowed = collectConsoleWebOrigins(c)
+  for (const extra of getEnv(c, 'CAPTCHA_FALLBACK_ALLOWED_ORIGINS').split(',')) {
+    const trimmed = extra.trim()
+    if (!trimmed)
+      continue
+    try {
+      allowed.add(new URL(trimmed).origin)
+    }
+    catch {
+      // ignore invalid configured origin
+    }
+  }
+  return allowed
+}
+
 function consoleOriginAllowed(c: Context<MiddlewareKeyVariables>, origin: string | undefined): boolean {
   if (!origin)
     return false
   try {
     const requestOrigin = new URL(origin).origin
-    const allowed = new Set<string>()
-    const webapp = getEnv(c, 'WEBAPP_URL')
-    if (webapp) {
-      try {
-        allowed.add(new URL(webapp).origin)
-      }
-      catch {
-        // ignore invalid WEBAPP_URL
-      }
-    }
-    for (const extra of getEnv(c, 'CAPTCHA_FALLBACK_ALLOWED_ORIGINS').split(',')) {
-      const trimmed = extra.trim()
-      if (!trimmed)
-        continue
-      try {
-        allowed.add(new URL(trimmed).origin)
-      }
-      catch {
-        // ignore invalid configured origin
-      }
-    }
+    const allowed = collectCaptchaFallbackAllowedOrigins(c)
     if (allowed.size === 0)
       return false
     return allowed.has(requestOrigin)
@@ -63,26 +60,36 @@ function consoleOriginAllowed(c: Context<MiddlewareKeyVariables>, origin: string
   }
 }
 
-function resolveRecoverRedirectTo(c: Context<MiddlewareKeyVariables>, redirectTo?: string): string | undefined {
-  const webapp = getEnv(c, 'WEBAPP_URL').trim()
-  if (!webapp)
+function resolveRecoverRedirectTo(
+  c: Context<MiddlewareKeyVariables>,
+  redirectTo: string | undefined,
+  consoleRequestOrigin: string | undefined,
+): string | undefined {
+  const allowedOrigins = collectCaptchaFallbackAllowedOrigins(c)
+  if (allowedOrigins.size === 0)
     return undefined
 
-  let webappOrigin: string
-  try {
-    webappOrigin = new URL(webapp).origin
+  let defaultBase = getEnv(c, 'WEBAPP_URL').trim()
+  if (consoleRequestOrigin) {
+    try {
+      const requestOrigin = new URL(consoleRequestOrigin).origin
+      if (allowedOrigins.has(requestOrigin))
+        defaultBase = requestOrigin
+    }
+    catch {
+      // ignore invalid Origin header
+    }
   }
-  catch {
+  if (!defaultBase)
     return undefined
-  }
 
-  const defaultRedirect = `${trimTrailingSlashes(webapp)}/forgot_password?step=2`
+  const defaultRedirect = `${trimTrailingSlashes(defaultBase)}/forgot_password?step=2`
   if (!redirectTo)
     return defaultRedirect
 
   try {
     const candidate = new URL(redirectTo)
-    if (candidate.origin !== webappOrigin)
+    if (!allowedOrigins.has(candidate.origin))
       return defaultRedirect
     return candidate.href
   }
@@ -91,30 +98,59 @@ function resolveRecoverRedirectTo(c: Context<MiddlewareKeyVariables>, redirectTo
   }
 }
 
+function resolveMagicLinkRedirectTo(
+  c: Context<MiddlewareKeyVariables>,
+  redirectTo: string | undefined,
+): string | undefined {
+  if (!redirectTo)
+    return undefined
+  const allowedOrigins = collectCaptchaFallbackAllowedOrigins(c)
+  if (allowedOrigins.size === 0)
+    return undefined
+  try {
+    const candidate = new URL(redirectTo)
+    if (!allowedOrigins.has(candidate.origin))
+      return undefined
+    return candidate.href
+  }
+  catch {
+    return undefined
+  }
+}
+
+// Our GoTrue keeps its own CAPTCHA, so this route verifies the request itself
+// (origin allowlist, per-email quota) and calls GoTrue as an admin, which skips
+// its CAPTCHA. Like gotrueRequest, the service key goes in apikey and Bearer: the
+// cloud GoTrue Worker swaps it for a service_role token, and selfhost binds GoTrue
+// directly with a service_role JWT. Only through GOTRUE, never hosted Supabase Auth.
 async function relayCaptchaFallbackAuth(
   c: Context<MiddlewareKeyVariables>,
+  goTrue: Fetcher,
   purpose: z.infer<typeof bodySchema>['purpose'],
   email: string,
   redirectTo?: string,
 ) {
   const secretKey = getEnv(c, 'SUPABASE_SERVICE_ROLE_KEY')
-  if (!secretKey.startsWith('sb_secret_'))
-    throw new Error('captcha_fallback_requires_secret_key')
+  if (!secretKey)
+    throw new Error('captcha_fallback_requires_service_key')
 
   const cfClientIp = c.req.header('cf-connecting-ip') ?? getClientIP(c)
   const headers: Record<string, string> = {
-    apikey: secretKey,
+    'apikey': secretKey,
+    'authorization': `Bearer ${secretKey}`,
     'content-type': 'application/json',
-    'user-agent': 'capgo-console-captcha-fallback',
   }
-  if (cfClientIp !== 'unknown') {
+  // GoTrue rate-limits on X-Forwarded-For (GOTRUE_RATE_LIMIT_HEADER).
+  if (cfClientIp !== 'unknown')
     headers['x-forwarded-for'] = cfClientIp
-    headers['sb-forwarded-for'] = cfClientIp
-  }
 
-  const base = `${trimTrailingSlashes(getEnv(c, 'SUPABASE_URL'))}/auth/v1`
+  const base = 'https://gotrue'
   if (purpose === 'magic_link') {
-    return await fetch(`${base}/otp`, {
+    const upstream = new URL(`${base}/otp`)
+    const safeRedirect = resolveMagicLinkRedirectTo(c, redirectTo)
+    if (safeRedirect)
+      upstream.searchParams.set('redirect_to', safeRedirect)
+    return await goTrue.fetch(upstream, {
       method: 'POST',
       headers,
       body: JSON.stringify({ email, create_user: false, data: {} }),
@@ -122,16 +158,16 @@ async function relayCaptchaFallbackAuth(
   }
   if (purpose === 'recover') {
     const upstream = new URL(`${base}/recover`)
-    const safeRedirect = resolveRecoverRedirectTo(c, redirectTo)
+    const safeRedirect = resolveRecoverRedirectTo(c, redirectTo, c.req.header('origin'))
     if (safeRedirect)
       upstream.searchParams.set('redirect_to', safeRedirect)
-    return await fetch(upstream, {
+    return await goTrue.fetch(upstream, {
       method: 'POST',
       headers,
       body: JSON.stringify({ email }),
     })
   }
-  return await fetch(`${base}/resend`, {
+  return await goTrue.fetch(`${base}/resend`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ email, type: 'signup' }),
@@ -143,7 +179,8 @@ app.use('*', useCors)
 
 app.post('/', async (c) => {
   const captchaSecret = getEnv(c, 'CAPTCHA_SECRET_KEY') || getEnv(c, 'CLOUDFLARE_TURNSTILE_SECRET_KEY')
-  if (!captchaSecret)
+  const goTrue = c.env?.GOTRUE
+  if (!captchaSecret || !goTrue)
     return quickError(503, 'captcha_fallback_disabled', 'Captcha fallback is not enabled')
 
   if (!consoleOriginAllowed(c, c.req.header('origin')))
@@ -179,7 +216,7 @@ app.post('/', async (c) => {
 
   let response: Response
   try {
-    response = await relayCaptchaFallbackAuth(c, parsed.data.purpose, authEmail, parsed.data.redirect_to)
+    response = await relayCaptchaFallbackAuth(c, goTrue, parsed.data.purpose, authEmail, parsed.data.redirect_to)
   }
   catch (error) {
     cloudlog({

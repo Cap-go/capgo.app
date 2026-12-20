@@ -1,15 +1,13 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
-import { env } from 'node:process'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { validatePrincipalAccess, validateRoleScope } from '../supabase/functions/_backend/private/role_bindings.ts'
-import { getDrizzleClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, USER_ID, USER_ID_2, USER_PASSWORD, executeSQL, warmEdgeEndpoint } from './test-utils.ts'
 
 let authHeaders: Record<string, string>
 let user2AuthHeaders: Record<string, string>
-const USE_CLOUDFLARE = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 interface RoleBindingFixture {
   attackerOrgId: string
@@ -244,9 +242,6 @@ async function createUserOrgBinding(orgId: string, userId: string, roleName: str
 }
 
 beforeAll(async () => {
-  if (USE_CLOUDFLARE)
-    return
-
   authHeaders = await getAuthHeaders()
   user2AuthHeaders = await getAuthHeadersForCredentials('test2@capgo.app', USER_PASSWORD)
   await warmEdgeEndpoint(getEndpointUrl('/private/role_bindings'), {
@@ -255,8 +250,7 @@ beforeAll(async () => {
   })
 })
 
-// /private/role_bindings is currently served by the Supabase private functions stack, not the Cloudflare API worker.
-describe.skipIf(USE_CLOUDFLARE)('/private/role_bindings', () => {
+describe('/private/role_bindings', () => {
   it('accepts channel-scoped bindings when channel_id is the channel RBAC uuid', async () => {
     const fixture = await createRoleBindingFixture()
 
@@ -1250,7 +1244,7 @@ describe.skipIf(USE_CLOUDFLARE)('/private/role_bindings', () => {
   })
 })
 
-describe.skipIf(USE_CLOUDFLARE)('[PATCH] /private/role_bindings/:binding_id', () => {
+describe('[PATCH] /private/role_bindings/:binding_id', () => {
   it('rejects org_admin demotion of an existing org_super_admin binding', async () => {
     const id = randomUUID()
     const orgId = randomUUID()
@@ -1533,18 +1527,18 @@ describe('private role bindings helpers', () => {
 
   it('accepts active org members as assignment targets', async () => {
     const fixture = await createFixture('org_admin')
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, fixture.orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, fixture.orgId)
 
     expect(result).toEqual({ ok: true, data: null })
   })
 
   it('rejects pending invitees as assignment targets', async () => {
     const fixture = await createFixture('org_member', true)
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, fixture.orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, fixture.orgId)
 
     expect(result).toEqual({
       ok: false,
@@ -1556,7 +1550,7 @@ describe('private role bindings helpers', () => {
   it('accepts active scope-valid RBAC bindings as membership proof', async () => {
     const id = randomUUID()
     const orgId = randomUUID()
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
     await query(`
       INSERT INTO public.orgs (id, name, management_email, created_by)
@@ -1589,7 +1583,7 @@ describe('private role bindings helpers', () => {
       WHERE r.name = public.rbac_role_org_member()
     `, [USER_ID_2, orgId, USER_ID])
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, orgId)
 
     expect(result).toEqual({ ok: true, data: null })
   })
@@ -1597,7 +1591,7 @@ describe('private role bindings helpers', () => {
   it('ignores expired RBAC bindings as membership proof', async () => {
     const id = randomUUID()
     const orgId = randomUUID()
-    const drizzle = getDrizzleClient(client as any)
+    const pgSession = getPgExecutor(client as any)
 
     await query(`
       INSERT INTO public.orgs (id, name, management_email, created_by)
@@ -1632,7 +1626,7 @@ describe('private role bindings helpers', () => {
       WHERE r.name = public.rbac_role_org_member()
     `, [USER_ID_2, orgId, USER_ID])
 
-    const result = await validatePrincipalAccess(drizzle, 'user', USER_ID_2, orgId)
+    const result = await validatePrincipalAccess(pgSession, 'user', USER_ID_2, orgId)
 
     expect(result).toEqual({
       ok: false,

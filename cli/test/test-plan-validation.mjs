@@ -109,12 +109,12 @@ await test('GitHub Actions publishes the existing preflight trial warning to bot
     }
     fetchHandler = () => Response.json({ ...okBody, trial_days_left: 3 })
     await checkPlanValidUpload(makeClient(), 'org-id', 'com.example.app')
-    assert(output.includes('::notice::WARNING !!%0ATrial expires in 3 days, upgrade here:'), output)
+    assert(output.includes('::notice::WARNING !!%0ATrial expires in 3 days. Review your renewal settings:'), output)
     const summary = readFileSync(process.env.GITHUB_STEP_SUMMARY, 'utf8')
     assert(summary.includes('### WARNING'), summary)
-    assert(summary.includes('Trial expires in 3 days, upgrade here:'), summary)
-    assert(summary.includes('/settings/organization/plans?oid=org-id'), summary)
-    assert(!summary.includes('trial_card'), 'human trial reminders keep the plain plans link')
+    assert(summary.includes('Trial expires in 3 days. Review your renewal settings:'), summary)
+    assert(summary.includes('/settings/organization/billing?oid=org-id&amp;trial\\_card=1'), summary)
+    assert(output.includes('trial_card=1'), 'unscheduled trials can still open the card prompt')
     assert(wasTrialNoticeShown('org-id'), 'preflight prevents a duplicate background plan prompt')
   }
   finally {
@@ -211,13 +211,13 @@ await test('agents get no start-of-command trial box, and the end notice is not 
   assert(!wasTrialNoticeShown('agent-trial-org'), 'the end-of-command notice must still show the trial to agents')
 })
 
-await test('the post-upload trial note tells agents, not humans, to add a payment method before the trial ends', async () => {
+await test('the post-upload trial note tells agents, not humans, to review renewal settings before the trial ends', async () => {
   const result = { ...okBody, trialDaysLeft: 3 }
   const output = await asAgent(() => captureStdout(() => printAgentUploadTrialNote(result)))
   const date = new Date(Date.now() + 3 * 86_400_000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
   const link = output.match(/: (\S+)\n$/)?.[1]
-  assertEquals(output, `\nAdd a payment method before ${date} to keep delivering updates like this one: the free trial ends then, and devices stop receiving live updates until a plan is active. No charge before ${date}: ${link}\n`)
-  assert(link.endsWith('/settings/organization/plans?trial_card=1'), link)
+  assertEquals(output, `\nReview your renewal settings before ${date} to keep delivering updates like this one: devices stop receiving live updates after the trial unless a plan is active. No charge before ${date}: ${link}\n`)
+  assert(link.endsWith('/settings/organization/billing?trial_card=1'), link)
   for (const value of [null, { ...result, trialDaysLeft: null }])
     assertEquals(await asAgent(() => captureStdout(() => printAgentUploadTrialNote(value))), '')
   assertEquals(await captureStdout(() => printAgentUploadTrialNote(result)), '', 'humans saw the trial warning before the upload')

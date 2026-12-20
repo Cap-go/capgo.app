@@ -1,19 +1,29 @@
 import type { Context } from 'hono'
+import type { PostgresClient } from 'reylo'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { z } from 'zod'
+import type { RlsPrincipal } from '../utils/pg_rls.ts'
+import type { orgsRef } from '../utils/shared_queries/billing.generated.ts'
 import { Hono } from 'hono/tiny'
-import { safeParseSchema } from '../utils/schema_validation.ts'
+import { z } from 'zod'
+import { collectConsoleWebOrigins } from '../utils/console_web_origins.ts'
+import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, quickError, simpleError, simpleRateLimit, useCors } from '../utils/hono.ts'
+import { getClaimsFromJWT } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
-import { clearFailedAccountAuth, isAccountRateLimited, isIPRateLimited, recordFailedAccountAuth, recordFailedAuth } from '../utils/rate_limit.ts'
-import { buildRateLimitInfo } from '../utils/rateLimitInfo.ts'
-import type { RlsPrincipal } from '../utils/pg_rls.ts'
-import { getClaimsFromJWT } from '../utils/hono_jwt.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { withRlsTransaction } from '../utils/pg_rls.ts'
-import { emptySupabase } from '../utils/supabase.ts'
+import { clearFailedAccountAuth, isAccountRateLimited, isIPRateLimited, recordFailedAccountAuth, recordFailedAuth } from '../utils/rate_limit.ts'
+import { buildRateLimitInfo } from '../utils/rateLimitInfo.ts'
+import { safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv } from '../utils/utils.ts'
+import {
+  checkOrg2faBlocksAccess,
+  checkRbacPermissionNoPasswordPolicy,
+  getPasswordPolicyHash,
+  upsertUserPasswordCompliance,
+} from './auth_queries.generated.ts'
+import { orgById } from './identity_queries.ts'
 
 interface ValidatePasswordCompliance {
   email: string
@@ -22,19 +32,10 @@ interface ValidatePasswordCompliance {
   captcha_token?: string
 }
 
-interface QueryClient {
-  query: <R extends Record<string, unknown> = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<{ rows: R[] }>
-}
-
 interface OrgReadAccessResult {
   allowed: boolean
-  error?: string
-}
-
-export type OrgRemediationAccessStatus = 'allowed' | 'not_member' | 'org_requires_2fa'
-
-export interface OrgRemediationAccessResult {
-  status: OrgRemediationAccessStatus
+  /** The user is a member, but the org enforces 2FA and the user has not enabled it. */
+  requires2fa?: boolean
   error?: string
 }
 
@@ -57,21 +58,7 @@ function normalizeOrigin(origin: string): string {
  * Includes configured webapp origin plus optional custom allowed origins.
  */
 function getAllowedOrigins(c: BackendContext): Set<string> {
-  const webappUrl = normalizeOrigin(getEnv(c, 'WEBAPP_URL'))
-  const configuredOrigins = getEnv(c, 'PASSWORD_COMPLIANCE_ALLOWED_ORIGINS')
-    .split(',')
-    .map(origin => normalizeOrigin(origin.trim()))
-    .filter(Boolean)
-
-  const allowed = new Set<string>()
-  if (webappUrl)
-    allowed.add(webappUrl)
-
-  for (const origin of configuredOrigins) {
-    allowed.add(origin)
-  }
-
-  return allowed
+  return collectConsoleWebOrigins(c, getEnv(c, 'PASSWORD_COMPLIANCE_ALLOWED_ORIGINS'))
 }
 
 /**
@@ -124,17 +111,17 @@ const bodySchema = z.object({
  * `client` must already run as that user (see withRlsTransaction).
  */
 export async function checkOrgReadAccess(
-  client: QueryClient,
+  client: PostgresClient,
   orgId: string,
   requestId: string,
 ): Promise<OrgReadAccessResult> {
   let data: boolean | null | undefined
   try {
-    const { rows } = await client.query<{ allowed: boolean | null }>(
-      'SELECT public.rbac_check_permission_no_password_policy(p_permission_key => $1, p_org_id => $2) AS allowed',
-      ['org.read', orgId],
-    )
-    data = rows[0]?.allowed
+    const { allowed } = await checkRbacPermissionNoPasswordPolicy.run(client, {
+      permissionKey: 'org.read',
+      orgId,
+    })
+    data = allowed
   }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -142,55 +129,24 @@ export async function checkOrgReadAccess(
     return { allowed: false, error: message }
   }
 
-  return { allowed: data === true }
-}
+  if (data === true)
+    return { allowed: true }
 
-/**
- * Resolve org.read for password-compliance remediation after the caller authenticated.
- * Uses the service connection so RBAC membership is not conflated with 2FA gates.
- */
-export async function checkOrgRemediationAccess(
-  client: QueryClient,
-  userId: string,
-  orgId: string,
-  requestId: string,
-): Promise<OrgRemediationAccessResult> {
+  // org.read also fails for members who lack 2FA in an org that enforces it.
+  // get_orgs_v7 only lists the caller's own orgs, so this tells nothing to
+  // non-members, and lets the console ask for 2FA instead of "not a member".
   try {
-    const { rows } = await client.query<{
-      is_member: boolean | null
-      enforcing_2fa: boolean | null
-      has_2fa: boolean | null
-    }>(
-      `SELECT
-        public.rbac_has_permission(
-          public.rbac_principal_user(),
-          $1::uuid,
-          public.rbac_perm_org_read(),
-          $2::uuid,
-          NULL::character varying,
-          NULL::bigint
-        ) AS is_member,
-        COALESCE((
-          SELECT orgs.enforcing_2fa FROM public.orgs AS orgs WHERE orgs.id = $2::uuid
-        ), false) AS enforcing_2fa,
-        public.has_2fa_enabled($1::uuid) AS has_2fa`,
-      [userId, orgId],
-    )
-
-    const row = rows[0]
-    if (row?.is_member !== true)
-      return { status: 'not_member' }
-
-    if (row.enforcing_2fa === true && row.has_2fa !== true)
-      return { status: 'org_requires_2fa' }
-
-    return { status: 'allowed' }
+    const { blocked } = await checkOrg2faBlocksAccess.run(client, { orgId })
+    if (blocked === true)
+      return { allowed: false, requires2fa: true }
   }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    cloudlog({ requestId, context: 'validate_password_compliance - remediation org access failed', error: message })
-    return { status: 'not_member', error: message }
+    cloudlog({ requestId, context: 'validate_password_compliance - 2fa access lookup failed', error: message })
+    return { allowed: false, error: message }
   }
+
+  return { allowed: false }
 }
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -222,8 +178,7 @@ app.post('/', async (c) => {
   cloudlog({ requestId: c.get('requestId'), context: 'validate_password_compliance raw body', rawBody: bodyWithoutPassword })
 
   // Authenticate first to avoid leaking org existence to unauthenticated callers.
-  const loginClient = emptySupabase(c)
-  const { data: signInData, error: signInError } = await loginClient.auth.signInWithPassword({
+  const { data: signInData, error: signInError } = await gotrueAuth(c).signInWithPassword({
     email: body.email,
     password: body.password,
     options: body.captcha_token
@@ -261,21 +216,20 @@ app.post('/', async (c) => {
 
   const pg = await getPgClient(c)
   try {
-    // Membership must not reuse RBAC paths that treat missing 2FA as non-membership.
-    if (!userPrincipal) {
-      return quickError(403, 'not_member', 'You are not a member of this organization')
-    }
-
-    const orgAccess = await checkOrgRemediationAccess(pg, userId, body.org_id, c.get('requestId'))
+    // Check org membership/rights first. For non-members (and for non-existent orgs),
+    // this returns the same not_member response to avoid an existence oracle.
+    const orgAccess = userPrincipal
+      ? await withRlsTransaction(pg, userPrincipal, client => checkOrgReadAccess(client, body.org_id, c.get('requestId')))
+      : { allowed: false, error: 'Invalid JWT' }
     if (orgAccess.error) {
       return quickError(500, 'org_membership_lookup_failed', 'Failed to verify organization membership', { error: orgAccess.error })
     }
 
-    if (orgAccess.status === 'org_requires_2fa') {
-      return quickError(403, 'org_requires_2fa', 'This organization requires two-factor authentication before you can continue')
+    if (!orgAccess.allowed && orgAccess.requires2fa) {
+      return quickError(403, '2fa_required', 'Enable two-factor authentication on your account before updating your password for this organization')
     }
 
-    if (orgAccess.status === 'not_member') {
+    if (!orgAccess.allowed) {
       return quickError(403, 'not_member', 'You are not a member of this organization')
     }
 
@@ -284,11 +238,10 @@ app.post('/', async (c) => {
     // IMPORTANT: do not read as the user here. org reads enforce password-policy
     // compliance, creating a circular dependency for users who are non-compliant
     // (this endpoint is their remediation path).
-    let org: { id: string, password_policy_config: unknown } | undefined
+    let org: orgsRef.Row | null = null
     let orgError: string | undefined
     try {
-      const orgResult = await pg.query<{ id: string, password_policy_config: unknown }>('SELECT id, password_policy_config FROM public.orgs WHERE id = $1', [body.org_id])
-      org = orgResult.rows[0]
+      org = (await orgById(body.org_id).run(pg))[0] ?? null
     }
     catch (error) {
       orgError = error instanceof Error ? error.message : String(error)
@@ -334,11 +287,10 @@ app.post('/', async (c) => {
     let hashError: string | undefined
     try {
       policyHash = await withRlsTransaction(pg, userPrincipal!, async (client) => {
-        const { rows } = await client.query<{ policy_hash: string | null }>(
-          'SELECT public.get_password_policy_hash(policy_config => $1::jsonb) AS policy_hash',
-          [JSON.stringify(org.password_policy_config)],
-        )
-        return rows[0]?.policy_hash ?? null
+        const { policy_hash } = await getPasswordPolicyHash.run(client, {
+          policyConfig: org.password_policy_config,
+        })
+        return policy_hash ?? null
       })
     }
     catch (error) {
@@ -353,15 +305,13 @@ app.post('/', async (c) => {
     // Upsert the compliance record (connection role bypasses RLS)
     try {
       const now = new Date().toISOString()
-      await pg.query(
-        `INSERT INTO public.user_password_compliance (user_id, org_id, policy_hash, validated_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (user_id, org_id) DO UPDATE SET
-          policy_hash = EXCLUDED.policy_hash,
-          validated_at = EXCLUDED.validated_at,
-          updated_at = EXCLUDED.updated_at`,
-        [userId, body.org_id, policyHash, now, now],
-      )
+      await upsertUserPasswordCompliance.run(pg, {
+        userId,
+        orgId: body.org_id,
+        policyHash,
+        validatedAt: now,
+        updatedAt: now,
+      })
     }
     catch (error) {
       const upsertError = error instanceof Error ? error.message : String(error)

@@ -3,20 +3,16 @@ import { randomUUID } from 'node:crypto'
 import { createClient } from './sql-data-client'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { checkOrgReadAccess, checkOrgRemediationAccess } from '../supabase/functions/_backend/private/validate_password_compliance.ts'
+import { checkOrgReadAccess } from '../supabase/functions/_backend/private/validate_password_compliance.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import { BASE_URL, executeSQL, getSupabaseClient, headers, TEST_EMAIL, USER_EMAIL, USER_ID, USER_ID_2, USER_PASSWORD, USER_PASSWORD_HASH } from './test-utils.ts'
 
 const ORG_ID = randomUUID()
 const globalId = randomUUID()
 const name = `Test Password Policy Org ${globalId}`
 const customerId = `cus_test_pwd_${ORG_ID}`
-const USE_CLOUDFLARE = process.env.USE_CLOUDFLARE_WORKERS === 'true'
-const describeSupabaseOnly = describe.skipIf(USE_CLOUDFLARE)
 
 beforeAll(async () => {
-  if (USE_CLOUDFLARE)
-    return
-
   // Create stripe_info for this test org
   const { error: stripeError } = await getSupabaseClient().from('stripe_info').insert({
     customer_id: customerId,
@@ -41,8 +37,6 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  if (USE_CLOUDFLARE)
-    return
 
   // Clean up test organization and stripe_info
   await getSupabaseClient().from('user_password_compliance').delete().eq('org_id', ORG_ID)
@@ -50,7 +44,7 @@ afterAll(async () => {
   await getSupabaseClient().from('stripe_info').delete().eq('customer_id', customerId)
 })
 
-describeSupabaseOnly('password Policy Configuration via SDK', () => {
+describe('password Policy Configuration via SDK', () => {
   it('enable password policy with all requirements via direct update', async () => {
     const policyConfig = {
       enabled: true,
@@ -203,7 +197,7 @@ describeSupabaseOnly('password Policy Configuration via SDK', () => {
   })
 })
 
-describeSupabaseOnly('[POST] /private/validate_password_compliance', () => {
+describe('[POST] /private/validate_password_compliance', () => {
   beforeAll(async () => {
     // Enable password policy for testing
     await getSupabaseClient()
@@ -431,6 +425,116 @@ describeSupabaseOnly('[POST] /private/validate_password_compliance', () => {
     }
   })
 
+  it('asks for 2FA instead of not_member when the org enforces 2FA', async () => {
+    const twoFaOrgId = randomUUID()
+    const twoFaCustomerId = `cus_pwd_2fa_${twoFaOrgId}`
+    const capgo = getSupabaseClient()
+
+    const { error: stripeError } = await capgo.from('stripe_info').insert({
+      customer_id: twoFaCustomerId,
+      status: 'succeeded',
+      product_id: 'prod_LQIregjtNduh4q',
+      subscription_id: `sub_${twoFaOrgId}`,
+      trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
+      is_good_plan: true,
+    })
+    if (stripeError)
+      throw stripeError
+
+    // USER_ID creates the org, so it is a member, and it has no 2FA factor.
+    const { error: orgError } = await capgo.from('orgs').insert({
+      id: twoFaOrgId,
+      name: `Pwd Policy 2FA Org ${twoFaOrgId}`,
+      management_email: TEST_EMAIL,
+      created_by: USER_ID,
+      customer_id: twoFaCustomerId,
+      enforcing_2fa: true,
+      password_policy_config: {
+        enabled: true,
+        min_length: 10,
+        require_uppercase: true,
+        require_number: true,
+        require_special: true,
+      },
+    })
+    if (orgError)
+      throw orgError
+
+    try {
+      const response = await postCompliance({
+        email: USER_EMAIL,
+        password: USER_PASSWORD,
+        org_id: twoFaOrgId,
+      })
+
+      expect(response.status).toBe(403)
+      const responseData = await response.json() as { error: string }
+      expect(responseData.error).toBe('2fa_required')
+    }
+    finally {
+      await capgo.from('orgs').delete().eq('id', twoFaOrgId)
+      await capgo.from('stripe_info').delete().eq('customer_id', twoFaCustomerId)
+    }
+  })
+
+  it('keeps not_member for a pending invite to a 2FA-enforced org', async () => {
+    const inviteOrgId = randomUUID()
+    const inviteCustomerId = `cus_pwd_2fa_invite_${inviteOrgId}`
+    const capgo = getSupabaseClient()
+
+    const { error: stripeError } = await capgo.from('stripe_info').insert({
+      customer_id: inviteCustomerId,
+      status: 'succeeded',
+      product_id: 'prod_LQIregjtNduh4q',
+      subscription_id: `sub_${inviteOrgId}`,
+      trial_at: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString(),
+      is_good_plan: true,
+    })
+    if (stripeError)
+      throw stripeError
+
+    const { error: orgError } = await capgo.from('orgs').insert({
+      id: inviteOrgId,
+      name: `Pwd Policy 2FA Invite Org ${inviteOrgId}`,
+      management_email: TEST_EMAIL,
+      created_by: USER_ID_2,
+      customer_id: inviteCustomerId,
+      enforcing_2fa: true,
+      password_policy_config: {
+        enabled: true,
+        min_length: 10,
+        require_uppercase: true,
+        require_number: true,
+        require_special: true,
+      },
+    })
+    if (orgError)
+      throw orgError
+
+    await executeSQL(
+      `INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+       VALUES ($1, $2, 'org_member', true)`,
+      [USER_ID, inviteOrgId],
+    )
+
+    try {
+      const response = await postCompliance({
+        email: USER_EMAIL,
+        password: USER_PASSWORD,
+        org_id: inviteOrgId,
+      })
+
+      expect(response.status).toBe(403)
+      const responseData = await response.json() as { error: string }
+      expect(responseData.error).toBe('not_member')
+    }
+    finally {
+      await executeSQL('DELETE FROM public.org_users WHERE org_id = $1', [inviteOrgId])
+      await capgo.from('orgs').delete().eq('id', inviteOrgId)
+      await capgo.from('stripe_info').delete().eq('customer_id', inviteCustomerId)
+    }
+  })
+
   it('reject request with invalid JSON', async () => {
     const response = await fetch(`${BASE_URL}/private/validate_password_compliance`, {
       headers,
@@ -439,107 +543,20 @@ describeSupabaseOnly('[POST] /private/validate_password_compliance', () => {
     })
     expect(response.status).toBe(400)
   })
-
-  it('returns org_requires_2fa for members when the org enforces 2FA and the user has none', async () => {
-    const dedicatedUserId = USER_ID_2
-    const dedicatedEmail = 'test2@capgo.app'
-    const capgo = getSupabaseClient()
-
-    const { error: memberError } = await capgo.from('org_users').insert({
-      org_id: ORG_ID,
-      user_id: dedicatedUserId,
-      rbac_role_name: 'org_super_admin',
-    })
-    if (memberError)
-      throw memberError
-
-    const { data: role, error: roleError } = await capgo
-      .from('roles')
-      .select('id')
-      .eq('name', 'org_super_admin')
-      .eq('scope_type', 'org')
-      .single()
-    if (roleError || !role)
-      throw roleError ?? new Error('org_super_admin role missing')
-
-    const { error: bindingError } = await capgo.from('role_bindings').insert({
-      principal_type: 'user',
-      principal_id: dedicatedUserId,
-      role_id: role.id,
-      scope_type: 'org',
-      org_id: ORG_ID,
-      granted_by: USER_ID,
-      reason: 'password-policy org_requires_2fa test',
-      is_direct: true,
-    })
-    if (bindingError && bindingError.code !== '23505')
-      throw bindingError
-
-    const { error: updateError } = await capgo
-      .from('orgs')
-      .update({ enforcing_2fa: true })
-      .eq('id', ORG_ID)
-    if (updateError)
-      throw updateError
-
-    try {
-      const response = await postCompliance({
-        email: dedicatedEmail,
-        password: USER_PASSWORD,
-        org_id: ORG_ID,
-      })
-      expect(response.status).toBe(403)
-
-      const responseData = await response.json() as { error: string }
-      expect(responseData.error).toBe('org_requires_2fa')
-    }
-    finally {
-      await capgo.from('orgs').update({ enforcing_2fa: false }).eq('id', ORG_ID)
-      await capgo.from('role_bindings').delete()
-        .eq('org_id', ORG_ID)
-        .eq('principal_id', dedicatedUserId)
-        .eq('principal_type', 'user')
-      await capgo.from('org_users').delete().eq('org_id', ORG_ID).eq('user_id', dedicatedUserId)
-    }
-  })
-})
-
-describe('checkOrgRemediationAccess', () => {
-  it('distinguishes org_requires_2fa from not_member', async () => {
-    const result = await checkOrgRemediationAccess(
-      {
-        query: async <R extends Record<string, unknown> = Record<string, unknown>>(_text: string, _values?: unknown[]) => ({
-          rows: [{
-            is_member: true,
-            enforcing_2fa: true,
-            has_2fa: false,
-          }] as unknown as R[],
-        }),
-      },
-      USER_ID,
-      ORG_ID,
-      'req-2fa-test',
-    )
-
-    expect(result.status).toBe('org_requires_2fa')
-    expect(result.error).toBeUndefined()
-  })
 })
 
 describe('checkOrgReadAccess', () => {
   it('returns error when membership RPC fails', async () => {
-    const result = await checkOrgReadAccess({
-      query: async () => {
-        throw new Error('boom')
-      },
-    }, ORG_ID, 'req-test')
+    const result = await checkOrgReadAccess(mockPgClient(async () => {
+      throw new Error('boom')
+    }) as unknown as Parameters<typeof checkOrgReadAccess>[0], ORG_ID, 'req-test')
 
     expect(result.allowed).toBe(false)
     expect(result.error).toBe('boom')
   })
 })
 
-describeSupabaseOnly('[GET] /private/check_org_members_password_policy', () => {
+describe('[GET] /private/check_org_members_password_policy', () => {
   beforeAll(async () => {
     // Enable password policy for testing
     await getSupabaseClient()
@@ -577,7 +594,7 @@ describeSupabaseOnly('[GET] /private/check_org_members_password_policy', () => {
   })
 })
 
-describeSupabaseOnly('password Policy Enforcement Integration', () => {
+describe('password Policy Enforcement Integration', () => {
   const orgWithPolicyId = randomUUID()
   const orgWithPolicyName = `Pwd Policy Integration Org ${randomUUID()}`
   const orgWithPolicyCustomerId = `cus_pwd_int_${orgWithPolicyId}`
@@ -703,7 +720,7 @@ describeSupabaseOnly('password Policy Enforcement Integration', () => {
   })
 })
 
-describeSupabaseOnly('user_password_compliance table', () => {
+describe('user_password_compliance table', () => {
   it('can insert compliance record via service role', async () => {
     // Get the policy hash
     const { data: org, error: orgError } = await getSupabaseClient()

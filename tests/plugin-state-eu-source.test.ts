@@ -1,9 +1,11 @@
-import type { PoolClient } from 'pg'
+import { runSqlScript } from '../scripts/run-sql-script.ts'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
 import { randomUUID } from 'node:crypto'
-import { sql } from 'drizzle-orm'
+import { readFile } from 'node:fs/promises'
+import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createPluginStateSourceReader } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
 import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
@@ -51,7 +53,7 @@ describe('EU source commit barrier and primary progress', () => {
     vi.stubEnv('LOCAL_READ_REPLICA_SUPABASE_DB_URL', replicaUrl.href)
     // A separate local database models an independently applied EU snapshot.
     // It deliberately contains no primary queue/control tables or functions.
-    await replica.query(`CREATE TABLE public.read_replica_commit_marker(id smallint PRIMARY KEY, committed_at timestamptz NOT NULL);
+    await runSqlScript(replica, `CREATE TABLE public.read_replica_commit_marker(id smallint PRIMARY KEY, committed_at timestamptz NOT NULL);
       CREATE TABLE public.app_versions(id bigint PRIMARY KEY, deleted boolean);
       CREATE TABLE public.delta_files(id bigint PRIMARY KEY, file_size bigint);
       INSERT INTO public.read_replica_commit_marker VALUES(1, '2026-01-01');
@@ -74,13 +76,13 @@ describe('EU source commit barrier and primary progress', () => {
       app.get('/', async (c) => {
         const source = createPluginStateSourceReader(c, Date.now() + 10_000, barrier)
         const doc = await source.read(async (db) => {
-          const version = await db.execute(sql`SELECT deleted FROM public.app_versions WHERE id = 1`)
+          const version = await db.execute<{ deleted: boolean }>(sql`SELECT deleted FROM public.app_versions WHERE id = 1`)
           // Another connection commits deletion, manifest edits and a newer marker
           // AFTER the reader has acquired its repeatable-read snapshot.
-          await replica.query(`BEGIN; UPDATE public.app_versions SET deleted = true;
+          await runSqlScript(replica, `BEGIN; UPDATE public.app_versions SET deleted = true;
             UPDATE public.delta_files SET file_size = 256;
             UPDATE public.read_replica_commit_marker SET committed_at = '2026-11-18 13:00'; COMMIT;`)
-          const files = await db.execute(sql`SELECT file_size::text AS size FROM public.delta_files WHERE id = 1`)
+          const files = await db.execute<{ size: string }>(sql`SELECT file_size::text AS size FROM public.delta_files WHERE id = 1`)
           return { deleted: version.rows[0].deleted, size: files.rows[0].size }
         })
         return c.json(doc)
@@ -101,6 +103,21 @@ describe('EU source commit barrier and primary progress', () => {
     const response = await load()
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ deleted: false, size: '128' })
+  })
+
+  it('accepts a physical standby on marker freshness alone and still rejects a trailing marker', async () => {
+    const markerSql = (await readFile(new URL('../supabase/functions/_backend/triggers/queries/plugin_state_sync/check_replica_commit_marker_subscription.sql', import.meta.url), 'utf8'))
+      .replace(':requiredCommitAt', '$1')
+    expect(markerSql).toContain('pg_catalog.pg_is_in_recovery() OR EXISTS')
+    // CI has no physical standby, so model one by forcing the recovery branch on this
+    // subscription-less database. The freshness comparison must still gate readiness.
+    const asStandby = markerSql.replace('pg_catalog.pg_is_in_recovery()', 'true')
+    const ready = async (query: string, barrier: string) => (await replica.query(query, [barrier])).rows[0].ready
+    const current = (await replica.query('SELECT committed_at::text AS at FROM public.read_replica_commit_marker WHERE id = 1')).rows[0].at
+    expect(await ready(asStandby, current)).toBe(true)
+    expect(await ready(asStandby, '2999-01-01')).toBe(false)
+    // Not a standby and no logical subscription: a fresh marker alone is insufficient.
+    expect(await ready(markerSql, current)).toBe(false)
   })
 
   it('reserves strictly increasing source commit barriers even when the stored marker is ahead of the wall clock', async () => rollback(async () => {

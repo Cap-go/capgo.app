@@ -8,8 +8,10 @@
  * - key_version is a fingerprint of the secret that sealed the row. Rotation: set the new
  *   secret in BUILD_CREDENTIALS_ENCRYPTION_KEY and the old one in
  *   BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS (API_SECRET is the implicit previous key, so
- *   moving off the fallback needs nothing else); rows are re-sealed with the current key on
- *   their next write and on read, via needsReseal.
+ *   moving off the fallback needs nothing else); rows in both app_build_credentials and
+ *   app_code_sync are re-sealed with the current key on their next write and on read, via
+ *   needsReseal. Before dropping BUILD_CREDENTIALS_ENCRYPTION_KEY_PREVIOUS, verify no rows
+ *   in app_build_credentials or app_code_sync still hold the retired key_version.
  * - Upload tokens are HMAC-SHA-256 capabilities signed with BUILD_CREDENTIALS_UPLOAD_SECRET
  *   (falls back to API_SECRET, same pattern as notification secrets). They are single use:
  *   the signed nonce is recorded in build_credentials_upload_token_uses on first upload.
@@ -79,7 +81,10 @@ async function deriveAesKey(secret: string): Promise<CryptoKey> {
   )
 }
 
-function buildAad(appId: string, platform: BuildPlatform): Uint8Array<ArrayBuffer> {
+/** `code_sync` seals the app's repository token (app_code_sync) with the same keyring. */
+export type SealScope = BuildPlatform | 'code_sync'
+
+function buildAad(appId: string, platform: SealScope): Uint8Array<ArrayBuffer> {
   return new Uint8Array(encoder.encode(`capgo-build-credentials:${ENVELOPE_VERSION}\n${appId}\n${platform}`))
 }
 
@@ -91,7 +96,7 @@ export interface SealedBuildCredentials {
 export async function sealBuildCredentials(input: {
   secret: string
   appId: string
-  platform: BuildPlatform
+  platform: SealScope
   credentials: Record<string, string>
 }): Promise<SealedBuildCredentials> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
@@ -119,7 +124,7 @@ export interface BuildCredentialsKeyring {
 export async function openBuildCredentials(input: {
   keyring: BuildCredentialsKeyring
   appId: string
-  platform: BuildPlatform
+  platform: SealScope
   ciphertext: string
   keyVersion: string
 }): Promise<{ credentials: Record<string, string>, needsReseal: boolean }> {

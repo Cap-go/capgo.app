@@ -1,8 +1,11 @@
--- Local-only bootstrap for `bun run db:provision`. NOT a migration.
+-- Bootstrap for `bun run db:provision` and the self-host capgo-setup image
+-- (scripts/selfhost-setup.ts). NOT a migration, but it ships to self-hosters:
+-- keep every statement idempotent and compatible with GoTrue's own schema.
 --
--- The supabase/postgres image already ships the roles (anon, authenticated,
+-- The supabase/postgres image (self-host) already ships the roles (anon, authenticated,
 -- service_role, ...), every extension the migrations create, and a minimal
--- `auth` schema. Under `supabase start`, the GoTrue and storage-api containers
+-- `auth` schema. The plain Postgres 18 image of `bun run db:up` gets the same
+-- from supabase/local-db/initdb/00-platform.sql. Under `supabase start`, the GoTrue and storage-api containers
 -- then run their own migrations and add the rest of `auth` and `storage`.
 -- `db:provision` runs Postgres alone, so this file adds the part of that
 -- contract that Capgo's migrations, seed and pgTAP tests use. Nothing more:
@@ -93,6 +96,26 @@ CREATE TABLE IF NOT EXISTS auth.mfa_factors (
   web_authn_aaguid uuid
 );
 
+-- Stand-ins for the hosted Auth tables. Where GoTrue has not created auth_cf.users
+-- (db:provision), the baseline migration makes each auth_cf table a view of the
+-- auth table, as the auth_cf cutover (20261202125118, now in the baseline) did.
+-- They stay empty: only `id` is needed, with the same type as GoTrue's table.
+-- If a GoTrue runs on `auth` instead, it must have created its tables before this
+-- file runs (then these are no-ops): its migrations would not accept the stand-ins.
+CREATE TABLE IF NOT EXISTS auth.sso_providers (id uuid);
+CREATE TABLE IF NOT EXISTS auth.sso_domains (id uuid);
+CREATE TABLE IF NOT EXISTS auth.saml_providers (id uuid);
+CREATE TABLE IF NOT EXISTS auth.identities (id uuid);
+ALTER TABLE auth.identities
+  ADD COLUMN IF NOT EXISTS user_id uuid,
+  ADD COLUMN IF NOT EXISTS provider text,
+  ADD COLUMN IF NOT EXISTS created_at timestamptz,
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz;
+CREATE TABLE IF NOT EXISTS auth.one_time_tokens (id uuid);
+CREATE TABLE IF NOT EXISTS auth.sessions (id uuid);
+ALTER TABLE auth.sessions ADD COLUMN IF NOT EXISTS user_id uuid;
+CREATE TABLE IF NOT EXISTS auth.mfa_amr_claims (id uuid);
+
 GRANT USAGE ON SCHEMA auth TO postgres, anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA auth TO postgres, service_role;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA auth TO postgres, anon, authenticated, service_role;
@@ -132,6 +155,22 @@ CREATE TABLE IF NOT EXISTS storage.objects (
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY;
 
+-- The migrations (as postgres) create policies on these tables. The Supabase image allows
+-- that through supautils; plain Postgres (supabase/local-db) has no supautils, so the
+-- stand-ins created above by supabase_admin go to postgres there.
+DO $$
+BEGIN
+  IF current_setting('supautils.privileged_role', true) IS NULL THEN
+    IF (SELECT relowner::regrole::text FROM pg_catalog.pg_class WHERE oid = 'storage.buckets'::regclass) = 'supabase_admin' THEN
+      ALTER TABLE storage.buckets OWNER TO postgres;
+    END IF;
+    IF (SELECT relowner::regrole::text FROM pg_catalog.pg_class WHERE oid = 'storage.objects'::regclass) = 'supabase_admin' THEN
+      ALTER TABLE storage.objects OWNER TO postgres;
+    END IF;
+  END IF;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION storage.foldername(name text) RETURNS text []
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
@@ -167,3 +206,27 @@ $$;
 GRANT USAGE ON SCHEMA storage TO postgres, anon, authenticated, service_role;
 GRANT ALL ON ALL TABLES IN SCHEMA storage TO postgres, anon, authenticated, service_role;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA storage TO postgres, anon, authenticated, service_role;
+
+-- auth_cf: the role and the empty schema our GoTrue starts on --------------------
+-- The self-host setup runs only this file before GoTrue starts (selfhost-setup.ts
+-- setup-db); GoTrue then creates its tables in auth_cf, and the baseline migration
+-- finds them. Created as postgres, as the migration that used to do this was:
+-- postgres keeps ADMIN on the role, so it can set its password. The baseline
+-- creates them too where this file does not run (`supabase start`).
+-- Pre-hashed SCRAM-SHA-256 verifier; the plaintext password is not in the
+-- repository (self-host replaces it from GOTRUE_DB_PASSWORD).
+SET ROLE postgres;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'gotrue_cf') THEN
+    CREATE ROLE gotrue_cf WITH LOGIN PASSWORD 'SCRAM-SHA-256$4096:R2M0YsXSa6hTg9xt7j+VDg==$hyN0E9w1eqVdueBTHDwKrbI+3blOyko8NKA+b6mgJ7A=:WpfCXMAEVzzrbzgihLYh/tzb3PzkHAxG1P3WY6Jka9M=';
+    GRANT gotrue_cf TO postgres;
+    -- GoTrue queries its tables unqualified, like supabase_auth_admin with auth.
+    ALTER ROLE gotrue_cf SET search_path = auth_cf;
+  END IF;
+  IF to_regnamespace('auth_cf') IS NULL THEN
+    CREATE SCHEMA auth_cf AUTHORIZATION gotrue_cf;
+  END IF;
+END
+$$;
+RESET ROLE;

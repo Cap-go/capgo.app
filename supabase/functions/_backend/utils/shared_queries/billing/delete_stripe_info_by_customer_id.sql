@@ -1,0 +1,2 @@
+DELETE FROM public.stripe_info
+WHERE customer_id = :customerId

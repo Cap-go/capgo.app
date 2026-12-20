@@ -5,8 +5,17 @@ import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
-import { closeClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appsRef, appVersionsRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { getPath, s3 } from '../utils/s3.ts'
+import {
+  deleteAppVersionById,
+  unlinkChannelsByVersion,
+  upsertAppVersionsMetaClear,
+  upsertVersionMetaStorageEvent,
+} from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 app.post('/', middlewareAPISecret, async (c) => {
@@ -33,15 +42,12 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
   const isUserIdMissing = version.user_id == null
   if (isUserIdMissing || ownerOrg == null) {
     // find user_id and owner_org from the app_id
-    let app: { user_id: string, owner_org: string }
+    let app: { user_id: string | null, owner_org: string }
     try {
-      const result = await pg.query<{ user_id: string, owner_org: string }>(
-        'SELECT user_id, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2',
-        [version.app_id],
-      )
-      if (result.rows.length !== 1)
-        throw new Error(`Expected 1 app row, got ${result.rows.length}`)
-      app = result.rows[0]
+      const row = atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${version.app_id}`, limit(2)).run(pg))
+      if (!row)
+        throw new Error('Expected 1 app row, got 0')
+      app = { user_id: row.user_id, owner_org: row.owner_org }
     }
     catch (errorApp) {
       throw simpleError('cannot_find_app_data', 'Cannot find app data for app_id', { error: errorApp, app_id: version.app_id })
@@ -90,13 +96,10 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     // get checksum from table app_versions
     let appVersion: { checksum: string | null }
     try {
-      const result = await pg.query<{ checksum: string | null }>(
-        'SELECT checksum FROM public.app_versions WHERE id = $1',
-        [version.id],
-      )
-      if (result.rows.length !== 1)
-        throw new Error(`Expected 1 app_versions row, got ${result.rows.length}`)
-      appVersion = result.rows[0]
+      const row = atMostOne(await appVersionsRef.extend(where`${appVersionsRef.$id} = ${version.id}`).run(pg))
+      if (!row)
+        throw new Error('Expected 1 app_versions row, got 0')
+      appVersion = row
     }
     catch (errorAppVersion) {
       throw simpleError('cannot_find_checksum', 'Cannot find checksum for app_versions id', { error: errorAppVersion })
@@ -108,16 +111,13 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
 
     cloudlog({ requestId: c.get('requestId'), message: `Upsert app_versions_meta (version id: ${version.id}) to: ${size}` })
 
-    await pg.query(
-      `INSERT INTO public.app_versions_meta (id, app_id, checksum, size, owner_org)
-      VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (id) DO UPDATE SET
-        app_id = EXCLUDED.app_id,
-        checksum = EXCLUDED.checksum,
-        size = EXCLUDED.size,
-        owner_org = EXCLUDED.owner_org`,
-      [version.id, version.app_id, checksum ?? '', size, ownerOrg],
-    ).catch((error: unknown) => {
+    await upsertAppVersionsMetaClear.run(pg, {
+      id: version.id,
+      appId: version.app_id,
+      checksum: checksum ?? '',
+      size,
+      ownerOrg,
+    }).catch((error: unknown) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot upsert app_versions_meta', versionId: version.id, error })
     })
     repairedSize = size
@@ -130,10 +130,9 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     }
     cloudlogErr({ requestId: c.get('requestId'), message: 'errorSize', notFound, error: errorSize })
     // Ensure that the version is not linked anywhere
-    let linkedChannels: { id: string }[]
+    let linkedChannels: { id: bigint }[]
     try {
-      const result = await pg.query<{ id: string }>('SELECT id FROM public.channels WHERE version = $1', [version.id])
-      linkedChannels = result.rows
+      linkedChannels = await channelsRef.extend(where`${channelsRef.$version} = ${version.id}`).run(pg)
     }
     catch (error) {
       throw simpleError('cannot_check_channel_count', 'Cannot check channel count', { error })
@@ -141,7 +140,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
 
     if (linkedChannels.length > 0) {
       if (notFound) {
-        await pg.query('UPDATE public.channels SET version = NULL WHERE version = $1', [version.id])
+        await unlinkChannelsByVersion.run(pg, { versionId: version.id })
           .catch((error: unknown) => {
             cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot unlink version from channels', versionId: version.id, error })
           })
@@ -152,7 +151,7 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
     }
 
     try {
-      await pg.query('DELETE FROM public.app_versions WHERE id = $1', [version.id])
+      await deleteAppVersionById.run(pg, { versionId: version.id })
     }
     catch (error1) {
       throw simpleError('cannot_delete_version', 'Cannot delete version', { error: error1 })
@@ -164,18 +163,16 @@ async function clearVersion(c: Context<MiddlewareKeyVariables>, pg: PgClient, ve
   // Idempotent (one positive event per bundle); a failure fails the job so the queue retries.
   if (repairedSize) {
     try {
-      await pg.query(
+      // In a transaction so Hyperdrive never answers it from its query cache.
+      await withPgTransaction(pg, tx => upsertVersionMetaStorageEvent.run(tx, {
         // At the upload's completion (the stored object's Last-Modified), not the repair: the hours
         // in between are billed. Not the version creation: an upload can start long after its row
         // exists, and the bundle was not stored before. Unknown: the repair time (never overbills).
-        `SELECT public.upsert_version_meta(
-           p_app_id => $1::varchar,
-           p_version_id => $2::bigint,
-           p_size => $3::bigint,
-           p_timestamp => $4::timestamptz
-         )`,
-        [version.app_id, version.id, repairedSize, repairedUploadedAt],
-      )
+        appId: version.app_id,
+        versionId: version.id,
+        size: repairedSize,
+        timestamp: repairedUploadedAt,
+      }))
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Cannot record repaired bundle storage event', versionId: version.id, error })

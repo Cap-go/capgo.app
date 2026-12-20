@@ -1,14 +1,17 @@
 # Cloudflare Workers Testing Guide
 
-This guide explains how to run tests against Cloudflare Workers instead of
-Supabase Edge Functions.
+This guide explains how the tests run against the local Cloudflare Workers.
 
 ## Overview
 
-By default, tests run against Supabase Edge Functions
-(`supabase functions serve`). However, since production primarily uses
-Cloudflare Workers, you can now run tests directly against local Cloudflare
-Workers to ensure compatibility.
+Every endpoint is a Cloudflare Worker, in production and locally (wrangler).
+All integration tests call the local workers. The local stack
+(`bun run db:up -- --auth`) provides the database (Postgres 18 with pg_cron, like
+production) and auth (our GoTrue behind `<SUPABASE_URL>/auth/v1`); the workers'
+S3 calls go to a local S3 front over their R2 bucket. pgmq queues run on the API
+worker's Queue Durable Objects, and the API worker takes the `plugin_state_sync`
+and `updates_cache_purge` wakeups itself, so no Supabase Edge Function runs
+locally.
 
 ## Architecture
 
@@ -26,21 +29,16 @@ The application has three Cloudflare Workers:
 3. **Files Worker** (port 8789): Handles file operations
    - File upload and download
 
+4. **Local S3 front** (port 8790, local only): S3 API over the files worker's
+   R2 bucket (`scripts/local-s3-r2.ts`). The workers' `S3_*` settings point at
+   it, so presigned uploads and downloads use the same bucket, like R2 in prod.
+
 ## Prerequisites
 
-1. Supabase must be running: `supabase start`
-2. Database must be seeded: `supabase db reset`
+1. The local stack must be running: `bun run db:up -- --auth` (Postgres 18 and our GoTrue)
+2. Database must be provisioned and seeded: `bun run db:provision`
 3. Environment variables must be configured in `cloudflare_workers/.env.local`
-   Note: `./scripts/start-cloudflare-workers.sh` overrides the Supabase keys at runtime using `supabase status` to match your local instance, and also sets Cloudflare-local defaults like `CLOUDFLARE_FUNCTION_URL`.
-## Testing Modes
-
-The workers support two testing modes:
-
-### PostgreSQL
-
-- Tests the traditional PostgreSQL code path
-- Simpler and faster for basic testing
-
+   Note: `./scripts/start-cloudflare-workers.sh` takes the stack URLs and keys from `bun run db:env` to match your local instance, and also sets Cloudflare-local defaults like `CLOUDFLARE_FUNCTION_URL`. Values already exported in your shell (`SUPABASE_URL`, `SUPABASE_DB_URL`, the keys) win over `db:env`; unset stale ones, or run the tests through `bun run db:with-env -- <command>` so the Workers and the tests use the same stack.
 ## Running Tests
 
 ### Option 1: Manual Setup (Recommended for Development)
@@ -54,7 +52,7 @@ The workers support two testing modes:
    This will start all three workers in the background. Press Ctrl+C to stop
    them.
 
-   `wrangler dev` refuses a `compatibility_date` that is still in the future, so this script runs Wrangler with `--compatibility-date` set to today in UTC (override with `WRANGLER_DEV_COMPATIBILITY_DATE`). Deployed Workers still use the date in each `wrangler.jsonc`.
+   `wrangler dev` refuses a `compatibility_date` that is still in the future, so this script runs Wrangler with `--compatibility-date` set to today in UTC (override with `WRANGLER_DEV_COMPATIBILITY_DATE`). Deployed Workers still use the date in each `cloudflare.config.ts`.
 
 2. In another terminal, run the tests:
    ```bash
@@ -88,10 +86,9 @@ kill $WORKERS_PID
 
 ## Environment Variables
 
-The Cloudflare Worker tests use the following environment variables (set
-automatically by `vitest.config.cloudflare.ts`):
+The tests use the following environment variables (set automatically by every
+`vitest.config*.ts` from `CLOUDFLARE_WORKER_PORT_OFFSET`):
 
-- `USE_CLOUDFLARE_WORKERS=true` - Enables Cloudflare Worker mode
 - `CLOUDFLARE_API_URL=http://127.0.0.1:8787` - API Worker URL
 - `CLOUDFLARE_PLUGIN_URL=http://127.0.0.1:8788` - Plugin Worker URL
 - `CLOUDFLARE_FILES_URL=http://127.0.0.1:8789` - Files Worker URL
@@ -108,15 +105,16 @@ correct worker:
 This is done via the `getEndpointUrl()` helper function which determines the
 correct worker based on the endpoint path.
 
-## Differences from Supabase Edge Functions
+## `/functions/v1` paths
 
-1. **Port Configuration**: Cloudflare Workers run on different ports (8787,
-   8788, 8789)
-2. **Environment Loading**: Uses `cloudflare_workers/.env.local` instead of
-   Supabase secrets
-3. **Runtime**: Uses Cloudflare Workers runtime instead of Deno
-4. **Worker Separation**: API and Plugin endpoints are handled by separate
-   workers
+`QueueDispatcher` sends pgmq wakeups to the queue's Durable Object through
+`QUEUE_CONSUMER`. With `QUEUE_DO_ROUTING=on`, it sends `updates_cache_purge`
+and `plugin_state_sync` wakeups to the API Worker through `API_SELF`.
+
+In production, the
+`legacy_cli_manifest_warning` snippet forwards any external
+`sb.capgo.app/functions/v1/*` request to the matching Cloudflare Worker. The
+workers themselves do not mount `/functions/v1` prefixes.
 
 ## Troubleshooting
 
@@ -134,7 +132,7 @@ pkill -f "wrangler dev"
 
 ### Tests timeout
 
-- Ensure Supabase is running: `supabase status`
+- Ensure the local stack is running: `docker ps` shows `capgo-db-…-db-1`, `-auth-1` and `-gateway-1`
 - Check workers are responding:
   ```bash
   curl http://127.0.0.1:8787/ok
@@ -144,15 +142,15 @@ pkill -f "wrangler dev"
 ### Database connection issues
 
 - Verify `internal/cloudflare/.env.local` has correct database credentials
-- Reset database: `supabase db reset`
+- Reset database: `bun run reset`
 
 ## CI/CD Integration
 
 To run Cloudflare Worker tests in CI:
 
 ```yaml
-- name: Start Supabase
-  run: supabase start
+- name: Start the local stack
+  run: bun run db:up -- --auth && bun run db:provision
 
 - name: Start Cloudflare Workers
   run: ./scripts/start-cloudflare-workers.sh &

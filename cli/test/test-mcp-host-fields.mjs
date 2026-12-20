@@ -21,4 +21,5 @@ for (const [name, schema] of Object.entries(schemas)) {
 assert.ok(checked.includes('mcpUpdateAppInputSchema'), 'update app schema is checked')
 assert.ok(checked.includes('mcpUpdateOrganizationInputSchema'), 'update organization schema is checked')
 assert.ok(checked.includes('mcpObserveInputSchema'), 'observe schema is checked')
+assert.ok(checked.includes('mcpMigrateAppflowInputSchema'), 'migrate appflow schema is checked')
 console.log(`MCP input schemas drop host fields (${checked.length} schemas checked)`)
