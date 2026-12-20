@@ -361,11 +361,9 @@ SELECT
         'public',
         'org_users',
         ARRAY[
-            'Allow org admin to update',
+            'Allow member and owner to select',
             'Allow to self delete',
-            'Allow org admin to insert',
-            'Prevent non 2FA access',
-            'Allow member and owner to select'
+            'Prevent non 2FA access'
         ],
         'org_users should have correct policies'
     );
