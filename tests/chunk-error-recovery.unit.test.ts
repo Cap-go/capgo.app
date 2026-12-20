@@ -24,7 +24,12 @@ function setup({
   now = 1_000_000,
   mounted = true,
   storage = memoryStorage(),
-  locationHref = () => 'https://console.capgo.app/dashboard',
+  locationHref = (): string => 'https://console.capgo.app/dashboard',
+}: {
+  now?: number
+  mounted?: boolean
+  storage?: ReturnType<typeof memoryStorage>
+  locationHref?: () => string
 } = {}) {
   const deps = {
     storage: () => storage,
