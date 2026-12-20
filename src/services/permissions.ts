@@ -86,8 +86,11 @@ export interface PermissionScope {
 export type PermissionCheckMode = 'all' | 'any'
 
 export interface CheckPermissionsOptions {
+  throwOnError?: boolean
   mode?: PermissionCheckMode
 }
+
+export type PermissionCheckStatus = 'allowed' | 'denied' | 'error'
 
 /**
  * Maximum number of checks sent in one rbac_check_permissions call. The SQL
@@ -110,14 +113,14 @@ interface AtomicCheck {
 }
 
 interface CacheEntry {
-  promise: Promise<boolean>
+  promise: Promise<boolean | null>
   expiresAt: number
 }
 
 interface PendingCheck {
   check: AtomicCheck
-  promise: Promise<boolean>
-  resolve: (allowed: boolean) => void
+  promise: Promise<boolean | null>
+  resolve: (allowed: boolean | null) => void
 }
 
 const permissionCache = new Map<string, CacheEntry>()
@@ -179,7 +182,7 @@ async function runSinglePermissionCheck({ permission, scope, userId }: AtomicChe
       console.error('[checkPermissions] single RPC error:', error)
       return null
     }
-    return data === true
+    return typeof data === 'boolean' ? data : null
   }
   catch (err) {
     console.error('[checkPermissions] single RPC exception:', err)
@@ -204,10 +207,10 @@ async function runPermissionChecks(checks: PendingCheck[]): Promise<Array<boolea
     if (error)
       throw error
 
-    const allowedByIdx = new Map<number, boolean>()
+    const allowedByIdx = new Map<number, boolean | null>()
     for (const row of (data ?? []) as Array<{ idx: number, allowed: boolean | null }>)
-      allowedByIdx.set(Number(row.idx), row.allowed === true)
-    return checks.map((_check, idx) => allowedByIdx.get(idx) ?? false)
+      allowedByIdx.set(Number(row.idx), typeof row.allowed === 'boolean' ? row.allowed : null)
+    return checks.map((_check, idx) => allowedByIdx.get(idx) ?? null)
   }
   catch (err) {
     console.error('[checkPermissions] batch RPC error, falling back to single checks:', err)
@@ -226,18 +229,24 @@ async function flushPendingChecks() {
       const results = await runPermissionChecks(chunk.map(([, pending]) => pending))
       chunk.forEach(([key, pending], idx) => {
         const allowed = results[idx]
-        // Errors deny, as in the single-check path, and are not cached.
-        if (allowed === null)
-          permissionCache.delete(key)
+        // Errors stay unresolved as null and are not cached so callers can distinguish
+        // transient failures from confirmed denials and retry later.
+        if (allowed === null) {
+          if (permissionCache.get(key)?.promise === pending.promise)
+            permissionCache.delete(key)
+          pending.resolve(null)
+          return
+        }
         pending.resolve(allowed === true)
       })
     }
     catch (err) {
       console.error('[checkPermissions] unexpected error:', err)
-      // Errors deny, as in the single-check path, and are not cached.
+      // Errors stay unresolved as null and are not cached.
       for (const [key, pending] of chunk) {
-        permissionCache.delete(key)
-        pending.resolve(false)
+        if (permissionCache.get(key)?.promise === pending.promise)
+          permissionCache.delete(key)
+        pending.resolve(null)
       }
     }
   }
@@ -247,7 +256,7 @@ async function flushPendingChecks() {
  * Queue one check. Every check queued in the same task goes out in a single
  * rbac_check_permissions RPC; repeated checks are served from the cache.
  */
-function enqueueCheck(check: AtomicCheck): Promise<boolean> {
+function enqueueCheck(check: AtomicCheck): Promise<boolean | null> {
   const key = atomicCheckKey(check)
   const now = Date.now()
   const cached = permissionCache.get(key)
@@ -260,8 +269,8 @@ function enqueueCheck(check: AtomicCheck): Promise<boolean> {
   if (queued)
     return queued.promise
 
-  let resolve!: (allowed: boolean) => void
-  const promise = new Promise<boolean>((res) => {
+  let resolve!: (allowed: boolean | null) => void
+  const promise = new Promise<boolean | null>((res) => {
     resolve = res
   })
   pendingChecks.set(key, { check, promise, resolve })
@@ -289,10 +298,25 @@ export interface PermissionCheckRequest {
   mode?: PermissionCheckMode
 }
 
-function combine(results: boolean[], mode: PermissionCheckMode) {
+function combine(results: Array<boolean | null>, mode: PermissionCheckMode) {
   if (results.length === 0)
     return false
-  return mode === 'any' ? results.some(Boolean) : results.every(Boolean)
+  return mode === 'any'
+    ? results.includes(true)
+    : results.every(result => result === true)
+}
+
+function combineWithStatus(results: Array<boolean | null>, mode: PermissionCheckMode): PermissionCheckStatus {
+  if (results.length === 0)
+    return 'denied'
+  if (mode === 'any') {
+    if (results.includes(true))
+      return 'allowed'
+    return results.includes(null) ? 'error' : 'denied'
+  }
+  if (results.includes(false))
+    return 'denied'
+  return results.every(result => result === true) ? 'allowed' : 'error'
 }
 
 /**
@@ -367,8 +391,37 @@ export async function checkPermissions(
   scope: PermissionScope,
   options: CheckPermissionsOptions = {},
 ): Promise<boolean> {
-  const [allowed] = await checkPermissionsBatch([{ permissions, scope, mode: options.mode }])
-  return allowed ?? false
+  if (!currentUserId()) {
+    if (options.throwOnError)
+      throw new Error('Permission check requires a signed-in user')
+    return false
+  }
+  const perms = Array.isArray(permissions) ? permissions : [permissions]
+  const results = await Promise.all(perms.map(permission => enqueueCheck({ permission, scope })))
+  if (options.throwOnError && results.includes(null))
+    throw new Error('Permission lookup failed')
+  return combine(results, options.mode ?? 'all')
+}
+
+/**
+ * Check permission availability while distinguishing a confirmed denial from a
+ * transient RPC/infra failure so callers can offer an explicit retry.
+ */
+export async function checkPermissionsWithStatus(
+  permissions: Permission | Permission[],
+  scope: PermissionScope,
+  options: CheckPermissionsOptions = {},
+): Promise<PermissionCheckStatus> {
+  const perms = Array.isArray(permissions) ? permissions : [permissions]
+  if (perms.length === 0)
+    return 'denied'
+  if (!currentUserId()) {
+    console.warn('[checkPermissionsWithStatus] No user ID found')
+    return 'denied'
+  }
+
+  const results = await Promise.all(perms.map(permission => enqueueCheck({ permission, scope })))
+  return combineWithStatus(results, options.mode ?? 'all')
 }
 
 /**

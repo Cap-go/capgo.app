@@ -3,14 +3,16 @@
 import type { App } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, onMounted, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from '../messages/en.json'
+import DataTable from '../src/components/DataTable.vue'
 import ChannelTable from '../src/components/tables/ChannelTable.vue'
 import { useDialogV2Store } from '../src/stores/dialogv2'
 
 const state = vi.hoisted(() => ({
   rows: [] as any[],
+  ranges: [] as number[],
   failed: false,
   canCreate: true,
   createPermissions: {} as Record<string, Promise<boolean>>,
@@ -54,12 +56,13 @@ vi.mock('~/services/console', () => ({
     from(table: string) {
       let appId = ''
       let search = ''
+      let start = 0
       let insert: any[] | undefined
       const query: any = {
         select: () => query,
         eq: (column: string, value: string) => { if (column === 'app_id') appId = value; return query },
         order: () => query,
-        range: () => query,
+        range: (from: number) => { state.ranges.push(from); start = from; return query },
         like: (_column: string, value: string) => { search = value.slice(1, -1); return query },
         insert: (rows: any[]) => { insert = rows; return query },
         maybeSingle: async () => ({ data: { default_upload_channel: null } }),
@@ -72,7 +75,7 @@ vi.mock('~/services/console', () => ({
           }
           const rows = state.rows.filter(row => !search || row.name.includes(search))
           return Promise.resolve(table === 'channels'
-            ? { data: state.failed ? null : rows, count: state.failed ? null : rows.length }
+            ? { data: state.failed ? null : rows.slice(start, start + 10), count: state.failed ? null : rows.length }
             : { data: [] }).then(resolve, reject)
         },
       }
@@ -92,7 +95,7 @@ async function settle() {
     await nextTick()
 }
 
-async function mountTable(appId = 'com.example.channels') {
+async function mountTable(appId = 'com.example.channels', realTable = false) {
   container = document.createElement('div')
   document.body.appendChild(container)
   const target = document.createElement('div')
@@ -103,12 +106,11 @@ async function mountTable(appId = 'com.example.channels') {
   app = createApp({ setup: () => () => h(ChannelTable, { appId: currentAppId.value }) })
   app.use(pinia)
   app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }))
-  app.component('DataTable', defineComponent({
+  app.component('DataTable', realTable ? DataTable : defineComponent({
     props: ['isLoading', 'elementList', 'showAdd'],
-    emits: ['reload', 'update:search', 'add'],
+    emits: ['update:search', 'add'],
     setup(props, { emit }) {
       tableEmit = emit
-      onMounted(() => emit('reload'))
       return () => h('div', { 'data-test': 'channel-table', 'data-loading': props.isLoading, 'data-show-add': props.showAdd }, props.elementList.map((row: any) => row.name).join(', '))
     },
   }))
@@ -119,6 +121,7 @@ async function mountTable(appId = 'com.example.channels') {
 
 beforeEach(() => {
   state.rows = []
+  state.ranges = []
   state.inserts = []
   state.failed = false
   state.canCreate = true
@@ -129,10 +132,52 @@ beforeEach(() => {
 })
 afterEach(() => {
   app?.unmount()
+  window.history.replaceState({}, '', '/')
+  vi.useRealTimers()
   document.body.innerHTML = ''
 })
 
 describe('Channels page empty state', () => {
+  it('restores URL controls immediately and reads once per page, sort, reload and debounced search', async () => {
+    vi.useFakeTimers()
+    window.history.replaceState({}, '', '/?page=2&search=beta&sort_name=asc')
+    state.rows = [{ id: 20, name: 'production' }, ...Array.from({ length: 11 }, (_, i) => ({ id: i + 1, name: `beta-${i}` }))]
+    await mountTable(undefined, true)
+    expect(container.textContent).toContain('beta-10')
+    expect(container.textContent).not.toContain('beta-9')
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(state.ranges).toEqual([10])
+    const button = (label: string) => Array.from(container.querySelectorAll('button')).find(b => b.textContent.trim() === label)!
+    button('Previous').click()
+    await settle()
+    expect(container.textContent).toContain('beta-9')
+    container.querySelector<HTMLElement>('thead th')!.click()
+    await settle()
+    button('Next').click()
+    await settle()
+    button('Reload').click()
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(state.ranges).toEqual([10, 0, 0, 10, 0])
+    const input = container.querySelector<HTMLInputElement>('input')!
+    input.value = 'prod'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(state.ranges).toHaveLength(5)
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(state.ranges).toHaveLength(6)
+    expect(container.textContent).toContain('production')
+  })
+
+  it('only requests the corrected page once for an out-of-range URL', async () => {
+    vi.useFakeTimers()
+    window.history.replaceState({}, '', '/?page=3')
+    state.rows = [{ id: 1, name: 'production' }]
+    await mountTable(undefined, true)
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(state.ranges).toEqual([20, 0])
+    expect(container.textContent).toContain('production')
+  })
+
   it('shows the introduction after an empty read without automatically opening creation or writing data', async () => {
     await mountTable()
     expect(container.querySelector('[data-test="channel-introduction"]')).not.toBeNull()
@@ -161,7 +206,6 @@ describe('Channels page empty state', () => {
     await mountTable()
     tableEmit('update:search', 'missing')
     await nextTick()
-    tableEmit('reload')
     await settle()
     expect(container.querySelector('[data-test="channel-introduction"]')).toBeNull()
     expect(dialog.showDialog).toBe(false)
@@ -180,12 +224,10 @@ describe('Channels page empty state', () => {
     await mountTable()
     tableEmit('update:search', 'missing')
     await nextTick()
-    tableEmit('reload')
     await settle()
     tableEmit('update:search', '')
     await settle()
     expect(container.querySelector('[data-test="channel-introduction"]')).toBeNull()
-    tableEmit('reload')
     await settle()
     expect(container.textContent).toContain('production')
   })

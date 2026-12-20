@@ -39,12 +39,7 @@ async function checkSavedSettings(generation: number, attempt = 0) {
   const appId = props.appId
   const savedKey = policyKey(props.savedRegions, props.savedMode)
   const controller = new AbortController()
-  const cancelled = Promise.withResolvers<never>()
-  const cancel = () => {
-    controller.abort()
-    cancelled.reject(new Error('Status check cancelled'))
-  }
-  cancelRequest = cancel
+  let cancel: (() => void) | undefined
   let timeout: ReturnType<typeof setTimeout> | undefined
   let retry = false
   try {
@@ -56,12 +51,16 @@ async function checkSavedSettings(generation: number, attempt = 0) {
         return statusResponse.parse(await response.json())
       }),
       new Promise<never>((_, reject) => {
+        cancel = () => {
+          controller.abort()
+          reject(new Error('Status check cancelled'))
+        }
+        cancelRequest = cancel
         timeout = setTimeout(() => {
           controller.abort()
           reject(new Error('Status check timed out'))
         }, 10000)
       }),
-      cancelled.promise,
     ])
     if (generation !== checkGeneration)
       return

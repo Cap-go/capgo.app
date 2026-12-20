@@ -13,15 +13,14 @@ import { bootstrapAndMigrate, psqlFailure } from './local-db'
  *
  * It runs twice around GoTrue, which creates its own tables in between:
  *
- *   selfhost-setup.ts setup-db   bootstrap and the migrations up to the one that creates the
- *                                role gotrue_cf and the schema auth_cf, then sets that role's
- *                                password from GOTRUE_DB_PASSWORD (on every run: changing the
- *                                variable rotates the password)
+ *   selfhost-setup.ts setup-db   bootstrap only (it creates the role gotrue_cf and the schema
+ *                                auth_cf), then sets that role's password from
+ *                                GOTRUE_DB_PASSWORD (on every run: changing the variable
+ *                                rotates the password)
  *   (GoTrue starts as gotrue_cf with DB_NAMESPACE=auth_cf and creates its tables)
- *   selfhost-setup.ts            every other migration, including the auth_cf cutover, which
- *                                then finds GoTrue's tables; then the data a new install
- *                                needs and no migration creates (INIT_SQL below, and
- *                                supabase/reference/rbac.sql)
+ *   selfhost-setup.ts            the migrations, which then find GoTrue's tables in auth_cf;
+ *                                then the data a new install needs and no migration creates
+ *                                (INIT_SQL below, and supabase/reference/rbac.sql)
  *
  * Both are safe to run again: a later run applies only migrations added since.
  *
@@ -39,9 +38,6 @@ import { bootstrapAndMigrate, psqlFailure } from './local-db'
 
 export type SetupUrls = Record<DbUser, string>
 export type SetupPhase = 'setup-db' | 'migrate'
-
-/** Creates the role gotrue_cf and the schema auth_cf: the last migration GoTrue needs to start. */
-export const GOTRUE_ROLE_MIGRATION = '20261110143436'
 
 const URL_HINT = 'postgresql://<user>:<password>@<host>:<port>/<database>'
 const SCRAM_ITERATIONS = 4096
@@ -170,8 +166,11 @@ function main(): number {
       checkInitEnv(process.env)
     const run = urlRunner(urls)
     const supabaseDir = fileURLToPath(new URL('../supabase', import.meta.url))
-    const { applied, total } = bootstrapAndMigrate(run, supabaseDir, phase === 'setup-db' ? GOTRUE_ROLE_MIGRATION : undefined)
-    console.log(`Migrations: ${applied} applied, ${total - applied} already there.`)
+    const { applied, total, history } = bootstrapAndMigrate(run, supabaseDir, phase !== 'setup-db')
+    if (phase === 'setup-db')
+      console.log(`Migrations: 0 applied, ${history.applied.size} already there (the others run once GoTrue has created its tables).`)
+    else
+      console.log(`Migrations: ${applied} applied, ${total - applied} already there.`)
     if (passwordSql !== null) {
       try {
         run('postgres', passwordSql, 'gotrue_cf password', [])

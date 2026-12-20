@@ -46,6 +46,7 @@ Standalone: `build prescan` accepts `--skip` / `--warn`. Full catalog: `webdocs/
   - Uses Ink (React for terminal) for the interactive UI, alongside the main `init` onboarding flow.
   - Requires running inside a Capacitor project directory with an `ios/` folder.
   - The user creates ONE App Store Connect API key (.p8 file), then the CLI handles everything else.
+  - If an App Store Connect API key (`APPLE_KEY_ID`, `APPLE_ISSUER_ID`, `APPLE_KEY_CONTENT`) is already stored encrypted on Capgo (for example saved via the Capgo console or `build credentials push`), `build init --platform ios` detects it before prompting for a local `.p8` file, verifies that an App Store Connect app matches the project's Release bundle ID via `GET /build/ios/apps` (for `app_store` distribution), and offers to create or reuse the Apple Distribution certificate and provisioning profile(s) for all signable targets server-side via `POST /build/ios/signing` (no local `.p8` file needed; secrets stay on Capgo), then runs the optional first cloud build with `--use-stored-credentials`. If complete iOS signing credentials are already stored on Capgo without an App Store Connect API key (or for stored `ad_hoc` credentials), `build init --platform ios` offers to reuse them directly and proceed to `ask-build` with `--use-stored-credentials` without calling App Store Connect or creating signing assets server-side. Users can still choose local setup instead.
   - On macOS, offers a native file picker dialog for .p8 selection.
   - Auto-detects Key ID from .p8 filename (e.g. `AuthKey_XXXX.p8`).
   - For apps assigned only the supported Builder checklist, the saved platform is used when `--platform` is omitted; an explicit platform takes precedence. Generic `init` also hands these apps to this wizard. `app todo` shows both platforms independently, including backend-reported build failures. Finishing credential setup or requesting a build does not complete the checklist; Capgo must report a successful cloud build. Generic `init` behavior for OTA-only and dual-assigned apps is unchanged. To inspect dual-assigned progress, `app todo` has interactive OTA/Builder tabs; scripts and AI agents must pass `--list builder` or `--list ota`. An explicit selector prints one list and exits.
@@ -104,6 +105,8 @@ interface BuildLogger {
 
 - Example: `npx @capgo/cli@latest build needed com.example.app --channel production --verbose`
 - Prints `yes` or `no` and exits with code `1` only when local native dependency metadata requires a new native build.
+- Each bundle records a fingerprint of the native files of each plugin. A new plugin version with the same fingerprint as the channel's current bundle prints `no`.
+- Versions and checksums are compared instead when either side has no fingerprint: bundles uploaded by an older CLI, Cordova plugins, and plugins with a `capacitor:*` hook or native code mixed with web code. The first check after a CLI upgrade can therefore still print `yes`.
 - If `--channel` is omitted, it uses `plugins.CapacitorUpdater.defaultChannel` from local config, then the public default channel in Capgo Cloud.
 - Key options:
   - `-c, --channel <channel>`
@@ -413,6 +416,22 @@ npx @capgo/cli@latest build credentials export ANDROID_KEYSTORE_FILE \
   - `--appId <appId>`
   - `--platform <platform>`: only `ios`
   - `--local`
+
+### `build credentials remote-setup [appId]`
+
+- Sets up signing credentials on Capgo without requiring local key files (requires app admin rights / `app.update_settings`).
+- For iOS, uses the App Store Connect API key already stored encrypted on Capgo (`APPLE_KEY_ID`, `APPLE_ISSUER_ID`, `APPLE_KEY_CONTENT`) to create (or reuse) the Apple Distribution certificate and provisioning profile server-side via `POST /build/ios/signing`.
+- For Android, generates a signing keystore on Capgo via `POST /build/android/signing` if none is stored.
+- Examples:
+  - `npx @capgo/cli@latest build credentials remote-setup --platform ios`
+  - `npx @capgo/cli@latest build credentials remote-setup com.example.app --platform ios --distribution app_store`
+  - `npx @capgo/cli@latest build credentials remote-setup com.example.app --platform android`
+- Options:
+  - `--platform <platform>`: `ios` or `android` (required)
+  - `--distribution <mode>`: iOS distribution mode (`app_store` default, or `ad_hoc`)
+  - `--bundle-id <bundleId>`: iOS bundle identifier to sign (auto-detected from the Xcode project if omitted)
+  - `-a, --apikey <apikey>`
+  - `--api-host <apiHost>`
 
 ## Cloud simulator
 

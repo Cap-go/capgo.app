@@ -18,20 +18,27 @@
 //
 // Token: CF_CACHE_PURGE_TOKEN, else the existing CF_ANALYTICS_TOKEN once it is
 // granted Zone Read + Cache Purge. Zones are the plugin worker's own zones,
-// derived from cloudflare_workers/plugin/wrangler.jsonc (CF_CACHE_PURGE_ZONE_IDS
+// derived from cloudflare_workers/plugin/cloudflare.config.ts (CF_CACHE_PURGE_ZONE_IDS
 // only overrides that). A runtime without any token forwards the wake to the
 // Cloudflare API worker at CLOUDFLARE_FUNCTION_URL.
 
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
-import { FILES_ROUTE_ZONE_NAMES, PLUGIN_ROUTE_HOSTS, PLUGIN_ROUTE_ZONE_NAMES } from '../plugin_runtime/utils/pluginRouteHosts.generated.ts'
+import { getPurgeToken, resolvePurgeZoneIds } from '../utils/cloudflare_purge_zones.ts'
 import { updatesCacheTagForScope } from '../plugin_runtime/utils/updatesCacheTag.ts'
 import { BRES, middlewareAPISecret, quickError } from '../utils/hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { PREWARM_AFTER_PURGE_DELAY_MS, pluginStatePrewarmTargets, schedulePluginStatePrewarm } from '../utils/pluginStatePrewarm.ts'
 import { backgroundTask, getEnv, isValidAppId } from '../utils/utils.ts'
+import {
+  ackUpdatesCachePurge,
+  claimUpdatesCachePurge,
+  notifyUpdatesEdgeCachePurge,
+} from './queries.generated.ts'
+
+export { getPurgeToken, isPluginZone, parseCsv, resetPurgeZoneCache, resolvePurgeZoneIds } from '../utils/cloudflare_purge_zones.ts'
 
 /** Cloudflare purge API accepts at most 100 tags per call on every plan. */
 const PURGE_TAGS_PER_CALL = 100
@@ -44,93 +51,13 @@ const ZONE_DISCOVERY_RETRY_SECONDS = 30
 /** Stay well inside the 30s waitUntil budget; the cron tick picks up the rest. */
 const DRAIN_BUDGET_MS = 20_000
 const MAX_THROTTLE_WAIT_MS = 1500
-const ZONE_LIST_TTL_MS = 60 * 60 * 1000
 const FORWARDED_HEADER = 'x-capgo-purge-forwarded'
-
-/** Dedicated purge token, else the account's existing Cloudflare API token. */
-export function getPurgeToken(c: Context) {
-  return getEnv(c, 'CF_CACHE_PURGE_TOKEN') || getEnv(c, 'CF_ANALYTICS_TOKEN')
-}
-
-let zoneListCache: { token: string, zoneIds: string[], expiresAt: number } | null = null
-
-/**
- * True when a Cloudflare zone can hold plugin cache entries: it is named by a
- * plugin route, one of the plugin worker's hostnames sits in it, or the files
- * worker is routed on it (it caches serving policies under the same tags).
- */
-export function isPluginZone(zoneName: string, hosts: readonly string[] = PLUGIN_ROUTE_HOSTS, zoneNames: readonly string[] = PLUGIN_ROUTE_ZONE_NAMES, filesZoneNames: readonly string[] = FILES_ROUTE_ZONE_NAMES) {
-  const name = zoneName.toLowerCase()
-  return zoneNames.includes(name) || filesZoneNames.includes(name) || hosts.some(host => host === name || host.endsWith(`.${name}`))
-}
-
-/** Pages through the account zones the token can read and keeps the plugin's zones. */
-async function fetchPluginZoneIds(token: string): Promise<string[]> {
-  const zoneIds: string[] = []
-  for (let page = 1, totalPages = 1; page <= Math.min(totalPages, 20); page++) {
-    const response = await fetch(`https://api.cloudflare.com/client/v4/zones?status=active&per_page=50&page=${page}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(PURGE_TIMEOUT_MS),
-    })
-    if (!response.ok)
-      throw new Error(`zone list HTTP ${response.status}`)
-    const body = await response.json() as { result?: { id?: string, name?: string }[], result_info?: { total_pages?: number } }
-    totalPages = body.result_info?.total_pages ?? 1
-    zoneIds.push(...(body.result ?? []).filter(zone => zone.id && zone.name && isPluginZone(zone.name)).map(zone => zone.id as string))
-  }
-  return zoneIds
-}
-
-let zoneListInflight: { token: string, promise: Promise<string[]> } | null = null
-
-/**
- * Zone ids to purge: the explicit override, else the zones of the account
- * the plugin worker is routed on (from cloudflare_workers/plugin/wrangler.jsonc),
- * looked up once per hour. Concurrent callers share one lookup. A token scoped
- * to all zones purges only those.
- */
-export async function resolvePurgeZoneIds(c: Context, token: string): Promise<string[]> {
-  const override = parseCsv(getEnv(c, 'CF_CACHE_PURGE_ZONE_IDS'))
-  if (override.length > 0)
-    return override
-  if (zoneListCache?.token === token && zoneListCache.expiresAt > Date.now())
-    return zoneListCache.zoneIds
-  if (zoneListInflight?.token !== token)
-    zoneListInflight = { token, promise: fetchPluginZoneIds(token) }
-  const inflight = zoneListInflight
-
-  try {
-    const zoneIds = await inflight.promise
-    zoneListCache = { token, zoneIds, expiresAt: Date.now() + ZONE_LIST_TTL_MS }
-    if (zoneIds.length === 0)
-      cloudlog({ requestId: c.get('requestId'), message: 'updates cache purge found no plugin zone for the token' })
-    return zoneIds
-  }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'updates cache purge zone discovery failed', error: serializeError(error) })
-    return zoneListCache?.token === token ? zoneListCache.zoneIds : []
-  }
-  finally {
-    if (zoneListInflight === inflight)
-      zoneListInflight = null
-  }
-}
-
-/** Test hook. */
-export function resetPurgeZoneCache() {
-  zoneListCache = null
-  zoneListInflight = null
-}
 
 export function chunk<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = []
   for (let i = 0; i < items.length; i += size)
     chunks.push(items.slice(i, i + size))
   return chunks
-}
-
-export function parseCsv(raw: string): string[] {
-  return raw.split(',').map(value => value.trim()).filter(Boolean)
 }
 
 export interface PurgeResult {
@@ -302,11 +229,6 @@ export async function drainUpdatesCachePurge(
   return { purgedApps, purgedAppIds }
 }
 
-const PURGE_RPC_SQL = {
-  claim_updates_cache_purge: 'SELECT public.claim_updates_cache_purge(p_limit => $1::integer) AS result',
-  ack_updates_cache_purge: 'SELECT public.ack_updates_cache_purge(p_lease_token => $1::uuid, p_success => $2::boolean, p_retry_after_seconds => $3::integer) AS result',
-} as const
-
 /** Records a pending app-scope purge and wakes the shared drain (service_role SQL). */
 export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, scope: 'app' | 'versions' | 'plugin_state' | 'plugin_state_snippet' | 'files' = 'app') {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
@@ -314,10 +236,10 @@ export async function enqueueUpdatesEdgeCachePurge(c: Context, appId: string, sc
     pg = await getPgClient(c)
     const client = pg
     // Writes a pending purge: a cached bare SELECT would silently drop it.
-    await withPgTransaction(client, tx => tx.query(
-      'SELECT public.notify_updates_edge_cache_purge($1::text[], $2::text)',
-      [[appId], scope],
-    ))
+    await withPgTransaction(client, tx => notifyUpdatesEdgeCachePurge.run(tx, {
+      appIds: [appId],
+      scope,
+    }))
     return true
   }
   catch (error) {
@@ -337,17 +259,21 @@ export async function nudgeUpdatesCachePurgeDrain(c: Context) {
     pg = await getPgClient(c)
     const client = pg
     return await drainUpdatesCachePurge(c, async (fn, args) => {
-      const values = fn === 'claim_updates_cache_purge'
-        ? [args.p_limit]
-        : [args.p_lease_token, args.p_success, args.p_retry_after_seconds]
       try {
         // Claims and acks write (leases, throttle, requeues). A bare SELECT of
         // a custom function can be answered from Hyperdrive's query cache
         // without running it: many drains then replayed one cached claim and
         // purged the same apps, and failed acks never reached the database.
         // A transaction always reaches the database.
-        const result = await withPgTransaction(client, tx => tx.query<{ result: unknown }>(PURGE_RPC_SQL[fn], values))
-        return { data: result.rows[0]?.result ?? null, error: null }
+        const row = await withPgTransaction(client, tx =>
+          fn === 'claim_updates_cache_purge'
+            ? claimUpdatesCachePurge.run(tx, { limit: Number(args.p_limit) })
+            : ackUpdatesCachePurge.run(tx, {
+                leaseToken: String(args.p_lease_token),
+                success: Boolean(args.p_success),
+                retryAfterSeconds: Number(args.p_retry_after_seconds),
+              }))
+        return { data: row.result ?? null, error: null }
       }
       catch (error) {
         return { data: null, error }

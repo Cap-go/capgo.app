@@ -52,7 +52,9 @@ describe('organization custom domain storage', () => {
     const invalid = await admin.from('org_custom_domains').insert({ org_id: orgIds[1], hostname: 'UPDATES.example.com' })
     expect(invalid.error?.code).toBe('23514')
     const deleteOrg = await admin.from('orgs').delete().eq('id', orgIds[0])
-    expect(deleteOrg.error?.code).toBe('23503')
+    // ON DELETE RESTRICT: Postgres 18 (production, local DB) reports restrict_violation (23001),
+    // 17 (the Supabase stack some local runs still use) reports foreign_key_violation (23503).
+    expect(['23001', '23503']).toContain(deleteOrg.error?.code)
   })
 
   it.concurrent.each([['anonymous', anon], ['authenticated', authenticated]] as const)('denies direct %s reads and writes', async (_role, client) => {

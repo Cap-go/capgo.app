@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { cloudlog, cloudlogErr } from './logging.ts'
 import { closeClient, getPgClient } from './pg.ts'
-import { queryJsonOne } from './pg_rls.ts'
+import { userById } from './shared_queries/lookups.ts'
 import { backgroundTask, getEnv } from './utils.ts'
 
 // Affonso affiliate signups are recorded server-side, not by Affonso's browser pixel.
@@ -44,10 +44,11 @@ export async function postBearerJson(url: string, apiKey: string, body: Record<s
   return text ? JSON.parse(text) as Record<string, any> : {}
 }
 
-async function getAffonsoUser(c: Context, userId: string) {
+async function getAffonsoUser(c: Context, userId: string): Promise<AffonsoUser | null> {
   const pg = await getPgClient(c)
   try {
-    return await queryJsonOne<AffonsoUser>(pg, 'SELECT email, first_name, last_name, created_at FROM public.users WHERE id = $1', [userId])
+    const [user] = await userById(userId).run(pg)
+    return user ?? null
   }
   finally {
     closeClient(c, pg)

@@ -79,10 +79,10 @@ describe('GoTrue GitHub OAuth deployment configuration', () => {
     }
   })
 
-  it('configures the GitHub callback URI and console /login + /login?to=** redirect allowlist in production wrangler.jsonc', () => {
-    const wranglerRaw = readFileSync(resolve(process.cwd(), 'cloudflare_workers/gotrue/wrangler.jsonc'), 'utf8')
-    expect(wranglerRaw).toContain('"GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI": "https://sb.capgo.app/auth/v1/callback"')
-    const allowListMatch = wranglerRaw.match(/"GOTRUE_URI_ALLOW_LIST":\s*"([^"]+)"/)
+  it('configures the GitHub callback URI and console /login + /login?to=** redirect allowlist in the production GoTrue config', () => {
+    const configRaw = readFileSync(resolve(process.cwd(), 'cloudflare_workers/gotrue/cloudflare.config.ts'), 'utf8')
+    expect(configRaw).toContain('GOTRUE_EXTERNAL_GITHUB_REDIRECT_URI: \'https://sb.capgo.app/auth/v1/callback\'')
+    const allowListMatch = configRaw.match(/GOTRUE_URI_ALLOW_LIST:\s*'([^']+)'/)
     expect(allowListMatch).not.toBeNull()
     const allowList = allowListMatch![1].split(',')
     expect(allowList).toEqual(expect.arrayContaining([
@@ -93,8 +93,8 @@ describe('GoTrue GitHub OAuth deployment configuration', () => {
       'https://console.capgo.com.cn/login',
       'https://console.capgo.com.cn/login?to=**',
     ]))
-    expect(wranglerRaw).not.toContain('"GOTRUE_EXTERNAL_GITHUB_SECRET"')
-    expect(wranglerRaw).not.toContain('"GOTRUE_EXTERNAL_GITHUB_CLIENT_ID"')
+    expect(configRaw).not.toContain('GOTRUE_EXTERNAL_GITHUB_SECRET:')
+    expect(configRaw).not.toContain('GOTRUE_EXTERNAL_GITHUB_CLIENT_ID:')
 
     const supabaseConfigRaw = readFileSync(resolve(process.cwd(), 'supabase/config.toml'), 'utf8')
     expect(supabaseConfigRaw).toContain('"http://localhost:5173/login"')

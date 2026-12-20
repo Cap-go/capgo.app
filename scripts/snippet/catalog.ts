@@ -5,6 +5,12 @@ export const SNIPPET_ZONE_ID = '7fe39404d772c5a0b4444f5a0475a586'
 export const MAX_SNIPPET_BYTES = 32 * 1024
 export const MAX_RULE_EXPRESSION_LENGTH = 4096
 
+export const PLUGIN_SNIPPET_EXTRA_SOURCES = [
+  'supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts',
+  'supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts',
+  'supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js',
+] as const
+
 export interface SnippetRule {
   name: string
   expression: string
@@ -16,16 +22,11 @@ export const SNIPPETS: readonly { name: string, source: string, rule?: SnippetRu
     name: 'legacy_cli_manifest_warning',
     source: 'cloudflare_workers/legacy_cli_manifest_warning/index.js',
     rule: {
-      name: 'sb.capgo.app: legacy CLI calls, PostgREST closed to the public, and Auth relayed to our GoTrue',
-      expression: [
-        // Every PostgREST call: old CLIs go to /private/legacy_cli/rest, the secret key
-        // passes, anything else gets a 403.
-        '(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/rest/v1/"))',
-        'or (http.host eq "sb.capgo.app" and (http.request.uri.path eq "/functions/v1/bundle"',
-        'or starts_with(http.request.uri.path, "/functions/v1/files/")',
-        'or starts_with(http.request.uri.path, "/functions/v1/private/")))',
-        'or (http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/auth/v1/"))',
-      ].join(' '),
+      name: 'sb.capgo.app: legacy clients to Workers, Auth relayed to our GoTrue, nothing reaches Supabase',
+      // The whole host: Edge Function and PostgREST calls of released CLIs and plugins go
+      // to the Workers, /auth/v1 to our GoTrue, and the snippet answers everything else, so
+      // no request ever reaches the old Supabase origin.
+      expression: '(http.host eq "sb.capgo.app")',
     },
   },
   { name: 'inbox_message', source: 'cloudflare_workers/inbox_message/index.js' },

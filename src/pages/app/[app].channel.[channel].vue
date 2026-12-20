@@ -9,19 +9,22 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/heroicons/clipboard-document-check'
-import IconCode from '~icons/heroicons/code-bracket'
-import IconInformation from '~icons/heroicons/information-circle'
-import IconSearch from '~icons/ic/round-search'
-import IconAlertCircle from '~icons/lucide/alert-circle'
-import IconWarning from '~icons/lucide/alert-triangle'
-import IconExternalLink from '~icons/lucide/external-link'
-import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { confirmChannelChange } from '~/composables/useChannelChangeConfirm'
 import { useChannelRecord } from '~/composables/useChannelRecord'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconWarning from '~/icons/alert-triangle.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconDown from '~/icons/chevron-down.svg?component'
+import IconCopy from '~/icons/clipboard-check.svg?component'
+import IconCode from '~/icons/code.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
+import IconInformation from '~/icons/info.svg?component'
+import IconLinkSlash from '~/icons/link-slash.svg?component'
+import IconPackage from '~/icons/package.svg?component'
+import IconSearch from '~/icons/search.svg?component'
 import { BUNDLE_PICKER_COLUMNS } from '~/services/bundleColumns'
 import { invalidateChannelImpact, warmChannelImpactCache } from '~/services/channelImpact'
 import { readChannelRollbackContext } from '~/services/channelRollback'
@@ -38,6 +41,7 @@ import { createChannelRolloutConfirmFlows, formatRolloutCacheTtlDisplay, formatR
 import { getUpdatePackageDescription as getUpdatePackageDescriptionCopy, getUpdatePackageInfoDescription as getUpdatePackageInfoDescriptionCopy, getUpdatePackageLabel as getUpdatePackageLabelCopy } from '~/utils/channelUpdatePackageCopy'
 import { confirmConsequentialChannelChange } from '~/utils/confirmConsequentialChannelChange'
 import { escapeIlike } from '~/utils/ilike'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface Channel {
   version: Database['public']['Tables']['app_versions']['Row']
@@ -1626,8 +1630,16 @@ async function copyCurlCommand() {
               {{ rolloutIsActive ? t('stable-fallback') : t('bundle-assigned-to-this-channel') }}
             </dt>
             <dd class="flex flex-wrap items-center gap-2 lg:justify-end">
+              <a
+                v-if="!isInternalVersionName(channel.version.name) && channel.version.storage_provider !== 'revert_to_builtin'"
+                :href="resolveRouterHref(router, `/app/${route.params.app}/bundle/${channel.version.id}`)"
+                class="mr-1 text-base font-bold leading-5 text-blue-600 underline underline-offset-4 dark:text-blue-500"
+                @click="handleNavigationClick($event, () => openBundle())"
+              >
+                {{ channel.version.name }}
+              </a>
               <button
-                v-if="!isInternalVersionName(channel.version.name)"
+                v-else-if="!isInternalVersionName(channel.version.name)"
                 type="button"
                 class="mr-1 text-base font-bold leading-5 text-blue-600 underline underline-offset-4 dark:text-blue-500"
                 @click="openBundle()"
@@ -2309,9 +2321,13 @@ async function copyCurlCommand() {
       :description="t('channel-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/channels`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/channels`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/channels`))"
+        >
           {{ t('back-to-channels') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
     <!-- Teleport Content for Promote To Channel Dialog -->
@@ -2419,7 +2435,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-blue-600 dark:text-blue-400">
-                  →
+                  <IconArrowRight class="size-5" />
                 </span>
               </span>
             </button>
@@ -2443,7 +2459,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-blue-600 dark:text-blue-400">
-                  📦
+                  <IconPackage class="size-5" />
                 </span>
               </span>
             </button>
@@ -2464,7 +2480,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-orange-600 dark:text-orange-400">
-                  🔓
+                  <IconLinkSlash class="size-5" />
                 </span>
               </span>
             </button>
@@ -2485,7 +2501,7 @@ async function copyCurlCommand() {
                   </span>
                 </span>
                 <span class="block text-red-600 dark:text-red-400">
-                  ⚠️
+                  <IconWarning class="size-5" />
                 </span>
               </span>
             </button>
@@ -2494,7 +2510,7 @@ async function copyCurlCommand() {
           <!-- Empty state for search -->
           <div v-if="bundleLinkSearchMode && bundleLinkVersions.length === 0" class="py-8 text-center text-gray-500 dark:text-gray-400">
             <div class="mb-2 text-4xl">
-              🔍
+              <IconSearch class="mx-auto size-9" />
             </div>
             <div class="font-medium">
               {{ t('no-versions-found') }}

@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../../utils/hono.ts'
-import type { getDrizzleClient } from '../../utils/pg.ts'
+import type { getPgExecutor } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import { quickError } from '../../utils/hono.ts'
@@ -8,6 +8,12 @@ import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { authPrincipal, queryJson, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission, checkPermissionsBatch, checkPermissionsBatchPg } from '../../utils/rbac.ts'
+import {
+  deleteOwnedApikeyById,
+  deleteOwnedApikeyByKey,
+  listApikeyBindingOrgIds,
+  listApikeyOrgRoleBindings,
+} from '../app_queries.generated.ts'
 
 type ApiKeyRow = Database['public']['Tables']['apikeys']['Row']
 type ApiKeyManagementOrgMap = Map<string, string[]>
@@ -57,19 +63,11 @@ async function loadApiKeyBindingOrgIdsForRbacIds(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const { rows } = await pgClient.query<{ principal_id: string, org_id: string }>(
-      `
-      SELECT DISTINCT principal_id::text, org_id::text
-      FROM public.role_bindings
-      WHERE principal_type = public.rbac_principal_apikey()
-        AND principal_id = ANY($1::uuid[])
-        AND org_id IS NOT NULL
-        AND (expires_at IS NULL OR expires_at > now())
-      `,
-      [uniqueRbacIds],
-    )
+    const rows = await listApikeyBindingOrgIds.run(pgClient, { rbacIds: uniqueRbacIds })
 
     for (const row of rows) {
+      if (!row.org_id)
+        continue
       const orgIds = orgIdsByRbacId.get(row.principal_id) ?? []
       orgIds.push(row.org_id)
       orgIdsByRbacId.set(row.principal_id, orgIds)
@@ -122,7 +120,8 @@ function parseOptionalAppId(value: unknown): string | null {
     return null
   if (typeof value !== 'string')
     throw quickError(400, 'invalid_bindings', 'app_id must be a string when provided')
-  return value
+  const trimmed = value.trim()
+  return trimmed || null
 }
 
 function parseOptionalChannelId(value: unknown): string | number | null {
@@ -152,16 +151,16 @@ export function sanitizeClientBindings(bindings: unknown[]): ClientBindingInput[
       throw quickError(400, 'invalid_bindings', 'Each binding must be an object')
     }
     const value = binding as Record<string, unknown>
-    const role_name = value.role_name
-    const scope_type = value.scope_type
-    const org_id = value.org_id
-    if (typeof role_name !== 'string' || !role_name) {
+    const role_name = typeof value.role_name === 'string' ? value.role_name.trim() : ''
+    const scope_type = typeof value.scope_type === 'string' ? value.scope_type.trim() : value.scope_type
+    const org_id = typeof value.org_id === 'string' ? value.org_id.trim() : ''
+    if (!role_name) {
       throw quickError(400, 'invalid_bindings', 'Each binding must have a role_name')
     }
     if (scope_type !== 'org' && scope_type !== 'app' && scope_type !== 'channel') {
       throw quickError(400, 'invalid_bindings', 'Each binding must have a valid scope_type (org, app, channel)')
     }
-    if (typeof org_id !== 'string' || !org_id) {
+    if (!org_id) {
       throw quickError(400, 'invalid_bindings', 'Each binding must have an org_id')
     }
     return {
@@ -187,15 +186,15 @@ export async function assertApiKeyManagerCanAssignBindings(
   c: Parameters<typeof checkPermission>[0],
   auth: AuthInfo,
   bindings: Array<{ role_name: string, org_id: string }>,
-  drizzle?: ReturnType<typeof getDrizzleClient>,
+  pgSession?: ReturnType<typeof getPgExecutor>,
 ) {
   // API-key managers use JWT sessions to create keys. Determine whether the
   // caller can assign sensitive roles from RBAC permissions, not auth type.
   const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
   const orgIds = [...new Set(bindings.map(binding => binding.org_id))]
   const checks = orgIds.map(orgId => ({ permission: 'org.update_user_roles' as const, scope: { orgId } }))
-  const canUpdateUserRolesByOrg = drizzle
-    ? await checkPermissionsBatchPg(c, checks, drizzle, auth.userId, apikeyString)
+  const canUpdateUserRolesByOrg = pgSession
+    ? await checkPermissionsBatchPg(c, checks, pgSession, auth.userId, apikeyString)
     : await checkPermissionsBatch(c, checks)
   for (const [orgIdx, orgId] of orgIds.entries()) {
     if (canUpdateUserRolesByOrg[orgIdx]) {
@@ -220,19 +219,8 @@ async function loadApiKeyOrgRoleBindings(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const { rows } = await pgClient.query<{ role_name: string, org_id: string }>(
-      `
-      SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id
-      FROM public.role_bindings rb
-      JOIN public.roles r ON r.id = rb.role_id
-      WHERE rb.principal_type = public.rbac_principal_apikey()
-        AND rb.principal_id = $1::uuid
-        AND rb.org_id IS NOT NULL
-        AND (rb.expires_at IS NULL OR rb.expires_at > now())
-      `,
-      [apikeyRbacId],
-    )
-    return rows
+    const rows = await listApikeyOrgRoleBindings.run(pgClient, { apikeyRbacId })
+    return rows.filter((row): row is { role_name: string, org_id: string } => row.org_id !== null)
   }
   finally {
     if (pgClient) {
@@ -357,16 +345,19 @@ export async function selectOwnedApiKeyByIdentifier<T = ApiKeyRow>(
   }
 }
 
-export async function deleteOwnedApiKeyByIdentifier(c: Context<MiddlewareKeyVariables>, auth: AuthInfo, id: string): Promise<{ error: unknown }> {
-  const filter = ownedApiKeyFilter(id)
+export async function deleteOwnedApiKeyByIdentifier(c: Context<MiddlewareKeyVariables>, auth: AuthInfo, id: string): Promise<{ deleted: boolean, error: unknown }> {
   try {
-    await withRlsContext(c, apiKeyManagerPrincipal(c, auth), client => client.query(
-      `DELETE FROM public.apikeys WHERE user_id = $1::uuid AND ${filter.column} = $2`,
-      [auth.userId, filter.value],
-    ))
-    return { error: null }
+    const deleted = await withRlsContext(c, apiKeyManagerPrincipal(c, auth), async (client) => {
+      if (isNumericApiKeyId(id)) {
+        const row = await deleteOwnedApikeyById.run(client, { userId: auth.userId, id: Number(id) })
+        return row !== null
+      }
+      const rows = await deleteOwnedApikeyByKey.run(client, { userId: auth.userId, key: id })
+      return rows.length > 0
+    })
+    return { deleted, error: null }
   }
   catch (error) {
-    return { error }
+    return { deleted: false, error }
   }
 }

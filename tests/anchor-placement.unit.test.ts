@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
 import type { App } from 'vue'
-import { afterEach, describe, expect, it } from 'vitest'
-import { createApp, defineComponent, ref } from 'vue'
-import { useAnchorPlacement } from '../src/composables/useAnchorPopover'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, ref, shallowRef } from 'vue'
+import { useAnchorPlacement, useAnchorPopover } from '../src/composables/useAnchorPopover'
 
 let mounted: App | undefined
 let host: HTMLDivElement | undefined
@@ -13,6 +13,7 @@ afterEach(() => {
   mounted = undefined
   host?.remove()
   host = undefined
+  vi.restoreAllMocks()
 })
 
 function measurePlacement(anchorTop: number, anchorBottom: number, panelHeight = 460) {
@@ -76,5 +77,59 @@ describe('useAnchorPlacement', () => {
     expect(top).toBeGreaterThanOrEqual(12)
     expect(top + maxHeight).toBeLessThanOrEqual(452)
     expect(maxHeight).toBe(440)
+  })
+})
+
+describe('useAnchorPopover', () => {
+  it('only listens while open and cleans up across immediate close, dismissal and unmount', async () => {
+    const added = vi.spyOn(window, 'addEventListener')
+    const removed = vi.spyOn(window, 'removeEventListener')
+    const events = ['scroll', 'resize', 'capgo:overlay-insets-change', 'keydown', 'click', 'pointerdown']
+    function expectListeners(count: number) {
+      for (const event of events) {
+        const adds = added.mock.calls.filter(([name]) => name === event)
+        const removes = removed.mock.calls.filter(([name]) => name === event)
+        expect(adds.length - removes.length, event).toBe(count)
+      }
+    }
+
+    const triggerRef = shallowRef<HTMLButtonElement | null>(null)
+    const popoverRef = shallowRef<HTMLElement | null>(null)
+    let panel!: ReturnType<typeof useAnchorPopover>
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    mounted = createApp(defineComponent({
+      setup() {
+        panel = useAnchorPopover({ triggerRef, popoverRef })
+        return () => [
+          h('button', { ref: triggerRef }),
+          panel.isOpen.value ? h('div', { ref: popoverRef }) : null,
+        ]
+      },
+    }))
+    mounted.mount(host)
+    expectListeners(0)
+
+    const opening = panel.openPanel()
+    panel.closePanel()
+    await opening
+    expectListeners(0)
+
+    await panel.openPanel()
+    expectListeners(1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(document.activeElement).toBe(triggerRef.value)
+    expectListeners(0)
+
+    await panel.openPanel()
+    document.body.click()
+    expect(panel.isOpen.value).toBe(false)
+    expectListeners(0)
+
+    await panel.openPanel()
+    expectListeners(1)
+    mounted.unmount()
+    mounted = undefined
+    expectListeners(0)
   })
 })

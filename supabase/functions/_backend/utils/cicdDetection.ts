@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { cloudlog } from './logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
+import { recordAppCicdDeploy } from './queries.generated.ts'
 import { backgroundTask } from './utils.ts'
 
 /** Sent by @capgo/cli when it runs in CI: the CI name (ci-info), or `ci` when unknown. */
@@ -36,11 +37,13 @@ export function recordCicdDeploy(
       try {
         // In a transaction: Hyperdrive can answer a bare SELECT of a writing
         // function from its query cache without running it.
-        const result = await withPgTransaction(pg, tx => tx.query<{ recorded: boolean }>(
-          'SELECT public.record_app_cicd_deploy($1, $2, $3::uuid, $4) AS recorded',
-          [appId, input.product, input.apikeyRbacId ?? null, provider],
-        ))
-        if (result.rows[0]?.recorded)
+        const result = await withPgTransaction(pg, tx => recordAppCicdDeploy.run(tx, {
+          appId,
+          product: input.product,
+          apikeyRbacId: input.apikeyRbacId ?? null,
+          provider: provider ?? null,
+        }))
+        if (result.recorded)
           cloudlog({ requestId: c.get('requestId'), message: 'cicd_deploy_detected', app_id: appId, product: input.product, provider })
       }
       finally {

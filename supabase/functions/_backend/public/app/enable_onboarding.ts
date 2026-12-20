@@ -1,12 +1,13 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
-import { sql } from 'drizzle-orm'
 import { lockAppOnboardingForWrite, retryAppOnboardingWrite } from '../../utils/appOnboardingWriteLock.ts'
 import { enableBuilderChecklist, enableOtaChecklist, UnsupportedOnboardingVersion } from '../../utils/enableAppOnboarding.ts'
 import { quickError } from '../../utils/hono.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { updateAppOnboardingIfChanged } from '../app_queries.generated.ts'
 
 export async function getBuilderOnboardingAccess(c: Context<MiddlewareKeyVariables>, appId: string) {
   if (!isValidAppId(appId))
@@ -26,7 +27,7 @@ export async function enableAppOnboarding(c: Context<MiddlewareKeyVariables>, ap
 
   const pool = await getPgClient(c)
   try {
-    const onboarding = await retryAppOnboardingWrite(getDrizzleClient(pool, { logger: false }), async (tx) => {
+    const onboarding = await retryAppOnboardingWrite(getPgExecutor(pool, { logger: false }), async (tx) => {
       const current = await lockAppOnboardingForWrite(tx, appId)
       if (!current)
         throw quickError(404, 'app_not_found', 'App not found')
@@ -36,10 +37,10 @@ export async function enableAppOnboarding(c: Context<MiddlewareKeyVariables>, ap
       if (!(await checkPermissionPg(c, 'app.update_settings', { appId }, tx, auth.userId, auth.apikey?.key ?? c.get('capgkey') ?? null)))
         throw quickError(403, 'cannot_access_app', 'You cannot update this app')
       const next = path === 'ota' ? enableOtaChecklist(current.onboarding) : enableBuilderChecklist(current.onboarding)
-      await tx.execute(sql`
-        UPDATE public.apps SET onboarding = ${JSON.stringify(next)}::jsonb, updated_at = now()
-        WHERE app_id = ${appId} AND onboarding IS DISTINCT FROM ${JSON.stringify(next)}::jsonb
-      `)
+      await updateAppOnboardingIfChanged.run(tx, {
+        onboarding: next as unknown as JsonInput,
+        appId,
+      })
       return next
     })
     c.header('Cache-Control', 'no-store')

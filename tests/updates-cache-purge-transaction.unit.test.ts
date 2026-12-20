@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // The purge queue RPCs write (leases, throttle, requeues, pending rows). A
 // bare SELECT of a custom function can be answered from Hyperdrive's query
@@ -6,21 +7,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => {
   const queries: { sql: string, inTransaction: boolean }[] = []
   let inTransaction = false
-  const client = {
-    query: vi.fn(async (sql: string) => {
-      queries.push({ sql, inTransaction })
-      return { rows: [{ result: { status: 'empty' } }] }
-    }),
-  }
+  const queryFn = vi.fn(async (sql: string) => {
+    queries.push({ sql, inTransaction })
+    return { rows: [{ result: { status: 'empty' } }] }
+  })
   return {
     queries,
-    client,
-    getPgClient: vi.fn(async () => client),
+    queryFn,
+    getPgClient: vi.fn(),
     closeClient: vi.fn(),
-    withPgTransaction: vi.fn(async (_pg: unknown, run: (tx: typeof client) => unknown) => {
+    withPgTransaction: vi.fn(async (pg: unknown, run: (tx: unknown) => unknown) => {
       inTransaction = true
       try {
-        return await run(client)
+        return await run(pg)
       }
       finally {
         inTransaction = false
@@ -28,6 +27,9 @@ const mocks = vi.hoisted(() => {
     }),
   }
 })
+
+const reyloClient = mockPgClient((sql) => mocks.queryFn(sql))
+mocks.getPgClient.mockImplementation(async () => reyloClient)
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.getPgClient,

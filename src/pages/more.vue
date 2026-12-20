@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import type { Tab } from '~/components/comp_def'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconChevronRight from '~icons/lucide/chevron-right'
-import IconExternal from '~icons/lucide/external-link'
-import IconLogout from '~icons/lucide/log-out'
 import PageHeader from '~/components/PageHeader.vue'
 import { useAppNavigation } from '~/composables/useAppNavigation'
 import { TABBAR_KEYS } from '~/composables/useNativeChrome'
+import IconChevronRight from '~/icons/chevron-right.svg?component'
+import IconExternal from '~/icons/external-link.svg?component'
+import IconLogout from '~/icons/log-out.svg?component'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { handleNavigationClick, isRoutePath, resolveRouterHref } from '~/utils/navigationLink'
 
 // The "More" tab of the Capacitor app: account first (the native app has no
 // profile menu), then the destinations that are not on the tabbar, then help
@@ -23,6 +25,9 @@ const dialogStore = useDialogV2Store()
 const displayStore = useDisplayStore()
 const { tabs, menuTabs, openTab, tabLabel } = useAppNavigation()
 displayStore.NavTitle = t('more-menu')
+
+const rawAppVersion = String(import.meta.env.VITE_APP_VERSION ?? '').trim()
+const appVersionLabel = rawAppVersion ? (rawAppVersion.startsWith('v') ? rawAppVersion : `v${rawAppVersion}`) : ''
 
 const tabbarKeys: readonly string[] = TABBAR_KEYS
 const unspoofTab = computed(() => tabs.value.find(tab => tab.key === '#unspoof'))
@@ -42,6 +47,10 @@ const initials = computed(() => {
 // The single Settings entry opens organization settings; here, next to the account row, name it for what it opens.
 function rowLabel(tab: Tab) {
   return tab.key === '/settings/organization' ? t('organization') : tabLabel(tab)
+}
+
+function resolveHref(to: NavigationTarget): string {
+  return resolveRouterHref(router, to)
 }
 
 async function signOut() {
@@ -99,7 +108,41 @@ async function signOut() {
         class="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:divide-white/10 dark:border-white/10 dark:bg-slate-800/60"
       >
         <li v-for="tab in section" :key="tab.key">
+          <a
+            v-if="isRoutePath(tab.key)"
+            :href="resolveHref(tab.key)"
+            :data-test="`more-item-${tab.key.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}`"
+            class="d-btn d-btn-ghost h-auto min-h-12 w-full justify-start gap-3 rounded-none border-none px-4 text-left text-sm font-normal text-slate-800 dark:text-slate-100"
+            @click="handleNavigationClick($event, () => openTab(tab))"
+          >
+            <component :is="tab.icon" class="size-5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            <span class="flex-1">{{ rowLabel(tab) }}</span>
+            <span
+              v-if="tab.key === '/changelog' && appVersionLabel"
+              data-test="more-version"
+              class="shrink-0 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400"
+            >
+              {{ appVersionLabel }}
+            </span>
+            <IconExternal v-if="tab.redirect" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <IconChevronRight v-else class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+          </a>
+          <a
+            v-else-if="tab.href"
+            :href="tab.href"
+            target="_blank"
+            rel="noopener noreferrer"
+            :data-test="`more-item-${tab.key.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}`"
+            class="d-btn d-btn-ghost h-auto min-h-12 w-full justify-start gap-3 rounded-none border-none px-4 text-left text-sm font-normal text-slate-800 dark:text-slate-100"
+            @click="handleNavigationClick($event, () => openTab(tab))"
+          >
+            <component :is="tab.icon" class="size-5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            <span class="flex-1">{{ rowLabel(tab) }}</span>
+            <IconExternal v-if="tab.redirect" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <IconChevronRight v-else class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+          </a>
           <button
+            v-else
             type="button"
             :data-test="`more-item-${tab.key.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}`"
             class="d-btn d-btn-ghost h-auto min-h-12 w-full justify-start gap-3 rounded-none border-none px-4 text-left text-sm font-normal text-slate-800 dark:text-slate-100"

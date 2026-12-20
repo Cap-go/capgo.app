@@ -5,26 +5,28 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
-import type { PgClient } from '../../../utils/pg.ts'
-import { beginWriteTransaction, checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient } from '../../../utils/pg.ts'
+import type { PgClient, PgQueryClient } from '../../../utils/pg.ts'
+import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from '../../../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
+import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
+import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
+import { userById } from '../../../utils/shared_queries/lookups.ts'
+import { lockRbacOrg } from '../../../utils/shared_queries/ops.generated.ts'
+import {
+  deleteOrgBaseMembership,
+  getMemberRemovalRanks as getMemberRemovalRanksQuery,
+  getOrgBaseMembership,
+} from '../../queries.generated.ts'
 
 const deleteBodySchema = z.object({
-  orgId: z.string(),
+  orgId: z.string().uuid(),
   email: z.email(),
 })
 
 interface MemberRemovalRanks {
-  caller_max_rank: number | string | null
-  target_max_rank: number | string | null
-}
-
-interface PinnedPgClient {
-  query: <T = unknown>(query: string, params?: unknown[]) => Promise<{
-    rowCount?: number | null
-    rows: T[]
-  }>
+  caller_max_rank: number | bigint | string | null
+  target_max_rank: number | bigint | string | null
 }
 
 interface MemberRemovalRequest {
@@ -32,9 +34,9 @@ interface MemberRemovalRequest {
   email: string
 }
 
-type DrizzleClient = ReturnType<typeof getDrizzleClient>
+type PgSession = ReturnType<typeof getPgExecutor>
 
-function priorityRank(value: number | string | null | undefined): number {
+function priorityRank(value: number | bigint | string | null | undefined): number {
   const rank = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(rank) ? rank : 0
 }
@@ -46,27 +48,30 @@ async function resolveMemberRemovalTargetUserId(
   canManageRoles: boolean,
 ): Promise<string> {
   if (canManageRoles) {
-    let userData: { id: string } | null = null
-    let userError: unknown = null
+    let rows: { id: string }[]
     try {
-      const rows = (await pgPool.query<{ id: string }>('SELECT id FROM public.users WHERE email = $1 LIMIT 2', [body.email])).rows
-      userData = rows.length === 1 ? rows[0] : null
+      rows = await usersRef.extend(where`${usersRef.$email} = ${body.email}`, limit(2)).run(pgPool)
     }
     catch (error) {
-      userError = error
+      throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user', { orgId: body.orgId }, error)
     }
 
-    if (userError || !userData)
-      throw quickError(404, 'user_not_found', 'User not found', { error: userError })
+    const userData = rows.length === 1 ? rows[0] : null
+    if (!userData)
+      throw quickError(404, 'user_not_found', 'User not found')
     return userData.id
   }
 
   if (auth.authType !== 'jwt')
     throw simpleError('cannot_access_organization', 'You can\'t access this organization', { orgId: body.orgId })
 
-  const callerData = await pgPool.query<{ id: string, email: string | null }>('SELECT id, email FROM public.users WHERE id = $1', [auth.userId])
-    .then(result => result.rows[0] ?? null)
-    .catch(() => null)
+  let callerData: { id: string, email: string | null } | null
+  try {
+    callerData = (await userById(auth.userId).run(pgPool))[0] ?? null
+  }
+  catch (error) {
+    throw quickError(500, 'error_deleting_user_from_organization', 'Error verifying caller account', { orgId: body.orgId }, error)
+  }
 
   if (!callerData || callerData.email?.toLowerCase() !== body.email.toLowerCase())
     throw simpleError('cannot_access_organization', 'You can\'t access this organization', { orgId: body.orgId })
@@ -74,82 +79,18 @@ async function resolveMemberRemovalTargetUserId(
 }
 
 async function getMemberRemovalRanks(
-  pgClient: PinnedPgClient,
+  pgClient: PgQueryClient,
   authType: 'apikey' | 'jwt',
   callerPrincipalId: string,
   orgId: string,
   targetUserId: string,
 ): Promise<MemberRemovalRanks> {
-  const result = await pgClient.query<MemberRemovalRanks>(
-    `
-    WITH active_caller_bindings AS (
-      SELECT role_bindings.role_id, role_bindings.scope_type
-      FROM public.role_bindings role_bindings
-      WHERE role_bindings.principal_id = $1::uuid
-        AND role_bindings.org_id = $2::uuid
-        AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-        AND (
-          ($4::text = 'apikey' AND role_bindings.principal_type = public.rbac_principal_apikey())
-          OR ($4::text = 'jwt' AND role_bindings.principal_type = public.rbac_principal_user())
-        )
-
-      UNION ALL
-
-      SELECT role_bindings.role_id, role_bindings.scope_type
-      FROM public.group_members group_members
-      INNER JOIN public.groups groups
-        ON groups.id = group_members.group_id
-        AND groups.org_id = $2::uuid
-      INNER JOIN public.role_bindings role_bindings
-        ON role_bindings.principal_type = public.rbac_principal_group()
-        AND role_bindings.principal_id = group_members.group_id
-        AND role_bindings.org_id = groups.org_id
-      WHERE $4::text = 'jwt'
-        AND group_members.user_id = $1::uuid
-        AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-    ),
-    active_target_bindings AS (
-      SELECT role_bindings.role_id, role_bindings.scope_type
-      FROM public.role_bindings role_bindings
-      WHERE role_bindings.principal_type = public.rbac_principal_user()
-        AND role_bindings.principal_id = $3::uuid
-        AND role_bindings.org_id = $2::uuid
-        AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-
-      UNION ALL
-
-      SELECT role_bindings.role_id, role_bindings.scope_type
-      FROM public.group_members group_members
-      INNER JOIN public.groups groups
-        ON groups.id = group_members.group_id
-        AND groups.org_id = $2::uuid
-      INNER JOIN public.role_bindings role_bindings
-        ON role_bindings.principal_type = public.rbac_principal_group()
-        AND role_bindings.principal_id = group_members.group_id
-        AND role_bindings.org_id = groups.org_id
-      WHERE group_members.user_id = $3::uuid
-        AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
-    )
-    SELECT
-      COALESCE((
-        SELECT MAX(roles.priority_rank)
-        FROM active_caller_bindings
-        INNER JOIN public.roles roles
-          ON roles.id = active_caller_bindings.role_id
-          AND roles.scope_type = active_caller_bindings.scope_type
-      ), 0) AS caller_max_rank,
-      COALESCE((
-        SELECT MAX(roles.priority_rank)
-        FROM active_target_bindings
-        INNER JOIN public.roles roles
-          ON roles.id = active_target_bindings.role_id
-          AND roles.scope_type = active_target_bindings.scope_type
-      ), 0) AS target_max_rank
-    `,
-    [callerPrincipalId, orgId, targetUserId, authType],
-  )
-
-  return result.rows[0] ?? { caller_max_rank: 0, target_max_rank: 0 }
+  return await getMemberRemovalRanksQuery.run(pgClient, {
+    callerPrincipalId,
+    orgId,
+    targetUserId,
+    authType,
+  })
 }
 
 async function assertMemberRemovalAuthorizedAfterLock(
@@ -157,15 +98,15 @@ async function assertMemberRemovalAuthorizedAfterLock(
   auth: AuthInfo,
   body: MemberRemovalRequest,
   targetUserId: string,
-  dbClient: PinnedPgClient,
+  dbClient: PgQueryClient,
 ): Promise<void> {
-  const pinnedDrizzle = getDrizzleClient(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as DrizzleClient
+  const pinnedPgSession = getPgExecutor(dbClient as unknown as Awaited<ReturnType<typeof getPgClient>>) as PgSession
   const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
   const canManageRoles = await checkPermissionPg(
     c,
     'org.update_user_roles',
     { orgId: body.orgId },
-    pinnedDrizzle,
+    pinnedPgSession,
     auth.userId,
     apikeyString,
   )
@@ -202,19 +143,13 @@ export async function deleteMember(c: Context<MiddlewareKeyVariables>, bodyRaw: 
 
     let existingMembership: { org_id: string, user_id: string } | null = null
     try {
-      existingMembership = (await pgPool.query<{ org_id: string, user_id: string }>(
-        `SELECT org_id, user_id
-         FROM public.org_users
-         WHERE user_id = $1::uuid
-           AND org_id = $2::uuid
-           AND app_id IS NULL
-           AND channel_id IS NULL
-         LIMIT 1`,
-        [targetUserId, body.orgId],
-      )).rows[0] ?? null
+      existingMembership = await getOrgBaseMembership.run(pgPool, {
+        userId: targetUserId,
+        orgId: body.orgId,
+      })
     }
     catch (membershipLookupError) {
-      throw simpleError('error_deleting_user_from_organization', 'Error finding user organization membership', { error: membershipLookupError })
+      throw quickError(500, 'error_deleting_user_from_organization', 'Error finding user organization membership', { orgId: body.orgId }, membershipLookupError)
     }
 
     if (!existingMembership) {
@@ -233,32 +168,25 @@ export async function deleteMember(c: Context<MiddlewareKeyVariables>, bodyRaw: 
 async function removeMember(c: Context<MiddlewareKeyVariables>, pgPool: PgClient, auth: AuthInfo, body: MemberRemovalRequest, targetUserId: string) {
   // Pin the transaction to one connection: rank read, cleanup, and membership deletion
   // must share the organization lock with every RBAC mutation trigger.
-  let dbClient: PinnedPgClient | undefined
+  let dbClient: PgQueryClient | undefined
   let transactionOpen = false
   cloudlog({ requestId: c.get('requestId'), message: 'targetUserId', data: targetUserId })
   cloudlog({ requestId: c.get('requestId'), message: 'body.orgId', data: body.orgId })
   try {
-    dbClient = await checkoutPgClient(pgPool) as unknown as PinnedPgClient
+    dbClient = await checkoutPgClient(pgPool)
     await beginWriteTransaction(dbClient)
     transactionOpen = true
-    await dbClient.query('SELECT public.lock_rbac_orgs($1::uuid)', [body.orgId])
+    await lockRbacOrg.run(dbClient, { orgId: body.orgId })
     await assertMemberRemovalAuthorizedAfterLock(c, auth, body, targetUserId, dbClient)
 
     // The base-row AFTER DELETE trigger atomically revokes direct/group/key access,
     // channel overrides, and any remaining scoped org_users rows in this org.
-    const deletedMembership = await dbClient.query(
-      `
-      DELETE FROM public.org_users
-      WHERE user_id = $1::uuid
-        AND org_id = $2::uuid
-        AND app_id IS NULL
-        AND channel_id IS NULL
-      RETURNING org_id, user_id
-      `,
-      [targetUserId, body.orgId],
-    )
+    const deletedMemberships = await deleteOrgBaseMembership.run(dbClient, {
+      userId: targetUserId,
+      orgId: body.orgId,
+    })
 
-    if ((deletedMembership.rowCount ?? 0) < 1) {
+    if (deletedMemberships.length < 1) {
       throw quickError(404, 'organization_member_not_found', 'User is not a member of this organization', { orgId: body.orgId, email: body.email })
     }
 
@@ -275,7 +203,7 @@ async function removeMember(c: Context<MiddlewareKeyVariables>, pgPool: PgClient
     if (error instanceof HTTPException) {
       throw error
     }
-    throw simpleError('error_deleting_user_from_organization', 'Error deleting user from organization', { error })
+    throw quickError(500, 'error_deleting_user_from_organization', 'Error deleting user from organization', { orgId: body.orgId }, error)
   }
   finally {
     releasePgClient(pgPool, dbClient)

@@ -6,6 +6,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconCheck from '~/icons/check.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { useConsole } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import {
@@ -18,11 +20,13 @@ import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { useOrganizationStore } from '~/stores/organization'
 import { safeResetTurnstile } from '~/utils/turnstile'
 
 const { t } = useI18n()
 const capgo = useConsole()
 const main = useMainStore()
+const organizationStore = useOrganizationStore()
 const dialogStore = useDialogV2Store()
 const displayStore = useDisplayStore()
 const route = useRoute()
@@ -266,6 +270,9 @@ async function verifyAndEnable() {
     mfaFactorId.value = enrolledFactorId.value
     mfaSetupDate.value = new Date().toISOString()
     resetWizard()
+    // Orgs that enforce 2FA unlock now: refresh their access flags so the
+    // next step (such as a password update) shows without a reload.
+    await organizationStore.fetchOrganizations()
   }
   catch (error) {
     toast.error(t('mfa-fail'))
@@ -458,9 +465,7 @@ onBeforeUnmount(async () => {
         <!-- 2FA Enabled View -->
         <div v-else-if="mfaEnabled" class="flex flex-col items-center py-8 space-y-6">
           <div class="flex items-center justify-center w-20 h-20 rounded-full bg-emerald-100 dark:bg-emerald-900/30">
-            <svg class="w-10 h-10 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-            </svg>
+            <IconCheck class="w-10 h-10 text-emerald-600 dark:text-emerald-400" />
           </div>
 
           <div class="text-center space-y-2">
@@ -492,9 +497,7 @@ onBeforeUnmount(async () => {
           <!-- Status icon + heading -->
           <div class="flex flex-col items-center space-y-3">
             <div class="flex items-center justify-center w-20 h-20 rounded-full bg-orange-100 dark:bg-orange-900/30">
-              <svg class="w-10 h-10 text-orange-600 dark:text-orange-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
+              <IconX class="w-10 h-10 text-orange-600 dark:text-orange-400" />
             </div>
             <div class="text-center space-y-1">
               <h3 class="text-xl font-semibold dark:text-white text-slate-800">
@@ -516,9 +519,7 @@ onBeforeUnmount(async () => {
                     v-if="step < currentStep"
                     class="flex items-center justify-center w-8 h-8 rounded-full bg-blue-500 text-white shrink-0"
                   >
-                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                    </svg>
+                    <IconCheck class="w-4 h-4" />
                   </div>
                   <!-- Current step -->
                   <div

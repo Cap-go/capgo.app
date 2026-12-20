@@ -1,9 +1,12 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { sql } from 'drizzle-orm'
 import { getAppOnboardingLoginSource } from './app_onboarding_login.ts'
+import {
+  markAiOnboardingAgentConnected as markAiOnboardingAgentConnectedQuery,
+  markHostedMcpConnected as markHostedMcpConnectedQuery,
+} from './billing_queries.generated.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from './pg.ts'
 import { trackPosthogEvent } from './posthog.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -17,6 +20,108 @@ import { backgroundTask } from './utils.ts'
  */
 /** Name of the API key the console creates for the AI onboarding prompt. */
 export const AI_ONBOARDING_API_KEY_NAME = 'ai-onboarding'
+
+interface OnboardingConnectionRow {
+  agent_first: boolean
+  mcp_first: boolean
+  intent: string | null
+  org_id: string | null
+}
+
+async function emitOnboardingConnectionEvents(
+  c: Context<MiddlewareKeyVariables>,
+  userId: string,
+  source: string,
+  row: OnboardingConnectionRow | undefined,
+): Promise<void> {
+  // Sent after the client is released, so a slow PostHog never holds a database connection.
+  // The console page only sees these markers while it is open, so the funnel events are
+  // sent from here, once, when the marker is first written.
+  const events = row
+    ? [row.agent_first && 'onboarding_ai_agent_connected', row.mcp_first && 'onboarding_ai_mcp_connected'].filter(name => typeof name === 'string')
+    : []
+  if (!row || !events.length)
+    return
+  const { intent, org_id: orgId } = row
+  await backgroundTask(c, Promise.all(events.map(name => trackPosthogEvent(c, {
+    channel: 'onboarding',
+    event: name,
+    user_id: userId,
+    groups: orgId ? { organization: orgId } : undefined,
+    timeoutMs: 3000,
+    nonPersonTags: { source, ...(intent ? { intent } : {}), ...(orgId ? { org_id: orgId } : {}) },
+  }))).catch((error) => {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'ai onboarding agent tracking failed', error: serializeError(error) })
+  }))
+}
+
+interface HostedMcpConnectionRow {
+  ai_agent_first: boolean
+  ai_mcp_first: boolean
+  mobile_mcp_first: boolean
+  intent: string | null
+  ai_org_id: string | null
+  mobile_org_id: string | null
+}
+
+/**
+ * Records hosted MCP connector activity (OAuth token exchange or first tool call) so both
+ * desktop AI setup and mobile onboarding can show live MCP connection status without
+ * cross-contaminating separate organization setups.
+ */
+export async function markHostedMcpConnected(
+  c: Context<MiddlewareKeyVariables>,
+  userId: string | null | undefined,
+  rbacId?: string | null,
+): Promise<void> {
+  if (!userId)
+    return
+  const keyRbacId = rbacId ?? null
+  let pool: Awaited<ReturnType<typeof getPgClient>> | undefined
+  let row: HostedMcpConnectionRow | undefined
+  try {
+    pool = await getPgClient(c)
+    if (typeof pool?.query !== 'function')
+      return
+    const raw = await markHostedMcpConnectedQuery.run(pool, { userId, keyRbacId })
+    if (raw) {
+      row = {
+        ...raw,
+        ai_agent_first: Boolean(raw.ai_agent_first),
+        ai_mcp_first: Boolean(raw.ai_mcp_first),
+        mobile_mcp_first: Boolean(raw.mobile_mcp_first),
+      }
+    }
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'hosted mcp onboarding marker failed', error: serializeError(error) })
+  }
+  finally {
+    if (pool)
+      await closeClient(c, pool)
+  }
+  if (!row)
+    return
+  const tasks: Array<Promise<unknown>> = []
+  if (row.ai_agent_first || row.ai_mcp_first) {
+    tasks.push(emitOnboardingConnectionEvents(c, userId, 'hosted_mcp', {
+      agent_first: row.ai_agent_first,
+      mcp_first: row.ai_mcp_first,
+      intent: row.intent,
+      org_id: row.ai_org_id,
+    }))
+  }
+  if (row.mobile_mcp_first && (!row.ai_mcp_first || row.mobile_org_id !== row.ai_org_id)) {
+    tasks.push(emitOnboardingConnectionEvents(c, userId, 'hosted_mcp', {
+      agent_first: false,
+      mcp_first: true,
+      intent: row.intent,
+      org_id: row.mobile_org_id,
+    }))
+  }
+  if (tasks.length)
+    await Promise.all(tasks)
+}
 
 export async function markAiOnboardingAgentConnected(
   c: Context<MiddlewareKeyVariables>,
@@ -37,7 +142,7 @@ export async function markAiOnboardingAgentConnected(
   const rbacId = apikey.rbac_id ?? null
 
   let pool: Awaited<ReturnType<typeof getPgClient>> | undefined
-  let row: { agent_first: boolean, mcp_first: boolean, intent: string | null, org_id: string | null } | undefined
+  let row: OnboardingConnectionRow | undefined
   try {
     pool = await getPgClient(c)
     // First contact sets ai_agent_connected_at; the first MCP tool call also sets
@@ -46,37 +151,11 @@ export async function markAiOnboardingAgentConnected(
     // setups started before that field existed keep accepting any prompt key.
     // A marker equal to this transaction's now() was written by this UPDATE, so RETURNING
     // tells which markers are new without a second query.
-    const result = await getDrizzleClient(pool, { logger: false }).execute<NonNullable<typeof row>>(sql`
-      UPDATE public.users
-      SET onboarding = onboarding
-        || jsonb_build_object('ai_agent_connected_at', coalesce(onboarding -> 'ai_agent_connected_at', to_jsonb(now())))
-        || CASE WHEN ${source}::text = 'mcp'
-          THEN jsonb_build_object('ai_mcp_connected_at', coalesce(onboarding -> 'ai_mcp_connected_at', to_jsonb(now())))
-          ELSE '{}'::jsonb
-        END
-      WHERE id = ${auth.userId}::uuid
-        AND onboarding ->> 'setup_mode' = 'ai'
-        AND (
-          onboarding -> 'ai_setup_org_id' IS NULL
-          OR EXISTS (
-            SELECT 1
-            FROM public.role_bindings AS bindings
-            WHERE bindings.principal_type = public.rbac_principal_apikey()
-              AND bindings.principal_id = ${rbacId}::uuid
-              AND bindings.org_id::text = onboarding ->> 'ai_setup_org_id'
-          )
-        )
-        AND (
-          onboarding -> 'ai_agent_connected_at' IS NULL
-          OR (${source}::text = 'mcp' AND onboarding -> 'ai_mcp_connected_at' IS NULL)
-        )
-      RETURNING
-        coalesce(onboarding -> 'ai_agent_connected_at' = to_jsonb(now()), false) AS agent_first,
-        coalesce(onboarding -> 'ai_mcp_connected_at' = to_jsonb(now()), false) AS mcp_first,
-        onboarding ->> 'intent' AS intent,
-        onboarding ->> 'ai_setup_org_id' AS org_id
-    `)
-    row = result.rows[0]
+    row = (await markAiOnboardingAgentConnectedQuery.run(getPgExecutor(pool, { logger: false }), {
+      source,
+      userId: auth.userId,
+      rbacId,
+    })) ?? undefined
   }
   catch (error) {
     // Best effort: the event itself must never fail because of this hint.
@@ -86,23 +165,5 @@ export async function markAiOnboardingAgentConnected(
     if (pool)
       await closeClient(c, pool)
   }
-  // Sent after the client is released, so a slow PostHog never holds a database connection.
-  // The console page only sees these markers while it is open, so the funnel events are
-  // sent from here, once, when the marker is first written.
-  const events = row
-    ? [row.agent_first && 'onboarding_ai_agent_connected', row.mcp_first && 'onboarding_ai_mcp_connected'].filter(name => typeof name === 'string')
-    : []
-  if (!row || !events.length)
-    return
-  const { intent, org_id: orgId } = row
-  await backgroundTask(c, Promise.all(events.map(name => trackPosthogEvent(c, {
-    channel: 'onboarding',
-    event: name,
-    user_id: auth.userId,
-    groups: orgId ? { organization: orgId } : undefined,
-    timeoutMs: 3000,
-    nonPersonTags: { source, ...(intent ? { intent } : {}), ...(orgId ? { org_id: orgId } : {}) },
-  }))).catch((error) => {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'ai onboarding agent tracking failed', error: serializeError(error) })
-  }))
+  await emitOnboardingConnectionEvents(c, auth.userId, source, row)
 }

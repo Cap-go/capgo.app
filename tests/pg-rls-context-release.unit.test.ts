@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   closeClientMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
   releasePgClientMock,
   withPgTransactionMock,
 } = vi.hoisted(() => ({
   closeClientMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(() => ({})),
+  getPgExecutorMock: vi.fn(() => ({})),
   getPgClientMock: vi.fn(),
   releasePgClientMock: vi.fn(),
   withPgTransactionMock: vi.fn(),
@@ -16,7 +16,7 @@ const {
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
   releasePgClient: releasePgClientMock,
   withPgTransaction: withPgTransactionMock,

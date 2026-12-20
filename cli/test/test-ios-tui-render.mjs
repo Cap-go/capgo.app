@@ -81,8 +81,10 @@ import {
   InputKeyIdStep,
   InputP8PathStep,
   P8MethodSelectStep,
+  RemoteCredentialsSelectStep,
   RevokingCertificateStep,
   SavingCredentialsStep,
+  SettingUpRemoteSigningStep,
   SetupMethodSelectStep,
   VerifyingKeyStep,
 } from '../src/build/onboarding/ui/steps/ios-credentials.tsx'
@@ -223,6 +225,35 @@ test('credentials-exist shows the warning, the replace sentence and the backup/e
 // backing-up (spinner)
 test('backing-up shows the backup spinner copy', () => {
   assertContains(h(BackingUpStep), ['Backing up existing credentials...'], 'backing-up')
+})
+
+// remote-credentials-select — saved Capgo ASC API key fast-path
+test('remote-credentials-select offers automatic Capgo signing when ASC key is saved', () => {
+  assertContains(
+    h(RemoteCredentialsSelectStep, {
+      appId: 'com.example.app',
+      hasAscApiKey: true,
+      ready: false,
+      missing: ['BUILD_CERTIFICATE_BASE64', 'CAPGO_IOS_PROVISIONING_MAP'],
+      onChange: noop,
+    }),
+    [
+      'App Store Connect API key is already saved in Capgo for com.example.app.',
+      'no local .p8 file needed.',
+      'Use saved Capgo API key',
+      'Set up locally instead',
+    ],
+    'remote-credentials-select',
+  )
+})
+
+// setting-up-remote-signing (spinner)
+test('setting-up-remote-signing shows the remote signing spinner copy', () => {
+  assertContains(
+    h(SettingUpRemoteSigningStep, { bundleId: 'com.example.app' }),
+    ['Creating iOS certificate and provisioning profile on Capgo for', 'com.example.app...'],
+    'setting-up-remote-signing',
+  )
 })
 
 // setup-method-select — create/import fork + tip

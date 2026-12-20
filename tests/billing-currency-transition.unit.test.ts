@@ -1,8 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { completeCurrencyTransition, previewCurrencyTransition } from '../supabase/functions/_backend/utils/billing_currency_transition'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
 const mocks = vi.hoisted(() => ({ fullPrice: vi.fn(), query: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ getCheckoutPlanPrice: mocks.fullPrice }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ servicePrincipal: {}, withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({ query: mocks.query }) }))
+vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+  servicePrincipal: {},
+  withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string, values?: readonly unknown[]) => {
+    await mocks.query(sql, values)
+    if (sql.includes('pg_advisory_xact_lock'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
+    if (sql.trim().startsWith('SELECT 1'))
+      return { rows: [{ ok: 1 }] }
+    return { rows: [] }
+  })),
+}))
 const stripe = {
   checkout: { sessions: { list: vi.fn(), expire: vi.fn() } },
   subscriptionSchedules: { list: vi.fn(), create: vi.fn() },
@@ -209,9 +221,10 @@ it('binds the confirmation token to the exact renewal boundary', async () => {
 
 it.each([
   { country: 'DE', carriedTier: 'p50', fallback: true },
-  { country: 'DE', carriedTier: 'p85', fallback: false },
-  { country: 'FR', carriedTier: 'p70', fallback: false },
-  { country: 'FR', carriedTier: 'p85', fallback: false },
+  { country: 'DE', carriedTier: 'p85', fallback: true },
+  { country: 'AX', carriedTier: 'p85', fallback: false },
+  { country: 'RE', carriedTier: 'p70', fallback: false },
+  { country: 'RE', carriedTier: 'p85', fallback: false },
   { country: 'DE', carriedTier: 'p100', fallback: false },
 ])('checks the carried tier against the buyer in both preview and phased replacement: %j', async ({ country, carriedTier, fallback }) => {
   sub.currency = 'usd'

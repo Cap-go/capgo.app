@@ -1,25 +1,15 @@
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { parseJsonc } from '../scripts/generate-plugin-route-hosts.ts'
-import { hostDbUrl, LOCAL_API_WORKER, pointDbUrlAtHost, scheduledTriggerUrl } from '../scripts/local-queue-dispatcher.ts'
-
-const API_CONFIG = fileURLToPath(new URL('../cloudflare_workers/api/wrangler.jsonc', import.meta.url))
-
-interface LocalApiConfig {
-  env: { local: {
-    name: string
-    durable_objects: { bindings: { name: string, class_name: string }[] }
-    services?: { binding: string, service: string }[]
-  } }
-}
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
+import { hostDbUrl, LOCAL_API_WORKER, pointDbUrlAtHost, scheduledTriggerUrl, setDbUrl } from '../scripts/local-queue-dispatcher.ts'
 
 describe('local queue dispatcher', () => {
-  it('binds the dispatcher and its self service in the local API worker env', () => {
-    const { env } = parseJsonc(readFileSync(API_CONFIG, 'utf8')) as LocalApiConfig
-    expect(env.local.name).toBe(LOCAL_API_WORKER)
-    expect(env.local.durable_objects.bindings).toContainEqual({ name: 'QUEUE_DISPATCHER', class_name: 'QueueDispatcher' })
-    expect(env.local.services).toContainEqual({ binding: 'API_SELF', service: LOCAL_API_WORKER })
+  it('binds the dispatcher and its self service in the local API worker mode', async () => {
+    const local = await readWorkerConfig('api', 'local')
+    expect(local.name).toBe(LOCAL_API_WORKER)
+    expect(local.durable_objects?.bindings).toContainEqual({ name: 'QUEUE_DISPATCHER', class_name: 'QueueDispatcher', script_name: LOCAL_API_WORKER })
+    expect(local.services).toContainEqual({ binding: 'API_SELF', service: LOCAL_API_WORKER })
   })
 
   it('uses the host Supabase origin as db_url, so the dispatcher allows it as SUPABASE_URL', () => {
@@ -29,6 +19,35 @@ describe('local queue dispatcher', () => {
 
   it('fires the cron on the API worker by name, not on the router', () => {
     expect(scheduledTriggerUrl(8787)).toBe(`http://127.0.0.1:8787/cdn-cgi/local/explorer/api/local/scheduled?worker=${LOCAL_API_WORKER}`)
+  })
+
+  it('closes a stalled connection so the next tick can retry', async () => {
+    let packets = ''
+    const server = createServer((socket) => {
+      socket.once('data', () => {
+        // AuthenticationOk and ReadyForQuery, then withhold the query response.
+        socket.write(Buffer.from('5200000008000000005a0000000549', 'hex'))
+        socket.on('data', (data) => {
+          packets += Buffer.from(data).toString()
+        })
+      })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string')
+        throw new Error('Expected TCP listener')
+      const url = `postgres://fixture@127.0.0.1:${address.port}/db?ssl=0`
+      await expect(setDbUrl(url, 'http://localhost', 100)).rejects.toThrow('Queue dispatcher query timed out')
+      // Server close waits for the client's dedicated socket to disconnect.
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      expect(packets).toContain('INSERT INTO private.settings')
+    }
+    finally {
+      if (server.listening)
+        server.close()
+    }
   })
 
   it('points db_url at the host Supabase URL', async () => {

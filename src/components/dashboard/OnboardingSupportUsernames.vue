@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, unref, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconDiscord from '~icons/ic/round-discord'
-import IconBadgeCheck from '~icons/lucide/badge-check'
-import IconChevronRight from '~icons/lucide/chevron-right'
-import IconGithub from '~icons/lucide/github'
-import IconHeadset from '~icons/lucide/headset'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconZap from '~icons/lucide/zap'
 import GitHubProfileDialog from '~/components/dashboard/GitHubProfileDialog.vue'
+import IconBadgeCheck from '~/icons/badge-check.svg?component'
+import IconZap from '~/icons/bolt.svg?component'
+import IconDiscord from '~/icons/brands/discord.svg?component'
+import IconGithub from '~/icons/brands/github.svg?component'
+import IconChevronRight from '~/icons/chevron-right.svg?component'
+import IconHeadset from '~/icons/headset.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
 
 const props = withDefaults(defineProps<{
   dialogId?: string

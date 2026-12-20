@@ -190,6 +190,7 @@ export function buildNativePackagesPayload(localDependencies: LocalDependencies 
         requested_version: value.requested_version,
         ...(value.ios_checksum && { ios_checksum: value.ios_checksum }),
         ...(value.android_checksum && { android_checksum: value.android_checksum }),
+        ...(value.native_fingerprint && { native_fingerprint: value.native_fingerprint }),
       }))
     : undefined
 

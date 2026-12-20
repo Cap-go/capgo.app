@@ -1,6 +1,6 @@
 // Real-browser load timings for two console builds (before/after) against the same local API.
 //
-// 1. Start the local stack and seed it: bun run supabase:start && bun run supabase:db:reset,
+// 1. Start the local stack and seed it: bun run reset,
 //    then bun run backend:workers.
 // 2. Build both versions against it, e.g.
 //    ENV=local API_DOMAIN=127.0.0.1:8787 bunx vite build --outDir /tmp/perf-before

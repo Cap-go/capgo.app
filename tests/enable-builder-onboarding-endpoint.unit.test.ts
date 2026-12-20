@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
 import type { AuthInfo, MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { PgDialect } from 'drizzle-orm/pg-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../supabase/functions/_backend/public/app/index.ts'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   auth: null as AuthInfo | null,
@@ -11,10 +11,10 @@ const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
   transaction: vi.fn(),
   getPool: vi.fn(),
-  getDrizzle: vi.fn(),
+  getPgSession: vi.fn(),
   close: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({ ...await original<object>(), getPgClient: mocks.getPool, getDrizzleClient: mocks.getDrizzle, closeClient: mocks.close }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({ ...await original<object>(), getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', async original => ({ ...await original<object>(), checkPermission: mocks.permission, checkPermissionPg: mocks.lockedPermission }))
 vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (original) => {
   const actual = await original<typeof import('../supabase/functions/_backend/utils/hono_middleware.ts')>()
@@ -30,9 +30,11 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (origin
 })
 
 const appId = 'com.test.builder.activation'
-const tx = { execute: mocks.execute }
+const FIXTURE_ORG_ID = '00000000-0000-4000-8000-000000000001'
+const PREVIOUS_ORG_ID = '00000000-0000-4000-8000-000000000002'
+const tx = mockPgExecutor((sql, params) => mocks.execute(sql, params))
 const pool = {}
-const dialect = new PgDialect()
+
 let row: { app_id: string, owner_org: string, onboarding: any, need_onboarding: boolean } | null
 let writes: Array<{ sql: string, params: unknown[] }>
 let order: string[]
@@ -42,7 +44,7 @@ const requestAccess = () => app.request(`http://local/${appId}/onboarding/builde
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.auth = { userId: 'fixture-user', authType: 'jwt', jwt: null, apikey: null } as AuthInfo
-  row = { app_id: appId, owner_org: 'fixture-org', need_onboarding: true, onboarding: { setup: { todo_list_version: 3, steps: { add_code: { status: 'done', annotation: 'concurrent progress' } } } } }
+  row = { app_id: appId, owner_org: FIXTURE_ORG_ID, need_onboarding: true, onboarding: { setup: { todo_list_version: 3, steps: { add_code: { status: 'done', annotation: 'concurrent progress' } } } } }
   writes = []
   order = []
   mocks.permission.mockResolvedValue(true)
@@ -52,25 +54,26 @@ beforeEach(() => {
     return true
   })
   mocks.getPool.mockReturnValue(pool)
-  mocks.getDrizzle.mockReturnValue({ transaction: mocks.transaction })
+  mocks.getPgSession.mockReturnValue({ transaction: mocks.transaction })
   mocks.transaction.mockImplementation(async (callback: (client: unknown) => Promise<unknown>) => {
     order.push('begin')
     const result = await callback(tx)
     order.push('commit')
     return result
   })
-  mocks.execute.mockImplementation(async (statement) => {
-    const query = dialect.sqlToQuery(statement)
-    if (query.sql.includes('lock_rbac_orgs'))
+  mocks.execute.mockImplementation(async (sql: string, params: readonly unknown[] = []) => {
+    if (sql.includes('lock_rbac_orgs')) {
       order.push('org-lock')
-    if (query.sql.includes('FOR UPDATE'))
+      return { rows: [{ lock_rbac_orgs: '' }] }
+    }
+    if (sql.includes('FOR UPDATE'))
       order.push('lock')
-    if (query.sql.includes('UPDATE public.apps')) {
-      writes.push(query)
+    if (sql.includes('UPDATE public.apps')) {
+      writes.push({ sql, params: [...params] })
       order.push('write')
       return { rows: [] }
     }
-    return { rows: row && query.sql.includes('FROM public.apps') ? [row] : [] }
+    return { rows: row && sql.includes('FROM public.apps') ? [row] : [] }
   })
 })
 
@@ -150,14 +153,13 @@ describe.each(['builder', 'ota'])('%s activation endpoint', (path) => {
   it.each([false, true])('retries app transfers and rejects an unstable scope (repeated=%s)', async (repeated) => {
     const execute = mocks.execute.getMockImplementation()!
     let scopeReads = 0
-    mocks.execute.mockImplementation((statement) => {
-      const query = dialect.sqlToQuery(statement)
-      if (query.sql.includes('SELECT owner_org FROM public.apps')) {
+    mocks.execute.mockImplementation((sql: string, params: readonly unknown[] = []) => {
+      if (/FROM public\.apps\s+\) reylo_query/.test(sql) && !sql.includes('FOR UPDATE')) {
         scopeReads++
         if (repeated || scopeReads === 1)
-          return { rows: [{ owner_org: 'previous-org' }] }
+          return { rows: [{ owner_org: PREVIOUS_ORG_ID }] }
       }
-      return execute(statement)
+      return execute(sql, params)
     })
     const response = await request()
     expect(response.status).toBe(repeated ? 409 : 200)

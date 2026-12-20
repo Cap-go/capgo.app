@@ -231,4 +231,28 @@ describe('scan page scanner lifecycle', () => {
     expect(camera.start).toHaveBeenCalledTimes(2)
     expect(input!.value).toBe('capgo://preview/channel?appId=com.example.app&channel=beta')
   })
+
+  it.each([
+    {
+      detail: 'Bundle 12345',
+      label: 'bundle',
+      url: 'capacitor://localhost/preview/bundle?appId=com.example.app&versionId=12345',
+    },
+    {
+      detail: 'Channel beta',
+      label: 'channel',
+      url: 'capacitor://localhost/preview/channel?appId=com.example.app&channel=beta&channelId=7',
+    },
+  ])('accepts a Capacitor localhost $label preview query link and opens confirmation', async ({ detail, url }) => {
+    route.query = { preview: url }
+
+    mountScan()
+    await settle()
+
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.textContent).toContain('com.example.app')
+    expect(dialog?.textContent).toContain(detail)
+  })
 })

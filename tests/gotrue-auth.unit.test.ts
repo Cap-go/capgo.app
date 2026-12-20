@@ -4,10 +4,13 @@ import { isCaptchaFailedError } from '../supabase/functions/_backend/utils/accou
 import { GotrueAdminError } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 import { gotrueAuth } from '../supabase/functions/_backend/utils/gotrue_auth.ts'
 
-const ENV: Record<string, string> = { SUPABASE_URL: 'https://project.supabase.co/', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }
+// Every environment, the local stack included, reaches GoTrue through the GOTRUE binding.
+const ENV: Record<string, string> = { SUPABASE_URL: 'http://127.0.0.1:54321/', ENV_NAME: 'capgo_api-local', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }
 const USER = { id: '11111111-1111-4111-8111-111111111111', email: 'a@b.co', app_metadata: {}, user_metadata: {} }
 const SESSION = { access_token: 'access', refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user: USER }
+// The binding's fetch. A global fetch call would mean a URL path to GoTrue.
 const fetchMock = vi.fn()
+const globalFetch = vi.fn()
 const { getClientIPMock } = vi.hoisted(() => ({ getClientIPMock: vi.fn(() => '203.0.113.10') }))
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
@@ -19,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
   getClientIP: getClientIPMock,
 }))
 
-function context(env: Record<string, unknown> = {}) {
+function context(env: Record<string, unknown> = { GOTRUE: { fetch: fetchMock } }) {
   return { env } as unknown as Context
 }
 
@@ -33,11 +36,15 @@ function lastCall(mock = fetchMock) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', globalFetch)
   fetchMock.mockReset()
+  globalFetch.mockReset()
   getClientIPMock.mockReturnValue('203.0.113.10')
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  expect(globalFetch).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
+})
 
 describe('gotrueAuth requests', () => {
   it('signs in with a password like supabase-js', async () => {
@@ -50,7 +57,7 @@ describe('gotrueAuth requests', () => {
     expect(data.session?.refresh_token).toBe('refresh')
     expect(data.session?.expires_at).toBeGreaterThan(Date.now() / 1000)
     const call = lastCall()
-    expect(call.url).toBe('https://project.supabase.co/auth/v1/token?grant_type=password')
+    expect(call.url).toBe('https://gotrue/token?grant_type=password')
     expect(call.init.method).toBe('POST')
     expect(call.body).toEqual({ email: 'a@b.co', password: 'pw', gotrue_meta_security: { captcha_token: 'cap' } })
     expect(call.headers.get('apikey')).toBe('anon-key')
@@ -71,7 +78,7 @@ describe('gotrueAuth requests', () => {
     expect(error).toBeNull()
     expect(data.user?.id).toBe(USER.id)
     const call = lastCall()
-    expect(call.url).toBe('https://project.supabase.co/auth/v1/signup')
+    expect(call.url).toBe('https://gotrue/signup')
     expect(call.body).toEqual({ email: 'a@b.co', password: 'pw', data: { first_name: 'A' }, gotrue_meta_security: { captcha_token: 'cap' } })
     expect(call.headers.get('x-forwarded-for')).toBe('203.0.113.10')
   })
@@ -102,7 +109,7 @@ describe('gotrueAuth requests', () => {
     const byHash = await auth.verifyOtp({ token_hash: 'hash', type: 'email' })
     expect(byHash.data.session?.access_token).toBe('access')
     let call = lastCall()
-    expect(call.url).toBe('https://project.supabase.co/auth/v1/verify')
+    expect(call.url).toBe('https://gotrue/verify')
     expect(call.body).toEqual({ token_hash: 'hash', type: 'email', gotrue_meta_security: {} })
 
     await auth.verifyOtp({ email: 'a@b.co', token: '123456', type: 'magiclink' })
@@ -110,14 +117,10 @@ describe('gotrueAuth requests', () => {
     expect(call.body).toEqual({ email: 'a@b.co', token: '123456', type: 'magiclink', gotrue_meta_security: {} })
   })
 
-  it('goes through the GOTRUE binding when the environment has one', async () => {
-    const bindingFetch = vi.fn(async () => json(SESSION))
-    await gotrueAuth(context({ GOTRUE: { fetch: bindingFetch } })).verifyOtp({ token_hash: 'hash', type: 'email' })
-
-    expect(fetchMock).not.toHaveBeenCalled()
-    const call = lastCall(bindingFetch)
-    expect(call.url).toBe('https://gotrue/verify')
-    expect(call.headers.get('apikey')).toBe('anon-key')
+  it('fails without the GOTRUE binding, the local stack included', async () => {
+    const { data, error } = await gotrueAuth(context({})).verifyOtp({ token_hash: 'hash', type: 'email' })
+    expect(data.user).toBeNull()
+    expect(error).toMatchObject({ status: 0, message: 'GOTRUE binding missing on capgo_api-local' })
   })
 })
 

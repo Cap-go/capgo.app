@@ -16,7 +16,10 @@ const props = defineProps<{
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const views = computed(() => observeViewTabs[props.page] ?? [])
+const views = computed(() => (observeViewTabs[props.page] ?? []).map(tab => ({
+  ...tab,
+  to: { path: route.path, query: { ...route.query, view: tab.key } },
+})))
 
 function select(view: string) {
   void router.replace({ query: { ...route.query, view } })

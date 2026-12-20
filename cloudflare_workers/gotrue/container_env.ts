@@ -60,7 +60,7 @@ function normalizeGitHubOAuthEnv(env: Record<string, unknown>, containerEnv: Rec
 }
 
 // Every other string var and secret of this Worker is GoTrue configuration (vars in
-// wrangler.jsonc, secrets from internal/cloudflare_gotrue_auth/.env.prod).
+// cloudflare.config.ts, secrets from internal/cloudflare_gotrue_auth/.env.prod).
 export function goTrueStringEnv(env: Record<string, unknown>): Record<string, string> {
   const containerEnv = Object.fromEntries(
     Object.entries(env).filter((entry): entry is [string, string] => {

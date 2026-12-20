@@ -6,20 +6,22 @@ import type { Database } from '~/types/database.types'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconExternalLink from '~icons/heroicons/arrow-top-right-on-square'
-import IconCheckCircle from '~icons/heroicons/check-circle'
-import IconPuzzle from '~icons/heroicons/puzzle-piece'
-import IconSearch from '~icons/ic/round-search'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import PackageChangelogLink from '~/components/changelog/PackageChangelogLink.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
+import IconPuzzle from '~/icons/puzzle.svg?component'
+import IconSearch from '~/icons/search.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { comparePackages, hasPlatformChecksumMetadataDrift, summarizeCompatibility } from '~/services/bundleCompatibility'
 import { fetchPlugins } from '~/services/changelog'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type VersionRow = Pick<Database['public']['Tables']['app_versions']['Row'], 'id' | 'name' | 'created_at' | 'manifest_count' | 'app_id'>
 
@@ -740,10 +742,11 @@ watch(bundleRouteKey, async (key) => {
                       </span>
                     </td>
                     <td class="px-6 py-4 text-sm text-gray-500 whitespace-nowrap dark:text-gray-400">
-                      <!-- changed: old → new; added: new only; removed: old only; unchanged: single version -->
+                      <!-- changed: old to new; added: new only; removed: old only; unchanged: single version -->
                       <span v-if="entry.status === 'changed'" class="inline-flex items-center gap-2">
                         <span class="px-2 py-1 text-xs font-medium rounded-full text-slate-600 bg-slate-100 line-through dark:text-slate-300 dark:bg-slate-700">{{ entry.baselineVersion }}</span>
-                        <span class="text-slate-400">→</span>
+                        <IconArrowRight class="size-4 text-slate-400" />
+                        <span class="sr-only">{{ t('to') }}</span>
                         <span class="px-2 py-1 text-xs font-medium rounded-full text-blue-800 bg-blue-100 dark:text-blue-200 dark:bg-blue-900">{{ entry.candidateVersion }}</span>
                       </span>
                       <span v-else-if="entry.status === 'added'" class="px-2 py-1 text-xs font-medium rounded-full text-emerald-800 bg-emerald-100 dark:text-emerald-200 dark:bg-emerald-900">
@@ -837,9 +840,13 @@ watch(bundleRouteKey, async (key) => {
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/bundles`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/bundles`))"
+        >
           {{ t('back-to-bundles') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
   </div>

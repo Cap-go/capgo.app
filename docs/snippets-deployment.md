@@ -20,7 +20,6 @@ After merge to `main`, the normal release test gate creates a stable `capgo-*`
 tag. The **Deploy Cloudflare snippets** job in `build_and_deploy.yml` checks out
 that release's resolved immutable SHA and runs after the database, API, files,
 regional plugin and GoTrue jobs succeed (or are skipped because unchanged).
-Alpha releases never publish snippets to the production zone.
 
 Every stable release reconciles the entire catalog, including releases that do
 not touch snippet files. This also recovers a missed or partially failed snippet
@@ -46,24 +45,119 @@ live and only set the rule's name and expression. A new snippet without a
 catalog rule, or a live snippet missing from the catalog, still stops the
 deployment before any write.
 
+## `sb.capgo.app` never reaches Supabase
+
+`sb.capgo.app` was the hosted Supabase project's address. Nothing in Capgo Cloud
+uses that project any more, and the project can be deleted: the
+`legacy_cli_manifest_warning` rule selects every request on the host
+(`http.host eq "sb.capgo.app"`), and the snippet either answers it or sends it to
+our Workers. Nothing falls through to the Supabase origin:
+
+- `/functions/v1/*` goes to the Workers (below), for released CLIs, old plugin
+  clients and legacy trigger callers.
+- `/rest/v1/*` from CLIs older than 8.90.1 goes to the API; every other PostgREST
+  call, secret key included, gets a 403 (below).
+- `/auth/v1/*` goes to our GoTrue through the API auth relay. GoTrue's public URL
+  (`API_EXTERNAL_URL`) is still `https://sb.capgo.app/auth/v1`, because the SAML
+  entity ID and ACS URL in our SSO customers' IdPs use it
+  (`docs/gotrue-cloudflare.md`).
+- Anything else (`/storage/v1`, `/realtime/v1`, `/`, ...) gets a JSON 404 telling
+  the user to upgrade the CLI.
+
+The DNS record only has to stay proxied: no request is sent to its origin, so it
+can point at a dummy origin once the Supabase project is gone.
+
+The deployer verifies the rule's expression, not that Cloudflare serves it, and
+it keeps a rule's `enabled` state (a missing rule is recreated disabled). Before
+deleting the Supabase project or repointing the record, check the live host:
+
+```sh
+curl -sI https://sb.capgo.app/storage/v1/object/public/x | grep -iE '^(HTTP|x-capgo-snippet)'
+# expect: HTTP/2 404 and x-capgo-snippet: legacy
+curl -s https://sb.capgo.app/auth/v1/health   # expect our GoTrue's version
+```
+
+After that, never roll the catalog or the snippet back to a release before this
+host-wide rule: older versions pass unmatched paths to the Supabase origin.
+
+Once the Supabase project is gone, this rule is the only route for Auth links,
+SAML callbacks and legacy clients on the host. If it is ever found disabled or
+missing, a release alone does not repair it:
+
+1. Re-run **all jobs** of the latest stable release (or the snippet deploy job),
+   whether the rule is missing or only disabled: it recreates a missing rule from
+   the catalog, disabled, and resets an existing rule's expression to the
+   catalog's (it never changes `enabled`).
+2. Check the rule's expression is `(http.host eq "sb.capgo.app")`, then enable it
+   in the dashboard or with the snippet rules API.
+3. Keep the DNS record proxied, and run the two checks above again before calling
+   the incident resolved.
+
+## Edge Functions redirected to Cloudflare Workers
+
+Capgo Cloud no longer deploys Supabase Edge Functions. On `sb.capgo.app`,
+`legacy_cli_manifest_warning` takes every `/functions/v1/*` request and forwards
+it to the matching Cloudflare Worker (mirroring `selfhost/capgo-proxy/Caddyfile`):
+
+- `/updates`, `/stats`, `/channel_self`, and `/updates_debug` (rewritten to
+  `/updates`) go to `plugin.capgo.app`.
+- `/files`, `/private/files`, and `/private/download_link` go to
+  `files.capgo.app`.
+- `/private/upload_link` answers `410` (`legacy_cli_unsupported`).
+- Every other `/functions/v1/*` path (including `/triggers/*`, `/bundle`,
+  `/channel`, `/private/*`, `/ok`) goes to `api.capgo.app`.
+
+The Worker returns JSON for `GET /triggers/health`. The snippet translates
+a healthy response to plain-text `OK` for `GET /functions/v1/triggers/health`
+and passes failures through unchanged.
+
+### Verify regional plugin routing after deployment
+
+From a non-EU region, use a test app eligible for that region to compare
+equivalent update checks at `sb.capgo.app/functions/v1/updates` and
+`plugin.capgo.app/updates`. Use requests that reach the origin and confirm
+in regional Worker logs which Worker handled each request. A successful
+response alone cannot establish that the forwarded request went through
+the load balancer. Investigate any mismatch before retiring the legacy route.
+
+### Retiring the preprod triggers function
+
+Preprod has a separate deployment and receives no traffic from the production
+snippet. Before retiring its Edge Function, run `bun run deploy:cloudflare:api:preprod`
+and confirm the deployed Worker has `QUEUE_DO_ROUTING=on`. Trace both
+`updates_cache_purge` and `plugin_state_sync` from the preprod dispatcher through
+`API_SELF` to successful handler completion. Verify the cache was purged and
+the updated plugin state propagated. Keep the preprod function in place until
+both paths are verified. Record the verified Worker version as a recovery target.
+
+After retirement, roll back only to a version that routes both wakeups through
+`API_SELF` with `QUEUE_DO_ROUTING=on`. If an older version is required, restore
+and verify the preprod Edge receiver at the outbox URLs before switching.
+If a rollback has already interrupted delivery, restore the verified Worker,
+check dispatcher logs for failed sends and trigger fresh purge and state-sync
+wakeups for affected apps. Claimed requests are not automatically retried.
+Repeat both checks above before declaring recovery complete.
+
 ## PostgREST is closed to the public
 
-Hosted PostgREST answers only our own services, which call it with the secret
-key (`service_role`). Two layers enforce it:
+No Capgo service calls hosted PostgREST any more. Two layers close it:
 
 - On `sb.capgo.app`, `legacy_cli_manifest_warning` takes every `/rest/v1/*`
-  request. Calls with an `sb_secret_` key pass to Supabase. CLIs older than
+  request; none reaches Supabase, whatever the key. CLIs older than
   8.90.1 call PostgREST with supabase-js; their calls (the tables and RPCs in
   `supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`, with a Capgo
   API key in `capgkey` and no separate user bearer) go to
   `https://api.capgo.app/private/legacy_cli/rest/v1/...`. Anything else gets a
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
-- On the raw `xvwzpoazmxkqosrdewyv.supabase.co` host, PostgREST's
+- On the raw Supabase project host (`<project-ref>.supabase.co`), PostgREST's
   `db_pre_request` is `public.postgrest_pre_request()` (migration
   `20261204035438_close_public_postgrest.sql`), which refuses `anon` and
-  `authenticated` with the same 403. The production release turns it on with
-  `scripts/close-public-postgrest.sh`, in the `deploy_snippets` job right after
-  the snippet deploy, so old CLIs are already routed to the API. Self-hosted
+  `authenticated` with the same 403. It was turned on with
+  `scripts/close-public-postgrest.sh` (release 31.1.12, 2026-12-16); the setting
+  stays on the `authenticator` role. The release no longer runs the script: since
+  the switch to PlanetScale, `DATABASE_URL_PROD` is not the database behind hosted
+  PostgREST. Run the script by hand against the Supabase database if the
+  setting is ever reset. Self-hosted
   installs only get the function, not the setting: they have no snippet in front
   of PostgREST.
 
@@ -72,23 +166,18 @@ The API route turns each PostgREST request into a console query, runs it as
 and answers in the PostgREST wire format. The allowlist is every
 `.from()` / `.rpc()` of the published CLIs 8.42.3 to 8.90.0;
 `tests/legacy-cli-rest.unit.test.ts` checks that the snippet source lists the
-same names, and its snippet tests cover the routing gate (secret key passes,
-allowlisted calls with `capgkey` go to the API, everything else gets the 403).
+same names, and its snippet tests cover the routing gate (allowlisted calls
+with `capgkey` go to the API, everything else, secret key included, gets the 403).
 `tests/cli-compat.test.ts` runs `MIN_CLI_VERSION` through a local proxy that
 sends every `/rest/v1/*` call straight to the API route. That proxy does not
 apply the snippet's header or allowlist checks: it proves the published CLI
 works against the API route, not the production routing gate.
 
-If an internal caller turns out to use a public key, give it the secret key
-(`sb_secret_...`, in both `apikey` and the bearer): that passes both layers. The
-two layers fail separately, so recovery differs:
-
-- Raw Supabase host: `ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`
-  reopens PostgREST there until the next production release sets it again.
-- `sb.capgo.app`: the snippet answers 403 before Supabase sees the request, so
-  the database rollback does not help. Move the caller to the secret key, or to
-  the raw host while the database layer is rolled back; never widen the
-  snippet to pass public keys.
+The raw host's layer can be reopened with
+`ALTER ROLE authenticator RESET pgrst.db_pre_request; NOTIFY pgrst, 'reload config';`
+until `scripts/close-public-postgrest.sh` is run again. `sb.capgo.app` has no
+such switch: the snippet answers before Supabase could see the request, and it
+must never pass anything to Supabase again.
 
 ## Files edge cache
 
@@ -177,8 +266,8 @@ its Cache API entries are shared with `plugin.capgo.app`.
 
 Adding or removing a custom hostname needs no `snippet_rules` write and no snippet
 release. The custom-domain API creates the SaaS hostname and its Worker route
-synchronously. No customer hostname belongs in a `wrangler.jsonc` route; a unit
-test rejects one. The stable predicate does not provision DNS, TLS, hostnames
+synchronously. No customer hostname belongs in a `cloudflare.config.ts` route; a
+unit test rejects one. The stable predicate does not provision DNS, TLS, hostnames
 or Worker routes, and it does not authorize arbitrary hosts outside this zone.
 
 ### Release constraints

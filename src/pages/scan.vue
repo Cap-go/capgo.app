@@ -13,18 +13,18 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowLeft from '~icons/heroicons/arrow-left-20-solid'
-import IconArrowPath from '~icons/heroicons/arrow-path-20-solid'
-import IconArrowUturnLeft from '~icons/heroicons/arrow-uturn-left-20-solid'
-import IconChevronDown from '~icons/heroicons/chevron-down-20-solid'
-import IconClipboard from '~icons/heroicons/clipboard-document-20-solid'
-import IconEllipsisHorizontal from '~icons/heroicons/ellipsis-horizontal-20-solid'
-import IconLink from '~icons/heroicons/link-20-solid'
-import IconPlay from '~icons/heroicons/play-20-solid'
-import IconQrCode from '~icons/heroicons/qr-code-20-solid'
-import IconRectangleStack from '~icons/heroicons/rectangle-stack-20-solid'
-import IconTrash from '~icons/heroicons/trash-20-solid'
 import { useNativeChrome } from '~/composables/useNativeChrome'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconLink from '~/icons/link.svg?component'
+import IconEllipsisHorizontal from '~/icons/more.svg?component'
+import IconPlay from '~/icons/play.svg?component'
+import IconQrCode from '~/icons/qr-code.svg?component'
+import IconArrowPath from '~/icons/refresh.svg?component'
+import IconRectangleStack from '~/icons/stack.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconArrowUturnLeft from '~/icons/undo.svg?component'
 import { cameraStopsSettled, queueCameraStop, setCameraPreviewOwner } from '~/services/cameraPreviewStops'
 import { useConsole } from '~/services/console'
 import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
@@ -242,7 +242,8 @@ function previewPayloadUrlFromChannelLink(previewLink: Extract<PreviewDeepLink, 
 
   try {
     const subdomain = buildChannelPreviewSubdomain(previewLink.appId, previewLink.channelId)
-    return `https://${subdomain}.preview.capgo.app${PREVIEW_PAYLOAD_PATH}`
+    const baseDomain = previewLink.previewBaseDomain ?? 'capgo.app'
+    return `https://${subdomain}.preview.${baseDomain}${PREVIEW_PAYLOAD_PATH}`
   }
   catch {
     return ''
@@ -255,7 +256,8 @@ function previewPayloadUrlFromBundleLink(previewLink: Extract<PreviewDeepLink, {
 
   try {
     const subdomain = buildPreviewSubdomain(previewLink.appId, previewLink.versionId)
-    return `https://${subdomain}.preview.capgo.app${PREVIEW_PAYLOAD_PATH}`
+    const baseDomain = previewLink.previewBaseDomain ?? 'capgo.app'
+    return `https://${subdomain}.preview.${baseDomain}${PREVIEW_PAYLOAD_PATH}`
   }
   catch {
     return ''
@@ -263,7 +265,7 @@ function previewPayloadUrlFromBundleLink(previewLink: Extract<PreviewDeepLink, {
 }
 
 const progressPercentage = computed(() => Math.round(downloadProgress.value))
-const trimmedManualUrl = computed(() => manualUrl.value.trim())
+const trimmedManualUrl = computed(() => normalizeScannedPreviewValue(manualUrl.value))
 const manualPreviewLink = computed(() => parsePreviewDeepLink(trimmedManualUrl.value))
 const normalizedManualUrl = computed(() => {
   const value = trimmedManualUrl.value
@@ -1417,27 +1419,28 @@ async function startPreviewDownloadUrl(downloadUrl: string, version = `preview-$
 }
 
 async function downloadUpdate(updateUrl: string) {
-  debugLog('downloadUpdate called', updateUrl)
-  const previewLink = parsePreviewDeepLink(updateUrl)
+  const normalizedUpdateUrl = normalizeScannedPreviewValue(updateUrl)
+  debugLog('downloadUpdate called', normalizedUpdateUrl)
+  const previewLink = parsePreviewDeepLink(normalizedUpdateUrl)
   if (previewLink) {
     await startPreviewLink(previewLink)
     return
   }
 
-  const previewPayloadUrl = previewPayloadUrlFromUrl(updateUrl)
+  const previewPayloadUrl = previewPayloadUrlFromUrl(normalizedUpdateUrl)
   if (previewPayloadUrl) {
     await startPreviewPayload(previewPayloadUrl)
     return
   }
 
-  if (!isHttpUrl(updateUrl)) {
-    debugWarn('downloadUpdate rejected unsupported URL', updateUrl)
+  if (!isHttpUrl(normalizedUpdateUrl)) {
+    debugWarn('downloadUpdate rejected unsupported URL', normalizedUpdateUrl)
     errorMessage.value = scanMessage('scan-not-downloadable-url')
     toast.error(t('scan-unsupported-update-url'))
     return
   }
 
-  await startPreviewDownloadUrl(updateUrl, `scan-${Date.now()}`)
+  await startPreviewDownloadUrl(normalizedUpdateUrl, `scan-${Date.now()}`)
 }
 
 async function submitManualUrl() {

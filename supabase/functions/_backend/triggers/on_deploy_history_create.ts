@@ -4,7 +4,10 @@ import { Hono } from 'hono/tiny'
 import { BRES, middlewareAPISecret, simpleError, triggerValidator } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { sendNotifToOrgMembersOnce } from '../utils/org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { atMostOne } from '../utils/reylo_rows.ts'
+import { appVersionsRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { shouldSkipVersionNotifications } from '../utils/version_notifications.ts'
@@ -26,10 +29,10 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
   try {
     // Check if the channel is public
     try {
-      const { rows } = await pg.query<{ public: boolean }>('SELECT public FROM public.channels WHERE id = $1', [record.channel_id])
-      if (rows.length !== 1)
+      const row = atMostOne(await channelsRef.extend(where`${channelsRef.$id} = ${record.channel_id}`).run(pg))
+      if (!row)
         throw new Error('Channel not found')
-      channel = rows[0]
+      channel = { public: row.public }
     }
     catch (channelError) {
       cloudlog({ requestId: c.get('requestId'), message: 'Error fetching channel', channelError })
@@ -39,10 +42,10 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
     if (channel.public) {
       // Get version details for the event
       try {
-        const { rows } = await pg.query<{ name: string, owner_org: string }>('SELECT name, owner_org FROM public.app_versions WHERE id = $1', [record.version_id])
-        if (rows.length !== 1)
+        const row = atMostOne(await appVersionsRef.extend(where`${appVersionsRef.$id} = ${record.version_id}`).run(pg))
+        if (!row)
           throw new Error('Version not found')
-        version = rows[0]
+        version = { name: row.name, owner_org: row.owner_org }
       }
       catch (versionError) {
         cloudlog({ requestId: c.get('requestId'), message: 'Error fetching version', versionError })
@@ -76,7 +79,7 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
 
     await backgroundTask(c, (async () => {
       const pgClient = await getPgClient(c, true)
-      const drizzleClient = getDrizzleClient(pgClient)
+      const pgDb = getPgExecutor(pgClient)
       try {
         await sendNotifToOrgMembersOnce(c, 'bundle:deployed', 'bundle_deployed', {
           org_id: version.owner_org,
@@ -84,7 +87,7 @@ app.post('/', middlewareAPISecret, triggerValidator('deploy_history', 'INSERT'),
           bundle_name: version.name,
           channel_id: record.channel_id,
           version_id: record.version_id,
-        }, version.owner_org, `bundle:deployed:${record.version_id}:${record.channel_id}`, drizzleClient)
+        }, version.owner_org, `bundle:deployed:${record.version_id}:${record.channel_id}`, pgDb)
       }
       finally {
         closeClient(c, pgClient)

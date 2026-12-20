@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import IconCheck from '~icons/lucide/check'
-import IconLoader from '~icons/lucide/loader-2'
 import Toggle from '~/components/Toggle.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconCheck from '~/icons/check.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { parseEmailPreferencesQuery } from '~/utils/emailPreferencesIdentity'
@@ -118,18 +117,25 @@ const preferences = reactive<Record<PublicEmailPreferenceKey, boolean>>(
   defaultPublicEmailFormPreferences(PUBLIC_EMAIL_PREFERENCE_KEYS) as Record<PublicEmailPreferenceKey, boolean>,
 )
 
+const trimmedEmail = computed(() => email.value.trim())
+
 const emailLooksValid = computed(() => {
-  const value = email.value.trim()
+  const value = trimmedEmail.value
   const at = value.indexOf('@')
-  if (at <= 0 || at !== value.lastIndexOf('@'))
+  if (at <= 0 || at !== value.lastIndexOf('@') || value.includes(' '))
     return false
   const domain = value.slice(at + 1)
-  return domain.includes('.') && !value.includes(' ')
+  const labels = domain.split('.')
+  return labels.length >= 2 && labels.every(label => label.length > 0)
 })
+
+const hasInvalidEmailInput = computed(() => trimmedEmail.value.length > 0 && !emailLooksValid.value)
 
 const captchaRequired = computed(() => Boolean(captchaKey.value))
 const canSubmit = computed(() => {
   if (isSaving.value || isResolvingEmail.value)
+    return false
+  if (hasInvalidEmailInput.value)
     return false
   if (!emailLooksValid.value && !visitorUuid.value)
     return false
@@ -173,9 +179,16 @@ function resetCaptcha() {
   captchaToken.value = ''
 }
 
+watch(email, () => {
+  if (formError.value)
+    formError.value = null
+})
+
 async function savePreferences() {
+  if (isSaving.value || isResolvingEmail.value)
+    return
   formError.value = null
-  if (!emailLooksValid.value && !visitorUuid.value) {
+  if (hasInvalidEmailInput.value || (!emailLooksValid.value && !visitorUuid.value)) {
     formError.value = t('email-preferences-invalid-email')
     return
   }
@@ -260,7 +273,7 @@ async function savePreferences() {
             :disabled="isResolvingEmail"
             :aria-busy="isResolvingEmail"
             class="d-input d-input-bordered w-full bg-white dark:bg-slate-950"
-            :aria-invalid="!emailLooksValid && email.length > 0"
+            :aria-invalid="hasInvalidEmailInput"
           >
         </div>
 
@@ -344,7 +357,7 @@ async function savePreferences() {
           class="d-btn inline-flex w-full items-center justify-center gap-2 rounded-xl border-0 bg-[#119eff] px-4 py-3 text-base font-semibold text-white hover:brightness-105 disabled:opacity-60"
           :disabled="!canSubmit"
         >
-          <IconLoader v-if="isSaving" class="h-4 w-4 animate-spin" aria-hidden="true" />
+          <Spinner v-if="isSaving" inline class="h-4 w-4" aria-hidden="true" />
           {{ isSaving ? t('saving') : t('email-preferences-save') }}
         </button>
       </form>

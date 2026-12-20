@@ -242,14 +242,27 @@ export function resolveManifestUploadPublicBaseUrl(requestUrl: string, configure
   return `${request.origin}${functionsPrefix}`
 }
 
-export async function createManifestUploadResponse(
-  request: ManifestUploadRequest,
-  options: ManifestUploadCapabilityOptions,
-): Promise<ManifestUploadResponse> {
-  const publicBaseUrl = normalizeBaseUrl(options.publicBaseUrl)
-  if (!publicBaseUrl)
-    signingUnavailable()
+export interface ManifestUploadPathOptions {
+  ownerOrg: string
+  appId: string
+  sessionKey: string | null
+  concurrency?: number
+}
 
+export interface ResolvedManifestUploadPaths {
+  defaultS3PathPrefix: string
+  suffixes: string[]
+  paths: string[]
+}
+
+/**
+ * Validates encryption/path bounds and computes the deterministic delta object
+ * prefix, suffixes, and full paths without signing upload capability tokens.
+ */
+export async function resolveManifestUploadPaths(
+  request: ManifestUploadRequest,
+  options: ManifestUploadPathOptions,
+): Promise<ResolvedManifestUploadPaths> {
   const sessionKeyPath = request.delta_encryption.enabled
     ? options.sessionKey && utf8ToHex(options.sessionKey)
     : ''
@@ -273,18 +286,8 @@ export async function createManifestUploadResponse(
     return encodedFileName
   })
 
-  const nowUnix = options.nowUnix ?? Math.floor(Date.now() / 1000)
-  const expiresAt = nowUnix + MANIFEST_UPLOAD_CAPABILITY_MAX_LIFETIME_SECONDS
-  const capabilitySigner = await createManifestUploadCapabilitySigner({
-    expiresAt,
-    keyId: options.keyId,
-    manifestUploadAutoEnabled: request.manifest_upload_auto_enabled,
-    secret: options.secret,
-    versionId: request.version_id,
-  }, nowUnix).catch(() => signingUnavailable())
   const seenPaths = new Set<string>()
-
-  const originalSuffixes = await mapWithConcurrency(
+  const suffixes = await mapWithConcurrency(
     request.entries,
     Math.max(1, Math.min(options.concurrency ?? DEFAULT_CRYPTO_CONCURRENCY, DEFAULT_CRYPTO_CONCURRENCY)),
     async (entry, index) => {
@@ -300,13 +303,40 @@ export async function createManifestUploadResponse(
     },
   )
 
-  const suffixes = originalSuffixes
   const paths = suffixes.map((suffix, index) => {
     const path = `${defaultS3PathPrefix}${suffix}`
     if (path.length > MAX_S3_PATH_LENGTH || !suffix || suffixes.length !== request.entries.length)
       invalidEntry(index, 'file_name')
     return path
   })
+
+  return { defaultS3PathPrefix, suffixes, paths }
+}
+
+export async function createManifestUploadResponse(
+  request: ManifestUploadRequest,
+  options: ManifestUploadCapabilityOptions,
+): Promise<ManifestUploadResponse> {
+  const publicBaseUrl = normalizeBaseUrl(options.publicBaseUrl)
+  if (!publicBaseUrl)
+    signingUnavailable()
+
+  const { defaultS3PathPrefix, suffixes, paths } = await resolveManifestUploadPaths(request, {
+    ownerOrg: options.ownerOrg,
+    appId: options.appId,
+    sessionKey: options.sessionKey,
+    concurrency: options.concurrency,
+  })
+
+  const nowUnix = options.nowUnix ?? Math.floor(Date.now() / 1000)
+  const expiresAt = nowUnix + MANIFEST_UPLOAD_CAPABILITY_MAX_LIFETIME_SECONDS
+  const capabilitySigner = await createManifestUploadCapabilitySigner({
+    expiresAt,
+    keyId: options.keyId,
+    manifestUploadAutoEnabled: request.manifest_upload_auto_enabled,
+    secret: options.secret,
+    versionId: request.version_id,
+  }, nowUnix).catch(() => signingUnavailable())
   let reuseReceipts = new Map<string, string>()
   let checkedMissing: ReadonlySet<string> = new Set<string>()
   let allMissingProven = false

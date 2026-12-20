@@ -64,18 +64,28 @@ vi.mock('~/services/permissions', () => ({
   checkPermissions: async () => true,
 }))
 
+const appLookups = vi.hoisted(() => vi.fn())
+
 vi.mock('~/services/console', async (importOriginal) => {
   const actual = await importOriginal<typeof import('~/services/console')>()
   function createQuery(table: string) {
+    let projection = ''
     let selectedId: string | null = null
     const query: Record<string, any> = {
-      select: () => query,
+      select: (columns: string) => {
+        projection = columns
+        return query
+      },
       eq: (column: string, value: string) => {
         if (column === 'id')
           selectedId = value
         return query
       },
-      in: () => query,
+      in: (column: string, ids: string[]) => {
+        if (table === 'apps' && column === 'id')
+          appLookups(ids)
+        return query
+      },
       order: () => query,
       single: async () => ({
         data: selectedId
@@ -87,12 +97,38 @@ vi.mock('~/services/console', async (importOriginal) => {
         const data = table === 'role_bindings'
           ? [
               {
+                id: 'binding-a-other-org',
+                principal_id: 'rbac-org-a',
+                scope_type: 'org',
+                org_id: 'org-b',
+                app_id: null,
+                roles: { name: 'org_member' },
+              },
+              {
                 id: 'binding-a',
                 principal_id: 'rbac-org-a',
                 scope_type: 'org',
                 org_id: 'org-a',
                 app_id: null,
                 roles: { name: 'org_member' },
+              },
+              {
+                id: 'binding-with-app',
+                principal_id: 'rbac-org-b',
+                scope_type: 'app',
+                org_id: 'org-b',
+                app_id: 'mobile-id',
+                apps: projection.includes('apps(') ? { id: 'mobile-id', app_id: 'example.mobile', name: 'Mobile' } : null,
+                roles: { name: 'app_read' },
+              },
+              {
+                id: 'binding-missing-app',
+                principal_id: 'rbac-org-b',
+                scope_type: 'app',
+                org_id: 'org-b',
+                app_id: 'other-id',
+                apps: null,
+                roles: { name: 'app_read' },
               },
               {
                 id: 'binding-b',
@@ -266,9 +302,26 @@ describe('api key hidden-scope notice', () => {
     expect(notice!.compareDocumentPosition(table!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
   })
 
+  it('only looks up missing app labels after loading the bindings', async () => {
+    const ApiKeysPage = (await import('../src/pages/ApiKeys.vue')).default
+    const app = createApp(ApiKeysPage)
+    app.component('DataTable', defineComponent({
+      props: { filterLabels: Object },
+      setup: props => () => h('div', Object.values(props.filterLabels ?? {}).join(' ')),
+    }))
+    appLookups.mockClear()
+    const container = mountApp(app)
+    await vi.waitFor(() => expect(container.textContent).toContain('Mobile'))
+    expect(appLookups.mock.calls).toEqual([[['other-id']]])
+  })
+
   it('clears the active ApiKeys page scope, resets pagination, and preserves search', async () => {
     const DataTableStub = defineComponent({
       props: {
+        elementList: {
+          type: Array as () => { id: number }[],
+          required: true,
+        },
         currentPage: {
           type: Number,
           default: 1,
@@ -286,6 +339,7 @@ describe('api key hidden-scope notice', () => {
       setup(props, { emit, slots }) {
         return () => h('section', {
           'data-test': 'api-key-data-table',
+          'data-visible-ids': props.elementList.map(row => row.id).join(','),
           'data-active-scope-count': Object.values(props.filters).filter(Boolean).length,
           'data-current-page': props.currentPage,
           'data-search': props.search,
@@ -315,6 +369,8 @@ describe('api key hidden-scope notice', () => {
     })
 
     const table = container.querySelector('[data-test="api-key-data-table"]')
+    // The current organization matches the second binding of key 1 only.
+    expect(table?.getAttribute('data-visible-ids')).toBe('1')
     const setSearch = container.querySelector('[data-test="set-search"]') as HTMLButtonElement
     const setPage = container.querySelector('[data-test="set-page"]') as HTMLButtonElement
 
@@ -331,6 +387,7 @@ describe('api key hidden-scope notice', () => {
     await nextTick()
 
     expect(table?.getAttribute('data-active-scope-count')).toBe('0')
+    expect(table?.getAttribute('data-visible-ids')).toBe('1,2')
     expect(table?.getAttribute('data-current-page')).toBe('1')
     expect(table?.getAttribute('data-search')).toBe('organization')
     expect(container.querySelector('[role="status"]')).toBeNull()

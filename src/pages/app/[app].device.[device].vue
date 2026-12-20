@@ -6,22 +6,23 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconExternalLink from '~icons/heroicons/arrow-top-right-on-square'
-import IconCopy from '~icons/heroicons/clipboard-document-check'
-import IconCode from '~icons/heroicons/code-bracket'
-import IconAlertCircle from '~icons/lucide/alert-circle'
-import IconDown from '~icons/material-symbols/keyboard-arrow-down-rounded'
 import ChangelogUpdateBadge from '~/components/changelog/ChangelogUpdateBadge.vue'
 import ChannelOverrideRetentionNotice from '~/components/ChannelOverrideRetentionNotice.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useDeviceUpdateFormat } from '~/composables/useDeviceUpdateFormat'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconDown from '~/icons/chevron-down.svg?component'
+import IconCopy from '~/icons/clipboard-check.svg?component'
+import IconCode from '~/icons/code.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatDate, formatDistanceToNow } from '~/services/date'
 import { checkPermissions } from '~/services/permissions'
 import { useAppDetailStore } from '~/stores/appDetail'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 interface Channel {
   version: Database['public']['Tables']['app_versions']['Row']
@@ -419,12 +420,14 @@ function openChannel() {
   if (packageId.value && channelDevice.value?.id)
     router.push(`/app/${packageId.value}/channel/${channelDevice.value.id}`)
 }
+const defaultChannel = computed(() => (
+  device.value?.default_channel
+    ? channels.value.find(ch => ch.name === device.value?.default_channel)
+    : undefined
+))
 function openDefaultChannel() {
-  if (packageId.value && device.value?.default_channel) {
-    const defaultChannel = channels.value.find(ch => ch.name === device.value?.default_channel)
-    if (defaultChannel)
-      router.push(`/app/${packageId.value}/channel/${defaultChannel.id}`)
-  }
+  if (packageId.value && defaultChannel.value)
+    router.push(`/app/${packageId.value}/channel/${defaultChannel.value.id}`)
 }
 // Answers "what is this device running and where does it get updates?" before the detail rows.
 const deviceChannelName = computed(() => channelDevice.value?.name ?? device.value?.default_channel ?? '')
@@ -440,11 +443,6 @@ const deviceSummary = computed(() => {
     ? t('device-summary-runs-on', { bundle, platform })
     : t('device-summary-runs', { bundle })
 })
-
-function openBundle() {
-  if (packageId.value && device.value?.version)
-    router.push(`/app/${packageId.value}/bundle/${device.value.version}`)
-}
 
 function getCurlCommand() {
   if (!device.value)
@@ -518,7 +516,12 @@ async function copyCurlCommand() {
               <ChangelogUpdateBadge v-if="device.plugin_version !== '0.0.0'" product="updater" :current="device.plugin_version" show-notes />
             </span>
           </InfoRow>
-          <InfoRow v-if="device.version_name" :label="t('version')" is-link @click="openBundle()">
+          <InfoRow
+            v-if="device.version_name"
+            :label="t('version')"
+            is-link
+            :to="packageId && device.version ? `/app/${packageId}/bundle/${device.version}` : undefined"
+          >
             {{ device.version_name }}
           </InfoRow>
           <InfoRow v-if="collection.version_build && device.version_build" :label="t('version-builtin')">
@@ -544,7 +547,15 @@ async function copyCurlCommand() {
               <span class="font-medium text-gray-900 dark:text-white">
                 {{ device.default_channel }}
               </span>
-              <IconExternalLink class="w-4 h-4 text-blue-600 cursor-pointer dark:text-blue-400" @click="openDefaultChannel()" />
+              <a
+                v-if="defaultChannel && packageId"
+                :href="resolveRouterHref(router, `/app/${packageId}/channel/${defaultChannel.id}`)"
+                :aria-label="device.default_channel"
+                class="inline-flex text-blue-600 dark:text-blue-400"
+                @click="handleNavigationClick($event, openDefaultChannel)"
+              >
+                <IconExternalLink class="w-4 h-4 cursor-pointer" />
+              </a>
             </div>
           </InfoRow>
           <InfoRow :label="t('channel-link')">
@@ -575,7 +586,15 @@ async function copyCurlCommand() {
                     </li>
                   </ul>
                 </details>
-                <IconExternalLink v-if="channelDevice" class="w-4 h-4 text-blue-600 cursor-pointer dark:text-blue-400" @click="openChannel()" />
+                <a
+                  v-if="channelDevice && packageId"
+                  :href="resolveRouterHref(router, `/app/${packageId}/channel/${channelDevice.id}`)"
+                  :aria-label="channelDevice.name"
+                  class="inline-flex text-blue-600 dark:text-blue-400"
+                  @click="handleNavigationClick($event, openChannel)"
+                >
+                  <IconExternalLink class="w-4 h-4 cursor-pointer" />
+                </a>
               </div>
               <span v-if="channelDevice" class="text-xs text-gray-500 dark:text-gray-400">
                 {{ t('overriding-default-channel') }}
@@ -628,9 +647,13 @@ async function copyCurlCommand() {
       :description="t('device-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/devices`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/devices`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/devices`))"
+        >
           {{ t('back-to-devices') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
   </div>

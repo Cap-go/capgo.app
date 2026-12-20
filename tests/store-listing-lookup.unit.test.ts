@@ -1,13 +1,14 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { findStoreListingsByAppId, normalizeAppleTrackUrl, saveStoreListings } from '../supabase/functions/_backend/public/app/store_listing_lookup.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   canUpdate: vi.fn(async () => true),
 }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({ query: mocks.query }),
+  getPgClient: async () => mockPgClient(mocks.query),
   closeClient: vi.fn(),
   logPgError: vi.fn(),
 }))
@@ -140,7 +141,7 @@ describe('save store listings', () => {
     })
 
     expect(await response.json()).toEqual({ status: 'ok', app_id: 'com.example.app', ios_store_url: 'https://apps.apple.com/app/id42', android_store_url: null })
-    expect(mocks.query.mock.calls[0][0]).toContain("COALESCE(NULLIF(ios_store_url, ''), $2)")
+    expect(mocks.query.mock.calls[0][0]).toContain("COALESCE(NULLIF(public.apps.ios_store_url, ''), input.ios_url)")
     expect(mocks.canUpdate).toHaveBeenCalledWith(expect.anything(), 'app.update_settings', { appId: 'com.example.app' })
   })
 

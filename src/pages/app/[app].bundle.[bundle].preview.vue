@@ -4,13 +4,14 @@ import type { Database } from '~/types/database.types'
 import { computed, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
-import IconSettings from '~icons/lucide/settings'
 import AppPageNotFound from '~/components/dashboard/AppPageNotFound.vue'
 import EmptyState from '~/components/EmptyState.vue'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconSettings from '~/icons/settings.svg?component'
 import { fetchAppById, fetchBundleSummaryById, parsePositiveIntParam } from '~/services/appResourceFetch'
 import { useConsole } from '~/services/console'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const route = useRoute()
 const router = useRouter()
@@ -120,9 +121,13 @@ watchEffect(async () => {
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${encodeURIComponent(packageId)}/bundles`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${encodeURIComponent(packageId)}/bundles`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${encodeURIComponent(packageId)}/bundles`))"
+        >
           {{ t('back-to-bundles') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 
@@ -137,9 +142,13 @@ watchEffect(async () => {
       :description="t('preview-disabled-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="goToAppSettings">
+        <a
+          :href="resolveRouterHref(router, `/app/${encodeURIComponent(packageId)}/settings`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, goToAppSettings)"
+        >
           {{ t('preview-enable-settings') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 

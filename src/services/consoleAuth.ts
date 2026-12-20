@@ -26,6 +26,10 @@ export class ConsoleAuthError extends Error {
   }
 }
 
+function sessionSuperseded() {
+  return new ConsoleAuthError('The session changed while it was being set', 409, 'session_superseded', 'AuthSessionSupersededError')
+}
+
 function sessionMissing() {
   return new ConsoleAuthError('Auth session missing!', 400, 'session_not_found', 'AuthSessionMissingError')
 }
@@ -129,7 +133,21 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
   const persist = options.persistSession ?? true
   const listeners = new Set<Listener>()
   let current: Session | null = null
-  let refreshing: Promise<Result<{ session: Session | null }>> | null = null
+  // Orders attempts to put a different session in place (a sign-in, a sign-out, a
+  // caller-supplied token from setSession/refreshSession, another tab switching users).
+  // Each attempt takes a number when it starts; `appliedSeq` is the number of the last
+  // one that actually changed the session. An attempt applies only when nothing that
+  // started after it has applied, so the newest successful intent wins and a failed
+  // attempt cancels nothing. Refreshing the installed session in place and profile-only
+  // updates are not attempts.
+  let attemptSeq = 0
+  let appliedSeq = 0
+  const beginAttempt = () => ++attemptSeq
+  const canApply = (seq: number) => appliedSeq < seq
+  // In-flight token exchanges per refresh token: concurrent callers of the same token
+  // share one round trip (GoTrue rotates it), and a different token never joins another
+  // session's exchange. Each caller still decides on its own whether the result applies.
+  const exchanges = new Map<string, Promise<Result<TokenResponse | null>>>()
   let refreshTimer: ReturnType<typeof setInterval> | undefined
   // Access token last confirmed by the provider; claims are only trusted after that check.
   let verifiedToken: string | null = null
@@ -242,29 +260,63 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     return typeof session.expires_at === 'number' && session.expires_at - Date.now() / 1000 < marginSeconds
   }
 
-  async function refreshWith(refreshToken: string, event: AuthChangeEvent = 'TOKEN_REFRESHED'): Promise<Result<{ session: Session | null }>> {
-    if (refreshing)
-      return refreshing
-    refreshing = (async () => {
-      const result = await request<TokenResponse>('POST', 'token?grant_type=refresh_token', { body: { refresh_token: refreshToken } })
-      if (result.error) {
-        // The refresh token is gone (rotated elsewhere, revoked, expired): the
-        // session is over. Transient failures keep the current session.
-        if (result.error.name === 'AuthApiError') {
-          save(null)
-          emit('SIGNED_OUT', null)
-        }
-        return { data: { session: null }, error: result.error }
-      }
-      const session = toSession(result.data!)
-      save(session)
-      verifiedToken = session.access_token
-      emit(event, session)
-      return { data: { session }, error: null }
-    })().finally(() => {
-      refreshing = null
+  function exchangeRefreshToken(refreshToken: string) {
+    const inFlight = exchanges.get(refreshToken)
+    if (inFlight)
+      return inFlight
+    const pending = request<TokenResponse>('POST', 'token?grant_type=refresh_token', { body: { refresh_token: refreshToken } }).finally(() => {
+      if (exchanges.get(refreshToken) === pending)
+        exchanges.delete(refreshToken)
     })
-    return refreshing
+    exchanges.set(refreshToken, pending)
+    return pending
+  }
+
+  /**
+   * Refreshes the installed session in place (`install: false`: getSession, the
+   * auto-refresh tick, refreshSession()), or installs a session from a refresh token the
+   * caller handed in (`install: true`: setSession, refreshSession({ refresh_token })).
+   */
+  async function refreshWith(refreshToken: string, opts: { install: boolean, event?: AuthChangeEvent }): Promise<Result<{ session: Session | null }>> {
+    const { install } = opts
+    const event = opts.event ?? 'TOKEN_REFRESHED'
+    const startedFrom = current
+    const seq = install ? beginAttempt() : 0
+    const result = await exchangeRefreshToken(refreshToken)
+    // Sign-out, a sign-in or another tab may have replaced the session while the
+    // request was in flight: its outcome no longer describes the current session.
+    if (install ? !canApply(seq) : current?.refresh_token !== refreshToken) {
+      if (install)
+        return { data: { session: null }, error: sessionSuperseded() }
+      // When the same user's session was replaced (another tab refreshed it, they
+      // signed in again, or a caller sharing this exchange installed it), that newer
+      // session is the answer to this refresh.
+      const latest = current
+      const sameUser = !!latest?.user?.id && latest.user.id === startedFrom?.user?.id
+      return { data: { session: sameUser ? latest : null }, error: null }
+    }
+    if (result.error) {
+      // The refresh token is gone (rotated elsewhere, revoked, expired): the session
+      // it belongs to is over. A caller-supplied token that fails leaves the installed
+      // session alone, and transient failures keep the current session.
+      // It is not an attempt: an install that started meanwhile still goes ahead.
+      if (result.error.name === 'AuthApiError' && !install) {
+        save(null)
+        emit('SIGNED_OUT', null)
+      }
+      return { data: { session: null }, error: result.error }
+    }
+    const session = toSession(result.data!)
+    if (install)
+      appliedSeq = seq
+    // Another caller sharing this exchange already installed the same tokens (both of
+    // them: a response can keep the access token and still rotate the refresh token).
+    if (current?.access_token === session.access_token && current.refresh_token === session.refresh_token)
+      return { data: { session: current }, error: null }
+    save(session)
+    verifiedToken = session.access_token
+    emit(event, session)
+    return { data: { session }, error: null }
   }
 
   async function getSession(): Promise<Result<{ session: Session | null }>> {
@@ -273,8 +325,10 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data: { session: null }, error: null }
     if (!isExpiring(session, EXPIRY_MARGIN_SECONDS))
       return { data: { session }, error: null }
-    const refreshed = await refreshWith(session.refresh_token)
-    if (refreshed.error && refreshed.error.name !== 'AuthApiError')
+    const refreshed = await refreshWith(session.refresh_token, { install: false })
+    // A transient failure keeps the session; a refresh that lost a race to a sign-in,
+    // sign-out or other tab defers to whatever session is installed now.
+    if (!refreshed.error || refreshed.error.name !== 'AuthApiError')
       return { data: { session: current }, error: null }
     return refreshed
   }
@@ -283,8 +337,31 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     return (await getSession()).data.session?.access_token ?? null
   }
 
-  function installSession(response: TokenResponse, event: AuthChangeEvent) {
+  /**
+   * The access token to act on the account that was signed in when the call started
+   * (refreshed when expiring). `superseded` when a sign-out, another user's sign-in or
+   * another tab replaced that session while the token refreshed: acting with the new
+   * token would change the other account. A session that simply ended (its refresh
+   * token was rejected) is not superseded: `token` is then null, a missing session.
+   */
+  async function accessTokenForCaller() {
+    const startedFrom = current
+    const startedApplied = appliedSeq
+    const token = await accessToken()
+    const superseded = !!startedFrom && current?.user?.id !== startedFrom.user?.id && appliedSeq !== startedApplied
+    return { token: superseded ? null : token, superseded }
+  }
+
+  /**
+   * Installs a session issued for the attempt `seq` (numbered when that sign-in, MFA
+   * verification, code exchange or setSession started). Returns null, installing
+   * nothing, when an attempt that started later has already applied.
+   */
+  function installSession(response: TokenResponse, event: AuthChangeEvent, seq: number) {
+    if (!canApply(seq))
+      return null
     const session = toSession(response)
+    appliedSeq = seq
     save(session)
     // Tokens freshly issued by the provider are already confirmed.
     verifiedToken = session.access_token
@@ -330,10 +407,11 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
     const result = await request<User>('GET', 'user', { token })
     if (result.error)
       return { data: { user: null }, error: result.error }
-    if (!jwt && current && result.data) {
-      current = { ...current, user: result.data }
-      save(current)
-    }
+    // Only fold the profile into a session of the same user: a sign-in for another
+    // user may have replaced it while /user was in flight.
+    const session = current
+    if (!jwt && result.data && session && session.user?.id === result.data.id)
+      save({ ...session, user: result.data })
     return { data: { user: result.data }, error: null }
   }
 
@@ -342,14 +420,22 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return
     refreshTimer = setInterval(() => {
       if (current && isExpiring(current, AUTO_REFRESH_WINDOW_SECONDS))
-        void refreshWith(current.refresh_token)
+        void refreshWith(current.refresh_token, { install: false })
     }, AUTO_REFRESH_TICK_MS)
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (event) => {
-        if (event.key !== SESSION_STORAGE_KEY)
+        // A null key is localStorage.clear(), which removed the session too.
+        if (event.key !== null && event.key !== SESSION_STORAGE_KEY)
           return
         const previous = current
         current = readStoredSession(SESSION_STORAGE_KEY)
+        if (previous?.user?.id !== current?.user?.id)
+          appliedSeq = beginAttempt()
+        if (!current) {
+          verifiedToken = null
+          verifying = null
+          verifyingToken = null
+        }
         if (!current && previous)
           emit('SIGNED_OUT', null)
         else if (current && (!previous || previous.user?.id !== current.user?.id))
@@ -365,8 +451,13 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
 
   const mfa = {
     async enroll(params: { factorType: 'totp', friendlyName?: string, issuer?: string }) {
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
       const result = await request<{ id: string, type: string, friendly_name?: string, totp: { qr_code: string, secret: string, uri: string } }>('POST', 'factors', {
-        token: await accessToken(),
+        token,
         body: { factor_type: params.factorType, friendly_name: params.friendlyName, issuer: params.issuer },
       })
       if (result.error || !result.data)
@@ -378,21 +469,42 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data, error: null }
     },
     async challenge(params: { factorId: string }) {
-      const result = await request<{ id: string, type: string, expires_at: number }>('POST', `factors/${encodeURIComponent(params.factorId)}/challenge`, { token: await accessToken(), body: {} })
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
+      const result = await request<{ id: string, type: string, expires_at: number }>('POST', `factors/${encodeURIComponent(params.factorId)}/challenge`, { token, body: {} })
       return result.error ? { data: null, error: result.error } : { data: result.data!, error: null }
     },
     async verify(params: { factorId: string, challengeId: string, code: string }) {
+      const seq = beginAttempt()
+      const { token, superseded } = await accessTokenForCaller()
+      // Signed out, or another session applied, while the token refreshed: verifying now
+      // would spend the code on a session this call can no longer install.
+      if (!canApply(seq))
+        return { data: null, error: sessionSuperseded() }
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
       const result = await request<MfaVerifyResult>('POST', `factors/${encodeURIComponent(params.factorId)}/verify`, {
-        token: await accessToken(),
+        token,
         body: { challenge_id: params.challengeId, code: params.code },
       })
       if (result.error || !result.data)
         return { data: null, error: result.error ?? sessionMissing() }
-      installSession(result.data, 'MFA_CHALLENGE_VERIFIED')
+      if (!installSession(result.data, 'MFA_CHALLENGE_VERIFIED', seq))
+        return { data: null, error: sessionSuperseded() }
       return { data: result.data, error: null }
     },
     async unenroll(params: { factorId: string }) {
-      const result = await request<{ id: string }>('DELETE', `factors/${encodeURIComponent(params.factorId)}`, { token: await accessToken() })
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: null, error: sessionSuperseded() }
+      if (!token)
+        return { data: null, error: sessionMissing() }
+      const result = await request<{ id: string }>('DELETE', `factors/${encodeURIComponent(params.factorId)}`, { token })
       return result.error ? { data: null, error: result.error } : { data: result.data!, error: null }
     },
     async listFactors() {
@@ -461,29 +573,43 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       return { data: { subscription: { id: crypto.randomUUID(), callback, unsubscribe: () => listeners.delete(callback) } } }
     },
     async signInWithPassword(credentials: { email: string, password: string, options?: { captchaToken?: string } }) {
+      const seq = beginAttempt()
       const result = await request<TokenResponse>('POST', 'token?grant_type=password', {
         body: { email: credentials.email, password: credentials.password, ...captcha(credentials.options?.captchaToken) },
       })
       if (result.error || !result.data)
         return { data: { user: null, session: null }, error: result.error ?? new ConsoleAuthError('Empty auth response', 500) }
-      const session = installSession(result.data, 'SIGNED_IN')
+      const session = installSession(result.data, 'SIGNED_IN', seq)
+      if (!session)
+        return { data: { user: null, session: null }, error: sessionSuperseded() }
       return { data: { user: session.user, session, weakPassword: result.data.weak_password }, error: null }
     },
     async signUp(credentials: { email: string, password: string, options?: { captchaToken?: string, data?: Record<string, unknown>, emailRedirectTo?: string } }) {
+      const seq = beginAttempt()
       const result = await request<TokenResponse | User>('POST', withRedirect('signup', credentials.options?.emailRedirectTo), {
         body: { email: credentials.email, password: credentials.password, data: credentials.options?.data ?? {}, ...captcha(credentials.options?.captchaToken) },
       })
       if (result.error || !result.data)
         return { data: { user: null, session: null }, error: result.error ?? new ConsoleAuthError('Empty auth response', 500) }
       if ('access_token' in result.data) {
-        const session = installSession(result.data, 'SIGNED_IN')
+        const session = installSession(result.data, 'SIGNED_IN', seq)
+        if (!session)
+          return { data: { user: null, session: null }, error: sessionSuperseded() }
         return { data: { user: session.user, session }, error: null }
       }
       return { data: { user: result.data, session: null }, error: null }
     },
     async signOut(params: { scope?: 'global' | 'local' | 'others' } = {}) {
       const scope = params.scope ?? 'global'
-      const token = await accessToken()
+      // Signing out locally is an attempt to install "no session": it supersedes attempts
+      // that started before it, and yields to sessions installed after it started.
+      const local = scope !== 'others'
+      const seq = beginAttempt()
+      const startedFrom = current
+      const { token: freshToken, superseded } = await accessTokenForCaller()
+      // Never log out a session that replaced ours while its token was refreshed, whether
+      // it was installed by a newer attempt or by an older sign-in that landed meanwhile.
+      const token = superseded || !canApply(seq) ? (startedFrom?.access_token ?? null) : freshToken
       let error: ConsoleAuthError | null = null
       if (token) {
         const result = await request('POST', `logout?scope=${scope}`, { token, body: {} })
@@ -493,7 +619,10 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
       }
       // Signing out is the user's decision: the local session goes even when the
       // provider could not be reached, so a reload never restores it.
-      if (scope !== 'others') {
+      // A session installed while the logout was in flight (a new sign-in) stays; an
+      // attempt that started meanwhile but failed does not keep the old session.
+      if (local && canApply(seq)) {
+        appliedSeq = seq
         save(null)
         emit('SIGNED_OUT', null)
       }
@@ -504,43 +633,57 @@ export function createConsoleAuthClient(options: ConsoleAuthOptions) {
         return { data: { user: null, session: null }, error: sessionMissing() }
       const exp = decodeJwtPayload(tokens.access_token)?.exp
       if (typeof exp === 'number' && exp - Date.now() / 1000 < EXPIRY_MARGIN_SECONDS) {
-        const refreshed = await refreshWith(tokens.refresh_token, 'SIGNED_IN')
+        const refreshed = await refreshWith(tokens.refresh_token, { install: true, event: 'SIGNED_IN' })
         return { data: { user: refreshed.data.session?.user ?? null, session: refreshed.data.session }, error: refreshed.error }
       }
+      const seq = beginAttempt()
       const { data, error } = await getUser(tokens.access_token)
       if (error || !data.user)
         return { data: { user: null, session: null }, error: error ?? sessionMissing() }
-      const session = installSession({ ...tokens, user: data.user, expires_in: typeof exp === 'number' ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined, expires_at: typeof exp === 'number' ? exp : undefined }, 'SIGNED_IN')
+      // A sign-in, sign-out or newer setSession applied while /user was in flight wins.
+      const session = installSession({ ...tokens, user: data.user, expires_in: typeof exp === 'number' ? Math.max(0, Math.floor(exp - Date.now() / 1000)) : undefined, expires_at: typeof exp === 'number' ? exp : undefined }, 'SIGNED_IN', seq)
+      if (!session)
+        return { data: { user: null, session: null }, error: sessionSuperseded() }
       return { data: { user: session.user, session }, error: null }
     },
     async refreshSession(tokens?: { refresh_token: string }) {
       const refreshToken = tokens?.refresh_token ?? current?.refresh_token
       if (!refreshToken)
         return { data: { user: null, session: null }, error: sessionMissing() }
-      const refreshed = await refreshWith(refreshToken)
+      // A refresh token handed in is a session to install; without one, the installed
+      // session is refreshed in place.
+      const refreshed = await refreshWith(refreshToken, { install: !!tokens?.refresh_token })
       return { data: { user: refreshed.data.session?.user ?? null, session: refreshed.data.session }, error: refreshed.error }
     },
     async exchangeCodeForSession(authCode: string) {
       const store = storage()
       const verifier = store?.getItem(CODE_VERIFIER_STORAGE_KEY) ?? ''
+      const seq = beginAttempt()
       const result = await request<TokenResponse>('POST', 'token?grant_type=pkce', { body: { auth_code: authCode, code_verifier: verifier } })
       store?.removeItem(CODE_VERIFIER_STORAGE_KEY)
       if (result.error || !result.data)
         return { data: { user: null, session: null }, error: result.error ?? new ConsoleAuthError('Empty auth response', 500) }
-      const session = installSession(result.data, 'SIGNED_IN')
+      const session = installSession(result.data, 'SIGNED_IN', seq)
+      if (!session)
+        return { data: { user: null, session: null }, error: sessionSuperseded() }
       return { data: { user: session.user, session }, error: null }
     },
     async updateUser(attributes: { email?: string, password?: string, current_password?: string, data?: Record<string, unknown>, nonce?: string }, options: { emailRedirectTo?: string } = {}) {
-      const token = await accessToken()
+      const { token, superseded } = await accessTokenForCaller()
+      if (superseded)
+        return { data: { user: null }, error: sessionSuperseded() }
       if (!token)
         return { data: { user: null }, error: sessionMissing() }
       const result = await request<User>('PUT', withRedirect('user', options.emailRedirectTo), { token, body: attributes })
       if (result.error || !result.data)
         return { data: { user: null }, error: result.error ?? sessionMissing() }
-      if (current) {
-        current = { ...current, user: result.data }
-        save(current)
-        emit('USER_UPDATED', current)
+      // Only fold the profile into a session of the same user: a sign-in for another
+      // user may have replaced it while the update was in flight.
+      const session = current
+      if (session && session.user?.id === result.data.id) {
+        const next = { ...session, user: result.data }
+        save(next)
+        emit('USER_UPDATED', next)
       }
       return { data: { user: result.data }, error: null }
     },

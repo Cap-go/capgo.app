@@ -1,6 +1,9 @@
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChannelAlreadyExistsError } from '../supabase/functions/_backend/utils/channel_insert.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const TEST_ORG_ID = '00000000-0000-4000-8000-000000000099'
 
 const updateOrCreateChannel = vi.fn()
 const checkPermission = vi.fn()
@@ -10,23 +13,28 @@ const setChannelInTransaction = vi.fn()
 const adminQuery = vi.fn()
 const isValidAppId = vi.fn()
 const getPgClient = vi.fn()
-const getDrizzleClient = vi.fn()
+const getPgExecutor = vi.fn()
 const closeClient = vi.fn()
 const logPgError = vi.fn()
 const transactionEvents: string[] = []
-const dbClient = {
-  query: vi.fn(),
+const dbClientQuery = vi.fn()
+const dbClient = Object.assign(mockPgClient(dbClientQuery), {
   release: vi.fn(),
-}
+})
 // Service connection: plain queries on the handler's client, transactions on a checkout.
-const pgClient = {
+const pgClient = Object.assign(mockPgClient(adminQuery), {
   connect: vi.fn(),
-  query: adminQuery,
-}
-const drizzle = {}
+})
+const pgSession = {}
 
 vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
+  quickError: (status: number, error: string, message: string, details: Record<string, unknown> = {}) => {
+    const issue = new Error(message)
+    ;(issue as Error & { status?: number, cause?: unknown }).status = status
+    ;(issue as Error & { status?: number, cause?: unknown }).cause = { error, ...details }
+    throw issue
+  },
   simpleError: (error: string, message: string, details: Record<string, unknown> = {}) => {
     const issue = new Error(message)
     ;(issue as Error & { cause?: unknown }).cause = { error, ...details }
@@ -46,7 +54,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient,
-  getDrizzleClient,
+  getPgExecutor,
   getPgClient,
   logPgError,
 }))
@@ -65,10 +73,6 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
   isValidAppId,
 }))
 
-function jsonRows(rows: unknown[]) {
-  return { rowCount: rows.length, rows: rows.map(row => ({ row })) }
-}
-
 function buildAdminChain(body: {
   existingChannelId?: number | null
   existingChannelVersion?: number | null
@@ -77,25 +81,27 @@ function buildAdminChain(body: {
   ownerOrg?: string
   versionId?: number | null
   versionError?: Error | { message: string } | null
-  versionQueries?: Array<[string, unknown[]]>
+  versionQueries?: Array<[string, readonly unknown[]]>
   fromCalls?: string[]
 } = {}) {
-  return async (text: string, values: unknown[] = []) => {
+  return async (text: string, values: readonly unknown[] = []) => {
     if (text.includes('FROM public.apps')) {
       body.fromCalls?.push('apps')
-      return jsonRows([{ owner_org: body.ownerOrg ?? 'org-test' }])
+      return { rowCount: 1, rows: [{ owner_org: body.ownerOrg ?? TEST_ORG_ID }] }
     }
 
     if (text.includes('FROM public.channels')) {
       body.fromCalls?.push('channels')
-      return jsonRows(body.existingChannelId == null
+      const rows = body.existingChannelId == null
         ? []
         : [{
-            id: body.existingChannelId,
-            version: body.existingChannelVersion ?? null,
-            rollout_version: body.existingRolloutVersion ?? null,
+            id: BigInt(body.existingChannelId),
+            version: body.existingChannelVersion != null ? BigInt(body.existingChannelVersion) : null,
+            rollout_version: body.existingRolloutVersion != null ? BigInt(body.existingRolloutVersion) : null,
             public: body.existingChannelPublic ?? false,
-          }])
+            paused_at: null,
+          }]
+      return { rowCount: rows.length, rows }
     }
 
     if (text.includes('FROM public.app_versions')) {
@@ -103,7 +109,8 @@ function buildAdminChain(body: {
       body.versionQueries?.push([text, values])
       if (body.versionError)
         throw body.versionError instanceof Error ? body.versionError : new Error(body.versionError.message)
-      return jsonRows(body.versionId === null ? [] : [{ id: body.versionId ?? 123 }])
+      const rows = body.versionId === null ? [] : [{ id: BigInt(body.versionId ?? 123) }]
+      return { rowCount: rows.length, rows }
     }
 
     throw new Error(`Unexpected admin query: ${text}`)
@@ -128,22 +135,22 @@ function context() {
 }
 
 function configureTransaction(versionId: number | null = 123, existingChannelId: number | null = null) {
-  dbClient.query.mockImplementation(async (statement: string) => {
+  dbClientQuery.mockImplementation(async (statement: string) => {
     if (statement === 'BEGIN') {
       transactionEvents.push('begin')
-      return { rowCount: null, rows: [] }
+      return { rowCount: 0, rows: [] }
     }
     if (statement === 'COMMIT') {
       transactionEvents.push('commit')
-      return { rowCount: null, rows: [] }
+      return { rowCount: 0, rows: [] }
     }
     if (statement === 'ROLLBACK') {
       transactionEvents.push('rollback')
-      return { rowCount: null, rows: [] }
+      return { rowCount: 0, rows: [] }
     }
     if (statement.includes('set_config')) {
       transactionEvents.push('headers')
-      return { rowCount: 1, rows: [] }
+      return { rowCount: 1, rows: [{ set_config: '' }] }
     }
     if (statement.includes('INSERT INTO public.channels')) {
       transactionEvents.push('insert')
@@ -156,7 +163,7 @@ function configureTransaction(versionId: number | null = 123, existingChannelId:
       transactionEvents.push('version')
       return versionId === null
         ? { rowCount: 0, rows: [] }
-        : { rowCount: 1, rows: [{ id: versionId }] }
+        : { rowCount: 1, rows: [{ id: BigInt(versionId) }] }
     }
     throw new Error(`Unexpected transaction statement: ${statement}`)
   })
@@ -183,7 +190,7 @@ describe('public channel post', () => {
     updateOrCreateChannel.mockResolvedValue({ data: { id: 99 }, error: null })
     getPgClient.mockReturnValue(pgClient)
     pgClient.connect.mockResolvedValue(dbClient)
-    getDrizzleClient.mockReturnValue(drizzle)
+    getPgExecutor.mockReturnValue(pgSession)
     closeClient.mockResolvedValue(undefined)
     configureTransaction()
   })
@@ -866,7 +873,7 @@ describe('public channel post', () => {
   })
 
   it('filters numeric rollout target ids to active bundles', async () => {
-    const versionQueries: Array<[string, unknown[]]> = []
+    const versionQueries: Array<[string, readonly unknown[]]> = []
     adminQuery.mockImplementation(buildAdminChain({
       existingChannelId: 42,
       existingChannelVersion: 123,
@@ -883,7 +890,7 @@ describe('public channel post', () => {
 
     const rolloutIdQuery = versionQueries.find(([, values]) => values.includes(456))
     expect(rolloutIdQuery).toBeDefined()
-    expect(rolloutIdQuery![0]).toContain('id = $3')
+    expect(rolloutIdQuery![0]).toContain('id = $2')
     expect(rolloutIdQuery![0]).toContain('deleted = false')
     expect(checkPermission).toHaveBeenCalledWith(expect.anything(), 'channel.promote_bundle', { appId: 'com.test.rollout-id', channelId: 42 })
   })
@@ -973,7 +980,7 @@ describe('public channel post', () => {
   })
 
   it('returns cannot_find_version without querying Postgres for invalid version inputs', async () => {
-    const versionQueries: Array<[string, unknown[]]> = []
+    const versionQueries: Array<[string, readonly unknown[]]> = []
     adminQuery.mockImplementation(buildAdminChain({
       existingChannelId: 42,
       existingChannelVersion: 123,
@@ -1022,5 +1029,160 @@ describe('public channel post', () => {
 
     expect(logPgError).toHaveBeenCalledWith(c, 'channel_post_find_version', dbFailure)
     expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('rejects missing, empty, or whitespace-only channel names before touching Postgres', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    for (const channel of [undefined, null, '', '   ']) {
+      await expect(post(context(), {
+        app_id: 'com.test.missing-channel',
+        channel: channel as unknown as string,
+      }, apiKey())).rejects.toMatchObject({
+        message: 'You must provide a channel name',
+        cause: expect.objectContaining({ error: 'missing_channel_name' }),
+      })
+    }
+
+    expect(getPgClient).not.toHaveBeenCalled()
+    expect(checkPermission).not.toHaveBeenCalled()
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('rejects non-string or NUL-containing channel names, non-string app_id, and non-object bodies before touching Postgres', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    for (const channel of [123, true, {}, ['production'], 'production\0']) {
+      await expect(post(context(), {
+        app_id: 'com.test.invalid-channel',
+        channel: channel as unknown as string,
+      }, apiKey())).rejects.toMatchObject({
+        message: 'Invalid channel',
+        cause: expect.objectContaining({ error: 'invalid_channel' }),
+      })
+    }
+
+    await expect(post(context(), {
+      app_id: ['com.test.array-app-id'] as unknown as string,
+      channel: 'production',
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'invalid_app_id' }),
+    })
+
+    for (const invalidBody of [null, [], 'production']) {
+      await expect(post(context(), invalidBody as never, apiKey())).rejects.toMatchObject({
+        message: 'Invalid JSON body',
+        cause: expect.objectContaining({ error: 'invalid_json_parse_body' }),
+      })
+    }
+
+    expect(getPgClient).not.toHaveBeenCalled()
+    expect(checkPermission).not.toHaveBeenCalled()
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('rejects create_only with 409 channel_exists when the channel already exists without mutating it', async () => {
+    adminQuery.mockImplementation(buildAdminChain({
+      existingChannelId: 42,
+      existingChannelVersion: 7,
+      existingChannelPublic: true,
+    }))
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const c = context()
+
+    await expect(post(c, {
+      app_id: 'com.test.create-only-exists',
+      channel: 'production',
+      version: null,
+      create_only: true,
+    }, apiKey())).rejects.toMatchObject({
+      status: 409,
+      message: 'Channel already exists',
+      cause: expect.objectContaining({ error: 'channel_exists', exists: true, channel: 'production' }),
+    })
+
+    expect(checkPermission).toHaveBeenCalledWith(c, 'app.create_channel', { appId: 'com.test.create-only-exists' })
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('rejects create_only with 409 channel_exists on concurrent insert race without retrying as an update', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const existing = { id: 42, version: 9, rollout_version: null, public: true, paused_at: null }
+    updateOrCreateChannel.mockRejectedValueOnce(new ChannelAlreadyExistsError(existing))
+    const c = context()
+
+    await expect(post(c, {
+      app_id: 'com.test.create-only-race',
+      channel: 'production',
+      version: null,
+      create_only: true,
+    }, apiKey())).rejects.toMatchObject({
+      status: 409,
+      message: 'Channel already exists',
+      cause: expect.objectContaining({ error: 'channel_exists', exists: true, channel: 'production' }),
+    })
+
+    expect(updateOrCreateChannel).toHaveBeenCalledTimes(1)
+    expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.anything(), null, false)
+    expect(checkPermission).not.toHaveBeenCalledWith(c, 'channel.update_settings', expect.anything())
+  })
+
+  it('rejects create_only with 409 channel_exists on Postgres 23505 unique conflict without retrying as an update', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const conflict = Object.assign(new Error('duplicate channel'), { code: '23505', constraint: 'unique_name_app_id' })
+    updateOrCreateChannel.mockRejectedValueOnce(conflict)
+    const c = context()
+
+    await expect(post(c, {
+      app_id: 'com.test.create-only-pg-conflict',
+      channel: 'production',
+      version: null,
+      createOnly: true,
+    }, apiKey())).rejects.toMatchObject({
+      status: 409,
+      message: 'Channel already exists',
+      cause: expect.objectContaining({ error: 'channel_exists', exists: true }),
+    })
+
+    expect(updateOrCreateChannel).toHaveBeenCalledTimes(1)
+  })
+
+  it('denies create_only before revealing an existing channel when app.create_channel is missing', async () => {
+    adminQuery.mockImplementation(buildAdminChain({ existingChannelId: 42 }))
+    checkPermission.mockResolvedValue(false)
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+
+    await expect(post(context(), {
+      app_id: 'com.test.create-only-no-perm',
+      channel: 'secret-channel',
+      create_only: true,
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'cannot_access_app' }),
+    })
+
+    expect(updateOrCreateChannel).not.toHaveBeenCalled()
+  })
+
+  it('creates a missing channel normally when create_only is true and rejects non-boolean values', async () => {
+    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const c = context()
+
+    await post(c, {
+      app_id: 'com.test.create-only-new',
+      channel: 'staging',
+      version: null,
+      create_only: true,
+    }, apiKey())
+
+    expect(updateOrCreateChannel).toHaveBeenCalledTimes(1)
+    expect(updateOrCreateChannel).toHaveBeenCalledWith(c, expect.objectContaining({ name: 'staging', version: null }), null, false)
+
+    await expect(post(context(), {
+      app_id: 'com.test.create-only-invalid',
+      channel: 'staging',
+      create_only: 'yes' as unknown as boolean,
+    }, apiKey())).rejects.toMatchObject({
+      cause: expect.objectContaining({ error: 'invalid_create_only' }),
+    })
   })
 })

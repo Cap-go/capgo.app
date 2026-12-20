@@ -10,8 +10,10 @@ import { persistVersionManifestEntries } from '../utils/manifest_persist.ts'
 import { getManifestReceiptBucket, verifyManifestSizeReceiptFacts } from '../utils/manifest_size_receipt.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
+import { appByAppId } from '../utils/shared_queries/lookups.ts'
+import { checkVersionManifestExists, findSetManifestVersion } from './queries.generated.ts'
 
 interface DataSetManifest {
   app_id: string
@@ -57,20 +59,19 @@ app.post('/', middlewareKey(), async (c) => {
 
   // Both reads run as the API key; a failed read ends the lookup (nothing is written here).
   const lookup = await withRlsContext(c, apikeyPrincipal(c, capgkey), async (client) => {
-    const apps = await queryJson<{ app_id: string, owner_org: string }>(client, 'SELECT app_id, owner_org FROM public.apps WHERE app_id = $1 LIMIT 2', [body.app_id])
+    const appRow = await Promise.resolve()
+      .then(() => appByAppId(body.app_id).run(client))
+      .then(rows => rows[0] ?? null)
       .catch((error: unknown) => ({ error }))
-    if ('error' in apps || apps.length !== 1)
-      return { errorApp: 'error' in apps ? apps.error : singleRowError(apps.length) }
-    const versions = await queryJson<{ id: number, app_id: string, name: string, storage_provider: string, deleted: boolean, owner_org: string }>(
-      client,
-      `SELECT id, app_id, name, storage_provider, deleted, owner_org FROM public.app_versions
-      WHERE name = $1 AND app_id = $2 AND deleted = false
-      LIMIT 2`,
-      [body.name, body.app_id],
-    ).catch((error: unknown) => ({ error }))
-    if ('error' in versions || versions.length !== 1)
-      return { appRow: apps[0], errorVersion: 'error' in versions ? versions.error : singleRowError(versions.length) }
-    return { appRow: apps[0], version: versions[0] }
+    if (!appRow || 'error' in appRow)
+      return { errorApp: appRow && 'error' in appRow ? appRow.error : singleRowError(0) }
+    const versionRow = await findSetManifestVersion.run(client, {
+      name: body.name,
+      appId: body.app_id,
+    }).catch((error: unknown) => ({ error }))
+    if (!versionRow || 'error' in versionRow)
+      return { appRow, errorVersion: versionRow && 'error' in versionRow ? versionRow.error : singleRowError(0) }
+    return { appRow, version: { ...versionRow, id: Number(versionRow.id) } }
   })
   const appRow = lookup.appRow
   if (!appRow)
@@ -113,8 +114,8 @@ app.post('/', middlewareKey(), async (c) => {
     let hasExistingEntries = false
     const pg = await getPgClient(c)
     try {
-      const existing = await pg.query('SELECT 1 FROM public.version_manifest WHERE app_version_id = $1 LIMIT 1', [version.id])
-      hasExistingEntries = existing.rows.length > 0
+      const existing = await checkVersionManifestExists.run(pg, { appVersionId: version.id })
+      hasExistingEntries = existing !== null
     }
     catch (existingError) {
       throw simpleError('error_set_manifest', 'Failed to check existing manifest', { existingError })

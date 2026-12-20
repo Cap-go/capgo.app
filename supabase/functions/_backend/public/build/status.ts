@@ -19,7 +19,7 @@ import { simpleError } from '../../utils/hono.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { recordBuildTime } from '../../utils/supabase.ts'
 import { getEnv } from '../../utils/utils.ts'
@@ -27,6 +27,9 @@ import {
   computeNativeBuildEffectiveQueuePriority,
   nativeBuildQueueTierFromPriority,
 } from '../../utils/native_build_queue_priority.ts'
+import { updateBuildRequestStatusCas } from '../queries.generated.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
+import { buildRequestsByJob } from './build_request_lookups.ts'
 import { pickSavedOutput } from './outputs.ts'
 
 export interface BuildStatusParams {
@@ -140,14 +143,7 @@ export async function getBuildStatus(
   >
   let buildRequest: StatusBuildRow | null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<StatusBuildRow>(
-      client,
-      `SELECT app_id, owner_org, requested_by, platform, status, build_mode, queue_priority, created_at
-      FROM public.build_requests
-      WHERE builder_job_id = $1
-      LIMIT 2`,
-      [job_id],
-    ))
+    const rows = await withRlsContext(c, principal, client => buildRequestsByJob(job_id).run(client))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')
@@ -177,14 +173,10 @@ export async function getBuildStatus(
   let appSettings: AppTimeoutRow | null = null
   let appSettingsError: string | undefined
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<AppTimeoutRow>(
-      client,
-      'SELECT build_timeout_seconds, build_timeout_updated_at FROM public.apps WHERE app_id = $1 LIMIT 2',
-      [buildRequest.app_id],
-    ))
+    const [row] = await withRlsContext(c, principal, client => appByAppId(buildRequest.app_id).run(client))
     // single(): zero or several rows was an error under PostgREST
-    if (rows.length === 1)
-      appSettings = rows[0]
+    if (row)
+      appSettings = { build_timeout_seconds: Number(row.build_timeout_seconds), build_timeout_updated_at: row.build_timeout_updated_at }
     else
       appSettingsError = 'JSON object requested, multiple (or no) rows returned'
   }
@@ -330,31 +322,19 @@ export async function getBuildStatus(
     pg = await getPgClient(c)
     // Null builder timestamps/xcode leave the stored value untouched, as the omitted
     // supabase-js update fields did.
-    const result = await pg.query(
-      `UPDATE public.build_requests
-      SET status = $4,
-        last_error = $5,
-        runner_wait_seconds = $6,
-        started_at = COALESCE($7::timestamptz, started_at),
-        completed_at = COALESCE($8::timestamptz, completed_at),
-        xcode_version = COALESCE($9::text, xcode_version),
-        updated_at = $10
-      WHERE builder_job_id = $1 AND app_id = $2 AND status = $3
-      RETURNING id`,
-      [
-        job_id,
-        buildRequest.app_id,
-        previousStatus,
-        effectiveStatus,
-        effectiveError,
-        runnerWaitSeconds,
-        isoFromBuilderTimestamp(builderJob.job.started_at) ?? null,
-        isoFromBuilderTimestamp(effectiveCompletedAt) ?? null,
-        getBuilderXcodeVersion(builderJob.machine) ?? null,
-        new Date().toISOString(),
-      ],
-    )
-    updatedCount = result.rowCount ?? 0
+    const rows = await updateBuildRequestStatusCas.run(pg, {
+      jobId: job_id,
+      appId: buildRequest.app_id,
+      previousStatus,
+      effectiveStatus,
+      effectiveError: effectiveError ?? null,
+      runnerWaitSeconds,
+      startedAt: isoFromBuilderTimestamp(builderJob.job.started_at) ?? null,
+      completedAt: isoFromBuilderTimestamp(effectiveCompletedAt) ?? null,
+      xcodeVersion: getBuilderXcodeVersion(builderJob.machine) ?? null,
+      updatedAt: new Date().toISOString(),
+    })
+    updatedCount = rows.length
   }
   catch (updateError) {
     updateFailed = true

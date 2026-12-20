@@ -15,7 +15,12 @@ import { gsap } from 'gsap'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconLoader from '~icons/lucide/loader-2'
+import IconArrowLeft from '~/icons/arrow-left.svg?component'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconAndroid from '~/icons/brands/android.svg?component'
+import IconApple from '~/icons/brands/apple.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconX from '~/icons/x.svg?component'
 import { getLocalConfig } from '~/services/console'
 import { pushEvent } from '~/services/posthog'
 import { sanitizeHtml } from '~/utils/sanitize'
@@ -488,7 +493,7 @@ onUnmounted(() => {
             <span v-for="i in SLIDE_COUNT" :key="i" class="bp-dot" :class="{ on: cur === i - 1 }" />
           </div>
           <button v-if="!embedded" type="button" class="bp-x" :aria-label="t('builder-promo-close')" @click="close">
-            ✕
+            <IconX class="size-5" />
           </button>
         </div>
 
@@ -540,16 +545,16 @@ onUnmounted(() => {
                 </p>
                 <div class="bp-list">
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s2-item1') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s2-item1') }}
                   </div>
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s2-item2') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s2-item2') }}
                   </div>
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s2-item3') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s2-item3') }}
                   </div>
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s2-item4') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s2-item4') }}
                   </div>
                 </div>
               </div>
@@ -608,10 +613,10 @@ onUnmounted(() => {
                 </div>
                 <div class="bp-pills">
                   <span class="bp-pill">
-                    <svg viewBox="0 0 24 24" fill="#fff"><path d="M16.37 1.43c0 1.07-.39 2.06-1.05 2.8-.74.82-1.95 1.45-2.99 1.36-.13-1.03.39-2.13 1.03-2.83.73-.8 2-1.4 3.01-1.33ZM20.3 17.05c-.52 1.2-.77 1.73-1.44 2.78-.93 1.47-2.25 3.29-3.88 3.3-1.45.01-1.82-.94-3.78-.93-1.96.01-2.37.94-3.82.92-1.63-.01-2.88-1.65-3.8-3.12-2.6-4.1-2.87-8.9-1.27-11.45 1-1.44 2.58-2.29 4.06-2.29 1.51 0 2.46.94 3.71.94 1.21 0 1.95-.94 3.7-.94 1.32 0 2.71.72 3.71 1.96-3.26 1.78-2.73 6.42.81 7.8Z" /></svg> iOS
+                    <IconApple class="text-white" /> iOS
                   </span>
                   <span class="bp-pill">
-                    <svg viewBox="0 0 24 24" fill="#3ddc84"><path d="M5.5 9h13v7.5a1.2 1.2 0 0 1-1.2 1.2H16v2.6a1.1 1.1 0 0 1-2.2 0V17.7h-3.6v2.6a1.1 1.1 0 0 1-2.2 0V17.7H6.7A1.2 1.2 0 0 1 5.5 16.5V9Z" /><rect x="2.4" y="9" width="2.2" height="6.4" rx="1.1" /><rect x="19.4" y="9" width="2.2" height="6.4" rx="1.1" /><path d="M6.6 8a5.4 5.4 0 0 1 10.8 0H6.6Z" /><circle cx="9.5" cy="5.4" r=".75" fill="#0b1424" /><circle cx="14.5" cy="5.4" r=".75" fill="#0b1424" /></svg> Android
+                    <IconAndroid class="text-[#3ddc84]" /> Android
                   </span>
                 </div>
                 <div class="bp-cap">
@@ -625,13 +630,13 @@ onUnmounted(() => {
                 </p>
                 <div class="bp-list">
                   <div class="bp-item">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s3-item1') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s3-item1') }}
                   </div>
                   <div class="bp-item">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s3-item2') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s3-item2') }}
                   </div>
                   <div class="bp-item">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s3-item3') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s3-item3') }}
                   </div>
                 </div>
               </div>
@@ -660,16 +665,16 @@ onUnmounted(() => {
                 </p>
                 <div class="bp-list">
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s4-item1') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s4-item1') }}
                   </div>
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s4-item2') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s4-item2') }}
                   </div>
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s4-item3') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s4-item3') }}
                   </div>
                   <div class="bp-item g">
-                    <span class="bp-c">✓</span> {{ t('builder-promo-s4-item4') }}
+                    <span class="bp-c"><IconCheck class="size-4" /></span> {{ t('builder-promo-s4-item4') }}
                   </div>
                 </div>
               </div>
@@ -721,9 +726,9 @@ onUnmounted(() => {
                 </p>
                 <div>
                   <button type="button" class="bp-cta" :disabled="starting || startAction === 'none'" :aria-busy="starting || undefined" @click="startBuild">
-                    <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+                    <Spinner v-if="starting" inline class="h-4 w-4" aria-hidden="true" />
                     {{ t('builder-promo-s5-cta') }}
-                    <svg v-if="!starting" aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M5 12h14M13 6l6 6-6 6" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    <IconArrowRight v-if="!starting" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -734,15 +739,15 @@ onUnmounted(() => {
         <!-- footer -->
         <div class="bp-foot">
           <button type="button" class="bp-ghost" :disabled="isFirst" @click="prev">
-            ← {{ t('builder-promo-back') }}
+            <IconArrowLeft class="inline size-4" /> {{ t('builder-promo-back') }}
           </button>
           <div class="bp-actions">
             <button v-if="embedded && startAction === 'emit' && !isLast" type="button" class="bp-ghost bp-start inline-flex items-center gap-2" :disabled="starting" :aria-busy="starting || undefined" @click="startBuild">
-              <IconLoader v-if="starting" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+              <Spinner v-if="starting" inline class="h-4 w-4" aria-hidden="true" />
               {{ t('builder-intro-start-first-build') }}
             </button>
             <button v-if="!isLast" type="button" class="bp-next" @click="next">
-              {{ t('builder-promo-next') }} →
+              {{ t('builder-promo-next') }} <IconArrowRight class="inline size-4" />
             </button>
           </div>
         </div>

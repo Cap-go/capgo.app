@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
   createOnboardingProgressTracker,
   createOnboardingTelemetryIdentity,
@@ -942,5 +943,56 @@ describe('onboarding details field analytics debounce', () => {
 
     expect(currentPage).toBe('app_id')
     expect(emit).toHaveBeenCalledWith('onboarding_app_name_entered', 'app_name', { field_length: 11 })
+  })
+})
+
+describe('standalone onboarding event capture', () => {
+  it('emits step_index and total_steps when step is present, skips undefined properties, and handles missing steps or capture errors', () => {
+    const capture = vi.fn()
+    const payload = captureStandaloneOnboardingEvent({
+      apiHost: 'https://api.capgo.app',
+      capture,
+      details: {
+        app_id: 'com.example.standalone',
+        existing_app: undefined,
+        channel_flow_origin: 'todo_list',
+      },
+      flow: 'existing_org',
+      name: 'onboarding_channel_flow_opened',
+      onboardingAttemptId: ATTEMPT_A1,
+      onboardingRunId: RUN_R1,
+      step: 'setup',
+      steps: ['app_name', 'app_icon', 'setup'],
+    })
+
+    expect(capture).toHaveBeenCalledWith('onboarding_channel_flow_opened', 'https://api.capgo.app', {
+      flow: 'existing_org',
+      onboarding_attempt_id: ATTEMPT_A1,
+      onboarding_run_id: RUN_R1,
+      onboarding_version: ONBOARDING_ANALYTICS_VERSION,
+      resumed: false,
+      step: 'setup',
+      step_index: 2,
+      total_steps: 3,
+      app_id: 'com.example.standalone',
+      channel_flow_origin: 'todo_list',
+    })
+    expect('existing_app' in payload).toBe(false)
+
+    const throwingCapture = vi.fn(() => {
+      throw new Error('analytics unavailable')
+    })
+    const withoutStepIndex = captureStandaloneOnboardingEvent({
+      apiHost: 'https://api.capgo.app',
+      capture: throwingCapture,
+      flow: 'pre_org',
+      name: 'onboarding_app_creation_started',
+      onboardingAttemptId: ATTEMPT_A2,
+      onboardingRunId: RUN_R2,
+      step: 'app_name',
+    })
+    expect(throwingCapture).toHaveBeenCalledOnce()
+    expect('step_index' in withoutStepIndex).toBe(false)
+    expect('total_steps' in withoutStepIndex).toBe(false)
   })
 })

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
   ...(await vi.importActual<typeof import('../supabase/functions/_backend/utils/utils.ts')>('../supabase/functions/_backend/utils/utils.ts')),
@@ -11,15 +12,30 @@ const ORG_1 = '00000000-0000-4000-8000-000000000001'
 const ORG_2 = '00000000-0000-4000-8000-000000000002'
 const ORG_3 = '00000000-0000-4000-8000-000000000003'
 
+function parsePgTextArray(raw: unknown): string[] {
+  if (Array.isArray(raw))
+    return raw as string[]
+  if (typeof raw === 'string')
+    return raw.replace(/^\{|\}$/g, '').split(',').filter(Boolean).map(s => s.replace(/^"|"$/g, ''))
+  return []
+}
+
 function fakeDb(status: Record<string, boolean | null> | Error) {
   const calls: unknown[][] = []
-  const db = async (_text: string, values: unknown[]) => {
-    calls.push(values)
+  const client = mockPgClient(async (_text, values) => {
+    const orgIds = parsePgTextArray(values?.[0])
+    calls.push([orgIds])
     if (status instanceof Error)
       throw status
     // Like PostgreSQL: WITH ORDINALITY yields a bigint (string from pg), uuids come back lowercased.
-    return (values[0] as string[]).map((orgId, index) => ({ ord: String(index + 1), is_paying_and_good_plan_org: status[orgId.toLowerCase()] ?? null })) as any[]
-  }
+    return {
+      rows: orgIds.map((orgId, index) => ({
+        ord: String(index + 1),
+        is_paying_and_good_plan_org: status[orgId.toLowerCase()] ?? null,
+      })),
+    }
+  })
+  const db = async <T>(runQuery: (c: any) => Promise<T>) => runQuery(client)
   return { db: db as any, calls }
 }
 

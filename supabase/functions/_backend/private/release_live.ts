@@ -13,7 +13,13 @@ import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
 import { legacyDownloadFailKey, NOT_LEGACY_DOWNLOAD_FAIL_CF, mergeLegacyCheckFailures, subtractLegacyDownloadFails } from '../utils/legacyDownloadFail.ts'
 import { checkPermission, getDeniedChannelIdsForPermission } from '../utils/rbac.ts'
 import { readDeviceVersionCounts } from '../utils/stats.ts'
-import { queryJson } from '../utils/pg_rls.ts'
+import {
+  getReleaseLiveFailedDevices,
+  getReleaseLiveFailures,
+  getReleaseLiveNamedBundle,
+  getReleaseLiveSeries,
+  listReleaseLiveCandidates,
+} from './queries.generated.ts'
 
 // Near-realtime view of a release rollout on one channel. Every number is
 // scoped to that channel (the app's default channel unless the request names
@@ -381,38 +387,6 @@ FROM (
 WHERE first_fail < ${NO_FAILURE_TS}`
 }
 
-// Postgres fallback of buildFailedDevicesQueryCF: same failure set, same
-// failure-only channel scope, and whole seconds like Analytics Engine.
-// $1 app, $2 version, $3/$4 window, $5 channel name, $6 EXTRA_FAILURE_ACTIONS.
-const FAILED_DEVICES_QUERY_SB = String.raw`SELECT
-  count(*) FILTER (WHERE d.last_set >= d.first_fail) AS recovered,
-  count(*) FILTER (WHERE d.last_set IS NULL OR d.last_set < d.first_fail) AS stuck
-FROM (
-  SELECT
-    s.device_id,
-    min(date_trunc('second', s.created_at)) FILTER (WHERE s.action <> 'set') AS first_fail,
-    max(date_trunc('second', s.created_at)) FILTER (WHERE s.action = 'set') AS last_set
-  FROM public.stats s
-  WHERE s.app_id = $1
-    AND s.version_name = $2
-    AND s.created_at >= $3::timestamptz
-    AND s.created_at < $4::timestamptz
-    AND (
-      s.action = 'set'
-      OR (
-        (s.action::text LIKE '%\_fail' OR s.action::text = ANY($6::text[]))
-        AND EXISTS (
-          SELECT 1 FROM public.devices dv
-          WHERE dv.app_id = s.app_id
-            AND dv.device_id = s.device_id
-            AND dv.default_channel = $5::text
-        )
-      )
-    )
-  GROUP BY s.device_id
-) d
-WHERE d.first_fail IS NOT NULL`
-
 function toFailedDevices(rows: RawFailedDevicesRow[] | null): ReleaseLiveFailedDevices | null {
   if (!rows)
     return null
@@ -471,62 +445,59 @@ async function readActivitySB(c: Context, appId: string, versionName: string, st
   try {
     const start = new Date(startMs).toISOString()
     const end = new Date(endMs).toISOString()
-    const [series, failures, failedDevices] = await Promise.all([
-      db.query<RawBucketRow>(
-        `SELECT
-  extract(epoch FROM date_bin(make_interval(mins => $5::int), vu.timestamp, TIMESTAMP '1970-01-01'))::bigint AS bucket,
-  count(*) FILTER (WHERE vu.action = 'get') AS get,
-  count(*) FILTER (WHERE vu.action = 'install') AS install,
-  count(*) FILTER (WHERE vu.action = 'fail') AS fail
-FROM public.version_usage vu
-WHERE vu.app_id = $1
-  AND vu.version_name = $2
-  AND vu.timestamp >= ($3::timestamptz AT TIME ZONE 'UTC')
-  AND vu.timestamp < ($4::timestamptz AT TIME ZONE 'UTC')
-  AND (
-    vu.channel_id = $6::bigint
-    OR (vu.channel_id IS NULL AND vu.channel_name = $7::text)
-    OR (vu.action = 'get' AND vu.channel_id IS NULL AND vu.channel_name IS NULL)
-  )
-GROUP BY bucket
-ORDER BY bucket`,
-        [appId, versionName, start, end, bucketMinutes, channel.id ?? null, channel.name ?? null],
-      ),
+    const [rawSeriesRows, rawFailureRows, failedDevicesRow] = await Promise.all([
+      getReleaseLiveSeries.run(db, {
+        appId,
+        versionName,
+        startAt: start,
+        endAt: end,
+        bucketMinutes,
+        channelId: channel.id ?? null,
+        channelName: channel.name ?? null,
+      }),
       // Optional breakdown: never fail the whole view on it, matching readActivityCF.
-      db.query<RawFailureRow>(
-        `SELECT s.action::text AS action, count(*) AS count
-FROM public.stats s
-WHERE s.app_id = $1
-  AND s.version_name = $2
-  AND s.created_at >= $3::timestamptz
-  AND s.created_at < $4::timestamptz
-  AND s.action::text LIKE '%fail%'
-  AND EXISTS (
-    SELECT 1 FROM public.devices d
-    WHERE d.app_id = s.app_id
-      AND d.device_id = s.device_id
-      AND d.default_channel = $5::text
-  )
-GROUP BY s.action
-ORDER BY count DESC
-LIMIT ${MAX_FAILURE_ACTIONS}`,
-        [appId, versionName, start, end, channel.name ?? ''],
-      ).catch((error) => {
+      getReleaseLiveFailures.run(db, {
+        appId,
+        versionName,
+        startAt: start,
+        endAt: end,
+        channelName: channel.name ?? '',
+        limit: MAX_FAILURE_ACTIONS,
+      }).catch((error) => {
         logPgError(c, 'release_live failures', error)
-        return { rows: [] as RawFailureRow[] }
+        return [] as getReleaseLiveFailures.Row[]
       }),
       // Optional breakdown: never fail the whole view on it. Only failures are
       // channel scoped, matching the Analytics Engine query.
-      db.query<RawFailedDevicesRow>(
-        FAILED_DEVICES_QUERY_SB,
-        [appId, versionName, start, end, channel.name ?? '', EXTRA_FAILURE_ACTIONS],
-      ).catch((error) => {
+      getReleaseLiveFailedDevices.run(db, {
+        appId,
+        versionName,
+        startAt: start,
+        endAt: end,
+        channelName: channel.name ?? '',
+        extraFailureActions: EXTRA_FAILURE_ACTIONS,
+      }).catch((error) => {
         logPgError(c, 'release_live failed devices', error)
         return null
       }),
     ])
+    const seriesRows: RawBucketRow[] = rawSeriesRows.map(row => ({
+      bucket: Number(row.bucket),
+      get: Number(row.get),
+      install: Number(row.install),
+      fail: Number(row.fail),
+    }))
+    const failureRows: RawFailureRow[] = rawFailureRows.map(row => ({
+      action: row.action,
+      count: Number(row.count),
+    }))
     // public.stats has no plugin version: no notice without Analytics Engine.
-    return { seriesRows: series.rows, failureRows: failures.rows, failedDevices: toFailedDevices(failedDevices?.rows ?? null), legacyCheckFailures: null }
+    return {
+      seriesRows,
+      failureRows,
+      failedDevices: toFailedDevices(failedDevicesRow ? [{ recovered: Number(failedDevicesRow.recovered), stuck: Number(failedDevicesRow.stuck) }] : null),
+      legacyCheckFailures: null,
+    }
   }
   catch (error) {
     logPgError(c, 'release_live readActivitySB', error)
@@ -584,29 +555,14 @@ async function loadReleaseCandidates(c: Context<MiddlewareKeyVariables>, appId: 
   const pg = await getPgClient(c)
   try {
     // PostgREST capped the channels at max_rows (1000).
-    channelRows = await queryJson<CandidateChannelRow>(
-      pg,
-      `SELECT ch.id, ch.name, ch.public, ch.rollout_enabled, ch.rollout_percentage_bps, ch.rollout_paused_at, ch.rollout_pause_reason,
-        (SELECT pg_catalog.json_build_object('id', av.id, 'name', av.name, 'created_at', av.created_at) FROM public.app_versions av WHERE av.id = ch.version) AS version,
-        (SELECT pg_catalog.json_build_object('id', av.id, 'name', av.name, 'created_at', av.created_at) FROM public.app_versions av WHERE av.id = ch.rollout_version) AS rollout_version_info,
-        COALESCE((
-          SELECT pg_catalog.json_agg(pg_catalog.json_build_object(
-            'deployed_at', d.deployed_at,
-            'app_versions', (SELECT pg_catalog.json_build_object('id', av.id, 'name', av.name) FROM public.app_versions av WHERE av.id = d.version_id)
-          ) ORDER BY d.deployed_at DESC)
-          FROM (
-            SELECT dh.deployed_at, dh.version_id FROM public.deploy_history dh
-            WHERE dh.channel_id = ch.id
-            ORDER BY dh.deployed_at DESC
-            LIMIT $2
-          ) d
-        ), '[]'::json) AS deploy_history
-      FROM public.channels ch
-      WHERE ch.app_id = $1
-      ORDER BY ch.name ASC, ch.id ASC
-      LIMIT 1000`,
-      [appId, DEPLOY_HISTORY_PER_CHANNEL_LIMIT],
-    )
+    const rows = await listReleaseLiveCandidates.run(pg, {
+      appId,
+      deployHistoryLimit: DEPLOY_HISTORY_PER_CHANNEL_LIMIT,
+    })
+    channelRows = rows.map(row => ({
+      ...row,
+      id: Number(row.id),
+    }))
   }
   catch (channelError) {
     cloudlog({ requestId: c.get('requestId'), message: 'release_live candidates error', channelError })
@@ -735,16 +691,11 @@ async function loadNamedBundle(c: Context<MiddlewareKeyVariables>, appId: string
   if (cached)
     return cached.bundle ? { ...cached.bundle, channel_id: channel.id, channel_name: channel.name } : null
 
-  let data: { id: number, name: string, created_at: string | null }[]
+  let version: { id: number, name: string, created_at: string | null } | null = null
   const pg = await getPgClient(c)
   try {
-    data = await queryJson<{ id: number, name: string, created_at: string | null }>(
-      pg,
-      `SELECT id, name, created_at FROM public.app_versions
-      WHERE app_id = $1 AND name = $2 AND deleted = false AND name NOT IN ('builtin', 'unknown')
-      LIMIT 1`,
-      [appId, versionName],
-    )
+    const row = await getReleaseLiveNamedBundle.run(pg, { appId, versionName })
+    version = row ? { ...row, id: Number(row.id) } : null
   }
   catch (error) {
     cloudlog({ requestId: c.get('requestId'), message: 'release_live named bundle error', error })
@@ -754,7 +705,6 @@ async function loadNamedBundle(c: Context<MiddlewareKeyVariables>, appId: string
     closeClient(c, pg)
   }
 
-  const version = data[0]
   const bundle: ResolvedRelease | null = version?.name && version.created_at
     ? {
         bundle_id: version.id,
@@ -968,7 +918,7 @@ export const releaseLiveTestUtils = {
   buildSeriesQueryCF,
   buildFailuresQueryCF,
   buildFailedDevicesQueryCF,
-  FAILED_DEVICES_QUERY_SB,
+  FAILED_DEVICES_QUERY_SB: getReleaseLiveFailedDevices.sql,
   EXTRA_FAILURE_ACTIONS,
   toFailedDevices,
   toChannelContext,

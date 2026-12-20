@@ -1,13 +1,12 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import { eq } from 'drizzle-orm'
 import { Hono } from 'hono/tiny'
 import { BRES, parseBody, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
-import { schema } from '../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { capturePosthogReplaySnapshot } from '../utils/posthog.ts'
+import { getUserEmailById } from './queries.generated.ts'
 
 interface CliReplayBody {
   event?: unknown
@@ -80,14 +79,10 @@ async function getAuthenticatedUserEmail(c: Context<MiddlewareKeyVariables>, use
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c, true)
-    const drizzle = getDrizzleClient(pgClient)
-    const rows = await drizzle
-      .select({ email: schema.users.email })
-      .from(schema.users)
-      .where(eq(schema.users.id, userId))
-      .limit(1)
+    const pgSession = getPgExecutor(pgClient)
+    const row = await getUserEmailById.run(pgSession, { userId })
 
-    return rows[0]?.email
+    return row?.email ?? undefined
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'replay_user_lookup_failed', userId, error: serializeError(error) })

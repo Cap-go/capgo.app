@@ -4,12 +4,12 @@ import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/heroicons/document-duplicate'
-import IconEmail from '~icons/heroicons/envelope'
-import IconName from '~icons/heroicons/user'
 import FormField from '~/components/forms/FormField.vue'
 import OrgCustomDomain from '~/components/OrgCustomDomain.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import IconCopy from '~/icons/copy.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
+import IconName from '~/icons/user.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -329,9 +329,8 @@ async function copyOrganizationId() {
                 <div
                   v-else-if="currentOrganization?.logo_is_loading"
                   class="flex items-center justify-center w-20 h-20 bg-gray-700 d-mask d-mask-squircle"
-                  :aria-label="t('loading')"
                 >
-                  <span class="w-8 h-8 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                  <Spinner inline class="w-8 h-8 text-blue-400" aria-hidden="true" />
                   <span class="sr-only">{{ t('loading') }}</span>
                 </div>
                 <div v-else class="p-6 text-xl bg-gray-700 d-mask d-mask-squircle">

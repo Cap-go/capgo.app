@@ -6,7 +6,8 @@ import { computed, h, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconSettings from '~icons/heroicons/cog-8-tooth'
+import Spinner from '~/components/Spinner.vue'
+import IconSettings from '~/icons/settings.svg?component'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { useMainStore } from '~/stores/main'
@@ -158,11 +159,10 @@ function renderAvatar(item: any) {
 
   if (sourceItem.icon_url_loading) {
     return h('div', {
-      'class': 'flex items-center justify-center mr-2 bg-gray-700 rounded-sm shrink-0 sm:mr-3 d-mask d-mask-squircle',
-      'style': 'width: 42px; height: 42px;',
-      'aria-label': t('loading'),
+      class: 'flex items-center justify-center mr-2 bg-gray-700 rounded-sm shrink-0 sm:mr-3 d-mask d-mask-squircle',
+      style: 'width: 42px; height: 42px;',
     }, [
-      h('span', { class: 'w-5 h-5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin' }),
+      h(Spinner, { 'inline': true, 'class': 'size-5 text-blue-400', 'aria-hidden': 'true' }),
       h('span', { class: 'sr-only' }, t('loading')),
     ])
   }
@@ -179,6 +179,7 @@ const columns = ref<TableColumn[]>([
     mobile: true,
     sortable: true,
     head: true,
+    to: item => `/app/${item.app_id}`,
     onClick: item => openPackage(item),
     renderFunction: (item) => {
       const avatar = renderAvatar(item)
@@ -244,6 +245,7 @@ const columns = ref<TableColumn[]>([
       {
         icon: IconSettings,
         title: () => t('settings'),
+        to: item => `/app/${item.app_id}/settings`,
         onClick: item => openSettings(item),
       },
     ],
@@ -354,6 +356,7 @@ const filteredApps = computed(() => {
         v-model:search="internalSearch"
         :show-add="!isMobile"
         :add-disabled="props.addDisabled"
+        add-to="/app/new"
         :add-tooltip="props.addTooltip"
         :total="props.total ?? filteredApps.length"
         :offset="props.offset"

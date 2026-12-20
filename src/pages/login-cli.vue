@@ -5,14 +5,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCheckCircle from '~icons/heroicons/check-circle'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconEye from '~icons/heroicons/eye'
-import IconEyeSlash from '~icons/heroicons/eye-slash'
-import IconInformationCircle from '~icons/heroicons/information-circle'
-import IconKey from '~icons/heroicons/key'
-import IconSparkles from '~icons/heroicons/sparkles'
 import CliLoginSkippedOrganizations from '~/components/CliLoginSkippedOrganizations.vue'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconEyeSlash from '~/icons/eye-off.svg?component'
+import IconEye from '~/icons/eye.svg?component'
+import IconInformationCircle from '~/icons/info.svg?component'
+import IconKey from '~/icons/key.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
 import { parseAppOnboarding } from '~/services/appOnboarding'
 import { buildCliAiSetupPrompt } from '~/services/cliAiPrompt'
 import {
@@ -27,6 +27,7 @@ import { useConsole } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type PageState = 'direct' | 'preparing' | 'empty' | 'ready' | 'success' | 'error'
 
@@ -48,6 +49,10 @@ const skippedOrganizations = ref<Array<{ id: string, name: string }>>([])
 const realtimeUnavailable = ref(false)
 const destination = ref('/dashboard')
 const channels: RealtimeChannel[] = []
+const subscribeTimers = new Set<ReturnType<typeof setTimeout>>()
+let prepareGeneration = 0
+let isUnmounted = false
+let isCompleting = false
 const aiPromptOrganizations = ref<CliAiPromptOrganization[]>([])
 const aiPromptSkippedOrganizations = ref<Array<{ id: string, name: string }>>([])
 const aiMode = computed(() => isCliAiQuery(route.query.ai))
@@ -73,6 +78,9 @@ function clearSecret(): void {
 }
 
 function clearChannels(): void {
+  for (const timer of subscribeTimers)
+    clearTimeout(timer)
+  subscribeTimers.clear()
   for (const channel of channels.splice(0))
     void capgo.removeChannel(channel)
 }
@@ -89,17 +97,30 @@ async function resolveDestination(): Promise<string> {
   return error ? '/dashboard' : getCliLoginDestination(accepted.length, data ?? [])
 }
 
-async function complete(): Promise<void> {
-  if (state.value === 'success')
+async function complete(gen = prepareGeneration): Promise<void> {
+  if (isUnmounted || isCompleting || state.value === 'success' || gen !== prepareGeneration)
     return
-  destination.value = await resolveDestination()
-  state.value = 'success'
-  clearSecret()
-  clearChannels()
+  isCompleting = true
+  try {
+    const nextDestination = await resolveDestination()
+    if (isUnmounted || gen !== prepareGeneration)
+      return
+    destination.value = nextDestination
+    state.value = 'success'
+    clearSecret()
+    clearChannels()
+  }
+  finally {
+    isCompleting = false
+  }
 }
 
-function subscribe(orgIds: string[], session: string): Promise<boolean[]> {
+function subscribe(orgIds: string[], session: string, gen: number): Promise<boolean[]> {
   return Promise.all(orgIds.map(orgId => new Promise<boolean>((resolve) => {
+    if (isUnmounted || gen !== prepareGeneration) {
+      resolve(false)
+      return
+    }
     let settled = false
     // The event stream may hang before reporting a status; never leave the page preparing forever.
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -107,16 +128,26 @@ function subscribe(orgIds: string[], session: string): Promise<boolean[]> {
       if (settled)
         return
       settled = true
-      clearTimeout(timer)
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        subscribeTimers.delete(timer)
+      }
       resolve(connected)
     }
     timer = setTimeout(() => finish(false), 15_000)
+    subscribeTimers.add(timer)
     const channel = capgo.channel(`cli-events:org:${orgId}`)
       .on('broadcast', { event: 'cli-activity' }, (message) => {
+        if (isUnmounted || gen !== prepareGeneration)
+          return
         if (isMatchingCliLoginEvent(message.payload, session))
-          void complete()
+          void complete(gen)
       })
       .subscribe((status) => {
+        if (isUnmounted || gen !== prepareGeneration) {
+          finish(false)
+          return
+        }
         if (status === 'SUBSCRIBED') {
           // A late subscribe after the fallback timeout must clear the banner.
           realtimeUnavailable.value = false
@@ -126,11 +157,21 @@ function subscribe(orgIds: string[], session: string): Promise<boolean[]> {
           finish(false)
         }
       })
+    if (isUnmounted || gen !== prepareGeneration) {
+      void capgo.removeChannel(channel)
+      finish(false)
+      return
+    }
     channels.push(channel)
   })))
 }
 
 async function prepare(): Promise<void> {
+  const gen = ++prepareGeneration
+  const isCurrent = () => !isUnmounted && gen === prepareGeneration
+  if (!isCurrent())
+    return
+  isCompleting = false
   clearChannels()
   clearSecret()
   state.value = 'preparing'
@@ -143,6 +184,8 @@ async function prepare(): Promise<void> {
 
   try {
     await organizationStore.awaitInitialLoad()
+    if (!isCurrent())
+      return
     const userId = main.user?.id ?? main.auth?.id
     if (!userId)
       throw new Error('Missing authenticated user')
@@ -150,6 +193,8 @@ async function prepare(): Promise<void> {
       organizationStore.organizations,
       createCliLoginKeyDependencies(capgo, userId),
     )
+    if (!isCurrent())
+      return
     skippedOrganizations.value = result.skippedOrganizations
     if (result.status === 'empty') {
       state.value = 'empty'
@@ -184,11 +229,18 @@ async function prepare(): Promise<void> {
     }
     if (!isValidCliLoginSession(session))
       throw new Error('Missing CLI login session')
-    const connections = await subscribe(result.eligibleOrgIds, session)
+    const connections = await subscribe(result.eligibleOrgIds, session, gen)
+    if (!isCurrent()) {
+      clearSecret()
+      clearChannels()
+      return
+    }
     realtimeUnavailable.value = !connections.some(Boolean)
     showReadyUnlessCompleted()
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('Cannot prepare CLI login key', error)
     state.value = 'error'
   }
@@ -298,6 +350,8 @@ watch(revealDialogOpen, async (open) => {
 
 onMounted(prepare)
 onBeforeUnmount(() => {
+  isUnmounted = true
+  prepareGeneration += 1
   window.removeEventListener('keydown', onRevealDialogKeydown)
   clearSecret()
   clearChannels()
@@ -318,7 +372,7 @@ onBeforeUnmount(() => {
       </header>
 
       <div v-if="state === 'preparing'" role="status" class="flex items-center gap-3 text-slate-600 dark:text-slate-300">
-        <span class="d-loading d-loading-spinner d-loading-md text-primary" aria-hidden="true" />
+        <Spinner inline class="size-6 text-primary" aria-hidden="true" />
         <span>{{ t('cli-login-preparing') }}</span>
       </div>
 
@@ -327,9 +381,13 @@ onBeforeUnmount(() => {
           {{ t('cli-login-direct-title') }}
         </h2>
         <p>{{ t('cli-login-direct-description') }}</p>
-        <button class="d-btn" type="button" @click="router.push('/dashboard')">
+        <a
+          :href="resolveRouterHref(router, '/dashboard')"
+          class="d-btn"
+          @click="handleNavigationClick($event, () => router.push('/dashboard'))"
+        >
           {{ t('dashboard') }}
-        </button>
+        </a>
       </div>
 
       <div v-else-if="state === 'empty'" class="space-y-4">
@@ -337,9 +395,13 @@ onBeforeUnmount(() => {
           {{ t('cli-login-no-eligible') }}
         </p>
         <CliLoginSkippedOrganizations v-if="skippedOrganizations.length" :organizations="skippedOrganizations" />
-        <button class="d-btn" type="button" @click="router.push('/dashboard')">
+        <a
+          :href="resolveRouterHref(router, '/dashboard')"
+          class="d-btn"
+          @click="handleNavigationClick($event, () => router.push('/dashboard'))"
+        >
           {{ t('dashboard') }}
-        </button>
+        </a>
       </div>
 
       <div v-else-if="state === 'ready'" class="space-y-5">
@@ -412,7 +474,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <span>{{ t('cli-login-waiting') }}</span>
-            <span class="d-loading d-loading-dots d-loading-xs ml-1" aria-hidden="true" />
+            <Spinner inline class="size-4 ml-1" aria-hidden="true" />
           </template>
         </output>
         <p v-if="reused" class="flex items-start gap-1.5 pt-1 text-xs text-slate-400 dark:text-slate-500">
@@ -426,9 +488,13 @@ onBeforeUnmount(() => {
         <h2 class="text-xl font-semibold">
           {{ t('cli-login-success-title') }}
         </h2>
-        <button class="d-btn d-btn-primary" type="button" @click="goToDestination">
+        <a
+          :href="resolveRouterHref(router, destination)"
+          class="d-btn d-btn-primary"
+          @click="handleNavigationClick($event, goToDestination)"
+        >
           {{ t(destination.endsWith('/getting-started') ? 'cli-login-continue-setup' : 'dashboard') }}
-        </button>
+        </a>
       </div>
 
       <div v-else class="space-y-4">
@@ -439,9 +505,13 @@ onBeforeUnmount(() => {
           <button class="d-btn d-btn-primary" type="button" @click="prepare">
             {{ t('retry') }}
           </button>
-          <button class="d-btn" type="button" @click="router.push('/dashboard')">
+          <a
+            :href="resolveRouterHref(router, '/dashboard')"
+            class="d-btn"
+            @click="handleNavigationClick($event, () => router.push('/dashboard'))"
+          >
             {{ t('dashboard') }}
-          </button>
+          </a>
         </div>
       </div>
     </section>

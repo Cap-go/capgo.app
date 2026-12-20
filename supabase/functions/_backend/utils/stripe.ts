@@ -1,15 +1,23 @@
+import type { PgQueryClient } from './pg.ts'
 import { billingRequestOptions, expireBillingCheckouts, withBillingProfileLock } from './billing_profile_lock.ts'
+import {
+  getPlanPriceIdsByProduct,
+  listDefaultCreditStepsByType,
+  updateStripeInfoCustomerCountry,
+} from './billing_queries.generated.ts'
 import type { Context } from 'hono'
 import type { BillingAccount } from './stripe_billing.ts'
+import type { stripeInfoRef } from './shared_queries/billing.generated.ts'
 import type { Database } from './supabase.types.ts'
 import Stripe from 'stripe'
 import type { PriceTier } from './country_price_tier.ts'
+import { findStripeInfoRow } from './billing_rows.ts'
 import { isCheckoutAmountLimit } from './checkout_limit.ts'
 import { getCreditQuote } from './credit_currency.ts'
 import { FULL_PRICE_TIER, priceTierForCountries } from './country_price_tier.ts'
 import { simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { getCustomerBilling, getPriceTier, isRegionalCurrency } from './regional_price.ts'
 import { normalizeCountryCode } from './request_country.ts'
 import {
@@ -24,7 +32,6 @@ import {
   isStripeConfiguredForAccount,
   planProductIdOrFilter,
   resolveCheckoutPlanProductId,
-  singleRowOrNull,
   TRIAL_PLAN_SCHEDULE_METADATA_KEY,
 } from './stripe_billing.ts'
 import { isAllowedConsoleWebOrigin } from './console_web_origins.ts'
@@ -47,49 +54,6 @@ export {
 
 const TRACKED_STRIPE_SUBSCRIPTION_STATUSES = ['active', 'trialing', 'past_due'] as const
 const ISO_COUNTRY_CODE_REGEX = /^[A-Z]{2}$/
-
-// Checks if SUPABASE_URL points to a local instance
-function isLocalSupabase(c: Context): boolean {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return false
-  return supabaseUrl.includes('127.0.0.1') || supabaseUrl.includes('localhost')
-}
-
-// Extracts the Supabase project ID from SUPABASE_URL
-// e.g., "https://sb.capgo.app" -> "sb.capgo.app"
-function getSupabaseProjectId(c: Context): string | null {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return null
-  return supabaseUrl.split('//')[1]?.split('.')[0]?.split(':')[0] || null
-}
-
-// Builds a Supabase dashboard link to the orgs table filtered by customer_id
-function buildSupabaseDashboardLink(c: Context, customerId: string): string | null {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return null
-
-  // Local Supabase Studio runs on API port + 2 (default: 54321 -> 54323).
-  if (isLocalSupabase(c)) {
-    try {
-      const api = new URL(supabaseUrl)
-      const apiPort = Number.parseInt(api.port || '54321', 10)
-      const studioPort = apiPort + 2
-      return `${api.protocol}//${api.hostname}:${studioPort}/project/default/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-    }
-    catch {
-      return `http://127.0.0.1:54323/project/default/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-    }
-  }
-
-  const projectId = getSupabaseProjectId(c)
-  if (!projectId)
-    return null
-  // 445780 is the orgs table ID in Supabase
-  return `https://supabase.com/dashboard/project/${projectId}/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-}
 
 export type StripeEnvironment = 'live' | 'test'
 
@@ -340,7 +304,31 @@ export type SubscriptionSyncData = {
   canceledAt: string | null
   subscriptionId: string
   cancel_at_period_end: boolean
+  hasDefaultPaymentMethod?: boolean
+  defaultPaymentMethodCard?: {
+    expMonth: number
+    expYear: number
+    last4?: string | null
+    brand?: string | null
+    fingerprint?: string | null
+    paymentMethodId?: string | null
+  } | null
 }
+
+export type SubscriptionSyncOutcome
+  = | {
+      ok: true
+      subscriptionFound: true
+      hasDefaultPaymentMethod: boolean
+      defaultPaymentMethodCard: NonNullable<SubscriptionSyncData['defaultPaymentMethodCard']> | null
+    }
+    | {
+      ok: true
+      subscriptionFound: false
+    }
+    | {
+      ok: false
+    }
 
 // The cron sync must not treat a live bank-transfer subscription as paid.
 // A first invoice waits. An upgrade keeps the plan the customer already paid for.
@@ -462,6 +450,19 @@ function subscriptionDataFromStripeSubscription(c: Context, subscription: Stripe
     && latestInvoice?.billing_reason === 'subscription_create'
     && latestInvoice.status !== 'paid'
 
+  const defaultPm = subscription.default_payment_method
+  const hasDefaultPaymentMethod = Boolean(defaultPm)
+  const defaultCard = defaultPm && typeof defaultPm === 'object' && 'card' in defaultPm && defaultPm.card?.exp_month && defaultPm.card?.exp_year
+    ? {
+        expMonth: defaultPm.card.exp_month,
+        expYear: defaultPm.card.exp_year,
+        last4: defaultPm.card.last4 ?? null,
+        brand: defaultPm.card.brand ?? null,
+        fingerprint: defaultPm.card.fingerprint ?? null,
+        paymentMethodId: defaultPm.id,
+      }
+    : null
+
   return {
     productId,
     extraMau: getExtraMau(subscription.items.data),
@@ -474,6 +475,8 @@ function subscriptionDataFromStripeSubscription(c: Context, subscription: Stripe
     canceledAt,
     subscriptionId: subscription.id,
     cancel_at_period_end: subscription.cancel_at_period_end,
+    hasDefaultPaymentMethod,
+    defaultPaymentMethodCard: defaultCard,
   }
 }
 
@@ -499,7 +502,7 @@ export async function getSubscriptionData(c: Context, customerId: string, subscr
       return { ok: false, reason: 'stripe_not_configured' }
 
     const subscription = await callStripeWithRetry(c, () => stripeContext.stripe.subscriptions.retrieve(subscriptionId, {
-      expand: ['items.data.price', 'latest_invoice'],
+      expand: ['items.data.price', 'latest_invoice', 'default_payment_method'],
     }))
 
     cloudlog({
@@ -548,10 +551,10 @@ export async function getActiveSubscription(c: Context, customerId: string, subs
   }
 }
 
-export async function syncSubscriptionData(c: Context, customerId: string, subscriptionId: string | null): Promise<void> {
+export async function syncSubscriptionData(c: Context, customerId: string, subscriptionId: string | null): Promise<SubscriptionSyncOutcome> {
   const billingAccount = await getBillingAccountForCustomer(c, customerId)
   if (!isStripeConfiguredForAccount(c, billingAccount))
-    return
+    return { ok: false }
   try {
     let subscriptionData: SubscriptionSyncData | null = null
     let stripeConfirmedAbsent = false
@@ -568,10 +571,10 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
         subscriptionId,
         error: primaryLookup.error,
       })
-      return
+      return { ok: false }
     }
     else if (primaryLookup.reason === 'stripe_not_configured') {
-      return
+      return { ok: false }
     }
     else if (primaryLookup.reason === 'not_found') {
       stripeConfirmedAbsent = true
@@ -591,10 +594,10 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
           subscriptionId,
           error: activeLookup.error,
         })
-        return
+        return { ok: false }
       }
       else if (activeLookup.reason === 'stripe_not_configured') {
-        return
+        return { ok: false }
       }
       else if (activeLookup.reason === 'not_found') {
         stripeConfirmedAbsent = true
@@ -611,7 +614,7 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
             subscriptionId,
             error: replacementLookup.error,
           })
-          return
+          return { ok: false }
         }
         if (subscriptionData.status !== 'canceled') {
           subscriptionData = null
@@ -631,7 +634,7 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
         customerId,
         subscriptionId,
       })
-      return
+      return { ok: false }
     }
 
     let dbStatus: Database['public']['Enums']['stripe_status'] = 'canceled'
@@ -651,17 +654,13 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
       }
     }
 
-    let currentStripeInfo: { status: string | null, past_due_at: string | null, subscription_id: string | null, subscription_anchor_end: string | null } | null
+    let currentStripeInfo: stripeInfoRef.Row | null
     try {
-      currentStripeInfo = await withRlsContext(c, servicePrincipal, async client => singleRowOrNull(await queryJson<{ status: string | null, past_due_at: string | null, subscription_id: string | null, subscription_anchor_end: string | null }>(
-        client,
-        'SELECT status, past_due_at, subscription_id, subscription_anchor_end FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-        [customerId],
-      )))
+      currentStripeInfo = await withRlsContext(c, servicePrincipal, client => findStripeInfoRow(client, customerId))
     }
     catch (currentStripeInfoError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'syncSubscriptionData current stripe_info', error: currentStripeInfoError })
-      return
+      return { ok: false }
     }
 
     const hadPastDueState = !!currentStripeInfo?.past_due_at
@@ -711,14 +710,24 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
     }
     catch (updateError) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'syncSubscriptionData', error: updateError })
+      return { ok: false }
+    }
+    if (!subscriptionData)
+      return { ok: true, subscriptionFound: false }
+    return {
+      ok: true,
+      subscriptionFound: true,
+      hasDefaultPaymentMethod: subscriptionData.hasDefaultPaymentMethod === true,
+      defaultPaymentMethodCard: subscriptionData.defaultPaymentMethodCard ?? null,
     }
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'syncSubscriptionData', error })
+    return { ok: false }
   }
 }
 
-const STRIPE_INFO_SYNC_COLUMNS = new Set([
+export const STRIPE_INFO_SYNC_COLUMNS = new Set([
   'status',
   'past_due_at',
   'churn_reason',
@@ -731,7 +740,7 @@ const STRIPE_INFO_SYNC_COLUMNS = new Set([
 ])
 
 // Column names come from the fixed set above; values are always bound.
-async function updateStripeInfoByCustomer(client: Parameters<typeof queryJson>[0], customerId: string, updateData: Record<string, unknown>) {
+async function updateStripeInfoByCustomer(client: PgQueryClient, customerId: string, updateData: Record<string, unknown>) {
   const columns = Object.keys(updateData).filter(column => STRIPE_INFO_SYNC_COLUMNS.has(column))
   if (!columns.length)
     return
@@ -744,15 +753,9 @@ export type PortalFlow = 'cancel_subscription'
 // known is false on a stripe_info read error: the subscription may exist, so callers must not
 // treat null as "no subscription" for destructive work (e.g. spare-card detach).
 export async function lookupActiveSubscriptionId(c: Context, customerId: string) {
-  let data: { subscription_id: string | null, status: string | null } | null
+  let data: stripeInfoRef.Row | null
   try {
-    data = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query<{ subscription_id: string | null, status: string | null }>(
-        'SELECT subscription_id, status FROM public.stripe_info WHERE customer_id = $1 LIMIT 2',
-        [customerId],
-      )
-      return singleRowOrNull(result.rows)
-    })
+    data = await withRlsContext(c, servicePrincipal, client => findStripeInfoRow(client, customerId))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'getActiveSubscriptionId', error })
@@ -887,8 +890,8 @@ export async function syncStripeCustomerCountry(c: Context, customerId: string |
   let updatedRows: number | null = null
   try {
     updatedRows = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query('UPDATE public.stripe_info SET customer_country = $2 WHERE customer_id = $1', [customerId, customerCountry])
-      return result.rowCount ?? 0
+      const row = await updateStripeInfoCustomerCountry.run(client, { customerId, customerCountry })
+      return row ? 1 : 0
     })
   }
   catch (error) {
@@ -907,11 +910,25 @@ export async function cancelSubscription(c: Context, customerId: string) {
   if (!configured)
     return
 
+  return withBillingProfileLock(c, billingAccount, customerId, async (assertHeld) => {
+    // Deletion also owns future renewals, which have no subscription yet.
+    for await (const schedule of stripe.subscriptionSchedules.list({ customer: customerId, limit: 100 }, billingRequestOptions)) {
+      if (schedule.metadata?.[TRIAL_PLAN_SCHEDULE_METADATA_KEY] !== 'true' || !['not_started', 'active'].includes(schedule.status))
+        continue
+      await assertHeld()
+      await stripe.subscriptionSchedules.cancel(schedule.id, { invoice_now: false, prorate: false }, billingRequestOptions)
+    }
+    return cancelCustomerSubscriptions(c, stripe, customerId, assertHeld)
+  }, { lockTrialPlan: true })
+}
+
+async function cancelCustomerSubscriptions(c: Context, stripe: Stripe, customerId: string, assertHeld: () => Promise<void>) {
   let succeeded = true
   for await (const subscription of stripe.subscriptions.list({ customer: customerId, status: 'all' })) {
     if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired')
       continue
 
+    await assertHeld()
     try {
       await stripe.subscriptions.cancel(subscription.id)
     }
@@ -1076,11 +1093,7 @@ export async function getLatestOpenSubscriptionInvoice(c: Context, customerId: s
 async function getStoredPlanPriceId(c: Context, planId: string, recurrence: string, billingAccount: BillingAccount, tier: PriceTier): Promise<string | null> {
   try {
     planProductIdOrFilter(planId)
-    const plans = await withRlsContext(c, servicePrincipal, client => queryJson<Pick<Database['public']['Tables']['plans']['Row'], 'price_m_id' | 'price_y_id' | 'price_m_id_us' | 'price_y_id_us' | 'stripe_id' | 'stripe_id_us' | 'regional_price_ids'>>(
-      client,
-      'SELECT price_m_id, price_y_id, price_m_id_us, price_y_id_us, stripe_id, stripe_id_us, regional_price_ids FROM public.plans WHERE stripe_id = $1 OR stripe_id_us = $1 LIMIT 2',
-      [planId],
-    ))
+    const plans = await withRlsContext(c, servicePrincipal, client => getPlanPriceIdsByProduct.run(client, { productId: planId }))
     // `.single()`: anything but exactly one plan is an error.
     const data = plans.length === 1 ? plans[0] : null
     if (!data) {
@@ -1282,11 +1295,12 @@ async function getExtraMauPriceId(c: Context, includedMau: number, interval: 'mo
   let steps: { step_min: number, step_max: number, price_per_unit: number }[] | null = null
   let error: unknown = null
   try {
-    steps = await withRlsContext(c, servicePrincipal, client => queryJson<{ step_min: number, step_max: number, price_per_unit: number }>(
-      client,
-      'SELECT step_min, step_max, price_per_unit FROM public.capgo_credits_steps WHERE type = $1 AND org_id IS NULL',
-      ['mau'],
-    ))
+    const rawSteps = await withRlsContext(c, servicePrincipal, client => listDefaultCreditStepsByType.run(client, { stepType: 'mau' }))
+    steps = rawSteps.map(step => ({
+      step_min: Number(step.step_min),
+      step_max: Number(step.step_max),
+      price_per_unit: Number(step.price_per_unit),
+    }))
   }
   catch (stepsError) {
     error = stepsError
@@ -2288,12 +2302,6 @@ export async function createCustomer(c: Context, email: string, userId: string, 
     }
     customer = existing
   }
-  // Add supabase dashboard link with the real customer ID after creation
-  const supabaseLink = buildSupabaseDashboardLink(c, customer.id)
-  if (supabaseLink) {
-    metadata.supabase = supabaseLink
-    await getStripe(c, billingAccount).customers.update(customer.id, { metadata })
-  }
   return customer
 }
 
@@ -2314,10 +2322,6 @@ export async function ensureCustomerMetadata(c: Context, customerId: string, org
     if (baseConsoleUrl)
       metadata.log_as = `${baseConsoleUrl}/log-as/${userId}`
   }
-
-  const supabaseLink = buildSupabaseDashboardLink(c, customerId)
-  if (supabaseLink)
-    metadata.supabase = supabaseLink
 
   try {
     await getStripe(c, billingAccount).customers.update(customerId, { metadata })

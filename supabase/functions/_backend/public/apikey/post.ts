@@ -1,22 +1,27 @@
+import type { PostgresClient } from 'reylo'
 import type { CreateBindingParams } from '../../private/role_bindings.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { sql } from 'drizzle-orm'
 import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings } from '../../private/role_bindings.ts'
 import { getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
 import { checkPermissionsBatchPg } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import {
+  insertApikey,
+  listAppsByUuids,
+  listOrgApikeyExpirationPolicies,
+} from '../app_queries.generated.ts'
 import { parseApiKeyGlobalPermissions, replaceApiKeyGlobalPermissions, validateApiKeyGlobalPermissionsForBindings } from './global_permissions.ts'
 import { assertApiKeyManagerCanAssignBindings, ensureApiKeyManagementAllowed, requireApiKeyManagementAuth, requireJwtMfaForPrivilegedAction, sanitizeClientBindings } from './scope.ts'
 
 type BindingInput = ClientBindingInput
 type ApiKeyRow = Database['public']['Tables']['apikeys']['Row']
 
-type DrizzleExecutor = Pick<ReturnType<typeof getDrizzleClient>, 'execute'>
+type QueryExecutor = PostgresClient
 
 interface CreateApiKeyRecordParams {
   userId: string
@@ -28,34 +33,27 @@ interface CreateApiKeyRecordParams {
 const app = honoFactory.createApp()
 
 async function createApiKeyRecord(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   params: CreateApiKeyRecordParams,
 ): Promise<ApiKeyRow> {
   const plainKey = `capgo_${crypto.randomUUID()}`
-  const result = await db.execute<ApiKeyRow>(sql`INSERT INTO public.apikeys (
-      user_id,
-      key,
-      key_hash,
-      name,
-      expires_at
-    )
-    VALUES (
-      ${params.userId}::uuid,
-      CASE WHEN ${params.isHashed}::boolean THEN NULL ELSE ${plainKey}::text END,
-      CASE WHEN ${params.isHashed}::boolean THEN encode(extensions.digest(${plainKey}::text, 'sha256'), 'hex') ELSE NULL END,
-      ${params.name}::text,
-      ${params.expiresAt}::timestamptz
-    )
-    RETURNING *`)
+  const inserted = await insertApikey.run(db, {
+    userId: params.userId,
+    isHashed: params.isHashed,
+    plainKey,
+    name: params.name,
+    expiresAt: params.expiresAt ? new Date(params.expiresAt).toISOString() : null,
+  })
 
-  const apiKey = result.rows[0] as ApiKeyRow | undefined
-  if (!apiKey) {
+  if (!inserted) {
     throw new Error('API key insert returned no rows')
   }
 
-  apiKey.id = Number(apiKey.id)
-  apiKey.key = plainKey
-  return apiKey
+  return {
+    ...inserted,
+    id: Number(inserted.id),
+    key: plainKey,
+  } as ApiKeyRow
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -65,7 +63,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 // bindings are limited to their own apps or channels.
 async function assertCanManageApiKeyBindingsPg(
   c: Parameters<typeof checkPermissionsBatchPg>[0],
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   userId: string,
   apikeyString: string | null,
   bindings: BindingInput[],
@@ -75,7 +73,7 @@ async function assertCanManageApiKeyBindingsPg(
   const orgAllowed = await checkPermissionsBatchPg(
     c,
     orgIds.map(orgId => ({ permission: 'org.manage_apikeys' as const, scope: { orgId } })),
-    drizzle,
+    pgSession,
     userId,
     apikeyString,
   )
@@ -89,12 +87,8 @@ async function assertCanManageApiKeyBindingsPg(
   const appUuids = [...new Set(appFallbackBindings.map(binding => binding.app_id as string))]
   const appIdByUuidAndOrg = new Map<string, string>()
   if (appUuids.length > 0) {
-    const apps = await drizzle.execute<{ id: string, app_id: string, owner_org: string }>(sql`
-      SELECT id::text AS id, app_id, owner_org::text AS owner_org
-      FROM public.apps
-      WHERE id = ANY(${`{${appUuids.join(',')}}`}::uuid[])
-    `)
-    for (const app of apps.rows)
+    const apps = await listAppsByUuids.run(pgSession, { appUuids })
+    for (const app of apps)
       appIdByUuidAndOrg.set(`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id)
   }
   const appKey = (binding: BindingInput) => `${(binding.app_id as string).toLowerCase()}|${binding.org_id.toLowerCase()}`
@@ -107,7 +101,7 @@ async function assertCanManageApiKeyBindingsPg(
   const appAllowed = await checkPermissionsBatchPg(
     c,
     appChecks.map(scope => ({ permission: 'app.manage_apikeys' as const, scope })),
-    drizzle,
+    pgSession,
     userId,
     apikeyString,
   )
@@ -130,7 +124,7 @@ async function assertCanManageApiKeyBindingsPg(
 }
 
 async function assertExpirationMatchesOrgPoliciesPg(
-  db: DrizzleExecutor,
+  db: QueryExecutor,
   orgIds: string[],
   expiresAt: string | null,
 ): Promise<void> {
@@ -138,16 +132,9 @@ async function assertExpirationMatchesOrgPoliciesPg(
     return
   }
 
-  const result = await db.execute<{
-    require_apikey_expiration: boolean | null
-    max_apikey_expiration_days: number | null
-  }>(sql`
-    SELECT require_apikey_expiration, max_apikey_expiration_days
-    FROM public.orgs
-    WHERE id IN (${sql.join(orgIds.map(orgId => sql`${orgId}::uuid`), sql`, `)})
-  `)
+  const rows = await listOrgApikeyExpirationPolicies.run(db, { orgIds })
 
-  assertExpirationMatchesOrgPolicies(result.rows, expiresAt)
+  assertExpirationMatchesOrgPolicies(rows, expiresAt)
 }
 
 app.post('/', middlewareAuth(), async (c) => {
@@ -186,8 +173,10 @@ app.post('/', middlewareAuth(), async (c) => {
     throw simpleError('bindings_required', 'API key bindings are required')
   }
 
-  // Validate expiration date format (throws if invalid)
+  // Validate expiration date format (throws if invalid) and normalize to ISO-8601 UTC
+  // so Reylo's strict timestamptz parameter check accepts date-only inputs like "2030-01-01".
   validateExpirationDate(expiresAt)
+  const normalizedExpiresAt = expiresAt ? new Date(expiresAt).toISOString() : null
 
   const resolvedBindings = bindings
   const globalPermissions = parseApiKeyGlobalPermissions(body.global_permissions, c.get('requestId')) ?? []
@@ -200,23 +189,23 @@ app.post('/', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzle = getDrizzleClient(pgClient)
+    const pgSession = getPgExecutor(pgClient)
     const createdBindings: unknown[] = []
     const callerPrincipalId = auth.userId
 
-    await drizzle.transaction(async (tx) => {
-      const txDrizzle = tx as unknown as ReturnType<typeof getDrizzleClient>
-      await lockRbacOrgs(txDrizzle, allOrgIds)
+    await pgSession.transaction(async (tx) => {
+      const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
+      await lockRbacOrgs(txPgSession, allOrgIds)
 
       const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
-      await assertCanManageApiKeyBindingsPg(c, txDrizzle, auth.userId, apikeyString, resolvedBindings)
-      await assertApiKeyManagerCanAssignBindings(c, auth, resolvedBindings, txDrizzle)
-      await assertExpirationMatchesOrgPoliciesPg(tx, allOrgIds, expiresAt)
+      await assertCanManageApiKeyBindingsPg(c, txPgSession, auth.userId, apikeyString, resolvedBindings)
+      await assertApiKeyManagerCanAssignBindings(c, auth, resolvedBindings, txPgSession)
+      await assertExpirationMatchesOrgPoliciesPg(tx, allOrgIds, normalizedExpiresAt)
 
       apikeyData = await createApiKeyRecord(tx, {
         userId: auth.userId,
         name,
-        expiresAt,
+        expiresAt: normalizedExpiresAt,
         isHashed,
       })
 
@@ -226,7 +215,7 @@ app.post('/', middlewareAuth(), async (c) => {
 
       // Resolve every role once for the whole binding set.
       const batchCache = createRoleBindingBatchCache()
-      await prefetchRolesForBindings(txDrizzle, batchCache, resolvedBindings.map(binding => binding.role_name))
+      await prefetchRolesForBindings(txPgSession, batchCache, resolvedBindings.map(binding => binding.role_name))
 
       for (const binding of resolvedBindings) {
         const bindingParams: CreateBindingParams = {
@@ -240,7 +229,7 @@ app.post('/', middlewareAuth(), async (c) => {
           reason: binding.reason,
         }
         const result = await createRoleBindingForPrincipal(
-          txDrizzle,
+          txPgSession,
           bindingParams,
           auth.userId,
           'jwt',

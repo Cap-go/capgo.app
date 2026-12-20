@@ -26,6 +26,14 @@ describe('conversion helpers', () => {
     expect(formatBytes(1024 * 1.005, 2)).toBe('1,01 KB')
   })
 
+  it('keeps default byte precision separate from custom precision across locale changes', () => {
+    expect(formatBytes(1280)).toBe('1.25 KB')
+    expect(formatBytes(1280, 1)).toBe('1.3 KB')
+    setAccountFormatLocale('fr-FR')
+    expect(formatBytes(1280)).toBe('1,25 KB')
+    expect(formatBytes(1280, 0)).toBe('1 KB')
+  })
+
   it('keeps invalid and empty byte values at zero bytes', () => {
     expect(formatBytes(0)).toBe('0 B')
     expect(formatBytes(-1)).toBe('0 B')

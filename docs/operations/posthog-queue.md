@@ -72,7 +72,7 @@ feature flag, hold queue, generic analytics ingress, or Supabase fallback.
    read/verification phase is needed. This fails if resources, retention, or the
    DLQ consumer differ and never creates/updates resources.
 4. Deploy with `bun run deploy:cloudflare:api:prod`. This command **also runs the
-   provisioning/verification gate and stops on failure before Wrangler deploy**.
+   provisioning/verification gate and stops on failure before the Worker deploy**.
    CI invokes this same guarded command. Do not bypass it with a direct Wrangler
    deployment. Deployment attaches the main consumer and switches the producer
    immediately. Keep current `POSTHOG_API_KEY` and `POSTHOG_API_HOST` Worker
@@ -83,16 +83,14 @@ feature flag, hold queue, generic analytics ingress, or Supabase fallback.
    native-notification-only queue handler while PostHog messages remain queued.
    Never purge or delete queues to roll back a Worker.
 
-The same idempotent command supports `alpha`, `preprod`, and `all`. The guarded
-`deploy:cloudflare:api:dev` and `:preprod` commands select alpha and preprod
-respectively. They support non-production verification, not a staged production
-rollout requirement. Local Wrangler uses a local queue pair to exercise the same
+The same idempotent command supports `preprod` and `all`. The guarded
+`deploy:cloudflare:api:preprod` command selects preprod. It supports
+non-production verification, not a staged production rollout requirement. Local Wrangler uses a local queue pair to exercise the same
 path. Endpoint/Bento integration tests run in Cloudflare CI; Supabase CI does not
 simulate a queue or restore direct delivery.
 
 | Environment | Main queue | DLQ |
 | --- | --- | --- |
-| alpha | `capgo-posthog-events-alpha` | `capgo-posthog-events-alpha-dlq` |
 | preprod | `capgo-posthog-events-preprod` | `capgo-posthog-events-preprod-dlq` |
 | prod | `capgo-posthog-events-prod` | `capgo-posthog-events-prod-dlq` |
 

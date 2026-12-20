@@ -2,7 +2,6 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { NativeNotificationEvent, NativeNotificationPermission, NativeNotificationPlatform, NativeNotificationProvider, NativeNotificationProviderConfig, NativeNotificationRegistryRow, NativeNotificationTarget } from '../../utils/nativeNotifications.ts'
 import type { Permission } from '../../utils/rbac.ts'
-import { sql } from 'drizzle-orm'
 import { BRES, createHono, parseBody, quickError, simpleError, simpleRateLimit, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import {
@@ -27,10 +26,21 @@ import {
   verifyNotificationEventProof,
   verifyNotificationIdentityProof,
 } from '../../utils/nativeNotifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
+import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { appByAppId } from '../../utils/shared_queries/lookups.ts'
 import { isLimited, isValidAppId } from '../../utils/utils.ts'
 import { version } from '../../utils/version.ts'
+import {
+  getExistingNotificationProviderSecret,
+  getNotificationAppSettings,
+  insertNotificationCampaign,
+  listConfiguredNotificationProviders,
+  listNotificationCampaigns,
+  listNotificationProviderConfigs,
+  upsertNotificationAppSettings,
+  upsertNotificationProviderConfig,
+} from '../queries.generated.ts'
 
 export const app = createHono('', version)
 
@@ -62,6 +72,7 @@ const NOTIFICATION_PLATFORMS = new Set<NativeNotificationPlatform>(['ios', 'andr
 const NOTIFICATION_PROVIDERS = new Set<NativeNotificationProvider>(['fcm', 'apns'])
 const CAMPAIGN_KINDS = new Set(['alert', 'background', 'badge', 'update_check'])
 const CAMPAIGN_STATUSES = new Set(['draft', 'scheduled', 'queued', 'sending', 'sent', 'paused', 'failed', 'cancelled'])
+const PUSH_UPDATE_INSTALL_MODES = new Set<'next' | 'set'>(['next', 'set'])
 const NOTIFICATION_MANAGE_PERMISSION: Permission = 'app.manage_notifications'
 
 interface RegisterBody {
@@ -191,10 +202,6 @@ interface ProviderConfigRow {
   secret_ciphertext: string | null
 }
 
-interface OwnerOrgRow {
-  owner_org?: string
-}
-
 interface CampaignRecordRow {
   id: string
 }
@@ -264,15 +271,8 @@ async function getNotificationProviderConfigs(c: Context<MiddlewareKeyVariables>
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      SELECT provider, status, config, secret_ref, secret_ciphertext
-      FROM public.notification_provider_configs
-      WHERE app_id = ${appId}
-        AND status = 'configured'
-      ORDER BY provider ASC
-    `)
-    return (result.rows as unknown as ProviderConfigRow[]).map(row => ({
+    const rows = await listConfiguredNotificationProviders.run(pgClient, { appId })
+    return (rows as unknown as ProviderConfigRow[]).map(row => ({
       provider: row.provider,
       status: row.status,
       config: row.config ?? {},
@@ -290,9 +290,8 @@ async function getAppOwnerOrg(c: Context<MiddlewareKeyVariables>, appId: string)
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<OwnerOrgRow>(sql`SELECT owner_org::text AS owner_org FROM public.apps WHERE app_id = ${appId} LIMIT 1`)
-    const ownerOrg = result.rows[0]?.owner_org
+    const [row] = await appByAppId(appId).run(pgClient)
+    const ownerOrg = row?.owner_org
     if (!ownerOrg)
       throw quickError(404, 'app_not_found', 'App not found', { app_id: appId })
     return String(ownerOrg)
@@ -371,15 +370,8 @@ async function getExistingProviderSecretCiphertext(c: Context<MiddlewareKeyVaria
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      SELECT secret_ciphertext
-      FROM public.notification_provider_configs
-      WHERE app_id = ${appId}
-        AND provider = ${provider}
-      LIMIT 1
-    `)
-    const ciphertext = (result.rows[0] as { secret_ciphertext?: string | null } | undefined)?.secret_ciphertext
+    const row = await getExistingNotificationProviderSecret.run(pgClient, { appId, provider })
+    const ciphertext = row?.secret_ciphertext
     return typeof ciphertext === 'string' && ciphertext ? ciphertext : null
   }
   finally {
@@ -502,24 +494,45 @@ function normalizeTargetLimit(value: unknown): number | undefined {
   return Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : undefined
 }
 
+function parseOptionalInstallMode(value: unknown, field: string): 'next' | 'set' | undefined {
+  if (value === undefined)
+    return undefined
+  if (typeof value !== 'string' || !PUSH_UPDATE_INSTALL_MODES.has(value as 'next' | 'set'))
+    throw simpleError('invalid_body', 'Invalid body', { field })
+  return value as 'next' | 'set'
+}
+
 async function resolveTargetPlan(c: Context<MiddlewareKeyVariables>, body: SendBody | BadgeBody | UpdateCheckBody): Promise<NotificationTargetPlan> {
+  if (body.target !== undefined && (body.target === null || typeof body.target !== 'object' || Array.isArray(body.target)))
+    throw simpleError('invalid_body', 'Invalid body', { field: 'target' })
   const target = body.target ?? {}
   const limit = 'limit' in body ? normalizeTargetLimit(body.limit) : undefined
-  if (target.externalId) {
-    const recipientKey = await deriveRecipientKey(c, body.appId, target.externalId)
+
+  if (target.broadcast !== undefined && typeof target.broadcast !== 'boolean')
+    throw simpleError('invalid_body', 'Invalid body', { field: 'target.broadcast' })
+
+  if (target.externalId !== undefined) {
+    const externalId = assertString(target.externalId, 'target.externalId', 512)
+    const recipientKey = await deriveRecipientKey(c, body.appId, externalId)
     return { target: { recipientKey }, buckets: [getNotificationBucket(recipientKey)], limit }
   }
-  if (target.recipientKey)
-    return { target: { recipientKey: target.recipientKey }, buckets: [getNotificationBucket(target.recipientKey)], limit }
-  if (target.deviceKey)
-    return { target: { deviceKey: target.deviceKey }, buckets: getAllNotificationBuckets(), limit }
-  if (target.tag) {
+  if (target.recipientKey !== undefined) {
+    const recipientKey = assertString(target.recipientKey, 'target.recipientKey', 128)
+    return { target: { recipientKey }, buckets: [getNotificationBucket(recipientKey)], limit }
+  }
+  if (target.deviceKey !== undefined) {
+    const deviceKey = assertString(target.deviceKey, 'target.deviceKey', 128)
+    return { target: { deviceKey }, buckets: getAllNotificationBuckets(), limit }
+  }
+  if (target.tag !== undefined) {
+    if (typeof target.tag !== 'string')
+      throw simpleError('invalid_notification_tag', 'Invalid notification tag')
     const tag = normalizeNotificationTag(target.tag)
     if (!tag)
       throw simpleError('invalid_notification_tag', 'Invalid notification tag')
     return { target: { tag }, buckets: getAllNotificationBuckets(), limit }
   }
-  if (target.broadcast)
+  if (target.broadcast === true)
     return { target: { broadcast: true }, buckets: getAllNotificationBuckets(), limit }
   throw simpleError('missing_notification_target', 'Missing notification target')
 }
@@ -528,14 +541,8 @@ async function getNotificationSettings(c: Context<MiddlewareKeyVariables>, appId
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      SELECT app_id, push_update_enabled, push_update_install_mode, push_update_channel
-      FROM public.notification_app_settings
-      WHERE app_id = ${appId}
-      LIMIT 1
-    `)
-    return publicNotificationSettings(result.rows[0] as Record<string, unknown> | undefined, appId)
+    const row = await getNotificationAppSettings.run(pgClient, { appId })
+    return publicNotificationSettings((row ?? undefined) as Record<string, unknown> | undefined, appId)
   }
   finally {
     if (pgClient)
@@ -546,23 +553,23 @@ async function getNotificationSettings(c: Context<MiddlewareKeyVariables>, appId
 async function upsertNotificationSettings(c: Context<MiddlewareKeyVariables>, body: SettingsBody) {
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
-  const ownerOrg = await getAppOwnerOrg(c, appId)
   const pushUpdateEnabled = body.pushUpdateEnabled === true
-  const pushUpdateInstallMode = body.pushUpdateInstallMode === 'set' ? 'set' : 'next'
+  const pushUpdateInstallMode = parseOptionalInstallMode(body.pushUpdateInstallMode, 'pushUpdateInstallMode') ?? 'next'
   const pushUpdateChannel = body.pushUpdateChannel ? assertString(body.pushUpdateChannel, 'pushUpdateChannel', 128) : null
+  const ownerOrg = await getAppOwnerOrg(c, appId)
   const auth = c.get('auth')
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      INSERT INTO public.notification_app_settings (owner_org, app_id, push_update_enabled, push_update_install_mode, push_update_channel, created_by)
-      VALUES (${ownerOrg}::uuid, ${appId}, ${pushUpdateEnabled}, ${pushUpdateInstallMode}, ${pushUpdateChannel}, ${auth?.userId ?? null}::uuid)
-      ON CONFLICT (app_id)
-      DO UPDATE SET updated_at = now(), push_update_enabled = EXCLUDED.push_update_enabled, push_update_install_mode = EXCLUDED.push_update_install_mode, push_update_channel = EXCLUDED.push_update_channel
-      RETURNING app_id, push_update_enabled, push_update_install_mode, push_update_channel
-    `)
-    return publicNotificationSettings(result.rows[0] as Record<string, unknown>, appId)
+    const row = await upsertNotificationAppSettings.run(pgClient, {
+      ownerOrg,
+      appId,
+      pushUpdateEnabled,
+      pushUpdateInstallMode,
+      pushUpdateChannel,
+      createdBy: auth?.userId ?? null,
+    })
+    return publicNotificationSettings(row as unknown as Record<string, unknown>, appId)
   }
   finally {
     if (pgClient)
@@ -585,13 +592,17 @@ async function createCampaignRecord(c: Context<MiddlewareKeyVariables>, body: Ca
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      INSERT INTO public.notification_campaigns (owner_org, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, created_by)
-      VALUES (${ownerOrg}::uuid, ${appId}, ${name}, ${kind}, ${status}, ${JSON.stringify(audience)}::jsonb, ${JSON.stringify(payload)}::jsonb, ${scheduledAt}::timestamptz, CASE WHEN ${status} = 'queued' THEN now() ELSE NULL END, ${auth?.userId ?? null}::uuid)
-      RETURNING id, created_at, updated_at, owner_org::text, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, completed_at, counters
-    `)
-    return result.rows[0]
+    return await insertNotificationCampaign.run(pgClient, {
+      ownerOrg,
+      appId,
+      name,
+      kind,
+      status,
+      audience: audience as Record<string, never>,
+      payload: payload as Record<string, never>,
+      scheduledAt,
+      createdBy: auth?.userId ?? null,
+    })
   }
   finally {
     if (pgClient)
@@ -772,9 +783,9 @@ app.post('/badge', middlewareAuth(), async (c) => {
   const body = await parseBody<BadgeBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
-  const badge = Math.max(0, Math.trunc(Number(body.badge)))
-  if (!Number.isFinite(badge))
+  if (typeof body.badge !== 'number' || !Number.isInteger(body.badge) || body.badge < 0)
     throw simpleError('invalid_badge', 'Invalid badge')
+  const badge = body.badge
   const plan = await resolveTargetPlan(c, { ...body, appId, badge })
   const providerConfigs = await getNotificationProviderConfigs(c, appId)
   if (!providerConfigs.length)
@@ -800,10 +811,11 @@ app.post('/update-check', middlewareAuth(), async (c) => {
   const body = await parseBody<UpdateCheckBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
+  const requestedInstallMode = parseOptionalInstallMode(body.installMode, 'installMode')
   const settings = await getNotificationSettings(c, appId)
   if (!settings.pushUpdateEnabled)
     throw simpleError('push_update_disabled', 'Push update is disabled for this app')
-  const installMode = body.installMode || settings.pushUpdateInstallMode
+  const installMode = requestedInstallMode ?? settings.pushUpdateInstallMode
   const channel = body.channel ?? settings.pushUpdateChannel
   const target = body.target ?? { broadcast: true }
   const plan = await resolveTargetPlan(c, { appId, target, limit: body.limit })
@@ -890,15 +902,8 @@ app.get('/campaigns', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      SELECT id, created_at, updated_at, owner_org::text, app_id, name, kind, status, audience, payload, scheduled_at, queued_at, completed_at, counters
-      FROM public.notification_campaigns
-      WHERE app_id = ${appId}
-      ORDER BY created_at DESC
-      LIMIT 100
-    `)
-    return c.json({ data: result.rows })
+    const rows = await listNotificationCampaigns.run(pgClient, { appId })
+    return c.json({ data: rows })
   }
   finally {
     if (pgClient)
@@ -926,14 +931,8 @@ app.get('/providers', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      SELECT id, created_at, updated_at, owner_org::text, app_id, provider, status, config, secret_ref, secret_ciphertext
-      FROM public.notification_provider_configs
-      WHERE app_id = ${appId}
-      ORDER BY provider ASC
-    `)
-    return c.json({ data: result.rows.map(row => publicProviderConfig(row as Record<string, unknown>)) })
+    const rows = await listNotificationProviderConfigs.run(pgClient, { appId })
+    return c.json({ data: rows.map(row => publicProviderConfig(row as unknown as Record<string, unknown>)) })
   }
   finally {
     if (pgClient)
@@ -946,7 +945,9 @@ app.put('/providers', middlewareAuth(), async (c) => {
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
   const provider = resolveProviderConfigProvider(body)
-  const status = body.status && ['draft', 'configured', 'disabled', 'error'].includes(body.status) ? body.status : 'draft'
+  const status: 'draft' | 'configured' | 'disabled' | 'error' = body.status === 'configured' || body.status === 'disabled' || body.status === 'error'
+    ? body.status
+    : 'draft'
   const ownerOrg = await getAppOwnerOrg(c, appId)
   const config = assertOptionalRecord(body.config, 'config')
   const secretMaterial = typeof body.secretMaterial === 'string' ? body.secretMaterial.trim() : ''
@@ -964,20 +965,17 @@ app.put('/providers', middlewareAuth(), async (c) => {
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await getPgClient(c)
-    const drizzleClient = getDrizzleClient(pgClient)
-    const result = await drizzleClient.execute<Record<string, unknown>>(sql`
-      INSERT INTO public.notification_provider_configs (owner_org, app_id, provider, status, config, secret_ref, secret_ciphertext, created_by)
-      VALUES (${ownerOrg}::uuid, ${appId}, ${provider}, ${status}, ${JSON.stringify(config)}::jsonb, ${secretRef}, ${secretCiphertext}, ${auth?.userId ?? null}::uuid)
-      ON CONFLICT (app_id, provider)
-      DO UPDATE SET
-        updated_at = now(),
-        status = EXCLUDED.status,
-        config = EXCLUDED.config,
-        secret_ref = EXCLUDED.secret_ref,
-        secret_ciphertext = COALESCE(EXCLUDED.secret_ciphertext, notification_provider_configs.secret_ciphertext)
-      RETURNING id, created_at, updated_at, owner_org::text, app_id, provider, status, config, secret_ref, secret_ciphertext
-    `)
-    return c.json(publicProviderConfig(result.rows[0] as Record<string, unknown>))
+    const row = await upsertNotificationProviderConfig.run(pgClient, {
+      ownerOrg,
+      appId,
+      provider,
+      status,
+      config: config as Record<string, never>,
+      secretRef,
+      secretCiphertext,
+      createdBy: auth?.userId ?? null,
+    })
+    return c.json(publicProviderConfig(row as unknown as Record<string, unknown>))
   }
   finally {
     if (pgClient)

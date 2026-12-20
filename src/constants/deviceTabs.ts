@@ -1,7 +1,7 @@
 import type { Tab } from '~/components/comp_def'
-import IconHistory from '~icons/heroicons/clock'
-import IconCube from '~icons/heroicons/cube'
-import IconInfo from '~icons/heroicons/information-circle'
+import IconHistory from '~/icons/clock.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconCube from '~/icons/package.svg?component'
 
 export const deviceTabs: Tab[] = [
   { label: 'info', icon: IconInfo, key: '' },

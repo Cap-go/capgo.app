@@ -46,9 +46,10 @@ export const shots: Shot[] = [
     viewport: DESKTOP,
     prepare: showResolvedHistory,
     // Banner + table only, for the narrow Live Update guidance panel.
-    exports: [{ file: 'observe/observe-compatibility-detail.webp', width: 1600, quality: 0.82, crop: { x: 585, y: 490, width: 2230, height: 1170 } }],
+    exports: [{ file: 'observe/observe-compatibility-detail.webp', width: 1600, quality: 0.82, crop: { x: 570, y: 276, width: 2230, height: 1112 } }],
   },
-  consoleShot('builds', `/app/${APP}/builds`, { viewport: { width: 1440, height: 1180 } }),
+  // History lists each build with its mode, duration, status, and failure reason; Overview only has the charts.
+  consoleShot('builds', `/app/${APP}/builds/history`, { viewport: { width: 1440, height: 1180 } }),
   consoleShot('rollout', `/app/${APP}/channel/1`, {
     viewport: { width: 1440, height: 1100 },
     prepare: async (page) => {
@@ -59,19 +60,18 @@ export const shots: Shot[] = [
   consoleShot('channels', `/app/${APP}/channels`),
   consoleShot('bundle-dependencies', `/app/${APP}/bundle/5/dependencies?compare=6`),
   consoleShot('device-history', `/app/${APP}/device/ios-7f3a91c2/deployments`),
-  consoleShot('notifications', `/app/${APP}/notifications`, {
+  consoleShot('notifications', `/app/${APP}/notifications/broadcasts`, {
     viewport: { width: 1440, height: 1380 },
     prepare: async (page) => {
-      await page.getByRole('button', { name: 'Broadcasts' }).first().click()
-      await page.waitForTimeout(1500)
       await page.getByText('Spring sale is live').first().click().catch(() => {})
       await page.waitForTimeout(1500)
     },
-    exports: [{ file: 'console/notifications.webp', width: 2160, crop: { x: 0, y: 0, width: 2880, height: 2200 } }],
+    // Tall enough for the full campaign funnel, down to opened and failed.
+    exports: [{ file: 'console/notifications.webp', width: 2160, crop: { x: 0, y: 0, width: 2880, height: 2560 } }],
   }),
   consoleShot('notifications-push-update', `/app/${APP}/notifications`, {
-    // Provider status + push update panel, for the Notifications guidance section.
-    exports: [{ file: 'console/notifications-push-update.webp', width: 1360, quality: 0.82, crop: { x: 1460, y: 800, width: 1360, height: 740 } }],
+    // Push update card (toggle, install mode, channel), for the Notifications guidance section.
+    exports: [{ file: 'console/notifications-push-update.webp', width: 704, quality: 0.82, crop: { x: 2086, y: 1034, width: 704, height: 726 } }],
   }),
   consoleShot('security', '/settings/organization/Security'),
   consoleShot('members', '/settings/organization/Members'),

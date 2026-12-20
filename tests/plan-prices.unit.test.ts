@@ -114,21 +114,28 @@ describe('plan prices', () => {
   })
 
   it.concurrent('changes the catalog cache version when a plan switches price', () => {
-    const plan = { stripe_id: 'prod_solo', price_m_id: 'price_m_old', price_y_id: 'price_y_old', price_m_id_us: null, price_y_id_us: null, regional_price_ids: {} }
+    const plan = { stripe_id: 'prod_solo', stripe_id_us: 'prod_solo_us', price_m_id: 'price_m_old', price_y_id: 'price_y_old', price_m_id_us: null, price_y_id_us: null, regional_price_ids: {} }
+    const other = { ...plan, stripe_id: 'prod_team', stripe_id_us: 'prod_team_us', price_m_id: 'price_team' }
+    expect(planPricesVersion([{ ...plan, stripe_id_us: null }])).not.toBe(planPricesVersion([plan]))
+    const version = planPricesVersion([plan, other])
+    expect(planPricesVersion([other, plan])).toBe(version)
+    expect(planPricesVersion([{ ...plan, price_m_id: other.price_m_id }, { ...other, price_m_id: plan.price_m_id }])).not.toBe(version)
+    expect(planPricesVersion([{ ...plan, price_m_id: plan.price_y_id, price_y_id: plan.price_m_id }])).not.toBe(planPricesVersion([plan]))
     expect(planPricesVersion([plan])).toBe(planPricesVersion([{ ...plan }]))
     expect(planPricesVersion([{ ...plan, price_m_id: 'price_m_new' }])).not.toBe(planPricesVersion([plan]))
     expect(planPricesVersion([{ ...plan, regional_price_ids: { p50: { price_m_id: 'price_m_p50' } } }])).not.toBe(planPricesVersion([plan]))
   })
 
-  it.concurrent('prices euro countries by their own purchasing power', () => {
-    expect(priceTierForCountry('LU')).toBe('p100')
-    expect(priceTierForCountry('de')).toBe('p85')
-    expect(priceTierForCountry('FR')).toBe('p70')
-    expect(priceTierForCountry('ES')).toBe('p60')
-    expect(priceTierForCountry('BG')).toBe('p50')
-    // Never above the full price.
-    expect(priceTierForCountry('CH')).toBe('p100')
-    expect(priceTierForCountry('IN')).toBe('p50')
+  it.concurrent('charges full price for Tier-1 developed markets and keeps PPP for emerging markets', () => {
+    // Tier-1 developed markets always pay full price (p100).
+    for (const country of ['US', 'LU', 'CH', 'DE', 'de', 'GB', 'FR', 'CA', 'AU', 'JP', 'SG', 'KR', 'AE', 'AT', 'BE', 'DK', 'FI', 'IE', 'NL', 'NO', 'NZ', 'SE', 'IT', 'ES', 'PT', 'HK', 'EE', 'CY', 'MT', 'QA', 'KW', 'BH', 'BN', 'SA', 'TW', 'AD', 'MC', 'SM', 'VA', 'GG', 'GI', 'IM', 'JE'])
+      expect(priceTierForCountry(country)).toBe('p100')
+    // Lower-cost territories and emerging markets keep their PPP tiers.
+    expect(priceTierForCountry('AX')).toBe('p85')
+    expect(priceTierForCountry('RE')).toBe('p70')
+    expect(priceTierForCountry('GR')).toBe('p60')
+    for (const country of ['IN', 'BR', 'ID', 'PH', 'NG', 'PK', 'VN', 'MX', 'CO', 'BG'])
+      expect(priceTierForCountry(country)).toBe('p50')
     // Unknown or missing countries pay the full price.
     expect(priceTierForCountry('ZZ')).toBe('p100')
     expect(priceTierForCountry(null)).toBe('p100')
@@ -146,8 +153,10 @@ describe('plan prices', () => {
 
   it.concurrent('grants the smallest discount among the buyer countries', () => {
     expect(priceTierForCountries(['IN'])).toBe('p50')
-    // Indian IP with a German card or address pays the German price.
-    expect(priceTierForCountries(['IN', 'DE'])).toBe('p85')
+    // Indian IP with a German card or address pays full price.
+    expect(priceTierForCountries(['IN', 'DE'])).toBe('p100')
+    // Indian IP with a p85 territory pays p85.
+    expect(priceTierForCountries(['IN', 'AX'])).toBe('p85')
     expect(priceTierForCountries(['IN', null, 'US'])).toBe('p100')
     expect(priceTierForCountries([null, undefined])).toBe('p100')
     expect(isCheaperTier('p50', 'p85')).toBe(true)

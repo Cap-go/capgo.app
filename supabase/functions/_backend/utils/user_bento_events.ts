@@ -1,5 +1,11 @@
 import type { Context } from 'hono'
-import { isBentoConfigured, trackBentoEvents, updateBentoFields } from './bento.ts'
+import type { JsonInput } from 'reylo'
+import { BENTO_EMPTY_FIELD_VALUE, isBentoConfigured, trackBentoEvents, updateBentoFields } from './bento.ts'
+import {
+  getUserBentoEventsState,
+  lockUserBentoEventsState,
+  patchUserBentoEvents,
+} from './billing_queries.generated.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgClient, releasePgClient } from './pg.ts'
 import { backgroundTask } from './utils.ts'
@@ -84,34 +90,20 @@ export const MAX_USER_BENTO_DETAILS = 5
 
 const USER_BENTO_TIMEOUT_MS = 5_000
 const ONBOARDING_FOLLOWUP_DELAY_MS = 15 * 60 * 1_000
-const FAST_STATE_SQL = `
-  SELECT email, onboarding
-  FROM public.users
-  WHERE id = $1::uuid
-`
-const LOCK_USER_SQL = `
-  SELECT email, onboarding
-  FROM public.users
-  WHERE id = $1::uuid
-  FOR UPDATE
-`
-const PATCH_BENTO_EVENTS_SQL = `
-  UPDATE public.users
-  SET onboarding = jsonb_set(
-    onboarding,
-    '{bento_events}',
-    CASE
-      WHEN jsonb_typeof(onboarding -> 'bento_events') = 'object'
-        THEN onboarding -> 'bento_events'
-      ELSE '{}'::jsonb
-    END || $2::jsonb,
-    true
-  )
-  WHERE id = $1::uuid
-`
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// A real app name can be "none" or start with "none:". Store such names with a
+// "none:" prefix so the templates can tell them apart from the cleared
+// placeholder ("none", BENTO_EMPTY_FIELD_VALUE), and strip one prefix when rendering.
+const ENCODED_APP_NAME_PREFIX = 'none:'
+
+function encodeBentoAppName(value: string) {
+  return value === 'none' || value.startsWith(ENCODED_APP_NAME_PREFIX)
+    ? ENCODED_APP_NAME_PREFIX + value
+    : value
 }
 
 function truncate(value: string, maxLength: number) {
@@ -134,11 +126,12 @@ export function buildUserBentoFieldUpdate(input: {
     return undefined
 
   if (input.sourceEvent === 'onboarding_resume_restarted') {
+    // Bento ignores "" field values, so reset with its empty placeholder.
     return {
-      preorg_app_id: '',
-      preorg_app_name: '',
-      preorg_app_name_followup_at: '',
-      preorg_intent: '',
+      preorg_app_id: BENTO_EMPTY_FIELD_VALUE,
+      preorg_app_name: BENTO_EMPTY_FIELD_VALUE,
+      preorg_app_name_followup_at: BENTO_EMPTY_FIELD_VALUE,
+      preorg_intent: BENTO_EMPTY_FIELD_VALUE,
     }
   }
 
@@ -155,7 +148,8 @@ export function buildUserBentoFieldUpdate(input: {
       ...(typeof input.tags.app_id === 'string' && input.tags.app_id.length > 0
         ? { preorg_app_id: truncate(input.tags.app_id, 255) }
         : {}),
-      preorg_app_name: truncate(input.tags.app_name, 255),
+      // Keep a real name like "none" distinct from the cleared placeholder.
+      preorg_app_name: encodeBentoAppName(truncate(input.tags.app_name, 255)),
       preorg_app_name_followup_at: followupAt,
     }
   }
@@ -402,8 +396,7 @@ async function persistUserBentoObservation(
     try {
       await beginWriteTransaction(client)
       transactionOpen = true
-      const result = await client.query<{ onboarding: unknown }>(LOCK_USER_SQL, [userId])
-      const lockedUser = result.rows[0]
+      const lockedUser = await lockUserBentoEventsState.run(client, { userId })
       if (!lockedUser) {
         await client.query('COMMIT')
         transactionOpen = false
@@ -419,10 +412,10 @@ async function persistUserBentoObservation(
 
       const nextEvents = appendUserBentoObservation(storedEvents, observation)
       const changedEvent = nextEvents[observation.bentoEvent]
-      await client.query(PATCH_BENTO_EVENTS_SQL, [
+      await patchUserBentoEvents.run(client, {
         userId,
-        JSON.stringify({ [observation.bentoEvent]: changedEvent }),
-      ])
+        eventsPatch: { [observation.bentoEvent]: changedEvent } as unknown as JsonInput,
+      })
       await client.query('COMMIT')
       transactionOpen = false
       return getPendingUserBentoEvents(nextEvents).length > 0
@@ -482,8 +475,7 @@ export async function deliverPendingUserBentoEvents(
     try {
       await beginWriteTransaction(client)
       transactionOpen = true
-      const result = await client.query<{ email: string, onboarding: unknown }>(LOCK_USER_SQL, [userId])
-      const lockedUser = result.rows[0]
+      const lockedUser = await lockUserBentoEventsState.run(client, { userId })
       if (!lockedUser) {
         await client.query('COMMIT')
         transactionOpen = false
@@ -522,7 +514,10 @@ export async function deliverPendingUserBentoEvents(
         item.event,
         { ...item.state, sent_at: sentAt },
       ]))
-      await client.query(PATCH_BENTO_EVENTS_SQL, [userId, JSON.stringify(sentPatch)])
+      await patchUserBentoEvents.run(client, {
+        userId,
+        eventsPatch: sentPatch as unknown as JsonInput,
+      })
       await client.query('COMMIT')
       transactionOpen = false
       return true
@@ -597,9 +592,9 @@ export async function recordUserBentoEvent(
     let fastState: StoredUserBentoEvents
     try {
       fastPool = await getPgClient(c)
-      const result = await fastPool.query<{ email: string, onboarding: unknown }>(FAST_STATE_SQL, [input.userId])
-      fastEmail = result.rows[0]?.email
-      fastState = parseUserBentoEvents(result.rows[0]?.onboarding)
+      const fastRow = await getUserBentoEventsState.run(fastPool, { userId: input.userId })
+      fastEmail = fastRow?.email
+      fastState = parseUserBentoEvents(fastRow?.onboarding)
     }
     finally {
       if (fastPool)
