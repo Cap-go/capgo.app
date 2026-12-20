@@ -4,7 +4,7 @@ import type { TableColumn } from '../comp_def'
 import type { Database } from '~/types/database.types'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -24,6 +24,7 @@ import { useAppAlertsStore } from '~/stores/appAlerts'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   appId: string
@@ -134,7 +135,9 @@ async function addChannel(name: string): Promise<boolean> {
   }
 }
 
+let requestedPage = 0
 async function getData() {
+  requestedPage = currentPage.value
   const requestId = ++dataRequestId
   const appId = props.appId
   const requestedSearch = search.value
@@ -333,16 +336,25 @@ columns.value = [
       const className = canRead
         ? 'w-full text-left hover:underline'
         : 'w-full text-left text-gray-400 dark:text-gray-500 cursor-not-allowed'
-      return h('button', {
-        type: 'button',
-        class: className,
-        disabled: !canRead,
-        title,
-        onClick: () => {
-          if (canRead)
-            openOne(elem)
-        },
-      }, [
+      const to = `/app/${props.appId}/channel/${elem.id}`
+      const tag = canRead ? 'a' : 'button'
+      const attrs = canRead
+        ? {
+            href: resolveRouterHref(router, to),
+            class: `block ${className}`,
+            title,
+            onClick: (event: MouseEvent) => {
+              event.stopPropagation()
+              handleNavigationClick(event, () => openOne(elem))
+            },
+          }
+        : {
+            type: 'button',
+            class: className,
+            disabled: true,
+            title,
+          }
+      return h(tag, attrs, [
         elem.name,
         // Download default = where new devices land; upload default = where CLI uploads go.
         elem.public
@@ -385,6 +397,7 @@ columns.value = [
       const percent = `${formatNumberValue((elem.rollout_percentage_bps ?? 0) / 100, { maximumFractionDigits: 2 })}%`
       return t('channel-version-with-rollout', { fallback: stable, target, percent })
     },
+    to: (elem: Element) => servedBundlePath(elem),
     onClick: (elem: Element) => openOneVersion(elem),
   },
   {
@@ -410,6 +423,7 @@ columns.value = [
         title: (elem: Element) => (canReadChannel.value[elem.id]
           ? t('settings')
           : t('channel-permission-read-required')),
+        to: (elem: Element) => (canReadChannel.value[elem.id] ? `/app/${props.appId}/channel/${elem.id}` : null),
         onClick: (elem: Element) => openOne(elem),
       },
       {
@@ -422,15 +436,6 @@ columns.value = [
   },
 ]
 
-async function reload() {
-  try {
-    elements.value.length = 0
-    await getData()
-  }
-  catch (error) {
-    console.error(error)
-  }
-}
 async function showAddModal() {
   if (!currentOrganization.value || !canCreateChannel.value) {
     toast.error(t('no-permission'))
@@ -533,14 +538,19 @@ onBeforeUnmount(() => {
   stopWatchingAgentChannel()
 })
 
-async function openOneVersion(one: Element) {
+function servedBundlePath(one: Element): string | null {
   const servingRollout = !!one.rollout_enabled
     && one.rollout_version != null
     && !one.rollout_paused_at
     && (one.rollout_percentage_bps ?? 0) > 0
   const servedId = servingRollout ? one.rollout_version_info?.id : one.version?.id
-  if (servedId)
-    router.push(`/app/${props.appId}/bundle/${servedId}`)
+  return servedId ? `/app/${props.appId}/bundle/${servedId}` : null
+}
+
+async function openOneVersion(one: Element) {
+  const path = servedBundlePath(one)
+  if (path)
+    router.push(path)
 }
 
 async function openOne(one: Element) {
@@ -548,8 +558,16 @@ async function openOne(one: Element) {
 }
 const appAlertsStore = useAppAlertsStore()
 
-watch(props, async () => {
-  await refreshData()
+// The child restores URL controls on mount and already debounces search.
+onMounted(() => {
+  watch([() => props.appId, search], () => refreshData())
+  watch(columns, () => refreshData(true))
+  watch(currentPage, (page) => {
+    // Reset and page clamping already request the corrected page.
+    if (page !== requestedPage)
+      void refreshData(true)
+  })
+  void refreshData(true)
 })
 watch(() => appAlertsStore.deployedVersion, () => {
   if (appAlertsStore.lastDeployedAppId === props.appId)
@@ -563,6 +581,7 @@ watch(() => appAlertsStore.deployedVersion, () => {
     <DataTable
       v-show="!showIntroduction"
       v-model:filters="filters" v-model:columns="columns" v-model:current-page="currentPage" v-model:search="search"
+      :auto-reload="false"
       :total="total" :offset="offset" :element-list="elements"
       :show-add="canCreateChannel"
       add-button-test-id="channel-add"
@@ -570,7 +589,7 @@ watch(() => appAlertsStore.deployedVersion, () => {
       :is-loading="isLoading"
       :search-placeholder="t('search-by-name')"
       @add="showAddModal"
-      @reload="reload()" @reset="refreshData()"
+      @reset="refreshData()"
     />
 
     <!-- Teleport Content for Add Channel Modal -->

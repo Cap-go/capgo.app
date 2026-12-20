@@ -31,6 +31,8 @@ export const modes = {
       // Origin given to tool requests replayed on capgo_api through the API binding.
       MCP_API_DISPATCH_ORIGIN: bindings.text('https://api.capgo.app'),
       API: bindings.worker({ worker: 'capgo_api-prod' }),
+      // Verifies JWTs against our GoTrue, never hosted Supabase Auth.
+      GOTRUE: bindings.worker({ worker: 'capgo_gotrue-prod' }),
       POSTHOG_QUEUE: bindings.queue({ name: 'capgo-posthog-events-prod' }),
       POSTHOG_DLQ: bindings.queue({ name: 'capgo-posthog-events-prod-dlq' }),
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),

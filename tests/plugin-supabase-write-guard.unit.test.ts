@@ -61,11 +61,10 @@ describe('plugin Supabase write policy', () => {
 
     expect(Object.values(pluginWrangler).every(env => env.triggers === undefined)).toBe(true)
 
-    for (const envName of ['prod', 'preprod', 'alpha', 'local'])
+    for (const envName of ['prod', 'preprod', 'local'])
       expect(apiWrangler[envName]?.triggers).toEqual({ crons: ['* * * * *'] })
 
-    for (const envName of ['prod', 'alpha'])
-      expect(getHyperdriveId(apiWrangler, envName, 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('ae1fe6178b564adc9fc9a71ccc769a35')
+    expect(getHyperdriveId(apiWrangler, 'prod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('ae1fe6178b564adc9fc9a71ccc769a35')
 
     expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('2fc2676ee13f42c388b250d01d416433')
     expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).not.toBe(getHyperdriveId(apiWrangler, 'prod', 'HYPERDRIVE_CAPGO_DIRECT_EU'))
@@ -84,7 +83,6 @@ describe('plugin Supabase write policy', () => {
       ['prod', 'prod_hk'],
       ['prod', 'prod_jp'],
       ['preprod', 'preprod'],
-      ['alpha', 'alpha'],
       ['local', 'local'],
     ] as const
 
@@ -214,17 +212,17 @@ describe('plugin Supabase write policy', () => {
     const channelSelfGet = vi.fn(async () => null)
     const channelSelfPut = vi.fn(async () => undefined)
     const context = createContext({ queuePluginNotifications: true }, { CHANNEL_SELF_STORE: { get: channelSelfGet, put: channelSelfPut } })
-    const drizzleClient = {
+    const pgDb = {
       insert: vi.fn(() => {
         throw new Error('normal notification path called')
       }),
     } as any
 
-    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', drizzleClient)).resolves.toBe(false)
+    await expect(sendNotifOrgCached(context, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app', '0 0 * * 1', 'owner@example.com', pgDb)).resolves.toBe(false)
 
     expect(channelSelfGet).not.toHaveBeenCalled()
     expect(channelSelfPut).not.toHaveBeenCalled()
-    expect(drizzleClient.insert).not.toHaveBeenCalled()
+    expect(pgDb.insert).not.toHaveBeenCalled()
   })
 
   it.concurrent('does not rewrite plugin notification KV when the deterministic key already exists', async () => {

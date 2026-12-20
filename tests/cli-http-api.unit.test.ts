@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../supabase/functions/_backend/private/cli/index.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const APP_ROW = { app_id: 'com.example.app', owner_org: ORG_ID }
@@ -31,10 +32,18 @@ const mocks = vi.hoisted(() => ({
   },
 }))
 
-const CALLER_CLIENT = { caller: true }
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value.map(String)
+  if (typeof value === 'string') {
+    const inner = value.replace(/^\{|\}$/g, '')
+    return inner ? inner.split(',').map(v => v.replace(/^"|"$/g, '')) : []
+  }
+  return []
+}
 
 // Named RPC arguments (`name => $1`) back to the object supabase-js used to send.
-function rpcArgs(text: string, values: unknown[]) {
+function rpcArgs(text: string, values: readonly unknown[]) {
   return Object.fromEntries([...text.matchAll(/(\w+) => \$(\d+)/g)].map(([, name, index]) => [name, values[Number(index) - 1]]))
 }
 
@@ -46,7 +55,7 @@ async function callRpc(name: string, args: Record<string, unknown>) {
 }
 
 // The preflight identity statement: actor, then 2FA, then the app row, each guarded like the SQL CASEs.
-async function runPreflightIdentity(text: string, values: unknown[]) {
+async function runPreflightIdentity(text: string, values: readonly unknown[]) {
   const [appId, orgId, check2fa] = values as [string | null, string | null, boolean]
   const userId = await callRpc('request_actor_user_id', {})
   let rejected = false
@@ -67,10 +76,14 @@ async function runPreflightIdentity(text: string, values: unknown[]) {
 }
 
 // The preflight plan statement: app-scoped check, org-wide fallback, then trial RPCs only when allowed.
-async function runPreflightPlan(text: string, values: unknown[]) {
-  const [orgid, actions, appid] = values as [string, string[], string | null]
+async function runPreflightPlan(text: string, values: readonly unknown[]) {
+  const orgid = values[0] as string
+  const hasActions = text.includes('::public.action_type[]')
+  const hasAppId = text.includes('appid => p.app_id')
+  const actions = hasActions ? parsePgTextArray(values[1]) : []
+  const appid = hasAppId ? (values[2] as string) : null
   mocks.events.push('plan')
-  const appAllowed = text.includes('appid => p.app_id')
+  const appAllowed = hasAppId
     ? await callRpc('is_allowed_action_org_action', { orgid, actions, appid })
     : null
   let orgAllowed = null
@@ -91,7 +104,7 @@ async function runPreflightPlan(text: string, values: unknown[]) {
   }
 }
 
-async function runStatement(client: unknown, text: string, values: unknown[] = []): Promise<unknown> {
+async function runStatement(client: unknown, text: string, values: readonly unknown[] = []): Promise<unknown> {
   if (client !== CALLER_CLIENT)
     throw new Error('caller statement ran outside withRlsContext')
   mocks.statements.push(text)
@@ -108,15 +121,24 @@ async function runStatement(client: unknown, text: string, values: unknown[] = [
   }
   // The outermost table is the last FROM (embeds are subselects before it) or the UPDATE target.
   const table = text.match(/UPDATE public\.(\w+)/)?.[1] ?? [...text.matchAll(/FROM public\.(\w+)/g)].at(-1)?.[1] ?? ''
-  mocks.calls.push({ table, text, values })
+  mocks.calls.push({ table, text, values: [...values] })
   const { data, error } = mocks.result
   if (error)
     throw error
   return data
 }
 
+const CALLER_CLIENT = mockPgClient(async (text: string, values: readonly unknown[] = []) => {
+  const data = await runStatement(CALLER_CLIENT, text, values)
+  if (/\bAS value\b/.test(text))
+    return { rows: [{ value: data }] }
+  if (Array.isArray(data))
+    return { rows: data as Record<string, unknown>[] }
+  return { rows: data == null ? [] : [data as Record<string, unknown>] }
+})
+
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({ query: (...args: unknown[]) => mocks.adminQuery(...args) }),
+  getPgClient: async () => mockPgClient((text, values) => mocks.adminQuery(text, values)),
   closeClient: () => {},
 }))
 
@@ -240,7 +262,13 @@ describe('private/cli routes', () => {
   it('gET /organizations returns org rows', async () => {
     const response = await app.request('http://local/organizations', { method: 'GET' })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual([{ gid: ORG_ID, name: 'Example Org' }])
+    expect(await response.json()).toEqual([{
+      gid: ORG_ID,
+      name: 'Example Org',
+      app_count: null,
+      credit_available: null,
+      credit_total: null,
+    }])
     expect(mocks.checkPermission).not.toHaveBeenCalled()
   })
 
@@ -248,7 +276,14 @@ describe('private/cli routes', () => {
     mocks.checkPermission.mockResolvedValueOnce(false)
     const response = await app.request('http://local/organizations?permission=org.create_app', { method: 'GET' })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual([{ gid: ORG_ID, name: 'Example Org', allowed: false }])
+    expect(await response.json()).toEqual([{
+      gid: ORG_ID,
+      name: 'Example Org',
+      app_count: null,
+      credit_available: null,
+      credit_total: null,
+      allowed: false,
+    }])
     expect(mocks.checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.create_app', { orgId: ORG_ID })
   })
 
@@ -450,15 +485,16 @@ describe('private/cli data routes', () => {
     mocks.result = { data: [{ id: 1, name: 'production', version_info: { id: 7, name: '1.0.0', deleted: false } }], error: null }
     const response = await app.request('http://local/channels?app_id=com.example.app&name=production')
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual([{ id: 1, name: 'production', version_info: { id: 7, name: '1.0.0', deleted: false } }])
+    expect(await response.json()).toMatchObject([{ id: 1, name: 'production', version_info: { id: 7, name: '1.0.0', deleted: false } }])
     expect(mocks.calls[0].table).toBe('channels')
     const { text, values } = mocks.calls[0]
     expect(text).toContain('av.id = ch.version) v) AS version_info')
     expect(text).toContain('av.id = ch.rollout_version) v) AS rollout_version_info')
-    expect(text).toContain('ch.app_id = $1 AND ch.name = $2')
-    expect(text).toContain('ORDER BY ch.name, ch.id LIMIT 50001')
+    expect(text).toContain('WHERE ch.app_id = $3')
+    expect(text).toContain('AND (input.name IS NULL OR ch.name = input.name)')
+    expect(text).toContain('ORDER BY ch.name, ch.id\nLIMIT $4::int')
     expect(text).not.toContain('OFFSET')
-    expect(values).toEqual(['com.example.app', 'production'])
+    expect(values).toEqual(['production', null, 'com.example.app', 50_001])
     expect(mocks.principals).toEqual([{ kind: 'apikey', apikey: 'test-api-key' }])
   })
 
@@ -466,27 +502,28 @@ describe('private/cli data routes', () => {
     mocks.result = { data: [], error: null }
     const response = await app.request('http://local/channels?app_id=com.example.app&linked_version_id=7')
     expect(response.status).toBe(200)
-    expect(mocks.calls[0].text).toContain('(ch.version = $2 OR ch.rollout_version = $2)')
-    expect(mocks.calls[0].values).toEqual(['com.example.app', 7])
+    expect(mocks.calls[0].text).toContain('(input.linked_version_id IS NULL OR ch.version = input.linked_version_id OR ch.rollout_version = input.linked_version_id)')
+    expect(mocks.calls[0].values).toEqual([null, 7, 'com.example.app', 50_001])
   })
 
   it('gET /channels returns multi-thousand channel lists in a single SQL query without OFFSET', async () => {
-    const channels = Array.from({ length: 5000 }, (_, index) => ({ id: index + 1, name: `c${String(index).padStart(4, '0')}` }))
+    const channels = Array.from({ length: 5000 }, (_, index) => ({ id: index + 1, name: `c${String(index).padStart(4, '0')}`, version: null, rollout_version: null, auto_pause_confidence: '0.95' }))
     mocks.result = { data: channels, error: null }
     const response = await app.request('http://local/channels?app_id=com.example.app')
     expect(response.status).toBe(200)
     const body = await response.json() as Array<{ id: number, name: string }>
     expect(body).toHaveLength(5000)
-    expect(body[0]).toEqual({ id: 1, name: 'c0000' })
-    expect(body[4999]).toEqual({ id: 5000, name: 'c4999' })
+    expect(body[0]).toMatchObject({ id: 1, name: 'c0000' })
+    expect(body[4999]).toMatchObject({ id: 5000, name: 'c4999' })
     expect(mocks.calls).toHaveLength(1)
     expect(mocks.statements).toHaveLength(1)
-    expect(mocks.calls[0].text).toContain('ORDER BY ch.name, ch.id LIMIT 50001')
+    expect(mocks.calls[0].text).toContain('ORDER BY ch.name, ch.id\nLIMIT $4::int')
+    expect(mocks.calls[0].values).toEqual([null, null, 'com.example.app', 50_001])
     expect(mocks.calls[0].text).not.toContain('OFFSET')
   })
 
   it('gET /channels rejects lists exceeding the 50,000 channel cap in a single SQL query', async () => {
-    const tooMany = Array.from({ length: 50_001 }, (_, index) => ({ id: index + 1, name: `c${index}` }))
+    const tooMany = Array.from({ length: 50_001 }, (_, index) => ({ id: index + 1, name: `c${index}`, version: null, rollout_version: null, auto_pause_confidence: '0.95' }))
     mocks.result = { data: tooMany, error: null }
     const response = await app.request('http://local/channels?app_id=com.example.app')
     expect(response.status).toBe(400)
@@ -511,12 +548,12 @@ describe('private/cli data routes', () => {
   })
 
   it('gET /bundles/latest includes deleted bundles', async () => {
-    mocks.result = { data: { id: 9, name: '2.0.0', deleted: true, created_at: '2026-01-01' }, error: null }
+    mocks.result = { data: { id: 9, name: '2.0.0', deleted: true, created_at: '2026-01-01T00:00:00.000Z' }, error: null }
     const response = await app.request('http://local/bundles/latest?app_id=com.example.app')
     expect(response.status).toBe(200)
     expect((await response.json() as { name: string }).name).toBe('2.0.0')
     expect(mocks.calls[0].text).not.toContain('deleted =')
-    expect(mocks.calls[0].text).toContain('ORDER BY created_at DESC LIMIT 1')
+    expect(mocks.calls[0].text).toContain('ORDER BY created_at DESC\nLIMIT 1')
   })
 
   it('pOST /bundles/deleted soft-deletes only live bundles', async () => {
@@ -528,8 +565,9 @@ describe('private/cli data routes', () => {
     })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ updated: ['1.0.0'] })
-    expect(mocks.calls[0].text).toContain('UPDATE public.app_versions SET deleted = $1 WHERE app_id = $2 AND deleted = $3 AND name = ANY($4::text[]) RETURNING name')
-    expect(mocks.calls[0].values).toEqual([true, 'com.example.app', false, ['1.0.0']])
+    expect(mocks.calls[0].text).toContain('UPDATE public.app_versions\nSET deleted = $1::boolean\nWHERE app_id = $2\n  AND deleted = $3::boolean\n  AND name = ANY($4::text[])\nRETURNING name')
+    expect(mocks.calls[0].values.slice(0, 3)).toEqual([true, 'com.example.app', false])
+    expect(parsePgTextArray(mocks.calls[0].values[3])).toEqual(['1.0.0'])
     expect(mocks.principals).toEqual([{ kind: 'apikey', apikey: 'test-api-key' }])
   })
 
@@ -540,8 +578,8 @@ describe('private/cli data routes', () => {
     mocks.result = { data: [{ file_name: 'index.html', file_hash: 'abc' }], error: null }
     const ok = await app.request('http://local/manifest?app_version_id=7')
     expect(await ok.json()).toEqual([{ file_name: 'index.html', file_hash: 'abc' }])
-    expect(mocks.calls.at(-1)?.text).toContain('WHERE app_version_id = $1 ORDER BY id')
-    expect(mocks.calls.at(-1)?.values).toEqual([7])
+    expect(mocks.calls.at(-1)?.text).toContain('WHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int')
+    expect(mocks.calls.at(-1)?.values).toEqual([7, 10_001])
   })
 
   it('gET /manifest returns a 10,000-file manifest in order in a single SQL query without OFFSET', async () => {
@@ -555,9 +593,9 @@ describe('private/cli data routes', () => {
     expect(body[9999]).toEqual({ file_name: 'assets/f9999.js', file_hash: 'h9999' })
     expect(mocks.calls).toHaveLength(1)
     expect(mocks.statements).toHaveLength(1)
-    expect(mocks.calls[0].text).toBe('SELECT file_name, file_hash FROM public.version_manifest WHERE app_version_id = $1 ORDER BY id LIMIT 10001')
+    expect(mocks.calls[0].text).toContain('SELECT file_name, file_hash\nFROM public.version_manifest\nWHERE app_version_id = $1::int8\nORDER BY id\nLIMIT $2::int')
     expect(mocks.calls[0].text).not.toContain('OFFSET')
-    expect(mocks.calls[0].values).toEqual([7])
+    expect(mocks.calls[0].values).toEqual([7, 10_001])
   })
 
   it('gET /manifest rejects manifests exceeding MAX_MANIFEST_ENTRIES in a single SQL query', async () => {
@@ -581,7 +619,7 @@ describe('private/cli storage icon upload', () => {
     expect(mocks.checkPermission).toHaveBeenCalledWith(expect.anything(), 'org.create_app', { orgId: ORG_ID })
     expect(mocks.upload).toHaveBeenCalled()
     // Existence is resolved on the connection role, not through the caller key.
-    expect(mocks.adminQuery).toHaveBeenCalledWith('SELECT app_id, owner_org FROM public.apps WHERE app_id = $1', ['com.example.app'])
+    expect(mocks.adminQuery).toHaveBeenCalledWith(expect.stringMatching(/FROM public\.apps\n\) reylo_query where \(reylo_query\."app_id" = \$1\) limit \$2$/), ['com.example.app', 1])
     expect(mocks.principals).toEqual([])
   })
 

@@ -13,7 +13,7 @@ afterEach(() => vi.clearAllMocks())
 const commands = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts
 
 describe('queue configuration and strict dispatch', () => {
-  it.each(['alpha', 'preprod', 'prod', 'local'])('configures a dedicated PostHog main and DLQ in %s', async (environment) => {
+  it.each(['preprod', 'prod', 'local'])('configures a dedicated PostHog main and DLQ in %s', async (environment) => {
     const { queues } = await readWorkerConfig('api', environment)
     const main = `capgo-posthog-events-${environment}`
     expect(queues?.producers?.filter(binding => binding.binding.startsWith('POSTHOG_'))).toEqual([
@@ -26,11 +26,11 @@ describe('queue configuration and strict dispatch', () => {
     expect(queues?.consumers?.every(consumer => consumer.max_retries !== undefined && consumer.max_retries <= 5)).toBe(true)
   })
 
-  it.each([['prod', 'prod'], ['preprod', 'preprod'], ['dev', 'alpha']])('enforces resource verification before %s deployment', (script, environment) => {
+  it.each([['prod', 'prod'], ['preprod', 'preprod']])('enforces resource verification before %s deployment', (script, environment) => {
     expect(commands[`deploy:cloudflare:api:${script}`]).toMatch(new RegExp(`^bun scripts/ensure-posthog-queues.ts ${environment} && bun scripts/cloudflare.ts deploy api ${environment}`))
   })
 
-  it.each(['alpha', 'preprod', 'prod', 'local'])('routes only matching queue names in %s', async (environment) => {
+  it.each(['preprod', 'prod', 'local'])('routes only matching queue names in %s', async (environment) => {
     const env = { ENV_NAME: `capgo_api-${environment}` } as Bindings
     const posthogBatch = { queue: `capgo-posthog-events-${environment}`, messages: [] } as unknown as MessageBatch<unknown>
     await processApiQueueBatch(posthogBatch, env)
@@ -41,7 +41,7 @@ describe('queue configuration and strict dispatch', () => {
     expect(native).toHaveBeenCalledWith(nativeBatch, env)
   })
 
-  it.each(['unknown', 'capgo-posthog-events-prod-dlq', 'capgo-posthog-events-alpha'])('does not acknowledge an unknown or mismatched queue %s', async (queue) => {
+  it.each(['unknown', 'capgo-posthog-events-prod-dlq', 'capgo-posthog-events-preprod'])('does not acknowledge an unknown or mismatched queue %s', async (queue) => {
     const ack = vi.fn()
     await expect(processApiQueueBatch({ queue, messages: [{ ack }] } as unknown as MessageBatch<unknown>, { ENV_NAME: 'capgo_api-prod' } as Bindings)).rejects.toThrow('Unknown API queue')
     expect(ack).not.toHaveBeenCalled()

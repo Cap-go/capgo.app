@@ -3,7 +3,7 @@ import type { Plan } from '~/services/console'
 import type { Database } from '~/types/database.types'
 import dayjs from 'dayjs'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watchEffect } from 'vue'
+import { computed, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -21,16 +21,16 @@ import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { billableStorageBytes, includedStorageGbHours } from '~/services/storageUsage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { isCreditsOnlyOrg, NEAR_PLAN_LIMIT_PERCENT } from '~/utils/organizationBilling'
 
 type PlanUsageDetailed = Database['public']['Functions']['get_plan_usage_percent_detailed']['Returns'][number]
 // tabs handled by settings layout
 
 const { t } = useI18n()
-const plans = ref<Plan[]>([])
 
-const isLoading = ref(false)
-const initialLoad = ref(true)
+const isLoading = ref(true)
+const ready = ref(false)
 const route = useRoute()
 const main = useMainStore()
 const organizationStore = useOrganizationStore()
@@ -95,17 +95,15 @@ async function estimateOverageCost(orgId: string, org: UsageOrganization, plan: 
   }
 }
 
-// `org` is the organization captured by loadData: the store may switch organization while this
-// awaits, and the plan, cycle and usage must all come from the same one.
-async function getUsage(orgId: string, org: UsageOrganization) {
-  const usage = main.dashboard
-
-  // Without the plan name the usage numbers below can still be shown.
-  const planCurrent = await getCurrentPlanNameOrg(orgId).catch((error) => {
-    console.error('Failed to load current plan name', error)
-    return ''
-  })
-  const basePlan = plans.value.find((p: Plan) => p.name === planCurrent)
+async function loadUsagePlan(orgId: string) {
+  const [plans, planCurrent] = await Promise.all([
+    getPlans(),
+    getCurrentPlanNameOrg(orgId).catch((error) => {
+      console.error('Failed to load current plan name', error)
+      return ''
+    }),
+  ])
+  const basePlan = plans.find(plan => plan.name === planCurrent)
   // Enterprise extra MAU is part of the plan quota and billed with the plan.
   // null = the extra MAU read failed: shown as unknown, never as 0, and no estimate is built on it.
   const extraMau: number | null = basePlan?.name === 'Enterprise'
@@ -118,29 +116,38 @@ async function getUsage(orgId: string, org: UsageOrganization) {
     ? { ...basePlan, mau: basePlan.mau + extraMau }
     : basePlan
 
-  // Get usage percentages
-  let detailPlanUsage: PlanUsageDetailed = {
-    total_percent: 0,
-    mau_percent: 0,
-    bandwidth_percent: 0,
-    storage_percent: 0,
-    build_time_percent: 0,
-  }
+  return { basePlan, currentPlan, extraMau }
+}
 
-  try {
-    detailPlanUsage = await getPlanUsagePercent(orgId)
-  }
-  catch (err) {
-    console.log('Error getting plan usage percent:', err)
-  }
-  detailPlanUsage = roundUsagePercents(detailPlanUsage)
-
-  const nowEndOfDay = dayjs().endOf('day')
+// Capture the organization and cycle before starting independent reads. The
+// active organization can change while the page is loading.
+async function getUsage(orgId: string, org: UsageOrganization) {
+  const usage = main.dashboard
   const billingStart = org?.subscription_start
     ? dayjs(org.subscription_start).startOf('day')
     : null
+  const cycleStart = org?.subscription_start ?? dayjs().subtract(30, 'day').toISOString()
+  const cycleEnd = org?.subscription_end ?? dayjs(cycleStart).add(1, 'month').toISOString()
+  const [{ basePlan, currentPlan, extraMau }, percentages, creditDeductions, storageUsage, totalTerminalTime] = await Promise.all([
+    loadUsagePlan(orgId),
+    getPlanUsagePercent(orgId).catch((error) => {
+      console.log('Error getting plan usage percent:', error)
+      return { total_percent: 0, mau_percent: 0, bandwidth_percent: 0, storage_percent: 0, build_time_percent: 0 }
+    }),
+    getUsageCreditDeductions(orgId, billingStart?.toISOString()),
+    getOrgStorageUsage(orgId).catch((error) => {
+      console.error('Error loading cycle storage usage:', error)
+      return null
+    }),
+    // A failed terminal read must show unknown and prevent an overage estimate.
+    getOrgTerminalTimeUnit(orgId, cycleStart, cycleEnd).catch((error) => {
+      console.error('Error loading cloud terminal usage:', error)
+      return null
+    }),
+  ])
 
-  const creditDeductions = await getUsageCreditDeductions(orgId, billingStart?.toISOString())
+  let detailPlanUsage = roundUsagePercents(percentages)
+  const nowEndOfDay = dayjs().endOf('day')
   const billingEndRaw = org?.subscription_end
     ? dayjs(org.subscription_end).endOf('day')
     : null
@@ -191,15 +198,9 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   // Storage GB-hours of the current billing cycle, read with the same rows and hours as billing:
   // the 30-day chart series misses the first day of a 31-day cycle and holds the previous cycle's
   // part of a boundary day. An empty cycle uses no storage.
-  const cycleStart = org?.subscription_start ?? dayjs().subtract(30, 'day').toISOString()
-  const cycleEnd = org?.subscription_end ?? dayjs(cycleStart).add(1, 'month').toISOString()
   // null = the cycle storage read failed or returned no row: shown as unknown, never as 0,
   // and no estimate is built on it. No fallback to the chart series: its boundary day also
   // holds the previous cycle's hours.
-  const storageUsage = await getOrgStorageUsage(orgId).catch((error) => {
-    console.error('Error loading cycle storage usage:', error)
-    return null
-  })
   const totalStorageByteHours: number | null = storageUsage ? storageUsage.storage_byte_hours : null
   const totalStorageBytes: number | null = totalStorageByteHours === null
     ? null
@@ -209,11 +210,6 @@ async function getUsage(orgId: string, org: UsageOrganization) {
     : bytesToGb(totalStorageByteHours, 2)
   const includedStorage = currentPlan ? includedStorageGbHours(currentPlan.storage, cycleStart, cycleEnd) : 0
   const totalBuildTime = relevantUsage.reduce((acc, entry) => acc + (entry.build_time_seconds ?? 0), 0)
-  // null = the usage read failed: shown as unknown, never as 0m, and no estimate is built on it.
-  const totalTerminalTime: number | null = await getOrgTerminalTimeUnit(orgId, cycleStart, cycleEnd).catch((error) => {
-    console.error('Error loading cloud terminal usage:', error)
-    return null
-  })
   const terminalTimeIncluded = currentPlan ? includedTerminalTime(org, currentPlan) : 0
 
   detailPlanUsage = maybeDeriveMissingUsagePercents({
@@ -452,40 +448,55 @@ function goToPlans() {
 }
 
 onMounted(async () => {
-  await loadData()
-})
-
-async function loadData() {
-  await Promise.all([organizationStore.awaitInitialLoad(), main.awaitInitialLoad()])
-  const org = organizationStore?.currentOrganization
-  const gid = org?.gid ?? ''
-
-  if (isLoading.value)
-    return
-
-  isLoading.value = true
-
-  // A failed request must end the loader: otherwise the page spins forever and
-  // the isLoading guard above blocks every retry.
   try {
-    if (initialLoad.value) {
-      const pls = await getPlans()
-      plans.value.length = 0
-      plans.value.push(...pls)
-    }
-
-    const usageDetails = await getUsage(gid, org)
-    planUsageMap.value?.set(gid, usageDetails as any)
-    initialLoad.value = false
+    await organizationStore.awaitInitialLoad()
   }
   catch (error) {
-    console.error('Failed to load organization usage', error)
+    console.error('Failed to initialize organization usage', error)
     toast.error(t('error-loading-data'))
   }
   finally {
-    isLoading.value = false
+    // A failed initial read must not block a later organization switch.
+    ready.value = true
   }
-}
+})
+
+// The initial load can belong to a previous organization. The store publishes
+// the dashboard ID and rows together, and shares in-flight reads by scope.
+watch([ready, () => currentOrganization.value?.gid, () => main.dashboardOrgId], async ([initialized, gid, dashboardId], _, onCleanup) => {
+  if (!initialized)
+    return
+
+  let stale = false
+  onCleanup(() => {
+    stale = true
+  })
+  isLoading.value = Boolean(gid)
+  if (!gid)
+    return
+
+  try {
+    if (dashboardId !== gid) {
+      await main.updateDashboard(gid)
+      // The matching dashboard ID triggers this watcher again.
+      return
+    }
+
+    const usageDetails = await getUsage(gid, currentOrganization.value)
+    if (!stale)
+      planUsageMap.value.set(gid, usageDetails)
+  }
+  catch (error) {
+    if (!stale) {
+      console.error('Failed to load organization usage', error)
+      toast.error(t('error-loading-data'))
+    }
+  }
+  finally {
+    if (!stale)
+      isLoading.value = false
+  }
+})
 
 function lastRunDate() {
   const source = currentOrganization.value?.stats_updated_at
@@ -608,9 +619,13 @@ function nextRunDate() {
             </span>
           </div>
         </div>
-        <button type="button" class="d-btn d-btn-primary d-btn-sm shrink-0" @click="goToPlans">
+        <a
+          :href="resolveRouterHref(router, '/settings/organization/plans')"
+          class="d-btn d-btn-primary d-btn-sm shrink-0"
+          @click="handleNavigationClick($event, goToPlans)"
+        >
           {{ t('plan-upgrade-v2') }}
-        </button>
+        </a>
       </div>
 
       <!-- Credits CTA -->

@@ -1,5 +1,6 @@
-import type { RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
+import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import IconHammer from '~/icons/build.svg?component'
 import IconTimer from '~/icons/delivery.svg?component'
 import IconBell from '~/icons/notifications.svg?component'
@@ -28,6 +29,6 @@ export function getDashboardTabFromRoute(route: Pick<RouteLocationNormalizedLoad
   return isDashboardTab(value) ? value : 'usage'
 }
 
-export function dashboardTabLocation(tab: DashboardTab): RouteLocationRaw {
+export function dashboardTabLocation(tab: DashboardTab): NavigationTarget {
   return tab === 'usage' ? '/dashboard' : { path: '/dashboard', query: { tab } }
 }

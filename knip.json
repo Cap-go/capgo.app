@@ -11,9 +11,6 @@
     "src/components.d.ts": [
       "types"
     ],
-    "supabase/functions/_backend/utils/postgres_schema.ts": [
-      "exports"
-    ],
     "cli/src/schemas/sdk.ts": [
       "duplicates"
     ],

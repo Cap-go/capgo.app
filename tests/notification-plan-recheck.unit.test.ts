@@ -1,11 +1,11 @@
 import { PGlite } from '@electric-sql/pglite'
-import { drizzle } from 'drizzle-orm/pglite'
 import { Context } from 'hono'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   getPgClient: vi.fn(),
   closeClient: vi.fn(),
   logPgError: vi.fn(),
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getDrizzleClient: mocks.getDrizzleClient,
+  getPgExecutor: mocks.getPgExecutor,
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
@@ -49,19 +49,22 @@ beforeAll(async () => {
 
 afterAll(async () => database?.close())
 
+function databaseClient() {
+  return mockPgClient((sql, params) => database.query(sql, params as unknown[]) as Promise<{ rows: Record<string, unknown>[] }>)
+}
+
 beforeEach(async () => {
   vi.resetAllMocks()
-  const real = drizzle({ client: database })
   mocks.getPgClient.mockResolvedValue(connection)
   // Only the first lookup (read) goes through the replica client below; claims use the real database.
-  mocks.getDrizzleClient.mockReturnValue(Object.assign(real, primaryClient))
+  mocks.getPgExecutor.mockReturnValue(Object.assign(databaseClient(), primaryClient))
   mocks.closeClient.mockResolvedValue(undefined)
   mocks.trackBentoEvent.mockResolvedValue(true)
   await database.exec('TRUNCATE public.notifications')
 })
 
 function send(eventName: string) {
-  const readClient = Object.assign(drizzle({ client: database }), replicaClient)
+  const readClient = Object.assign(databaseClient(), replicaClient)
   return sendNotifOrgWithResult(context, eventName, { app_id: appId }, orgId, appId, cron, 'owner@example.com', readClient)
 }
 

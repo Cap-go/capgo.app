@@ -1,9 +1,7 @@
 import type { Context } from 'hono'
-import type { getDrizzleClient } from './pg.ts'
-import { and, eq } from 'drizzle-orm'
+import type { getPgExecutor } from './pg.ts'
+import { getAppByIdWithPlan } from '../plugin_runtime/queries.generated.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
-import { buildPlanValidationExpression } from './pg.ts'
-import * as schema from './postgres_schema.ts'
 
 /** Payment notices that are stale once the org has a valid plan again. */
 export const PLAN_RECHECK_EVENTS: ReadonlySet<string> = new Set(['org:missing_payment'])
@@ -21,17 +19,14 @@ export const PLAN_RECHECK_EVENTS: ReadonlySet<string> = new Set(['org:missing_pa
  */
 export async function isOrgPlanStillValid(
   c: Context,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   orgId: string,
   appId: string,
 ): Promise<boolean> {
   try {
-    const rows = await drizzleClient
-      .select({ plan_valid: buildPlanValidationExpression(['mau', 'storage'], schema.apps.owner_org) })
-      .from(schema.apps)
-      .where(and(eq(schema.apps.app_id, appId), eq(schema.apps.owner_org, orgId)))
-      .limit(1)
-    return rows[0]?.plan_valid === true
+    const app = await getAppByIdWithPlan.run(pgDb, { checkMau: true, checkStorage: true, appId })
+    // The app may have moved to another org since the notice was queued: that org's plan says nothing here.
+    return app?.owner_org === orgId && app.plan_valid === true
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Plugin notification plan recheck failed', orgId, appId, error: serializeError(error) })

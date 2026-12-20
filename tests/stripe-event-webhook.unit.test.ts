@@ -2,6 +2,7 @@ import { Hono } from 'hono/tiny'
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock, cloudlogErrMock, sendDiscordAlert500Mock } = vi.hoisted(() => {
   const pgQueryMock = vi.fn()
@@ -17,7 +18,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: vi.fn(),
   checkoutPgClient: vi.fn(),
   closeClient: closeClientMock,
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getPgClient: getPgClientMock,
   releasePgClient: vi.fn(),
   withPgTransaction: vi.fn(),
@@ -65,9 +66,13 @@ describe('triggers/stripe_event and triggers/stripe_event_us HTTP middleware & e
     vi.stubEnv('STRIPE_WEBHOOK_SECRET', EE_WEBHOOK_SECRET)
     vi.stubEnv('STRIPE_SECRET_KEY_US', 'sk_test_us_dummy')
     vi.stubEnv('STRIPE_WEBHOOK_SECRET_US', US_WEBHOOK_SECRET)
-    getPgClientMock.mockResolvedValue({ query: pgQueryMock })
+    const wrappedPg = mockPgClient(async (sql, params) => {
+      const res = await pgQueryMock(sql, params ? [...params] : [])
+      return Array.isArray(res) ? { rows: res } : (res ?? { rows: [] })
+    })
+    getPgClientMock.mockResolvedValue(wrappedPg)
     withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, fn: (client: unknown) => Promise<unknown>) => {
-      return fn({ query: pgQueryMock })
+      return fn(wrappedPg)
     })
   })
 
@@ -243,15 +248,45 @@ describe('triggers/stripe_event and triggers/stripe_event_us HTTP middleware & e
     pgQueryMock
       .mockResolvedValueOnce([{
         id: 'org-us-1',
-        name: 'US Customer Org',
         management_email: 'billing@example.com',
         created_by: 'user-1',
+        name: 'US Customer Org',
         customer_id: 'cus_us_only_1',
+        signup_plugin: null,
       }])
       .mockResolvedValueOnce([{
+        created_at: '2025-01-01T00:00:00.000Z',
+        updated_at: '2025-01-01T00:00:00.000Z',
+        subscription_id: null,
         customer_id: 'cus_us_only_1',
-        billing_account: 'us',
         status: 'succeeded',
+        product_id: '',
+        trial_at: '2025-01-01T00:00:00.000Z',
+        price_id: null,
+        is_good_plan: null,
+        plan_usage: null,
+        subscription_anchor_start: '2025-01-01T00:00:00.000Z',
+        subscription_anchor_end: '2025-02-01T00:00:00.000Z',
+        canceled_at: null,
+        mau_exceeded: null,
+        storage_exceeded: null,
+        bandwidth_exceeded: null,
+        id: 1,
+        plan_calculated_at: null,
+        build_time_exceeded: null,
+        upgraded_at: null,
+        paid_at: null,
+        customer_country: null,
+        last_stripe_event_at: null,
+        past_due_at: null,
+        churn_reason: null,
+        is_above_plan: null,
+        extra_mau: 0,
+        billing_account: 'us',
+        billing_address: null,
+        billing_currency: null,
+        terminal_time_exceeded: null,
+        dunning_emails: [],
       }])
 
     const eeApp = await makeWebhookApp('ee')

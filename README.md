@@ -114,28 +114,22 @@ matches against native package versions already reported on bundles. Public docs
 
 ## Usage
 
-Capgo runs on Cloudflare Workers and Supabase:
+Cloudflare Workers serve the API, plugin endpoints, files, triggers and
+scheduled jobs. Capgo Cloud uses PostgreSQL on PlanetScale. The local
+development stack uses Supabase for database, auth and storage services.
 
-- **Cloudflare Workers** serve every HTTP endpoint: the API, the plugin
-  endpoints (`/updates`, `/stats`, `/channel_self`), files, triggers, queue
-  consumers and CRON handlers. This is the same in production, self-hosted
-  installs, local development (`wrangler dev`) and CI.
-- **Supabase** provides the database (Postgres, migrations, pgmq), auth and
-  storage, plus one Edge Function, `triggers` (see below).
+The API Worker's Queue Durable Objects process pgmq queues. In production,
+preprod and local development, `QUEUE_DO_ROUTING=on` sends `plugin_state_sync`
+and `updates_cache_purge` wakeups through `API_SELF`. The self-hosted Docker
+Compose stack routes these requests through `capgo-proxy` to the API Worker.
+See [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
-The one Supabase Edge Function left is `triggers`: the API worker's
-`QueueDispatcher` still wakes the queue consumers at
-`/functions/v1/triggers/queue_consumer/sync` while the Queue DO rollout
-finishes. To self-host Capgo, run the Docker Compose stack: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
+## Why Cloudflare Workers
 
-## Why Cloudflare Workers + Supabase
-
-The backend code (Hono) used to run on both Supabase Edge Functions and
-Cloudflare Workers. With ~50M devices, Edge Functions were cost-prohibitive
-(they follow AWS pricing) and every endpoint had to be kept working on two
-runtimes. Workers are ~10x cheaper for our traffic profile, so everything but
-the `triggers` function now runs there and local development uses the exact
-same runtime as production.
+The backend used to run on both Supabase Edge Functions and Cloudflare
+Workers. At roughly 50 million devices, Workers cost about a tenth as much
+for our traffic. Using Workers for all endpoints also lets us run the same
+handlers locally and in production.
 
 ## Project structure (self-hosting map)
 
@@ -143,8 +137,7 @@ If you're self-hosting, the key pieces live in a few top-level directories:
 
 - `supabase/` - Database, auth and storage
   - `supabase/functions/_backend/` - Backend implementation served by the
-    Cloudflare Workers (the folder name is historical); `supabase/functions/triggers`
-    also serves its `triggers/` routes as the one Supabase Edge Function
+    Cloudflare Workers. The folder name is historical.
     - `public/` - Public API routes used by customers and apps
     - `private/` - Internal API routes for the console and ops tooling
     - `plugin_runtime/` - Plugin endpoints (updates, stats, channel_self, etc.)
@@ -205,14 +198,15 @@ The backend is split by responsibility to keep routes clear and access scoped:
   backend jobs (queue consumers, scheduled tasks, DB-triggered flows).
 
 When self-hosting, you generally expose `public` + `plugin_runtime` (via the
-plugin worker / Deno `updates` · `stats` · `channel_self` entries). `private`
+API and plugin Workers). `private`
 should stay internal and locked down. `triggers` runs automatically.
 
 ## Production schema (prod.sql)
 
 `supabase/schemas/prod.sql` is a schema dump of the production database. It is
-generated via `bun run schemas` (or `bun run schemas:local`) and is meant for
-reference/diffing, not as a source of truth. All actual schema changes live in
+generated via `bun run schemas` (`pg_dump` 18 in Docker, same filters as
+`supabase db dump`; it reads `TYPES_DB_URL`, or the local `bun run db:up`
+database when unset) and is meant for reference/diffing, not as a source of truth. All actual schema changes live in
 `supabase/migrations/`.
 
 ## Documentation
@@ -301,8 +295,8 @@ Backend test groups (Vitest):
 
 Run tests:
 
-Integration tests need Supabase (`bun run supabase:start`) and the local
-Cloudflare Workers (`bun run backend:workers`) running.
+Integration tests need the local stack (`bun run db:up -- --auth && bun run db:provision`)
+and the local Cloudflare Workers (`bun run backend:workers`) running.
 
 ```bash
 bun test:all
@@ -320,8 +314,9 @@ bun test:local
 bun test:all:local
 bun test:cli:local
 
-# Database SQL tests (Supabase CLI)
-supabase test db
+# Database pgTAP tests (supabase/tests) and SQL-only integration tests
+bun run db:test
+bun run test:db
 
 # The CI worker configs
 bun test:cloudflare:all
@@ -340,8 +335,9 @@ Notes:
   and the CLI lives in `cli/`.
 - Capgo's Vitest CLI coverage now resolves the local `cli/` workspace by
   default, so monorepo changes are exercised together.
-- SQL tests in `supabase/tests/` are run by the Supabase CLI test runner.
-- Run `bun run supabase:start` first so the local DB is available (worktree-isolated).
+- SQL tests in `supabase/tests/` are run by `bun run db:test` (pgTAP over psql).
+- Start the local stack first (`bun run db:up -- --auth && bun run db:provision`,
+  worktree-isolated).
 
 ## Dev contribution
 
@@ -410,39 +406,22 @@ Before continuing, ensure you have the following installed:
 
 - [Docker](https://www.docker.com/)
 - [bun](https://bun.sh/)
-- [Supabase CLI](https://supabase.com/docs/guides/cli)
 
-You can install the `supabase` CLI globally with `bun install supabase -g` and
-you'll be able to invoke `supabase` from anywhere.
-
-Alternatively, you can install the `supabase` CLI locally with
-`bun install supabase --save-dev` but, to invoke it, you have to use:
-`./node_modules/supabase/bin/supabase`.
-
-In the following guideline, we will assume that you have installed the
-`supabase` CLI globally.
-
-#### Start Supabase DB Locally
-
-Start the Supabase DB:
-
-```bash
-bun run supabase:start
-```
-
-Ports may differ per git worktree. To see the exact URLs/keys for the current worktree run:
-
-```bash
-bun run supabase:status
-```
-
-#### Seed Supabase DB locally
+#### Start the local stack
 
 [!WARNING] ⚠️ Ensure Docker is running.
 
 ```bash
-bun run supabase:db:reset
+bun run db:up -- --auth
+bun run db:provision
 ```
+
+This starts, per git worktree, Postgres 18 with pg_cron (like production) and our
+GoTrue (`cloudflare_workers/gotrue`) behind a gateway at `<SUPABASE_URL>/auth/v1`, then
+applies the migrations and `supabase/seed.sql`. `bun run db:env` prints the URLs and
+keys for the current worktree; `bun run db:with-env -- <command>` runs a command with
+them. `bun run reset` starts again from a fresh seeded database, and `bun run db:down`
+stops the containers and deletes their data.
 
 #### Start the backend (Cloudflare Workers) locally
 
@@ -452,7 +431,7 @@ bun run backend:workers
 
 This runs the API (`http://127.0.0.1:8787`), plugin (`:8788`) and files
 (`:8789`) workers with wrangler, plus the local queue dispatcher. `bun backend`
-starts Supabase and the workers in one command.
+starts the local stack and the workers in one command.
 
 #### Start Frontend locally
 
@@ -473,20 +452,20 @@ There are two login credentials you can use:
 | Admin User | admin@capgo.app | adminadmin |
 
 The _demo user_ account has some demo data in it. If the data is not fresh, just
-reset the db with `supabase db reset`. The seed has been made in a way that
+reset the db with `bun run reset`. The seed has been made in a way that
 ensures the data is always fresh.
 
 The _admin user_ account has administration rights so the user can impersonate
 other users. You can find the interface for that in the "Account" section.
 
-#### Supabase DB Reset
+#### Local DB Reset
 
 [!WARNING] ⚠️ Ensure Docker is running.
 
-This will seed the DB with demo data.
+This starts again from a fresh database seeded with demo data.
 
 ```bash
-supabase db reset
+bun run reset
 ```
 
 ### Deploy Supabase self hosted
@@ -538,17 +517,19 @@ or run `bunx cf auth login` first), and upload its secrets with
 Organization invitation emails depend on Bento (`BENTO_PUBLISHABLE_KEY`,
 `BENTO_SECRET_KEY`, `BENTO_SITE_UUID` in the API worker secrets).
 
-### Deploy the `triggers` Supabase function (Capgo cloud)
+### Supabase Edge Functions (retired on Capgo cloud)
 
-Capgo cloud (prod / preprod / alpha) publishes one Supabase Edge Function,
-`triggers` (`scripts/supabase-cloud-functions.ts`): the `QueueDispatcher` wakes
-the queue consumers there while the Queue DO rollout finishes.
+Capgo Cloud moved its database to PlanetScale on 2026-12-16. Releases push
+migrations directly to the database and deploy nothing to the old Supabase
+project. The repository no longer contains Supabase Edge Functions or Deno
+code: the old `triggers` function was removed. Every Capgo Cloud
+endpoint runs on the Cloudflare Workers, pgmq queues run on Queue Durable
+Objects, purge and state-sync wakeups route through `API_SELF` (`QUEUE_DO_ROUTING=on`), and
+the `legacy_cli_manifest_warning` snippet redirects every
+`sb.capgo.app/functions/v1/*` request to the matching Cloudflare Worker.
 
-```bash
-bun run deploy:supabase:prod
-```
-
-Self-hosted installs run the Docker Compose stack instead: [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
+Self-hosted installs should use the Docker Compose stack (which runs the
+Cloudflare Workers runtime): [Self-hosting: getting started](https://capgo.app/docs/self-hosting/getting-started/).
 
 ### Environment Variables for Self-Hosted Deployments
 
@@ -588,7 +569,7 @@ BENTO_SITE_UUID=your-bento-site-uuid
 
 The configuration system (`scripts/utils.mjs`) checks for environment variables first:
 1. If an uppercase environment variable exists (e.g., `API_DOMAIN`), it uses that value
-2. Otherwise, it falls back to the appropriate value from `configs.json` based on the branch (`prod`, `preprod`, `development`, or `local`)
+2. Otherwise, it falls back to the appropriate value from `configs.json` based on the branch (`prod`, `preprod`, or `local`)
 
 **Important:** Without setting these environment variables, your self-hosted instance will attempt to connect to Capgo's production infrastructure, which will fail.
 

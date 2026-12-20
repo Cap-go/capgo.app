@@ -51,7 +51,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => ({ query: vi.fn() })),
   closeClient: vi.fn(async () => {}),
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   setReplicationLagHeader: vi.fn(async () => {}),
   withReadOnlyPgTransientRetry: vi.fn(async (_c, _label, open, run) => {
     const session = await open()
@@ -189,11 +189,39 @@ describe('/updates store reviewer blocking', () => {
     ]) {
       const response = await update(buildContext(ip, 714), buildBody({ platform: 'ios', version_name: versionName, version_build: '1.0.0' }))
       expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({
-        error: 'provider_infrastructure_request_blocked',
-        provider: 'apple',
+      // Indistinguishable from an up-to-date device: no block code, no provider.
+      expect(await response.json()).toEqual({
+        error: 'no_new_version_available',
+        message: 'No new version available',
+        kind: 'up_to_date',
       })
     }
+  })
+
+  it('answers a blocked store review exactly like a genuinely up-to-date device, without recording stats', async () => {
+    const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { sendStatsAndDevice } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+
+    const upToDate = await update(buildContext('203.0.113.5', 64500), buildBody({ platform: 'ios', version_name: '1.0.2', version_build: '1.0.0' }))
+    const upToDateBody = await upToDate.json()
+    expect(upToDateBody).toMatchObject({ error: 'no_new_version_available' })
+    vi.mocked(sendStatsAndDevice).mockClear()
+
+    for (const cacheHit of [true, false]) {
+      getAppStatusMock.mockResolvedValueOnce({ ...await getAppStatusMock(), cacheHit })
+      vi.mocked(getAppBlockProviderInfraRequestsPostgres).mockClear()
+      vi.mocked(getAppOwnerPostgres).mockClear()
+      const blocked = await update(buildContext('17.64.126.20', 714), buildBody({ platform: 'ios', version_name: 'builtin', version_build: '1.0.0' }))
+      expect(blocked.status, `cacheHit=${cacheHit}`).toBe(upToDate.status)
+      expect(await blocked.json(), `cacheHit=${cacheHit}`).toEqual(upToDateBody)
+      if (!cacheHit) {
+        // The cold-cache check blocks before the owner lookup runs.
+        expect(getAppBlockProviderInfraRequestsPostgres).toHaveBeenCalled()
+        expect(getAppOwnerPostgres).not.toHaveBeenCalled()
+      }
+    }
+    expect(sendStatsAndDevice).not.toHaveBeenCalled()
   })
 
   it('allows an Apple-network iOS device that is already running an OTA bundle', async () => {
@@ -223,9 +251,10 @@ describe('/updates store reviewer blocking', () => {
     const { update } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
 
     const playReview = await update(buildContext('66.249.84.10', 15169), buildBody({ platform: 'android', version_name: '1.0.0', version_build: '1.0.0' }))
-    expect(await playReview.json()).toMatchObject({
-      error: 'provider_infrastructure_request_blocked',
-      provider: 'google',
+    expect(await playReview.json()).toEqual({
+      error: 'no_new_version_available',
+      message: 'No new version available',
+      kind: 'up_to_date',
     })
 
     for (const [label, ip, asn, versionName] of [

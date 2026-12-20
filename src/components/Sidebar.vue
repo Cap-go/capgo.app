@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Tab } from '~/components/comp_def'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { onClickOutside, useMediaQuery } from '@vueuse/core'
 import { computed, reactive, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -11,6 +12,7 @@ import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~
 import IconChevronDown from '~/icons/chevron-down.svg?component'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, isRoutePath, resolveRouterHref } from '~/utils/navigationLink'
 import CapgoWordtype from './CapgoWordtype.vue'
 import DropdownProfile from './dashboard/DropdownProfile.vue'
 import GettingStartedNav from './dashboard/GettingStartedNav.vue'
@@ -199,6 +201,10 @@ function isSettingsItemActive(key: string): boolean {
   return settingsNav.isInSettings.value && settingsNav.activeSettingsKey.value === key
 }
 
+function resolveHref(to: NavigationTarget): string {
+  return resolveRouterHref(router, to)
+}
+
 // The account menu is teleported to the body, so clicks inside it are not outside the drawer.
 onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="sidebar-account-menu"]'] })
 </script>
@@ -267,7 +273,32 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                   class="pointer-events-none absolute left-1 top-1/2 h-5 w-1 -translate-y-1/2 rounded-full bg-azure-sidebar"
                   aria-hidden="true"
                 />
+                <a
+                  v-if="isRoutePath(tab.key)"
+                  :href="resolveHref(tab.key)"
+                  data-sidebar-main
+                  class="flex min-h-10 flex-1 min-w-0 items-center justify-start bg-transparent p-0 text-left text-slate-200 transition-colors duration-150 ease-out cursor-pointer select-none focus:outline-none"
+                  :title="isRail ? tabLabel(tab) : undefined"
+                  :aria-label="tabLabel(tab)"
+                  :aria-current="isTabActive(tab.key) && !isTopRowExpandedActive(tab) ? 'page' : undefined"
+                  @click="handleNavigationClick($event, () => selectTopTab(tab))"
+                >
+                  <span class="flex w-12 h-10 shrink-0 items-center justify-center">
+                    <component
+                      :is="tab.icon"
+                      class="w-5 h-5 transition-colors duration-150 shrink-0"
+                      :class="isTabActive(tab.key) ? 'text-white [--nav-icon-accent:var(--color-azure-sidebar)]' : 'text-slate-400 group-hover:text-slate-300'"
+                    />
+                  </span>
+                  <span
+                    class="flex items-center truncate pr-2 capitalize whitespace-nowrap text-sm"
+                    :class="isTabActive(tab.key) ? 'font-semibold text-white' : 'font-medium text-slate-300 group-hover:text-white'"
+                  >
+                    {{ tabLabel(tab) }}
+                  </span>
+                </a>
                 <button
+                  v-else
                   type="button"
                   data-sidebar-main
                   class="flex min-h-10 flex-1 min-w-0 items-center justify-start bg-transparent p-0 text-left text-slate-200 transition-colors duration-150 ease-out cursor-pointer select-none focus:outline-none"
@@ -335,8 +366,8 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         class="pointer-events-none absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-sidebar"
                         aria-hidden="true"
                       />
-                      <button
-                        type="button"
+                      <a
+                        :href="resolveHref(appTab.key)"
                         data-sidebar-main
                         :aria-current="isAppTabActiveLeaf(appTab.key) ? 'page' : undefined"
                         :aria-label="t(appTab.label)"
@@ -347,7 +378,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                             ? 'font-medium text-white'
                             : 'font-normal text-slate-300 group-hover/item:text-white',
                         ]"
-                        @click="selectAppTab(appTab.key)"
+                        @click="handleNavigationClick($event, () => selectAppTab(appTab.key))"
                       >
                         <component
                           :is="appTab.icon"
@@ -363,7 +394,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         >
                           {{ t(appTab.badge) }}
                         </span>
-                      </button>
+                      </a>
                       <button
                         v-if="appSectionNav.getSubTabsForAppTab(appTab.key).length > 1"
                         type="button"
@@ -392,8 +423,8 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                       class="ml-3.5 mt-0.5 space-y-0.5 border-l border-slate-700/70 pl-2 pb-1"
                     >
                       <li v-for="subTab in appSectionNav.getSubTabsForAppTab(appTab.key)" :key="subTab.key">
-                        <button
-                          type="button"
+                        <a
+                          :href="resolveHref(appSectionNav.getSecondaryTabLocation(subTab.key))"
                           :aria-current="appSectionNav.activeSecondaryTab.value === subTab.key ? 'page' : undefined"
                           :aria-label="t(subTab.label)"
                           :class="[
@@ -402,7 +433,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                               ? 'bg-slate-700 font-medium text-white'
                               : 'font-normal text-slate-300 hover:bg-slate-700/50 hover:text-white',
                           ]"
-                          @click="selectAppSubTab(subTab.key)"
+                          @click="handleNavigationClick($event, () => selectAppSubTab(subTab.key))"
                         >
                           <span
                             v-if="appSectionNav.activeSecondaryTab.value === subTab.key"
@@ -423,7 +454,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                           >
                             {{ t(subTab.badge) }}
                           </span>
-                        </button>
+                        </a>
                       </li>
                     </ul>
                   </li>
@@ -437,15 +468,15 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                 class="ml-5 mt-1 space-y-0.5 border-l border-slate-700/80 pl-2.5 pb-1"
               >
                 <li v-for="dashTab in dashboardTabs" :key="dashTab.key">
-                  <button
-                    type="button"
+                  <a
+                    :href="resolveHref(dashboardTabLocation(dashTab.key))"
                     :aria-current="isDashboardRoute && activeDashboardTab === dashTab.key ? 'page' : undefined"
                     :aria-label="t(dashTab.label)"
                     class="group/item relative flex min-h-8 w-full items-center justify-start gap-2 rounded-md px-2 py-1 text-left text-[13px] transition-colors duration-150 cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-azure-500"
                     :class="isDashboardRoute && activeDashboardTab === dashTab.key
                       ? 'bg-slate-700 font-medium text-white'
                       : 'font-normal text-slate-300 hover:bg-slate-700/50 hover:text-white'"
-                    @click="selectDashboardTab(dashTab.key)"
+                    @click="handleNavigationClick($event, () => selectDashboardTab(dashTab.key))"
                   >
                     <span
                       v-if="isDashboardRoute && activeDashboardTab === dashTab.key"
@@ -466,7 +497,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                     >
                       {{ t(dashTab.badge) }}
                     </span>
-                  </button>
+                  </a>
                 </li>
               </ul>
 
@@ -489,8 +520,8 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         class="pointer-events-none absolute left-0.5 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-azure-sidebar"
                         aria-hidden="true"
                       />
-                      <button
-                        type="button"
+                      <a
+                        :href="resolveHref(scope.key)"
                         data-sidebar-main
                         :aria-current="isSettingsScopeActiveLeaf(scope.id) ? 'page' : undefined"
                         :aria-label="t(scope.label)"
@@ -499,7 +530,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         :class="settingsNav.activeSettingsScope.value === scope.id
                           ? 'font-medium text-white'
                           : 'font-normal text-slate-300 group-hover/item:text-white'"
-                        @click="selectSettingsScope(scope)"
+                        @click="handleNavigationClick($event, () => selectSettingsScope(scope))"
                       >
                         <component
                           :is="scope.icon"
@@ -509,7 +540,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                           aria-hidden="true"
                         />
                         <span class="min-w-0 flex-1 truncate first-letter:uppercase">{{ t(scope.label) }}</span>
-                      </button>
+                      </a>
                       <button
                         type="button"
                         :class="[
@@ -545,8 +576,8 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                         </div>
                         <ul class="space-y-0.5">
                           <li v-for="item in group.items" :key="item.key">
-                            <button
-                              type="button"
+                            <a
+                              :href="resolveHref(item.key)"
                               :aria-current="isSettingsItemActive(item.key) ? 'page' : undefined"
                               :aria-label="t(item.label)"
                               :class="[
@@ -555,7 +586,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                                   ? 'bg-slate-700 font-medium text-white'
                                   : 'font-normal text-slate-300 hover:bg-slate-700/50 hover:text-white',
                               ]"
-                              @click="selectSettingsItem(item.key)"
+                              @click="handleNavigationClick($event, () => selectSettingsItem(item.key))"
                             >
                               <span
                                 v-if="isSettingsItemActive(item.key)"
@@ -576,7 +607,7 @@ onClickOutside(sidebar, () => emit('closeSidebar'), { ignore: ['[data-test="side
                               >
                                 {{ t(item.badge) }}
                               </span>
-                            </button>
+                            </a>
                           </li>
                         </ul>
                       </div>

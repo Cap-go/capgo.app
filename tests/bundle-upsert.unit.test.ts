@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(),
@@ -13,13 +14,16 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: async () => ({ query: async () => ({ rows: [mocks.orgPolicy()] }) }),
+  getPgClient: async () => mockPgClient(async () => ({ rows: [mocks.orgPolicy()] })),
   closeClient: () => {},
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
-  withRlsContext: (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({}),
+  withRlsContext: (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async () => {
+    const existing = mocks.existingVersion()
+    return { rows: existing ? [existing] : [] }
+  })),
   queryJsonOne: async (_client: unknown, text: string, values: unknown[]) => {
     if (text.startsWith('INSERT'))
       return mocks.upsert(text, JSON.parse(values[0] as string))
@@ -42,10 +46,8 @@ const apikey = { key: 'test-key', user_id: 'user-1' } as any
 function mockOrgPolicy(enforce: boolean, requiredKey: string | null = null) {
   mocks.orgPolicy.mockReturnValue({
     owner_org: 'org-1',
-    orgs: {
-      enforce_encrypted_bundles: enforce,
-      required_encryption_key: requiredKey,
-    },
+    enforce_encrypted_bundles: enforce,
+    required_encryption_key: requiredKey,
   })
 }
 

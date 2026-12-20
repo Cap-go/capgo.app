@@ -53,8 +53,9 @@ test.describe('Desktop sidebar collapse', () => {
     await expect.poll(() => shellPadding(page)).toBe('12px 12px 12px 0px')
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(200)
 
-    const settings = page.locator('#sidebar').getByRole('button', { name: 'Settings', exact: true })
+    const settings = page.locator('#sidebar').getByRole('link', { name: 'Settings', exact: true })
     await expect(settings).toBeVisible()
+    await expect(settings).toHaveAttribute('href', '/settings/organization')
     await settings.click()
     await expect(page).toHaveURL(/\/settings\/organization\/?$/)
     await expect(page.locator('#sidebar [data-test="settings-navigation"] [aria-current="page"]')).toHaveText('General')
@@ -71,8 +72,8 @@ test.describe('Desktop sidebar collapse', () => {
     await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(40)
     await expect.poll(() => sidebarWidth(page)).toBeLessThan(56)
     await expect(page.locator('[data-test="org-switcher"]')).toBeVisible()
-    await expect(page.locator('#sidebar').getByRole('button', { name: 'Dashboard' })).toBeVisible()
-    await expect(page.locator('#sidebar').getByRole('button', { name: 'Apps', exact: true })).toBeVisible()
+    await expect(page.locator('#sidebar').getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/dashboard')
+    await expect(page.locator('#sidebar').getByRole('link', { name: 'Apps', exact: true })).toHaveAttribute('href', '/apps')
     await expect.poll(() => shellPadding(page)).toBe('0px 0px 0px 0px')
 
     await page.locator('[data-test="org-switcher"]').click()
@@ -80,7 +81,7 @@ test.describe('Desktop sidebar collapse', () => {
     expect(await orgSwitcherMenuIsOnTop(page)).toBe(true)
     await page.keyboard.press('Escape')
 
-    await page.locator('#sidebar').getByRole('button', { name: 'Dashboard' }).click()
+    await page.locator('#sidebar').getByRole('link', { name: 'Dashboard' }).click()
     await expect(page).toHaveURL(/\/dashboard/)
 
     await page.reload()
@@ -153,7 +154,7 @@ test.describe('Desktop sidebar collapse', () => {
   })
 
   test('keeps help and community links in the account menu', async ({ page }) => {
-    await expect(page.locator('#sidebar').getByRole('button', { name: /refer & earn/i })).toHaveCount(0)
+    await expect(page.locator('#sidebar').getByRole('link', { name: /refer & earn/i })).toHaveCount(0)
 
     await page.context().route(/https:\/\/capgo\.affonso\.io/, async (route) => {
       await route.fulfill({

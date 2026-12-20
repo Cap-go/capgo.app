@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app } from '../supabase/functions/_backend/triggers/cron_email.ts'
-import { MONTHLY_REPORT_BATCH_SQL, WEEKLY_REPORT_BATCH_SQL, WEEKLY_REPORT_SQL } from '../supabase/functions/_backend/utils/cron_email_stats.ts'
-import { DEPLOY_REPORT_CONSUME_SQL, DEPLOY_REPORT_RELEASE_SQL, DEPLOY_REPORT_SELECT_SQL } from '../supabase/functions/_backend/utils/deploy_report.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   queryJson: vi.fn(),
@@ -19,8 +18,19 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   parseBody: (c: { req: { json: () => Promise<unknown> } }) => c.req.json(),
   simpleError: (_code: string, message: string) => new Error(message),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => ({ query: mocks.query }), closeClient: mocks.close }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ queryJson: mocks.queryJson }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+  getPgClient: async () => mockPgClient(async (sql, values) => {
+    const params = values ? [...values] : []
+    if (
+      sql.includes('SET install_stats_email_sent_at = NULL')
+      || sql.includes('FROM public.apps\n) reylo_query')
+    )
+      return mocks.query(sql, params)
+    const rows = await mocks.queryJson(null, sql, params)
+    return { rows: Array.isArray(rows) ? rows : [] }
+  }),
+  closeClient: mocks.close,
+}))
 vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({ readStatsVersion: mocks.stats }))
 vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({ prepareEmailToOrgMembers: mocks.prepare, sendEmailToOrgMembers: mocks.sendWeekly }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
@@ -58,9 +68,9 @@ beforeEach(() => {
 describe('24h report sending safeguards', () => {
   it('uses authoritative deployment data, the first 24h window and numeric totals', async () => {
     expect((await run()).status).toBe(200)
-    expect(mocks.queryJson).toHaveBeenNthCalledWith(1, expect.anything(), DEPLOY_REPORT_SELECT_SQL, claim)
+    expect(mocks.queryJson).toHaveBeenNthCalledWith(1, null, expect.stringContaining('FROM public.deploy_history dh'), claim)
     expect(mocks.stats).toHaveBeenCalledWith(expect.anything(), deploy.app_id, deploy.deployed_at, '2026-11-11T18:15:00.000Z', undefined, { throwOnError: true })
-    expect(mocks.queryJson).toHaveBeenNthCalledWith(2, expect.anything(), DEPLOY_REPORT_CONSUME_SQL, [...claim, 456, '2.0.0', deploy.owner_org, deploy.deployed_at])
+    expect(mocks.queryJson).toHaveBeenNthCalledWith(2, null, expect.stringContaining('SET install_stats_email_sent_at = clock_timestamp()'), [...claim, 456, '2.0.0', deploy.owner_org, deploy.deployed_at])
     expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'bundle:install_stats_24h', 'deploy_stats_24h', deploy.owner_org, undefined, { requireCompleteRecipients: true })
     expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({
       report_schema_version: '3', failure_count_24h: '3', install_count_24h: '13', install_count_is_estimate: 'true',
@@ -101,7 +111,7 @@ describe('24h report sending safeguards', () => {
     mocks.stats.mockRejectedValue(new Error('provider unavailable'))
     expect(await (await run()).json()).toMatchObject({ status: 'deferred' })
     expect(mocks.send).not.toHaveBeenCalled()
-    expect(mocks.query).toHaveBeenCalledWith(DEPLOY_REPORT_RELEASE_SQL, claim)
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('SET install_stats_email_sent_at = NULL'), claim)
   })
 
   it.each(['NaN', 'Infinity', -1, null, 2.5])('never sends malformed matching counts: %s', async (install) => {
@@ -114,7 +124,7 @@ describe('24h report sending safeguards', () => {
     mocks.stats.mockResolvedValue([{ app_id: deploy.app_id, version_name: '2.0.0', install: 10, fail }])
     expect(await (await run()).json()).toMatchObject({ reason: 'invalid_or_unavailable_analytics' })
     expect(mocks.send).not.toHaveBeenCalled()
-    expect(mocks.query).toHaveBeenCalledWith(DEPLOY_REPORT_RELEASE_SQL, claim)
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('SET install_stats_email_sent_at = NULL'), claim)
   })
 
   it.each([0, 1])('reports failures even with only %s install events', async (install) => {
@@ -153,7 +163,7 @@ describe('24h report sending safeguards', () => {
     mocks.prepare.mockRejectedValueOnce(new Error('Recipient DB unavailable'))
     expect((await run()).status).toBe(500)
     expect(mocks.queryJson).toHaveBeenCalledTimes(1)
-    expect(mocks.queryJson).not.toHaveBeenCalledWith(expect.anything(), DEPLOY_REPORT_CONSUME_SQL, expect.anything())
+    expect(mocks.queryJson).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('SET install_stats_email_sent_at = clock_timestamp()'), expect.anything())
     expect(mocks.send).not.toHaveBeenCalled()
     expect(mocks.close).toHaveBeenCalledOnce()
 
@@ -177,7 +187,7 @@ describe('weekly report delivery', () => {
       mocks.queryJson.mockResolvedValue([{ all_updates: '20', failed_updates: '2', update_checks: '1500000' }])
       mocks.query.mockResolvedValue({ rows: [{ owner_org: deploy.owner_org }] })
       expect((await run({ type: 'weekly_install_stats' })).status).toBe(200)
-      expect(mocks.queryJson).toHaveBeenCalledWith(expect.anything(), WEEKLY_REPORT_SQL, [deploy.app_id, '2025-12-27', '2026-01-03'])
+      expect(mocks.queryJson).toHaveBeenCalledWith(null, expect.stringContaining('FROM public.daily_version'), [deploy.app_id, '2025-12-27', '2026-01-03'])
       expect(mocks.sendWeekly).toHaveBeenCalledWith(expect.anything(), 'user:weekly_stats', 'weekly_stats', expect.objectContaining({
         window_start: '2025-12-27', window_end: '2026-01-03', weekly_install: '20', weekly_fail: '2', weekly_check_requests: '1500000',
       }), deploy.owner_org)
@@ -214,9 +224,9 @@ describe('org-batched weekly/monthly reports', () => {
     try {
       mocks.queryJson.mockResolvedValue([])
       expect((await run({ type: 'weekly_install_stats', appIds: ['app.a1'], orgId: orgA, appId: undefined, windowAnchor: '2026-01-31T23:59:00+00:00' })).status).toBe(200)
-      expect(mocks.queryJson).toHaveBeenLastCalledWith(expect.anything(), WEEKLY_REPORT_BATCH_SQL, [['app.a1'], '2026-01-24', '2026-01-31'])
+      expect(mocks.queryJson).toHaveBeenLastCalledWith(null, expect.stringContaining('LEFT JOIN public.daily_version'), ['2026-01-24', '2026-01-31', '{"app.a1"}'])
       expect((await run({ type: 'monthly_create_stats', appIds: ['app.a1'], orgId: orgA, appId: undefined, windowAnchor: '2026-01-31T23:59:00+00:00' })).status).toBe(200)
-      expect(mocks.queryJson).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), [['app.a1'], '2025-12-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'])
+      expect(mocks.queryJson).toHaveBeenLastCalledWith(null, expect.stringContaining('CROSS JOIN public.apps'), ['2025-12-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '{"app.a1"}'])
     }
     finally {
       vi.useRealTimers()
@@ -240,7 +250,7 @@ describe('org-batched weekly/monthly reports', () => {
       ])
       expect((await batch('weekly_install_stats', ['app.a1', 'app.a2', 'app.a3', 'app.b1', 'app.deleted'])).status).toBe(200)
       expect(mocks.queryJson).toHaveBeenCalledOnce()
-      expect(mocks.queryJson).toHaveBeenCalledWith(expect.anything(), WEEKLY_REPORT_BATCH_SQL, [['app.a1', 'app.a2', 'app.a3', 'app.b1', 'app.deleted'], '2025-12-27', '2026-01-03'])
+      expect(mocks.queryJson).toHaveBeenCalledWith(null, expect.stringContaining('LEFT JOIN public.daily_version'), ['2025-12-27', '2026-01-03', '{"app.a1","app.a2","app.a3","app.b1","app.deleted"}'])
       expect(mocks.prepare).toHaveBeenCalledTimes(2)
       expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'user:weekly_stats', 'weekly_stats', orgA, undefined, { requireCompleteRecipients: true })
       expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'user:weekly_stats', 'weekly_stats', orgB, undefined, { requireCompleteRecipients: true })
@@ -286,7 +296,7 @@ describe('org-batched weekly/monthly reports', () => {
         { app_id: 'app.a3', owner_org: orgA, bundle_count: 0, publish_count: 0 },
       ])
       expect((await batch('monthly_create_stats', ['app.a1', 'app.a2', 'app.a3'])).status).toBe(200)
-      expect(mocks.queryJson).toHaveBeenCalledWith(expect.anything(), MONTHLY_REPORT_BATCH_SQL, [['app.a1', 'app.a2', 'app.a3'], '2026-02-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z'])
+      expect(mocks.queryJson).toHaveBeenCalledWith(null, expect.stringContaining('CROSS JOIN public.apps'), ['2026-02-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z', '{"app.a1","app.a2","app.a3"}'])
       expect(mocks.prepare).toHaveBeenCalledOnce()
       expect(mocks.prepare).toHaveBeenCalledWith(expect.anything(), 'org:monthly_create_stats', 'monthly_stats', orgA, undefined, { requireCompleteRecipients: true })
       expect(mocks.send.mock.calls.map(call => call[0])).toEqual([

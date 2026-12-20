@@ -13,6 +13,9 @@ ios/App/App/GoogleService-Info.plist
 android/app/google-services.json
 android/google-play-key.json
 
+# Reylo query analysis cache
+reylo/.cache
+
 # Supabase
 supabase/.branches
 supabase/.temp
@@ -51,7 +54,6 @@ cloudflare_workers_deno/.denoflare
 .vars
 src/types/database.types.ts
 supabase/functions/_backend/utils/supabase.types.ts
-.env.alpha
 # AI agent directories
 .sisyphus/
 .claude/

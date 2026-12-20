@@ -13,7 +13,9 @@ console → API relay /private/console/auth/* → GOTRUE service binding
 
 - Worker: `cloudflare_workers/gotrue/` (Dockerfile, `index.ts`, `cloudflare.config.ts`).
 - Non-secret settings: the string values of `env` in `cloudflare_workers/gotrue/cloudflare.config.ts`, mirroring the hosted Auth config.
-- Relay: `supabase/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue when the `GOTRUE` binding exists, otherwise to hosted Supabase (unchanged).
+- Relay: `supabase/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue through the `GOTRUE` binding; without it, it answers 503.
+- Backend calls (JWKS and `/user` for JWT checks, admin API): `gotrueFetch` in `supabase/functions/_backend/utils/gotrue_admin.ts`. The binding is the only way to GoTrue: an environment without it (preprod today) fails instead of calling a URL.
+- Bindings: the prod API, files and MCP Workers bind `GOTRUE` to `capgo_gotrue-prod`. The local api and files Workers bind it to `capgo_gotrue-local` (`scripts/local-gotrue-worker.ts`), which `scripts/start-cloudflare-workers.sh` starts with them. It forwards to the GoTrue of `bun run db:up -- --auth` without the prod Worker's service-key swap: the local service key is an HS256 JWT that GoTrue accepts. A single `bun run api:dev` does not start it, so auth there answers 503.
 - Grants: `supabase/migrations/20261113163729_gotrue_cf_auth_hooks.sql` lets `gotrue_cf` call the two Postgres auth hooks.
 
 GoTrue reads its database namespace from `DB_NAMESPACE` (not `GOTRUE_DB_NAMESPACE`).
@@ -84,10 +86,10 @@ SQL editor with a SCRAM verifier, never the plaintext (statements are logged):
 
 ## Local run
 
-Needs Docker and a running local Supabase (`bun run supabase:start`).
+Needs Docker and the local database (`bun run db:up && bun run db:provision`).
 
 1. Give `gotrue_cf` a local password:
-   `docker exec <supabase_db container> psql -U postgres -c "alter role gotrue_cf password 'local-only'"`
+   `docker exec <capgo-db-…-db-1 container> psql -h 127.0.0.1 -U postgres -c "alter role gotrue_cf password 'local-only'"`
 2. Create `cloudflare_workers/gotrue/.dev.vars` (git-ignored):
    ```
    DATABASE_URL=postgres://gotrue_cf:local-only@host.docker.internal:<db port>/postgres?sslmode=disable
@@ -169,23 +171,22 @@ that window may need to be requested again.
    - check that GoTrue's `health` reports the version in the `Dockerfile`: CI deploys
      `capgo_gotrue-prod` only on releases that touch `cloudflare_workers/gotrue/`, so it
      ships ahead in its own release, and the API must not switch to an older GoTrue;
-   - turn hosted sign-ups off before the copy: set `SUPABASE_HOSTED_GOTRUE_NEW_SIGNUPS_ENABLED`
-     in `private.settings` to `false` and let a release **before** this one apply it (its
-     `sync_hosted_auth_signups` job runs after the migration, so this release's own run is
-     too late). Check that job's log says hosted sign-ups are disabled.
+   - turn hosted sign-ups off before the copy. The release no longer touches the Supabase
+     project (its `sync_hosted_auth_signups` job was removed), so do it in the Supabase
+     dashboard (Authentication, sign-ups off).
 2. The release switches `sb.capgo.app/auth/v1/*` itself: `deploy_snippets` (its last job)
    uploads `legacy_cli_manifest_warning`, which now also relays `/auth/v1/*` to
    `https://api.capgo.app/private/console/auth/*` (same method, query and body), and adds
-   `/auth/v1/` to its rule, which is already on. To send auth back to hosted Auth without a
-   release, remove that clause from the rule's expression in the dashboard (turning the
-   rule off would also stop its legacy CLI handling).
+   `/auth/v1/` to its rule, which is already on. (The cutover is done: the rule now takes
+   the whole host, and hosted Auth is no longer a rollback target. See
+   `docs/snippets-deployment.md`.)
 3. Catch-up for what hosted Auth wrote in between, once the console and `sb.capgo.app` no
    longer reach it (after steps 1-2, so nothing writes there while it runs): paste
    `scripts/ops/auth_cf_catch_up.sql` into the SQL editor and run it. It adds what hosted Auth created since the copy (accounts,
    SSO providers, identities, MFA factors, sessions and refresh tokens of accounts present
    here), copies passwords changed there, ends copied sessions signed out there and refresh
    tokens revoked there, prints what it did, and re-enables nothing.
-4. Check again that hosted sign-ups are off (this release's `sync_hosted_auth_signups` log).
+4. Check again in the Supabase dashboard that hosted sign-ups are off.
 5. Check: row counts of `auth` vs `auth_cf` (users, identities, mfa_factors, sso_providers,
    sessions), a session from before the switch still refreshing, login with TOTP, a
    password reset link from the email, one SSO login per provider.

@@ -47,6 +47,7 @@ import { openVersion } from '~/services/versions'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 const route = useRoute('/app/[app].bundle.[bundle]')
@@ -934,9 +935,13 @@ async function deleteBundle() {
                 {{ t('bundle-summary-live-on') }}
                 <template v-for="(chn, i) in liveChannels" :key="chn.id">
                   <span v-if="i > 0">, </span>
-                  <button type="button" class="font-semibold text-blue-700 underline-offset-4 hover:underline dark:text-azure-400" @click="openChannel(chn)">
+                  <a
+                    :href="resolveRouterHref(router, `/app/${version.app_id}/channel/${chn.id}`)"
+                    class="font-semibold text-blue-700 underline-offset-4 hover:underline dark:text-azure-400"
+                    @click="handleNavigationClick($event, () => openChannel(chn))"
+                  >
                     {{ chn.name }}
-                  </button>
+                  </a>
                 </template>
               </p>
               <p v-else class="text-sm text-slate-500 dark:text-slate-400">
@@ -1016,12 +1021,13 @@ async function deleteBundle() {
             <InfoRow v-if="channels && channels.length > 0 && version && channels.some(c => c.version === version!.id)" :label="t('channel')">
               <div class="flex flex-wrap justify-end w-full gap-3">
                 <div v-for="chn in channels.filter(c => c.version === version!.id)" :id="`open-channel-${chn.id}`" :key="chn.id" class="flex items-center gap-2">
-                  <span
+                  <a
+                    :href="resolveRouterHref(router, `/app/${version.app_id}/channel/${chn.id}`)"
                     class="font-bold text-blue-600 underline cursor-pointer dark:text-blue-500 hover:text-blue-700 underline-offset-4 dark:hover:text-blue-400"
-                    @click="openChannel(chn)"
+                    @click="handleNavigationClick($event, () => openChannel(chn))"
                   >
                     {{ chn!.name }}
-                  </span>
+                  </a>
                   <button
                     type="button"
                     class="p-1 transition-colors border border-gray-200 rounded-md dark:border-gray-700 hover:bg-gray-50 hover:border-gray-300 dark:hover:border-gray-600 dark:hover:bg-gray-800"
@@ -1152,7 +1158,11 @@ async function deleteBundle() {
               </span>
             </InfoRow>
             <!-- manifest -->
-            <InfoRow :label="t('manifest')" :is-link="hasManifest" @click="hasManifest ? router.push(`/app/${packageId}/bundle/${version?.id}/manifest`) : null">
+            <InfoRow
+              :label="t('manifest')"
+              :is-link="hasManifest"
+              :to="hasManifest && version?.id ? `/app/${packageId}/bundle/${version.id}/manifest` : undefined"
+            >
               <span class="flex items-center gap-2">
                 <template v-if="hasManifest">
                   {{ t('open') }}
@@ -1199,9 +1209,13 @@ async function deleteBundle() {
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles/`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/bundles/`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/bundles/`))"
+        >
           {{ t('back-to-bundles') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 

@@ -1,6 +1,6 @@
 // Dependency-free so the API can reuse this without breaking plugin isolation.
 const POSTGRES_ERROR_FIELDS = [
-  // PostgreSQL server errors (node-postgres DatabaseError)
+  // PostgreSQL server errors (PgError)
   'severity',
   'code',
   'detail',
@@ -206,7 +206,7 @@ function serializePostgresAggregateErrors(
 }
 
 /**
- * Serialize the complete Drizzle/node-postgres cause chain for Cloudflare logs.
+ * Serialize the complete PostgreSQL cause chain for Cloudflare logs.
  *
  * Error fields such as `code`, `severity`, and `routine` are not reliably
  * enumerable, while Drizzle wraps the original driver error in `cause`. Read

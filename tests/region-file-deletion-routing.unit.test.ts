@@ -19,17 +19,20 @@ vi.mock('hono/adapter', async (original) => ({
 }))
 // Only the network driver is replaced. Policy admission, getPgClient,
 // getDatabaseURL, replica selection and deletion/cache handlers are real.
-vi.mock('pg', () => {
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', async () => {
+  const { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } = await import('./support/reylo-mock-client.ts')
   class Client {
+    readonly [DRIZZLE_CONNECTION_SYMBOL] = true
+    readonly isPooled = false
     constructor(config: { connectionString: string }) { fixture.clients.push(config) }
     on() { return this }
     async connect() {}
     async end() {}
-    async query(text: string, values?: unknown[]) {
+    async query(text: string, values?: unknown[], options?: any) {
       fixture.queries.push({ text, values })
       if (fixture.outage)
         throw Object.assign(new Error('Synthetic transient database outage'), { code: 'ECONNRESET' })
-      return { rows: text.includes('SELECT deleted, deleted_at') && fixture.deleted ? [{ deleted: true, deleted_at: null }] : [] }
+      return encodeMockQueryResult({ rows: text.includes('SELECT deleted, deleted_at') && fixture.deleted ? [{ deleted: true, deleted_at: null }] : [] }, options)
     }
   }
   return { Client, Pool: Client, default: { Client, Pool: Client } }
@@ -167,9 +170,8 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const primary = hyperdrive.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')
     expect(reads.every(binding => binding.id !== primary?.id)).toBe(true)
   })
-  it('binds the alpha files worker to the replicas of the alpha plugin worker, and never relabels the preprod primary', async () => {
+  it('never relabels the preprod primary as a files replica', async () => {
     const reads = async (mode: string) => ((await readWorkerConfig('files', mode)).hyperdrive ?? []).filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
-    expect(await reads('alpha')).toEqual((await readWorkerConfig('plugin', 'alpha')).hyperdrive)
     // Preproduction has no replica: its direct binding is the primary.
     expect(await reads('preprod')).toEqual([])
   })

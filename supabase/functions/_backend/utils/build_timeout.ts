@@ -3,6 +3,7 @@ export const MIN_BUILD_TIMEOUT_SECONDS = 5 * 60
 export const MAX_BUILD_TIMEOUT_SECONDS = 6 * 60 * 60
 
 export const BUILD_TIMEOUT_STATUS = 'failed'
+// Keep in sync with partial index idx_build_requests_nonterminal_updated_at.
 export const TERMINAL_BUILD_STATUSES = new Set(['succeeded', 'failed', 'expired', 'released', 'cancelled'])
 
 export function normalizeBuildTimeoutSeconds(value: unknown): number {

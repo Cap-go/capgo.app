@@ -6,6 +6,7 @@ import { onManifestCreateTestUtils, updateDeltaFileSize, updateDeltaFileSizesBat
 import { __queueConsumerTestUtils__ } from '../supabase/functions/_backend/triggers/queue_consumer.ts'
 import * as pgModule from '../supabase/functions/_backend/utils/pg.ts'
 import { s3, s3TestUtils, type StorageSizeDiagnostics } from '../supabase/functions/_backend/utils/s3.ts'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 type DeltaFileRow = Database['public']['Tables']['delta_files']['Row']
 
@@ -69,6 +70,16 @@ interface RecordedQuery {
   values?: unknown[]
 }
 
+function parsePgNumArray(value: unknown): number[] {
+  if (Array.isArray(value))
+    return value.map(Number)
+  if (typeof value === 'string' && value.startsWith('{') && value.endsWith('}')) {
+    const inner = value.slice(1, -1)
+    return inner ? inner.split(',').map(part => Number(part.replaceAll('"', ''))) : []
+  }
+  return []
+}
+
 function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_path: string | null }>, options: {
   failSelect?: Error
   failUpdate?: Error
@@ -76,44 +87,47 @@ function makeMockDb(rowsById: Map<number, { id: number, file_size: number, s3_pa
   const queries: RecordedQuery[] = []
   const deletedMsgIds: number[][] = []
 
-  const runQuery = async (sql: string, values?: unknown[]) => {
+  const runQuery = async (sql: string, values?: unknown[], queryOptions?: any) => {
     queries.push({ sql, values })
     if (sql.includes('UPDATE public.delta_files')) {
       if (options.failUpdate)
         throw options.failUpdate
-      const ids = (values?.[0] as Array<number | string>) ?? []
-      const sizes = (values?.[1] as number[]) ?? []
+      const ids = parsePgNumArray(values?.[0])
+      const sizes = parsePgNumArray(values?.[1])
       for (let i = 0; i < ids.length; i++) {
-        const existing = rowsById.get(Number(ids[i]))
+        const existing = rowsById.get(ids[i]!)
         if (existing && existing.file_size === 0)
           existing.file_size = sizes[i]!
       }
-      return { rowCount: ids.length, rows: [] }
+      return encodeMockQueryResult({ rowCount: ids.length, rows: [] }, queryOptions)
     }
     if (sql.includes('FROM public.delta_files')) {
       if (options.failSelect)
         throw options.failSelect
-      const ids = (values?.[0] as Array<number | string>) ?? []
+      const ids = parsePgNumArray(values?.[0])
       const rows = ids
-        .map(id => rowsById.get(Number(id)))
+        .map(id => rowsById.get(id))
         .filter((row): row is { id: number, file_size: number, s3_path: string | null } => Boolean(row))
-        .map(row => ({ row }))
-      return { rows }
+      return encodeMockQueryResult({ rows }, queryOptions, sql)
     }
     if (sql.includes('pgmq.delete')) {
-      const msgIds = (values?.[1] as number[]) ?? []
+      const msgIds = parsePgNumArray(values?.[1])
       deletedMsgIds.push(msgIds)
-      return { rows: [] }
+      return encodeMockQueryResult({ rows: msgIds.map(id => ({ delete: BigInt(id) })) }, queryOptions)
     }
-    return { rows: [] }
+    return encodeMockQueryResult({ rows: [] }, queryOptions)
   }
 
   const txClient = {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     query: vi.fn(runQuery),
     release: vi.fn(),
   }
 
   const db = {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
     query: vi.fn(runQuery),
     connect: vi.fn(async () => txClient),
   }
@@ -243,11 +257,11 @@ describe('on_manifest_create size lookup', () => {
     expect(getPgClientSpy).not.toHaveBeenCalled()
     expect(queries).toHaveLength(2)
     expect(queries[0]!.sql).toContain('WHERE delta_file.id = ANY($1::bigint[])')
-    expect(queries[0]!.values?.[0]).toHaveLength(100)
-    expect(queries[1]!.sql).toContain('FROM unnest($1::bigint[], $2::bigint[]) AS v(id, file_size)')
+    expect(parsePgNumArray(queries[0]!.values?.[0])).toHaveLength(100)
+    expect(queries[1]!.sql).toContain('unnest(input.ids, input.sizes) AS v(id, file_size)')
     expect(queries[1]!.sql).toContain('WHERE df.id = v.id AND df.file_size = 0')
-    expect(queries[1]!.values?.[0]).toHaveLength(100)
-    expect(queries[1]!.values?.[1]).toHaveLength(100)
+    expect(parsePgNumArray(queries[1]!.values?.[0])).toHaveLength(100)
+    expect(parsePgNumArray(queries[1]!.values?.[1])).toHaveLength(100)
 
     // Direct R2 binding used, zero external S3 HTTP calls.
     expect(head).toHaveBeenCalledTimes(100)
@@ -348,7 +362,7 @@ describe('on_manifest_create size lookup', () => {
 
     // Exactly 1 SELECT + 1 UPDATE (only ids 2 and 6, deduplicated).
     expect(queries).toHaveLength(2)
-    expect(queries[1]!.values).toEqual([[2, 6], [2048, 2048]])
+    expect(queries[1]!.values?.map(parsePgNumArray)).toEqual([[2, 6], [2048, 2048]])
     expect(rowsById.get(1)?.file_size).toBe(512)
     expect(rowsById.get(2)?.file_size).toBe(2048)
     expect(rowsById.get(3)?.file_size).toBe(0)
@@ -392,7 +406,11 @@ describe('on_manifest_create size lookup', () => {
       { msg_id: 6, read_ct: 1, message: { function_name: 'on_manifest_create', function_type: 'cloudflare' as const, payload: { type: 'UPDATE', table: 'apps', record: {} } } },
     ]
 
-    const results = await __queueConsumerTestUtils__.processQueueMessageChunks(c, db, 'on_manifest_create', messages, 100, false)
+    // on_manifest_create runs in-process: the Queue DO dispatcher is never called.
+    const dispatcher = async (): Promise<Response> => {
+      throw new Error('on_manifest_create must not go through the Queue DO dispatcher')
+    }
+    const results = await __queueConsumerTestUtils__.processQueueMessageChunks(c, db, 'on_manifest_create', messages, 100, dispatcher)
 
     expect(getPgClientSpy).not.toHaveBeenCalled()
     expect(results.map(r => [r.msg_id, r.httpResponse.status])).toEqual([
@@ -458,10 +476,10 @@ describe('on_manifest_create size lookup', () => {
     expect(rowsById.get(31)?.file_size).toBe(512)
 
     const selectQuery = queries.find(q => !q.sql.includes('UPDATE public.delta_files') && q.sql.includes('FROM public.delta_files'))
-    expect(selectQuery?.values).toEqual([[31]])
+    expect(selectQuery?.values?.map(parsePgNumArray)).toEqual([[31]])
 
     const updateQuery = queries.find(q => q.sql.includes('UPDATE public.delta_files'))
-    expect(updateQuery?.sql).toContain('ORDER BY entry_key')
+    expect(updateQuery?.sql).toContain('ORDER BY df.entry_key')
     expect(updateQuery?.sql).toContain('FOR NO KEY UPDATE')
   })
 
@@ -476,35 +494,62 @@ describe('on_manifest_create size lookup', () => {
       items.push({ queue: makeQueueMeta(i), record: makeDeltaRecord(i, { s3_path: s3Path }) })
     }
 
-    let inFlight = 0
-    let maxInFlight = 0
+    // Hold every head() open until the test settles it, and fake timers so a backoff only
+    // ends when the test advances the clock. Nothing here depends on wall-clock time.
+    const inFlight: Array<{ key: string, settle: () => void }> = []
     const attemptsByKey = new Map<string, number>()
-    const head = vi.fn(async (key: string) => {
-      inFlight++
-      maxInFlight = Math.max(maxInFlight, inFlight)
-      try {
-        await new Promise(resolve => setTimeout(resolve, 2))
-        const attempt = (attemptsByKey.get(key) ?? 0) + 1
-        attemptsByKey.set(key, attempt)
-        if (attempt === 1)
-          throw Object.assign(new Error('transient R2 503'), { status: 503 })
-        return { size: 2048, uploaded: new Date() }
-      }
-      finally {
-        inFlight--
-      }
-    })
+    const head = vi.fn((key: string) => new Promise((resolve, reject) => {
+      const attempt = (attemptsByKey.get(key) ?? 0) + 1
+      attemptsByKey.set(key, attempt)
+      inFlight.push({
+        key,
+        settle: () => attempt === 1
+          ? reject(Object.assign(new Error('transient R2 503'), { status: 503 }))
+          : resolve({ size: 2048, uploaded: new Date() }),
+      })
+    }))
+    const settleInFlight = async () => {
+      const keys = inFlight.map(({ key }) => key)
+      for (const { settle } of inFlight.splice(0))
+        settle()
+      // Flush promise callbacks without moving the clock, so no backoff can finish.
+      await vi.advanceTimersByTimeAsync(0)
+      return keys
+    }
 
-    const { db } = makeMockDb(rowsById)
-    const c = makeMockContext({ attachmentBucket: { head } })
-    const start = performance.now()
-    const outcomes = await updateDeltaFileSizesBatch(c, items, db, { sizeLookupConcurrency: 6, sizeRetryDelayMs: 40 })
-    const elapsedMs = performance.now() - start
+    vi.useFakeTimers()
+    try {
+      const { db } = makeMockDb(rowsById)
+      const c = makeMockContext({ attachmentBucket: { head } })
+      const batch = updateDeltaFileSizesBatch(c, items, db, { sizeLookupConcurrency: 6, sizeRetryDelayMs: 40 })
+      await vi.advanceTimersByTimeAsync(0)
 
-    expect(outcomes.every(outcome => outcome.ok)).toBe(true)
-    expect(maxInFlight).toBeLessThanOrEqual(6)
-    // If the 40ms backoff held one of 6 slots across 18 items, 3 waves would take >= 120ms;
-    // releasing slots during sleep finishes in ~1 backoff (~40-90ms).
-    expect(elapsedMs).toBeLessThan(115)
+      // With the clock stopped, all 18 first attempts must start in waves of 6. If a backoff
+      // kept its slot, the second wave could not start while the first is still sleeping.
+      const firstAttempts: string[] = []
+      for (let wave = 1; wave <= 3; wave++) {
+        expect(inFlight).toHaveLength(6)
+        firstAttempts.push(...await settleInFlight())
+      }
+      expect(new Set(firstAttempts).size).toBe(count)
+      expect(inFlight).toHaveLength(0)
+      expect(head).toHaveBeenCalledTimes(count)
+
+      // Once every backoff (40ms plus up to 10% jitter) is over, the retries share the same bound.
+      await vi.advanceTimersByTimeAsync(50)
+      for (let wave = 1; wave <= 3; wave++) {
+        expect(inFlight).toHaveLength(6)
+        await settleInFlight()
+      }
+      expect(inFlight).toHaveLength(0)
+
+      const outcomes = await batch
+      expect(outcomes).toHaveLength(count)
+      expect(outcomes.every(outcome => outcome.ok)).toBe(true)
+      expect(head).toHaveBeenCalledTimes(count * 2)
+    }
+    finally {
+      vi.useRealTimers()
+    }
   })
 })

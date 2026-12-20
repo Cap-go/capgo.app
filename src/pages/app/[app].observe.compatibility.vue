@@ -25,6 +25,7 @@ import { pushEvent } from '~/services/posthog'
 import { createSignedImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
+import { handleNavigationAuxClick, handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 // The router does not yet generate a typed route for this new page, so use the
@@ -144,8 +145,11 @@ const compatDocsUrl = 'https://capgo.app/docs/live-updates/compatibility/'
 
 // Send the user to the in-app native build flow (Builds tab), tracking the click
 // so this Builder entry point can be compared with the banner / upload CTAs.
-function openBuilder() {
+function trackOpenBuilder() {
   pushEvent('builder_cta_compatibility_clicked', config.apiHost, { app_id: id.value })
+}
+
+function openBuilder() {
   router.push(`/app/${encodeURIComponent(id.value)}/builds`)
 }
 
@@ -416,7 +420,9 @@ async function loadExistingVersions() {
   ]))
 }
 
-function openBundle(versionId: number) {
+function openBundle(versionId: number | null) {
+  if (versionId === null)
+    return
   router.push(`/app/${encodeURIComponent(id.value)}/bundle/${versionId}`)
 }
 
@@ -522,6 +528,11 @@ function resolutionLabel(event: CompatibilityEventRow): string {
   }
 
   return note.length > 0 ? note : t('compatibility-status-resolved')
+}
+
+function dependencyDiffHref(event: CompatibilityEventRow): string {
+  const path = dependencyDiffPath(id.value, event)
+  return path ? resolveRouterHref(router, path) : '#'
 }
 
 function openDependencyDiff(event: CompatibilityEventRow) {
@@ -705,15 +716,16 @@ watchEffect(async () => {
                     <p class="flex-1 mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                       {{ t('compat-fix-rebuild-detail') }}
                     </p>
-                    <button
-                      type="button"
+                    <a
+                      :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/builds`)"
                       data-test="compatibility-rebuild-cta"
                       class="self-start mt-4 text-white d-btn d-btn-primary d-btn-sm"
-                      @click="openBuilder"
+                      @click="handleNavigationClick($event, openBuilder, trackOpenBuilder)"
+                      @auxclick="handleNavigationAuxClick($event, trackOpenBuilder)"
                     >
                       {{ t('compat-fix-rebuild-cta') }}
                       <IconArrowRight class="w-4 h-4" />
-                    </button>
+                    </a>
                   </div>
                   <div class="flex flex-col p-4 border rounded-lg border-slate-200 dark:border-slate-700">
                     <h4 class="text-sm font-semibold text-slate-900 dark:text-white">
@@ -733,14 +745,14 @@ watchEffect(async () => {
                         {{ t('compat-fix-rollback-cta') }}
                         <IconArrowRight class="w-4 h-4" />
                       </button>
-                      <button
-                        type="button"
+                      <a
+                        :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/channels`)"
                         class="d-btn d-btn-outline d-btn-sm"
-                        @click="router.push(`/app/${encodeURIComponent(id)}/channels`)"
+                        @click="handleNavigationClick($event, () => router.push(`/app/${encodeURIComponent(id)}/channels`))"
                       >
                         {{ t('compat-fix-manage-channels') }}
                         <IconArrowRight class="w-4 h-4" />
-                      </button>
+                      </a>
                     </div>
                   </div>
                 </div>
@@ -858,39 +870,39 @@ watchEffect(async () => {
                       </div>
                     </td>
                     <td class="px-4 py-3 text-slate-700 dark:text-slate-200">
-                      <button
+                      <a
                         v-if="group.representative.channel_id !== null && existingChannelIds.has(group.representative.channel_id)"
-                        type="button"
+                        :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/channel/${group.representative.channel_id}`)"
                         class="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
                         data-test="compatibility-channel-link"
-                        @click="openChannel(group.representative)"
+                        @click="handleNavigationClick($event, () => openChannel(group.representative))"
                       >
                         {{ group.representative.channel_name }}
-                      </button>
+                      </a>
                       <span v-else>{{ group.representative.channel_name }}</span>
                     </td>
                     <td class="px-4 py-3 font-mono text-xs text-slate-700 dark:text-slate-200">
                       <div class="inline-flex flex-wrap items-center max-w-56 gap-x-1.5 gap-y-0.5 px-3 py-1 rounded-2xl bg-slate-100 wrap-anywhere dark:bg-slate-800">
-                        <button
+                        <a
                           v-if="group.representative.previous_version_id !== null && existingVersionIds.has(group.representative.previous_version_id)"
-                          type="button"
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/bundle/${group.representative.previous_version_id}`)"
                           class="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
                           data-test="compatibility-previous-bundle-link"
-                          @click="openBundle(group.representative.previous_version_id)"
+                          @click="handleNavigationClick($event, () => openBundle(group.representative.previous_version_id))"
                         >
                           {{ bundleLabel(group.representative.previous_version_name) }}
-                        </button>
+                        </a>
                         <span v-else>{{ bundleLabel(group.representative.previous_version_name) }}</span>
                         <IconArrowRight aria-hidden="true" class="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                        <button
+                        <a
                           v-if="group.representative.current_version_id !== null && existingVersionIds.has(group.representative.current_version_id)"
-                          type="button"
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(id)}/bundle/${group.representative.current_version_id}`)"
                           class="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
                           data-test="compatibility-current-bundle-link"
-                          @click="openBundle(group.representative.current_version_id)"
+                          @click="handleNavigationClick($event, () => openBundle(group.representative.current_version_id))"
                         >
                           {{ bundleLabel(group.representative.current_version_name) }}
-                        </button>
+                        </a>
                         <span v-else>{{ bundleLabel(group.representative.current_version_name) }}</span>
                       </div>
                     </td>
@@ -947,16 +959,16 @@ watchEffect(async () => {
                     </td>
                     <td class="px-4 py-3 text-right whitespace-nowrap">
                       <div class="flex flex-col items-end gap-1.5">
-                        <button
+                        <a
                           v-if="dependencyDiffPath(id, group.representative)"
-                          type="button"
+                          :href="dependencyDiffHref(group.representative)"
                           data-test="compatibility-diff-link"
                           class="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-blue-600 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-900/30"
-                          @click="openDependencyDiff(group.representative)"
+                          @click="handleNavigationClick($event, () => openDependencyDiff(group.representative))"
                         >
                           <IconExternalLink class="w-3.5 h-3.5" />
                           {{ t('compatibility-view-dependency-diff') }}
-                        </button>
+                        </a>
                         <button
                           v-if="isProblem(group)"
                           type="button"

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import type { Client, Pool } from 'pg'
+import type { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { BEGIN_WRITE_TRANSACTION_SQL, getPgAccessMode, readOnlyStartupOptions, setPgAccessMode } from '../supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'
 

@@ -1,12 +1,6 @@
 import type { Context } from 'hono'
-import type { StorageListEntry } from './bundle_storage.ts'
-import { listStorageObjects, removeStorageObjects, serviceHeaders, storageObjectUrl } from './bundle_storage.ts'
-import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { DELETE_OBJECTS_MAX_KEYS, initS3, s3 } from './s3.ts'
 import { getEnv } from './utils.ts'
-
-// Supabase Storage bucket that CLI releases before 8.90.1 still upload icons to.
-const LEGACY_IMAGE_BUCKET = 'images'
 
 // Avatars, org logos and app icons live in R2 under this prefix of the main
 // bucket. The object path after the prefix is the value stored in
@@ -41,15 +35,13 @@ function expectedAttachmentBucketName(envName: string): string | null {
     return 'capgo'
   if (envName.endsWith('-preprod'))
     return 'capgo-preprod'
-  if (envName.endsWith('-alpha'))
-    return 'capgo-alpha'
   if (envName.endsWith('-local'))
     return 'capgo-local'
   return null
 }
 
 // On Cloudflare Workers, ATTACHMENT_BUCKET is bound per worker environment
-// (`capgo` / `capgo-preprod` / `capgo-alpha` / `capgo-local` in api/cloudflare.config.ts).
+// (`capgo` / `capgo-preprod` / `capgo-local` in api/cloudflare.config.ts).
 // Only use direct R2 list/delete when ATTACHMENT_BUCKET is bound and does not disagree
 // with the configured S3_BUCKET used by uploadImage/listImageFolder; otherwise fall back
 // to batched S3 DeleteObjects so non-prod environments with mismatched S3_BUCKET stay safe.
@@ -299,74 +291,4 @@ export async function verifyImageToken(c: Context, token: string): Promise<strin
   if (!signature || !key)
     return null
   return await crypto.subtle.verify('HMAC', key, signature, imageTokenPayload(userId, expiresAt)) ? userId : null
-}
-
-/** Last-modified time of an image object, or null when it does not exist. */
-export async function getImageLastModified(c: Context, path: string): Promise<Date | null> {
-  try {
-    return (await imageClient(c).statObject(imageObjectKey(path))).lastModified
-  }
-  catch (error) {
-    if (isNotFound(error))
-      return null
-    throw error
-  }
-}
-
-/**
- * CLI releases before 8.90.1 still upload icons straight to the Supabase
- * Storage `images` bucket. When a row is written with such a path, move that
- * legacy object into R2 and drop the Supabase copy, so every read, sign and
- * delete keeps going through R2 only. Returns whether a legacy object was moved.
- *
- * Only a Supabase copy newer than the R2 object is moved (`app set --icon`
- * re-uploads the same path). An older one is a leftover of the one-off
- * migration and is dropped, so it never overwrites a newer R2 upload.
- */
-export async function importLegacySupabaseImage(c: Context, path: string): Promise<boolean> {
-  const requestId = c.get('requestId')
-  const slash = path.lastIndexOf('/')
-  const folder = path.slice(0, slash)
-  const name = path.slice(slash + 1)
-  let entries: StorageListEntry[]
-  try {
-    entries = await listStorageObjects(c, LEGACY_IMAGE_BUCKET, folder, { search: name, limit: 100 })
-  }
-  catch (error) {
-    cloudlogErr({ requestId, message: 'Cannot look up legacy Supabase image', path, error: serializeError(error) })
-    return false
-  }
-  const legacy = entries.find(entry => entry.id !== null && entry.name === name)
-  if (!legacy)
-    return false
-
-  const legacyModifiedAt = Date.parse(legacy.updated_at ?? legacy.created_at ?? '')
-  const r2ModifiedAt = await getImageLastModified(c, path)
-  const legacyIsNewer = !r2ModifiedAt || (Number.isFinite(legacyModifiedAt) && legacyModifiedAt > r2ModifiedAt.getTime())
-
-  if (legacyIsNewer) {
-    let response: Response
-    try {
-      response = await fetch(storageObjectUrl(c, path, true, LEGACY_IMAGE_BUCKET), { headers: serviceHeaders(c) })
-      if (!response.ok) {
-        await response.body?.cancel()
-        throw new Error(`Storage GET returned ${response.status}`)
-      }
-    }
-    catch (error) {
-      cloudlogErr({ requestId, message: 'Cannot download legacy Supabase image', path, error: serializeError(error) })
-      return false
-    }
-    const contentType = response.headers.get('content-type') || undefined
-    await uploadImage(c, path, new Uint8Array(await response.arrayBuffer()), { contentType, upsert: true })
-  }
-
-  try {
-    await removeStorageObjects(c, LEGACY_IMAGE_BUCKET, [path])
-  }
-  catch (error) {
-    cloudlogErr({ requestId, message: 'Could not remove the legacy Supabase image', path, error: serializeError(error) })
-  }
-  cloudlog({ requestId, message: legacyIsNewer ? 'Imported legacy Supabase image into R2' : 'Dropped stale legacy Supabase image older than R2', path })
-  return legacyIsNewer
 }

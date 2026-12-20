@@ -16,13 +16,11 @@ export const PRODUCTION_CONSOLE_WEB_ORIGINS = [
 ] as const
 
 export const PREPROD_CONSOLE_WEB_ORIGIN = 'https://console.preprod.capgo.app' as const
-export const DEVELOPMENT_CONSOLE_WEB_ORIGIN = 'https://console.development.capgo.app' as const
 
 /** All Capgo-hosted console origins (reference only; use environment-scoped defaults at runtime). */
 export const DEFAULT_CONSOLE_WEB_ORIGINS = [
   ...PRODUCTION_CONSOLE_WEB_ORIGINS,
   PREPROD_CONSOLE_WEB_ORIGIN,
-  DEVELOPMENT_CONSOLE_WEB_ORIGIN,
 ] as const
 
 function defaultConsoleOriginsForWebapp(rawWebappUrl: string): readonly string[] {
@@ -37,8 +35,6 @@ function defaultConsoleOriginsForWebapp(rawWebappUrl: string): readonly string[]
       return ['https://console.capgo.com.cn']
     if (host === 'console.preprod.capgo.app')
       return [PREPROD_CONSOLE_WEB_ORIGIN]
-    if (host === 'console.development.capgo.app')
-      return [DEVELOPMENT_CONSOLE_WEB_ORIGIN]
   }
   catch {
     return PRODUCTION_CONSOLE_WEB_ORIGINS

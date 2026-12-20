@@ -1,12 +1,19 @@
 import type { Context } from 'hono'
 import type { BillingAccount } from './stripe.ts'
 import type { Database } from './supabase.types.ts'
+import {
+  getOrgWithCreatorCountry,
+  insertStripeInfo,
+  linkOrgCustomerCas,
+} from './billing_queries.generated.ts'
 import { resolveNewOrgTrialEnd } from './direct_offer.ts'
+import { findOrgBillingRow } from './billing_rows.ts'
 import { gotrueAdmin } from './gotrue_admin.ts'
 import type { PgQueryClient } from './pg.ts'
 import { cloudlog, cloudlogErr } from './logging.ts'
-import { queryJson, servicePrincipal, withRlsContext } from './pg_rls.ts'
+import { servicePrincipal, withRlsContext } from './pg_rls.ts'
 import { createCustomer, getPlanProductId, normalizeBillingAccount, planProductIdOrFilter } from './stripe.ts'
+import { deleteStripeInfoByCustomerId } from './shared_queries/billing.generated.ts'
 import { queryPlanByProductId } from './stripe_billing.ts'
 import { getDefaultPlan, getStripeCustomer } from './supabase.ts'
 
@@ -52,11 +59,20 @@ function isUniqueViolation(error: { code?: string, message?: string } | null | u
   return error.code === '23505' || Boolean(error.message?.toLowerCase().includes('duplicate'))
 }
 
+function toOrgWithCreatorCountry(row: getOrgWithCreatorCountry.Row): OrgWithCreatorCountry {
+  return {
+    ...row,
+    auto_top_up_threshold: Number(row.auto_top_up_threshold),
+    auto_top_up_monthly_limit: Number(row.auto_top_up_monthly_limit),
+  } as unknown as OrgWithCreatorCountry
+}
+
 async function requireOrg(c: Context, orgId: string) {
   let data: OrgWithCreatorCountry | null = null
   let errorMessage: string | undefined
   try {
-    data = (await adminQuery(c, client => queryJson<OrgWithCreatorCountry>(client, 'SELECT o.*, u.country AS creator_country FROM public.orgs o LEFT JOIN public.users u ON u.id = o.created_by WHERE o.id = $1', [orgId])))[0] ?? null
+    const row = await adminQuery(c, client => getOrgWithCreatorCountry.run(client, { orgId }))
+    data = row ? toOrgWithCreatorCountry(row) : null
   }
   catch (error) {
     errorMessage = error instanceof Error ? error.message : String(error)
@@ -76,11 +92,12 @@ async function requireOrg(c: Context, orgId: string) {
 // Compare-and-set on the customer_id we read, so a concurrent link wins cleanly.
 async function linkOrgCustomer(c: Context, orgId: string, observedCustomerId: string | null, customerId: string): Promise<{ data: { customer_id: string | null } | null, error: unknown }> {
   try {
-    const result = await adminQuery(c, client => client.query<{ customer_id: string | null }>(
-      'UPDATE public.orgs SET customer_id = $2 WHERE id = $1 AND customer_id IS NOT DISTINCT FROM $3 RETURNING customer_id',
-      [orgId, customerId, observedCustomerId],
-    ))
-    return { data: result.rows[0] ?? null, error: null }
+    const row = await adminQuery(c, client => linkOrgCustomerCas.run(client, {
+      orgId,
+      customerId,
+      observedCustomerId: observedCustomerId ?? null,
+    }))
+    return { data: row, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -89,7 +106,7 @@ async function linkOrgCustomer(c: Context, orgId: string, observedCustomerId: st
 
 async function deleteStripeInfo(c: Context, customerId: string) {
   try {
-    await adminQuery(c, client => client.query('DELETE FROM public.stripe_info WHERE customer_id = $1', [customerId]))
+    await adminQuery(c, client => deleteStripeInfoByCustomerId.run(client, { customerId }))
     return null
   }
   catch (error) {
@@ -202,10 +219,12 @@ export async function createStripeCustomer(c: Context, org: Pick<OrgRow, 'id'>) 
 
   let createInfoError: { code?: string, message?: string } | null = null
   try {
-    await adminQuery(c, client => client.query(
-      'INSERT INTO public.stripe_info (product_id, customer_id, trial_at, billing_account) VALUES ($1, $2, $3, $4)',
-      [selectedPlan.stripe_id, customer.id, trial_at.toISOString(), billingAccount],
-    ))
+    await adminQuery(c, client => insertStripeInfo.run(client, {
+      productId: selectedPlan.stripe_id,
+      customerId: customer.id,
+      trialAt: trial_at.toISOString(),
+      billingAccount,
+    }))
   }
   catch (error) {
     createInfoError = error as { code?: string, message?: string }
@@ -261,8 +280,8 @@ async function finalizePendingStripeCustomerInternal(
 
   const trialPlanName = await createStripeCustomer(c, org)
 
-  const updatedOrg = await adminQuery(c, client => client.query<{ customer_id: string | null }>('SELECT customer_id FROM public.orgs WHERE id = $1', [org.id]))
-    .then(result => result.rows[0] ?? null, () => null)
+  const updatedOrg = await adminQuery(c, client => findOrgBillingRow(client, org.id))
+    .catch(() => null)
 
   const linkedCustomerId = updatedOrg?.customer_id ?? null
   if (!isProvisionedStripeCustomerId(linkedCustomerId) && !isLocalStripeCustomerId(linkedCustomerId)) {

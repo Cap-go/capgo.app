@@ -9,12 +9,13 @@
  *
  * Env:
  *   BASE_URL     frontend URL (default http://localhost:5173)
- *   DB_URL       local Postgres, set by `supabase:with-env`; seeding is skipped without it
+ *   DB_URL       local Postgres, set by `db:with-env`; seeding is skipped without it
  *   WEBSITE_DIR  website repo root; webp files are written to apps/web/public/landing-demos
  *   OUT_DIR      raw png + webp output (default .context/marketing-screenshots)
  *
  * Seeds fake demo data into the LOCAL stack only and refuses any non-local database.
  */
+import { runSqlScript } from '../run-sql-script.ts'
 import type { Browser, BrowserContext, Page } from '@playwright/test'
 import type { Shot } from './shots'
 import type { VideoFlow } from './videos'
@@ -24,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import process from 'node:process'
 import { chromium } from '@playwright/test'
-import { Client } from 'pg'
+import { Client } from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { installMocks, maskIdentities } from './mocks'
 import { shots } from './shots'
 import { CURSOR_SCRIPT, videoFlows } from './videos'
@@ -41,7 +42,7 @@ const selectedByName = (name: string) => filters.length === 0 || filters.some(fi
 const HIDE_CHROME_CSS = `
   #__vue-devtools-container__, [id^="vue-devtools"], vite-error-overlay { display: none !important; }
   *, *::before, *::after { caret-color: transparent !important; }
-  [data-sonner-toaster], [data-test="getting-started-nav"], [data-test="section-intro"] { display: none !important; }
+  [data-sonner-toaster], [data-test="getting-started-nav"], [data-test="section-intro"], [data-test="assistant-root"] { display: none !important; }
 `
 
 async function seed() {
@@ -57,7 +58,7 @@ async function seed() {
   const client = new Client({ connectionString: dbUrl })
   await client.connect()
   try {
-    await client.query(readFileSync(resolve(import.meta.dir, 'seed.sql'), 'utf8'))
+    await runSqlScript(client, readFileSync(resolve(import.meta.dir, 'seed.sql'), 'utf8'))
     console.log('Seeded demo data.')
   }
   finally {

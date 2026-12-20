@@ -5,9 +5,11 @@ import { simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import type { PgClient } from '../../utils/pg.ts'
 import { closeClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { getEnv } from '../../utils/utils.ts'
+import { markBuildRequestCancelled as markBuildRequestCancelledQuery } from '../queries.generated.ts'
+import { buildRequestsByJobAndApp } from './build_request_lookups.ts'
 
 const BUILDER_CANCEL_TIMEOUT_MS = 30_000
 
@@ -74,12 +76,12 @@ async function markBuildRequestCancelled(c: Context, jobId: string, appId: strin
   let pg: PgClient | null = null
   try {
     pg = await getPgClient(c)
-    await pg.query(
-      `UPDATE public.build_requests
-      SET status = 'cancelled', updated_at = $3
-      WHERE builder_job_id = $1 AND app_id = $2 AND NOT (status = ANY($4::text[]))`,
-      [jobId, appId, new Date().toISOString(), [...TERMINAL_BUILD_STATUSES]],
-    )
+    await markBuildRequestCancelledQuery.run(pg, {
+      jobId,
+      appId,
+      updatedAt: new Date().toISOString(),
+      terminalStatuses: [...TERMINAL_BUILD_STATUSES],
+    })
   }
   catch (updateError) {
     cloudlogErr({
@@ -120,11 +122,7 @@ export async function cancelBuild(
   const principal = apikeyPrincipal(c, apikey.key)
   let buildRequest: { app_id: string } | null
   try {
-    const rows = await withRlsContext(c, principal, client => queryJson<{ app_id: string }>(
-      client,
-      'SELECT app_id FROM public.build_requests WHERE builder_job_id = $1 AND app_id = $2 LIMIT 2',
-      [normalizedJobId, normalizedAppId],
-    ))
+    const rows = await withRlsContext(c, principal, client => buildRequestsByJobAndApp(normalizedJobId, normalizedAppId).run(client))
     // maybeSingle(): more than one row was an error under PostgREST
     if (rows.length > 1)
       throw new Error('JSON object requested, multiple (or no) rows returned')

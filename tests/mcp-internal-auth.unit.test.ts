@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMcpApp, MAX_BATCH_CONCURRENCY, mapWithConcurrency } from '../supabase/functions/_backend/mcp/index.ts'
 import { middlewareAuth, middlewareKey } from '../supabase/functions/_backend/utils/hono_middleware.ts'
 import { markInternalRequestVerified } from '../supabase/functions/_backend/utils/internal_dispatch_auth.ts'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const KEY = '11111111-2222-4333-8444-555555555555'
 const apikeyRow = { id: 7, user_id: 'user-1', name: 'MCP key', key: KEY, key_hash: null, rbac_id: 'rbac-1', expires_at: null, created_at: null, updated_at: null }
@@ -32,12 +33,10 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
   ...await original<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => ({}),
   closeClient: () => {},
-  getDrizzleClient: () => ({
-    execute: async (query: { queryChunks?: unknown[] }) => {
-      const key = (query.queryChunks ?? []).find(chunk => typeof chunk === 'string') ?? null
-      const row = await mocks.lookup(key)
-      return { rows: row ? [row] : [] }
-    },
+  getPgExecutor: () => mockPgExecutor(async (_sql, values) => {
+    const key = (values ?? []).find(chunk => typeof chunk === 'string') ?? null
+    const row = await mocks.lookup(key)
+    return { rows: row ? [row] : [] }
   }),
 }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async () => {} }))

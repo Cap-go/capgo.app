@@ -17,13 +17,21 @@ import { closeClient, getPgClient, logPgError } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { readStatsVersion } from '../utils/stats.ts'
 import { getRollingStatsPeriod } from '../utils/statsPeriod.ts'
-import { authPrincipal, queryJson, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import {
+  getBundleInstallChannel,
+  getBundleInstallTimings,
+  getBundleInstallTimingsFiltered,
+  getBundleSuccessRates,
+  getBundleSuccessRatesFiltered,
+  listBundleInstallDeployVersions,
+  listDailyVersionForBundleStats,
+} from './queries.generated.ts'
 
 dayjs.extend(utc)
 
 const maxInstallMs = 7_200_000
 const pairingLookbackMs = 2 * 60 * 60 * 1000
-const pairingLookbackHours = pairingLookbackMs / (60 * 60 * 1000)
 const BUNDLE_INSTALL_STATS_CACHE_TTL_SECONDS = 300
 const BUNDLE_INSTALL_STATS_CACHE_PATH = '/.bundle-install-stats'
 const supportedPeriodDays = [1, 3, 7, 30] as const
@@ -34,18 +42,6 @@ const installStartActions = ['download_0', 'download_zip_start', 'download_manif
 const installTimingActions = [...installEndActions, ...installStartActions] as const
 const installEndActionSet = new Set<string>(installEndActions)
 const installStartActionSet = new Set<string>(installStartActions)
-
-const durationExpression = String.raw`CASE
-  WHEN s.metadata ? 'duration_ms'
-    AND s.metadata ->> 'duration_ms' ~ '^[0-9]+(\.[0-9]+)?$'
-    AND char_length(s.metadata ->> 'duration_ms') <= 15
-    THEN (s.metadata ->> 'duration_ms')::double precision
-  WHEN s.metadata ? 'duration'
-    AND s.metadata ->> 'duration' ~ '^[0-9]+(\.[0-9]+)?$'
-    AND char_length(s.metadata ->> 'duration') <= 15
-    THEN (s.metadata ->> 'duration')::double precision
-  ELSE NULL
-END`
 
 interface BundleInstallStatsRequest {
   app_id: string
@@ -368,91 +364,6 @@ function buildBundleInstallResponse(input: {
   }
 }
 
-function buildSuccessRateQuery(hasVersionFilter: boolean) {
-  const versionClause = hasVersionFilter ? '\n  AND version_name = ANY($4::text[])' : ''
-  return `SELECT
-  version_name,
-  COALESCE(SUM(install), 0)::bigint AS install,
-  COALESCE(SUM(fail), 0)::bigint AS fail
-FROM public.daily_version
-WHERE app_id = $1
-  AND date >= $2::date
-  AND date <= $3::date${versionClause}
-GROUP BY version_name`
-}
-
-function buildInstallTimingQuery(hasVersionFilter: boolean) {
-  const versionClause = hasVersionFilter
-    ? `\n    AND COALESCE(NULLIF(s.version_name, ''), 'unknown') = ANY($6::text[])`
-    : ''
-  return `WITH scoped AS (
-  SELECT
-    s.app_id,
-    s.device_id,
-    COALESCE(NULLIF(s.version_name, ''), 'unknown') AS version_name,
-    s.action,
-    s.created_at,
-    ${durationExpression} AS meta_duration_ms
-  FROM public.stats s
-  WHERE s.app_id = $1
-    AND s.created_at >= ($2::timestamptz - INTERVAL '${pairingLookbackHours} hours')
-    AND s.created_at < $3::timestamptz
-    AND s.action = ANY($4::public.stats_action[])${versionClause}
-),
-installs AS (
-  SELECT *
-  FROM scoped
-  WHERE action = 'set'
-    AND created_at >= $2::timestamptz
-),
-starts AS (
-  SELECT *
-  FROM scoped
-  WHERE action = ANY($5::public.stats_action[])
-),
-install_timings AS (
-  SELECT
-    i.version_name,
-    COALESCE(
-      i.meta_duration_ms,
-      EXTRACT(EPOCH FROM (i.created_at - start_event.created_at)) * 1000
-    ) AS duration_ms
-  FROM installs i
-  LEFT JOIN LATERAL (
-    SELECT s.created_at
-    FROM starts s
-    WHERE s.app_id = i.app_id
-      AND s.device_id = i.device_id
-      AND s.version_name = i.version_name
-      AND s.created_at <= i.created_at
-      AND s.created_at > i.created_at - INTERVAL '${pairingLookbackHours} hours'
-    ORDER BY s.created_at DESC
-    LIMIT 1
-  ) AS start_event ON TRUE
-  WHERE COALESCE(
-    i.meta_duration_ms,
-    EXTRACT(EPOCH FROM (i.created_at - start_event.created_at)) * 1000
-  ) IS NOT NULL
-    AND COALESCE(
-      i.meta_duration_ms,
-      EXTRACT(EPOCH FROM (i.created_at - start_event.created_at)) * 1000
-    ) >= 0
-    AND COALESCE(
-      i.meta_duration_ms,
-      EXTRACT(EPOCH FROM (i.created_at - start_event.created_at)) * 1000
-    ) <= ${maxInstallMs}
-)
-SELECT
-  version_name,
-  count(*)::integer AS samples,
-  percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,
-  percentile_cont(0.70) WITHIN GROUP (ORDER BY duration_ms) AS p70_ms,
-  percentile_cont(0.90) WITHIN GROUP (ORDER BY duration_ms) AS p90_ms,
-  percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms
-FROM install_timings
-GROUP BY version_name`
-}
-
 function filterResponseByVersionName(
   response: BundleInstallStatsResponse,
   versionName?: string,
@@ -489,27 +400,20 @@ async function resolveChannelVersionFilter(
     let data: { app_versions: { name: string } | null }[]
     try {
       // PostgREST capped this read at max_rows (1000).
-      data = await queryJson<{ app_versions: { name: string } | null }>(
-        client,
-        `SELECT (SELECT pg_catalog.json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = dh.version_id) AS app_versions
-        FROM public.deploy_history dh
-        WHERE dh.channel_id = $1 AND dh.app_id = $2
-        LIMIT 1000`,
-        [channelId, appId],
-      )
+      data = await listBundleInstallDeployVersions.run(client, {
+        channelId,
+        appId,
+      })
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'bundle_install_stats deploy_history error', error })
       throw simpleError('fetch_error', 'Failed to fetch channel deployment history')
     }
 
-    const channelData = await queryJsonOne<{ name: string, version: { name: string } | null }>(
-      client,
-      `SELECT ch.name, (SELECT pg_catalog.json_build_object('name', av.name) FROM public.app_versions av WHERE av.id = ch.version) AS version
-      FROM public.channels ch
-      WHERE ch.id = $1 AND ch.app_id = $2`,
-      [channelId, appId],
-    ).catch(() => null)
+    const channelData = await getBundleInstallChannel.run(client, {
+      channelId,
+      appId,
+    }).catch(() => null)
     return { data, channelData }
   })
 
@@ -585,28 +489,40 @@ async function readBundleInstallStatsSB(
   try {
     const versionNames = versionFilter ? [...versionFilter] : undefined
     const hasVersionFilter = Boolean(versionNames?.length)
-    const timingParams: unknown[] = [
-      appId,
-      start.toISOString(),
-      endExclusive.toISOString(),
-      [...installTimingActions],
-      [...installStartActions],
-    ]
-    if (hasVersionFilter)
-      timingParams.push(versionNames)
+    const startDate = start.format('YYYY-MM-DD')
+    const endDate = endInclusive.format('YYYY-MM-DD')
 
     const [successRows, timingResult] = await Promise.all([
       readsSuccessFromVersionUsage(days, channel)
         ? readRollingSuccessRows(c, appId, start, endExclusive, versionFilter, channel)
-        : db.query<BundleSuccessRow>(
-            buildSuccessRateQuery(hasVersionFilter),
-            hasVersionFilter ? [appId, start.format('YYYY-MM-DD'), endInclusive.format('YYYY-MM-DD'), versionNames] : [appId, start.format('YYYY-MM-DD'), endInclusive.format('YYYY-MM-DD')],
-          ).then(result => result.rows),
-      db.query<BundleTimingRow>(buildInstallTimingQuery(hasVersionFilter), timingParams),
+        : (hasVersionFilter
+            ? getBundleSuccessRatesFiltered.run(db, { appId, startDate, endDate, versionNames: versionNames! })
+            : getBundleSuccessRates.run(db, { appId, startDate, endDate })
+          ).then(rows => rows.map(row => ({
+            version_name: row.version_name,
+            install: Number(row.install),
+            fail: Number(row.fail),
+          }))),
+      hasVersionFilter
+        ? getBundleInstallTimingsFiltered.run(db, {
+            appId,
+            startAt: start.toISOString(),
+            endExclusive: endExclusive.toISOString(),
+            timingActions: [...installTimingActions],
+            startActions: [...installStartActions],
+            versionNames: versionNames!,
+          })
+        : getBundleInstallTimings.run(db, {
+            appId,
+            startAt: start.toISOString(),
+            endExclusive: endExclusive.toISOString(),
+            timingActions: [...installTimingActions],
+            startActions: [...installStartActions],
+          }),
     ])
 
     const timingRows = new Map<string, BundleTimingRow>()
-    for (const row of timingResult.rows)
+    for (const row of timingResult)
       timingRows.set(row.version_name, row)
 
     return buildBundleInstallResponse({
@@ -676,14 +592,17 @@ async function readBundleInstallStatsCF(
     let dailyRows: { version_name: string | null, install: number | null, fail: number | null }[]
     try {
       // PostgREST capped this read at max_rows (1000).
-      dailyRows = await withRlsContext(c, authPrincipal(c, auth), client => queryJson<{ version_name: string | null, install: number | null, fail: number | null }>(
-        client,
-        `SELECT version_name, install, fail FROM public.daily_version
-        WHERE app_id = $1 AND date >= $2 AND date <= $3
-          AND ($4::text[] IS NULL OR version_name = ANY($4::text[]))
-        LIMIT 1000`,
-        [appId, startDate, endDate, versionNames?.length ? versionNames : null],
-      ))
+      const rows = await withRlsContext(c, authPrincipal(c, auth), client => listDailyVersionForBundleStats.run(client, {
+        appId,
+        startDate,
+        endDate,
+        versionNames: versionNames?.length ? versionNames : null,
+      }))
+      dailyRows = rows.map(row => ({
+        version_name: row.version_name,
+        install: row.install === null ? null : Number(row.install),
+        fail: row.fail === null ? null : Number(row.fail),
+      }))
     }
     catch (error) {
       cloudlog({ requestId: c.get('requestId'), message: 'bundle_install_stats daily_version error', error })

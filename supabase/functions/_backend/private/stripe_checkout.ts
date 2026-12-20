@@ -8,8 +8,11 @@ import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { createBankTransferSubscription, createCheckout, EXTRA_MAU_UNIT, isStripeProductId, MAX_EXTRA_MAU } from '../utils/stripe.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { authPrincipal, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
+import { limit, where } from '../utils/reylo_clauses.ts'
+import { plansFull } from '../utils/shared_queries/billing.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 
 interface CheckoutData {
   priceId: string
@@ -55,7 +58,8 @@ async function getExtraMauCheckout(c: Context, planId: string, extraMau: number)
   let plan: { name: string, mau: number } | null = null
   const pg = await getPgClient(c)
   try {
-    plan = await queryJsonOne<{ name: string, mau: number }>(pg, 'SELECT name, mau FROM public.plans WHERE stripe_id = $1', [planId])
+    const [row] = await plansFull.extend(where`${plansFull.$stripe_id} = ${planId}`, limit(1)).run(pg)
+    plan = row ? { name: row.name, mau: Number(row.mau) } : null
   }
   catch {}
   finally {
@@ -93,11 +97,7 @@ app.post('/', middlewareAuth, async (c) => {
   // Authenticated context - RLS will enforce access based on JWT
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
-      client,
-      'SELECT customer_id FROM public.orgs WHERE id = $1',
-      [body.orgId],
-    ))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(body.orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)

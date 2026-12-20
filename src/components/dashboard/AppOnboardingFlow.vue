@@ -75,6 +75,7 @@ import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { useBeforeUnloadWarning } from '~/utils/beforeUnloadWarning'
 import { hasDualOnboardingChecklists } from '~/utils/dualOnboardingChecklists'
 import { decodeImageDataUrlToFile } from '~/utils/imageDataUrl'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import {
   hasNewChannelTreatment,
   hasWebNativeDevelopmentEnvironmentTreatment,
@@ -320,6 +321,12 @@ const orgNameInput = ref(profileCompanyName.value)
 const hasEditedOrgName = ref(!!profileCompanyName.value)
 const estimatedUsersIndex = ref<number | null>(null)
 const isStoreImportOpen = ref(false)
+const appNameInput = ref<HTMLInputElement | null>(null)
+const showNameError = ref(false)
+watch(appName, (name) => {
+  if (name.trim())
+    showNameError.value = false
+})
 const appIdInput = ref<HTMLInputElement | null>(null)
 const conflictGuidance = ref<HTMLElement | null>(null)
 const isStoreIconImportOpen = ref(false)
@@ -1886,7 +1893,8 @@ function continueFromAppName() {
   if (isAppDetailsNavigationPending.value)
     return
   if (!appName.value.trim()) {
-    toast.error(t('app-onboarding-toast-name-required'))
+    showNameError.value = true
+    appNameInput.value?.focus()
     return
   }
   if (!props.preOrg && existingApp.value === null) {
@@ -2020,8 +2028,7 @@ async function uploadIcon(appId: string, iconSourceUrl?: string) {
 }
 
 function onAppDetailsEnter() {
-  if (!isAppDetailsNavigationPending.value && appName.value.trim())
-    continueFromAppName()
+  continueFromAppName()
 }
 
 function onStoreUrlEnter() {
@@ -3723,15 +3730,20 @@ defineExpose({
                     <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }} <span class="text-red-500" aria-hidden="true">*</span></label>
                     <input
                       id="app-onboarding-name"
+                      ref="appNameInput"
                       v-model="appName"
+                      :aria-invalid="showNameError"
+                      :aria-describedby="showNameError ? 'app-name-error' : undefined"
                       data-test="app-onboarding-name"
                       required
                       class="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
-                      :placeholder="t('app-onboarding-name-placeholder')"
                       maxlength="100"
                       @input="onAppNameInput"
                       @keydown.enter.prevent="onAppDetailsEnter"
                     >
+                    <p v-if="showNameError" id="app-name-error" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                      {{ t('app-onboarding-toast-name-required') }}
+                    </p>
                   </div>
 
                   <div>
@@ -3788,9 +3800,14 @@ defineExpose({
                         <p class="break-words">
                           {{ t('app-id-conflict-owner', { organization: accessibleApp.organization }) }}
                         </p>
-                        <button type="button" class="d-btn d-btn-primary d-btn-sm" data-test="open-existing-app" @click="router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`)">
+                        <a
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(accessibleApp.appId)}`)"
+                          class="d-btn d-btn-primary d-btn-sm"
+                          data-test="open-existing-app"
+                          @click="handleNavigationClick($event, () => accessibleApp && router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`))"
+                        >
                           {{ t('app-id-conflict-open') }}
-                        </button>
+                        </a>
                         <p v-if="accessibleApp.transfer === 'denied'">
                           {{ t('app-id-conflict-permission') }}
                         </p>
@@ -3998,7 +4015,7 @@ defineExpose({
                       type="button"
                       class="d-btn min-h-12"
                       :class="whiteCardPrimaryButtonClass()"
-                      :disabled="isAppDetailsNavigationPending || (appDetailsStep === 'name' && !appName.trim())"
+                      :disabled="isAppDetailsNavigationPending"
                       data-test="app-onboarding-continue"
                       @click="continueFromCurrentAppDetailsStep"
                     >

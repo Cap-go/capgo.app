@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const {
   backgroundTaskMock,
   cloudlogErrMock,
-  drizzleClientMock,
+  pgDbMock,
   pgClientEndMock,
   pgClientMock,
   notifToOrgMembersMock,
@@ -13,7 +13,7 @@ const {
 } = vi.hoisted(() => ({
   backgroundTaskMock: vi.fn(),
   cloudlogErrMock: vi.fn(),
-  drizzleClientMock: { mocked: true },
+  pgDbMock: { mocked: true },
   notifToOrgMembersMock: vi.fn(),
   notifToOrgMembersOnceWithResultMock: vi.fn(),
   pgClientEndMock: vi.fn().mockResolvedValue(undefined),
@@ -37,7 +37,7 @@ vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () =>
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getDrizzleClient: vi.fn(() => drizzleClientMock),
+  getPgExecutor: vi.fn(() => pgDbMock),
   getPgClient: vi.fn(() => ({ ...pgClientMock, end: pgClientEndMock })),
   closeClient: (_c: unknown, client: { end: () => Promise<void> }) => client.end(),
 }))

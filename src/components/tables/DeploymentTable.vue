@@ -176,6 +176,7 @@ columns.value = [
     mobile: true,
     sortable: false,
     head: true,
+    to: (elem: Element) => (props.appId && elem.version ? `/app/${props.appId}/bundle/${elem.version}` : null),
     onClick: (elem: Element) => openOneVersion(elem),
   },
 ]

@@ -14,7 +14,9 @@ import { getCustomerBilling, isRegionalCurrency } from '../utils/regional_price.
 import { getCheckoutPlanPrice, getPriceCurrencyAmounts, getStripe } from '../utils/stripe.ts'
 import { getBillingAccountForCustomer, getRequestCountry, isStripeConfiguredForAccount } from '../utils/stripe_billing.ts'
 import { isProvisionedStripeCustomerId } from '../utils/stripe_org.ts'
-import { authPrincipal, queryJson, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import { plansFull } from '../utils/shared_queries/billing.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 
 const PLAN_PRICES_CACHE_PATH = '/private/plan_prices'
 const PLAN_PRICES_TTL_SECONDS = 60 * 60
@@ -80,10 +82,7 @@ interface PlanPriceRow {
 // The plan catalog is readable by anyone through RLS; signed-in requests read it as the user.
 async function listPlans(c: Context, authorization: string | null): Promise<PlanPriceRow[]> {
   try {
-    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => queryJson<PlanPriceRow>(
-      client,
-      'SELECT stripe_id, stripe_id_us, price_m_id, price_y_id, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans',
-    ))
+    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => plansFull.run(client))
   }
   catch (error) {
     throw simpleError('plans_not_found', 'Cannot load plans', { error })
@@ -209,11 +208,7 @@ app.get('/', middlewareAuth, async (c) => {
   // RLS: only members of the org can read its billing currency.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
-      client,
-      'SELECT customer_id FROM public.orgs WHERE id = $1',
-      [orgId],
-    ))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)

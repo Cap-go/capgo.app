@@ -1,13 +1,18 @@
 import type { Context } from 'hono'
 import { parseCronExpression } from 'cron-schedule'
-import { and, eq, inArray } from 'drizzle-orm'
+import {
+  getOrgEmailPreferences,
+  listGroupMemberUserIds,
+  listUserEmailsByIds,
+  listUsersEmailAndPreferences,
+} from '../plugin_runtime/notification_queries.generated.ts'
 import { isBentoConfigured, trackBentoEvent } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { mapWithConcurrency } from './concurrency.ts'
 import { cloudlog } from './logging.ts'
 import { buildNotifDeliveryUniqId, claimNotifOrgOnceWithResult, hasNotifOrgClaim, sendNotifOrg, sendNotifOrgOnce } from './notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient, logPgError } from './pg.ts'
-import * as schema from './postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
+import { listOrgScopeRoleBindings } from './queries.generated.ts'
 import { logSkippedSupabaseWrite, shouldQueuePluginNotifications, shouldSkipSupabaseNotificationWrites } from './supabase_write_guard.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -157,7 +162,7 @@ interface EligibleOrgMemberEmailsResult {
 
 interface OrgRoleBindingRow {
   principal_id: string | null
-  expires_at: Date | null
+  expires_at: string | null
 }
 
 function isActiveOrgRoleBinding(binding: OrgRoleBindingRow, now: Date): boolean {
@@ -168,29 +173,18 @@ function isActiveOrgRoleBinding(binding: OrgRoleBindingRow, now: Date): boolean 
 async function fetchOrgScopeRoleBindings(
   c: Context,
   orgId: string,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   adminRoleNames: string[],
   principalType: 'user' | 'group',
   errorMessage: string,
 ): Promise<{ bindings: OrgRoleBindingRow[], failed: boolean }> {
   try {
-    const scopeFilters = [
-      eq(schema.role_bindings.org_id, orgId),
-      eq(schema.role_bindings.principal_type, principalType),
-      eq(schema.role_bindings.scope_type, 'org'),
-    ] as const
-    const bindings = await drizzle
-      .select({
-        principal_id: schema.role_bindings.principal_id,
-        expires_at: schema.role_bindings.expires_at,
-      })
-      .from(schema.role_bindings)
-      .innerJoin(schema.roles, eq(schema.role_bindings.role_id, schema.roles.id))
-      .where(
-        adminRoleNames.length > 0
-          ? and(...scopeFilters, inArray(schema.roles.name, adminRoleNames))
-          : and(...scopeFilters),
-      )
+    const bindings = await listOrgScopeRoleBindings.run(pgSession, {
+      orgId,
+      principalType,
+      includeAllRoles: adminRoleNames.length === 0,
+      adminRoleNames,
+    })
 
     return { bindings, failed: false }
   }
@@ -203,7 +197,7 @@ async function fetchOrgScopeRoleBindings(
 async function collectOrgAudienceUserIds(
   c: Context,
   orgId: string,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   adminRoleNames: string[],
   logPrefix: string,
 ): Promise<{ userIds: Set<string>, resolutionFailed: boolean }> {
@@ -214,7 +208,7 @@ async function collectOrgAudienceUserIds(
   const userBindingsResult = await fetchOrgScopeRoleBindings(
     c,
     orgId,
-    drizzle,
+    pgSession,
     adminRoleNames,
     'user',
     `${logPrefix} rbac user error`,
@@ -230,7 +224,7 @@ async function collectOrgAudienceUserIds(
   const groupBindingsResult = await fetchOrgScopeRoleBindings(
     c,
     orgId,
-    drizzle,
+    pgSession,
     adminRoleNames,
     'group',
     `${logPrefix} rbac group error`,
@@ -244,10 +238,7 @@ async function collectOrgAudienceUserIds(
 
   if (groupIds.length > 0) {
     try {
-      const groupMembers = await drizzle
-        .select({ user_id: schema.group_members.user_id })
-        .from(schema.group_members)
-        .where(inArray(schema.group_members.group_id, groupIds))
+      const groupMembers = await listGroupMemberUserIds.run(pgSession, { groupIds })
 
       for (const member of groupMembers) {
         if (member.user_id)
@@ -284,23 +275,15 @@ interface PreparedEligibleEmailTargetsResult {
 }
 
 /**
- * Get org info including management_email and email_preferences using drizzle client
+ * Get org info including management_email and email_preferences using pgSession client
  */
 async function getOrgInfoWithClient(
   c: Context,
   orgId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<{ org: OrgWithPreferences | null, lookupFailed: boolean }> {
   try {
-    const org = await drizzleClient
-      .select({
-        management_email: schema.orgs.management_email,
-        email_preferences: schema.orgs.email_preferences,
-      })
-      .from(schema.orgs)
-      .where(eq(schema.orgs.id, orgId))
-      .limit(1)
-      .then(data => data[0])
+    const org = await getOrgEmailPreferences.run(pgDb, { orgId })
 
     if (!org) {
       cloudlog({ requestId: c.get('requestId'), message: 'getOrgInfo not found', orgId })
@@ -339,7 +322,7 @@ async function getEligibleOrgMemberEmails(
   c: Context,
   orgId: string,
   preferenceKey: EmailPreferenceKey,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
 ): Promise<EligibleOrgMemberEmailsResult> {
   const adminRoleNames = AUDIENCE_ROLE_NAMES[audience]
@@ -348,7 +331,7 @@ async function getEligibleOrgMemberEmails(
     const { userIds, resolutionFailed: audienceResolutionFailed } = await collectOrgAudienceUserIds(
       c,
       orgId,
-      drizzle,
+      pgSession,
       adminRoleNames,
       'getEligibleOrgMemberEmails',
     )
@@ -360,14 +343,7 @@ async function getEligibleOrgMemberEmails(
 
     let users: { id: string, email: string, email_preferences: unknown }[] = []
     try {
-      users = await drizzle
-        .select({
-          id: schema.users.id,
-          email: schema.users.email,
-          email_preferences: schema.users.email_preferences,
-        })
-        .from(schema.users)
-        .where(inArray(schema.users.id, userIdList))
+      users = await listUsersEmailAndPreferences.run(pgSession, { userIds: userIdList })
     }
     catch (error) {
       resolutionFailed = true
@@ -409,17 +385,17 @@ async function getAllEligibleEmails(
   c: Context,
   orgId: string,
   preferenceKey: EmailPreferenceKey,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
 ): Promise<{ adminEmails: string[], managementEmail: string | null, org: OrgWithPreferences | null, resolutionFailed: boolean }> {
   // Get org info
-  const { org, lookupFailed } = await getOrgInfoWithClient(c, orgId, drizzleClient)
+  const { org, lookupFailed } = await getOrgInfoWithClient(c, orgId, pgDb)
   if (!org) {
     return { adminEmails: [], managementEmail: null, org: null, resolutionFailed: lookupFailed }
   }
 
   // Get eligible admin emails
-  const { emails: adminEmails, resolutionFailed } = await getEligibleOrgMemberEmails(c, orgId, preferenceKey, drizzleClient, audience)
+  const { emails: adminEmails, resolutionFailed } = await getEligibleOrgMemberEmails(c, orgId, preferenceKey, pgDb, audience)
 
   // Check if management_email should receive the notification:
   // 1. Must be different from all admin emails
@@ -459,10 +435,10 @@ async function getPreparedEligibleEmailTargets(
   c: Context,
   orgId: string,
   preferenceKey: EmailPreferenceKey,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
 ): Promise<PreparedEligibleEmailTargetsResult> {
-  const { adminEmails, managementEmail, org, resolutionFailed } = await getAllEligibleEmails(c, orgId, preferenceKey, drizzleClient, audience)
+  const { adminEmails, managementEmail, org, resolutionFailed } = await getAllEligibleEmails(c, orgId, preferenceKey, pgDb, audience)
   if (!org)
     return { recipients: null, resolutionFailed }
 
@@ -505,9 +481,9 @@ export async function sendEmailToOrgMembers(
   preferenceKey: EmailPreferenceKey,
   eventData: Record<string, unknown>,
   orgId: string,
-  drizzleClient?: ReturnType<typeof getDrizzleClient>,
+  pgDb?: ReturnType<typeof getPgExecutor>,
 ): Promise<number> {
-  const prepared = await prepareEmailToOrgMembers(c, eventName, preferenceKey, orgId, drizzleClient)
+  const prepared = await prepareEmailToOrgMembers(c, eventName, preferenceKey, orgId, pgDb)
   return prepared?.send(eventData) ?? 0
 }
 
@@ -518,7 +494,7 @@ export async function prepareEmailToOrgMembers(
   eventName: string,
   preferenceKey: EmailPreferenceKey,
   orgId: string,
-  drizzleClient?: ReturnType<typeof getDrizzleClient>,
+  pgDb?: ReturnType<typeof getPgExecutor>,
   options: { requireCompleteRecipients?: boolean } = {},
 ): Promise<{ send: (eventData: Record<string, unknown>) => number } | null> {
   // If Bento isn't configured, sending is impossible; skip DB work entirely.
@@ -526,10 +502,10 @@ export async function prepareEmailToOrgMembers(
   if (!isBentoConfigured(c))
     return null
 
-  const ownedPgClient = drizzleClient ? undefined : await getPgClient(c, true)
+  const ownedPgClient = pgDb ? undefined : await getPgClient(c, true)
   let targets: Awaited<ReturnType<typeof getPreparedEligibleEmailTargets>>
   try {
-    const client = drizzleClient ?? getDrizzleClient(ownedPgClient!)
+    const client = pgDb ?? getPgExecutor(ownedPgClient!)
     targets = await getPreparedEligibleEmailTargets(c, orgId, preferenceKey, client)
   }
   finally {
@@ -603,7 +579,7 @@ export async function sendNotifToOrgMembers(
   orgId: string,
   uniqId: string,
   cron: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
 ): Promise<boolean | { sent: false, lastSendAt: string }> {
   if (shouldSkipSupabaseNotificationWrites(c)) {
@@ -616,7 +592,7 @@ export async function sendNotifToOrgMembers(
     return false
 
   // Get all eligible emails (includes org info)
-  const { recipients } = await getPreparedEligibleEmailTargets(c, orgId, preferenceKey, drizzleClient, audience)
+  const { recipients } = await getPreparedEligibleEmailTargets(c, orgId, preferenceKey, pgDb, audience)
   if (!recipients) {
     cloudlog({ requestId: c.get('requestId'), message: 'sendNotifToOrgMembers: org not found', orgId })
     return false
@@ -637,7 +613,7 @@ export async function sendNotifToOrgMembers(
   // Use sendNotifOrg to handle the notification table logic (throttling/deduplication)
   // and send to a single eligible recipient first. Other eligible recipients are
   // fanned out afterwards without duplicating the primary address.
-  const orgEmailSent = await sendNotifOrg(c, eventName, eventData, orgId, uniqId, cron, primaryEmail, drizzleClient)
+  const orgEmailSent = await sendNotifOrg(c, eventName, eventData, orgId, uniqId, cron, primaryEmail, pgDb)
 
   // Handle the "not sendable" case - propagate lastSendAt for caching
   if (typeof orgEmailSent === 'object' && orgEmailSent.sent === false && orgEmailSent.lastSendAt) {
@@ -694,10 +670,10 @@ export async function sendNotifToOrgMembersOnce(
   eventData: Record<string, unknown>,
   orgId: string,
   uniqId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
 ): Promise<boolean> {
-  return await sendNotifToOrgMembersOnceWithResult(c, eventName, preferenceKey, eventData, orgId, uniqId, drizzleClient, audience) === 'sent'
+  return await sendNotifToOrgMembersOnceWithResult(c, eventName, preferenceKey, eventData, orgId, uniqId, pgDb, audience) === 'sent'
 }
 
 export async function sendNotifToOrgMembersOnceWithResult(
@@ -707,7 +683,7 @@ export async function sendNotifToOrgMembersOnceWithResult(
   eventData: Record<string, unknown>,
   orgId: string,
   uniqId: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
   options: OrgMembersOnceOptions = {},
 ): Promise<OrgMembersOnceResult> {
@@ -721,7 +697,7 @@ export async function sendNotifToOrgMembersOnceWithResult(
     return 'failed'
 
   const pgClient = await getPgClient(c)
-  const writeClient = getDrizzleClient(pgClient)
+  const writeClient = getPgExecutor(pgClient)
 
   try {
     const alreadySentForOrg = await hasNotifOrgClaim(c, writeClient, eventName, orgId, uniqId)
@@ -815,7 +791,7 @@ export async function sendNotifToOrgMembersOnceWithResult(
         if (recipient.wasAlreadyClaimedBeforeRun)
           return { ...recipient, sent: false, cleanupFailed: false }
 
-        const sendResult = await sendNotifOrgOnce(c, eventName, eventData, orgId, recipient.recipientUniqId, recipient.email, drizzleClient, writeClient, { recordDelivery })
+        const sendResult = await sendNotifOrgOnce(c, eventName, eventData, orgId, recipient.recipientUniqId, recipient.email, pgDb, writeClient, { recordDelivery })
         return { ...recipient, ...sendResult }
       },
     )
@@ -916,7 +892,7 @@ export async function sendNotifToOrgMembersCached(
   orgId: string,
   uniqId: string,
   cron: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
 ): Promise<boolean> {
   if (shouldQueuePluginNotifications(c)) {
@@ -941,7 +917,7 @@ export async function sendNotifToOrgMembersCached(
   }
 
   // Cache miss, call the actual function
-  const result = await sendNotifToOrgMembers(c, eventName, preferenceKey, eventData, orgId, uniqId, cron, drizzleClient, audience)
+  const result = await sendNotifToOrgMembers(c, eventName, preferenceKey, eventData, orgId, uniqId, cron, pgDb, audience)
 
   // Handle the "not sendable" case with lastSendAt for proper TTL calculation.
   // Cap negative cache TTL at 1 hour so rollback races cannot suppress reminders for a full cron window.
@@ -965,7 +941,7 @@ export async function sendNotifToOrgMembersCached(
 export async function getOrgAdminMemberEmailsForTags(
   c: Context,
   orgId: string,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   audience: NotificationAudience = 'admins',
 ): Promise<EligibleOrgMemberEmailsResult> {
   const adminRoleNames = AUDIENCE_ROLE_NAMES[audience]
@@ -974,7 +950,7 @@ export async function getOrgAdminMemberEmailsForTags(
     const { userIds, resolutionFailed: audienceResolutionFailed } = await collectOrgAudienceUserIds(
       c,
       orgId,
-      drizzle,
+      pgSession,
       adminRoleNames,
       'getOrgAdminMemberEmailsForTags',
     )
@@ -985,10 +961,7 @@ export async function getOrgAdminMemberEmailsForTags(
       return { emails: [], resolutionFailed }
 
     try {
-      const users = await drizzle
-        .select({ email: schema.users.email })
-        .from(schema.users)
-        .where(inArray(schema.users.id, userIdList))
+      const users = await listUserEmailsByIds.run(pgSession, { userIds: userIdList })
 
       return { emails: normalizeUniqueEmails(users), resolutionFailed }
     }

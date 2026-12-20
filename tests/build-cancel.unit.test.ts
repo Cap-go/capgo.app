@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { checkPermissionMock, rlsQueryMock, adminQueryMock, withRlsContextMock } = vi.hoisted(() => ({
   checkPermissionMock: vi.fn(),
@@ -15,12 +16,12 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
   const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
-    withRlsContext: withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: rlsQueryMock })),
+    withRlsContext: withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(rlsQueryMock))),
   }
 })
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: adminQueryMock })),
+  getPgClient: vi.fn(async () => mockPgClient(adminQueryMock)),
   closeClient: vi.fn(),
 }))
 
@@ -43,8 +44,8 @@ function context() {
   }
 }
 
-function lookupReturns(rows: unknown[]) {
-  rlsQueryMock.mockResolvedValue({ rows: rows.map(row => ({ row })) })
+function lookupReturns(rows: Record<string, unknown>[]) {
+  rlsQueryMock.mockResolvedValue({ rows })
 }
 
 describe('cancelBuild', () => {
@@ -73,13 +74,13 @@ describe('cancelBuild', () => {
     // The API-key RLS context has no UPDATE policy on build_requests; it must only be used for the lookup.
     expect(withRlsContextMock).toHaveBeenCalledWith(expect.anything(), { kind: 'apikey', apikey: 'test-key' }, expect.any(Function))
     expect(rlsQueryMock).toHaveBeenCalledTimes(1)
-    expect(rlsQueryMock.mock.calls[0][0]).toMatch(/^WITH q AS \(SELECT app_id FROM public\.build_requests/)
+    expect(rlsQueryMock.mock.calls[0][0]).toMatch(/FROM public\.build_requests/)
     expect(adminQueryMock).toHaveBeenCalledTimes(1)
     const [updateSql, params] = adminQueryMock.mock.calls[0]
     expect(updateSql).toContain('UPDATE public.build_requests')
     expect(updateSql).toContain('SET status = \'cancelled\'')
     expect(updateSql).toContain('NOT (status = ANY($4::text[]))')
-    expect(params.slice(0, 2)).toEqual(['job-1', 'com.test.app'])
+    expect(params.slice(1, 3)).toEqual(['job-1', 'com.test.app'])
     for (const status of ['succeeded', 'failed', 'cancelled'])
       expect(params[3]).toContain(status)
     // 'cancelled' is terminal, so the concurrency reservation no longer counts this row.

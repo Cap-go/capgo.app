@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCompass from '~/icons/compass.svg?component'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
 
 const props = defineProps<{
@@ -11,9 +13,10 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const router = useRouter()
+const onboardingPath = computed(() => getAppGettingStartedPath(props.appId))
 
 function continueOnboarding() {
-  router.push(getAppGettingStartedPath(props.appId))
+  router.push(onboardingPath.value)
 }
 </script>
 
@@ -39,14 +42,14 @@ function continueOnboarding() {
         </p>
       </div>
     </div>
-    <button
-      type="button"
+    <a
+      :href="resolveRouterHref(router, onboardingPath)"
       class="d-btn d-btn-sm relative shrink-0 border-white/25 bg-white text-slate-950 shadow-sm hover:border-white hover:bg-white/90"
-      @click="continueOnboarding"
+      @click="handleNavigationClick($event, continueOnboarding)"
     >
       <span class="hidden sm:inline">{{ t('app-onboarding-continue-setup') }}</span>
       <span class="sm:hidden">{{ t('app-onboarding-continue-short') }}</span>
       <IconArrowRight class="h-4 w-4" />
-    </button>
+    </a>
   </aside>
 </template>

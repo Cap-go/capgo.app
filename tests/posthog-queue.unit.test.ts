@@ -28,7 +28,7 @@ function entry(value: unknown = body, attempts = 1) {
   return { body: value, attempts, ack: vi.fn(), retry: vi.fn(), id: 'queue-id', timestamp: new Date() }
 }
 function batch(messages: ReturnType<typeof entry>[]) {
-  return { queue: 'capgo-posthog-events-alpha', messages, ackAll: vi.fn(), retryAll: vi.fn() } as unknown as MessageBatch<unknown>
+  return { queue: 'capgo-posthog-events-preprod', messages, ackAll: vi.fn(), retryAll: vi.fn() } as unknown as MessageBatch<unknown>
 }
 const env = { POSTHOG_API_KEY: 'runtime-key', POSTHOG_DLQ: { send: sendDlq } }
 

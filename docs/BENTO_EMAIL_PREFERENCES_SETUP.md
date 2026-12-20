@@ -34,6 +34,18 @@ The following tags are automatically synced to Bento when users update their ema
 2. **When user ENABLES a preference**: The corresponding `_disabled` tag is REMOVED from their Bento profile
 3. **Default behavior**: All preferences default to enabled (no disabled tags)
 
+## Empty field values
+
+Bento ignores a field update whose value is an empty string: the old value stays. Capgo never sends `""` to clear a field. It writes `none` instead (`BENTO_EMPTY_FIELD_VALUE` in `supabase/functions/_backend/utils/bento.ts`; `trackBentoEvents` rewrites any blank string field to it). Every flow condition, subject, snippet and template that reads a `visitor.*` field Capgo writes must treat `none` as empty, for example:
+
+```liquid
+{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}{{ app_name | escape }}
+```
+
+Fields Capgo clears this way: `capgo_open_invites` and the pre-org onboarding fields `preorg_app_id`, `preorg_app_name`, `preorg_app_name_followup_at` and `preorg_intent`. A flow that waits on `preorg_app_name_followup_at` must skip a subscriber whose value is `none`.
+
+A user can name their app `none` (or start the name with `none:`). To keep that real name apart from the cleared placeholder, `preorg_app_name` is stored with a `none:` prefix when it is `none` or starts with `none:` (in `supabase/functions/_backend/utils/user_bento_events.ts`). The templates above strip that one prefix, and only when what follows is `none` or starts with `none:`, so a stored `none:none` shows as `none`.
+
 ## Bento Automation Configuration
 
 For each email automation in Bento, you need to add a filter to exclude users with the corresponding disabled tag.
@@ -101,7 +113,7 @@ Capgo sends the initial invitation itself (Cloudflare Email). After a successful
 
 **Entry event**: `org:invite_sent`, with `details.invite_id`, `details.kind` (`new` or `existing`), `details.org_id`, `details.org_name`, `details.org_name_subject`, `details.org_admin_name`, `details.invited_first_name`, `details.invited_last_name`, and `details.invite_link`.
 
-**Open-invites field**: `capgo_open_invites`, a space-separated list of the recipient's invite ids that are still open. The `org:invite_sent` call sets it, and Capgo rewrites it whenever an invitation is accepted, cancelled, rescinded, or removed.
+**Open-invites field**: `capgo_open_invites`, a space-separated list of the recipient's invite ids that are still open. The `org:invite_sent` call sets it, and Capgo rewrites it whenever an invitation is accepted, cancelled, rescinded, or removed. When no invitation is open, Capgo writes `none`: Bento ignores a field update whose value is an empty string, so clearing the field with `""` would leave the last invite id in place and reminders would still fire. The check below already treats `none` as no open invite, because an invite id is never `none`.
 
 The flow (kept as JSON in `Cap-go/bento-unofficial-api`, `bento-json-flows/capgo-invitation-reminders.json`) owns the timing and checks the field before each reminder:
 

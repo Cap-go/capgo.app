@@ -27,6 +27,7 @@ import { useConsole } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 type PageState = 'direct' | 'preparing' | 'empty' | 'ready' | 'success' | 'error'
 
@@ -380,9 +381,13 @@ onBeforeUnmount(() => {
           {{ t('cli-login-direct-title') }}
         </h2>
         <p>{{ t('cli-login-direct-description') }}</p>
-        <button class="d-btn" type="button" @click="router.push('/dashboard')">
+        <a
+          :href="resolveRouterHref(router, '/dashboard')"
+          class="d-btn"
+          @click="handleNavigationClick($event, () => router.push('/dashboard'))"
+        >
           {{ t('dashboard') }}
-        </button>
+        </a>
       </div>
 
       <div v-else-if="state === 'empty'" class="space-y-4">
@@ -390,9 +395,13 @@ onBeforeUnmount(() => {
           {{ t('cli-login-no-eligible') }}
         </p>
         <CliLoginSkippedOrganizations v-if="skippedOrganizations.length" :organizations="skippedOrganizations" />
-        <button class="d-btn" type="button" @click="router.push('/dashboard')">
+        <a
+          :href="resolveRouterHref(router, '/dashboard')"
+          class="d-btn"
+          @click="handleNavigationClick($event, () => router.push('/dashboard'))"
+        >
           {{ t('dashboard') }}
-        </button>
+        </a>
       </div>
 
       <div v-else-if="state === 'ready'" class="space-y-5">
@@ -479,9 +488,13 @@ onBeforeUnmount(() => {
         <h2 class="text-xl font-semibold">
           {{ t('cli-login-success-title') }}
         </h2>
-        <button class="d-btn d-btn-primary" type="button" @click="goToDestination">
+        <a
+          :href="resolveRouterHref(router, destination)"
+          class="d-btn d-btn-primary"
+          @click="handleNavigationClick($event, goToDestination)"
+        >
           {{ t(destination.endsWith('/getting-started') ? 'cli-login-continue-setup' : 'dashboard') }}
-        </button>
+        </a>
       </div>
 
       <div v-else class="space-y-4">
@@ -492,9 +505,13 @@ onBeforeUnmount(() => {
           <button class="d-btn d-btn-primary" type="button" @click="prepare">
             {{ t('retry') }}
           </button>
-          <button class="d-btn" type="button" @click="router.push('/dashboard')">
+          <a
+            :href="resolveRouterHref(router, '/dashboard')"
+            class="d-btn"
+            @click="handleNavigationClick($event, () => router.push('/dashboard'))"
+          >
             {{ t('dashboard') }}
-          </button>
+          </a>
         </div>
       </div>
     </section>

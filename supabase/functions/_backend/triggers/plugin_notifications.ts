@@ -7,7 +7,7 @@ import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '.
 import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { sendNotifOrgWithResult } from '../utils/notifications.ts'
 import { sendNotifToOrgMembersOnceWithResult } from '../utils/org_email_notifications.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { MAX_PLUGIN_NOTIFICATION_BATCH } from '../utils/plugin_notification_queue.ts'
 
 export { MAX_PLUGIN_NOTIFICATION_BATCH }
@@ -65,16 +65,16 @@ function getPluginNotificationItemResult(result: PluginNotificationSendResult): 
   return { status: 'failed' }
 }
 
-async function sendQueuedPluginNotification(c: Context, item: PluginNotificationQueueItem, drizzleClient: ReturnType<typeof getDrizzleClient>): Promise<PluginNotificationSendResult> {
+async function sendQueuedPluginNotification(c: Context, item: PluginNotificationQueueItem, pgDb: ReturnType<typeof getPgExecutor>): Promise<PluginNotificationSendResult> {
   if (item.type === 'org') {
-    const result = await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, drizzleClient)
+    const result = await sendNotifOrgWithResult(c, item.eventName, item.eventData, item.orgId, item.uniqId, item.cron, item.managementEmail, pgDb)
     // The org paid after the notice was queued: nothing to retry, so drop it from the queue.
     if (!result.sent && result.skipped === 'plan_valid')
       return { settled: true, reason: 'plan_valid' }
     return result
   }
 
-  const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, drizzleClient, item.audience)
+  const result = await sendNotifToOrgMembersOnceWithResult(c, item.eventName, item.preferenceKey, item.eventData, item.orgId, item.uniqId, pgDb, item.audience)
   if (result === 'sent')
     return true
   // Terminal outcomes (already claimed, no recipients, org gone) can never be
@@ -87,7 +87,7 @@ async function sendQueuedPluginNotification(c: Context, item: PluginNotification
 
 async function processPluginNotifications(c: Context, items: PluginNotificationQueueItem[]) {
   const pgClient = await getPgClient(c, true)
-  const drizzleClient = getDrizzleClient(pgClient)
+  const pgDb = getPgExecutor(pgClient)
   let processed = 0
   let failed = 0
   let throttled = 0
@@ -98,7 +98,7 @@ async function processPluginNotifications(c: Context, items: PluginNotificationQ
       PLUGIN_NOTIFICATION_DELIVERY_CONCURRENCY,
       async (item): Promise<PluginNotificationItemResult> => {
         try {
-          const result = getPluginNotificationItemResult(await sendQueuedPluginNotification(c, item, drizzleClient))
+          const result = getPluginNotificationItemResult(await sendQueuedPluginNotification(c, item, pgDb))
           if (result.status === 'failed') {
             failed++
             // Expected outcomes (lost claim race, Bento not configured) land here

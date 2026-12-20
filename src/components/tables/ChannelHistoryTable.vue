@@ -38,7 +38,15 @@ const props = defineProps<{
 }>()
 
 const members = ref([] as ExtendedOrganizationMembers)
-const { t } = useI18n()
+const membersById = computed(() => {
+  const index = new Map<string, ExtendedOrganizationMembers[number]>()
+  for (const member of members.value) {
+    if (!index.has(member.uid))
+      index.set(member.uid, member)
+  }
+  return index
+})
+const { t, locale } = useI18n()
 const router = useRouter()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
@@ -156,6 +164,7 @@ const columns = computed<TableColumn[]>(() => {
       mobile: true,
       sortable: false,
       displayFunction: (item: HistoryEntry) => item.description,
+      to: (item: HistoryEntry) => (item.event_type === 'bundle_assigned' && item.bundle?.id ? `/app/${props.appId}/bundle/${item.bundle.id}` : null),
       onClick: (item: HistoryEntry) => {
         if (item.event_type === 'bundle_assigned' && item.bundle?.id)
           openOneVersion(item)
@@ -222,7 +231,17 @@ const historyContext = createHistoryContextLoader({
   },
 })
 
+// Only a page change may reuse the last successful bounded search.
+let searchResults: HistoryEntry[] | undefined
+
+function showSearchPage(entries: HistoryEntry[]) {
+  total.value = entries.length
+  const start = (page.value - 1) * pageSize.value
+  historyEntries.value = entries.slice(start, start + pageSize.value)
+}
+
 async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
+  searchResults = undefined
   const requestId = ++latestHistoryRequestId
   const requestedAppId = props.appId
   const requestedChannelId = props.channelId
@@ -232,7 +251,7 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
   loading.value = true
   try {
     historyEntries.value = []
-    await historyContext.load(options)
+    const contextLoaded = await historyContext.load(options)
     if (requestId !== latestHistoryRequestId || props.appId !== requestedAppId || props.channelId !== requestedChannelId)
       return
 
@@ -273,6 +292,7 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
 
     // Fetch version names
     const versionMap = new Map<number, { id: number, name: string, deleted?: boolean }>()
+    let versionsLoaded = true
     if (versionIds.size > 0) {
       const { data: versionsData } = await capgo
         .from('app_versions')
@@ -282,6 +302,7 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
       if (requestId !== latestHistoryRequestId || props.appId !== requestedAppId || props.channelId !== requestedChannelId)
         return
 
+      versionsLoaded = !!versionsData
       if (versionsData) {
         for (const v of versionsData) {
           versionMap.set(v.id, { id: v.id, name: v.name, deleted: v.deleted || false })
@@ -293,7 +314,7 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
     const entries: HistoryEntry[] = []
 
     for (const audit of (auditData || [])) {
-      const member = members.value.find(m => m.uid === audit.user_id)
+      const member = audit.user_id == null ? undefined : membersById.value.get(audit.user_id)
       const newRecord = audit.new_record as Record<string, unknown> | null
       const oldRecord = audit.old_record as Record<string, unknown> | null
       const changedFields = audit.changed_fields as string[] | null
@@ -384,11 +405,9 @@ async function fetchHistory(options: { refreshCurrentVersion?: boolean } = {}) {
       historyEntries.value = filteredEntries
       return
     }
-    // Search results are paged locally within the window.
-    total.value = filteredEntries.length
-    const startIdx = (requestedPage - 1) * pageSize.value
-    const endIdx = startIdx + pageSize.value
-    historyEntries.value = filteredEntries.slice(startIdx, endIdx)
+    if (versionsLoaded && contextLoaded)
+      searchResults = filteredEntries
+    showSearchPage(filteredEntries)
   }
   catch (error) {
     if (requestId !== latestHistoryRequestId)
@@ -445,14 +464,10 @@ function handleColumnsUpdate(nextColumns: TableColumn[]) {
   if (JSON.stringify(nextSort) === JSON.stringify(sort.value))
     return
   sort.value = nextSort
-  if (page.value !== 1) {
-    page.value = 1
-    return
-  }
-  void fetchHistory()
 }
 
-watch([() => props.channelId, () => props.appId], () => {
+watch([() => props.channelId, () => props.appId, () => organizationStore.currentOrganization?.gid, search, sort, locale], () => {
+  searchResults = undefined
   if (page.value !== 1) {
     page.value = 1
     return
@@ -460,21 +475,17 @@ watch([() => props.channelId, () => props.appId], () => {
   void fetchHistory()
 }, { immediate: true })
 
-watch(search, () => {
-  if (page.value !== 1) {
-    page.value = 1
-    return
-  }
-  void fetchHistory()
-})
-
 watch(page, () => {
-  void fetchHistory()
+  if (searchResults)
+    showSearchPage(searchResults)
+  else
+    void fetchHistory()
 })
 </script>
 
 <template>
   <DataTable
+    :auto-reload="false"
     :is-loading="loading"
     :search="search"
     :search-placeholder="t('search-by-name')"
@@ -486,7 +497,7 @@ watch(page, () => {
     @update:search="search = $event"
     @update:current-page="page = $event"
     @update:columns="handleColumnsUpdate"
-    @reload="fetchHistory({ refreshCurrentVersion: true })"
+    @reset="fetchHistory({ refreshCurrentVersion: true })"
   />
 
   <!-- Details Modal Content -->

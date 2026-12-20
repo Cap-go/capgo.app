@@ -76,7 +76,6 @@ import { app as appEndpoint } from '../../supabase/functions/_backend/public/app
 import { app as build } from '../../supabase/functions/_backend/public/build/index.ts'
 import { app as bundle } from '../../supabase/functions/_backend/public/bundle/index.ts'
 import { app as channel } from '../../supabase/functions/_backend/public/channel/index.ts'
-import { app as check_cpu_usage } from '../../supabase/functions/_backend/public/check_cpu_usage.ts'
 import { app as device } from '../../supabase/functions/_backend/public/device/index.ts'
 import { app as notifications } from '../../supabase/functions/_backend/public/notifications/index.ts'
 import { app as ok } from '../../supabase/functions/_backend/public/ok.ts'
@@ -119,7 +118,6 @@ import { app as on_version_create } from '../../supabase/functions/_backend/trig
 import { app as on_version_delete } from '../../supabase/functions/_backend/triggers/on_version_delete.ts'
 import { app as on_version_update } from '../../supabase/functions/_backend/triggers/on_version_update.ts'
 import { app as pluginNotifications } from '../../supabase/functions/_backend/triggers/plugin_notifications.ts'
-import { app as queue_consumer } from '../../supabase/functions/_backend/triggers/queue_consumer.ts'
 import { app as stripe_event } from '../../supabase/functions/_backend/triggers/stripe_event.ts'
 import { app as stripe_event_us } from '../../supabase/functions/_backend/triggers/stripe_event_us.ts'
 import { app as sync_trial_plan_schedule } from '../../supabase/functions/_backend/triggers/sync_trial_plan_schedule.ts'
@@ -132,6 +130,7 @@ import { flushQueuedPluginNotifications } from '../../supabase/functions/_backen
 import { version } from '../../supabase/functions/_backend/utils/version.ts'
 import { chinaBuildLogsDirectProxy } from './china_build_logs_direct_proxy.ts'
 import { processApiQueueBatch } from './queue.ts'
+import { app as queue_consumer_run } from './queue_consumer_run.ts'
 import { QUEUE_DISPATCHER_NAME } from './queue_dispatcher.ts'
 import { createQueueMessage } from './queue_do.ts'
 import { app as send_email } from './triggers/send_email.ts'
@@ -166,7 +165,6 @@ app.route('/app', appEndpoint)
 app.route('/build', build)
 app.route('/replication', replication)
 app.route('/queue_health', queue_health)
-app.route('/check_cpu_usage', check_cpu_usage)
 app.route('/plugin_regions', pluginRegions)
 app.route('/auth/register', register)
 // Hosted MCP server (POST /mcp) + OAuth discovery/endpoints. Tools replay public API requests
@@ -247,6 +245,7 @@ appPrivate.route('/sso/verify-dns', sso_verify_dns)
 // Triggers
 const functionNameTriggers = 'triggers'
 const appTriggers = createHono(functionNameTriggers, version)
+appTriggers.get('/health', c => c.json(BRES))
 appTriggers.route('/ok', ok)
 appTriggers.route('/cron_email', cron_email)
 appTriggers.route('/cron_clear_versions', cron_clear_versions)
@@ -286,7 +285,8 @@ appTriggers.route('/cron_sync_sub', cron_sync_sub)
 appTriggers.route('/cron_rollout_auto_pause', cron_rollout_auto_pause)
 // The queue dispatcher sends onboarding refresh batches to this Cloudflare route.
 appTriggers.route('/cron_onboarding_refresh_apps', cron_onboarding_refresh_apps)
-appTriggers.route('/queue_consumer', queue_consumer)
+// One awaited batch on a queue's QueueConsumer Durable Object (tests, manual drains).
+appTriggers.route('/queue_consumer', queue_consumer_run)
 // Claimed by the QueueDispatcher Durable Object (replaces pg_net for routed targets).
 appTriggers.route('/http_dispatch', http_dispatch)
 appTriggers.route('/send_email', send_email)

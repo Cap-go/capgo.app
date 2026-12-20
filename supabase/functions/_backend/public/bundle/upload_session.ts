@@ -30,8 +30,21 @@ import type { StoredObjectInfo } from '../../utils/s3.ts'
 import { s3, StorageObjectChangedError } from '../../utils/s3.ts'
 import { bundleStorage, getDirectR2Bucket } from '../../utils/bundle_storage.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
-import { apikeyPrincipal, queryJson, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsRef, appVersionsRef, channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { backgroundTask, isValidAppId, isValidSemver } from '../../utils/utils.ts'
+import {
+  claimOpenUploadSession,
+  claimStaleUploadSession,
+  finalizeUploadSessionVersion,
+  getBundleExistenceByName,
+  getBundleLinkStatus,
+  getUploadSessionVersion,
+  releaseUploadSessionClaim,
+  upsertBundleVersionMeta,
+} from '../app_queries.generated.ts'
 import { post as postChannel } from '../channel/post.ts'
 import { getCurrentBundle } from '../channel/current_bundle.ts'
 import { deleteBundle } from './delete.ts'
@@ -365,18 +378,13 @@ async function channelsAfterChecksumCheck(c: UploadContext, apikey: ApikeyRow, a
 
 async function findUploadTargetChannel(c: UploadContext, appId: string, channel: string): Promise<UploadTargetChannel | null> {
   // Caller-key read, like the CLI: hidden channels behave as missing.
-  let data: Partial<UploadTargetChannel> | null = null
+  let data: channelsRef.Row | null = null
   try {
-    // LIMIT 2 + length check keeps maybeSingle(): (app_id, name) is not unique, and a duplicate
-    // name must stop the upload rather than promote onto an arbitrary one of the channels.
-    const rows = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), client => queryJson<Partial<UploadTargetChannel>>(
-      client,
-      'SELECT id, public, version, rollout_version, rollout_enabled, rollout_percentage_bps FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-      [appId, channel],
-    ))
-    if (rows.length > 1)
-      throw new Error('JSON object requested, multiple (or no) rows returned')
-    data = rows[0] ?? null
+    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), async client => atMostOne(await channelsRef.extend(
+      where`${channelsRef.$app_id} = ${appId}`,
+      where`${channelsRef.$name} = ${channel}`,
+      limit(2),
+    ).run(client)))
   }
   catch (error) {
     throw simpleError('cannot_check_channel', `Cannot check channel ${channel}`, { error })
@@ -384,10 +392,10 @@ async function findUploadTargetChannel(c: UploadContext, appId: string, channel:
   if (!data?.id)
     return null
   return {
-    id: data.id,
+    id: Number(data.id),
     public: data.public ?? false,
-    version: data.version ?? null,
-    rollout_version: data.rollout_version ?? null,
+    version: data.version !== null ? Number(data.version) : null,
+    rollout_version: data.rollout_version !== null ? Number(data.rollout_version) : null,
     rollout_enabled: data.rollout_enabled ?? false,
     rollout_percentage_bps: data.rollout_percentage_bps ?? null,
   }
@@ -507,11 +515,8 @@ async function resolveChannels(c: UploadContext, body: PrepareUploadBody): Promi
   }
   let data: { default_upload_channel: string | null } | null = null
   try {
-    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), client => queryJsonOne<{ default_upload_channel: string | null }>(
-      client,
-      'SELECT default_upload_channel FROM public.apps WHERE app_id = $1',
-      [body.app_id],
-    ))
+    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), async client =>
+      atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${body.app_id}`).run(client)))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'default upload channel lookup failed', app_id: body.app_id, error })
@@ -605,11 +610,9 @@ export async function prepareBundleUpload(c: UploadContext, rawBody: unknown, ap
 
   let existing: { id: number, deleted: boolean } | null = null
   try {
-    existing = await withRlsContext(c, servicePrincipal, client => queryJsonOne<{ id: number, deleted: boolean }>(
-      client,
-      'SELECT id, deleted FROM public.app_versions WHERE app_id = $1 AND name = $2',
-      [body.app_id, body.version],
-    ))
+    const row = await withRlsContext(c, servicePrincipal, client =>
+      getBundleExistenceByName.run(client, { appId: body.app_id, version: body.version }))
+    existing = row ? { id: Number(row.id), deleted: row.deleted } : null
   }
   catch (existingError) {
     throw simpleError('cannot_check_version', 'Cannot check bundle version', { error: existingError })
@@ -832,12 +835,10 @@ async function loadSessionVersion(c: UploadContext, claims: UploadSessionClaims)
   type VersionRow = Pick<Database['public']['Tables']['app_versions']['Row'], 'id' | 'name' | 'app_id' | 'owner_org' | 'storage_provider' | 'deleted' | 'r2_path' | 'session_key' | 'checksum' | 'native_packages' | 'min_update_version' | 'updated_at'>
   let version: VersionRow | null = null
   try {
-    // JSON rows keep updated_at in PostgREST's text form; claimSession matches on it.
-    version = await withRlsContext(c, servicePrincipal, client => queryJsonOne<VersionRow>(
-      client,
-      'SELECT id, name, app_id, owner_org, storage_provider, deleted, r2_path, session_key, checksum, native_packages, min_update_version, updated_at FROM public.app_versions WHERE id = $1',
-      [claims.version_id],
-    ))
+    // Reylo preserves Postgres microsecond precision in updated_at ISO text; claimSession matches on it.
+    const row = await withRlsContext(c, servicePrincipal, client =>
+      getUploadSessionVersion.run(client, { versionId: claims.version_id }))
+    version = row ? { ...row, id: Number(row.id) } as unknown as VersionRow : null
   }
   catch (error) {
     throw quickError(503, 'upstream_unavailable', 'Cannot load the upload session version', { error })
@@ -881,19 +882,9 @@ async function claimSession(c: UploadContext, claims: UploadSessionClaims, versi
   try {
     claimed = await withRlsContext(c, servicePrincipal, async (client) => {
       const result = state === 'open'
-        ? await client.query(
-            `UPDATE public.app_versions SET r2_path = NULL
-            WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path = $2
-            RETURNING id`,
-            [claims.version_id, claims.bundle_path],
-          )
-        : await client.query(
-            `UPDATE public.app_versions SET r2_path = NULL
-            WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL AND updated_at = $2::timestamptz
-            RETURNING id`,
-            [claims.version_id, version.updated_at!],
-          )
-      return result.rows.length === 1
+        ? await claimOpenUploadSession.run(client, { versionId: claims.version_id, bundlePath: claims.bundle_path })
+        : await claimStaleUploadSession.run(client, { versionId: claims.version_id, updatedAt: version.updated_at! })
+      return result !== null
     })
   }
   catch (error) {
@@ -906,11 +897,8 @@ async function claimSession(c: UploadContext, claims: UploadSessionClaims, versi
 /** Give the claim back after a retryable failure so complete (or abort) can run again. */
 async function releaseClaim(c: UploadContext, claims: UploadSessionClaims) {
   try {
-    await withRlsContext(c, servicePrincipal, client => client.query(
-      `UPDATE public.app_versions SET r2_path = $2
-      WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL`,
-      [claims.version_id, claims.bundle_path],
-    ))
+    await withRlsContext(c, servicePrincipal, client =>
+      releaseUploadSessionClaim.run(client, { versionId: claims.version_id, bundlePath: claims.bundle_path }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'bundle upload claim release failed', version_id: claims.version_id, error })
@@ -1241,11 +1229,9 @@ async function linkedVersionOf(c: UploadContext, appId: string, versionId: numbe
     return null
   let data: { id: number, name: string, deleted: boolean } | null = null
   try {
-    data = await withRlsContext(c, servicePrincipal, client => queryJsonOne<{ id: number, name: string, deleted: boolean }>(
-      client,
-      'SELECT id, name, deleted FROM public.app_versions WHERE app_id = $1 AND id = $2',
-      [appId, versionId],
-    ))
+    const row = await withRlsContext(c, servicePrincipal, client =>
+      getBundleLinkStatus.run(client, { appId, versionId }))
+    data = row ? { id: Number(row.id), name: row.name, deleted: row.deleted } : null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'linked version lookup failed', app_id: appId, version_id: versionId, error })
@@ -1460,34 +1446,25 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
     const setChecksum = !version.checksum
     const setMinUpdateVersion = minUpdateVersion !== (version.min_update_version ?? null)
     finalized = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query(
-        `UPDATE public.app_versions SET
-          storage_provider = 'r2',
-          r2_path = $2,
-          checksum = CASE WHEN $3::boolean THEN $4 ELSE checksum END,
-          min_update_version = CASE WHEN $5::boolean THEN $6 ELSE min_update_version END
-        WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL
-        RETURNING id, checksum`,
-        [claims.version_id, claims.bundle_path, setChecksum, setChecksum ? checksum : null, setMinUpdateVersion, setMinUpdateVersion ? minUpdateVersion : null],
-      )
-      if (result.rows.length !== 1)
+      const result = await finalizeUploadSessionVersion.run(client, {
+        versionId: claims.version_id,
+        bundlePath: claims.bundle_path,
+        setChecksum,
+        checksum: setChecksum ? checksum : null,
+        setMinUpdateVersion,
+        minUpdateVersion: setMinUpdateVersion ? minUpdateVersion : null,
+      })
+      if (!result)
         return false
       if (staged.size > 0) {
-        const storedChecksum = (result.rows[0] as { checksum?: string | null }).checksum ?? checksum ?? ''
-        await client.query(
-          `INSERT INTO public.app_versions_meta (id, app_id, owner_org, size, checksum)
-          VALUES ($1, $2, $3, $4, $5)
-          ON CONFLICT (id) DO UPDATE SET
-            app_id = EXCLUDED.app_id,
-            owner_org = EXCLUDED.owner_org,
-            size = CASE
-              WHEN EXCLUDED.size > 0 THEN EXCLUDED.size
-              WHEN public.app_versions_meta.size > 0 THEN public.app_versions_meta.size
-              ELSE EXCLUDED.size
-            END,
-            checksum = COALESCE(NULLIF(EXCLUDED.checksum, ''), public.app_versions_meta.checksum)`,
-          [claims.version_id, claims.app_id, claims.owner_org, staged.size, storedChecksum],
-        )
+        const storedChecksum = result.checksum ?? checksum ?? ''
+        await upsertBundleVersionMeta.run(client, {
+          versionId: claims.version_id,
+          appId: claims.app_id,
+          ownerOrg: claims.owner_org,
+          size: staged.size,
+          checksum: storedChecksum,
+        })
       }
       return true
     })
@@ -1500,7 +1477,7 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
     let still = false
     try {
       still = await withRlsContext(c, servicePrincipal, async client =>
-        (await client.query('SELECT id FROM public.app_versions WHERE id = $1', [claims.version_id])).rows.length === 1)
+        (await appVersionsRef.extend(where`${appVersionsRef.$id} = ${claims.version_id}`).run(client)).length > 0)
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'finalize version recheck failed', version_id: claims.version_id, error })

@@ -1,6 +1,6 @@
 import type { MaybeRefOrGetter, Ref, ShallowRef } from 'vue'
 import { onClickOutside, onKeyStroke } from '@vueuse/core'
-import { nextTick, onMounted, onUnmounted, ref, toValue } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, toValue, watch } from 'vue'
 import { OVERLAY_INSETS_CHANGE, overlayBounds } from '~/utils/overlayBounds'
 
 export interface UseAnchorPlacementOptions {
@@ -110,15 +110,18 @@ export function useAnchorPlacement(options: UseAnchorPlacementOptions) {
   }
 
   onMounted(() => {
-    window.addEventListener('resize', onViewportChange)
-    window.addEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
-    window.addEventListener('scroll', onViewportChange, true)
-  })
-
-  onUnmounted(() => {
-    window.removeEventListener('resize', onViewportChange)
-    window.removeEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
-    window.removeEventListener('scroll', onViewportChange, true)
+    watch(options.active, (active, _, onCleanup) => {
+      if (!active)
+        return
+      window.addEventListener('resize', onViewportChange)
+      window.addEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
+      window.addEventListener('scroll', onViewportChange, true)
+      onCleanup(() => {
+        window.removeEventListener('resize', onViewportChange)
+        window.removeEventListener(OVERLAY_INSETS_CHANGE, onViewportChange)
+        window.removeEventListener('scroll', onViewportChange, true)
+      })
+    }, { immediate: true, flush: 'sync' })
   })
 
   return { style, update }
@@ -174,7 +177,7 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     await nextTick()
     updatePopoverPosition()
     if (focusFirstButton)
-      popoverRef.value?.querySelector<HTMLButtonElement>('button')?.focus()
+      popoverRef.value?.querySelector<HTMLElement>('button:not(:disabled), a[href]')?.focus()
   }
 
   function togglePanel(focusFirstButton = false) {
@@ -193,20 +196,25 @@ export function useAnchorPopover(options: UseAnchorPopoverOptions) {
     }, 150)
   }
 
-  onClickOutside(popoverRef as Ref<HTMLElement | null>, (event) => {
-    const target = event.target as Node | null
-    if (target && triggerRef.value?.contains(target))
+  watch(isOpen, (open, _, onCleanup) => {
+    if (!open)
       return
-    closePanel()
-  })
-
-  onKeyStroke('Escape', (event) => {
-    if (!isOpen.value)
-      return
-    event.preventDefault()
-    closePanel()
-    triggerRef.value?.focus()
-  })
+    const stopOutside = onClickOutside(popoverRef as Ref<HTMLElement | null>, (event) => {
+      const target = event.target as Node | null
+      if (target && triggerRef.value?.contains(target))
+        return
+      closePanel()
+    })
+    const stopEscape = onKeyStroke('Escape', (event) => {
+      event.preventDefault()
+      closePanel()
+      triggerRef.value?.focus()
+    })
+    onCleanup(() => {
+      stopOutside()
+      stopEscape()
+    })
+  }, { flush: 'sync' })
 
   onMounted(() => {
     finePointer.value = window.matchMedia('(hover: hover) and (pointer: fine)').matches

@@ -31,7 +31,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^\.github\/workflows\/build_mobile_ios\.yml$/,
     /^scripts\/(deploy-scope|deploy-state|deployment-state|resolve-deploy-tag|release-scope|native-release)\.ts$/,
     /^scripts\/push-release-migrations\.sh$/,
-    /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^aliproxy\//,
     /^android\//,
     /^assets\//,
@@ -39,8 +38,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^scripts\/snippet\//,
     /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
     /^configs\.json$/,
-    /^deno-env\.d\.ts$/,
-    /^deno\.lock$/,
     /^icons\//,
     /^index\.html$/,
     /^internal\//,
@@ -49,7 +46,6 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^jean\.json$/,
     /^messages\//,
     /^public\//,
-    /^read_replicate\//,
     /^scriptable\//,
     /^scripts\/ensure-native-notification-queues\.ts$/,
     /^scripts\/ensure-r2-inventory-queues\.ts$/,
@@ -202,21 +198,19 @@ export function resolveReleaseScope(component: Component, before: string, after:
 export function resolvePendingReleaseScope(
   component: Component,
   after: string,
-  includePrereleaseTags: boolean,
   run: GitRunner = runGit,
 ): PendingReleaseScope {
-  const describeArgs = includePrereleaseTags
-    ? ['describe', '--tags', '--match', `${component}-*-alpha.*`, '--abbrev=0', after]
-    : [
-        'describe',
-        '--tags',
-        '--match',
-        `${component}-[0-9]*`,
-        '--exclude',
-        `${component}-*-alpha.*`,
-        '--abbrev=0',
-        after,
-      ]
+  // Old prerelease (alpha) tags stay in the repository; the baseline is the last stable tag.
+  const describeArgs = [
+    'describe',
+    '--tags',
+    '--match',
+    `${component}-[0-9]*`,
+    '--exclude',
+    `${component}-*-alpha.*`,
+    '--abbrev=0',
+    after,
+  ]
 
   let base: string | null = null
   try {
@@ -245,13 +239,12 @@ if (import.meta.main) {
   const after = process.argv[4] ?? 'HEAD'
 
   if (componentArg !== 'capgo' && componentArg !== 'cli' && componentArg !== 'notifications') {
-    console.error('Usage: bun scripts/release-scope.ts <capgo|cli|notifications> [--latest-stable|--latest-alpha|before] [after]')
+    console.error('Usage: bun scripts/release-scope.ts <capgo|cli|notifications> [--latest-stable|before] [after]')
     process.exit(1)
   }
 
-  const isLatestMode = modeOrBefore === '--latest-stable' || modeOrBefore === '--latest-alpha'
-  const scope = isLatestMode
-    ? resolvePendingReleaseScope(componentArg, after, modeOrBefore === '--latest-alpha')
+  const scope = modeOrBefore === '--latest-stable'
+    ? resolvePendingReleaseScope(componentArg, after)
     : resolveReleaseScope(componentArg, modeOrBefore, after)
 
   if ('base' in scope)

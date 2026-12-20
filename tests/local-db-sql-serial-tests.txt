@@ -1,8 +1,4 @@
-tests/cron-task-diagnostics.test.ts
-tests/delete-old-deleted-versions.test.ts
 tests/delta-storage-v2.test.ts
-tests/deploy-report-state.test.ts
-tests/is-admin-functions.test.ts
 tests/on-version-update-queue-routing.test.ts
 tests/plugin-kv-state-sync.test.ts
 tests/plugin-state-eu-source.test.ts

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Tab } from '~/components/comp_def'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { onClickOutside, onKeyStroke, useMediaQuery } from '@vueuse/core'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -12,6 +13,7 @@ import IconExternal from '~/icons/external-link.svg?component'
 import IconLogout from '~/icons/log-out.svg?component'
 import IconUser from '~/icons/user-round-cog.svg?component'
 import { useMainStore } from '~/stores/main'
+import { handleMenuLinkSpaceKeydown, handleNavigationClick, isRoutePath, resolveRouterHref } from '~/utils/navigationLink'
 import { allowOnboardingDashboardExploration } from '~/utils/onboardingRedirect'
 
 const props = withDefaults(defineProps<{
@@ -113,6 +115,8 @@ function onMenuKeydown(event: KeyboardEvent) {
     close(true)
     return
   }
+  if (handleMenuLinkSpaceKeydown(event, menu.value))
+    return
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
     return
   const items = Array.from(menu.value?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [])
@@ -140,6 +144,10 @@ async function openAccountSettings() {
 async function openMenuTab(tab: Tab) {
   close()
   await openTab(tab)
+}
+
+function resolveHref(to: NavigationTarget): string {
+  return resolveRouterHref(router, to)
 }
 
 async function logOut() {
@@ -204,39 +212,68 @@ async function logOut() {
         @keydown="onMenuKeydown"
         @focusout="onMenuFocusout"
       >
-        <button
-          type="button"
+        <a
           role="menuitem"
+          :href="resolveHref('/settings/account')"
           data-test="sidebar-account-settings"
           class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
-          @click="openAccountSettings"
+          @click="handleNavigationClick($event, openAccountSettings)"
         >
           <IconUser class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
           {{ t('account-settings') }}
-        </button>
+        </a>
         <template v-for="section in menuSections" :key="section[0]?.group">
           <hr class="my-1.5 h-px border-0 bg-slate-700">
-          <button
-            v-for="tab in section"
-            :key="tab.key"
-            type="button"
-            role="menuitem"
-            :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
-            :aria-label="tab.key === '/changelog' && appVersionLabel ? `${tabLabel(tab)} (${appVersionLabel})` : tabLabel(tab)"
-            class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
-            @click="openMenuTab(tab)"
-          >
-            <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
-            <span class="flex-1 text-left first-letter:uppercase">{{ tabLabel(tab) }}</span>
-            <span
-              v-if="tab.key === '/changelog' && appVersionLabel"
-              data-test="sidebar-account-version"
-              class="shrink-0 font-mono text-xs tabular-nums text-slate-400"
+          <template v-for="tab in section" :key="tab.key">
+            <a
+              v-if="isRoutePath(tab.key)"
+              :href="resolveHref(tab.key)"
+              role="menuitem"
+              :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
+              :aria-label="tab.key === '/changelog' && appVersionLabel ? `${tabLabel(tab)} (${appVersionLabel})` : tabLabel(tab)"
+              class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+              @click="handleNavigationClick($event, () => openMenuTab(tab))"
             >
-              {{ appVersionLabel }}
-            </span>
-            <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
-          </button>
+              <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+              <span class="flex-1 text-left first-letter:uppercase">{{ tabLabel(tab) }}</span>
+              <span
+                v-if="tab.key === '/changelog' && appVersionLabel"
+                data-test="sidebar-account-version"
+                class="shrink-0 font-mono text-xs tabular-nums text-slate-400"
+              >
+                {{ appVersionLabel }}
+              </span>
+              <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+            </a>
+            <a
+              v-else-if="tab.href"
+              :href="tab.href"
+              target="_blank"
+              rel="noopener noreferrer"
+              role="menuitem"
+              :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
+              :aria-label="tabLabel(tab)"
+              class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+              @click="handleNavigationClick($event, () => openMenuTab(tab))"
+            >
+              <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+              <span class="flex-1 text-left first-letter:uppercase">{{ tabLabel(tab) }}</span>
+              <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+            </a>
+            <button
+              v-else
+              type="button"
+              role="menuitem"
+              :data-test="`sidebar-menu-${tab.key.replace(/^[#/]/, '')}`"
+              :aria-label="tabLabel(tab)"
+              class="d-btn d-btn-ghost h-auto min-h-0 w-full justify-start gap-2.5 rounded-lg border-none px-2.5 py-2 text-sm font-normal text-slate-200 shadow-none hover:bg-slate-700 focus:outline-none focus-visible:bg-slate-700"
+              @click="openMenuTab(tab)"
+            >
+              <component :is="tab.icon" class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+              <span class="flex-1 text-left first-letter:uppercase">{{ tabLabel(tab) }}</span>
+              <IconExternal v-if="tab.redirect" class="size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+            </button>
+          </template>
         </template>
         <hr class="my-1.5 h-px border-0 bg-slate-700">
         <button

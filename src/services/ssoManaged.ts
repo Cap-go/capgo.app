@@ -14,14 +14,23 @@ export type SsoManagedAccess = Map<string, SsoManagedUser>
 // Best effort: if the lookup fails nothing is locked. `appId` (public app id)
 // lets app role editors without org.read_members read it for their app.
 export async function fetchSsoManagedAccess(orgId: string, appId?: string): Promise<SsoManagedAccess> {
+  try {
+    return await requireSsoManagedAccess(orgId, appId)
+  }
+  catch (error) {
+    console.error('Failed to load SSO managed access:', error)
+    return new Map()
+  }
+}
+
+// Editors must distinguish an unavailable mapping from an empty one.
+export async function requireSsoManagedAccess(orgId: string, appId?: string): Promise<SsoManagedAccess> {
   const query = appId ? `?app_id=${encodeURIComponent(appId)}` : ''
   const { data, error } = await invokeCapgoApi<{ users: Record<string, { app_ids: string[], group_ids: string[] }> }>(
     `private/sso/providers/${orgId}/managed${query}`,
     { method: 'GET' },
   )
-  if (error || !data) {
-    console.error('Failed to load SSO managed access:', error)
-    return new Map()
-  }
+  if (error || !data)
+    throw error ?? new Error('Missing SSO managed access')
   return new Map(Object.entries(data.users).map(([userId, user]) => [userId, { appIds: new Set(user.app_ids), groupIds: new Set(user.group_ids) }]))
 }

@@ -19,7 +19,7 @@
  *   bun run admin:migrate-legacy-bare-image-paths --apply --delete-source
  *   bun run admin:migrate-legacy-bare-image-paths --apply --env-file=./internal/cloudflare/.env.preprod
  */
-import type pg from 'pg'
+import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import type { ImageStore } from './admin_image_storage.ts'
 import { dirname } from 'node:path'

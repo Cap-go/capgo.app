@@ -22,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () =>
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: vi.fn(pgClient => ({ pgClient })),
+  getPgExecutor: vi.fn(pgClient => ({ pgClient })),
   getPgClient: vi.fn(() => ({ id: 'pg-client' })),
 }))
 

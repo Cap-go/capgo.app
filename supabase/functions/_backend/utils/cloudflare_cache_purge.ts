@@ -4,6 +4,7 @@ import { getEnv } from './utils.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient } from './pg.ts'
 import { getPurgeToken, resolvePurgeZoneIds } from './cloudflare_purge_zones.ts'
+import { listOrgAppIdsForCachePurge } from './queries.generated.ts'
 
 const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4'
 /** Cloudflare purge_cache by tags accepts at most 100 tags per request. */
@@ -107,11 +108,8 @@ export async function purgePlanCache(c: Context, appId: string) {
 export async function listOrgAppIds(c: Context, orgId: string): Promise<string[] | null> {
   const pg = await getPgClient(c)
   try {
-    const result = await pg.query<{ app_id: string }>(
-      'SELECT app_id FROM public.apps WHERE owner_org = $1::uuid ORDER BY app_id',
-      [orgId],
-    )
-    return result.rows.map(row => row.app_id).filter(Boolean)
+    const rows = await listOrgAppIdsForCachePurge.run(pg, { orgId })
+    return rows.map(row => row.app_id).filter(Boolean)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to fetch apps for org cache purge', orgId, error: serializeError(error) })

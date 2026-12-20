@@ -70,7 +70,7 @@ test.describe('channel change impact preview (isolated app)', () => {
     await dismissSupportPrompt(page)
 
     const bundleRow = page.locator('[data-test="channel-bundle-row"]')
-    await expect(bundleRow.getByRole('button', { name: '1.9.4', exact: true })).toBeVisible({ timeout: 30000 })
+    await expect(bundleRow.getByRole('link', { name: '1.9.4', exact: true })).toBeVisible({ timeout: 30000 })
     const compat = page.locator('[data-test="channel-change-compat"]')
     const confirmButton = page.locator('[data-test="channel-change-confirm"]')
     const dialog = page.getByRole('dialog')
@@ -115,7 +115,7 @@ test.describe('channel change impact preview (isolated app)', () => {
     await dismissSupportPrompt(page)
 
     const bundleRow = page.locator('[data-test="channel-bundle-row"]')
-    await expect(bundleRow.getByRole('button', { name: '1.9.4', exact: true })).toBeVisible({ timeout: 30000 })
+    await expect(bundleRow.getByRole('link', { name: '1.9.4', exact: true })).toBeVisible({ timeout: 30000 })
 
     // Setting the new major: only the device on the 2.0.0 store build gets it.
     await bundleRow.locator('[data-test="channel-change-bundle"]').click()

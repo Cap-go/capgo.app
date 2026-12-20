@@ -74,7 +74,6 @@ const FOCUS_PACKAGE_MATCHERS = [
   'npm:dayjs',
   'npm:drizzle-orm',
   'npm:cron-schedule',
-  'npm:pg',
   'npm:hono',
   'npm:@supabase/auth-js',
   'npm:@supabase/postgrest-js',
@@ -92,9 +91,8 @@ const FOCUS_PACKAGE_MATCHERS = [
 const HEAVY_IMPORTS = [
   'zod',
   'stripe',
-  'drizzle-orm',
+  'drizzle-orm/postgres/client',
   'dayjs',
-  'pg',
   'cron-schedule',
   'hono',
 ]
@@ -170,7 +168,7 @@ function classifyPath(path: string): string {
 
 async function buildPluginBundle(outDir: string): Promise<BundleReport> {
   // Wrangler is the only one to write a metafile.
-  const configPath = writeWranglerConfig(outDir, await readRelocatableConfig('plugin', 'alpha'))
+  const configPath = writeWranglerConfig(outDir, await readRelocatableConfig('plugin', 'prod_me'))
   const metaPath = join(outDir, 'metafile.json')
   const stdout = run([
     'bunx',

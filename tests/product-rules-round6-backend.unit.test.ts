@@ -1,4 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const USER_ID = '00000000-0000-4000-8000-000000000002'
+const WH_ID = '00000000-0000-4000-8000-000000000003'
+const DEL_ID = '00000000-0000-4000-8000-000000000004'
 
 const mocks = vi.hoisted(() => ({
   checkWebhookPermissionV2: vi.fn(async () => undefined),
@@ -33,7 +39,7 @@ vi.mock('../supabase/functions/_backend/utils/webhook.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: mocks.pgQuery })),
+  getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
 }))
@@ -82,7 +88,7 @@ function makeContext(authOverrides: Record<string, unknown> = {}) {
       if (key === 'requestId')
         return 'req-1'
       if (key === 'auth')
-        return { userId: 'user-1', authType: 'jwt', claims: { email: 'dev@example.com' }, ...authOverrides }
+        return { userId: USER_ID, authType: 'jwt', claims: { email: 'dev@example.com' }, ...authOverrides }
       return undefined
     }),
     json: vi.fn((body: unknown, status = 200) => new Response(JSON.stringify(body), { status })),
@@ -95,77 +101,80 @@ beforeEach(() => {
 
 describe('product rules round 6 backend input normalization and resilience', () => {
   it('trims webhook name/url, rejects whitespace-only names, and deduplicates events on POST', async () => {
-    const auth = { userId: 'user-1', authType: 'jwt' } as any
+    const auth = { userId: USER_ID, authType: 'jwt' } as any
     await expect(postWebhook(makeContext() as any, {
-      orgId: 'org-1',
+      orgId: ORG_ID,
       name: '   ',
       url: 'https://hooks.example.com/capgo',
       events: ['bundle.uploaded'],
     }, auth)).rejects.toThrow(/Invalid body/)
 
-    mocks.queryJsonOne.mockResolvedValueOnce({ id: 'wh-1', name: 'Release hook' })
+    mocks.pgQuery.mockResolvedValueOnce({ rows: [{ id: WH_ID, name: 'Release hook' }] })
     const res = await postWebhook(makeContext() as any, {
-      orgId: ' org-1 ',
+      orgId: ` ${ORG_ID} `,
       name: '  Release hook  ',
       url: '  https://hooks.example.com/capgo  ',
       events: ['bundle.uploaded', 'bundle.uploaded', 'channel.updated'],
     }, auth)
 
     expect(res.status).toBe(201)
-    expect(mocks.queryJsonOne).toHaveBeenCalledWith(
-      expect.anything(),
+    expect(mocks.pgQuery).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO public.webhooks'),
-      ['org-1', 'Release hook', 'https://hooks.example.com/capgo', ['bundle.uploaded', 'channel.updated'], true, 'legacy', 'user-1'],
+      [ORG_ID, 'Release hook', 'https://hooks.example.com/capgo', '{"bundle.uploaded","channel.updated"}', true, 'legacy', USER_ID],
     )
   })
 
   it('trims name/url and deduplicates events on webhook PUT', async () => {
-    const auth = { userId: 'user-1', authType: 'jwt' } as any
+    const auth = { userId: USER_ID, authType: 'jwt' } as any
     await expect(putWebhook(makeContext() as any, {
-      orgId: 'org-1',
-      webhookId: 'wh-1',
+      orgId: ORG_ID,
+      webhookId: WH_ID,
       name: '   ',
     }, auth)).rejects.toThrow(/Invalid body/)
 
-    mocks.pgQuery.mockResolvedValueOnce({ rows: [{ id: 'wh-1', org_id: 'org-1', source: null }] })
-    mocks.queryJsonOne.mockResolvedValueOnce({ id: 'wh-1', name: 'Updated' })
+    mocks.pgQuery
+      .mockResolvedValueOnce({ rows: [{ id: WH_ID, org_id: ORG_ID, source: null }] })
+      .mockResolvedValueOnce({ rows: [{ id: WH_ID, name: 'Updated' }] })
 
     const res = await putWebhook(makeContext() as any, {
-      orgId: ' org-1 ',
-      webhookId: ' wh-1 ',
+      orgId: ` ${ORG_ID} `,
+      webhookId: ` ${WH_ID} `,
       name: '  Updated  ',
       url: '  https://hooks.example.com/next  ',
       events: ['channel.updated', 'channel.updated'],
     }, auth)
 
     expect(res.status).toBe(200)
-    expect(mocks.queryJsonOne).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.stringContaining('UPDATE public.webhooks SET'),
-      ['wh-1', 'Updated', 'https://hooks.example.com/next', ['channel.updated']],
+    expect(mocks.pgQuery).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('UPDATE public.webhooks'),
+      ['Updated', 'https://hooks.example.com/next', '{"channel.updated"}', null, null, WH_ID],
     )
   })
 
   it('returns the test webhook delivery result even if the secondary attempt_count update fails', async () => {
-    const auth = { userId: 'user-1', authType: 'jwt' } as any
-    mocks.queryJsonOne.mockResolvedValueOnce({
-      id: 'wh-1',
-      org_id: 'org-1',
-      url: 'https://hooks.example.com/capgo',
-      secret: 'secret',
-      delivery_version: 'standard',
-    })
-    mocks.createDeliveryRecord.mockResolvedValueOnce({ id: 'del-1' })
+    const auth = { userId: USER_ID, authType: 'jwt' } as any
+    mocks.pgQuery
+      .mockResolvedValueOnce({
+        rows: [{
+          id: WH_ID,
+          org_id: ORG_ID,
+          url: 'https://hooks.example.com/capgo',
+          secret: 'secret',
+          delivery_version: 'standard',
+        }],
+      })
+      .mockRejectedValueOnce(new Error('transient db blip'))
+    mocks.createDeliveryRecord.mockResolvedValueOnce({ id: DEL_ID })
     mocks.deliverWebhook.mockResolvedValueOnce({ success: true, status: 200, body: 'ok', duration: 42 })
-    mocks.pgQuery.mockRejectedValueOnce(new Error('transient db blip'))
 
-    const res = await testWebhook(makeContext() as any, { orgId: ' org-1 ', webhookId: ' wh-1 ' }, auth)
+    const res = await testWebhook(makeContext() as any, { orgId: ` ${ORG_ID} `, webhookId: ` ${WH_ID} ` }, auth)
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body).toMatchObject({
       success: true,
       status: 200,
-      delivery_id: 'del-1',
+      delivery_id: DEL_ID,
     })
     expect(mocks.cloudlogErr).toHaveBeenCalled()
   })
@@ -174,21 +183,21 @@ describe('product rules round 6 backend input normalization and resilience', () 
     await expect(postApp(makeContext() as any, {
       app_id: 'com.example.app',
       name: '   ',
-      owner_org: 'org-1',
+      owner_org: ORG_ID,
     })).rejects.toThrow(/Missing name/)
 
     mocks.pgQuery.mockResolvedValueOnce({
-      rows: [{ app_id: 'com.example.trimmed', name: 'My App', owner_org: 'org-1', icon_url: '' }],
+      rows: [{ app_id: 'com.example.trimmed', name: 'My App', owner_org: ORG_ID, icon_url: '' }],
     })
     const res = await postApp(makeContext() as any, {
       app_id: '  com.example.trimmed  ',
       name: '  My App  ',
-      owner_org: '  org-1  ',
+      owner_org: `  ${ORG_ID}  `,
     })
     expect(res.status).toBe(200)
     expect(mocks.pgQuery).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO public.apps'),
-      expect.arrayContaining(['org-1', 'com.example.trimmed', 'My App']),
+      expect.arrayContaining([ORG_ID, 'com.example.trimmed', 'My App']),
     )
   })
 })

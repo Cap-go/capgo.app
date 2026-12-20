@@ -327,6 +327,7 @@ displayStore.defaultBack = '/apps'
             :is-loading="isLoading"
             :auto-reload="false"
             :show-add="canCreateOrganization"
+            :add-to="{ path: '/onboarding/app', query: { new_org: '1' } }"
             add-button-test-id="organizations-add-button"
             :search-placeholder="t('search-organizations')"
             @add="createOrganization"

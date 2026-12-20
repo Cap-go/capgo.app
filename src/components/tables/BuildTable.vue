@@ -25,6 +25,7 @@ import { forgetSimulator, noteSimulatorStartError, rememberSimulator, simulatorC
 import { sendEvent } from '~/services/tracking'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationAuxClick, handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { getAppGettingStartedPath } from '~/utils/onboardingRedirect'
 
 const props = defineProps<{
@@ -36,7 +37,8 @@ const emit = defineEmits<{
 }>()
 
 type BuildRequest = Database['public']['Tables']['build_requests']['Row']
-type Element = BuildRequest
+const buildSelection = 'id, platform, build_mode, status, builder_job_id, created_at, updated_at, last_error'
+type Element = Pick<BuildRequest, 'id' | 'platform' | 'build_mode' | 'status' | 'builder_job_id' | 'created_at' | 'updated_at' | 'last_error'>
 type Platform = 'ios' | 'android'
 
 const { t } = useI18n()
@@ -184,6 +186,15 @@ function isCurrentLoad(sequence: number, appId: string) {
   return sequence === reloadSequence && appId === props.appId
 }
 
+// The table also mounts when leaving details. Only fetch for changed controls,
+// since mount, reset and closing details already request their own page.
+let requestedPage = 1
+let requestedSearch = ''
+watch([currentPage, search], ([page, term]) => {
+  if (reloadSequence && (page !== requestedPage || term !== requestedSearch))
+    void getData()
+})
+
 async function getData(silent = false) {
   // Don't load if organization isn't ready yet
   if (!organizationStore.currentOrganization) {
@@ -192,6 +203,8 @@ async function getData(silent = false) {
   const orgId = organizationStore.currentOrganization.gid
   const appId = props.appId
   const sequence = reloadSequence
+  requestedPage = currentPage.value
+  requestedSearch = search.value
   const request = ++dataSequence
   const isCurrent = () => request === dataSequence && isCurrentLoad(sequence, appId)
 
@@ -200,7 +213,7 @@ async function getData(silent = false) {
   try {
     let query = capgo
       .from('build_requests')
-      .select('*', { count: 'exact' })
+      .select(buildSelection, { count: 'exact' })
       .eq('app_id', appId)
       .order('created_at', { ascending: false })
       .range(currentBuildsNumber.value, currentBuildsNumber.value + offset - 1)
@@ -220,32 +233,10 @@ async function getData(silent = false) {
     }
 
     const builds = data || []
-    const durations = await loadBuildDurations(builds, orgId)
-    if (!isCurrent())
-      return
-    buildDurations.value = durations ?? {}
-    if (durations === null)
-      toast.error(t('error-fetching-build-durations'))
-    // The listing follows the search and page: read the opened build itself when it falls out.
-    const opened = openedBuild.value
-    let outside: Element | null = null
-    if (opened && !builds.some(build => build.id === opened.id)) {
-      const { data: row, error: rowError } = await capgo.from('build_requests').select('*').eq('id', opened.id).maybeSingle()
-      if (!isCurrent())
-        return
-      if (rowError)
-        console.error('Error fetching the opened build:', rowError)
-      outside = row
-    }
-    openedOutside.value = outside
-    elements.value = builds
-    // A running build re-arms saved-output recovery for the moment it ends.
-    if (builds.some(build => isBuildActive(build.status)) || isBuildActive(outside?.status))
-      outputsFailures.value = 0
-    total.value = count || 0
-    // The opened build goes first, so the lookup's 20-job cap never drops the build on screen.
-    if (isCurrent())
-      await loadSavedOutputs(outside ? [outside, ...builds] : builds, isCurrent, silent)
+    await Promise.all([
+      refreshDurations(builds, orgId, isCurrent),
+      loadBuildOutputs(builds, count, isCurrent, silent),
+    ])
   }
   catch (error) {
     if (!isCurrent())
@@ -257,6 +248,38 @@ async function getData(silent = false) {
     if (isCurrent())
       isLoading.value = false
   }
+}
+
+async function refreshDurations(builds: Element[], orgId: string, isCurrent: () => boolean) {
+  const durations = await loadBuildDurations(builds, orgId)
+  if (!isCurrent())
+    return
+  buildDurations.value = durations ?? {}
+  if (durations === null)
+    toast.error(t('error-fetching-build-durations'))
+}
+
+async function loadBuildOutputs(builds: Element[], count: number | null, isCurrent: () => boolean, silent: boolean) {
+  // The listing follows the search and page: read the opened build itself when it falls out.
+  const opened = openedBuild.value
+  let outside: Element | null = null
+  if (opened && !builds.some(build => build.id === opened.id)) {
+    const { data: row, error: rowError } = await capgo.from('build_requests').select(buildSelection).eq('id', opened.id).maybeSingle()
+    if (!isCurrent())
+      return
+    if (rowError)
+      console.error('Error fetching the opened build:', rowError)
+    outside = row
+  }
+  openedOutside.value = outside
+  elements.value = builds
+  total.value = count || 0
+  // A running build re-arms saved-output recovery for the moment it ends.
+  if (builds.some(build => isBuildActive(build.status)) || isBuildActive(outside?.status))
+    outputsFailures.value = 0
+  // The opened build goes first, so the lookup's 20-job cap never drops the build on screen.
+  if (isCurrent())
+    await loadSavedOutputs(outside ? [outside, ...builds] : builds, isCurrent, silent)
 }
 
 async function loadBuildDurations(builds: Element[], orgId: string): Promise<Record<string, number> | null> {
@@ -289,13 +312,14 @@ async function loadBuildDurations(builds: Element[], orgId: string): Promise<Rec
   return durations
 }
 
-async function reload() {
+async function reload(resetPage = true) {
   // Don't reload if organization isn't ready yet
   if (!organizationStore.currentOrganization) {
     return
   }
 
-  currentPage.value = 1
+  if (resetPage)
+    currentPage.value = 1
   elements.value = []
   total.value = 0
   buildDurations.value = {}
@@ -634,8 +658,11 @@ function nextStepSimulator() {
     void openSavedBuild(jobId)
 }
 
-function nextStepLiveUpdates() {
+function trackNextStepLiveUpdates() {
   track('Build Next Step Clicked', { action: 'live_updates' })
+}
+
+function nextStepLiveUpdates() {
   router.push({ path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } })
 }
 
@@ -771,7 +798,7 @@ onMounted(async () => {
     savedBuildNow.value = Date.now()
   }, 30_000)
   await organizationStore.awaitInitialLoad()
-  await reload()
+  await reload(false)
 })
 
 onUnmounted(() => {
@@ -894,10 +921,16 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
             <p class="text-sm text-slate-600 dark:text-slate-300">
               {{ t('build-next-steps-live-updates-hint') }}
             </p>
-            <button type="button" class="mt-auto d-btn d-btn-sm d-btn-outline gap-2" data-test="build-next-steps-live-updates" @click="nextStepLiveUpdates">
+            <a
+              :href="resolveRouterHref(router, { path: getAppGettingStartedPath(props.appId), query: { showChecklist: '1' } })"
+              class="mt-auto d-btn d-btn-sm d-btn-outline gap-2"
+              data-test="build-next-steps-live-updates"
+              @click="handleNavigationClick($event, nextStepLiveUpdates, trackNextStepLiveUpdates)"
+              @auxclick="handleNavigationAuxClick($event, trackNextStepLiveUpdates)"
+            >
               <IconRocket class="w-4 h-4" />
               {{ t('build-next-steps-live-updates') }}
-            </button>
+            </a>
           </div>
         </div>
       </section>
@@ -906,6 +939,7 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
           v-model:filters="filters"
           v-model:search="search"
           v-model:current-page="currentPage"
+          :auto-reload="false"
           :columns="columns"
           :element-list="elements"
           :is-loading="isTableLoading"
@@ -939,14 +973,14 @@ watch(() => showSetupFlow.value || !!openedBuild.value, (newValue) => {
               >
                 <IconEye class="w-4 h-4" />
               </button>
-              <button
+              <a
                 v-if="isPlanUpgradeError(element.last_error)"
-                type="button"
+                :href="resolveRouterHref(router, '/settings/organization/plans')"
                 class="px-2 py-1 text-xs font-semibold text-white rounded-md d-btn d-btn-xs d-btn-primary shrink-0"
-                @click.stop="router.push('/settings/organization/plans')"
+                @click.stop="handleNavigationClick($event, () => router.push('/settings/organization/plans'))"
               >
                 {{ t('plan-upgrade-v2') }}
-              </button>
+              </a>
             </div>
             <span v-else class="text-gray-400 dark:text-gray-600">-</span>
           </template>

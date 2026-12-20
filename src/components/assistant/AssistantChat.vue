@@ -27,6 +27,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { parseChatGptCallback } from '~/utils/chatgptCallback'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import AssistantMarkdown from './AssistantMarkdown.vue'
 
 interface ChatEntry extends AssistantTurn {
@@ -589,12 +590,12 @@ watch(open, (value) => {
             </div>
 
             <template v-for="(card, cardIndex) in entry.cards" :key="cardIndex">
-              <button
+              <a
                 v-if="card.type === 'link'"
-                type="button"
+                :href="resolveRouterHref(router, card.path)"
                 class="group flex w-[90%] items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left shadow-sm transition hover:border-azure-500 hover:shadow dark:border-slate-600 dark:bg-slate-800"
                 data-test="assistant-link-card"
-                @click="go(card.path)"
+                @click="handleNavigationClick($event, () => go(card.path))"
               >
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-semibold text-slate-900 dark:text-white">
@@ -608,7 +609,7 @@ watch(open, (value) => {
                   </p>
                 </div>
                 <IconArrowRight class="h-4 w-4 shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-azure-500" />
-              </button>
+              </a>
 
               <div
                 v-else-if="card.type === 'question'"

@@ -1,9 +1,10 @@
 import type { Context } from 'hono'
+import type { JsonInput, PostgresClient } from 'reylo'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
 import type { PgQueryClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
-import { eq, sql } from 'drizzle-orm'
+import { sql } from '../../plugin_runtime/utils/pg_sql.ts'
 import { HTTPException } from 'hono/http-exception'
 import { buildAppCreatorEventDetails } from '../../utils/app_creator.ts'
 import { buildAppOnboardingStepPosthogEvent } from '../../utils/app_onboarding_posthog.ts'
@@ -17,15 +18,26 @@ import { DEVICE_DATA_COLLECTION_KEYS, mergeDeviceDataCollection } from '../../ut
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { buildOnboardingIntentBentoEventData, parseOrgOnboardingIntent } from '../../utils/org_onboarding_intent.ts'
-import { closeClient, getDrizzleClient, getPgClient } from '../../utils/pg.ts'
-import { apikeyPrincipal, applyRlsContext, authPrincipal, queryJson, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { apps } from '../../utils/postgres_schema.ts'
+import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
+import { apikeyPrincipal, applyRlsContext, authPrincipal, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { trackPosthogEvent } from '../../utils/posthog.ts'
 import { checkPermission, checkPermissionPg } from '../../utils/rbac.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsFull, appsOnboarding, channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
 import { MAX_BUILD_TIMEOUT_SECONDS, MIN_BUILD_TIMEOUT_SECONDS, normalizeBuildTimeoutSeconds } from '../../utils/build_timeout.ts'
 import { isBundleIncompatibleAlert } from '../../utils/bundle_compatibility_recovery.ts'
 import { backgroundTask, isValidAppId } from '../../utils/utils.ts'
+import {
+  completePendingAppOnboarding,
+  getCurrentRlsSessionSettings,
+  getOrgForOnboardingCompletion,
+  mergeAppOnboardingSetup,
+  restoreRlsSessionSettings,
+  tryCompletePendingOnboarding,
+  updateAppOnboarding,
+} from '../app_queries.generated.ts'
 
 import { parseServingRegions, parseServingRegionMode } from '../../plugin_runtime/utils/servingRegions.ts'
 
@@ -68,17 +80,22 @@ function validateDeviceDataCollectionPatch(patch: unknown): Record<string, boole
   return patch as Record<string, boolean>
 }
 
-// applyRlsContext speaks node-postgres (`$n` placeholders); bind them through the Drizzle transaction.
-function drizzleQueryClient(tx: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>) {
+type AppRow = Database['public']['Tables']['apps']['Row']
+
+function normalizeAppRow(row: appsFull.Row): AppRow {
   return {
-    query: (text: string, values: unknown[] = []) => {
-      const parts = text.split(/\$(\d+)/)
-      return tx.execute(sql.join(parts.map((part, index) => index % 2 === 0 ? sql.raw(part) : sql`${values[Number(part) - 1]}`)))
-    },
-  }
+    ...row,
+    retention: Number(row.retention),
+    channel_device_count: Number(row.channel_device_count),
+    manifest_bundle_count: Number(row.manifest_bundle_count),
+    build_timeout_seconds: Number(row.build_timeout_seconds),
+    rollout_channel_count: Number(row.rollout_channel_count),
+  } as unknown as AppRow
 }
 
-type AppRow = Database['public']['Tables']['apps']['Row']
+async function getAppByAppId(client: PostgresClient, appId: string) {
+  return atMostOne(await appsFull.extend(where`${appsFull.$app_id} = ${appId}`).run(client))
+}
 
 async function updateAppSettings(client: PgQueryClient, appId: string, settings: AppSettings): Promise<{ data: AppRow | undefined, error: unknown }> {
   const columns = Object.entries(settings).filter(([, value]) => value !== undefined).map(([column]) => column)
@@ -102,6 +119,70 @@ async function updateAppSettings(client: PgQueryClient, appId: string, settings:
   }
 }
 
+type OnboardingTransaction = Parameters<Parameters<typeof retryAppOnboardingWrite>[1]>[0]
+
+async function authorizeAndApplySettings(
+  c: Context<MiddlewareKeyVariables>,
+  tx: OnboardingTransaction,
+  appId: string,
+  ownerOrg: string,
+  apikey: Database['public']['Tables']['apikeys']['Row'],
+  settings?: AppSettings,
+): Promise<AppRow | undefined> {
+  const auth = c.get('auth')
+  const userId = auth?.userId ?? apikey.user_id
+  const key = auth?.apikey?.key ?? c.get('capgkey') ?? (auth?.authType === 'jwt' ? null : apikey.key)
+  // Recheck under the same lock held by RBAC revocations, not the earlier
+  // request-level permission snapshot.
+  const canUpdateSettings = await checkPermissionPg(c, 'app.update_settings', { appId }, tx, userId, key)
+  if (!canUpdateSettings && (settings
+    || !(await checkPermissionPg(c, 'org.create_app', { orgId: ownerOrg }, tx, userId, key)))) {
+    throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
+  }
+  if (!settings)
+    return undefined
+  let principal: RlsPrincipal = { kind: 'anon' }
+  if (auth?.authType === 'jwt')
+    principal = { kind: 'jwt', userId, claims: auth.claims }
+  else if (key)
+    principal = apikeyPrincipal(c, key)
+  return writeOnboardingSettings(c, tx, appId, ownerOrg, settings, principal)
+}
+
+async function writeOnboardingSettings(
+  c: Context<MiddlewareKeyVariables>,
+  tx: OnboardingTransaction,
+  appId: string,
+  ownerOrg: string,
+  settings: AppSettings,
+  callerPrincipal: RlsPrincipal,
+) {
+  if (settings.icon_url) {
+    settings = { ...settings, icon_url: resolveWritableImageValue(settings.icon_url, { orgId: ownerOrg, appId }, getStorageAllowedOrigins(c)) ?? undefined }
+    if (!settings.icon_url)
+      throw simpleError('invalid_icon_path', 'Icon path must belong to this app organization')
+  }
+  // Settings retain caller RLS inside this same transaction. Restore the
+  // internal role/context before merging backend-owned progress fields.
+  const saved = await getCurrentRlsSessionSettings.run(tx)
+  const connection = tx.$client as PgQueryClient
+  await applyRlsContext(connection, callerPrincipal)
+  const updated = await updateAppSettings(connection, appId, settings)
+  if (updated.error && !updated.data && (updated.error as { code?: string }).code !== 'PGRST116')
+    throw updated.error
+  const app = updated.data
+  if (!app)
+    throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
+  await tx.execute(sql`SET LOCAL ROLE ${sql.identifier(saved.role)}`)
+  await restoreRlsSessionSettings.run(tx, {
+    claims: saved.claims ?? '',
+    sub: saved.sub ?? '',
+    claimRole: saved.claimRole ?? '',
+    headers: saved.headers ?? '',
+  })
+  return app
+}
+
 export async function persistAppOnboarding(
   c: Context<MiddlewareKeyVariables>,
   appId: string,
@@ -113,115 +194,51 @@ export async function persistAppOnboarding(
 ) {
   const pool = transactionClient ? null : await getPgClient(c)
   try {
-    const drizzle = getDrizzleClient(transactionClient ?? pool!, { logger: false })
-    return await retryAppOnboardingWrite(drizzle, async (tx) => {
+    const pgSession = getPgExecutor(transactionClient ?? pool!, { logger: false })
+    return await retryAppOnboardingWrite(pgSession, async (tx) => {
       const current = await lockAppOnboardingForWrite(tx, appId)
       if (!current)
         return undefined
-      const auth = c.get('auth')
-      const userId = auth?.userId ?? apikey.user_id
-      const key = auth?.apikey?.key ?? c.get('capgkey') ?? (auth?.authType === 'jwt' ? null : apikey.key)
-      // Recheck under the same lock held by RBAC revocations, not the earlier
-      // request-level permission snapshot.
-      const canUpdateSettings = await checkPermissionPg(c, 'app.update_settings', { appId }, tx, userId, key)
-      if (!canUpdateSettings && (settings
-        || !(await checkPermissionPg(c, 'org.create_app', { orgId: current.owner_org }, tx, userId, key)))) {
-        throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
-      }
-      let app: Database['public']['Tables']['apps']['Row'] | undefined
-      let completed = false
-      if (settings) {
-        if (settings.icon_url) {
-          settings = { ...settings, icon_url: resolveWritableImageValue(settings.icon_url, { orgId: current.owner_org, appId }, getStorageAllowedOrigins(c)) ?? undefined }
-          if (!settings.icon_url)
-            throw simpleError('invalid_icon_path', 'Icon path must belong to this app organization')
-        }
-        // Settings retain caller RLS inside this same transaction. Restore the
-        // internal role/context before merging backend-owned progress fields.
-        const saved = (await tx.execute<{ role: string, claims: string | null, sub: string | null, claimRole: string | null, headers: string | null }>(sql`
-          SELECT current_user AS role,
-            pg_catalog.current_setting('request.jwt.claims', true) AS claims,
-            pg_catalog.current_setting('request.jwt.claim.sub', true) AS sub,
-            pg_catalog.current_setting('request.jwt.claim.role', true) AS "claimRole",
-            pg_catalog.current_setting('request.headers', true) AS headers
-        `)).rows[0]
-        const callerPrincipal: RlsPrincipal = auth?.authType === 'jwt'
-          ? { kind: 'jwt', userId, claims: auth.claims }
-          : key ? apikeyPrincipal(c, key) : { kind: 'anon' }
-        await applyRlsContext(drizzleQueryClient(tx), callerPrincipal)
-        const updated = await tx.update(apps).set(settings).where(eq(apps.app_id, appId)).returning({ app_id: apps.app_id })
-        if (!updated[0])
-          throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
-        const updatedApp = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-          SELECT * FROM public.apps WHERE app_id = ${appId}
-        `)
-        app = updatedApp.rows[0]
-        if (!app)
-          throw quickError(401, 'cannot_access_app', 'You can\'t access this app', { app_id: appId })
-        completed = current.need_onboarding && !app.need_onboarding
-        await tx.execute(sql`SET LOCAL ROLE ${sql.identifier(saved.role)}`)
-        await tx.execute(sql`SELECT
-          pg_catalog.set_config('request.jwt.claims', ${saved.claims ?? ''}, true),
-          pg_catalog.set_config('request.jwt.claim.sub', ${saved.sub ?? ''}, true),
-          pg_catalog.set_config('request.jwt.claim.role', ${saved.claimRole ?? ''}, true),
-          pg_catalog.set_config('request.headers', ${saved.headers ?? ''}, true)
-        `)
-      }
+      let app = await authorizeAndApplySettings(c, tx, appId, current.owner_org, apikey, settings)
+      let completed = !!app && current.need_onboarding && !app.need_onboarding
       if (completePendingOnboarding) {
-        const completionResult = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-          UPDATE public.apps
-          SET need_onboarding = false
-          WHERE app_id = ${appId}
-            AND need_onboarding = true
-          RETURNING *
-        `)
-        app = completionResult.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
+        const completionRow = await completePendingAppOnboarding.run(tx, { appId })
+        app = completionRow ? normalizeAppRow(completionRow) : undefined
         completed = !!app
       }
 
       if (!patch) {
         const refreshed = app
           ? null
-          : await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-              SELECT * FROM public.apps WHERE app_id = ${appId}
-            `)
-        app ??= refreshed?.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
+          : await getAppByAppId(tx, appId)
+        app ??= refreshed ? normalizeAppRow(refreshed) : undefined
         return app ? { app, completed, historyChanges: [] } : undefined
       }
 
       const currentOnboarding = current.onboarding
 
       patch = filterAppOnboardingReportedPatch(currentOnboarding, patch)
-      const mergeResult = await tx.execute<{ onboarding: unknown }>(sql`
-        SELECT public.merge_app_onboarding_setup(
-          ${JSON.stringify(currentOnboarding)}::jsonb,
-          ${JSON.stringify(patch)}::jsonb
-        ) AS onboarding
-      `)
-      if (!mergeResult.rows[0])
+      const mergeResult = await mergeAppOnboardingSetup.run(tx, {
+        currentOnboarding: (currentOnboarding ?? null) as JsonInput | null,
+        patch: patch as unknown as JsonInput,
+      })
+      if (!mergeResult)
         throw new Error('Cannot merge app onboarding progress')
-      const annotatedOnboarding = applyAppOnboardingStepAnnotations(currentOnboarding, mergeResult.rows[0]?.onboarding, patch)
+      const annotatedOnboarding = applyAppOnboardingStepAnnotations(currentOnboarding, mergeResult.onboarding, patch)
       const onboarding = appendAppOnboardingStepHistory(currentOnboarding, annotatedOnboarding, patch)
       const historyChanges = getAppOnboardingStepHistoryChanges(currentOnboarding, onboarding, patch)
-      const result = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-        UPDATE public.apps
-        SET onboarding = ${JSON.stringify(onboarding)}::jsonb,
-            updated_at = now()
-        WHERE app_id = ${appId}
-        RETURNING *
-      `)
-      const row = result.rows[0] as Database['public']['Tables']['apps']['Row'] | undefined
-      if (!row)
+      const updatedRow = await updateAppOnboarding.run(tx, {
+        onboarding: onboarding as unknown as JsonInput,
+        appId,
+      })
+      if (!updatedRow)
         throw new Error('App disappeared during onboarding progress update')
-      const completeResult = await tx.execute<{ completed: boolean }>(sql`
-        SELECT public.try_complete_pending_onboarding_if_setup_done(${appId}) AS completed
-      `)
-      completed ||= completeResult.rows[0]?.completed === true
-      const refreshed = await tx.execute<Database['public']['Tables']['apps']['Row']>(sql`
-        SELECT * FROM public.apps WHERE app_id = ${appId}
-      `)
+      const row = normalizeAppRow(updatedRow)
+      const completeResult = await tryCompletePendingOnboarding.run(tx, { appId })
+      completed ||= completeResult.completed === true
+      const refreshed = await getAppByAppId(tx, appId)
       return {
-        app: (refreshed.rows[0] ?? row) as Database['public']['Tables']['apps']['Row'],
+        app: refreshed ? normalizeAppRow(refreshed) : row,
         completed,
         historyChanges,
       }
@@ -236,11 +253,8 @@ export async function persistAppOnboarding(
 async function loadOrgForOnboardingCompletion(c: Context<MiddlewareKeyVariables>, orgId: string) {
   const pg = await getPgClient(c)
   try {
-    const { rows } = await pg.query<Pick<Database['public']['Tables']['orgs']['Row'], 'management_email' | 'name' | 'website' | 'onboarding'>>(
-      'SELECT management_email, name, website, onboarding FROM public.orgs WHERE id = $1',
-      [orgId],
-    )
-    return { data: rows[0] ?? null, error: null }
+    const row = await getOrgForOnboardingCompletion.run(pg, { orgId })
+    return { data: row, error: null }
   }
   catch (error) {
     return { data: null, error }
@@ -324,11 +338,18 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   let previousApp: PreviousApp | null = null
   let previousAppError: unknown = null
   try {
-    previousApp = await withRlsContext(c, previousAppPrincipal, client => queryJsonOne<PreviousApp>(
-      client,
-      'SELECT need_onboarding, owner_org, name, app_id, onboarding, device_data_collection FROM public.apps WHERE app_id = $1',
-      [appId],
-    ))
+    const row = await withRlsContext(c, previousAppPrincipal, async client =>
+      atMostOne(await appsOnboarding.extend(where`${appsOnboarding.$app_id} = ${appId}`).run(client)))
+    previousApp = row
+      ? {
+          need_onboarding: row.need_onboarding,
+          owner_org: row.owner_org,
+          name: row.name,
+          app_id: row.app_id,
+          onboarding: row.onboarding,
+          device_data_collection: row.device_data_collection,
+        } as PreviousApp
+      : null
   }
   catch (error) {
     previousAppError = error
@@ -401,19 +422,18 @@ export async function put(c: Context<MiddlewareKeyVariables>, appId: string, bod
   if (body.icon !== undefined && body.icon !== '' && !normalizedIcon)
     throw simpleError('invalid_icon_path', 'Icon path must belong to this app organization')
   if (normalizedDefaultUploadChannel !== undefined) {
-    // .maybeSingle() errored on more than one row, so only exactly one match is valid
-    let uploadChannels: { id: number }[]
+    let uploadChannel: { id: bigint } | null = null
     try {
-      uploadChannels = await withRlsContext(c, callerPrincipal, client => queryJson<{ id: number }>(
-        client,
-        'SELECT id FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-        [appId, normalizedDefaultUploadChannel],
-      ))
+      uploadChannel = await withRlsContext(c, callerPrincipal, async client => atMostOne(await channelsRef.extend(
+        where`${channelsRef.$app_id} = ${appId}`,
+        where`${channelsRef.$name} = ${normalizedDefaultUploadChannel}`,
+        limit(2),
+      ).run(client)))
     }
     catch (error) {
       throw quickError(500, 'cannot_load_channel', 'Cannot verify default_upload_channel', { app_id: appId, channel: normalizedDefaultUploadChannel }, error)
     }
-    if (uploadChannels.length !== 1)
+    if (!uploadChannel)
       throw quickError(400, 'channel_not_found', 'default_upload_channel must be an existing channel of this app', { app_id: appId, channel: normalizedDefaultUploadChannel })
   }
   // Validate before taking the onboarding lock so a bad payload cannot leak it.

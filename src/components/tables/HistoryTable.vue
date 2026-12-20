@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TableColumn, TableSort } from '~/components/comp_def'
 import { computedAsync } from '@vueuse/core'
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -122,6 +122,7 @@ const columns = computed<TableColumn[]>(() => {
         mobile: true,
         sortable: false,
         displayFunction: item => item.channel?.name || '-',
+        to: (item: DeployHistory) => (item.channel?.id ? `/app/${props.appId}/channel/${item.channel.id}` : null),
         onClick: (item: DeployHistory) => openOneChannel(item),
       },
       {
@@ -154,6 +155,7 @@ const columns = computed<TableColumn[]>(() => {
       mobile: true,
       sortable: false,
       displayFunction: item => item.version.name,
+      to: (item: DeployHistory) => (!item.version?.deleted ? `/app/${props.appId}/bundle/${item.version_id}` : null),
       onClick: (item: DeployHistory) => openOneVersion(item),
     },
     {
@@ -458,24 +460,31 @@ async function fetchBundleHistory(
   else if (!parsedRemovals.success)
     console.error('Invalid bundle removals response:', parsedRemovals.error)
 
-  const assignments: DeployHistory[] = ((assignmentData ?? []) as unknown as DeployHistory[]).map(item => ({
-    ...item,
-    event_type: 'assigned' as const,
-    user: members.value.find(m => m.uid === item.created_by) || null,
-  }))
-
-  const removals = await buildBundleRemovals(requestedAppId, bundleId, auditData, isCurrentRequest)
+  // Merge before enrichment. Equal timestamps keep assignments first, as in
+  // the original stable sort. Only the displayed page needs channel names.
+  const assignments = (assignmentData ?? []) as unknown as DeployHistory[]
+  const events = [
+    ...assignments.map(row => ({ time: Date.parse(row.deployed_at), assignment: row })),
+    ...auditData.map(row => ({ time: Date.parse(row.created_at), removal: row })),
+  ]
+  events.sort((a, b) => ascending ? a.time - b.time : b.time - a.time)
+  const visible = events.slice(mergedRows - pageSize.value, mergedRows)
+  const removalRows = visible.flatMap(event => 'removal' in event ? [event.removal] : [])
+  const removals = await buildBundleRemovals(requestedAppId, bundleId, removalRows, isCurrentRequest)
   if (!removals || !isCurrentRequest())
     return
 
-  const allHistory = [...assignments, ...removals].sort((a, b) => {
-    const aDate = new Date(a.deployed_at).getTime()
-    const bDate = new Date(b.deployed_at).getTime()
-    return ascending ? aDate - bDate : bDate - aDate
+  let removalIndex = 0
+  deployHistory.value = visible.map((event) => {
+    if ('removal' in event)
+      return removals[removalIndex++]
+    const item = event.assignment
+    return {
+      ...item,
+      event_type: 'assigned' as const,
+      user: members.value.find(m => m.uid === item.created_by) || null,
+    }
   })
-
-  const startIdx = (requestedPage - 1) * pageSize.value
-  deployHistory.value = allHistory.slice(startIdx, startIdx + pageSize.value)
   total.value = (assignmentCount ?? 0) + (auditError ? 0 : removalCount ?? 0)
 }
 
@@ -524,22 +533,24 @@ function handleColumnsUpdate(nextColumns: TableColumn[]) {
   if (JSON.stringify(nextSort) === JSON.stringify(sort.value))
     return
   sort.value = nextSort
-  page.value = 1
-  void fetchDeployHistory()
 }
 
-watch([() => props.channelId, () => props.bundleId, () => props.appId], () => {
-  page.value = 1
-  void fetchDeployHistory()
-})
-
-watch(search, () => {
-  page.value = 1
+// DataTable restores URL controls in its mounted hook. Read those values once,
+// then let Vue batch page resets with the search or sort that triggered them.
+onMounted(() => {
+  const scope = [() => props.channelId, () => props.bundleId, () => props.appId, () => organizationStore.currentOrganization?.gid, search, sort]
+  watch(scope, () => {
+    page.value = 1
+  })
+  watch([...scope, page], () => {
+    void fetchDeployHistory()
+  }, { immediate: true })
 })
 </script>
 
 <template>
   <DataTable
+    :auto-reload="false"
     :is-loading="loading"
     :search="search"
     :search-placeholder="t('search-by-name')"
@@ -551,6 +562,6 @@ watch(search, () => {
     @update:search="search = $event"
     @update:current-page="page = $event"
     @update:columns="handleColumnsUpdate"
-    @reload="fetchDeployHistory({ refreshCurrentVersion: true })"
+    @reset="fetchDeployHistory({ refreshCurrentVersion: true })"
   />
 </template>
