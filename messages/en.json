@@ -5168,7 +5168,7 @@
   "code-sync-branch-invalid": "Enter a branch name like main or feature/login, without spaces or a URL.",
   "code-sync-use-branch": "Use {branch}",
   "code-sync-token": "GitHub personal access token",
-  "code-sync-token-hint": "Give the token Contents: Read and write. To create a new repository, also grant Administration: Read and write. Leave blank to keep a saved token.",
+  "code-sync-token-hint": "Give the token Contents: Read and write. To create a new repository, also grant Administration: Read and write. Enter a token when connecting or switching repositories. Leave it blank to keep the saved token for the same repository.",
   "code-sync-create-token-link": "Create a token on GitHub",
   "code-sync-create": "Create the repository (private) if it does not exist",
   "code-sync-remove": "Disconnect",
