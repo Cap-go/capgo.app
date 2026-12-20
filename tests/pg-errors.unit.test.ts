@@ -1,8 +1,12 @@
+import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import * as pluginPgErrors from '../supabase/functions/_backend/plugin_runtime/utils/pg_errors.ts'
 import {
   drizzleErrorFingerprintSegment,
   isDatabaseOriginError,
+  isFreshPgClientRetryError,
   isReadOnlyPgConnectionRetryError,
   isTransientDatabaseError,
   isTransientPgError,
@@ -23,7 +27,7 @@ function connectError(target: string, port?: number) {
 }
 
 describe('pg_errors', () => {
-  it('treats hyperdrive not-queryable drizzle failures as read-only retry only (not shared transient)', () => {
+  it('treats hyperdrive not-queryable pgSession failures as read-only retry only (not shared transient)', () => {
     const error = drizzleError('Client has encountered a connection error and is not queryable', undefined, 'Failed query: select "file_name" from "manifest" where "manifest"."app_version_id" = $1')
 
     expect(isTransientPgError(error)).toBe(false)
@@ -38,7 +42,7 @@ describe('pg_errors', () => {
   })
 
   it.each([
-    ['drizzle connection termination', drizzleError('Connection terminated unexpectedly', '57P01'), true],
+    ['pgSession connection termination', drizzleError('Connection terminated unexpectedly', '57P01'), true],
     ['replica recovery conflict', drizzleError('canceling statement due to conflict with recovery', '40001', 'Failed query: select "file_name" from "manifest"'), true],
     ['pool slot timeout', Object.assign(new Error('Timed out while waiting for an open slot in the pool.'), { name: 'DrizzleQueryError' }), true],
     ['invalid UUID cast', drizzleError('invalid input syntax for type uuid', '22P02'), false],
@@ -55,7 +59,7 @@ describe('pg_errors', () => {
     `, 'relation "notification_app_settings" does not exist', '42P01', 'notification_app_settings:pg:42P01'],
     ['quoted table', 'Failed query: select "id" from "manifest" where "manifest"."app_version_id" = $1', 'timeout', '57014', 'manifest:pg:57014'],
     ['quoted schema-qualified table', 'Failed query: select "id" from "public"."manifest" where "manifest"."app_version_id" = $1', 'timeout', '57014', 'manifest:pg:57014'],
-  ])('extracts drizzle fingerprint from %s', (_name, query, causeMessage, code, expected) => {
+  ])('extracts pgSession fingerprint from %s', (_name, query, causeMessage, code, expected) => {
     expect(drizzleErrorFingerprintSegment(drizzleError(causeMessage, code, query))).toBe(expected)
   })
 
@@ -96,13 +100,17 @@ describe('pg_errors', () => {
     expect(isTransientDatabaseError(fetchError)).toBe(false)
   })
 
-  it('allows read-only retry only for connection-class drizzle failures', () => {
+  it('allows read-only retry only for connection-class pgSession failures', () => {
     const statementTimeout = drizzleError('canceling statement due to statement timeout', '57014')
     const hyperdriveWait = drizzleError('timed out while waiting for a message from the origin database')
     const econnreset = Object.assign(new Error('read ECONNRESET'), { name: 'DrizzleQueryError', code: 'ECONNRESET' })
 
     expect(isReadOnlyPgConnectionRetryError(drizzleError('Connection terminated unexpectedly', '57P01'))).toBe(true)
     expect(isReadOnlyPgConnectionRetryError(econnreset)).toBe(true)
+    for (const errors of [{ isReadOnlyPgConnectionRetryError }, pluginPgErrors]) {
+      expect(errors.isReadOnlyPgConnectionRetryError(drizzleError('connection is closed'))).toBe(true)
+      expect(errors.isReadOnlyPgConnectionRetryError(new Error('connection is closed'))).toBe(false)
+    }
     expect(isReadOnlyPgConnectionRetryError(statementTimeout)).toBe(false)
     expect(isReadOnlyPgConnectionRetryError(hyperdriveWait)).toBe(false)
     expect(isTransientDatabaseError(statementTimeout)).toBe(true)
@@ -156,6 +164,49 @@ describe('pg_errors', () => {
       expect(errors.isTransientPgError(error)).toBe(false)
       expect(errors.isTransientDatabaseError(error)).toBe(false)
       expect(errors.isReadOnlyPgConnectionRetryError(error)).toBe(false)
+    }
+  })
+
+  it('records raw Client.query closed-connection errors as database-origin retryable in both copies', async () => {
+    const server = createServer((socket) => {
+      socket.once('data', () => {
+        // AuthenticationOk + ReadyForQuery, then close the socket before the next query.
+        socket.write(Buffer.from('5200000008000000005a0000000549', 'hex'))
+        setTimeout(() => socket.destroy(), 10)
+      })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string')
+      throw new Error('Expected TCP listener')
+    const client = new Client({ connectionString: `postgres://fixture@127.0.0.1:${address.port}/db?ssl=0` })
+    try {
+      await client.connect()
+      await new Promise(resolve => setTimeout(resolve, 40))
+      const failure = await client.query('SELECT 1').catch(error => error)
+      expect(failure).toBeInstanceOf(Error)
+      for (const errors of [{ isDatabaseOriginError, isReadOnlyPgConnectionRetryError, isFreshPgClientRetryError }, pluginPgErrors]) {
+        expect(errors.isDatabaseOriginError(failure)).toBe(true)
+        expect(errors.isReadOnlyPgConnectionRetryError(failure)).toBe(true)
+        expect(errors.isFreshPgClientRetryError(failure)).toBe(true)
+      }
+    }
+    finally {
+      await client.end().catch(() => {})
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it.each([
+    ['checked-out pool acquire timeout', new Error('@drizzle/postgres: pool acquire timed out after 5000ms — all 10 connection(s) are checked out.')],
+    ['recovery pool acquire timeout', new Error('pool acquire timed out after 5000ms waiting for the database to recover')],
+  ])('classifies %s as transient database error and fresh-client retryable in both copies', (_name, error) => {
+    for (const errors of [{ isDatabaseOriginError, isTransientPgError, isTransientDatabaseError, isFreshPgClientRetryError }, pluginPgErrors]) {
+      expect(errors.isDatabaseOriginError(error)).toBe(true)
+      expect(errors.isTransientPgError(error)).toBe(true)
+      expect(errors.isTransientDatabaseError(error)).toBe(true)
+      expect(errors.isFreshPgClientRetryError(error)).toBe(true)
     }
   })
 })

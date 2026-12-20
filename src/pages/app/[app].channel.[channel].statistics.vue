@@ -2,10 +2,11 @@
 import type { Database } from '~/types/database.types'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
 import LiveReleaseDashboard from '~/components/dashboard/LiveReleaseDashboard.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import { useChannelSubpage } from '~/composables/useChannelRecord'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 // Same screen as Observe > Live release, locked to this channel.
 interface Channel {
@@ -33,9 +34,13 @@ const { packageId, id, loading, channel } = useChannelSubpage<Database['public']
       :description="t('channel-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/channels`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/channels`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/channels`))"
+        >
           {{ t('back-to-channels') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
   </div>

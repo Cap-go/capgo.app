@@ -5,9 +5,8 @@
   "description": "Start the Capgo MCP (Model Context Protocol) server for AI agent integration.",
   "websiteUrl": "https://capgo.app/docs/cli/reference/mcp/",
   "repository": {
-    "url": "https://github.com/Cap-go/capgo.app",
-    "source": "github",
-    "subfolder": "cli"
+    "url": "https://github.com/Cap-go/mcp",
+    "source": "github"
   },
   "version": "8.124.0",
   "packages": [

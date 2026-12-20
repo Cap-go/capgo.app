@@ -5,15 +5,15 @@ import { useDark } from '@vueuse/core'
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconAlertCircle from '~icons/lucide/alert-circle'
-import IconCheckCircle from '~icons/lucide/check-circle'
-import IconInfo from '~icons/lucide/info'
 import { Bar } from '~/components/dashboard/lazyCharts'
 import PeriodDaySelector from '~/components/dashboard/PeriodDaySelector.vue'
 import Spinner from '~/components/Spinner.vue'
 import { buildDemoBundleInstallStats, useBundleInstallStats } from '~/composables/useBundleInstallStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
 import { formatLegacyPluginVersions } from '~/composables/useReleaseLive'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconInfo from '~/icons/info.svg?component'
 import { changelogLocation } from '~/services/changelog'
 import { createChartScales, createLegendConfig } from '~/services/chartConfig'
 import { useConsole } from '~/services/console'
@@ -84,10 +84,19 @@ const legacyCheckFailures = computed(() => {
   })
 })
 const hasData = computed(() => bundles.value.some(bundle => bundle.install + bundle.fail > 0 || bundle.timing.samples > 0))
-// Without timing samples the chart would be empty while installs and failures
-// exist, so the dense card opens on the per-bundle table instead.
-const hasTimingData = computed(() => bundles.value.some(bundle => bundle.timing.samples > 0))
-const activeDenseView = computed<DenseView>(() => denseView.value === 'chart' && !hasTimingData.value ? 'table' : denseView.value)
+const chartBundles = computed(() => bundles.value.filter(bundle => bundle.install + bundle.fail > 0 || bundle.timing.samples > 0).slice(0, maxChartBundles))
+// Dense mode charts install duration when timing samples exist in the charted
+// bundles, and falls back to installs vs failures per bundle otherwise so the
+// Chart tab always plots available data instead of staying locked on the table.
+const hasTimingChartData = computed(() => chartBundles.value.some(bundle => bundle.timing.samples > 0))
+const denseChartKind = computed<'timing' | 'installs'>(() => hasTimingChartData.value ? 'timing' : 'installs')
+const denseTitle = computed(() => {
+  if (denseView.value === 'table')
+    return t('bundle-install-stats-title')
+  return denseChartKind.value === 'timing'
+    ? t('bundle-install-chart-timing-title')
+    : t('bundle-install-chart-installs-title')
+})
 
 function selectDenseView(view: DenseView, focus = false) {
   denseView.value = view
@@ -96,7 +105,7 @@ function selectDenseView(view: DenseView, focus = false) {
 }
 
 function onDenseViewKeydown(event: KeyboardEvent) {
-  const index = DENSE_VIEWS.indexOf(activeDenseView.value)
+  const index = DENSE_VIEWS.indexOf(denseView.value)
   let next: number | null = null
   if (event.key === 'ArrowRight')
     next = (index + 1) % DENSE_VIEWS.length
@@ -111,8 +120,6 @@ function onDenseViewKeydown(event: KeyboardEvent) {
   event.preventDefault()
   selectDenseView(DENSE_VIEWS[next], true)
 }
-
-const chartBundles = computed(() => bundles.value.slice(0, maxChartBundles))
 
 const installChartData = computed<ChartData<'bar'>>(() => ({
   labels: chartBundles.value.map(bundle => bundle.version_name),
@@ -163,7 +170,7 @@ const timingChartData = computed<ChartData<'bar'>>(() => ({
   ],
 }))
 
-function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => string): ChartOptions<'bar'> {
+function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => string, yPrecision?: number): ChartOptions<'bar'> {
   return {
     responsive: true,
     maintainAspectRatio: false,
@@ -174,6 +181,7 @@ function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => stri
     scales: createChartScales(isDark.value, {
       xStacked: stacked,
       yStacked: stacked,
+      yPrecision,
       yTickCallback: (value) => {
         const numeric = typeof value === 'number' ? value : Number(value)
         return Number.isFinite(numeric) ? tickFormatter(numeric) : String(value)
@@ -183,7 +191,7 @@ function baseBarOptions(stacked: boolean, tickFormatter: (value: number) => stri
 }
 
 const installChartOptions = computed<ChartOptions<'bar'>>(() => {
-  const options = baseBarOptions(true, value => formatNumberValue(value))
+  const options = baseBarOptions(true, value => formatNumberValue(value), 0)
   options.plugins!.tooltip = {
     enabled: true,
     callbacks: {
@@ -398,8 +406,8 @@ watch(
         data-testid="bundle-install-charts"
       >
         <div class="flex items-center justify-between gap-3 mb-3" :title="t('bundle-install-stats-help')">
-          <h3 class="text-base font-semibold truncate text-slate-950 dark:text-white">
-            {{ activeDenseView === 'table' ? t('bundle-install-stats-title') : t('bundle-install-chart-timing-title') }}
+          <h3 class="text-base font-semibold truncate text-slate-950 dark:text-white" :title="denseTitle">
+            {{ denseTitle }}
           </h3>
           <span v-if="legacyCheckFailures" class="relative flex group shrink-0" data-testid="bundle-install-legacy-plugin">
             <!-- A focusable trigger so keyboard users can read the notice, not only mouse users. -->
@@ -433,11 +441,11 @@ watch(
               :key="view"
               type="button"
               role="tab"
-              :aria-selected="activeDenseView === view"
+              :aria-selected="denseView === view"
               :aria-controls="`${denseViewId}-panel-${view}`"
-              :tabindex="activeDenseView === view ? 0 : -1"
+              :tabindex="denseView === view ? 0 : -1"
               class="px-2 py-0.5 text-xs font-medium rounded"
-              :class="activeDenseView === view ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white' : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'"
+              :class="denseView === view ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white' : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'"
               @click="selectDenseView(view)"
             >
               {{ view === 'chart' ? t('bundle-install-view-chart') : t('bundle-install-view-table') }}
@@ -445,13 +453,19 @@ watch(
           </div>
         </div>
         <div
-          v-if="activeDenseView === 'chart'"
+          v-if="denseView === 'chart'"
           :id="`${denseViewId}-panel-chart`"
           role="tabpanel"
           :aria-labelledby="`${denseViewId}-tab-chart`"
           class="relative flex-1 min-h-0"
+          data-testid="bundle-install-dense-chart"
+          :data-chart-kind="denseChartKind"
         >
-          <Bar :data="timingChartData" :options="timingChartOptions" />
+          <Bar
+            :key="denseChartKind"
+            :data="denseChartKind === 'timing' ? timingChartData : installChartData"
+            :options="denseChartKind === 'timing' ? timingChartOptions : installChartOptions"
+          />
         </div>
         <!-- Per-bundle success rate and install time, e.g. rollout target vs fallback. -->
         <div

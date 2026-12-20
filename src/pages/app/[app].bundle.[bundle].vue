@@ -10,18 +10,27 @@ import { computed, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArchiveBoxArrowDown from '~icons/heroicons/archive-box-arrow-down'
-import Settings from '~icons/heroicons/cog-8-tooth'
-import IconDocumentDuplicate from '~icons/heroicons/document-duplicate'
-import IconTrash from '~icons/heroicons/trash'
-import IconSearch from '~icons/ic/round-search'
-import IconAlertCircle from '~icons/lucide/alert-circle'
-import IconPencil from '~icons/lucide/pencil'
 import ChangelogUpdateBadge from '~/components/changelog/ChangelogUpdateBadge.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import { confirmChannelChange } from '~/composables/useChannelChangeConfirm'
+import IconAlertCircle from '~/icons/alert-circle.svg?component'
+import IconArchiveBoxArrowDown from '~/icons/archive-download.svg?component'
+import IconBolt from '~/icons/bolt.svg?component'
+import IconAndroid from '~/icons/brands/android.svg?component'
+import IconApple from '~/icons/brands/apple.svg?component'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconCircle from '~/icons/circle.svg?component'
+import IconDocumentDuplicate from '~/icons/copy.svg?component'
+import IconLinkSlash from '~/icons/link-slash.svg?component'
+import IconLink from '~/icons/link.svg?component'
+import IconPackage from '~/icons/package.svg?component'
+import IconPencil from '~/icons/pencil.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import Settings from '~/icons/settings.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 import { BUNDLE_SUMMARY_COLUMNS } from '~/services/bundleColumns'
 import { fetchLinkedChannelsForVersion, formatLinkedChannel, unlinkLinkedChannels } from '~/services/bundleLinkedChannels'
 import { invalidateChannelImpact } from '~/services/channelImpact'
@@ -38,6 +47,7 @@ import { openVersion } from '~/services/versions'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const { t } = useI18n()
 const route = useRoute('/app/[app].bundle.[bundle]')
@@ -925,9 +935,13 @@ async function deleteBundle() {
                 {{ t('bundle-summary-live-on') }}
                 <template v-for="(chn, i) in liveChannels" :key="chn.id">
                   <span v-if="i > 0">, </span>
-                  <button type="button" class="font-semibold text-blue-700 underline-offset-4 hover:underline dark:text-azure-400" @click="openChannel(chn)">
+                  <a
+                    :href="resolveRouterHref(router, `/app/${version.app_id}/channel/${chn.id}`)"
+                    class="font-semibold text-blue-700 underline-offset-4 hover:underline dark:text-azure-400"
+                    @click="handleNavigationClick($event, () => openChannel(chn))"
+                  >
                     {{ chn.name }}
-                  </button>
+                  </a>
                 </template>
               </p>
               <p v-else class="text-sm text-slate-500 dark:text-slate-400">
@@ -1007,12 +1021,13 @@ async function deleteBundle() {
             <InfoRow v-if="channels && channels.length > 0 && version && channels.some(c => c.version === version!.id)" :label="t('channel')">
               <div class="flex flex-wrap justify-end w-full gap-3">
                 <div v-for="chn in channels.filter(c => c.version === version!.id)" :id="`open-channel-${chn.id}`" :key="chn.id" class="flex items-center gap-2">
-                  <span
+                  <a
+                    :href="resolveRouterHref(router, `/app/${version.app_id}/channel/${chn.id}`)"
                     class="font-bold text-blue-600 underline cursor-pointer dark:text-blue-500 hover:text-blue-700 underline-offset-4 dark:hover:text-blue-400"
-                    @click="openChannel(chn)"
+                    @click="handleNavigationClick($event, () => openChannel(chn))"
                   >
                     {{ chn!.name }}
-                  </span>
+                  </a>
                   <button
                     type="button"
                     class="p-1 transition-colors border border-gray-200 rounded-md dark:border-gray-700 hover:bg-gray-50 hover:border-gray-300 dark:hover:border-gray-600 dark:hover:bg-gray-800"
@@ -1143,7 +1158,11 @@ async function deleteBundle() {
               </span>
             </InfoRow>
             <!-- manifest -->
-            <InfoRow :label="t('manifest')" :is-link="hasManifest" @click="hasManifest ? router.push(`/app/${packageId}/bundle/${version?.id}/manifest`) : null">
+            <InfoRow
+              :label="t('manifest')"
+              :is-link="hasManifest"
+              :to="hasManifest && version?.id ? `/app/${packageId}/bundle/${version.id}/manifest` : undefined"
+            >
               <span class="flex items-center gap-2">
                 <template v-if="hasManifest">
                   {{ t('open') }}
@@ -1190,9 +1209,13 @@ async function deleteBundle() {
       :description="t('bundle-not-found-description')"
     >
       <template #action>
-        <button type="button" class="mt-4 text-white d-btn d-btn-primary" @click="router.push(`/app/${packageId}/bundles/`)">
+        <a
+          :href="resolveRouterHref(router, `/app/${packageId}/bundles/`)"
+          class="mt-4 text-white d-btn d-btn-primary"
+          @click="handleNavigationClick($event, () => router.push(`/app/${packageId}/bundles/`))"
+        >
           {{ t('back-to-bundles') }}
-        </button>
+        </a>
       </template>
     </EmptyState>
 
@@ -1312,7 +1335,7 @@ async function deleteBundle() {
                 </div>
               </div>
               <div class="text-xl text-blue-600 dark:text-blue-400">
-                📦
+                <IconPackage class="size-5" />
               </div>
             </div>
           </div>
@@ -1325,15 +1348,23 @@ async function deleteBundle() {
             <div
               v-for="chan in selectableChannels"
               :key="chan.id"
-              class="p-3 transition-colors border rounded-lg cursor-pointer"
+              class="relative p-3 transition-colors border rounded-lg cursor-pointer has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-blue-500"
               :class="{
                 'border-blue-500 bg-blue-50 dark:bg-blue-900/20': selectedChannelForLink?.id === chan.id,
                 'border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700': selectedChannelForLink?.id !== chan.id,
                 'border-green-500 bg-green-50 dark:bg-green-900/20': version && chan.version === version.id,
               }"
-              @click="selectedChannelForLink = chan"
             >
-              <div class="flex items-center justify-between">
+              <input
+                :checked="selectedChannelForLink?.id === chan.id"
+                type="radio"
+                name="bundle-channel"
+                :value="chan.id"
+                :aria-labelledby="`bundle-channel-${chan.id}`"
+                class="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                @change="selectedChannelForLink = chan"
+              >
+              <div :id="`bundle-channel-${chan.id}`" class="flex items-center justify-between">
                 <div>
                   <div class="flex items-center gap-2 font-medium">
                     {{ chan.name }}
@@ -1347,17 +1378,17 @@ async function deleteBundle() {
                     <span v-else class="ml-2 text-gray-500 dark:text-gray-400">• {{ t('private') }}</span>
                   </div>
                   <div v-if="chan.ios || chan.android" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    <span v-if="chan.ios" class="mr-2">📱 iOS</span>
-                    <span v-if="chan.android">🤖 Android</span>
+                    <span v-if="chan.ios" class="mr-2"><IconApple class="inline size-3.5" /> iOS</span>
+                    <span v-if="chan.android"><IconAndroid class="inline size-3.5" /> Android</span>
                   </div>
                   <div v-if="chan.created_at" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                     {{ t('created') }}: {{ formatLocalDate(chan.created_at) }}
                   </div>
                 </div>
                 <div class="text-2xl">
-                  <span v-if="selectedChannelForLink?.id === chan.id" class="text-blue-600 dark:text-blue-400">✓</span>
-                  <span v-else-if="version && chan.version === version.id" class="text-green-600 dark:text-green-400">🔗</span>
-                  <span v-else class="text-gray-300 dark:text-gray-600">○</span>
+                  <span v-if="selectedChannelForLink?.id === chan.id" class="text-blue-600 dark:text-blue-400"><IconCheckCircle class="size-5" /></span>
+                  <span v-else-if="version && chan.version === version.id" class="text-green-600 dark:text-green-400"><IconLink class="size-5" /></span>
+                  <span v-else class="text-gray-300 dark:text-gray-600"><IconCircle class="size-5" /></span>
                 </div>
               </div>
             </div>
@@ -1366,7 +1397,7 @@ async function deleteBundle() {
           <!-- Empty states -->
           <div v-if="channels.length === 0" class="py-8 text-center text-gray-500 dark:text-gray-400">
             <div class="mb-2 text-4xl">
-              📱
+              <IconSmartphone class="mx-auto size-9" />
             </div>
             <div class="font-medium">
               {{ t('no-channels-available') }}
@@ -1378,7 +1409,7 @@ async function deleteBundle() {
 
           <div v-else-if="filteredChannels.length === 0 && channelSearchVal.trim()" class="py-8 text-center text-gray-500 dark:text-gray-400">
             <div class="mb-2 text-4xl">
-              🔍
+              <IconSearch class="mx-auto size-9" />
             </div>
             <div class="font-medium">
               {{ t('no-channels-found') }}
@@ -1417,7 +1448,7 @@ async function deleteBundle() {
                 </div>
               </div>
               <div class="text-green-600 dark:text-green-400">
-                ⚡
+                <IconBolt class="size-5" />
               </div>
             </div>
           </div>
@@ -1438,7 +1469,7 @@ async function deleteBundle() {
                 </div>
               </div>
               <div class="text-red-600 dark:text-red-400">
-                🔗⚡
+                <IconLinkSlash class="size-5" />
               </div>
             </div>
           </div>

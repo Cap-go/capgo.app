@@ -1,17 +1,19 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
+import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 import {
   MAX_REPLAY_ATTEMPTS,
   packSnippetEdgeChunk,
   relaySnippetEdgeStatsMessage,
   SNIPPET_EDGE_FILES_QUEUE,
   SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS,
+  SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY,
+  SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY,
   SNIPPET_EDGE_REPLAY_QUEUE,
   SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS,
   SNIPPET_EDGE_STATS_CONSUME_PATH,
   snippetEdgeQueueMaxAttempts,
+  unpackSnippetEdgeChunk,
 } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as any
@@ -144,13 +146,11 @@ describe('snippet edge stats queue placement', () => {
     expect(alertFetch).toHaveBeenCalledOnce()
   })
 
-  it('matches queue max attempts with plugin wrangler.jsonc consumer max_retries', () => {
-    const wranglerText = readFileSync(resolve(process.cwd(), 'cloudflare_workers/plugin/wrangler.jsonc'), 'utf8')
-    const consumersSection = wranglerText.split('"consumers":')[1] ?? ''
-    const filesRetries = consumersSection.match(/\{[^{}]*"queue":\s*"capgo-snippet-edge-stats-files"[^{}]*"max_retries":\s*(\d+)/)?.[1]
-    const replayRetries = consumersSection.match(/\{[^{}]*"queue":\s*"capgo-snippet-edge-stats-replay"[^{}]*"max_retries":\s*(\d+)/)?.[1]
-    expect(Number(filesRetries) + 1).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
-    expect(Number(replayRetries) + 1).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
+  it('matches queue max attempts with the plugin config consumer max_retries', async () => {
+    const { queues } = await readWorkerConfig('plugin', 'prod_eu')
+    const retries = (name: string) => queues?.consumers?.find(consumer => consumer.queue === name)?.max_retries
+    expect(Number(retries(SNIPPET_EDGE_FILES_QUEUE)) + 1).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
+    expect(Number(retries(SNIPPET_EDGE_REPLAY_QUEUE)) + 1).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
     expect(snippetEdgeQueueMaxAttempts(SNIPPET_EDGE_FILES_QUEUE)).toBe(SNIPPET_EDGE_FILES_QUEUE_MAX_ATTEMPTS)
     expect(snippetEdgeQueueMaxAttempts(SNIPPET_EDGE_REPLAY_QUEUE)).toBe(SNIPPET_EDGE_REPLAY_QUEUE_MAX_ATTEMPTS)
     expect(snippetEdgeQueueMaxAttempts('unknown-queue')).toBe(1)
@@ -166,6 +166,166 @@ describe('snippet edge stats queue placement', () => {
 
     expect(messages[0]!.retry).toHaveBeenCalledOnce()
     expect(messages[0]!.ack).not.toHaveBeenCalled()
+    expect(messages[1]!.ack).toHaveBeenCalledOnce()
+  })
+
+  it('processes multiple queue batch messages concurrently up to the batch concurrency cap with independent ack and retry', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const messageCount = SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY + 3
+    let inFlight = 0
+    let maxInFlight = 0
+    let started = 0
+    const pendingResolvers: Array<() => void> = []
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const { id } = JSON.parse(String(init.body)) as { id: string }
+      started++
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise<void>((resolve) => {
+        pendingResolvers.push(() => {
+          inFlight--
+          resolve()
+        })
+        if (pendingResolvers.length >= SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY || started === messageCount) {
+          queueMicrotask(() => {
+            while (pendingResolvers.length > 0)
+              pendingResolvers.shift()!()
+          })
+        }
+      })
+      if (id === 'm2' || id === 'm6')
+        return new Response('{"error":"boom"}', { status: 500 })
+      return Response.json({ status: 'ok' })
+    })
+
+    const bodies = Array.from({ length: messageCount }, (_, index) => notification(`20261127/file-${index}.log.gz`))
+    const { batch, messages } = batchOf(bodies, { queue: SNIPPET_EDGE_FILES_QUEUE })
+    await pluginWorker.queue(batch, { PLACED_SELF: { fetch }, API_SECRET: 'relay-secret' } as any, ctx)
+
+    expect(fetch).toHaveBeenCalledTimes(messageCount)
+    expect(maxInFlight).toBe(SNIPPET_EDGE_QUEUE_BATCH_CONCURRENCY)
+    for (const [index, message] of messages.entries()) {
+      if (index === 2 || index === 6) {
+        expect(message.retry).toHaveBeenCalledOnce()
+        expect(message.ack).not.toHaveBeenCalled()
+      }
+      else {
+        expect(message.ack).toHaveBeenCalledOnce()
+        expect(message.retry).not.toHaveBeenCalled()
+      }
+    }
+  })
+
+  it('serializes duplicate R2 notifications for the same object key while running distinct keys concurrently', async () => {
+    const events: string[] = []
+    let releaseFirstA: (() => void) | undefined
+    let releaseB: (() => void) | undefined
+    const firstAStarted = new Promise<void>((resolve) => {
+      releaseFirstA = resolve
+    })
+    const bStarted = new Promise<void>((resolve) => {
+      releaseB = resolve
+    })
+    let inFlight = 0
+    let maxInFlight = 0
+    let activeA = 0
+    let maxActiveA = 0
+
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const { id, body } = JSON.parse(String(init.body)) as { id: string, body: { object?: { key?: string } } }
+      const key = body.object?.key
+      events.push(`start:${id}`)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      if (key === '20261127/a.log.gz') {
+        activeA++
+        maxActiveA = Math.max(maxActiveA, activeA)
+      }
+      if (id === 'm0') {
+        releaseFirstA?.()
+        await bStarted
+      }
+      else if (id === 'm1') {
+        releaseB?.()
+        await firstAStarted
+      }
+      if (key === '20261127/a.log.gz')
+        activeA--
+      inFlight--
+      events.push(`end:${id}`)
+      return Response.json({ status: 'ok' })
+    })
+
+    const { batch, messages } = batchOf([
+      notification('20261127/a.log.gz'),
+      notification('20261127/b.log.gz'),
+      notification('20261127/a.log.gz'),
+    ])
+    await pluginWorker.queue(batch, { PLACED_SELF: { fetch }, API_SECRET: 'relay-secret' } as any, ctx)
+
+    expect(maxInFlight).toBe(2)
+    expect(maxActiveA).toBe(1)
+    expect(events.indexOf('end:m0')).toBeLessThan(events.indexOf('start:m2'))
+    for (const message of messages) {
+      expect(message.ack).toHaveBeenCalledOnce()
+      expect(message.retry).not.toHaveBeenCalled()
+    }
+  })
+
+  it('caps total concurrent PLACED_SELF relays across multiple packed messages in a batch', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    const chunksPerMessage = SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY
+    const totalRelays = chunksPerMessage * 2
+    const packedBodies = await Promise.all([0, 1].map(async messageIndex => ({
+      snippetEdgeStatsPacked: await Promise.all(
+        Array.from({ length: chunksPerMessage }, (_, chunkIndex) =>
+          packSnippetEdgeChunk([{ e: 'stats', b: JSON.stringify({ m: messageIndex, c: chunkIndex }) } as any])),
+      ),
+    })))
+
+    let inFlight = 0
+    let maxInFlight = 0
+    let started = 0
+    const pendingResolvers: Array<() => void> = []
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const { id } = JSON.parse(String(init.body)) as { id: string }
+      started++
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise<void>((resolve) => {
+        pendingResolvers.push(() => {
+          inFlight--
+          resolve()
+        })
+        if (pendingResolvers.length >= SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY || started === totalRelays) {
+          queueMicrotask(() => {
+            while (pendingResolvers.length > 0)
+              pendingResolvers.shift()!()
+          })
+        }
+      })
+      if (id === 'm0:2')
+        return new Response('{"error":"boom"}', { status: 500 })
+      return Response.json({ status: 'ok' })
+    })
+
+    const send = vi.fn(async () => undefined)
+    const { batch, messages } = batchOf(packedBodies, { queue: SNIPPET_EDGE_REPLAY_QUEUE })
+    await pluginWorker.queue(batch, {
+      PLACED_SELF: { fetch },
+      SNIPPET_EDGE_STATS_REPLAY: { send },
+      API_SECRET: 'relay-secret',
+    } as any, ctx)
+
+    expect(fetch).toHaveBeenCalledTimes(totalRelays)
+    expect(maxInFlight).toBe(SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY)
+    expect(send).toHaveBeenCalledOnce()
+    const [requeued] = send.mock.calls[0]! as unknown as [{ snippetEdgeStatsPacked: Uint8Array[], attempts: number[] }]
+    expect(requeued.attempts).toEqual([1])
+    expect(await unpackSnippetEdgeChunk(requeued.snippetEdgeStatsPacked[0]!)).toEqual([
+      { e: 'stats', b: JSON.stringify({ m: 0, c: 2 }) },
+    ])
+    expect(messages[0]!.ack).toHaveBeenCalledOnce()
     expect(messages[1]!.ack).toHaveBeenCalledOnce()
   })
 

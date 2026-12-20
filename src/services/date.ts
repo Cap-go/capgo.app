@@ -41,75 +41,36 @@ export function resolveDateLocale(formatLocale?: string | null): string {
 export function getDateLocale(): string {
   return getFormatLocale()
 }
-/**
- * Format a date using the account date and number convention.
- */
-export function formatLocalDate(date: Date | string | undefined | null): string {
-  const d = parseDatePreservingUtc(date)
-  if (!d)
-    return ''
-  return d.toLocaleDateString(getDateLocale())
+
+// Share Intl setup across a synchronous render, then release the formatter so
+// the next render picks up system time zone changes, including after resume.
+function createLocalDateFormatter(options?: Intl.DateTimeFormatOptions) {
+  let formatter: Intl.DateTimeFormat | undefined
+  let locale: string
+  return (date: Date | string | undefined | null): string => {
+    const d = parseDatePreservingUtc(date)
+    if (!d)
+      return ''
+
+    const current = getDateLocale()
+    if (!formatter || locale !== current) {
+      formatter = new Intl.DateTimeFormat(current, options)
+      locale = current
+      queueMicrotask(() => {
+        formatter = undefined
+      })
+    }
+    return formatter.format(d)
+  }
 }
 
-/**
- * Format a date with month name and day using the account date and number convention.
- */
-export function formatLocalDateLong(date: Date | string | undefined | null): string {
-  const d = parseDatePreservingUtc(date)
-  if (!d)
-    return ''
-  return d.toLocaleDateString(getDateLocale(), { month: 'long', day: 'numeric' })
-}
-
-/**
- * Format a compact date for dense chart axes using the account date and number convention.
- */
-export function formatLocalDateShort(date: Date | string | undefined | null): string {
-  const d = parseDatePreservingUtc(date)
-  if (!d)
-    return ''
-  return d.toLocaleDateString(getDateLocale(), { month: 'short', day: 'numeric' })
-}
-
-/**
- * Format a time using the account date and number convention.
- */
-export function formatLocalTime(date: Date | string | undefined | null): string {
-  const d = parseDatePreservingUtc(date)
-  if (!d)
-    return ''
-  return d.toLocaleTimeString(getDateLocale(), { hour: 'numeric', minute: '2-digit' })
-}
-
-/**
- * Format a month/year bucket using the account date and number convention.
- */
-export function formatLocalMonthYear(date: Date | string | undefined | null): string {
-  const d = parseDatePreservingUtc(date)
-  if (!d)
-    return ''
-  return d.toLocaleDateString(getDateLocale(), { month: 'short', year: 'numeric' })
-}
-
-/**
- * Format a date/time using the account date and number convention.
- */
-export function formatLocalDateTime(date: Date | string | undefined | null): string {
-  const d = parseDatePreservingUtc(date)
-  if (!d)
-    return ''
-  return d.toLocaleString(getDateLocale(), { dateStyle: 'medium', timeStyle: 'short' })
-}
-
-/**
- * Format a date/time with seconds using the account date and number convention.
- */
-export function formatLocalDateTimeWithSeconds(date: Date | string | undefined | null): string {
-  const d = parseDatePreservingUtc(date)
-  if (!d)
-    return ''
-  return d.toLocaleString(getDateLocale(), { dateStyle: 'medium', timeStyle: 'medium' })
-}
+export const formatLocalDate = createLocalDateFormatter()
+export const formatLocalDateLong = createLocalDateFormatter({ month: 'long', day: 'numeric' })
+export const formatLocalDateShort = createLocalDateFormatter({ month: 'short', day: 'numeric' })
+export const formatLocalTime = createLocalDateFormatter({ hour: 'numeric', minute: '2-digit' })
+export const formatLocalMonthYear = createLocalDateFormatter({ month: 'short', year: 'numeric' })
+export const formatLocalDateTime = createLocalDateFormatter({ dateStyle: 'medium', timeStyle: 'short' })
+export const formatLocalDateTimeWithSeconds = createLocalDateFormatter({ dateStyle: 'medium', timeStyle: 'medium' })
 
 export function formatUtcDateTimeAsLocal(date: Date | string | undefined | null): string {
   return formatLocalDateTime(date)

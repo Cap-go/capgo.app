@@ -1,9 +1,10 @@
-import type { RouteLocationNormalizedLoaded, RouteLocationRaw } from 'vue-router'
+import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import type { Tab } from '~/components/comp_def'
-import IconBell from '~icons/heroicons/bell'
-import IconChart from '~icons/heroicons/chart-bar'
-import IconHammer from '~icons/lucide/hammer'
-import IconTimer from '~icons/lucide/timer'
+import type { NavigationTarget } from '~/utils/navigationLink'
+import IconHammer from '~/icons/build.svg?component'
+import IconTimer from '~/icons/delivery.svg?component'
+import IconBell from '~/icons/notifications.svg?component'
+import IconUsage from '~/icons/usage.svg?component'
 
 export type DashboardTab = 'usage' | 'builds' | 'delivery' | 'notifications'
 
@@ -12,7 +13,7 @@ export const DASHBOARD_TAB_KEYS: readonly DashboardTab[] = ['usage', 'builds', '
 export type DashboardTabItem = Tab & { key: DashboardTab }
 
 export const dashboardTabs: DashboardTabItem[] = [
-  { label: 'dashboard-tab-usage', icon: IconChart, key: 'usage' },
+  { label: 'dashboard-tab-usage', icon: IconUsage, key: 'usage' },
   { label: 'native-builds', icon: IconHammer, key: 'builds' },
   { label: 'update-delivery-latency', icon: IconTimer, key: 'delivery', badge: 'beta' },
   { label: 'notifications', icon: IconBell, key: 'notifications', badge: 'beta' },
@@ -28,6 +29,6 @@ export function getDashboardTabFromRoute(route: Pick<RouteLocationNormalizedLoad
   return isDashboardTab(value) ? value : 'usage'
 }
 
-export function dashboardTabLocation(tab: DashboardTab): RouteLocationRaw {
+export function dashboardTabLocation(tab: DashboardTab): NavigationTarget {
   return tab === 'usage' ? '/dashboard' : { path: '/dashboard', query: { tab } }
 }

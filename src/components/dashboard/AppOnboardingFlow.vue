@@ -28,25 +28,25 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/ion/copy-outline'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconChevronUp from '~icons/lucide/chevron-up'
-import IconCompass from '~icons/lucide/compass'
-import IconGlobe from '~icons/lucide/globe-2'
-import IconInfo from '~icons/lucide/info'
-import IconLayers from '~icons/lucide/layers'
-import IconLoader from '~icons/lucide/loader-2'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconStore from '~icons/lucide/store'
-import IconTerminal from '~icons/lucide/terminal'
-import IconTrash from '~icons/lucide/trash-2'
-import IconUsers from '~icons/lucide/users-round'
 import EmptyState from '~/components/EmptyState.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
+import { useAppIdConflict } from '~/composables/useAppIdConflict'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconChevronUp from '~/icons/chevron-up.svg?component'
+import IconCompass from '~/icons/compass.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconGlobe from '~/icons/globe.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconLayers from '~/icons/layers.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconStore from '~/icons/store.svg?component'
+import IconTerminal from '~/icons/terminal.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { checkAgentKeyAvailability } from '~/services/aiAgentKey'
 import { createDefaultApiKey, findUsablePlainApiKey, shareInFlightApiKeyLoad } from '~/services/apikeys'
 import {
@@ -74,6 +74,8 @@ import { isValidAppId } from '~/utils/appId'
 import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { useBeforeUnloadWarning } from '~/utils/beforeUnloadWarning'
 import { hasDualOnboardingChecklists } from '~/utils/dualOnboardingChecklists'
+import { decodeImageDataUrlToFile } from '~/utils/imageDataUrl'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import {
   hasNewChannelTreatment,
   hasWebNativeDevelopmentEnvironmentTreatment,
@@ -94,8 +96,10 @@ import {
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
 import { withOnboardingChannelOrigin } from '~/utils/onboardingChannelAnalytics'
 import { onboardingPlanStops } from '~/utils/onboardingPlanStops'
-import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, initialProfileOnboardingProgressSteps, initialProfileOnboardingSteps, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { canEditInitialOnboardingName, consumeProfileOnboardingHandoff, filterInitialProfileProgressSteps, initialProfileOnboardingSteps, isCurrentBrowserPhone, needsInitialOnboardingName, PROFILE_ONBOARDING_HANDOFF_KEY, readOnboardingCompanyName, readProfileDevelopmentEnvironment, showsInitialNameStep } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import {
+  captureStandaloneOnboardingEvent,
   createOnboardingDetailsFieldDebouncer,
   createOnboardingProgressTracker,
   createOnboardingTelemetryIdentity,
@@ -113,6 +117,7 @@ import {
 import { openOnboardingResumeDialog } from '~/utils/onboardingResumeDialog'
 import { buildInitCliCommand, checklistTaskListMode, manualSetupCliCommand, manualSetupUsesBuilder } from '~/utils/onboardingSetupMode'
 import { slugifyOnboardingSegment } from '~/utils/onboardingSlug'
+import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 import {
   buildUserOnboardingProgress,
   clampResumableOnboardingStep,
@@ -294,7 +299,8 @@ const skippedPublishAppQuestion = ref(false)
 const billingAccount = ref<'ee' | 'us' | undefined>()
 const selectedIntent = ref<OnboardingIntent | null>(null)
 const initialProfileOnboarding = computed(() => props.preOrg && !props.newOrganization && !props.setupAppId)
-const canReturnToProfile = computed(() => initialProfileOnboarding.value && canEditInitialOnboardingName(main.user, organizationStore.hasOrganizations))
+const includesInitialNameStep = computed(() => showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() }))
+const canReturnToProfile = computed(() => initialProfileOnboarding.value && includesInitialNameStep.value && canEditInitialOnboardingName(main.user, organizationStore.hasOrganizations))
 const intentStepLabel = computed(() => t('unified-onboarding-step-intent'))
 function onboardingAnalyticsVersion() {
   return props.preOrg && !props.newOrganization
@@ -315,7 +321,14 @@ const orgNameInput = ref(profileCompanyName.value)
 const hasEditedOrgName = ref(!!profileCompanyName.value)
 const estimatedUsersIndex = ref<number | null>(null)
 const isStoreImportOpen = ref(false)
+const appNameInput = ref<HTMLInputElement | null>(null)
+const showNameError = ref(false)
+watch(appName, (name) => {
+  if (name.trim())
+    showNameError.value = false
+})
 const appIdInput = ref<HTMLInputElement | null>(null)
+const conflictGuidance = ref<HTMLElement | null>(null)
 const isStoreIconImportOpen = ref(false)
 const isAppDetailsNavigationPending = computed(() => (
   isSubmitting.value || isImportingStore.value || isImportingStoreIcon.value || isConfirmingManualCliApp.value
@@ -594,6 +607,18 @@ const suggestedAppId = computed(() => {
 })
 const displaySuggestedAppId = computed(() => confirmedGeneratedAppId.value || suggestedAppId.value)
 const generatedAppId = computed(() => createdApp.value?.app_id || manualAppId.value.trim() || confirmedGeneratedAppId.value || suggestedAppId.value)
+const { conflictId, accessibleApp, lookupResult, retryLookup } = useAppIdConflict(generatedAppId, onboardingUserId)
+watch(conflictId, (id, previousId) => {
+  if (!id && previousId && appIdFeedback.value) {
+    appIdFeedback.value = ''
+    appIdSuggestions.value = []
+  }
+}, { flush: 'sync' })
+watch(appIdFeedback, (message) => {
+  if (!message)
+    conflictId.value = ''
+}, { flush: 'sync' })
+
 const appDetailsPrimaryActionLabel = computed(() => {
   if (appDetailsStep.value === 'icon')
     return iconPreview.value ? t('app-onboarding-continue') : t('app-onboarding-skip-icon')
@@ -672,7 +697,8 @@ const appOnboardingSteps = computed<Array<{ id: OnboardingFlowStep, label: strin
 })
 const stepperStepId = computed(() => flowStep.value === 'publish_app_question' ? 'intent' : flowStep.value)
 const onboardingProgressSteps = computed<Array<{ id: OnboardingProgressStepId, label: string }>>(() => initialProfileOnboarding.value
-  ? initialProfileOnboardingProgressSteps(onboardingForABTests.value).map(step => ({ id: step.id, label: t(step.labelKey) }))
+  ? filterInitialProfileProgressSteps(onboardingForABTests.value, isCurrentBrowserPhone())
+      .map(step => ({ id: step.id, label: t(step.labelKey) }))
   : appOnboardingSteps.value)
 const currentProgressStepId = computed<OnboardingProgressStepId>(() => stepperStepId.value)
 // Shared with AI onboarding so both paths offer the same plan tiers.
@@ -739,8 +765,59 @@ const onboardingProgressPersistence = createOnboardingProgressPersistence({
   onError: error => console.error('Failed to persist onboarding progress', error),
 })
 
+function ensurePublishAppQuestionStepTracked(steps: OnboardingAnalyticsStep[] = trackedAnalyticsSteps) {
+  if (!webNativeDevelopmentEnvironmentTreatment.value)
+    return
+  if (steps.includes('publish_app_question'))
+    return
+  const intentIndex = steps.indexOf('intent')
+  if (intentIndex < 0)
+    return
+  steps.splice(intentIndex + 1, 0, 'publish_app_question')
+}
+
+function computeTrackedAnalyticsSteps(): OnboardingAnalyticsStep[] {
+  if (props.preOrg && !props.newOrganization)
+    return initialProfileOnboardingSteps(onboardingForABTests.value, false)
+
+  const steps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
+    if (step.id === 'details')
+      return Object.values(APP_DETAILS_ANALYTICS_STEPS)
+    return [step.id]
+  })
+  ensurePublishAppQuestionStepTracked(steps)
+  return steps
+}
+
+function emitStandaloneEvent(
+  name: OnboardingDetailsEvent | OnboardingInteractionEvent,
+  step: OnboardingAnalyticsStep,
+  details: OnboardingDetailsEventProperties | OnboardingInteractionProperties = {},
+) {
+  if (isHydratingOnboarding.value || onboardingProgressPersistence.isAborted())
+    return
+
+  captureStandaloneOnboardingEvent({
+    apiHost: config.apiHost,
+    details,
+    flow: props.preOrg ? 'pre_org' : 'existing_org',
+    name,
+    onboardingAttemptId: onboardingTelemetry.attemptId,
+    onboardingRunId: onboardingTelemetry.runId,
+    onboardingVersion: onboardingAnalyticsVersion(),
+    resumed: false,
+    step,
+    steps: trackedAnalyticsSteps.length > 0 ? trackedAnalyticsSteps : computeTrackedAnalyticsSteps(),
+  })
+}
+
 function trackDetailsEvent(name: OnboardingDetailsEvent, details: OnboardingDetailsEventProperties = {}) {
-  progressTracker?.trackDetailsEvent(name, analyticsStepFor('details'), details)
+  const step = analyticsStepFor('details')
+  if (progressTracker) {
+    progressTracker.trackDetailsEvent(name, step, details)
+    return
+  }
+  emitStandaloneEvent(name, step, details)
 }
 
 function trackOrganizationEvent(
@@ -752,24 +829,34 @@ function trackOrganizationEvent(
 
 function trackChannelEvent(name: OnboardingChannelEvent, details: OnboardingChannelEventProperties) {
   const enrichedDetails = withOnboardingChannelOrigin(details)
+  const availableSteps = trackedAnalyticsSteps.length > 0 ? trackedAnalyticsSteps : computeTrackedAnalyticsSteps()
   const preferredStep: OnboardingAnalyticsStep = enrichedDetails.channel_flow_origin === 'todo_list' || flowStep.value === 'setup'
     ? 'setup'
     : 'channel'
   let step: OnboardingAnalyticsStep = 'setup'
-  if (trackedAnalyticsSteps.includes(preferredStep))
+  if (availableSteps.includes(preferredStep))
     step = preferredStep
-  else if (trackedAnalyticsSteps.includes('channel'))
+  else if (availableSteps.includes('channel'))
     step = 'channel'
-  progressTracker?.trackStepEvent(name, step, {
+  const eventDetails: OnboardingInteractionProperties = {
     ...enrichedDetails,
     app_id: createdApp.value?.app_id,
     existing_app: existingApp.value ?? undefined,
     intent: selectedIntent.value ?? undefined,
-  })
+  }
+  if (progressTracker) {
+    progressTracker.trackStepEvent(name, step, eventDetails)
+    return
+  }
+  emitStandaloneEvent(name, step, eventDetails)
 }
 
 const detailsFieldTracker = createOnboardingDetailsFieldDebouncer((name, step, details) => {
-  progressTracker?.trackDetailsEvent(name, step, details)
+  if (progressTracker) {
+    progressTracker.trackDetailsEvent(name, step, details)
+    return
+  }
+  emitStandaloneEvent(name, step, details)
 })
 
 function analyticsStepFor(flow: OnboardingFlowStep, detailsStep = appDetailsStep.value): OnboardingAnalyticsStep {
@@ -790,27 +877,9 @@ function trackOnboardingVisibilityChange() {
   progressTracker.trackVisibilityChange(visibilityChange.state, visibilityChange.occurredAt)
 }
 
-function ensurePublishAppQuestionStepTracked() {
-  if (!webNativeDevelopmentEnvironmentTreatment.value)
-    return
-  if (trackedAnalyticsSteps.includes('publish_app_question'))
-    return
-  const intentIndex = trackedAnalyticsSteps.indexOf('intent')
-  if (intentIndex < 0)
-    return
-  trackedAnalyticsSteps.splice(intentIndex + 1, 0, 'publish_app_question')
-}
-
 function initializeProgressTracking(resumed: boolean) {
   const initialStep: OnboardingAnalyticsStep = analyticsStepFor(flowStep.value)
-  trackedAnalyticsSteps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
-    if (step.id === 'details')
-      return Object.values(APP_DETAILS_ANALYTICS_STEPS)
-    return [step.id]
-  })
-  ensurePublishAppQuestionStepTracked()
-  if (props.preOrg && !props.newOrganization)
-    trackedAnalyticsSteps = initialProfileOnboardingSteps(onboardingForABTests.value, false)
+  trackedAnalyticsSteps = computeTrackedAnalyticsSteps()
 
   progressTracker = createOnboardingProgressTracker({
     flow: props.preOrg ? 'pre_org' : 'existing_org',
@@ -1824,7 +1893,8 @@ function continueFromAppName() {
   if (isAppDetailsNavigationPending.value)
     return
   if (!appName.value.trim()) {
-    toast.error(t('app-onboarding-toast-name-required'))
+    showNameError.value = true
+    appNameInput.value?.focus()
     return
   }
   if (!props.preOrg && existingApp.value === null) {
@@ -1871,6 +1941,12 @@ function finishAppDetails() {
   }
 }
 
+function retryAppAccess() {
+  // Keep focus before the next action even when Retry is replaced by the result.
+  conflictGuidance.value?.focus({ preventScroll: true })
+  retryLookup()
+}
+
 function returnToAppIdAfterConflict() {
   const previousAnalyticsStep = analyticsStepFor(flowStep.value)
   flowStep.value = 'details'
@@ -1890,32 +1966,30 @@ async function uploadIcon(appId: string, iconSourceUrl?: string) {
   const iconSource = selectedIconFile.value || (iconSourceUrl && iconSourceUrl === localIconPreview.value) ? 'file' : 'store'
 
   if (!fileToUpload && iconSourceUrl) {
-    try {
-      const parsedIconUrl = new URL(iconSourceUrl)
-      const isRemoteImage = parsedIconUrl.protocol === 'https:'
-      const isInlineImage = parsedIconUrl.protocol === 'data:' && iconSourceUrl.startsWith('data:image/')
-      if (!isRemoteImage && !isInlineImage) {
-        console.warn('Skipping unsupported icon URL', iconSourceUrl)
+    if (iconSourceUrl.startsWith('data:')) {
+      fileToUpload = decodeImageDataUrlToFile(iconSourceUrl, 'store-icon.png')
+    }
+    else if (isSafeImageFetchUrl(iconSourceUrl)) {
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), STORE_ICON_FETCH_TIMEOUT_MS)
+      try {
+        const response = await fetch(iconSourceUrl, { signal: controller.signal })
+        if (!response.ok)
+          throw new Error(`Icon request failed with status ${response.status}`)
+        const blob = await response.blob()
+        if (!blob.type.startsWith('image/'))
+          throw new Error(`Icon response has unsupported content type: ${blob.type || 'unknown'}`)
+        fileToUpload = new File([blob], 'store-icon.png', { type: blob.type })
       }
-      else {
-        const controller = new AbortController()
-        const timeoutId = setTimeout(() => controller.abort(), STORE_ICON_FETCH_TIMEOUT_MS)
-        try {
-          const response = await fetch(parsedIconUrl.toString(), { signal: controller.signal })
-          if (!response.ok)
-            throw new Error(`Icon request failed with status ${response.status}`)
-          const blob = await response.blob()
-          if (!blob.type.startsWith('image/'))
-            throw new Error(`Icon response has unsupported content type: ${blob.type || 'unknown'}`)
-          fileToUpload = new File([blob], 'store-icon.png', { type: blob.type })
-        }
-        finally {
-          clearTimeout(timeoutId)
-        }
+      catch (error) {
+        console.warn('Cannot fetch remote icon', error)
+      }
+      finally {
+        clearTimeout(timeoutId)
       }
     }
-    catch (error) {
-      console.warn('Cannot fetch remote icon', error)
+    else {
+      console.warn('Skipping unsupported icon URL', iconSourceUrl)
     }
   }
 
@@ -1954,8 +2028,7 @@ async function uploadIcon(appId: string, iconSourceUrl?: string) {
 }
 
 function onAppDetailsEnter() {
-  if (!isAppDetailsNavigationPending.value && appName.value.trim())
-    continueFromAppName()
+  continueFromAppName()
 }
 
 function onStoreUrlEnter() {
@@ -2216,6 +2289,10 @@ async function createOrganizationAndApp() {
 
   isSubmitting.value = true
   try {
+    if ((await ensureProfileSkippedNameGateRecorded()) === 'failed') {
+      toast.error(t('cannot-create-org'))
+      return
+    }
     const { data, error } = await invokeCapgoApi('organization', {
       method: 'POST',
       body: {
@@ -2419,8 +2496,10 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
       : { iosStoreUrl: null, androidStoreUrl: null }
 
     let appId = generatedAppId.value
+    const ownerOrgId = currentOrg.value.gid
+    const userId = onboardingUserId.value
     const createResult = await createOnboardingAppWithFallbackIds(capgo, {
-      ownerOrgId: currentOrg.value.gid,
+      ownerOrgId,
       baseAppId: appId,
       appName: appName.value.trim(),
       existingApp: existingApp.value,
@@ -2442,6 +2521,9 @@ async function createAppRecord(options?: { nextStep?: 'organization' }): Promise
           has_icon: creationIconSource !== 'none',
           icon_source: creationIconSource,
         })
+        if (onboardingFlowDisposed || currentOrg.value?.gid !== ownerOrgId || onboardingUserId.value !== userId || generatedAppId.value !== appId)
+          return null
+        conflictId.value = createResult.originalAppId
         appIdSuggestions.value = createResult.suggestions
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', {
           appId: createResult.originalAppId,
@@ -2543,6 +2625,8 @@ async function handOffToGettingStarted(completionProperties: OnboardingStepCompl
     return
 
   isHandingOff.value = true
+  // Flush pending field events before abort disables standalone analytics.
+  detailsFieldTracker.dispose()
   const nextStep = nextStepAfterChannelEligibility()
   const previousAnalyticsStep = analyticsStepFor(flowStep.value)
   progressTracker?.completeStep(previousAnalyticsStep, {
@@ -3166,7 +3250,7 @@ async function leaveUnavailableSetupApp() {
 let nameRedirectPending = false
 const nameRedirectFailed = ref(false)
 async function redirectToRequiredInitialName(retry = false): Promise<boolean> {
-  if (!props.preOrg || props.newOrganization || !needsInitialOnboardingName(main.user, organizationStore.hasOrganizations)) {
+  if (!props.preOrg || props.newOrganization || !needsInitialOnboardingName(main.user, organizationStore.hasOrganizations, { isPhone: isCurrentBrowserPhone() })) {
     // This mount yielded progress ownership before navigation failed. Rehydrate
     // from the server if names were saved elsewhere rather than revive its stale writer.
     if (retry && nameRedirectFailed.value)
@@ -3200,6 +3284,10 @@ async function redirectToRequiredInitialName(retry = false): Promise<boolean> {
   return true
 }
 
+async function ensureProfileSkippedNameGateRecorded() {
+  return recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, !includesInitialNameStep.value)
+}
+
 function trackDashboardExplored() {
   if (!progressTracker) {
     pendingDashboardExplored = true
@@ -3220,6 +3308,7 @@ onMounted(async () => {
       void refreshOnboardingABTests()
       if (await redirectToRequiredInitialName())
         return
+      await ensureProfileSkippedNameGateRecorded()
       if (resumeAppId.value) {
         await organizationStore.awaitInitialLoad()
         await waitForOnboardingABTests()
@@ -3290,6 +3379,7 @@ onMounted(async () => {
         && restoreDraftState()
         && manualAppId.value.trim()
       ) {
+        conflictId.value = manualAppId.value.trim()
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', { appId: manualAppId.value.trim() })
         appIdSuggestions.value = buildAlternativeAppIds(manualAppId.value.trim(), { orgName: currentOrg.value?.name })
       }
@@ -3388,6 +3478,8 @@ watch(existingApp, (value) => {
 })
 
 watch(existingAppSetup, (value) => {
+  if (isHydratingOnboarding.value)
+    return
   if (value === 'manual')
     resetStoreImportState()
 })
@@ -3620,7 +3712,7 @@ defineExpose({
                 <div v-if="appDetailsStep === 'icon'" class="onboarding-icon-identity flex items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-white/15 dark:bg-slate-950/90">
                   <div class="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-slate-200 ring-1 ring-slate-300 dark:bg-slate-800 dark:ring-white/10">
                     <img v-if="iconPreview" :src="iconPreview" :alt="t('app-onboarding-icon-preview-alt')" class="h-full w-full object-cover">
-                    <span v-else-if="isResumeIconLoading" class="h-5 w-5 rounded-full border-2 border-primary-500 border-t-transparent animate-spin" :aria-label="t('loading')" />
+                    <Spinner v-else-if="isResumeIconLoading" inline class="h-5 w-5 text-primary-500" :aria-label="t('loading')" />
                     <IconSmartphone v-else class="h-6 w-6 text-slate-400" aria-hidden="true" />
                   </div>
                   <div class="min-w-0 flex-1">
@@ -3638,15 +3730,20 @@ defineExpose({
                     <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }} <span class="text-red-500" aria-hidden="true">*</span></label>
                     <input
                       id="app-onboarding-name"
+                      ref="appNameInput"
                       v-model="appName"
+                      :aria-invalid="showNameError"
+                      :aria-describedby="showNameError ? 'app-name-error' : undefined"
                       data-test="app-onboarding-name"
                       required
                       class="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
-                      :placeholder="t('app-onboarding-name-placeholder')"
                       maxlength="100"
                       @input="onAppNameInput"
                       @keydown.enter.prevent="onAppDetailsEnter"
                     >
+                    <p v-if="showNameError" id="app-name-error" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                      {{ t('app-onboarding-toast-name-required') }}
+                    </p>
                   </div>
 
                   <div>
@@ -3691,6 +3788,54 @@ defineExpose({
                     <output v-if="appIdFeedback" id="app-onboarding-app-id-feedback" class="mt-2 block text-sm font-medium text-amber-700 dark:text-amber-300" for="app-onboarding-app-id">
                       {{ appIdFeedback }}
                     </output>
+                    <fieldset
+                      v-if="conflictId && appIdFeedback"
+                      ref="conflictGuidance"
+                      class="mt-2 min-w-0 space-y-2 text-sm text-slate-600 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-300"
+                      tabindex="-1"
+                      aria-labelledby="app-onboarding-app-id-feedback"
+                      aria-live="polite"
+                    >
+                      <template v-if="accessibleApp">
+                        <p class="break-words">
+                          {{ t('app-id-conflict-owner', { organization: accessibleApp.organization }) }}
+                        </p>
+                        <a
+                          :href="resolveRouterHref(router, `/app/${encodeURIComponent(accessibleApp.appId)}`)"
+                          class="d-btn d-btn-primary d-btn-sm"
+                          data-test="open-existing-app"
+                          @click="handleNavigationClick($event, () => accessibleApp && router.push(`/app/${encodeURIComponent(accessibleApp.appId)}`))"
+                        >
+                          {{ t('app-id-conflict-open') }}
+                        </a>
+                        <p v-if="accessibleApp.transfer === 'denied'">
+                          {{ t('app-id-conflict-permission') }}
+                        </p>
+                        <p v-else-if="accessibleApp.transfer === 'error'">
+                          {{ t('app-id-conflict-check-transfer') }}
+                        </p>
+                        <p v-else-if="accessibleApp.transfer === 'allowed' && !accessibleApp.availableAt">
+                          {{ t('app-id-conflict-transfer') }}
+                        </p>
+                        <p v-if="accessibleApp.availableAt">
+                          {{ t('app-id-conflict-cooldown', { date: accessibleApp.availableAt.toLocaleString() }) }}
+                        </p>
+                      </template>
+                      <p v-else-if="lookupResult === 'pending'" class="flex items-center gap-2">
+                        <Spinner size="h-4 w-4" aria-hidden="true" />
+                        {{ t('app-id-conflict-checking') }}
+                      </p>
+                      <template v-else-if="lookupResult === 'error'">
+                        <p>{{ t('app-id-conflict-lookup-error') }}</p>
+                        <RefreshButton size="sm" :label="t('retry')" data-test="retry-app-access" @click="retryAppAccess" />
+                      </template>
+                      <p v-else-if="lookupResult === 'denied'">
+                        {{ t('app-id-conflict-access') }}
+                      </p>
+                      <p v-if="appIdSuggestions.length">
+                        {{ t('app-id-conflict-alternatives') }}
+                      </p>
+                    </fieldset>
                     <div v-if="appIdSuggestions.length > 0" class="mt-3 flex flex-wrap gap-2">
                       <button
                         v-for="suggestion in appIdSuggestions"
@@ -3736,7 +3881,7 @@ defineExpose({
                           @keydown.enter.prevent="onStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStore || !storeUrl.trim()" @click="importStoreMetadata()">
-                          <IconLoader v-if="isImportingStore" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="isImportingStore" inline class="h-4 w-4" />
                           <IconSparkles v-else class="h-4 w-4" />
                           <span>{{ t('app-onboarding-store-import-button') }}</span>
                         </button>
@@ -3842,7 +3987,7 @@ defineExpose({
                           @keydown.enter.prevent="onIconStoreUrlEnter"
                         >
                         <button type="button" class="d-btn min-h-11 w-full sm:w-auto" :class="whiteCardSecondaryButtonClass()" :disabled="isImportingStoreIcon || !iconStoreUrl.trim()" data-test="app-onboarding-import-icon-only" @click="importStoreIcon">
-                          <IconLoader v-if="isImportingStoreIcon" class="h-4 w-4 animate-spin" />
+                          <Spinner v-if="isImportingStoreIcon" inline class="h-4 w-4" />
                           <IconSparkles v-else class="h-4 w-4" />
                           {{ t('app-onboarding-import-icon-only-button') }}
                         </button>
@@ -3855,7 +4000,7 @@ defineExpose({
                   <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
                 </p>
 
-                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15">
+                <div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between onboarding-details-actions dark:border-white/15 max-sm:bg-white max-sm:dark:bg-slate-900">
                   <button
                     type="button"
                     class="d-btn min-h-12"
@@ -3870,11 +4015,11 @@ defineExpose({
                       type="button"
                       class="d-btn min-h-12"
                       :class="whiteCardPrimaryButtonClass()"
-                      :disabled="isAppDetailsNavigationPending || (appDetailsStep === 'name' && !appName.trim())"
+                      :disabled="isAppDetailsNavigationPending"
                       data-test="app-onboarding-continue"
                       @click="continueFromCurrentAppDetailsStep"
                     >
-                      <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+                      <Spinner v-if="isSubmitting" inline class="h-4 w-4" />
                       <span v-else>{{ appDetailsPrimaryActionLabel }}</span>
                       <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
                     </button>
@@ -3942,7 +4087,7 @@ defineExpose({
               </template>
             </EmptyState>
             <output v-if="isWaitingForManualCliApp" class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300" data-test="app-onboarding-manual-cli-waiting">
-              <IconLoader class="h-4 w-4 shrink-0 animate-spin text-primary-500" aria-hidden="true" />
+              <Spinner inline class="h-4 w-4 shrink-0 text-primary-500" aria-hidden="true" />
               {{ t('app-onboarding-manual-cli-waiting') }}
             </output>
             <output
@@ -4122,7 +4267,7 @@ defineExpose({
                     data-test="onboarding-import-organization-website"
                     @click="importOrganizationWebsite"
                   >
-                    <IconLoader v-if="isImportingOrganizationWebsite" class="h-4 w-4 animate-spin" />
+                    <Spinner v-if="isImportingOrganizationWebsite" inline class="h-4 w-4" />
                     <IconSparkles v-else class="h-4 w-4" />
                     {{ t('organization-onboarding-import-website') }}
                   </button>
@@ -4230,7 +4375,7 @@ defineExpose({
                   :disabled="!canCreatePreOrgOrganization || isSubmitting"
                   @click="createOrganizationAndApp()"
                 >
-                  <IconLoader v-if="isSubmitting" class="h-4 w-4 animate-spin" />
+                  <Spinner v-if="isSubmitting" inline class="h-4 w-4" />
                   <span v-else>{{ t('unified-onboarding-continue-organization') }}</span>
                   <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
                 </button>
@@ -4481,7 +4626,7 @@ defineExpose({
                 :disabled="isHidingSplash"
                 @click="skipOnboardingSplash"
               >
-                <IconLoader v-if="isHidingSplash" class="h-4 w-4 animate-spin" />
+                <Spinner v-if="isHidingSplash" inline class="h-4 w-4" />
                 <template v-else>
                   {{ t('app-onboarding-dont-show-again') }}
                 </template>

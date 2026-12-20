@@ -1,5 +1,6 @@
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const stripeApi = vi.hoisted(() => ({
   retrieve: vi.fn(),
@@ -57,26 +58,30 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importO
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({
-    query: async (text: string, values?: unknown[]) => {
-      if (text.startsWith('SELECT status')) {
-        return { rows: [dbMocks.currentStripeInfo] }
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text, values) => {
+    if (text.includes('FROM public.stripe_info\n) reylo_query')) {
+      return {
+        rows: [{
+          status: dbMocks.currentStripeInfo.status,
+          past_due_at: dbMocks.currentStripeInfo.past_due_at,
+          subscription_id: null,
+          subscription_anchor_end: null,
+        }],
       }
-      if (text.startsWith('UPDATE public.stripe_info')) {
-        const update: Record<string, unknown> = { customer_id: values?.[0] }
-        const assignments = text.match(/"([^"]+)" = \$\d+/g) ?? []
-        assignments.forEach((assignment, index) => {
-          const column = assignment.match(/"([^"]+)"/)?.[1]
-          if (column)
-            update[column] = values?.[index + 1]
-        })
-        dbMocks.updateCalls.push(update)
-        return { rowCount: 1 }
-      }
-      throw new Error(`unexpected query: ${text}`)
-    },
-  }),
-  queryJson: async (client: { query: (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }> }, text: string, values?: unknown[]) => (await client.query(text, values)).rows,
+    }
+    if (text.startsWith('UPDATE public.stripe_info')) {
+      const update: Record<string, unknown> = { customer_id: values?.[0] }
+      const assignments = text.match(/"([^"]+)" = \$\d+/g) ?? []
+      assignments.forEach((assignment, index) => {
+        const column = assignment.match(/"([^"]+)"/)?.[1]
+        if (column)
+          update[column] = values?.[index + 1]
+      })
+      dbMocks.updateCalls.push(update)
+      return { rowCount: 1 }
+    }
+    throw new Error(`unexpected query: ${text}`)
+  })),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({

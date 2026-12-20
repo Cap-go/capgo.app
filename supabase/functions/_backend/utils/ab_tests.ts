@@ -1,14 +1,22 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { ABTestAssignment, AssignmentAudienceUser } from './ab_test_allocation.ts'
 import type { MiddlewareKeyVariables } from './hono.ts'
 import type { Database } from './supabase.types.ts'
-import { sql } from 'drizzle-orm'
 import { createABTestAssignments as allocateABTests, isABTestBranch, isProspectiveUser, isRecord, resolveABTestAssignments, validateABTestsConfig } from './ab_test_allocation.ts'
 import rawABTestsConfig from './ab_tests.json' with { type: 'json' }
 import { syncBentoSubscriberTags } from './bento.ts'
+import {
+  getUserAbTestAssignment,
+  lockUserAbTestAssignment,
+  reconcileDoubleIntentAppOnboarding,
+  setAbTestLockTimeout,
+  updateUserAbtests,
+  updateUserAbtestsBentoSync,
+} from './billing_queries.generated.ts'
 import { quickError } from './hono.ts'
 import { cloudlogErr } from './logging.ts'
-import { checkoutPgClient, closeClient, getDrizzleClient, getPgClient, releasePgClient } from './pg.ts'
+import { checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient } from './pg.ts'
 import { backgroundTask } from './utils.ts'
 
 export { AB_TEST_INTENTS, validateABTestsConfig } from './ab_test_allocation.ts'
@@ -117,19 +125,8 @@ async function readAssignmentUser(
   try {
     const pgClient = await checkoutPgClient(pgPool)
     try {
-      const result = await pgClient.query<AssignmentUser>(
-        `SELECT id, created_at, created_via_invite,
-                email,
-                onboarding->'abtests_bento_sync' AS abtests_bento_sync,
-                onboarding->'abtests_enrolled' AS abtests_enrolled,
-                onboarding->>'intent' AS intent,
-                onboarding->'abtests' AS abtests
-         FROM public.users
-         WHERE id = $1::uuid
-         LIMIT 1`,
-        [userId],
-      )
-      return result.rows[0]
+      const row = await getUserAbTestAssignment.run(pgClient, { userId })
+      return row ?? undefined
     }
     finally {
       releasePgClient(pgPool, pgClient, true)
@@ -205,26 +202,15 @@ function buildBentoTagCleanup(email: string) {
 }
 
 async function reconcileBentoSyncState(
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   userId: string,
   previousState: ABTestBentoSyncState,
   cleanedEmails: Set<string>,
   expectedTagUpdate?: ReturnType<typeof buildBentoTagUpdate>,
 ) {
-  return await drizzle.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL lock_timeout = '2s'`)
-    const currentUserResult = await tx.execute<AssignmentUser & { email?: string | null }>(sql`
-      SELECT id, created_at, created_via_invite,
-             onboarding->'abtests_bento_sync' AS abtests_bento_sync,
-                onboarding->'abtests_enrolled' AS abtests_enrolled,
-             email,
-             onboarding->>'intent' AS intent,
-             onboarding->'abtests' AS abtests
-      FROM public.users
-      WHERE id = ${userId}::uuid
-      FOR UPDATE
-    `)
-    const user = currentUserResult.rows[0]
+  return await pgSession.transaction(async (tx) => {
+    await setAbTestLockTimeout.run(tx)
+    const user = await lockUserAbTestAssignment.run(tx, { userId })
     if (!user)
       return undefined
 
@@ -246,15 +232,10 @@ async function reconcileBentoSyncState(
       pending: !complete,
     }
     if (!sameBentoSyncState(state, storedState)) {
-      await tx.execute(sql`
-        UPDATE public.users
-        SET onboarding = COALESCE(onboarding, '{}'::jsonb)
-          || pg_catalog.jsonb_build_object(
-            'abtests_bento_sync',
-            ${JSON.stringify(state)}::jsonb
-          )
-        WHERE id = ${userId}::uuid
-      `)
+      await updateUserAbtestsBentoSync.run(tx, {
+        state: state as unknown as JsonInput,
+        userId,
+      })
     }
     return { complete, state, user }
   })
@@ -264,7 +245,7 @@ type BentoSyncSnapshot = NonNullable<Awaited<ReturnType<typeof reconcileBentoSyn
 
 interface BentoTagSyncContext {
   c: Context<MiddlewareKeyVariables>
-  drizzle: ReturnType<typeof getDrizzleClient>
+  pgSession: ReturnType<typeof getPgExecutor>
   userId: string
   cleanedEmails: Set<string>
   signal: AbortSignal
@@ -286,7 +267,7 @@ async function deliverBentoTagUpdate(
 }
 
 async function advanceBentoTagSync(context: BentoTagSyncContext, snapshot: BentoSyncSnapshot) {
-  const { drizzle, userId, cleanedEmails } = context
+  const { pgSession, userId, cleanedEmails } = context
   const cleanupEmail = snapshot.state.cleanup_emails.find(email => !cleanedEmails.has(email))
   if (cleanupEmail) {
     const accepted = await deliverBentoTagUpdate(context, buildBentoTagCleanup(cleanupEmail), 'on-demand A/B Bento email cleanup failed')
@@ -294,23 +275,23 @@ async function advanceBentoTagSync(context: BentoTagSyncContext, snapshot: Bento
       return undefined
     cleanedEmails.add(cleanupEmail)
     // Persist accepted cleanup before spending more of the bounded budget.
-    return reconcileBentoSyncState(drizzle, userId, snapshot.state, cleanedEmails)
+    return reconcileBentoSyncState(pgSession, userId, snapshot.state, cleanedEmails)
   }
 
   const tagUpdate = buildBentoTagUpdate(snapshot.user)
   if (!tagUpdate) {
-    await reconcileBentoSyncState(drizzle, userId, snapshot.state, cleanedEmails)
+    await reconcileBentoSyncState(pgSession, userId, snapshot.state, cleanedEmails)
     return undefined
   }
   const accepted = await deliverBentoTagUpdate(context, tagUpdate, 'on-demand A/B Bento sync failed')
   if (!accepted)
     return undefined
-  return reconcileBentoSyncState(drizzle, userId, snapshot.state, cleanedEmails, tagUpdate)
+  return reconcileBentoSyncState(pgSession, userId, snapshot.state, cleanedEmails, tagUpdate)
 }
 
 async function syncCurrentUserABTestTags(
   c: Context<MiddlewareKeyVariables>,
-  drizzle: ReturnType<typeof getDrizzleClient>,
+  pgSession: ReturnType<typeof getPgExecutor>,
   userId: string,
   initialState: ABTestBentoSyncState,
   strict = false,
@@ -318,13 +299,13 @@ async function syncCurrentUserABTestTags(
   try {
     const context: BentoTagSyncContext = {
       c,
-      drizzle,
+      pgSession,
       userId,
       strict,
       signal: AbortSignal.timeout(BENTO_AB_TEST_SYNC_TIMEOUT_MS),
       cleanedEmails: new Set<string>(),
     }
-    let snapshot = await reconcileBentoSyncState(drizzle, userId, initialState, context.cleanedEmails)
+    let snapshot = await reconcileBentoSyncState(pgSession, userId, initialState, context.cleanedEmails)
     for (let attempt = 0; snapshot && attempt < BENTO_AB_TEST_SYNC_MAX_ATTEMPTS; attempt++) {
       if (snapshot.complete)
         return
@@ -373,20 +354,9 @@ async function reconcileUserABTests(
     needsBentoSync: boolean
   }
   try {
-    const drizzle = getDrizzleClient(pgPool)
-    result = await drizzle.transaction(async (tx) => {
-      const lockedUserResult = await tx.execute<AssignmentUser & { email?: string | null }>(sql`
-        SELECT id, created_at, created_via_invite,
-               onboarding->'abtests_bento_sync' AS abtests_bento_sync,
-                onboarding->'abtests_enrolled' AS abtests_enrolled,
-               email,
-               onboarding->>'intent' AS intent,
-               onboarding->'abtests' AS abtests
-        FROM public.users
-        WHERE id = ${userId}::uuid
-        FOR UPDATE
-      `)
-      const user = lockedUserResult.rows[0]
+    const pgSession = getPgExecutor(pgPool)
+    result = await pgSession.transaction(async (tx) => {
+      const user = await lockUserAbTestAssignment.run(tx, { userId })
       if (!user)
         quickError(404, 'user_not_found', 'User not found')
 
@@ -397,7 +367,7 @@ async function reconcileUserABTests(
       const reconcileDoubleIntentApps = async (assignments: Record<string, ABTestAssignment>) => {
         if (user.created_via_invite === false && (user.intent === 'both' || user.intent === 'exploring')
           && assignments.todo_list_v4_double_intent?.branch === 'A') {
-          await tx.execute(sql`SELECT public.reconcile_double_intent_app_onboarding(${userId}::uuid)`)
+          await reconcileDoubleIntentAppOnboarding.run(tx, { userId })
         }
       }
       const enrollmentChanged = signup && JSON.stringify(enrolled) !== JSON.stringify(user.abtests_enrolled ?? [])
@@ -421,21 +391,12 @@ async function reconcileUserABTests(
         ...(email ? { email } : {}),
         pending: existing.changed || needsBentoSync(user, bentoSyncState),
       }
-      const updateResult = await tx.execute<{ abtests?: unknown }>(sql`
-        UPDATE public.users
-        SET onboarding = COALESCE(onboarding, '{}'::jsonb)
-          || pg_catalog.jsonb_build_object(
-            'abtests',
-            ${JSON.stringify(nextAssignments)}::jsonb,
-            'abtests_enrolled',
-            ${JSON.stringify(enrolled ?? [])}::jsonb,
-            'abtests_bento_sync',
-            ${JSON.stringify(nextBentoSyncState)}::jsonb
-          )
-        WHERE id = ${userId}::uuid
-        RETURNING onboarding->'abtests' AS abtests
-      `)
-      const updated = updateResult.rows[0]
+      const updated = await updateUserAbtests.run(tx, {
+        abtests: nextAssignments as unknown as JsonInput,
+        abtestsEnrolled: (enrolled ?? []) as unknown as JsonInput,
+        abtestsBentoSync: nextBentoSyncState as unknown as JsonInput,
+        userId,
+      })
       const assignments = updated?.abtests === undefined
         ? quickError(500, 'ab_test_assignment_failed', 'A/B test assignment failed')
         : resolveABTestAssignments({ ...user, id: userId, abtests_enrolled: enrolled }, updated.abtests, AB_TESTS_CONFIG, undefined, undefined, false).assignments
@@ -450,7 +411,7 @@ async function reconcileUserABTests(
       closeInFinally = false
       const task = (async () => {
         try {
-          await syncCurrentUserABTestTags(c, drizzle, userId, result.bentoSyncState, signup)
+          await syncCurrentUserABTestTags(c, pgSession, userId, result.bentoSyncState, signup)
         }
         finally {
           await closeClient(c, pgPool)

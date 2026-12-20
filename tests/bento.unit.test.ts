@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, syncBentoSubscriberTags, trackBentoEvent, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../supabase/functions/_backend/utils/bento.ts'
+import { getBentoSubscriberEmailByUuid, parseBentoSubscriberEmail, sendClaimedBentoEvent, syncBentoSubscriberTags, trackBentoEvent, trackBentoEvents, unsubscribeBento, updateBentoFields } from '../supabase/functions/_backend/utils/bento.ts'
 
 const { cloudlogErrMock, getEnvMock } = vi.hoisted(() => ({
   cloudlogErrMock: vi.fn(),
@@ -125,6 +125,28 @@ describe('bento response acceptance and configuration', () => {
     })
   })
 
+  it.each([401, 403])('allows retry after an explicit HTTP %i rejection', async (status) => {
+    const send = () => sendClaimedBentoEvent(createContext(), 'event@example.com', {}, 'org:trial_card_added')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status }))
+    await expect(send()).resolves.toBe('rejected')
+    queueAcknowledgement({ failed: 0, results: 1 })
+    await expect(send()).resolves.toBe('accepted')
+  })
+
+  it('distinguishes rejected events from ambiguous delivery for durable claims', async () => {
+    const send = () => sendClaimedBentoEvent(createContext(), 'event@example.com', {}, 'org:trial_card_added')
+    queueAcknowledgement({ failed: 0, results: 1 })
+    await expect(send()).resolves.toBe('accepted')
+    queueAcknowledgement({ failed: 1, results: 0 })
+    await expect(send()).resolves.toBe('rejected')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 429 }))
+    await expect(send()).resolves.toBe('rejected')
+    fetchMock.mockRejectedValueOnce(new Error('connection lost'))
+    await expect(send()).resolves.toBe('unknown')
+    queueAcknowledgement({})
+    await expect(send()).resolves.toBe('unknown')
+  })
+
   describe('trackBentoEvent', () => {
     it('accepts an acknowledgement for exactly one event', async () => {
       queueAcknowledgement({ failed: 0, results: 1 })
@@ -200,6 +222,24 @@ describe('bento response acceptance and configuration', () => {
           { type: 'cli:command_invoked', email: 'event.user@example.com', details: { occurrence_count: 1 } },
           { type: 'cli:login_successful', email: 'event.user@example.com', details: { occurrence_count: 2 } },
         ],
+      })
+    })
+
+    it('never sends an empty field value, which Bento ignores', async () => {
+      queueAcknowledgement({ failed: 0, results: 1 })
+
+      await updateBentoFields(createContext(), 'event.user@example.com', {
+        capgo_open_invites: '',
+        preorg_app_name: '  ',
+        preorg_intent: 'builder',
+        security_updates_opt_in: false,
+      })
+
+      expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string).events[0].fields).toEqual({
+        capgo_open_invites: 'none',
+        preorg_app_name: 'none',
+        preorg_intent: 'builder',
+        security_updates_opt_in: false,
       })
     })
 

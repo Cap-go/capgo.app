@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { getPostgresClient } from './test-utils'
 
 // The Capgo cloud closes hosted PostgREST to API clients (anon, authenticated)
-// with this db_pre_request, set by scripts/close-public-postgrest.sh in the
-// production release. Internal calls with the secret key (service_role) pass.
+// with this db_pre_request, set by scripts/close-public-postgrest.sh.
+// Internal calls with the secret key (service_role) pass.
 async function preRequestAs(role: string) {
   const pool = await getPostgresClient()
   const client = await pool.connect()

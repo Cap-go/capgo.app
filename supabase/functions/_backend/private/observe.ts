@@ -274,7 +274,7 @@ async function respondSampleView(
 }
 
 // Mounted under createHono('private') in private/index.ts. Do not wrap this
-// sub-app with createHono: that would double middleware and add a Deno basePath.
+// sub-app with createHono: that would double middleware.
 export const app = new Hono<MiddlewareKeyVariables>()
 
 app.use('*', useCors)

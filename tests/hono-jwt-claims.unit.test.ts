@@ -2,9 +2,10 @@ import type { Context } from 'hono'
 import { sign } from 'hono/jwt'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const ENV: Record<string, string> = { SUPABASE_URL: 'https://example.supabase.co/', SUPABASE_ANON_KEY: 'anon-key-value' }
-const JWKS_URL = 'https://example.supabase.co/auth/v1/.well-known/jwks.json'
-const USER_URL = 'https://example.supabase.co/auth/v1/user'
+// Every environment, the local stack included, reaches GoTrue through the GOTRUE binding.
+const ENV: Record<string, string> = { SUPABASE_URL: 'http://127.0.0.1:54321/', ENV_NAME: 'capgo_api-local', SUPABASE_ANON_KEY: 'anon-key-value' }
+const JWKS_URL = 'https://gotrue/.well-known/jwks.json'
+const USER_URL = 'https://gotrue/user'
 const KID = 'current-kid'
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
@@ -24,7 +25,9 @@ async function respond(input: string) {
     return new Response(JSON.stringify({ keys: [publicJwk] }), { status: jwksStatus })
   return new Response(JSON.stringify({ id: 'user-1' }), { status: userStatus })
 }
+// The binding's fetch. A global fetch call would mean a URL path to GoTrue.
 const fetchMock = vi.fn(respond)
+const globalFetch = vi.fn(respond)
 
 async function es256Pair(kid: string) {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
@@ -38,7 +41,7 @@ const now = () => Math.floor(Date.now() / 1000)
 const claims = (extra: Record<string, unknown> = {}) => ({ sub: 'user-1', role: 'authenticated', exp: now() + 3600, ...extra })
 const es256 = (payload: Record<string, unknown>, key: Jwk = privateJwk) => sign(payload, key as never)
 const hs256 = (payload: Record<string, unknown>) => sign(payload, 'local-hs256-secret', 'HS256')
-const context = (env: Record<string, unknown> = {}) => ({ env }) as unknown as Context
+const context = (env: Record<string, unknown> = { GOTRUE: { fetch: fetchMock } }) => ({ env }) as unknown as Context
 const urls = (mock = fetchMock) => mock.mock.calls.map(call => String(call[0]))
 const headersOf = (index: number) => new Headers((fetchMock.mock.calls[index] as unknown as [string, RequestInit])[1].headers)
 
@@ -51,8 +54,9 @@ beforeEach(async () => {
   // Fresh module per test: empties the JWKS and verified-claims caches.
   vi.resetModules()
   ;({ getClaimsFromJWT } = await import('../supabase/functions/_backend/utils/hono_jwt.ts'))
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', globalFetch)
   fetchMock.mockClear()
+  globalFetch.mockClear()
   userStatus = 200
   jwksStatus = 200
 })
@@ -70,6 +74,17 @@ describe('getClaimsFromJWT ES256 (local verification)', () => {
     expect(urls()).toEqual([JWKS_URL])
     expect(headersOf(0).get('apikey')).toBe('anon-key-value')
     expect(headersOf(0).get('authorization')).toBe('Bearer anon-key-value')
+  })
+
+  it('checks admission before a key fetch but skips it for a cached signing key', async () => {
+    const deny = vi.fn().mockResolvedValue(false)
+    const token = await es256(claims())
+    await expect(getClaimsFromJWT(context(), token, deny)).resolves.toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    await getClaimsFromJWT(context(), token)
+    await expect(getClaimsFromJWT(context(), await es256(claims({ sub: 'local' })), deny)).resolves.toMatchObject({ sub: 'local' })
+    expect(deny).toHaveBeenCalledTimes(1)
+    expect(urls()).toEqual([JWKS_URL])
   })
 
   it('rejects expired tokens, tokens without exp and bad signatures', async () => {
@@ -131,13 +146,9 @@ describe('getClaimsFromJWT /user fallback', () => {
     await expect(getClaimsFromJWT(context(), await hs256(claims()))).resolves.toBeNull()
   })
 
-  it('goes through the GOTRUE binding when the environment has one', async () => {
-    const binding = vi.fn(respond)
-    const env = { GOTRUE: { fetch: binding } }
-    await expect(getClaimsFromJWT(context(env), await es256(claims()))).resolves.toMatchObject({ sub: 'user-1' })
-    await expect(getClaimsFromJWT(context(env), await hs256(claims()))).resolves.toMatchObject({ sub: 'user-1' })
-
-    expect(urls(binding)).toEqual(['https://gotrue/.well-known/jwks.json', 'https://gotrue/user'])
+  it('rejects every token without the GOTRUE binding, the local stack included', async () => {
+    await expect(getClaimsFromJWT(context({}), await es256(claims()))).resolves.toBeNull()
+    await expect(getClaimsFromJWT(context({}), await hs256(claims()))).resolves.toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })

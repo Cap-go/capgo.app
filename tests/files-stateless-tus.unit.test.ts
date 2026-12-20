@@ -49,18 +49,24 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
   recordFailedAuth: recordFailedAuthMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  closeClient: vi.fn(async () => {}),
-  getDatabaseURL: vi.fn(() => 'postgres://test'),
-  getDrizzleClient: vi.fn(() => ({})),
-  getPgClient: vi.fn(async () => ({ query: vi.fn(async () => ({ rows: [] })) })),
-}))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
+  const { mockPgClient } = await import('./support/reylo-mock-client.ts')
+  return {
+    closeClient: vi.fn(async () => {}),
+    getDatabaseURL: vi.fn(() => 'postgres://test'),
+    getPgExecutor: vi.fn(() => ({})),
+    getPgClient: vi.fn(async () => mockPgClient(vi.fn(async () => ({ rows: [] })))),
+  }
+})
 
-vi.mock('../supabase/functions/_backend/utils/pg_files.ts', () => ({
-  getUserIdFromApikey: vi.fn(async () => ({ kind: 'ok', value: '00000000-0000-0000-0000-000000000001' })),
-  getAppPlanStatePg: vi.fn(async () => ({ kind: 'ok', value: { owner_org: '00000000-0000-0000-0000-000000000001', plan_valid: true } })),
-  withFreshPgRetry: vi.fn(async (_c: unknown, _name: string, _client: unknown, fn: (client: any) => Promise<any>) => fn({ query: async () => ({ rows: [] }) })),
-}))
+vi.mock('../supabase/functions/_backend/utils/pg_files.ts', async () => {
+  const { mockPgClient } = await import('./support/reylo-mock-client.ts')
+  return {
+    getUserIdFromApikey: vi.fn(async () => ({ kind: 'ok', value: '00000000-0000-0000-0000-000000000001' })),
+    getAppPlanStatePg: vi.fn(async () => ({ kind: 'ok', value: { owner_org: '00000000-0000-0000-0000-000000000001', plan_valid: true } })),
+    withFreshPgRetry: vi.fn(async (_c: unknown, _name: string, _client: unknown, fn: (client: any) => Promise<any>) => fn(mockPgClient(async () => ({ rows: [] })))),
+  }
+})
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPgFreshRetry: vi.fn(async () => true),

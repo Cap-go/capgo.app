@@ -1,4 +1,4 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { lockPurgeQueueTests, unlockPurgeQueueTests } from './purge-queue-test-lock.ts'
@@ -7,7 +7,7 @@ import { getPostgresClient, resetAndSeedAppData, resetAppData } from './test-uti
 /**
  * Purge scopes of the plugin edge cache queue (updates_cache_purge_pending):
  * bundle-name lookups (versions tag) are purged on any app_versions identity
- * change, the app's main tag keeps its channel-served gate. Every scenario
+ * change except a soft delete, the app's main tag keeps its channel-served gate. Every scenario
  * runs in its own rolled-back transaction with the purge switch on.
  */
 
@@ -68,7 +68,7 @@ describe('updates cache purge scopes', () => {
     await resetAppData(APP_ID)
   })
 
-  it('queues only the versions scope for a new, renamed, soft-deleted or deleted unserved bundle', async () => {
+  it('queues only the versions scope for a new, renamed or deleted unserved bundle', async () => {
     await inTransaction(async () => {
       await clearPending()
       await insertBundle('9.9.9-scope')
@@ -83,8 +83,10 @@ describe('updates cache purge scopes', () => {
       expect(await pending()).toEqual(['versions'])
 
       await clearPending()
+      // A soft delete changes no bundle-name lookup (deleted rows included):
+      // version_retention soft-deletes thousands of unserved bundles nightly.
       await client.query(`UPDATE public.app_versions SET deleted = true WHERE app_id = $1 AND name = '9.9.9-scope-b'`, [APP_ID])
-      expect(await pending()).toEqual(['versions'])
+      expect(await pending()).toEqual([])
 
       await clearPending()
       await client.query(`DELETE FROM public.app_versions WHERE app_id = $1 AND name = '9.9.9-scope-b'`, [APP_ID])

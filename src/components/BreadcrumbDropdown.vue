@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from '~/composables/useBreadcrumbs'
+import type { NavigationTarget } from '~/utils/navigationLink'
 import { computed, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import Spinner from '~/components/Spinner.vue'
 import { useDropdownMenu } from '~/composables/useDropdownMenu'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
 import { getCachedImageSrc, preloadImage } from '~/services/imageCache'
+import { getOptionalRouter, handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   segment: BreadcrumbSegment
@@ -17,6 +19,7 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const route = useRoute()
+const router = getOptionalRouter()
 const menuId = useId()
 const searchQuery = ref('')
 
@@ -43,7 +46,7 @@ const { isOpen, menuStyle, close, toggle, onMenuKeydown } = useDropdownMenu({
   panelRef: menuPanel,
   searchRef: searchInput,
   showSearch: () => showSearch.value,
-  activeItemSelector: 'button[aria-current="page"]',
+  activeItemSelector: '[role="menuitem"][aria-current="page"]',
   onOpen: () => {
     searchQuery.value = ''
   },
@@ -76,6 +79,10 @@ function handleAction(option: BreadcrumbOption) {
 function handleFooterAction(action: BreadcrumbFooterAction) {
   close()
   action.onSelect()
+}
+
+function resolveHref(to: NavigationTarget): string {
+  return resolveRouterHref(router, to)
 }
 
 watch(() => route.fullPath, () => {
@@ -175,7 +182,70 @@ watch(() => route.fullPath, () => {
               ? 'bg-slate-100 dark:bg-slate-700/80'
               : 'hover:bg-slate-100/80 dark:hover:bg-slate-700/50'"
           >
+            <a
+              v-if="option.to"
+              :href="resolveHref(option.to)"
+              role="menuitem"
+              :aria-label="option.label"
+              :aria-current="option.active ? 'page' : undefined"
+              class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-10 flex-1 min-w-0 items-center justify-between gap-2 rounded-lg border-none bg-transparent px-2.5 py-2 text-left text-sm font-normal shadow-none transition-colors hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 sm:min-h-8 sm:py-1.5"
+              :class="option.active
+                ? 'font-medium text-slate-900 dark:text-white'
+                : 'text-slate-700 group-hover/row:text-slate-900 dark:text-slate-200 dark:group-hover/row:text-white'"
+              @click="handleNavigationClick($event, () => handleSelect(option))"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <img
+                  v-if="option.iconUrl"
+                  :src="getCachedImageSrc(option.iconUrl)"
+                  :alt="`${option.label} icon`"
+                  loading="lazy"
+                  class="size-5 shrink-0 rounded-md object-cover ring-1 ring-slate-200 dark:ring-white/10"
+                >
+                <span
+                  v-else-if="option.iconLoading"
+                  class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 dark:bg-slate-700"
+                >
+                  <Spinner size="size-2.5" color="fill-blue-500 text-slate-300 dark:text-slate-600" />
+                </span>
+                <span
+                  v-else-if="option.iconFallback"
+                  class="flex size-5 shrink-0 items-center justify-center rounded-md bg-slate-200 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+                  aria-hidden="true"
+                >
+                  {{ option.iconFallback }}
+                </span>
+                <component
+                  :is="option.icon"
+                  v-else-if="option.icon"
+                  class="h-4 w-4 shrink-0"
+                  :class="option.active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'"
+                  aria-hidden="true"
+                />
+                <span class="flex min-w-0 flex-col">
+                  <span class="truncate">{{ option.label }}</span>
+                  <span
+                    v-if="option.subtitle"
+                    class="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500"
+                  >
+                    {{ option.subtitle }}
+                  </span>
+                </span>
+                <span
+                  v-if="option.badge"
+                  class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200 text-[10px] font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                >
+                  {{ option.badge }}
+                </span>
+              </span>
+              <IconCheck
+                v-if="option.active"
+                class="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400"
+                aria-hidden="true"
+              />
+            </a>
             <button
+              v-else
               type="button"
               role="menuitem"
               :aria-label="option.label"
@@ -236,8 +306,18 @@ watch(() => route.fullPath, () => {
                 aria-hidden="true"
               />
             </button>
+            <a
+              v-if="option.action?.to"
+              :href="resolveHref(option.action.to)"
+              class="d-btn d-btn-ghost d-btn-xs mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-none p-0 text-slate-400 shadow-none transition-colors hover:bg-slate-200/80 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-400 dark:hover:bg-slate-600/80 dark:hover:text-white"
+              :aria-label="option.action.label"
+              :title="option.action.title ?? option.action.label"
+              @click.stop="handleNavigationClick($event, () => handleAction(option))"
+            >
+              <component :is="option.action.icon" class="size-3.5" aria-hidden="true" />
+            </a>
             <button
-              v-if="option.action"
+              v-else-if="option.action"
               type="button"
               class="d-btn d-btn-ghost d-btn-xs mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-none p-0 text-slate-400 shadow-none transition-colors hover:bg-slate-200/80 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-400 dark:hover:bg-slate-600/80 dark:hover:text-white"
               :aria-label="option.action.label"
@@ -253,31 +333,56 @@ watch(() => route.fullPath, () => {
         v-if="props.segment.footerActions?.length"
         class="shrink-0 space-y-0.5 border-t border-slate-200 p-1.5 dark:border-slate-700"
       >
-        <button
-          v-for="footerAction in props.segment.footerActions"
-          :key="footerAction.id"
-          type="button"
-          role="menuitem"
-          :data-test="footerAction.testId"
-          class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
-          @click="handleFooterAction(footerAction)"
-        >
-          <span class="flex min-w-0 items-center gap-2">
-            <component
-              :is="footerAction.icon"
-              v-if="footerAction.icon"
-              class="size-4 shrink-0 text-slate-400"
-              aria-hidden="true"
-            />
-            <span class="truncate">{{ footerAction.label }}</span>
-          </span>
-          <span
-            v-if="footerAction.count !== undefined"
-            class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200/90 text-[10px] font-medium tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+        <template v-for="footerAction in props.segment.footerActions" :key="footerAction.id">
+          <a
+            v-if="footerAction.to"
+            :href="resolveHref(footerAction.to)"
+            role="menuitem"
+            :data-test="footerAction.testId"
+            class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
+            @click="handleNavigationClick($event, () => handleFooterAction(footerAction))"
           >
-            {{ footerAction.count }}
-          </span>
-        </button>
+            <span class="flex min-w-0 items-center gap-2">
+              <component
+                :is="footerAction.icon"
+                v-if="footerAction.icon"
+                class="size-4 shrink-0 text-slate-400"
+                aria-hidden="true"
+              />
+              <span class="truncate">{{ footerAction.label }}</span>
+            </span>
+            <span
+              v-if="footerAction.count !== undefined"
+              class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200/90 text-[10px] font-medium tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+            >
+              {{ footerAction.count }}
+            </span>
+          </a>
+          <button
+            v-else
+            type="button"
+            role="menuitem"
+            :data-test="footerAction.testId"
+            class="d-btn d-btn-ghost d-btn-sm flex h-auto min-h-9 w-full items-center justify-between gap-2 rounded-lg border-none px-2.5 py-1.5 text-left text-sm font-normal text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700/50 dark:hover:text-white"
+            @click="handleFooterAction(footerAction)"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <component
+                :is="footerAction.icon"
+                v-if="footerAction.icon"
+                class="size-4 shrink-0 text-slate-400"
+                aria-hidden="true"
+              />
+              <span class="truncate">{{ footerAction.label }}</span>
+            </span>
+            <span
+              v-if="footerAction.count !== undefined"
+              class="d-badge d-badge-xs shrink-0 border-0 bg-slate-200/90 text-[10px] font-medium tabular-nums text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+            >
+              {{ footerAction.count }}
+            </span>
+          </button>
+        </template>
       </div>
     </div>
   </Teleport>

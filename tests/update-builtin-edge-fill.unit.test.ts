@@ -40,7 +40,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/org_email_notificat
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getOverriddenDeviceIdsPg: getOverriddenDeviceIdsPgMock,
   getPgClient: vi.fn(() => Promise.resolve({ client: 'pg' })),
   requestInfosChannelDevicePostgres: vi.fn(() => Promise.resolve(null)),

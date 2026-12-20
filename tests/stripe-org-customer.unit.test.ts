@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   createCustomerMock,
@@ -38,17 +39,95 @@ function unwrap({ data, error }: { data?: unknown, error?: unknown }) {
   return data
 }
 
-async function replayOnSupabaseMock(text: string, values: unknown[] = []) {
+function fullOrgWithCreatorCountryRow(row: Record<string, unknown>) {
+  return {
+    id: row.id ?? ORG_ID,
+    created_by: row.created_by ?? USER_ID,
+    created_at: row.created_at ?? null,
+    updated_at: row.updated_at ?? '2025-01-01T00:00:00.000Z',
+    logo: row.logo ?? null,
+    name: row.name ?? 'Example Organization',
+    management_email: row.management_email ?? 'org-owner@example.com',
+    customer_id: row.customer_id ?? null,
+    stats_updated_at: row.stats_updated_at ?? null,
+    last_stats_updated_at: row.last_stats_updated_at ?? null,
+    enforcing_2fa: row.enforcing_2fa ?? false,
+    email_preferences: row.email_preferences ?? null,
+    password_policy_config: row.password_policy_config ?? null,
+    enforce_hashed_api_keys: row.enforce_hashed_api_keys ?? false,
+    require_apikey_expiration: row.require_apikey_expiration ?? false,
+    max_apikey_expiration_days: row.max_apikey_expiration_days ?? null,
+    enforce_encrypted_bundles: row.enforce_encrypted_bundles ?? false,
+    required_encryption_key: row.required_encryption_key ?? null,
+    has_usage_credits: row.has_usage_credits ?? false,
+    website: row.website ?? null,
+    stats_refresh_requested_at: row.stats_refresh_requested_at ?? null,
+    onboarding: row.onboarding ?? null,
+    auto_top_up_enabled: row.auto_top_up_enabled ?? false,
+    auto_top_up_threshold: row.auto_top_up_threshold ?? null,
+    auto_top_up_last_attempt_at: row.auto_top_up_last_attempt_at ?? null,
+    support_channel_type: row.support_channel_type ?? null,
+    support_channel_url: row.support_channel_url ?? null,
+    support_channel_set_at: row.support_channel_set_at ?? null,
+    auto_top_up_monthly_limit: row.auto_top_up_monthly_limit ?? null,
+    signup_plugin: row.signup_plugin ?? null,
+    default_channels_enabled: row.default_channels_enabled ?? false,
+    creator_country: row.creator_country ?? null,
+  }
+}
+
+function fullPlanRow(row: Record<string, unknown>) {
+  return {
+    created_at: row.created_at ?? '2025-01-01T00:00:00.000Z',
+    updated_at: row.updated_at ?? '2025-01-01T00:00:00.000Z',
+    name: row.name ?? 'Solo',
+    description: row.description ?? '',
+    price_m: row.price_m ?? 14,
+    price_y: row.price_y ?? 140,
+    stripe_id: row.stripe_id ?? 'prod_solo',
+    id: row.id ?? 'plan_solo',
+    price_m_id: row.price_m_id ?? 'price_solo_m',
+    price_y_id: row.price_y_id ?? 'price_solo_y',
+    storage: row.storage ?? 0,
+    bandwidth: row.bandwidth ?? 0,
+    mau: row.mau ?? 0,
+    market_desc: row.market_desc ?? null,
+    build_time_unit: row.build_time_unit ?? 0,
+    credit_id: row.credit_id ?? null,
+    native_build_concurrency: row.native_build_concurrency ?? 1,
+    stripe_id_us: row.stripe_id_us ?? null,
+    price_m_id_us: row.price_m_id_us ?? null,
+    price_y_id_us: row.price_y_id_us ?? null,
+    credit_id_us: row.credit_id_us ?? null,
+    alt_price_m_ids: row.alt_price_m_ids ?? [],
+    alt_price_y_ids: row.alt_price_y_ids ?? [],
+    regional_price_ids: row.regional_price_ids ?? null,
+    native_build_queue_priority: row.native_build_queue_priority ?? 0,
+    observe_events: row.observe_events ?? 0,
+    price_amounts: row.price_amounts ?? null,
+    terminal_time_unit: row.terminal_time_unit ?? 0,
+    terminal_concurrency: row.terminal_concurrency ?? 0,
+    terminal_max_session_minutes: row.terminal_max_session_minutes ?? 0,
+  }
+}
+
+async function replayOnSupabaseMock(text: string, values: readonly unknown[] = []) {
   const admin = supabaseAdminMock()
-  if (text.includes('UPDATE public.orgs SET customer_id')) {
-    const [orgId, customerId, observedCustomerId] = values
+  if (text.includes('UPDATE public.orgs') && text.includes('SET customer_id')) {
+    const [customerId, orgId, observedCustomerId] = values
     const query = admin.from('orgs').update({ customer_id: customerId }).eq('id', orgId)
     const filtered = observedCustomerId == null ? query.is('customer_id', null) : query.eq('customer_id', observedCustomerId)
-    const row = unwrap(await filtered.select('customer_id').maybeSingle())
-    return { rows: row ? [row] : [] }
+    const row = unwrap(await filtered.select('customer_id').maybeSingle()) as Record<string, unknown> | null
+    return { rows: row ? [{ customer_id: row.customer_id }] : [] }
   }
-  if (text.includes('FROM public.orgs'))
-    return { rows: [unwrap(await admin.from('orgs').select('*').eq('id', values[0]).single())] }
+  if (text.includes('SELECT customer_id FROM public.orgs')) {
+    const row = unwrap(await admin.from('orgs').select('*').eq('id', values[0]).single()) as Record<string, unknown> | null
+    return { rows: row ? [{ customer_id: row.customer_id }] : [] }
+  }
+  if (text.includes('FROM public.orgs')) {
+    const row = unwrap(await admin.from('orgs').select('*').eq('id', values[0]).single()) as Record<string, unknown> | null
+    return { rows: row ? [fullOrgWithCreatorCountryRow(row)] : [] }
+  }
   if (text.includes('INSERT INTO public.stripe_info')) {
     const [product_id, customer_id, trial_at, billing_account] = values
     unwrap(await admin.from('stripe_info').insert({ product_id, customer_id, trial_at, billing_account }))
@@ -59,16 +138,15 @@ async function replayOnSupabaseMock(text: string, values: unknown[] = []) {
     return { rows: [] }
   }
   if (text.includes('FROM public.plans')) {
-    const row = unwrap(await admin.from('plans').select('*').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).maybeSingle())
-    return { rows: row ? [row] : [] }
+    const row = unwrap(await admin.from('plans').select('*').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).maybeSingle()) as Record<string, unknown> | null
+    return { rows: row ? [fullPlanRow(row)] : [] }
   }
   throw new Error(`unexpected query ${text}`)
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({ query: replayOnSupabaseMock }),
-  queryJson: async (client: { query: typeof replayOnSupabaseMock }, text: string, values?: unknown[]) => (await client.query(text, values)).rows,
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(replayOnSupabaseMock)),
 }))
 
 const {
@@ -135,6 +213,7 @@ function orgUpdateQuery(
 
 function mockSupabase(options: {
   orgCustomerId: string | null
+  createdAt?: string
   insertError?: { code?: string, message?: string } | null
   updateError?: { message?: string } | null
   deleteError?: { message?: string } | null
@@ -168,7 +247,7 @@ function mockSupabase(options: {
           select: () => ({
             eq: () => ({
               single: async () => ({
-                data: { ...createOrg(orgState.customer_id), creator_country: options.country ?? null },
+                data: { ...createOrg(orgState.customer_id), created_at: options.createdAt, creator_country: options.country ?? null },
                 error: null,
               }),
             }),
@@ -258,6 +337,15 @@ describe('createStripeCustomer', () => {
     const trialAt = Date.parse(inserted.trial_at)
     expect(trialAt).toBeGreaterThanOrEqual(before)
     expect(trialAt).toBeLessThanOrEqual(Date.now())
+  })
+
+  it.each(['direct', 'trial_card'])('preserves %s eligibility when pending provisioning is delayed by two days', async (offer) => {
+    const createdAt = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()
+    const { stripeInfoInsert } = mockSupabase({ orgCustomerId: PENDING_ID, appMetadata: { offer }, createdAt })
+
+    await createStripeCustomer(createContext(), createOrg(PENDING_ID))
+
+    expect(stripeInfoInsert).toHaveBeenCalledWith(expect.objectContaining({ trial_at: createdAt }))
   })
 
   it('fails before creating a Stripe customer when the direct-offer lookup fails', async () => {

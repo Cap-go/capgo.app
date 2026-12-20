@@ -4,10 +4,10 @@ import type { Organization } from '~/stores/organization'
 import { computed, h, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconSettings from '~icons/lucide/settings'
 import DataTable from '~/components/DataTable.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import Spinner from '~/components/Spinner.vue'
+import IconSettings from '~/icons/settings.svg?component'
 import { getCachedImageSrc } from '~/services/imageCache'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { useDisplayStore } from '~/stores/display'
@@ -327,6 +327,7 @@ displayStore.defaultBack = '/apps'
             :is-loading="isLoading"
             :auto-reload="false"
             :show-add="canCreateOrganization"
+            :add-to="{ path: '/onboarding/app', query: { new_org: '1' } }"
             add-button-test-id="organizations-add-button"
             :search-placeholder="t('search-organizations')"
             @add="createOrganization"

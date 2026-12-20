@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
 import type { TableColumn } from '~/components/comp_def'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconTrash from '~icons/heroicons/trash'
-import IconWrench from '~icons/heroicons/wrench'
 import DataTable from '~/components/DataTable.vue'
 import PageHeader from '~/components/PageHeader.vue'
+import IconTrash from '~/icons/trash.svg?component'
+import IconWrench from '~/icons/wrench.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -29,23 +29,6 @@ interface GroupRow extends Group {
   org_role: string | null
 }
 
-interface Role {
-  id: string
-  name: string
-  scope_type: string
-  description: string | null
-  priority_rank: number
-}
-
-interface RoleBinding {
-  id: string
-  principal_type: string
-  principal_id: string
-  role_name: string
-  scope_type: string
-  app_id: string | null
-}
-
 const props = defineProps<{
   orgId: string
   canManage: boolean
@@ -58,9 +41,7 @@ const dialogStore = useDialogV2Store()
 
 const isLoading = ref(false)
 const isSubmitting = ref(false)
-const groups = ref<Group[]>([])
-const roles = ref<Role[]>([])
-const roleBindings = ref<RoleBinding[]>([])
+const groupRows = shallowRef<GroupRow[]>([])
 let loadGeneration = 0
 let loadedOrgId: string | null = null
 let isDeleteFlowActive = false
@@ -68,13 +49,6 @@ let isDeleteFlowActive = false
 const search = ref('')
 const currentPage = ref(1)
 const columns: Ref<TableColumn[]> = ref<TableColumn[]>([])
-
-const groupRows = computed<GroupRow[]>(() =>
-  groups.value.map((group: Group) => ({
-    ...group,
-    org_role: getGroupOrgRoleName(group.id),
-  })),
-)
 
 const filteredGroups = computed(() => {
   if (!search.value)
@@ -125,6 +99,7 @@ const dynamicColumns = computed<TableColumn[]>(() => {
         {
           icon: IconWrench,
           title: t('manage'),
+          to: (group: GroupRow) => `/settings/organization/groups/${group.id}`,
           onClick: (group: GroupRow) => router.push(`/settings/organization/groups/${group.id}`),
         },
         {
@@ -147,15 +122,9 @@ watch(() => props.orgId, async (orgId: string) => {
   if (!orgId) {
     loadGeneration += 1
     loadedOrgId = null
-    groups.value = []
-    roleBindings.value = []
+    groupRows.value = []
     isLoading.value = false
     return
-  }
-  if (loadedOrgId !== orgId) {
-    loadedOrgId = null
-    groups.value = []
-    roleBindings.value = []
   }
   search.value = ''
   currentPage.value = 1
@@ -169,24 +138,23 @@ async function refreshData() {
 
   if (loadedOrgId !== targetOrgId) {
     loadedOrgId = null
-    groups.value = []
-    roleBindings.value = []
+    groupRows.value = []
   }
 
   const generation = ++loadGeneration
   isLoading.value = true
   try {
-    const [loadedGroups, loadedRoles, loadedRoleBindings] = await Promise.all([
+    const [loadedGroups, orgRoles] = await Promise.all([
       fetchGroups(targetOrgId),
-      fetchRoles(),
-      fetchRoleBindings(targetOrgId),
+      fetchGroupOrgRoles(targetOrgId),
     ])
     if (generation !== loadGeneration || props.orgId !== targetOrgId)
       return
     loadedOrgId = targetOrgId
-    groups.value = loadedGroups
-    roles.value = loadedRoles
-    roleBindings.value = loadedRoleBindings
+    groupRows.value = loadedGroups.map(group => ({
+      ...group,
+      org_role: orgRoles.get(group.id) ?? null,
+    }))
   }
   catch (error) {
     if (generation !== loadGeneration || props.orgId !== targetOrgId)
@@ -216,52 +184,29 @@ async function fetchGroups(targetOrgId = props.orgId): Promise<Group[]> {
   })) as Group[]
 }
 
-async function fetchRoles(): Promise<Role[]> {
-  const { data, error } = await capgo
-    .from('roles')
-    .select('id, name, scope_type, description, priority_rank')
-    .eq('is_assignable', true)
-    .in('scope_type', ['org', 'app'])
-    .order('priority_rank', { ascending: false })
-
-  if (error)
-    throw error
-
-  return (data || []) as Role[]
-}
-
-async function fetchRoleBindings(targetOrgId = props.orgId): Promise<RoleBinding[]> {
+async function fetchGroupOrgRoles(targetOrgId: string) {
   const { data, error } = await capgo
     .from('role_bindings')
-    .select('id, principal_type, principal_id, scope_type, app_id, role_id, roles(name)')
+    .select('principal_id, roles(name)')
     .eq('org_id', targetOrgId)
     .eq('principal_type', 'group')
+    .eq('scope_type', 'org')
 
   if (error)
     throw error
 
-  return ((data || []) as any[]).map(row => ({
-    id: row.id,
-    principal_type: row.principal_type,
-    principal_id: row.principal_id,
-    scope_type: row.scope_type,
-    app_id: row.app_id,
-    role_name: row.roles?.name || '',
-  }))
+  const orgRoles = new Map<string, string | null>()
+  for (const binding of data ?? []) {
+    // Match the first binding even when its joined role is unavailable.
+    if (!orgRoles.has(binding.principal_id))
+      orgRoles.set(binding.principal_id, binding.roles?.name || null)
+  }
+  return orgRoles
 }
 
 function getRoleDisplayName(roleName: string): string {
   const i18nKey = getRbacRoleI18nKey(roleName)
   return i18nKey ? t(i18nKey) : roleName.replaceAll('_', ' ')
-}
-
-function getGroupOrgRoleName(groupId: string): string | null {
-  const binding = roleBindings.value.find((b: RoleBinding) =>
-    b.principal_type === 'group'
-    && b.principal_id === groupId
-    && b.scope_type === 'org',
-  )
-  return binding?.role_name || null
 }
 
 function navigateToCreate() {
@@ -367,6 +312,7 @@ async function reload() {
           v-model:current-page="currentPage"
           v-model:search="search"
           :show-add="props.canManage"
+          add-to="/settings/organization/groups/new"
           :total="filteredGroups.length"
           :element-list="filteredGroups"
           :search-placeholder="t('search-groups')"

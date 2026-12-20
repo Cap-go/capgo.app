@@ -2,10 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import IconAlertTriangle from '~icons/lucide/alert-triangle'
+import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
 import { loadProblemOccurrences } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc } from '~/services/imageCache'
+import { useMainStore } from '~/stores/main'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   appId: string
@@ -22,6 +24,7 @@ const emit = defineEmits<{
 const router = useRouter()
 const { t } = useI18n()
 const capgo = useConsole()
+const main = useMainStore()
 
 const fetchedCount = ref(0)
 let loadSequence = 0
@@ -29,6 +32,8 @@ let loadSequence = 0
 const unresolvedCount = computed(() => (
   props.preloadedCount !== undefined ? props.preloadedCount : fetchedCount.value
 ))
+
+const compatibilityLocation = computed(() => `/app/${encodeURIComponent(props.appId)}/observe/compatibility`)
 
 async function fetchUnresolvedCount() {
   const appId = props.appId
@@ -42,7 +47,7 @@ async function fetchUnresolvedCount() {
     // Count occurrences, not raw rows: one channel change is many per-platform
     // rows. Expected changes (the channel's update strategy keeps the bundle
     // off older store builds) are not problems, so they are not counted.
-    const nextCount = (await loadProblemOccurrences(capgo, appId)).length
+    const nextCount = (await loadProblemOccurrences(capgo, appId, main.authGeneration)).length
     if (seq === loadSequence)
       fetchedCount.value = nextCount
   }
@@ -55,7 +60,7 @@ async function fetchUnresolvedCount() {
 
 function viewCompatibility() {
   emit('navigate')
-  router.push(`/app/${encodeURIComponent(props.appId)}/observe/compatibility`)
+  router.push(compatibilityLocation.value)
 }
 
 watch(() => [props.appId, props.preloadedCount] as const, () => {
@@ -68,12 +73,12 @@ defineExpose({
 </script>
 
 <template>
-  <button
+  <a
     v-if="unresolvedCount > 0"
-    type="button"
+    :href="resolveRouterHref(router, compatibilityLocation)"
     data-test="compatibility-banner"
     class="flex items-center justify-between w-full gap-3 px-4 py-2 mb-4 text-left transition-colors border rounded-lg cursor-pointer min-h-11 border-amber-200 bg-amber-50 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 dark:bg-amber-900/20 dark:border-amber-800 dark:hover:bg-amber-900/30"
-    @click="viewCompatibility"
+    @click="handleNavigationClick($event, viewCompatibility)"
   >
     <span class="flex items-center min-w-0 gap-3">
       <template v-if="props.appName">
@@ -115,5 +120,5 @@ defineExpose({
     >
       {{ t('compatibility-view-details') }}
     </span>
-  </button>
+  </a>
 </template>

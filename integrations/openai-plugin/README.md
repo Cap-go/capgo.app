@@ -28,7 +28,7 @@ Bump `version` in `plugin.json` for every new upload. Tool changes on the MCP se
 When connecting the MCP server, the dashboard gives a challenge token. Serve it from the API worker:
 
 ```bash
-bunx wrangler secret put OPENAI_APPS_CHALLENGE_TOKEN --config cloudflare_workers/api/wrangler.jsonc --env prod
+bunx wrangler secret put OPENAI_APPS_CHALLENGE_TOKEN --name capgo_api-prod
 curl https://api.capgo.app/.well-known/openai-apps-challenge      # must print only the token
 ```
 

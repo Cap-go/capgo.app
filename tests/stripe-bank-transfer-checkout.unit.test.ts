@@ -1,6 +1,7 @@
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BANK_TRANSFER_CURRENCIES, isBankTransferCurrency } from '../supabase/functions/shared/bank-transfer.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mockedEnv: Record<string, string> = {
   ENV: 'local',
@@ -40,10 +41,14 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
 let lockLost = false
 
 async function replayOnSupabaseAdmin(text: string, values: unknown[] = []) {
-  if (text === 'SELECT 1' && lockLost)
+  const isPing = text.trim().startsWith('SELECT 1')
+  if (isPing && lockLost)
     throw new Error('billing lock lost')
-  if (text.includes('pg_advisory') || text === 'SELECT 1')
-    return []
+  // Reylo queries expect exactly one row from the lock and the session ping.
+  if (text.includes('pg_advisory'))
+    return [{ pg_advisory_xact_lock: '' }]
+  if (isPing)
+    return [{ ok: 1 }]
   const admin = mockedSupabaseAdmin()
   const unwrap = ({ data, error }: { data: unknown, error: unknown }) => {
     if (error)
@@ -52,7 +57,7 @@ async function replayOnSupabaseAdmin(text: string, values: unknown[] = []) {
   }
   if (text.includes('FROM public.stripe_info'))
     return unwrap(await admin.from('stripe_info').select('billing_account').eq('customer_id', values[0]).maybeSingle())
-  if (text.includes('SELECT * FROM public.plans'))
+  if (text.includes('SELECT * FROM public.plans') || text.includes('SELECT p.*'))
     return unwrap(await admin.from('plans').select('*').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).maybeSingle())
   if (text.includes('FROM public.plans'))
     return unwrap(await admin.from('plans').select('price_m_id').or(`stripe_id.eq.${values[0]},stripe_id_us.eq.${values[0]}`).single())
@@ -61,13 +66,11 @@ async function replayOnSupabaseAdmin(text: string, values: unknown[] = []) {
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text: string, values?: readonly unknown[]) => {
+    const rows = await replayOnSupabaseAdmin(text, values ? [...values] : [])
     // queryJson wraps the statement in `WITH q AS (...)` and reads `row`.
-    query: async (text: string, values?: unknown[]) => {
-      const rows = await replayOnSupabaseAdmin(text, values)
-      return { rows: text.startsWith('WITH q AS') ? rows.map(row => ({ row })) : rows }
-    },
-  }),
+    return { rows: text.startsWith('WITH q AS') ? rows.map(row => ({ row })) : rows as Record<string, unknown>[] }
+  })),
 }))
 
 function createContext(country = 'FR') {

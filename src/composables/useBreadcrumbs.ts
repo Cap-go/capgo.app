@@ -2,13 +2,13 @@ import type { BreadcrumbFooterAction, BreadcrumbOption, BreadcrumbSegment } from
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import IconLayoutGrid from '~icons/lucide/layout-grid'
-import IconPlus from '~icons/lucide/plus'
-import IconSettings from '~icons/lucide/settings'
 import { useAppSectionNav } from '~/composables/useAppSectionNav'
 import { useSettingsNav } from '~/composables/useSettingsNav'
 import { buildChangelogProductQuery, changelogTabs } from '~/constants/changelogTabs'
 import { dashboardTabLocation, dashboardTabs, getDashboardTabFromRoute } from '~/constants/dashboardTabs'
+import IconLayoutGrid from '~/icons/layout-grid.svg?component'
+import IconPlus from '~/icons/plus.svg?component'
+import IconSettings from '~/icons/settings.svg?component'
 import { isChangelogProduct } from '~/services/changelog'
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
@@ -95,6 +95,7 @@ export function useBreadcrumbs() {
           iconLoading: Boolean(app.icon_url_loading),
           iconFallback: appAcronym(displayName),
           active: app.app_id === appSectionNav.appId.value,
+          to: appSectionNav.getSwitchAppLocation(app.app_id),
           onSelect: () => {
             if (app.app_id !== appSectionNav.appId.value)
               appSectionNav.switchToApp(app.app_id)
@@ -103,6 +104,7 @@ export function useBreadcrumbs() {
             label: `${displayName} ${t('settings')}`,
             title: t('settings'),
             icon: IconSettings,
+            to: `/app/${encodeURIComponent(app.app_id)}/settings`,
             onClick: () => {
               void router.push(`/app/${encodeURIComponent(app.app_id)}/settings`)
             },
@@ -117,6 +119,7 @@ export function useBreadcrumbs() {
           count: orgApps.length,
           icon: IconLayoutGrid,
           testId: 'breadcrumb-all-apps',
+          to: '/apps',
           onSelect: () => {
             void router.push('/apps')
           },
@@ -128,6 +131,7 @@ export function useBreadcrumbs() {
           label: t('add-app'),
           icon: IconPlus,
           testId: 'breadcrumb-add-app',
+          to: '/app/new',
           onSelect: () => {
             void router.push('/app/new')
           },
@@ -156,6 +160,7 @@ export function useBreadcrumbs() {
           badge: tab.badge ? t(tab.badge) : undefined,
           active: tab.key === appSectionNav.activeTab.value,
           dividerBefore: index > 0 && !!tab.group && tab.group !== list[index - 1]?.group,
+          to: tab.key,
           onSelect: () => {
             appSectionNav.handleTab(tab.key)
           },
@@ -198,6 +203,7 @@ export function useBreadcrumbs() {
               icon: tab.icon,
               badge: tab.badge ? t(tab.badge) : undefined,
               active: tab.key === appSectionNav.activeSecondaryTab.value,
+              to: appSectionNav.getSecondaryTabLocation(tab.key),
               onSelect: () => {
                 appSectionNav.handleSecondaryTab(tab.key)
               },
@@ -221,6 +227,7 @@ export function useBreadcrumbs() {
               icon: tab.icon,
               badge: tab.badge ? t(tab.badge) : undefined,
               active: tab.key === appSectionNav.activeSecondaryTab.value,
+              to: appSectionNav.getSecondaryTabLocation(tab.key),
               onSelect: () => {
                 appSectionNav.handleSecondaryTab(tab.key)
               },
@@ -244,6 +251,7 @@ export function useBreadcrumbs() {
               id: 'organization',
               label: formatLabel(t('organization')),
               active: isOrgScope,
+              to: '/settings/organization',
               onSelect: () => {
                 if (!isOrgScope)
                   void router.push('/settings/organization')
@@ -253,6 +261,7 @@ export function useBreadcrumbs() {
               id: 'account',
               label: formatLabel(t('account')),
               active: !isOrgScope,
+              to: '/settings/account',
               onSelect: () => {
                 if (isOrgScope)
                   void router.push('/settings/account')
@@ -285,8 +294,9 @@ export function useBreadcrumbs() {
               icon: item.icon,
               badge: item.badge ? t(item.badge) : undefined,
               active: item.key === settingsNav.activeSettingsKey.value,
-              groupLabel: scopeGroups.length > 1 && itemIndex === 0 && group.label ? formatLabel(t(group.label)) : undefined,
+              groupLabel: scopeGroups.length > 1 && itemIndex === 0 && group.label && group.id !== 'organization' ? formatLabel(t(group.label)) : undefined,
               dividerBefore: groupIndex > 0 && itemIndex === 0,
+              to: item.key,
               onSelect: () => {
                 settingsNav.handleSettingsSelect(item.key)
               },
@@ -346,6 +356,7 @@ export function useBreadcrumbs() {
             icon: tab.icon,
             badge: tab.badge ? t(tab.badge) : undefined,
             active: tab.key === activeDashboardTab,
+            to: dashboardTabLocation(tab.key),
             onSelect: () => {
               void router.push(dashboardTabLocation(tab.key))
             },
@@ -375,6 +386,7 @@ export function useBreadcrumbs() {
             label: formatLabel(t(tab.label)),
             icon: tab.icon,
             active: tab.key === activeProduct,
+            to: { path: '/changelog', query: buildChangelogProductQuery(route.query, tab.key) },
             onSelect: () => {
               if (tab.key === activeProduct)
                 return

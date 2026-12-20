@@ -2,7 +2,6 @@
 import type { ReleaseLiveResponse } from '~/composables/useReleaseLive'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconArrowRight from '~icons/lucide/arrow-right'
 import BundleInstallStatsPanel from '~/components/dashboard/BundleInstallStatsPanel.vue'
 import ChannelVersionChart from '~/components/dashboard/ChannelVersionChart.vue'
 import { provideChartCardCompact } from '~/components/dashboard/chartCardDensity'
@@ -14,11 +13,13 @@ import Spinner from '~/components/Spinner.vue'
 import { useDeviceDataCollection } from '~/composables/useDeviceDataCollection'
 import { useNativeObserveStats } from '~/composables/useNativeObserveStats'
 import { usePeriodDaysQuery } from '~/composables/usePeriodDaysQuery'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
 import { loadProblemOccurrences } from '~/services/compatibilityEvents'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
 import { actionToFilter, updaterInsightActions } from '~/services/statsActions'
 import { useAppAlertsStore } from '~/stores/appAlerts'
+import { useMainStore } from '~/stores/main'
 
 // The app landing page (Observe > Live release) and the channel statistics
 // page share this one screen. On a channel page it is locked to that channel:
@@ -41,6 +42,7 @@ provideChartCardCompact('dense')
 
 const { t } = useI18n()
 const capgo = useConsole()
+const main = useMainStore()
 const appAlertsStore = useAppAlertsStore()
 const { days } = usePeriodDaysQuery()
 const { collection: deviceDataCollection } = useDeviceDataCollection(() => props.appId)
@@ -120,7 +122,7 @@ async function fetchCompatibility() {
   const requestedAppId = props.appId
   let count: number | null
   try {
-    count = (await loadProblemOccurrences(capgo, requestedAppId)).length
+    count = (await loadProblemOccurrences(capgo, requestedAppId, main.authGeneration)).length
   }
   catch (error) {
     console.error('[LiveReleaseDashboard] Error loading compatibility events:', error)

@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const cancelSubscription = vi.fn(async () => undefined)
 const pgQuery = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [], rowCount: 0 }))
-const STRIPE_INFO_DELETE = 'DELETE FROM public.stripe_info WHERE customer_id = $1'
+const STRIPE_INFO_DELETE = 'DELETE FROM public.stripe_info\nWHERE customer_id = $1'
 
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
   cancelSubscription,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: pgQuery })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 
@@ -52,15 +53,14 @@ describe('on_organization_delete', () => {
     expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [`pending_${orgId}`])
   })
 
-  it('still deletes stripe_info when Stripe cancellation fails', async () => {
+  it('preserves billing routing and retries when Stripe cancellation fails', async () => {
     cancelSubscription.mockRejectedValueOnce(new Error('stripe unavailable'))
     const orgId = 'org-delete-stripe-info-failure'
     const customerId = 'cus_delete_stripe_info_failure'
     const response = await deleteOrg(orgId, customerId)
 
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ status: 'ok' })
-    expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [customerId])
+    expect(response.status).toBeGreaterThanOrEqual(500)
+    expect(pgQuery).not.toHaveBeenCalledWith(STRIPE_INFO_DELETE, [customerId])
     expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [`pending_${orgId}`])
   })
 
@@ -71,7 +71,7 @@ describe('on_organization_delete', () => {
     const customerId = 'cus_delete_stripe_info_unreachable'
     const response = await deleteOrg(orgId, customerId)
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBeGreaterThanOrEqual(500)
     // The row records which Stripe account still bills this customer: never drop it.
     expect(pgQuery).not.toHaveBeenCalledWith(STRIPE_INFO_DELETE, [customerId])
     expect(pgQuery).toHaveBeenCalledWith(STRIPE_INFO_DELETE, [`pending_${orgId}`])

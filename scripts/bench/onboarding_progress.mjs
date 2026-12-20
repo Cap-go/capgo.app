@@ -3,11 +3,11 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
-import pg from 'pg'
+import * as pg from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { getAuthHeaders, getSupabaseClient, ORG_ID } from '../../tests/test-utils.ts'
 
 // Runs the real Hono handler, JWT middleware and Postgres/RLS paths locally.
-// Compare with: bun scripts/supabase-worktree.ts with-env bun scripts/bench/onboarding_progress.mjs <base-commit>
+// Compare with: bun run db:with-env -- bun scripts/bench/onboarding_progress.mjs <base-commit>
 const base = process.argv[2]
 assert(base, 'Pass the baseline commit to compare with the working tree')
 for (const key of ['SUPABASE_URL', 'SUPABASE_DB_URL']) {

@@ -9,3 +9,10 @@ declare module '*.md' {
   const component: ComponentOptions
   export default component
 }
+
+declare module '*.svg?component' {
+  import type { FunctionalComponent } from 'vue'
+
+  const icon: FunctionalComponent
+  export default icon
+}

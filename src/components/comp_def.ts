@@ -1,6 +1,6 @@
 import type { Component, FunctionalComponent, Ref, ShallowRef, VNodeChild } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
-import type { RouteLocationRaw } from 'vue-router'
+import type { NavigationTarget } from '~/utils/navigationLink'
 
 /**
  * Default table row type stays permissive so existing unparameterized
@@ -25,7 +25,8 @@ export interface TableSort {
  */
 export interface TableAction<T = TableRow> {
   icon: FunctionalComponent | ShallowRef<FunctionalComponent>
-  onClick: (item: T) => void
+  onClick?: (item: T) => void
+  to?: NavigationTarget | ((item: T) => NavigationTarget | null | undefined)
   visible?: (item: T) => boolean
   disabled?: (item: T) => boolean
   /** Accessible name and tooltip of the icon-only button. */
@@ -41,6 +42,7 @@ export interface TableColumn<T = TableRow> {
   head?: boolean
   icon?: FunctionalComponent | ShallowRef<FunctionalComponent>
   onClick?: (item: T) => void
+  to?: (item: T) => NavigationTarget | null | undefined
   actions?: TableAction<T>[] // New property for multiple actions
   class?: string
   allowHtml?: boolean
@@ -53,6 +55,8 @@ export interface Tab<T = TableRow> {
   label: string
   icon?: FunctionalComponent | ShallowRef<FunctionalComponent>
   key: string
+  to?: NavigationTarget
+  href?: string
   badge?: string
   /** i18n key for a one-line, plain-language explanation of the destination. */
   description?: string
@@ -75,11 +79,13 @@ export interface BreadcrumbOption {
   active: boolean
   groupLabel?: string
   dividerBefore?: boolean
+  to?: NavigationTarget
   onSelect: () => void
   action?: {
     label: string
     title?: string
     icon: Component
+    to?: NavigationTarget
     onClick: () => void
   }
 }
@@ -90,6 +96,7 @@ export interface BreadcrumbFooterAction {
   count?: number
   icon?: Component
   testId?: string
+  to?: NavigationTarget
   onSelect: () => void
 }
 
@@ -99,7 +106,7 @@ export interface BreadcrumbSegment {
   iconUrl?: string | null
   iconLoading?: boolean
   iconFallback?: string
-  to?: RouteLocationRaw
+  to?: NavigationTarget
   options?: BreadcrumbOption[]
   searchable?: boolean
   footerActions?: BreadcrumbFooterAction[]
