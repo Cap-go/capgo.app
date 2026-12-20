@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
 import colors from 'tailwindcss/colors'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDashboardRequestState } from '~/composables/useDashboardRequestState'
 import { computeLastDayEvolution } from '~/services/buildCharts'
@@ -55,11 +55,12 @@ const totalDeployments = ref(0)
 const lastDayEvolution = ref(0)
 const deploymentData = ref<number[]>([])
 // For single app view: breakdown by channel
-const deploymentDataByChannel = ref<{ [channelId: string]: number[] }>({})
+// Breakdowns are replaced as complete snapshots. Avoid tracking each app and day.
+const deploymentDataByChannel = shallowRef<{ [channelId: string]: number[] }>({})
 const channelNames = ref<{ [channelId: string]: string }>({})
 const channelAppIds = ref<{ [channelId: string]: string }>({})
 // For dashboard view: breakdown by app
-const deploymentDataByApp = ref<{ [appId: string]: number[] }>({})
+const deploymentDataByApp = shallowRef<{ [appId: string]: number[] }>({})
 const appNames = ref<{ [appId: string]: string }>({})
 const dataScope = computed(() => `${organizationStore.currentOrganization?.gid}:${props.appId}:${props.useBillingPeriod}:${props.forceDemo}`)
 const loading = useDashboardRequestState(dataScope)

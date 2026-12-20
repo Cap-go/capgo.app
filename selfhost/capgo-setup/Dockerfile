@@ -8,7 +8,7 @@
 #        -e DATABASE_URL=postgresql://postgres:<password>@<host>:5432/postgres \
 #        -e SUPABASE_ADMIN_URL=postgresql://supabase_admin:<password>@<host>:5432/postgres \
 #        -e GOTRUE_DB_PASSWORD=<password of the role gotrue_cf> \
-#        ghcr.io/cap-go/capgo-setup setup-db
+#        capgo-setup setup-db
 #   2. start GoTrue as gotrue_cf with DB_NAMESPACE=auth_cf and wait until it is healthy
 #   3. the same command without `setup-db`, with two other variables in place of
 #      GOTRUE_DB_PASSWORD:
@@ -24,8 +24,8 @@
 # The database must be the supabase/postgres image (17.6.1.143): the migrations create
 # Supabase-only extensions. Tested by selfhost/capgo-setup/test/two-phase.sh.
 #
-# Build from the repository root: docker build -f selfhost/capgo-setup/Dockerfile .
-# Built and published by .github/workflows/selfhost_images.yml.
+# Build from the repository root: docker build -t capgo-setup -f selfhost/capgo-setup/Dockerfile .
+# Built and tested by .github/workflows/selfhost_images.yml (nothing is published).
 
 # Same Bun version as scripts/setup-bun.sh.
 FROM oven/bun:1.3.11-alpine

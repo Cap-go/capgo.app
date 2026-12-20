@@ -1,7 +1,7 @@
 import { parseCronExpression } from 'cron-schedule'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { queuePluginOrgMembersNotification as queueRuntimePluginOrgMembersNotification, queuePluginOrgNotification as queueRuntimePluginOrgNotification } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
-import { flushQueuedPluginNotifications } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
+import { flushQueuedPluginNotifications, PLUGIN_NOTIFICATION_KV_CONCURRENCY, PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'
 import { buildPluginNotificationThrottleKey, PLUGIN_NOTIFICATION_QUEUE_PREFIX, PLUGIN_NOTIFICATION_THROTTLE_PREFIX, queuePluginOrgMembersNotification, queuePluginOrgNotification } from '../supabase/functions/_backend/utils/plugin_notification_queue.ts'
 
 const deliverMock = vi.hoisted(() => vi.fn())
@@ -110,9 +110,20 @@ describe('plugin notification flush', () => {
     })
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string) as { items: Array<{ eventName: string }> }
-      if (body.items[0]?.eventName === 'success')
-        return new Response('{}', { status: 200 })
-      return new Response('failed', { status: 500, statusText: 'failed' })
+      const results = body.items.map(item => item.eventName === 'success'
+        ? { status: 'delivered' }
+        : { status: 'failed' })
+      return new Response(JSON.stringify({
+        error: 'plugin_notification_batch_failed',
+        message: 'Plugin notification batch failed',
+        moreInfo: {
+          processed: 1,
+          failed: 1,
+          throttled: 0,
+          invalid: 0,
+          results,
+        },
+      }), { status: 500, statusText: 'failed' })
     })
     vi.stubGlobal('fetch', fetchMock)
     process.env.API_SECRET = 'secret'
@@ -130,7 +141,7 @@ describe('plugin notification flush', () => {
     expect(store.deletes).toEqual([successKey, 'plugin:notif:processing:v1:org:org-1:failed:hash'])
     const lockPut = store.puts.find(({ key }) => key === 'plugin:notif:processing:v1:org:org-1:success:hash')
     expect(lockPut?.options?.expirationTtl).toBe(120)
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('does not double-deliver a delivered item on a second flush and adds no extra KV writes', async () => {
@@ -320,33 +331,45 @@ describe('plugin notification flush', () => {
 
   it('does not suppress retryable org_members failures (in-process failed or thrown)', async () => {
     const failedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:failed:hash`
-    const thrownKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:thrown:hash`
-    const store = createStore({
+    const failedStore = createStore({
       [failedKey]: orgMembersQueueItem('failed'),
-      [thrownKey]: orgMembersQueueItem('thrown'),
     })
-    deliverMock
-      .mockResolvedValueOnce({
-        processed: 0,
-        failed: 1,
-        throttled: 0,
-        invalid: 0,
-        results: [{ status: 'failed' }],
-      })
-      .mockRejectedValueOnce(new Error('transient db outage'))
+    deliverMock.mockResolvedValueOnce({
+      processed: 0,
+      failed: 1,
+      throttled: 0,
+      invalid: 0,
+      results: [{ status: 'failed' }],
+    })
 
-    const result = await flushQueuedPluginNotifications(createContext({
-      PLUGIN_NOTIFICATION_QUEUE: store,
+    const failedResult = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: failedStore,
     }, true))
 
-    expect(result).toMatchObject({ scanned: 2, transferred: 0, deleted: 0, failed: 2 })
-    expect(store.values.has(failedKey)).toBe(true)
-    expect(store.values.has(thrownKey)).toBe(true)
-    expect(store.puts.filter(({ key }) => key.startsWith(PLUGIN_NOTIFICATION_THROTTLE_PREFIX))).toEqual([])
-    expect(store.deletes).toEqual([
+    expect(failedResult).toMatchObject({ scanned: 1, transferred: 0, deleted: 0, failed: 1 })
+    expect(failedStore.values.has(failedKey)).toBe(true)
+    expect(failedStore.puts.filter(({ key }) => key.startsWith(PLUGIN_NOTIFICATION_THROTTLE_PREFIX))).toEqual([])
+    expect(failedStore.deletes).toEqual([
       'plugin:notif:processing:v1:org_members:org-1:failed:hash',
+    ])
+
+    const thrownKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:thrown:hash`
+    const thrownStore = createStore({
+      [thrownKey]: orgMembersQueueItem('thrown'),
+    })
+    deliverMock.mockRejectedValueOnce(new Error('transient db outage'))
+
+    const thrownResult = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: thrownStore,
+    }, true))
+
+    expect(thrownResult).toMatchObject({ scanned: 1, transferred: 0, deleted: 0, failed: 1 })
+    expect(thrownStore.values.has(thrownKey)).toBe(true)
+    expect(thrownStore.puts.filter(({ key }) => key.startsWith(PLUGIN_NOTIFICATION_THROTTLE_PREFIX))).toEqual([])
+    expect(thrownStore.deletes).toEqual([
       'plugin:notif:processing:v1:org_members:org-1:thrown:hash',
     ])
+    expect(deliverMock).toHaveBeenCalledTimes(2)
   })
 
   it('caches queued and throttled lookups for 3600s in both backend and plugin_runtime queue helpers', async () => {
@@ -423,6 +446,52 @@ describe('plugin notification flush', () => {
     }
   })
 
+  it('aborts a pending trigger HTTP transfer at PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS', async () => {
+    vi.useFakeTimers()
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController()
+      setTimeout(() => {
+        controller.abort(new DOMException('TimeoutError', 'TimeoutError'))
+      }, ms)
+      return controller.signal
+    })
+    const queueKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:pending:hash`
+    const store = createStore({
+      [queueKey]: queueItem('pending'),
+    })
+    let abortObserved = false
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
+      const signal = init.signal
+      if (!signal) {
+        return Promise.reject(new Error('missing AbortSignal'))
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          abortObserved = true
+          reject(signal.reason ?? new Error('aborted'))
+        }, { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    process.env.API_SECRET = 'secret'
+    process.env.CLOUDFLARE_FUNCTION_URL = 'https://api.capgo.test'
+
+    const flushPromise = flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }))
+
+    await vi.advanceTimersByTimeAsync(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS)
+    const result = await flushPromise
+
+    expect(timeoutSpy).toHaveBeenCalledWith(PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS)
+    expect(abortObserved).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ scanned: 1, transferred: 0, deleted: 0, failed: 1 })
+    expect(store.values.has(queueKey)).toBe(true)
+    expect(store.deletes).not.toContain(queueKey)
+    timeoutSpy.mockRestore()
+  })
+
   it('logs the trigger URL when HTTP transfer fails', async () => {
     const failedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:failed:hash`
     const store = createStore({
@@ -442,5 +511,196 @@ describe('plugin notification flush', () => {
       'https://broken.example/triggers/plugin_notifications',
       expect.objectContaining({ method: 'POST' }),
     )
+  })
+
+  it('sends 60 queued items in 1 batch call and bounds concurrent KV ops to PLUGIN_NOTIFICATION_KV_CONCURRENCY', async () => {
+    const itemCount = 60
+    const seed: Record<string, string> = {}
+    for (let i = 0; i < itemCount; i++) {
+      seed[`${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:event-${i}:hash-${i}`] = queueItem(`event-${i}`)
+    }
+
+    const baseStore = createStore(seed)
+    let activeKvOps = 0
+    let maxConcurrentKvOps = 0
+    let maxConcurrentScanOps = 0
+    let maxConcurrentCleanupOps = 0
+    let delivered = false
+
+    const trackOp = async <T>(op: () => Promise<T>): Promise<T> => {
+      activeKvOps++
+      maxConcurrentKvOps = Math.max(maxConcurrentKvOps, activeKvOps)
+      if (!delivered)
+        maxConcurrentScanOps = Math.max(maxConcurrentScanOps, activeKvOps)
+      else
+        maxConcurrentCleanupOps = Math.max(maxConcurrentCleanupOps, activeKvOps)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 2))
+        return await op()
+      }
+      finally {
+        activeKvOps--
+      }
+    }
+
+    const instrumentedStore = {
+      ...baseStore,
+      get: (key: string) => trackOp(() => baseStore.get(key)),
+      put: (key: string, value: string, options?: { expirationTtl?: number }) => trackOp(() => baseStore.put(key, value, options)),
+      delete: (key: string) => trackOp(() => baseStore.delete(key)),
+      list: (options: { prefix: string, limit: number }) => baseStore.list(options),
+    }
+
+    const claimedAt = new Date().toISOString()
+    deliverMock.mockImplementation(async (_c: unknown, items: unknown[]) => {
+      delivered = true
+      return {
+        processed: items.length,
+        failed: 0,
+        throttled: 0,
+        invalid: 0,
+        results: items.map(() => ({ status: 'delivered', lastSendAt: claimedAt })),
+      }
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: instrumentedStore,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: itemCount, transferred: itemCount, deleted: itemCount, failed: 0 })
+    expect(deliverMock).toHaveBeenCalledTimes(1)
+    expect(deliverMock.mock.calls[0]?.[1]).toHaveLength(itemCount)
+    expect(maxConcurrentScanOps).toBeGreaterThan(1)
+    expect(maxConcurrentCleanupOps).toBeGreaterThan(1)
+    expect(maxConcurrentKvOps).toBeLessThanOrEqual(PLUGIN_NOTIFICATION_KV_CONCURRENCY)
+    expect(Array.from(baseStore.values.keys()).filter(key => key.startsWith(PLUGIN_NOTIFICATION_QUEUE_PREFIX))).toEqual([])
+  })
+
+  it('handles partial in-process batch failures by deleting/suppressing only succeeded items and releasing only failed locks', async () => {
+    const deliveredKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:delivered:hash`
+    const throttledKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:throttled:hash`
+    const settledKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:settled:hash`
+    const failedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org_members:org-1:failed:hash`
+    const store = createStore({
+      [deliveredKey]: queueItem('delivered'),
+      [throttledKey]: queueItem('throttled'),
+      [settledKey]: orgMembersQueueItem('settled'),
+      [failedKey]: orgMembersQueueItem('failed'),
+    })
+
+    const nowIso = new Date().toISOString()
+    deliverMock.mockResolvedValueOnce({
+      processed: 3,
+      failed: 1,
+      throttled: 1,
+      invalid: 0,
+      results: [
+        { status: 'delivered', lastSendAt: nowIso },
+        { status: 'throttled', lastSendAt: nowIso },
+        { status: 'settled', reason: 'no_recipients' },
+        { status: 'failed' },
+      ],
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 4, transferred: 3, deleted: 3, failed: 1 })
+    expect(deliverMock).toHaveBeenCalledTimes(1)
+    expect(deliverMock.mock.calls[0]?.[1]).toHaveLength(4)
+
+    expect(store.values.has(deliveredKey)).toBe(false)
+    expect(store.values.has(throttledKey)).toBe(false)
+    expect(store.values.has(settledKey)).toBe(false)
+    expect(store.values.has(failedKey)).toBe(true)
+
+    // Succeeded items get throttle markers; failed item does not.
+    expect(store.values.has(buildPluginNotificationThrottleKey(deliveredKey))).toBe(true)
+    expect(store.values.has(buildPluginNotificationThrottleKey(throttledKey))).toBe(true)
+    expect(store.values.has(buildPluginNotificationThrottleKey(settledKey))).toBe(true)
+    expect(store.values.has(buildPluginNotificationThrottleKey(failedKey))).toBe(false)
+
+    // Only the failed item's processing lock is deleted; succeeded locks stay to expire via TTL.
+    expect(store.values.has('plugin:notif:processing:v1:org_members:org-1:failed:hash')).toBe(false)
+    expect(store.values.has('plugin:notif:processing:v1:org:org-1:delivered:hash')).toBe(true)
+    expect(store.values.has('plugin:notif:processing:v1:org:org-1:throttled:hash')).toBe(true)
+    expect(store.values.has('plugin:notif:processing:v1:org_members:org-1:settled:hash')).toBe(true)
+  })
+
+  it('handles corrupt/empty KV entries and already-locked entries identically to sequential scan', async () => {
+    const emptyKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:empty:hash`
+    const corruptJsonKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:corrupt:hash`
+    const missingEventDataKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:missing-data:hash`
+    const lockedKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:locked:hash`
+    const lockedProcessingKey = 'plugin:notif:processing:v1:org:org-1:locked:hash'
+    const validKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:valid:hash`
+
+    const store = createStore({
+      [emptyKey]: '',
+      [corruptJsonKey]: '{not-valid-json',
+      [missingEventDataKey]: JSON.stringify({
+        type: 'org',
+        eventName: 'missing-data',
+        orgId: 'org-1',
+        uniqId: 'uniq-missing',
+        cron: '0 0 * * 1',
+        managementEmail: 'owner@example.com',
+      }),
+      [lockedKey]: queueItem('locked'),
+      [lockedProcessingKey]: new Date().toISOString(),
+      [validKey]: queueItem('valid'),
+    })
+
+    deliverMock.mockResolvedValueOnce({
+      processed: 1,
+      failed: 0,
+      throttled: 0,
+      invalid: 0,
+      results: [{ status: 'delivered', lastSendAt: new Date().toISOString() }],
+    })
+
+    const result = await flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))
+
+    expect(result).toMatchObject({ scanned: 5, transferred: 1, deleted: 4, failed: 0 })
+    expect(deliverMock).toHaveBeenCalledTimes(1)
+    expect(deliverMock.mock.calls[0]?.[1]).toEqual([expect.objectContaining({ eventName: 'valid' })])
+    expect(store.values.has(emptyKey)).toBe(false)
+    expect(store.values.has(corruptJsonKey)).toBe(false)
+    expect(store.values.has(missingEventDataKey)).toBe(false)
+    expect(store.values.has(validKey)).toBe(false)
+    // Already-locked item and its pre-existing lock remain untouched.
+    expect(store.values.has(lockedKey)).toBe(true)
+    expect(store.values.has(lockedProcessingKey)).toBe(true)
+  })
+
+  it('releases already-acquired processing locks in finally when scan fails midway', async () => {
+    const okKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:ok:hash`
+    const failingKey = `${PLUGIN_NOTIFICATION_QUEUE_PREFIX}org:org-1:boom:hash`
+    const baseStore = createStore({
+      [okKey]: queueItem('ok'),
+      [failingKey]: queueItem('boom'),
+    })
+
+    const store = {
+      ...baseStore,
+      async get(key: string) {
+        if (key === failingKey) {
+          await new Promise(resolve => setTimeout(resolve, 10))
+          throw new Error('kv read exploded')
+        }
+        return baseStore.get(key)
+      },
+    }
+
+    await expect(flushQueuedPluginNotifications(createContext({
+      PLUGIN_NOTIFICATION_QUEUE: store,
+    }, true))).rejects.toThrow('kv read exploded')
+
+    expect(deliverMock).not.toHaveBeenCalled()
+    expect(baseStore.values.has(okKey)).toBe(true)
+    expect(baseStore.values.has('plugin:notif:processing:v1:org:org-1:ok:hash')).toBe(false)
   })
 })

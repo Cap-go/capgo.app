@@ -1,3 +1,4 @@
+import type { ssoProvidersRef } from '../../utils/shared_queries/identity.generated.ts'
 import { z } from 'zod'
 import { verifyDnsTxtRecord } from '../../utils/dns-verification.ts'
 import { createHono, parseBody, quickError, simpleError, useCors } from '../../utils/hono.ts'
@@ -8,6 +9,8 @@ import { requireEnterprisePlan } from '../../utils/plan-gating.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { version } from '../../utils/version.ts'
+import { markSsoProviderDnsVerified } from '../auth_queries.generated.ts'
+import { ssoProviderById } from '../identity_queries.ts'
 
 const bodySchema = z.object({
   provider_id: z.uuid(),
@@ -33,15 +36,11 @@ app.post('/', middlewareAuth, async (c) => {
   const { provider_id } = validation.data
   const requestId = c.get('requestId')
 
-  let provider: { id: string, org_id: string, domain: string, dns_verification_token: string, status: string } | undefined
+  let provider: ssoProvidersRef.Row | null = null
   let providerError: unknown = null
   const providerClient = await getPgClient(c)
   try {
-    const providerResult = await providerClient.query<{ id: string, org_id: string, domain: string, dns_verification_token: string, status: string }>(
-      'SELECT id, org_id, domain, dns_verification_token, status FROM public.sso_providers WHERE id = $1',
-      [provider_id],
-    )
-    provider = providerResult.rows[0]
+    provider = (await ssoProviderById(provider_id).run(providerClient))[0] ?? null
   }
   catch (error) {
     providerError = error
@@ -72,15 +71,9 @@ app.post('/', middlewareAuth, async (c) => {
   if (result.verified) {
     const pgClient = await getPgClient(c)
     try {
-      const updateResult = await pgClient.query(
-        `UPDATE sso_providers 
-         SET status = 'verified', dns_verified_at = NOW() 
-         WHERE id = $1 AND status = 'pending_verification'
-         RETURNING id`,
-        [provider_id],
-      )
+      const updated = await markSsoProviderDnsVerified.run(pgClient, { providerId: provider_id })
 
-      if (updateResult.rowCount === 0) {
+      if (!updated) {
         cloudlog({ requestId, context: 'verify-dns - update error', provider_id })
         return quickError(500, 'update_failed', 'DNS verified but failed to update provider status')
       }

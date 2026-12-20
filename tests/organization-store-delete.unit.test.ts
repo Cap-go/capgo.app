@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, reactive, ref, watch } from 'vue'
 
 const mockDeleteSelect = vi.fn()
 const mockEq = vi.fn(() => ({ select: mockDeleteSelect }))
@@ -32,7 +32,7 @@ const mockResolveImagePath = vi.fn((raw?: string | null) => ({
 }))
 const mockUpdateDashboard = vi.fn()
 const mockResetDashboardApps = vi.fn()
-const mainStore: any = {
+const mainStore: any = reactive({
   auth: { id: 'auth-user-123' } as { id: string } | undefined,
   user: { id: 'user-123' } as { id: string } | undefined,
   isAdmin: false,
@@ -45,7 +45,7 @@ const mainStore: any = {
     return isAdmin
   }),
   updateDashboard: mockUpdateDashboard,
-}
+})
 
 vi.mock('~/services/console', () => ({
   isPlatformAdmin: mockIsPlatformAdmin,
@@ -815,5 +815,219 @@ describe('organization store eviction and fallback selection', () => {
     expect(store.getAllOrgs().has(evictedOrg.gid)).toBe(false)
     expect(store.getAllOrgs().has(keptOrg.gid)).toBe(true)
     expect(store.currentOrganization?.gid).toBe(keptOrg.gid)
+  })
+
+  it('restarts dashboard load on auth identity change even when selected org ID is unchanged', async () => {
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    const org = {
+      gid: 'org-shared',
+      created_by: 'owner-1',
+      role: 'org_member',
+      is_invite: false,
+      name: 'Shared Org',
+    } as any
+
+    const countSharedCalls = () => mockUpdateDashboard.mock.calls.filter(([orgId]) => orgId === 'org-shared').length
+
+    try {
+      // Setting auth before an organization is selected must not wipe the persisted org ID.
+      mainStore.auth = undefined
+      await nextTick()
+      mainStore.auth = { id: 'auth-user-initial' }
+      await nextTick()
+      expect(localStorage.removeItem).not.toHaveBeenCalled()
+
+      store.getAllOrgs().set(org.gid, org)
+      store.currentOrganization = org
+      await nextTick()
+      expect(countSharedCalls()).toBe(1)
+
+      // Switch authenticated user without changing the selected organization ID.
+      mainStore.auth = { id: 'auth-user-456' }
+      await nextTick()
+      expect(countSharedCalls()).toBe(2)
+
+      // Clearing auth (logout) must not fire an unauthenticated dashboard request.
+      mainStore.auth = undefined
+      await nextTick()
+      expect(countSharedCalls()).toBe(2)
+    }
+    finally {
+      store.$dispose()
+    }
+  })
+
+  it('recovers awaitInitialLoad and increments appsCatalogVersion via retryAppsCatalogLoad after catalog failure', async () => {
+    mockRpc.mockResolvedValueOnce({
+      data: [{
+        gid: 'org-retry',
+        name: 'Retry Org',
+        created_by: 'owner-1',
+        role: 'owner',
+        is_invite: false,
+        app_count: 1,
+      }],
+      error: null,
+    })
+    mockIn
+      .mockRejectedValueOnce(new Error('catalog timeout'))
+      .mockResolvedValueOnce({
+        data: [{ app_id: 'com.retry.app', name: 'Retry App', owner_org: 'org-retry', need_onboarding: false, icon_url: null, onboarding: {} }],
+        error: null,
+      })
+
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    let initialWaitSettled = false
+    const initialWait = store.awaitInitialLoad().then(() => {
+      initialWaitSettled = true
+    })
+    await store.fetchOrganizations()
+
+    await Promise.resolve()
+    expect(initialWaitSettled).toBe(false)
+    expect(store.appsCatalogError).toBe('catalog timeout')
+    expect(store.appsCatalogLoading).toBe(false)
+    expect(store.appsCatalogVersion).toBe(0)
+
+    await store.retryAppsCatalogLoad()
+    await initialWait
+    expect(initialWaitSettled).toBe(true)
+    expect(store.appsCatalogError).toBeNull()
+    expect(store.appsCatalogLoading).toBe(false)
+    expect(store.appsCatalogVersion).toBe(1)
+    expect(store.getOrgByAppId('com.retry.app')?.gid).toBe('org-retry')
+  })
+
+  it('derives currentRole from the selected organization even when two orgs share created_by', async () => {
+    const orgA: any = {
+      gid: 'org-shared-creator-a',
+      name: 'Org A',
+      created_by: 'same-creator-uid',
+      role: 'org_member',
+      is_invite: false,
+      paying: true,
+      trial_left: 0,
+      can_use_more: true,
+      enforcing_2fa: false,
+      password_policy_config: null,
+    }
+    const orgB: any = {
+      gid: 'org-shared-creator-b',
+      name: 'Org B',
+      created_by: 'same-creator-uid',
+      role: 'org_admin',
+      is_invite: false,
+      paying: true,
+      trial_left: 0,
+      can_use_more: true,
+      enforcing_2fa: false,
+      password_policy_config: null,
+    }
+
+    vi.stubGlobal('localStorage', { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() })
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    try {
+      store.getAllOrgs().set(orgA.gid, orgA)
+      store.getAllOrgs().set(orgB.gid, orgB)
+
+      store.currentOrganization = orgA
+      await nextTick()
+      expect(store.currentRole).toBe('org_member')
+
+      store.currentOrganization = orgB
+      await nextTick()
+      expect(store.currentRole).toBe('org_admin')
+    }
+    finally {
+      store.$dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('preserves an app upserted while an earlier catalog fetch is still in flight', async () => {
+    let resolveCatalog!: (value: { data: any[], error: null }) => void
+    const catalogPromise = new Promise<{ data: any[], error: null }>((resolve) => {
+      resolveCatalog = resolve
+    })
+    mockIn.mockReturnValueOnce(catalogPromise)
+    mockRpc.mockResolvedValueOnce({
+      data: [{
+        gid: 'org-fresh-1',
+        name: 'Fresh Org',
+        role: 'org_super_admin',
+        is_invite: false,
+        app_count: 1,
+        paying: false,
+        trial_left: 14,
+        can_use_more: true,
+        enforcing_2fa: false,
+        password_policy_config: null,
+      }],
+      error: null,
+    })
+
+    vi.stubGlobal('localStorage', { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() })
+    const { useOrganizationStore } = await import('../src/stores/organization.ts')
+    const store = useOrganizationStore(createPinia())
+    try {
+      await store.fetchOrganizations({ loadImages: false })
+
+      // App POST finishes and indexes the app before the in-flight catalog snapshot resolves.
+      store.upsertOrganizationApp({
+        app_id: 'com.acme.newapp',
+        owner_org: 'org-fresh-1',
+        name: 'New App',
+        icon_url: null,
+        need_onboarding: true,
+        onboarding: undefined,
+      })
+      expect(store.getAppByAppId('com.acme.newapp')?.name).toBe('New App')
+
+      // Refreshed onboarding fields while the catalog request is in flight must survive the merge.
+      mockIn.mockResolvedValueOnce({
+        data: [{
+          app_id: 'com.acme.newapp',
+          need_onboarding: false,
+          onboarding: { completed: true },
+        }],
+        error: null,
+      })
+      await store.refreshAppsOnboarding('org-fresh-1')
+      expect(store.getAppByAppId('com.acme.newapp')?.need_onboarding).toBe(false)
+
+      // An unrelated external app_count increase on the live org must not be certified by the older snapshot.
+      const liveOrg = store.getAllOrgs().get('org-fresh-1')!
+      store.getAllOrgs().set('org-fresh-1', { ...liveOrg, app_count: 3 })
+
+      // Stale catalog response arrives containing an older app without the newly created one.
+      resolveCatalog({
+        data: [{
+          app_id: 'com.acme.older',
+          owner_org: 'org-fresh-1',
+          name: 'Older App',
+          icon_url: null,
+          need_onboarding: false,
+          onboarding: null,
+        }],
+        error: null,
+      })
+      await store.awaitInitialLoad()
+
+      expect(store.getAppByAppId('com.acme.older')?.name).toBe('Older App')
+      expect(store.getAppByAppId('com.acme.newapp')?.name).toBe('New App')
+      expect(store.getAppByAppId('com.acme.newapp')?.need_onboarding).toBe(false)
+      expect(store.getAppByAppId('com.acme.newapp')?.onboarding).toEqual({ completed: true })
+      expect(store.getOrgByAppId('com.acme.newapp')?.gid).toBe('org-fresh-1')
+      expect(store.getAppsByOrgId('org-fresh-1').map(a => a.app_id)).toEqual(['com.acme.newapp', 'com.acme.older'])
+      // Catalog recorded 1 (request-time) + 1 (locally merged) = 2, so live app_count 3 invalidates cache freshness.
+      expect(store.getFreshOrgApps('org-fresh-1')).toBeUndefined()
+    }
+    finally {
+      store.$dispose()
+      vi.unstubAllGlobals()
+    }
   })
 })

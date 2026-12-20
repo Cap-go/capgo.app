@@ -3,22 +3,21 @@ import { storeToRefs } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconCompass from '~icons/lucide/compass'
-import IconGlobe from '~icons/lucide/globe-2'
-import IconLayers from '~icons/lucide/layers'
-import IconLoader from '~icons/lucide/loader-2'
-import IconPencil from '~icons/lucide/pencil-line'
-import IconRefresh from '~icons/lucide/refresh-cw'
-import IconSmartphone from '~icons/lucide/smartphone'
-import IconSparkles from '~icons/lucide/sparkles'
-import IconUpload from '~icons/lucide/upload-cloud'
-import IconUsers from '~icons/lucide/users-round'
-import IconBack from '~icons/material-symbols/arrow-back-ios-rounded'
 import BillingRegionChoice from '~/components/dashboard/BillingRegionChoice.vue'
 import OnboardingSupportUsernames from '~/components/dashboard/OnboardingSupportUsernames.vue'
 import OrganizationOnboardingInvite from '~/components/dashboard/OrganizationOnboardingInvite.vue'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconBack from '~/icons/chevron-left.svg?component'
+import IconCompass from '~/icons/compass.svg?component'
+import IconGlobe from '~/icons/globe.svg?component'
+import IconLayers from '~/icons/layers.svg?component'
+import IconPencil from '~/icons/pencil.svg?component'
+import IconRefresh from '~/icons/refresh.svg?component'
+import IconSmartphone from '~/icons/smartphone.svg?component'
+import IconSparkles from '~/icons/sparkles.svg?component'
+import IconUpload from '~/icons/upload-cloud.svg?component'
+import IconUsers from '~/icons/users.svg?component'
 import { getCapgoApiErrorCode, invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { formatNumberValue } from '~/services/formatLocale'
@@ -28,9 +27,11 @@ import { uploadOrgLogoFile } from '~/services/photos'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
 import { clearOnboardingAppDraft, loadOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
-import { readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { isCurrentBrowserPhone, readOnboardingCompanyName, readProfileDevelopmentEnvironment } from '~/utils/onboardingProfile'
+import { recordProfileSkippedNameGateIfNeeded } from '~/utils/onboardingProfilePersistence'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
 type OnboardingStep = 'details' | 'logo' | 'invite'
@@ -436,6 +437,11 @@ async function createOrganization() {
       ? websitePreview.value?.website
       : undefined
 
+    if ((await recordProfileSkippedNameGateIfNeeded(main, organizationStore.hasOrganizations, isCurrentBrowserPhone())) === 'failed') {
+      toast.error(t('cannot-create-org'))
+      return
+    }
+
     const { data, error } = await invokeCapgoApi('organization', {
       method: 'POST',
       body: {
@@ -534,16 +540,11 @@ async function useImportedLogo() {
 
   try {
     if (importedLogoUrl.value.startsWith('data:')) {
-      const [header, payload = ''] = importedLogoUrl.value.split(',', 2)
-      const contentType = header.match(/^data:([^;]+)/)?.[1] ?? ''
-      if (!contentType.startsWith('image/') || !payload) {
+      const blob = decodeImageDataUrlToBlob(importedLogoUrl.value)
+      if (!blob) {
         toast.error(t('organization-onboarding-imported-logo-failed'))
         return false
       }
-
-      const binary = atob(payload)
-      const bytes = Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
-      const blob = new Blob([bytes], { type: contentType })
       return await uploadLogoBlob(blob, `${websiteHostname.value || 'website-logo'}.png`)
     }
 
@@ -708,7 +709,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-4 text-slate-950 sm:px-5 sm:py-6 lg:px-6 dark:bg-slate-950 dark:text-slate-50">
+  <section data-native-scroll class="h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-4 text-slate-950 sm:px-5 sm:py-6 lg:px-6 dark:bg-slate-950 dark:text-slate-50">
     <div class="relative mx-auto flex w-full max-w-3xl flex-col gap-4">
       <input
         id="org-logo-input"
@@ -740,7 +741,7 @@ onUnmounted(() => {
           :disabled="isLoggingOut"
           @click="logoutFromOnboarding"
         >
-          <IconLoader v-if="isLoggingOut" class="h-4 w-4 animate-spin" />
+          <Spinner v-if="isLoggingOut" inline class="h-4 w-4" />
           <span :class="{ 'sr-only': isLoggingOut }">{{ t('logout') }}</span>
         </button>
       </div>
@@ -930,7 +931,7 @@ onUnmounted(() => {
                       :disabled="isLoadingWebsitePreview || !websiteInput.trim()"
                       @click="fetchWebsitePreview"
                     >
-                      <IconLoader v-if="isLoadingWebsitePreview" class="h-4 w-4 animate-spin" />
+                      <Spinner v-if="isLoadingWebsitePreview" inline class="h-4 w-4" />
                       <IconSparkles v-else class="h-4 w-4" />
                       <span>{{ t('organization-onboarding-import-website') }}</span>
                     </button>
@@ -1075,7 +1076,7 @@ onUnmounted(() => {
                           : t('organization-onboarding-continue-logo') }}
                     </span>
                     <IconArrowRight v-if="!isSubmitting" class="h-4 w-4" />
-                    <IconLoader v-else class="h-4 w-4 animate-spin" />
+                    <Spinner v-else inline class="h-4 w-4" />
                   </button>
                 </div>
               </template>

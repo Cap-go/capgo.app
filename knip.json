@@ -11,9 +11,6 @@
     "src/components.d.ts": [
       "types"
     ],
-    "supabase/functions/_backend/utils/postgres_schema.ts": [
-      "exports"
-    ],
     "cli/src/schemas/sdk.ts": [
       "duplicates"
     ],
@@ -28,7 +25,6 @@
     ]
   },
   "ignoreUnresolved": [
-    "~icons/*",
     "virtual:*",
     "vue-router/auto-routes"
   ],
@@ -53,7 +49,8 @@
         "selfhost/r2-shim/vitest.config.ts",
         "selfhost/capgo-workers/render-config.ts!",
         "selfhost/capgo-workers/test/**/*.ts",
-        "selfhost/capgo-proxy/test/**/*.ts"
+        "selfhost/capgo-proxy/test/**/*.ts",
+        "selfhost/test/**/*.ts"
       ],
       "project": [
         "src/**/*.{ts,vue}!",
@@ -66,6 +63,7 @@
         "selfhost/r2-shim/**/*.{ts,js}!",
         "selfhost/capgo-workers/**/*.ts!",
         "selfhost/capgo-proxy/**/*.ts!",
+        "selfhost/test/**/*.ts!",
         "*.{ts,mts}!"
       ]
     },

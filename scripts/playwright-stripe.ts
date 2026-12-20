@@ -6,5 +6,6 @@ export function getStripeEmulatorPort(processEnv: NodeJS.ProcessEnv): number {
 }
 
 export function getPlaywrightStripeApiBaseUrl(processEnv: NodeJS.ProcessEnv): string {
-  return processEnv.STRIPE_API_BASE_URL || `http://host.docker.internal:${getStripeEmulatorPort(processEnv)}`
+  // The workers run on the host (wrangler), next to the emulator.
+  return processEnv.STRIPE_API_BASE_URL || `http://127.0.0.1:${getStripeEmulatorPort(processEnv)}`
 }

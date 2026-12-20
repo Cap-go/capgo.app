@@ -22,8 +22,9 @@ memory only after checking the Cache API's publication-generation revision.
 Cache lookup and cached-body streaming each have their own 50 ms deadline.
 A stalled body is cancelled without waiting for cancellation to finish, and
 the reader tries the current publication instead. Pointer lookup and JSON
-decoding share a 50 ms deadline; the subsequent KV
-value read has its own 50 ms deadline. A timeout falls back to the existing
+decoding share a 50 ms deadline in EU and API runtimes; non-EU regional plugin
+workers use 300 ms (`NON_EU_R2_POINTER_TIMEOUT_MS` in `pluginStateStore.ts`). The
+subsequent KV value read has its own 50 ms deadline. A timeout falls back to the existing
 replica path for that request, but the late read keeps going in the background
 (at most 2 seconds per provider read) and stores its result in the Cache API
 like an on-time read. Without this refill, a location where R2 always
@@ -242,24 +243,62 @@ runtimes with explicit `PLUGIN_REGION_TARGETS` never forward. The forward log
 is `plugin state prewarm forwarded` (or `forward failed`, with the status).
 
 After a purge of a `plugin_state` batch, or on receiving a forwarded batch,
-the API worker waits one second for the purge to reach every data center. It
-then posts the batch's app ids, 10 per call, to
-`https://plugin.<region>.capgo.app/plugin_state/prewarm` with the API secret
-and `redirect: 'manual'`, so a redirect never carries the secret elsewhere.
+the API worker (placed in EU / WEUR) overlaps EU R2+KV assembly with the
+one-second purge propagation delay before dispatching regional prewarm requests.
+When `PLUGIN_STATE` and `PLUGIN_STATE_POINTERS` are available, the API worker
+assembles and serializes each app incrementally (serializing each entry as it
+loads, reading manifests sequentially one at a time, and flushing/dispatching a
+push group once it reaches 10 apps or `MAX_PUSH_PREWARM_BYTES` = 12 MiB of
+serialized JSON before assembling the next app). Encoded push request bodies in
+flight share one `PUSH_MAX_INFLIGHT_BYTES` (8 MiB) reservation counter per
+purge invocation: batches larger than 8 MiB fall back immediately to
+`{ app_ids }`, and additional assembled groups wait for room until the
+assembly deadline (`assemblyEndsAt` / `lastStart`) before falling back to
+`{ app_ids }` if the budget stays full. Neither limit accounts for all live
+assembly and compression buffers, and overlapping prewarm runs in one
+invocation can each hold an in-progress group prior to reservation. Each batch
+is gzip-compressed (4 MiB wire cap, splitting or falling back per app on
+overflow) and posted to
+`https://plugin.<region>.capgo.app/plugin_state/prewarm` with `{ push }`, the
+API secret, and `redirect: 'manual'`. Apps that fail assembly, exceed push size
+limits, or overrun the assembly budget fall back to the legacy `{ app_ids }`
+pull payload (10 apps per call); when a region rejects `{ push }` with HTTP
+`400` or `413`, the sender retries that batch with `{ app_ids }` (10 apps per
+call) only if another call can still start within the run budget (`lastStart`),
+and otherwise reports the HTTP error even if the initial push started before
+`lastStart`.
 Workers allow six open connections per invocation, and the drain also holds
 its database socket and sends Cloudflare purge calls, so prewarm calls take at
-most three slots per invocation. Overlapping prewarm runs of one drain share
-them; another invocation has its own, so a cancelled invocation cannot stall
-it. A call's 8-second timeout starts only once it holds a slot. A run has a 20-second total budget that must still cover
-the 8-second call timeout, so calls that cannot start within 12 seconds of
-their run are reported as `budget_exhausted` instead of sent. A region that answers HTTP 200 without an
+most three slots per invocation. EU assembly reads use at most two of those
+three slots (holding a slot until an unsettled timed-out read finishes) so hung
+assembly reads cannot starve regional fallback sends on the reserved third slot.
+Waiting for a slot during either assembly or dispatch is bounded by that phase's
+deadline (`assemblyEndsAt` / `lastStart`).
+Overlapping prewarm runs of one drain share them; another invocation has its own,
+so a cancelled invocation cannot stall it. A call's 8-second timeout starts only
+once it holds a slot. A run has a 20-second total budget measured from the start
+of the run (plus `delayMs`) that must still cover the 8-second call timeout, so
+calls that cannot start within 12 seconds of dispatch eligibility are reported as
+`budget_exhausted` instead of sent. A region that answers HTTP 200 without an
 app's outcome is reported as `missing_result`.
 
 ### Regional call
 
-Each regional worker reads the app document, plus the bundle-name and manifest
-documents of the bundles its channels serve (at most 8 bundles). Each provider
-read waits up to 2 seconds. The whole call has a 6-second budget and at most
+On `{ push }`, the regional worker decompresses the payload within strict byte
+limits (4 MiB compressed, 12 MiB uncompressed) and writes each entry's document
+and cached pointer (`putCachedPointer`) directly into its local `caches.default`,
+eliminating regional KV GETs and regional R2 document-fetch GETs. It guards
+updates monotonically via `X-Plugin-State-Revision` and still verifies the
+published R2 pointer after each cache write (1 R2 Class B read per written
+entry, or in `waitUntil` when a write or pointer start fails/times out),
+deleting both the document and cached pointer if a newer publication landed or
+the check failed.
+
+On legacy `{ app_ids }` pull calls, each regional worker reads the app
+document, plus the bundle-name and manifest documents of the bundles its
+channels serve (at most 8 bundles). Each provider read waits up to 2 seconds
+(and non-EU regional device reads use `NON_EU_R2_POINTER_TIMEOUT_MS = 300 ms` on
+cold R2 pointer misses, while EU and API workers keep `50 ms`). The whole call has a 6-second budget and at most
 900 provider and cache operations, shared by every app and retry: this
 feature's own budget, which bounds the work of a call however often a
 publication moves. R2, KV and Cache API calls count
@@ -350,7 +389,7 @@ share rather than sampling an entire app as one device.
 
 Both the `PLUGIN_STATE` KV namespace and the `PLUGIN_STATE_POINTERS` R2 bucket
 must match between API and plugin workers in each environment. The pointer
-buckets are provisioned and bound for production, preproduction, and alpha;
+buckets are provisioned and bound for production and preproduction;
 local workers share a local pointer bucket. Provisioning those bindings does
 not enable reads or sync. Rollout remains off until the controls above are
 explicitly enabled. The sync endpoint requires the existing internal API secret.
@@ -635,9 +674,13 @@ in that same snapshot. A claim reserves a strictly increasing marker value
 in its primary control transaction after observing committed producer rows.
 The existing heartbeat preserves this ordering even if the primary clock moves
 backward. One marker write is needed per newly claimed payload batch, policy
-claim, or new inventory pass; deferrals reuse their durable barrier. All ten source tables must also
-be streaming in the marker's subscription; a heartbeat alone does not prove
-initial table-copy completion. Missing markers, unready subscriptions, replica
+claim, or new inventory pass; deferrals reuse their durable barrier. On a
+logical subscriber, all ten source tables must also be streaming in the
+marker's subscription; a heartbeat alone does not prove initial table-copy
+completion. A physical standby (`pg_is_in_recovery()`) replays the primary's
+WAL in commit order for every table, so a visible barrier there already
+implies every earlier commit, and no subscription check applies. Lag still
+defers: a trailing standby has not replayed the barrier yet. Missing markers, unready subscriptions, replica
 lag, connection errors, or missing EU bindings defer publication without a
 primary source fallback or completion ACK. Deferral preserves the exact barrier
 and cursor and refunds the unused publication attempt; actual publication
@@ -673,14 +716,14 @@ serializes this check with claims; an already claimed or source-deferred job kee
 its durable barrier and cannot absorb a newer repair request. Archived exact-key
 restoration still runs when a fresh full job is reused.
 
-The API worker's prod and alpha environments reuse the existing
+The API worker's prod environment reuses the existing
 `HYPERDRIVE_CAPGO_READ_EU` resource used by plugin workers, under the dedicated
 `HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU` binding. This leaves unrelated API
 read helpers on their existing routes. Preprod has no EU
 publisher binding and fails closed because its legacy plugin read resource
 points to a development primary. Local/CI must explicitly configure
 `LOCAL_READ_REPLICA_SUPABASE_DB_URL` in a `*-local` runtime; only that fixture
-mode omits the logical-subscription readiness check. No request-path cache
+mode and physical standbys skip the logical-subscription readiness check. No request-path cache
 bypass or shared Hyperdrive cache change is involved.
 
 Timing logs have `message=plugin_state_request_timing`, the path, method,
@@ -722,7 +765,7 @@ bun run check:plugin-worker-size
 Start this worktree's local services and enable strict KV reads:
 
 ```sh
-bun run supabase:start
+bun run db:up -- --auth && bun run db:provision
 PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=true \
   ./scripts/start-cloudflare-workers.sh
 ```
@@ -730,9 +773,9 @@ PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=tru
 In another terminal:
 
 ```sh
-bun run supabase:with-env -- bun run test:cloudflare:plugin:kv
-USE_CLOUDFLARE_WORKERS=true PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
-  bun run supabase:with-env -- bun scripts/benchmark-plugin-state.ts
+bun run db:with-env -- bun run test:cloudflare:plugin:kv
+PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
+  bun run db:with-env -- bun scripts/benchmark-plugin-state.ts
 ```
 
 The existing plugin suite runs against both modes in separate CI jobs. The KV

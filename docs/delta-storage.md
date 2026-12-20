@@ -213,9 +213,8 @@ every key is copied or deleted once per run. The `capgo` bucket held about
 9.7 million objects (2.1 TB) at rollout, so a first full drain takes days to a
 few weeks; to speed it up, schedule the `delta_storage_gc` queue task more often
 (runs claim apps with `SKIP LOCKED` and may overlap). The run is an ordinary
-`cron_tasks` queue task, so its wakeup goes through `http_dispatch_post`: pg_net
-by default, or the QueueDispatcher Durable Object once `http_dispatch_targets`
-routes `cron_delta_storage_gc` (or `*`).
+`cron_tasks` queue task, so its wakeup goes through `http_dispatch_post` and the
+QueueDispatcher Durable Object.
 Pages skipped because the app had an upload in progress are retried by the
 next weekly pass.
 
@@ -307,16 +306,10 @@ are ignored (a pre-cutover lookup carries a legacy id). The migrations run
 under a 5 s `lock_timeout`; a release that cannot get its locks fails and can
 be retried.
 
-Around the migrations, the release CI:
-
-- before them, creates `delta_files` and `version_files` on the Google
-  subscriber (`read_replica_schema`, `ALLOWED_NEW_REPLICA_TABLES`);
-- after them, refreshes `capgo_google_eu_2_sub` with `copy_data = true` and
-  waits until every replicated table finished its initial copy, then analyzes
-  the newly copied tables (`read_replica_subscription`). The api, files and plugin workers deploy only
-  after that, so they never read a half-copied replica. Until then the previous
-  workers keep serving: they read the subscriber's now frozen `manifest` table
-  and write through the compatibility view on the primary.
+The cutover release also created `delta_files` and `version_files` on the
+Google Cloud SQL read replica and refreshed its subscription before the workers
+deployed. That replica has since been retired (plugin reads now go to
+PlanetScale's replicas), and the release CI no longer touches it.
 
 After the deploy:
 

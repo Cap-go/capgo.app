@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const TEST_ORG_ID = '00000000-0000-4000-8000-000000000099'
 
 const checkPermissionMock = vi.fn()
 const isValidAppIdMock = vi.fn()
@@ -39,6 +42,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+  LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
   supabaseApikey: supabaseApikeyMock,
   supabaseWithAuth: supabaseWithAuthMock,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
@@ -75,7 +79,7 @@ function createContext() {
   }
 }
 
-function createChannelSelect(channel = { id: 42, app_id: 'com.test.app', owner_org: 'org-test', public: false }) {
+function createChannelSelect(channel = { id: 42, app_id: 'com.test.app', owner_org: TEST_ORG_ID, public: false }) {
   return {
     select() {
       return this
@@ -129,29 +133,27 @@ function createPublicApiSupabase(pluginVersion: string | null = '7.33.0') {
 
 // Direct-Postgres stand-in for the dashboard handlers: answers their SQL as the caller's RLS context would.
 function createPrivateDb(
-  channelDeviceOverride: { app_id: string, channel_id: number, owner_org: string } | null = { app_id: 'com.test.app', channel_id: 42, owner_org: 'org-test' },
-  channel = { id: 42, app_id: 'com.test.app', owner_org: 'org-test', public: false },
+  channelDeviceOverride: { app_id: string, channel_id: number, owner_org: string } | null = { app_id: 'com.test.app', channel_id: 42, owner_org: TEST_ORG_ID },
+  channel = { id: 42, app_id: 'com.test.app', owner_org: TEST_ORG_ID, public: false },
 ) {
   const upsertMock = vi.fn()
   const deleteMock = vi.fn()
-  const client = {
-    query: vi.fn(async (text: string, values: unknown[] = []) => {
-      if (text.startsWith('INSERT INTO public.channel_devices')) {
-        const [app_id, channel_id, device_id, owner_org, is_self_set] = values
-        upsertMock({ app_id, channel_id, device_id, owner_org, is_self_set })
-        return { rows: [] }
-      }
-      if (text.startsWith('DELETE FROM public.channel_devices')) {
-        deleteMock(values)
-        return { rows: [] }
-      }
-      if (text.includes('FROM public.channels WHERE app_id = $1'))
-        return { rows: channel ? [{ row: channel }] : [] }
-      if (text.includes('FROM public.channel_devices WHERE device_id = $1 AND app_id = $2'))
-        return { rows: channelDeviceOverride ? [{ row: channelDeviceOverride }] : [] }
-      throw new Error(`Unexpected query: ${text}`)
-    }),
-  }
+  const client = mockPgClient(vi.fn(async (text: string, values: readonly unknown[] = []) => {
+    if (text.startsWith('INSERT INTO public.channel_devices')) {
+      const [app_id, channel_id, device_id, owner_org, is_self_set] = values
+      upsertMock({ app_id, channel_id, device_id, owner_org, is_self_set })
+      return { rows: [] }
+    }
+    if (text.startsWith('DELETE FROM public.channel_devices')) {
+      deleteMock(values)
+      return { rows: [] }
+    }
+    if (text.includes('FROM public.channels') && text.includes('reylo_query'))
+      return { rows: channel ? [{ ...channel, id: BigInt(channel.id) }] : [] }
+    if (text.includes('FROM public.channel_devices') && text.includes('reylo_query'))
+      return { rows: channelDeviceOverride ? [{ ...channelDeviceOverride, channel_id: BigInt(channelDeviceOverride.channel_id) }] : [] }
+    throw new Error(`Unexpected query: ${text}`)
+  }))
   withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(client))
   return { client, upsertMock, deleteMock }
 }
@@ -164,7 +166,7 @@ describe('channel device override KV sync', () => {
     supabaseApikeyMock.mockReturnValue(createPublicApiSupabase())
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(true)
-    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null })
+    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null, hasLegacyConflict: false })
     createPrivateDb()
   })
 
@@ -182,7 +184,10 @@ describe('channel device override KV sync', () => {
       app_id: 'com.test.app',
       channel_id: 42,
       device_id: '11111111-1111-4111-8111-111111111111',
-      owner_org: 'org-test',
+      owner_org: TEST_ORG_ID,
+    }), expect.objectContaining({
+      principal: expect.anything(),
+      rawDeviceId: '11111111-1111-4111-8111-111111111111',
     }))
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
       app_id: 'com.test.app',
@@ -251,14 +256,14 @@ describe('channel device override KV sync', () => {
       app_id: 'com.test.app',
       channel_id: 42,
       device_id: '11111111-1111-4111-8111-111111111111',
-      owner_org: 'org-test',
+      owner_org: TEST_ORG_ID,
       is_self_set: false,
     })
     expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
       app_id: 'com.test.app',
       channel_id: 42,
       device_id: '11111111-1111-4111-8111-111111111111',
-      owner_org: 'org-test',
+      owner_org: TEST_ORG_ID,
       is_self_set: false,
     })
   })

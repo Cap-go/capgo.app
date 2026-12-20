@@ -8,16 +8,16 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconRollback from '~icons/heroicons/arrow-uturn-left'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconTeam from '~icons/heroicons/user-group'
-import IconScanQrCode from '~icons/lucide/scan-qr-code'
-import IconEmail from '~icons/oui/email'
-import IconPassword from '~icons/ph/key'
-import IconMfa from '~icons/simple-icons/2fas'
 import FormField from '~/components/forms/FormField.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
 import { useConsoleTurnstileCaptcha } from '~/composables/useConsoleTurnstileCaptcha'
+import IconPassword from '~/icons/key.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
+import IconMfa from '~/icons/passcode.svg?component'
+import IconScanQrCode from '~/icons/qr-code.svg?component'
+import IconDevice from '~/icons/smartphone.svg?component'
+import IconRollback from '~/icons/undo.svg?component'
+import IconTeam from '~/icons/users.svg?component'
 import { autoAuth, getConsoleApiHost, hashEmail, useConsole } from '~/services/console'
 import { requestConsoleCaptchaFallbackEmail } from '~/services/consoleCaptchaFallback'
 import { hideLoader } from '~/services/loader'
@@ -27,6 +27,7 @@ import { isCapgoDomainReferrer, isDirectLoginLanding } from '~/utils/capgoReferr
 import { waitForTurnstileToken } from '~/utils/consoleTurnstileCaptcha'
 import { rules, validateField } from '~/utils/formValidation'
 import { getLoginActionVisibility } from '~/utils/loginActions'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { validateRedirectPath } from '~/utils/safeRedirect'
 
 const route = useRoute('/login')
@@ -137,6 +138,7 @@ const authCardShellClass = [
 ].join(' ')
 const authCardHeaderClass = 'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'
 const authStepCardClass = 'min-w-0'
+const loginIconClass = 'size-5 [&>svg]:size-full group-focus-within/field:text-azure-800 dark:group-focus-within/field:text-azure-sidebar'
 const authCardBodyClass = 'py-1'
 const authPanelClass = 'flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-slate-200/70 pt-4 text-center text-sm dark:border-slate-700/80'
 const authPrimaryButtonClass = [
@@ -983,16 +985,7 @@ onMounted(checkLogin)
                   :class="authPrimaryButtonClass"
                   @click="acceptQuerySession"
                 >
-                  <svg
-                    v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                    xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                  >
-                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                    <path
-                      class="opacity-75" fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    />
-                  </svg>
+                  <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                   {{ t('continue') }}
                 </button>
                 <button
@@ -1018,6 +1011,7 @@ onMounted(checkLogin)
                         enterkeyhint="next"
                         :placeholder="t('email')"
                         :prefix-icon="IconEmail"
+                        :prefix-icon-class="loginIconClass"
                         inputmode="email"
                         :label="t('email')"
                         autocomplete="username"
@@ -1039,16 +1033,7 @@ onMounted(checkLogin)
                           :class="authPrimaryButtonClass"
                           @click="handleSsoLogin"
                         >
-                          <svg
-                            v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                            xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                          >
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                            <path
-                              class="opacity-75" fill="currentColor"
-                              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                            />
-                          </svg>
+                          <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                           {{ t('continue-with-sso') }}
                         </button>
                       </div>
@@ -1069,6 +1054,7 @@ onMounted(checkLogin)
                           name="password"
                           :label="t('password')"
                           :prefix-icon="IconPassword"
+                          :prefix-icon-class="loginIconClass"
                           :errors="passwordErrors"
                           :submitted="submitted"
                           enterkeyhint="send"
@@ -1130,6 +1116,7 @@ onMounted(checkLogin)
                         name="code"
                         :disabled="isLoading && statusAuth === '2fa'"
                         :prefix-icon="IconMfa"
+                        :prefix-icon-class="loginIconClass"
                         inputmode="numeric"
                         :label="t('2fa-code')"
                         placeholder="xxx xxx"
@@ -1156,16 +1143,7 @@ onMounted(checkLogin)
                           :aria-busy="isLoading ? 'true' : 'false'"
                           :class="authPrimaryButtonClass"
                         >
-                          <svg
-                            v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                            xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                          >
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                            <path
-                              class="opacity-75" fill="currentColor"
-                              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                            />
-                          </svg>
+                          <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                           {{ t('log-in') }}
                         </button>
                       </div>
@@ -1180,16 +1158,7 @@ onMounted(checkLogin)
                           :aria-busy="isLoading ? 'true' : 'false'"
                           :class="authPrimaryButtonClass"
                         >
-                          <svg
-                            v-if="isLoading" class="inline-block mr-3 -ml-1 w-5 h-5 text-white align-middle animate-spin"
-                            xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" data-test="loading" aria-hidden="true"
-                          >
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                            <path
-                              class="opacity-75" fill="currentColor"
-                              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                            />
-                          </svg>
+                          <Spinner v-if="isLoading" inline class="mr-3 -ml-1 w-5 h-5 text-white align-middle" aria-hidden="true" />
                           {{ t('verify') }}
                         </button>
                       </div>
@@ -1207,15 +1176,15 @@ onMounted(checkLogin)
                       >
                         {{ t('create-a-free-account') }}
                       </a>
-                      <button
+                      <a
                         v-show="passwordPathReady"
-                        type="button"
+                        :href="resolveRouterHref(router, '/forgot_password')"
                         data-test="forgot-password"
                         :class="authInlineLinkClass"
-                        @click="goToForgotPassword"
+                        @click="handleNavigationClick($event, goToForgotPassword)"
                       >
                         {{ t('forgot-password') }}
-                      </button>
+                      </a>
                     </div>
 
                     <div v-show="statusAuth === '2fa'" :class="authPanelClass">
@@ -1236,10 +1205,16 @@ onMounted(checkLogin)
               <button type="button" class="mt-3" :class="authGhostButtonClass" @click="openSupport">
                 {{ t("support") }}
               </button>
-              <button v-if="isMobile" type="button" class="mt-3 inline-flex items-center gap-2" :class="authGhostButtonClass" @click="openScan">
+              <a
+                v-if="isMobile"
+                :href="resolveRouterHref(router, '/scan')"
+                class="mt-3 inline-flex items-center gap-2"
+                :class="authGhostButtonClass"
+                @click="handleNavigationClick($event, openScan)"
+              >
                 <IconScanQrCode class="h-4 w-4" aria-hidden="true" />
                 {{ t("test-bundle") }}
-              </button>
+              </a>
             </section>
           </div>
         </div>

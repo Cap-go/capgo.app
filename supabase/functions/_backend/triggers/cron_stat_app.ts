@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import type { JsonInput } from 'reylo'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
@@ -7,10 +8,22 @@ import { upsertDailyBandwidth } from '../utils/daily_bandwidth.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
-import { queryJson } from '../utils/pg_rls.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError, isRetryablePostgrestResult, isRetryablePostgrestStatus, retryWithBackoff } from '../utils/retry.ts'
 import { readStatsBandwidth, readStatsMau, readStatsVersion } from '../utils/stats.ts'
 import { usesZoneBandwidth } from '../utils/zoneBandwidth.ts'
+import {
+  findAppOwnershipForStats,
+  getCycleInfoOrg,
+  markAppStatsRefreshed,
+  readOrgBillingCycleBefore,
+  readStorageHourlyRefreshedAt,
+  readVersionStorageLifetimes as readVersionStorageLifetimesQuery,
+  replaceAppStorageHourly,
+  upsertDailyMauBatch,
+  upsertDailyVersionBatch,
+} from './queries.generated.ts'
 
 interface DataToGet {
   appId?: string
@@ -143,7 +156,7 @@ function parseTimestampMs(value: string | Date): number {
   return timestamp
 }
 
-// node-postgres returns timestamptz as Date: keep one string shape for the calculation options.
+// The driver returns timestamptz as Date: keep one string shape for the calculation options.
 function toIsoTimestamp(value: string | Date | null | undefined): string | null {
   if (value === null || value === undefined)
     return null
@@ -395,31 +408,40 @@ async function runSupabaseResultWithRetry<T>(
  */
 async function readVersionStorageLifetimes(pg: PgClient, appId: string, calculationEnd: string) {
   const earliestCycleStart = new Date(parseTimestampMs(calculationEnd) - STORAGE_LIFETIMES_LOOKBACK_MS).toISOString()
-  const { rows } = await pg.query<VersionStorageLifetimeRow>(VERSION_STORAGE_LIFETIMES_SQL, [appId, calculationEnd, earliestCycleStart])
+  const rawRows = await readVersionStorageLifetimesQuery.run(pg, { appId, calculationEnd, earliestCycleStart })
+  const rows: VersionStorageLifetimeRow[] = rawRows.map(row => ({
+    version_id: Number(row.version_id),
+    added_at: row.added_at,
+    size: row.size === null ? null : Number(row.size),
+    removed_at: row.removed_at,
+  }))
   return versionStorageLifetimesFromRows(rows)
 }
 
 // Same as a PostgREST bulk upsert: missing keys become NULL and only the listed
 // columns are written. Table, column and conflict names are fixed by callers.
-async function upsertRows(
-  pg: PgClient,
-  table: string,
-  columns: Record<string, string>,
-  conflictColumns: string[],
-  rows: object[],
-) {
-  if (rows.length === 0)
-    return
+function buildDailyUpsert(table: string, columns: Record<string, string>, conflictColumns: string[]) {
   const names = Object.keys(columns)
   const recordset = names.map(name => `"${name}" ${columns[name]}`).join(', ')
   const updates = names.filter(name => !conflictColumns.includes(name)).map(name => `"${name}" = EXCLUDED."${name}"`).join(', ')
-  await pg.query(
-    `INSERT INTO public.${table} (${names.map(name => `"${name}"`).join(', ')})
-    SELECT ${names.map(name => `r."${name}"`).join(', ')} FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(${recordset})
-    ON CONFLICT (${conflictColumns.map(name => `"${name}"`).join(', ')}) DO UPDATE SET ${updates}`,
-    [JSON.stringify(rows)],
-  )
+  const targetColumns = names.map(name => `"${name}"`).join(', ')
+  const sourceColumns = names.map(name => `r."${name}"`).join(', ')
+  const conflictTarget = conflictColumns.map(name => `"${name}"`).join(', ')
+  return `INSERT INTO public.${table} (${targetColumns})
+    SELECT ${sourceColumns} FROM pg_catalog.jsonb_to_recordset($1::jsonb) AS r(${recordset})
+    ON CONFLICT (${conflictTarget}) DO UPDATE SET ${updates}`
 }
+
+export const dailyMauSql = buildDailyUpsert('daily_mau', { app_id: 'varchar', date: 'date', mau: 'bigint' }, ['app_id', 'date'])
+export const dailyVersionSql = buildDailyUpsert('daily_version', {
+  app_id: 'varchar',
+  date: 'date',
+  version_name: 'varchar',
+  get: 'bigint',
+  fail: 'bigint',
+  install: 'bigint',
+  uninstall: 'bigint',
+}, ['app_id', 'date', 'version_name'])
 
 // Former owners are finalized for transfers in this window. An older transfer's billing periods
 // are long closed, so its owner is not recomputed on every refresh.
@@ -436,20 +458,7 @@ function storageSegmentKey(ownedSince: string | null | undefined): string {
 
 /** The billing cycle of `orgId` that contains the instant just before `before`. */
 async function readCycleBefore(pg: PgClient, orgId: string, before: string): Promise<CycleBoundsRow | null> {
-  const { rows } = await pg.query<CycleBoundsRow>(
-    `SELECT cycle.cycle_start, cycle.cycle_end
-     FROM public.orgs o
-     LEFT JOIN public.stripe_info si ON si.customer_id = o.customer_id
-     CROSS JOIN LATERAL public.billing_cycle_for_anchor(
-       si.subscription_anchor_start,
-       si.subscription_anchor_end,
-       $2::timestamptz - interval '1 second'
-     ) AS cycle
-     WHERE o.id = $1::uuid
-     LIMIT 1`,
-    [orgId, before],
-  )
-  return rows[0] ?? null
+  return await readOrgBillingCycleBefore.run(pg, { orgId, beforeTs: before })
 }
 
 async function replaceCycleStorageHourly(
@@ -478,37 +487,21 @@ async function replaceCycleStorageHourly(
   // In a transaction: Hyperdrive can answer a bare SELECT of a writing function
   // from its query cache without running it.
   await runSupabaseResultWithRetry(c, 'replace_daily_storage_hourly', async () => {
-    await withPgTransaction(pg, tx => tx.query(
-      `SELECT public.replace_app_storage_hourly(
-         p_app_id => $1::varchar,
-         p_owner_org => $2::uuid,
-         p_cycle_start_day => $3::date,
-         p_cycle_end_day => $4::date,
-         p_end_exclusive_day => $5::date,
-         p_segment_start => $6::timestamptz,
-         p_rows => $7::jsonb,
-         p_written_at => $8::timestamptz,
-         p_require_current_owner => $9::boolean,
-         p_app_uuid => $10::uuid,
-         p_calculated_until => $11::timestamptz,
-         p_transfer_count => $12::integer
-       )`,
-      [
-        options.appId,
-        options.ownerOrg,
-        deleteRange.startDay,
-        cycleEndDay,
-        deleteRange.endExclusiveDay,
-        storageSegmentKey(options.accrualStart),
-        JSON.stringify(calculation.rows.map(row => ({ cycle_start: row.cycle_start, date: row.date, storage_byte_hours: row.storage_byte_hours }))),
-        writtenAt,
-        options.requireCurrentOwner ?? true,
-        options.appUuid ?? null,
-        // How far this calculation went: the finalization checks compare against it.
-        new Date(Math.min(parseTimestampMs(options.cycleEnd), options.currentHour ? parseTimestampMs(options.currentHour) : parseTimestampMs(writtenAt))).toISOString(),
-        options.transferCount ?? null,
-      ],
-    ))
+    await withPgTransaction(pg, tx => replaceAppStorageHourly.run(tx, {
+      appId: options.appId,
+      ownerOrg: options.ownerOrg,
+      cycleStartDay: deleteRange.startDay,
+      cycleEndDay,
+      endExclusiveDay: deleteRange.endExclusiveDay,
+      segmentStart: storageSegmentKey(options.accrualStart),
+      rows: calculation.rows.map(row => ({ cycle_start: row.cycle_start, date: row.date, storage_byte_hours: row.storage_byte_hours })),
+      writtenAt,
+      requireCurrentOwner: options.requireCurrentOwner ?? true,
+      appUuid: options.appUuid ?? null,
+      // How far this calculation went: the finalization checks compare against it.
+      calculatedUntil: new Date(Math.min(parseTimestampMs(options.cycleEnd), options.currentHour ? parseTimestampMs(options.currentHour) : parseTimestampMs(writtenAt))).toISOString(),
+      transferCount: options.transferCount ?? null,
+    }))
     return { data: null, error: null }
   })
 
@@ -522,23 +515,14 @@ async function readStorageRefreshedAt(pg: PgClient, appId: string, ownerOrg: str
   // is then not finalized, and the caller recomputes it. recorded_at is set at insert, not commit,
   // so an event recorded up to 1 hour before the refresh started may not have been visible to it
   // (these writes run in short, statement-timeout-bound transactions): it is recomputed once more.
-  const { rows } = await pg.query<{ calculated_until: string | Date | null }>(
-    `SELECT refresh.calculated_until
-     FROM public.daily_storage_hourly_refreshes refresh
-     WHERE refresh.app_id = $1
-       AND refresh.owner_org = $2::uuid
-       AND refresh.cycle_start = $3::date
-       AND refresh.segment_start = $4::timestamptz
-       AND NOT EXISTS (
-         SELECT 1
-         FROM public.version_meta event
-         WHERE event.app_id = refresh.app_id
-           AND event.timestamp < pg_catalog.timezone('UTC', $5::timestamptz)
-           AND event.recorded_at > pg_catalog.timezone('UTC', refresh.written_at) - interval '1 hour'
-       )`,
-    [appId, ownerOrg, cycleStartDay, segmentStart, coversUntil],
-  )
-  return toIsoTimestamp(rows[0]?.calculated_until)
+  const row = await readStorageHourlyRefreshedAt.run(pg, {
+    appId,
+    ownerOrg,
+    cycleStartDay,
+    segmentStart,
+    coversUntil,
+  })
+  return toIsoTimestamp(row?.calculated_until)
 }
 
 // Earlier cycles walked back when refreshes were missing across several rollovers (about the same
@@ -817,11 +801,8 @@ async function syncAppStatsRefresh(
 ): Promise<string> {
   const { data } = await runSupabaseResultWithRetry<string | null>(c, 'sync_app_stats_refresh', async () => {
     // In a transaction: a cached answer would skip the write and return an old timestamp.
-    const result = await withPgTransaction(pg, tx => tx.query<{ refreshed_at: string | null }>(
-      'SELECT pg_catalog.to_json(public.mark_app_stats_refreshed(p_app_id => $1)) AS refreshed_at',
-      [appId],
-    ))
-    return { data: result.rows[0]?.refreshed_at ?? null, error: null }
+    const row = await withPgTransaction(pg, tx => markAppStatsRefreshed.run(tx, { appId }))
+    return { data: typeof row.refreshed_at === 'string' ? row.refreshed_at : null, error: null }
   })
 
   if (!data) {
@@ -877,16 +858,18 @@ export async function readCycleUsage(c: Context, appId: string, startDate: strin
 
 async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: string, orgId: string) {
   const appResult = await runSupabaseResultWithRetry<AppOwnerOrgRow>(c, 'load_app', async () => {
-    const result = await pg.query<AppOwnerOrgRow>(
-      `SELECT apps.owner_org, apps.id, apps.created_at, pg_catalog.to_jsonb(apps.transfer_history) AS transfer_history
-       FROM public.apps
-       WHERE apps.app_id = $1
-       LIMIT 2`,
-      [appId],
-    )
-    if (result.rows.length > 1)
-      return { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } }
-    return { data: result.rows[0] ?? null, error: null }
+    const row = await findAppOwnershipForStats.run(pg, { appId })
+    return {
+      data: row
+        ? {
+            owner_org: row.owner_org,
+            id: row.id,
+            created_at: row.created_at,
+            transfer_history: Array.isArray(row.transfer_history) ? row.transfer_history : null,
+          }
+        : null,
+      error: null,
+    }
   })
   if (!appResult.data) {
     cloudlog({ requestId: c.get('requestId'), message: 'cron_stat_app skipping missing app', body })
@@ -904,7 +887,7 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
 
   // get the period of the billing of the organization
   const cycleInfoResult = await runSupabaseResultWithRetry<CycleInfo>(c, 'get_cycle_info_org', async () => {
-    const rows = await queryJson<CycleInfo>(pg, 'SELECT * FROM public.get_cycle_info_org(orgid => $1)', [orgId])
+    const rows = await getCycleInfoOrg.run(pg, { orgId })
     if (rows.length !== 1)
       return { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } }
     return { data: rows[0], error: null }
@@ -940,11 +923,17 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
     // a real bundle name of this app (bundles can be named "123").
     const [{ data: versions }, { data: numericNamedVersions }] = await Promise.all([
       runSupabaseResultWithRetry<VersionNameRow[]>(c, 'resolve_version_names', async () => ({
-        data: await queryJson<VersionNameRow>(pg, 'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND id = ANY($2::bigint[])', [appId, versionNamesToResolve]),
+        data: (await appVersionsRef.extend(
+          where`${appVersionsRef.$app_id} = ${appId}`,
+          where`${appVersionsRef.$id} = ANY(${versionNamesToResolve})`,
+        ).run(pg)).map(row => ({ id: Number(row.id), name: row.name })),
         error: null,
       })),
       runSupabaseResultWithRetry<VersionNameRow[]>(c, 'resolve_numeric_version_names', async () => ({
-        data: await queryJson<VersionNameRow>(pg, 'SELECT id, name FROM public.app_versions WHERE app_id = $1 AND name = ANY($2::varchar[])', [appId, versionNamesToResolve.map(String)]),
+        data: (await appVersionsRef.extend(
+          where`${appVersionsRef.$app_id} = ${appId}`,
+          where`${appVersionsRef.$name} = ANY(${versionNamesToResolve.map(String)})`,
+        ).run(pg)).map(row => ({ id: Number(row.id), name: row.name })),
         error: null,
       })),
     ])
@@ -996,7 +985,8 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
   // (migration adds version_name column but types haven't been regenerated)
   await Promise.all([
     runSupabaseResultWithRetry(c, 'upsert_daily_mau', async () => {
-      await upsertRows(pg, 'daily_mau', { app_id: 'varchar', date: 'date', mau: 'bigint' }, ['app_id', 'date'], mau)
+      if (mau.length)
+        await upsertDailyMauBatch.run(pg, { rows: mau as unknown as JsonInput })
       return { data: null, error: null }
     }),
     writesBandwidth
@@ -1006,15 +996,8 @@ async function saveAppStats(c: Context, pg: PgClient, body: DataToGet, appId: st
         })
       : Promise.resolve(),
     runSupabaseResultWithRetry(c, 'upsert_daily_version', async () => {
-      await upsertRows(pg, 'daily_version', {
-        app_id: 'varchar',
-        date: 'date',
-        version_name: 'varchar',
-        get: 'bigint',
-        fail: 'bigint',
-        install: 'bigint',
-        uninstall: 'bigint',
-      }, ['app_id', 'date', 'version_name'], resolvedVersionUsage)
+      if (resolvedVersionUsage.length)
+        await upsertDailyVersionBatch.run(pg, { rows: resolvedVersionUsage as unknown as JsonInput })
       return { data: null, error: null }
     }),
   ])

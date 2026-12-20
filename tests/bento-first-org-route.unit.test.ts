@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   pgQueryMock,
@@ -7,7 +8,7 @@ const {
   syncBentoFirstOrgOnUserCreateMock,
   syncBentoSubscriberTagsMock,
 } = vi.hoisted(() => ({
-  pgQueryMock: vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [{ email: 'invitee@example.com' }] })),
+  pgQueryMock: vi.fn(async (_sql: string, _params?: readonly unknown[]) => ({ rows: [{ email: 'invitee@example.com' }] })),
   syncBentoFirstOrgOnRoleBindingWriteMock: vi.fn(async () => undefined),
   syncBentoFirstOrgOnUserCreateMock: vi.fn(async () => undefined),
   syncBentoSubscriberTagsMock: vi.fn(async () => true),
@@ -30,7 +31,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
   const actual = await vi.importActual('../supabase/functions/_backend/utils/pg.ts')
   return {
     ...actual,
-    getPgClient: vi.fn(async () => ({ query: pgQueryMock })),
+    getPgClient: vi.fn(async () => mockPgClient(pgQueryMock)),
     closeClient: vi.fn(),
   }
 })
@@ -123,7 +124,7 @@ describe('first-organization lifecycle trigger route', () => {
       email: 'invitee@example.com',
       segments: ['org:invite_accepted'],
     })
-    expect(pgQueryMock).toHaveBeenCalledWith('SELECT email FROM public.users WHERE id = $1', [USER_ID])
+    expect(pgQueryMock).toHaveBeenCalledWith(expect.stringMatching(/^SELECT email\s+FROM public\.users\s+WHERE id = \$1$/), [USER_ID])
   })
 
   it('skips invite-accepted tagging when reason is not Accepted invitation', async () => {
@@ -190,11 +191,10 @@ describe('first-organization lifecycle trigger route', () => {
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
-  it('registers the same route in the Supabase trigger router', async () => {
-    // Importing this deployment entry point evaluates Deno.serve and starts a
-    // server, so verify its static wiring without executing the module.
-    const source = await readFile(new URL('../supabase/functions/triggers/index.ts', import.meta.url), 'utf8')
+  it('registers the same route in the Cloudflare API worker trigger router', async () => {
+    // Verify the static wiring without importing the whole worker entry point.
+    const source = await readFile(new URL('../cloudflare_workers/api/index.ts', import.meta.url), 'utf8')
 
-    expect(source).toContain('appGlobal.route(\'/on_user_org_access\', on_user_org_access)')
+    expect(source).toContain('appTriggers.route(\'/on_user_org_access\', on_user_org_access)')
   })
 })

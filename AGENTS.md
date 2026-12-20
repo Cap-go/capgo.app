@@ -73,7 +73,7 @@ in the snippet; never reopen PostgREST to `anon`.
 
 ### Where this is enforced
 
-- CI job: **`CRITICAL — Published CLI / do not break old CLI`**
+- CI check: **`CRITICAL — Published CLI contract against PR schema`** (runs inside `test_cloudflare` shard 1/2 when backend tests run, or in standalone `cli_capgo_integration` for CLI-only changes)
 - Tests: `tests/published-cli-rpc-contract.test.ts` (live contract; do not invert)
 - Helpers: `scripts/published-cli-contract.ts` (parses `.rpc('...')` from the last `cli-*` tag)
 
@@ -82,6 +82,46 @@ Org-perm / invite **oracle** RPCs (`invite_user_to_org_rbac`, `get_org_perm_for_
 `tests/security-oracle-rpc-hardening.test.ts`. That is separate from the published
 CLI identity path (`get_user_id(text)` with a valid API key must keep working).
 
+
+## MUST NOT: bump the Capgo major for a native change
+
+A plugin update or a new store build is a normal minor release. CI bumps the
+Capgo major only when the Capacitor major changes, or for a commit marked
+breaking on purpose (next section).
+
+Old store builds stay safe through each bundle's `min_update_version`, which
+`scripts/native-release.ts` sets when it finds a native change. The `production`
+and `dev` channels compare it (`--disable-auto-update metadata`). You MUST NOT set
+them back to `major`, or remove `--min-update-version` from the OTA upload: phones
+could then install a bundle that needs native code they do not have.
+
+`capgo build needed` decides what a native change is, for us and for customers. It
+compares each plugin's `native_fingerprint` (all its native files), so a plugin
+release without native changes needs no store build. Fix a wrong answer there, not
+with an exception in our workflows.
+
+## MUST NOT: ship an architecture change outside a major version
+
+Capgo is open source and people self-host it (the Docker Compose stack in
+`selfhost/`, and older installs on their own Supabase). They update by pulling
+the latest release, so a minor or patch release must keep their install working.
+
+An architecture change is a **breaking change**. Examples: removing or requiring
+a Postgres extension (pg_net, pg_cron, pgmq), removing a Supabase feature or an
+Edge Function, requiring a new service, Worker, binding or secret, changing what
+the compose stack runs, or changing how queue wakeups reach their consumers.
+
+### You MUST NOT
+
+- Merge such a change with a `feat:`/`fix:` title. Mark it breaking (`feat!:`,
+  `fix!:`, `revert!:`) so `scripts/release-scope.ts` cuts a new major version.
+- Leave out the `BREAKING CHANGE` section in the PR body: who is affected, what
+  they must do before updating, and that they can stay on the previous major.
+- Merge it without telling Martin and Jordan first.
+
+If you are not sure whether a change is breaking for self-hosters, ask before
+starting. Example: pg_net was dropped in a minor (#4227) and had to be restored
+(#4278); it was removed again only in a major.
 
 ## MUST NOT: leave a Durable Object running (runaway billing)
 
@@ -98,7 +138,8 @@ You MUST NOT remove the `ctx.abort()` reset or `scope.settle()` in
 `cloudflare_workers/api/queue_do.ts`, add an alarm without a stop condition, or
 leave a timer, socket or unawaited promise in a DO that is not reset (the single
 always-on `QueueDispatcher` loop is the only exception). Emergency
-stop for a queue: delete its row in `public.queue_do_targets`.
+stop: remove the `QUEUE_DISPATCHER` binding and deploy (see the Emergency stop
+section of docs/durable-objects.md).
 
 ### Plugin endpoint security triage (HARD RULE)
 
@@ -176,11 +217,20 @@ backfill code, design for this scale:
   (`cloudflare_workers/api/queue_dispatcher.ts`) claims it every second via
   `POST /triggers/http_dispatch/claim` and sends the calls, so every install
   (prod, self-host, local, CI) needs the API worker. The pg_net extension was
-  dropped in `20261125134644_drop_pg_net`; do not add it back. Locally and in
+  removed in Capgo 25 (`20261208100000_drop_pg_net_major`); do not add it back.
+  Capgo Cloud (`prod`, `preprod`) and `local` set `QUEUE_DO_ROUTING=on` and send
+  the non-queue wakeups (`/functions/v1/triggers/...`) straight to the API
+  worker itself through `API_SELF`, while self-hosted installs keep sending them
+  to `<db_url>/functions/v1/triggers/...` (the compose stack's `capgo-proxy`
+  routes that path to the Workers). The repo has no Supabase Edge Functions
+  and no Deno code: Capgo Cloud no longer deploys any, and the `legacy_cli_manifest_warning` snippet
+  forwards every remaining `sb.capgo.app/functions/v1/*` request to the
+  Cloudflare Workers. Locally and in
   CI, `scripts/start-cloudflare-workers.sh` starts the dispatcher and points
   `db_url` at the host Supabase URL. The dispatcher only sends to origins in
-  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`. Queues listed in
-  `public.queue_do_targets` run on the Queue DOs instead of `/sync`; read
+  `SUPABASE_URL` / `HTTP_DISPATCH_ALLOWED_ORIGINS`; the wakeups it routes to
+  `API_SELF` skip that check, since they never leave the Worker. Every pgmq queue runs on
+  the Queue DOs (there is no `/sync` consumer); read
   [docs/durable-objects.md](docs/durable-objects.md) before touching them.
 - Do not assume a `202` HTTP response means queue work finished. If the handler
   uses background work, prove the work can finish inside the runtime limits and
@@ -232,6 +282,29 @@ Do:
 - Re-enqueue unfinished work via sweepers (e.g. deleted-manifest cleanup)
 - Keep `/queue_health` green: no visible `read_ct=0` stale msgs, no `read_ct > 5`
 
+### Bento fields: never write an empty value (HARD RULE)
+
+**Bento silently ignores a field update whose value is `""`**: the API answers
+success and the old value stays. Writing `""` to clear a field does nothing.
+Invitation reminders kept going to people who had accepted because the
+"no open invite" update was `""`.
+
+Do **not**:
+- Send `""` (or whitespace) as a Bento field value to clear or reset a field
+- Write a Bento check (Liquid in a template, subject, snippet or flow
+  condition) that treats only a missing or blank field as empty
+
+Do:
+- Write `BENTO_EMPTY_FIELD_VALUE` (`'none'`, from `utils/bento.ts`) to clear a
+  field. `trackBentoEvents`, and so `updateBentoFields`, already rewrite any
+  blank string field to it; keep every field write going through them
+- Make every Bento check treat `none` as empty, e.g.
+  `{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}`
+  or, for a space-separated id list, `split: " "` then `contains` (an id is
+  never `none`)
+- When adding or editing a Bento template under `supabase/templates/bento/`,
+  update the live template in Bento in the same change
+
 
 ### HTTP Response Conventions
 
@@ -254,7 +327,7 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
   - `{ isOnprem: true }` (from `/stats`), or
   - a batch `/stats` answer (HTTP 200) whose every result is `on_premise_app`, with the worker's `Cache-Control`: stored as the single event 429, and served to later batches in the batch shape (200, one result per event).
     The snippet stores cached responses using the worker's `Cache-Control` TTL and serves them before routing.
-- **Edge provider infrastructure block (Cloudflare Snippet)**: a `429` + `{ error: 'provider_infrastructure_request_blocked' }` on `/stats` or `/channel_self` from a provider network (`PROVIDER_ASNS`) is stored per app and client IP for 10 minutes. This provider-block cache skips requests with an `Origin` header (browser/WebView callers): they are never looked up or stored here, so their provider-blocked repeats reach the worker (other edge caches, such as on-prem answers, still apply to them). A store is also skipped when the snippet has no subrequest budget left, so that repeat reaches the worker too.
+- `/updates` never exposes the provider block: a blocked provider-network check gets the same body as an up-to-date device (`no_new_version_available`), with no stats or device rows written. Keep it indistinguishable.
 - Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.usecapgo.com`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.
@@ -365,7 +438,7 @@ indexed parent that provides the app or org scope.
   (`src/services/consoleClient.ts`). Its `from`/`rpc`, storage, realtime and
   `functions.invoke` calls go to `/private/console/*`
   (`supabase/functions/_backend/private/console_data.ts`). Table and RPC calls
-  are compiled to SQL and run through Drizzle on the primary database as the
+  are compiled to SQL and run through the standalone Drizzle PostgreSQL driver on the primary database as the
   caller's Postgres role with `row_security` on, so RLS still applies.
   Authenticated queries set the verified JWT claims. The pre-login
   `is_not_deleted` probe runs as `anon` with no claims.
@@ -377,14 +450,18 @@ indexed parent that provides the app or org scope.
   client (`src/services/consoleAuth.ts`) keeps the session in localStorage under
   `capgo.console.auth` and mirrors the previous SDK surface (`getSession`,
   `signInWithPassword`, `mfa.*`, `onAuthStateChange`, ...).
-- The relay forwards the browser address in `X-Forwarded-For` and
-  `Sb-Forwarded-For`, so the auth provider's per-IP rate limits, CAPTCHA checks
-  and audit log keep working. Do not drop those headers.
+- The relay reaches GoTrue only through the `GOTRUE` service binding, in every
+  environment (locally: the local GoTrue Worker, `scripts/local-gotrue-worker.ts`).
+  It forwards the browser address (`cf-connecting-ip`) in `X-Forwarded-For`, so
+  GoTrue's per-IP rate limits, CAPTCHA checks and audit log keep working. Do not
+  drop that header.
 - Any new table or RPC used from `src/` must be added to
   `supabase/functions/_backend/utils/console_query_allowlist.ts`;
   `tests/console-query-allowlist.unit.test.ts` enforces this.
 - Generated database types live in `src/types/database.types.ts` (copied to
-  the backend by `scripts/getTypes.mjs`).
+  the backend by `scripts/getTypes.mjs`). `bun types` regenerates them from the
+  local `bun run db:up` database (after `bun run db:provision`), or from
+  `TYPES_DB_URL` when set; it needs Docker, not the Supabase CLI.
 
 ## Frontend UI Components & Reuse
 
@@ -435,16 +512,13 @@ Before creating a new `.vue` component in `src/components/`, read
 
 ### Replica Data Contract (CRITICAL)
 
-When backend code uses the plugin read-path (`/updates`, `/stats`, `/channel_self`), it must only query what exists in the read replicas.
+When backend code uses the plugin read-path (`/updates`, `/stats`, `/channel_self`), it reads from PlanetScale's read replicas (physical replicas of the primary).
 
-- Logical replication replicates **table data**, not derived objects like **views** and **SQL functions**.
-- Treat the read replica (what you see in Google Cloud SQL) as the source of truth for what is queryable from plugin endpoints.
 - Do **not** query credits ledger tables/views from the replica (e.g. `usage_credit_*` / `usage_credit_balances`). If plugin logic needs a “has credits” signal, **materialize it into a replicated column/table** (example: an org-level boolean flag that is refreshed by primary-side jobs).
 - `/updates`, `/stats`, and `/channel_self` are extremely hot paths and can be called hundreds of times per second.
 - Those endpoints must not call the primary Supabase/Postgres database in-request or through `backgroundTask()` side effects unless there is no other practical option.
 - Background work is not an exception: do not enqueue primary-DB RPCs, writes, or lookups from these plugin endpoints just because the response is returned first.
 - If an unavoidable primary write remains for one of these endpoints, keep it minimal, document the reason inline, and treat it as an exception that requires extra review.
-
 
 ## CLI Minimum Version
 
@@ -501,8 +575,32 @@ anti-fraud behaviors documented in
 [docs/billing-usage-retention.md](docs/billing-usage-retention.md). Do not
 change them without a product decision.
 
-## PR screenshot files (HARD RULE)
+## Reuse console UI before building new (HARD RULE)
 
-Never commit pull-request screenshots or demo videos to this repository (enforced by `tests/pr-screenshot-dir.unit.test.ts` and the `Repository weight` check). Store them in [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots) under `capgo.app/<pr-number>/<file>`, upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <files...>`, and embed the SHA-pinned URL `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>`. Use fictional data only, never overwrite an embedded file, and keep local captures in `.context/pr-screenshots/`.
+Before writing any console UI, find the screen that already does the same job and copy its components and pattern. Build something new only when nothing fits, and say why in the PR.
 
+- **Lists of records:** `DataTable` (`src/components/DataTable.vue`), set up like `src/components/tables/*Table.vue`: columns typed with `TableColumn`, `renderFunction` for rich cells, `actions` for row buttons, the built-in search/reload/**Add** toolbar and empty state. No hand-made `<table>` or card lists.
+- **Confirm, delete and small create forms:** `useDialogV2Store().openDialog` (see `deleteOne` in `ChannelTable.vue`), with content teleported to `#dialog-v2-content` when the dialog needs fields. No custom modals.
+- **Feedback:** `toast` from `vue-sonner` for success and failure, as the tables do. No ad hoc alert boxes.
+- **Page shells and headers:** `AppPageFrame`, `SectionIntro`, `PageHeader`, `EmptyState`, `PageLoader` / `Spinner`.
+- **Controls:** DaisyUI `d-` classes (`d-btn`, `d-input`, `d-select`, `d-file-input`) and the colors and rules in `DESIGN.md`. No new color families, radii or one-off component styles.
+- **API calls:** `invokeCapgoApi` and `checkPermissions`, never raw `fetch` or role checks.
 
+If a shared component lacks something you need, extend it (a prop or a slot) for every caller instead of forking a local copy.
+
+## PR visual evidence: GitHub pull request artifacts (HARD RULE)
+
+Put screenshots, demo videos, diagrams, performance logs, benchmark results and plots for a pull request in a [GitHub pull request artifact](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) (the PR's **Artifacts** tab), not in the PR description or in PR comments. Publish with the `gh-pr-artifact` CLI extension (`gh extension install github/gh-pr-artifact`):
+
+```bash
+# Markdown report; each attachment is referenced by relative path, e.g. ![Before](./before.png)
+gh pr-artifact publish <pr-url> --name ui-walkthrough --body-file report.md --attach ./before.png --attach ./after.png
+# Rendered or interactive HTML report (plots, perf dashboards)
+gh pr-artifact publish <pr-url> perf-report.html
+```
+
+- Use one artifact per kind of evidence (`ui-walkthrough`, `perf-report`, `architecture`...). Publishing with an existing `--name` updates it. Republish every artifact after every push, even when the evidence did not change: an artifact stays tied to the commit it was published for, and default listings only show the ones tied to the PR's head commit.
+- The PR description keeps only a one-line pointer per artifact, in the form `Evidence: see Artifacts tab → <name> (<what it shows>)`, for example `Evidence: see Artifacts tab → ui-walkthrough (before/after of the billing page)`. The `Visual screenshot review` check (`scripts/pr-visual-screenshot.ts`) accepts this line as the screenshot for visual changes. No inlined images, diagrams or log dumps in the description or in comments.
+- Use fictional data only, never real customer data.
+
+Never commit pull-request screenshots or demo videos to this repository (enforced by `tests/pr-screenshot-dir.unit.test.ts` and the `Repository weight` check); keep local captures in `.context/pr-screenshots/`. Only when publishing an artifact fails (the extension is missing or the preview is not enabled for the account), fall back to [Cap-go/pr-screenshots](https://github.com/Cap-go/pr-screenshots): store files under `capgo.app/<pr-number>/<file>` (images, videos, PDF, HTML, Markdown, and `.txt`/`.log`/`.csv`/`.json` for perf logs and benchmark data), upload with `bun scripts/upload-pr-screenshots.ts <pr-number> <files...>`, embed the SHA-pinned URL `https://raw.githubusercontent.com/Cap-go/pr-screenshots/<commit-sha>/capgo.app/<pr-number>/<file>` in the description, never overwrite an embedded file, and say in the PR that the fallback was used.

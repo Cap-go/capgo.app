@@ -117,7 +117,7 @@ export const profileBundleMatch: PrescanCheck = {
 export const profileTypeVsMode: PrescanCheck = {
   id: 'ios/profile-type-vs-mode',
   platforms: ['ios'],
-  appliesTo: ctx => hasMap(ctx) && Boolean(ctx.distributionMode),
+  appliesTo: ctx => hasMap(ctx) && Boolean(ctx.distributionMode) && ctx.distributionMode !== 'unsigned',
   async run(ctx): Promise<Finding[]> {
     const findings: Finding[] = []
     for (const { bundleId, base64 } of parseProvisioningMap(ctx)) {

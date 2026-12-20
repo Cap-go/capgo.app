@@ -1,6 +1,6 @@
 import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
 import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
-import { buildHttpDispatchRequests, dispatchAllowedOrigins, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
+import { buildHttpDispatchRequests, dispatchAllowedOrigins, selfTriggerUrl, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
 
 const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000
@@ -21,12 +21,10 @@ interface Env {
   // The object sees the Worker's bindings: without its own binding the
   // environment no longer runs a dispatcher, so an alarm armed earlier stops.
   QUEUE_DISPATCHER?: unknown
-  // Queue Durable Objects (queue_do.ts). Rows switched on in
-  // public.queue_do_targets run there instead of /triggers/queue_consumer/sync,
-  // but only where QUEUE_DO_ROUTING is "on" (prod, local): alpha uses the prod
-  // database, so its dispatcher also claims prod wakeups and must not run them
-  // on alpha code.
+  // Queue Durable Objects (queue_do.ts): every pgmq queue wakeup runs there.
   QUEUE_CONSUMER?: DurableObjectNamespace
+  // "on" (prod, preprod, local): send the updates_cache_purge and
+  // plugin_state_sync wakeups to API_SELF instead of the Supabase Edge URL.
   QUEUE_DO_ROUTING?: string
 }
 
@@ -55,14 +53,23 @@ function isSlow(request: HttpDispatchRequest) {
   return request.timeoutMs > SLOW_REQUEST_TIMEOUT_MS
 }
 
+// Like AbortSignal.timeout, but `clear()` stops the timer once the call is
+// done, so no timer outlives the tick (docs/durable-objects.md).
+function timeoutSignal(ms: number) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new DOMException(`timed out after ${ms}ms`, 'TimeoutError')), ms)
+  return { signal: controller.signal, clear: () => clearTimeout(timer) }
+}
+
 // WARNING: runaway billing. Read docs/durable-objects.md before changing this
 // file. This is the only Durable Object allowed to loop forever: exactly one
 // object, a 1 s alarm, stopped by removing the QUEUE_DISPATCHER binding.
 // Never create more than one, and never copy this alarm loop into another DO.
 
 /**
- * Replaces pg_net for routed targets: every second, claim the wakeups the
- * database wrote to public.http_dispatch_outbox and send them.
+ * Every second, claim the wakeups the database wrote to
+ * public.http_dispatch_outbox: pgmq queue wakeups run on their QueueConsumer
+ * Durable Object, the other targets are sent as HTTP calls.
  *
  * Requests are not awaited by the alarm, matching pg_net's fire-and-forget
  * behavior: one slow consumer (onboarding waits up to 100s) must not hold back
@@ -87,9 +94,8 @@ export class QueueDispatcher {
   }
 
   async alarm(): Promise<void> {
-    // Routing itself is switched in SQL (public.http_dispatch_targets), so an
-    // enabled dispatcher with nothing routed just claims nothing. Removing the
-    // binding is what stops the loop.
+    // An enabled dispatcher with an empty outbox just claims nothing. Removing
+    // the binding is what stops the loop.
     if (!this.enabled()) {
       await this.ctx.storage.deleteAlarm()
       return
@@ -120,25 +126,31 @@ export class QueueDispatcher {
   private async claim(): Promise<HttpDispatchRow[]> {
     if (!this.env.API_SELF || !this.env.API_SECRET)
       throw new Error('API_SELF and API_SECRET are required')
-    const response = await this.env.API_SELF.fetch(CLAIM_URL, {
-      method: 'POST',
-      headers: { apisecret: this.env.API_SECRET },
-      signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
-    })
-    if (!response.ok)
-      throw new Error(`claim HTTP ${response.status}`)
-    const body = await response.json() as { rows?: HttpDispatchRow[] }
-    return body.rows ?? []
+    const timeout = timeoutSignal(CLAIM_TIMEOUT_MS)
+    try {
+      const response = await this.env.API_SELF.fetch(CLAIM_URL, {
+        method: 'POST',
+        headers: { apisecret: this.env.API_SECRET },
+        signal: timeout.signal,
+      })
+      if (!response.ok)
+        throw new Error(`claim HTTP ${response.status}`)
+      const body = await response.json() as { rows?: HttpDispatchRow[] }
+      return body.rows ?? []
+    }
+    finally {
+      timeout.clear()
+    }
   }
 
   private dispatch(rows: HttpDispatchRow[]) {
-    const { runs, http } = this.queueDoRouting() ? splitQueueDoRows(rows) : { runs: [], http: rows }
-    for (const run of runs)
-      void this.runQueueDo(run)
+    const { runs, http } = splitQueueDoRows(rows)
+    this.runQueueDos(runs)
     const { requests, rejected } = buildHttpDispatchRequests(
       http,
       this.env.API_SECRET!,
       dispatchAllowedOrigins([this.env.SUPABASE_URL, ...(this.env.HTTP_DISPATCH_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim())]),
+      url => this.selfTriggerUrl(url) !== null,
     )
     for (const row of rejected)
       logError('queue_dispatcher_url_rejected', new Error('dispatch URL origin is not allowed'), { target: row.target, url: row.url })
@@ -170,16 +182,35 @@ export class QueueDispatcher {
     }
   }
 
-  private queueDoRouting() {
-    return this.env.QUEUE_DO_ROUTING === 'on' && Boolean(this.env.QUEUE_CONSUMER)
+  private runQueueDos(runs: QueueDoRun[]) {
+    const namespace = this.env.QUEUE_CONSUMER
+    if (!namespace) {
+      // Queues have no other consumer: the messages wait in pgmq until a
+      // Worker with the binding runs them.
+      for (const queueName of new Set(runs.map(run => run.queueName)))
+        logError('queue_dispatcher_queue_do_unavailable', new Error('QUEUE_CONSUMER binding is missing'), { target: queueName })
+      return
+    }
+    for (const run of runs)
+      void this.runQueueDo(namespace, run)
   }
 
-  // Not through the HTTP slots: a Durable Object call does not use the six
-  // connections. Not awaited and no timeout, like pg_net: the Queue DO bounds
-  // its own run with the per-message timeouts.
-  private async runQueueDo(run: QueueDoRun) {
+  // DO NOT add a timeout or AbortSignal to this stub.fetch() call (reverted
+  // from PR #4396). Reasons:
+  // 1. QueueConsumer responds only after the whole batch finishes (minutes for
+  //    slow or version queues), so the outbox `timeout_ms` (8 s for most queues)
+  //    would abort healthy batches.
+  // 2. Aborting stub.fetch() from QueueDispatcher does NOT cancel QueueConsumer:
+  //    the DO keeps processing in the background while Cloudflare records client-
+  //    disconnect DO errors (masking real failures) and logs
+  //    `queue_dispatcher_queue_do_error`.
+  // 3. This call is fire-and-forget (`void`) and does not consume any of the 6
+  //    HTTP connection slots; work is already bounded inside the Queue DO layer
+  //    by per-message `withTimeout(timeoutMs + 30 s)` + `ctx.abort()` resets on
+  //    QueueMessage (see `cloudflare_workers/api/queue_do.ts` and
+  //    `docs/durable-objects.md`).
+  private async runQueueDo(namespace: DurableObjectNamespace, run: QueueDoRun) {
     try {
-      const namespace = this.env.QUEUE_CONSUMER!
       const stub = namespace.get(namespace.idFromName(run.queueName))
       const response = await stub.fetch(QUEUE_CONSUMER_RUN_URL, { method: 'POST', body: JSON.stringify(run) })
       await response.arrayBuffer()
@@ -192,9 +223,21 @@ export class QueueDispatcher {
     }
   }
 
+  // Prod, preprod and local enable QUEUE_DO_ROUTING. Self-host keeps the outbox URL.
+  // Internally routed calls skip the origin allowlist because they never
+  // leave the Worker, whatever host get_db_url() put in the outbox URL.
+  private selfTriggerUrl(url: string) {
+    return this.env.QUEUE_DO_ROUTING === 'on' && this.env.API_SELF ? selfTriggerUrl(url) : null
+  }
+
   private async send(request: HttpDispatchRequest) {
+    const timeout = timeoutSignal(request.timeoutMs)
     try {
-      const response = await fetch(request.url, { ...request.init, signal: AbortSignal.timeout(request.timeoutMs) })
+      const init = { ...request.init, signal: timeout.signal }
+      // Cache purge and plugin state sync run on this Worker: call it directly
+      // instead of the Supabase Edge triggers function.
+      const selfUrl = this.selfTriggerUrl(request.url)
+      const response = selfUrl ? await this.env.API_SELF!.fetch(selfUrl, init) : await fetch(request.url, init)
       // Drain the body so the connection is released.
       await response.arrayBuffer()
       if (!response.ok)
@@ -204,6 +247,9 @@ export class QueueDispatcher {
       // pg_net also drops timed-out calls; the consumer keeps running server
       // side and unprocessed messages become readable again in pgmq.
       logError('queue_dispatcher_call_error', error, { target: request.target })
+    }
+    finally {
+      timeout.clear()
     }
   }
 }

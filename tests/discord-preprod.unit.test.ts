@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sendDiscordAlert as sendPluginDiscordAlert, sendDiscordAlert500 as sendPluginDiscordAlert500 } from '../supabase/functions/_backend/plugin_runtime/utils/discord.ts'
 import { sendDiscordAlert, sendDiscordAlert500 } from '../supabase/functions/_backend/utils/discord.ts'
@@ -110,6 +111,7 @@ describe.each([
     expect(agentCall).toBeDefined()
     const headers = agentCall![1].headers as Record<string, string>
     expect(headers['X-Capgo-Alert-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+    expect(headers.Authorization).toBe(`Bearer ${secret}`)
     const parsed = JSON.parse(String(agentCall![1].body))
     expect(parsed).toMatchObject({
       source: 'capgo_alert',
@@ -133,6 +135,42 @@ describe.each([
     vi.stubEnv('ENV_NAME', 'capgo_api-preprod')
     await app.request('/private/test/550e8400-e29b-41d4-a716-446655440000')
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('delivers signature without Bearer when secret is not a valid header value or URL is HTTP', async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      // Construct a Request so invalid header values throw just like Node/Bun fetch.
+      void new Request(input, init)
+      return new Response(null, { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/', async (c) => {
+      await send(c, { content: 'alert' })
+      return c.text('ok')
+    })
+
+    for (const testCase of [
+      { url: 'https://t3-agent.test/webhook', secret: '€secret', expectedBearer: undefined },
+      { url: 'https://t3-agent.test/webhook', secret: 'secret\r\ninjected', expectedBearer: undefined },
+      { url: 'https://t3-agent.test/webhook', secret: 'secret\x7Fvalue', expectedBearer: undefined },
+      { url: 'http://t3-agent.test/webhook', secret: 'test-signing-secret-1234', expectedBearer: undefined },
+      { url: 'https://t3-agent.test/webhook', secret: 'test-signing-secret-1234', expectedBearer: 'Bearer test-signing-secret-1234' },
+    ]) {
+      fetchMock.mockClear()
+      vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', testCase.url)
+      vi.stubEnv('ALERT_AGENT_WEBHOOK_SECRET', testCase.secret)
+
+      await app.request('/')
+
+      const agentCall = fetchMock.mock.calls.find(call => call[0] === testCase.url)
+      expect(agentCall).toBeDefined()
+      const headers = agentCall![1]!.headers as Record<string, string>
+      expect(headers['X-Capgo-Alert-Signature']).toMatch(/^sha256=[0-9a-f]{64}$/)
+      expect(headers.Authorization).toBe(testCase.expectedBearer)
+    }
   })
 })
 
@@ -175,6 +213,33 @@ describe.each([
     expect(first.fields).toBeUndefined()
     expect(first.fingerprint).toBe(second.fingerprint)
     expect(first.fingerprint).toContain('/private/orgs/:uuid/items')
+  })
+
+  it('normalizes Cloudflare internal error reference IDs in alert fingerprints', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const app = new Hono()
+    app.get('/private/demo', async (c) => {
+      const ref = c.req.query('ref') ?? 'ref1'
+      await send500(c, 'api', 'N/A', new Error(`internal error; reference = ${ref}`))
+      return c.text('ok')
+    })
+
+    await app.request('/private/demo?ref=abc123def456ghi789jkl012')
+    await app.request('/private/demo?ref=zzz999yyy888xxx777www666')
+
+    const agentCalls = fetchMock.mock.calls.filter(call => call[0] === agentUrl)
+    expect(agentCalls).toHaveLength(2)
+    const first = JSON.parse(String(agentCalls[0][1].body))
+    const second = JSON.parse(String(agentCalls[1][1].body))
+    expect(first.fingerprint).toBe(second.fingerprint)
+    expect(first.fingerprint).toContain('internal error; reference')
+    expect(first.fingerprint).not.toContain('abc123def456ghi789jkl012')
   })
 
   it('redacts secret URL path segments and query tokens before sending Discord and agent alerts', async () => {
@@ -329,5 +394,39 @@ describe('generic alert field sanitization for agent webhook', () => {
     expect(agentPayload.stack).toContain('at updatePlanStatus')
     expect(agentPayload.fingerprint).toContain('stripe_info:pg:25006')
     expect(agentPayload.fingerprint).toContain('cannot execute UPDATE in a read-only transaction')
+  })
+
+  it('includes quickError originalCause details on non-transient 500 alerts', async () => {
+    const agentUrl = 'https://t3-agent.test/webhook'
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubEnv('DISCORD_ALERT', WEBHOOK_URL)
+    vi.stubEnv('ALERT_AGENT_WEBHOOK_URL', agentUrl)
+    vi.stubEnv('ENV_NAME', 'capgo_api-prod')
+
+    const pgCause = Object.assign(new Error('permission denied for table apps'), { code: '42501' })
+    const wrappedErr = new HTTPException(500, {
+      message: 'Cannot get app statistics',
+      cause: {
+        error: 'cannot_get_app_statistics',
+        message: 'Cannot get app statistics',
+        moreInfo: {},
+        originalCause: pgCause,
+        suppressDiscordAlert: false,
+      },
+    })
+
+    const app = new Hono()
+    app.get('/statistics/app/com.demo.app/bundle_usage', async (c) => {
+      await sendDiscordAlert500(c, 'api', 'N/A', wrappedErr)
+      return c.text('ok')
+    })
+
+    await app.request('https://api.capgo.app/statistics/app/com.demo.app/bundle_usage')
+
+    const agentCall = fetchMock.mock.calls.find(call => call[0] === agentUrl)
+    const agentPayload = JSON.parse(String(agentCall![1].body))
+    expect(agentPayload.errorMessage).toContain('Cannot get app statistics')
+    expect(agentPayload.errorMessage).toContain('Cause: [pg:42501] permission denied for table apps')
   })
 })

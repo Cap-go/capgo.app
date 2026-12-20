@@ -6,8 +6,8 @@ import { buildCreditUsagePosthogEventInput, getCreditUsageSourceRefOverageEventI
 import { BRES, middlewareAPISecret, parseBody, simpleError } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
-import { queryJsonOne } from '../utils/pg_rls.ts'
 import { trackPosthogEvent } from '../utils/posthog.ts'
+import { getUsageCreditTransactionById, getUsageOverageEventById } from './queries.generated.ts'
 
 interface CreditUsagePosthogPayload {
   transaction_id?: number | string
@@ -27,11 +27,15 @@ app.post('/', middlewareAPISecret, async (c) => {
   let overageEvent: UsageOverageEventRow | null = null
   try {
     try {
-      transaction = await queryJsonOne<Database['public']['Tables']['usage_credit_transactions']['Row']>(
-        pg,
-        'SELECT * FROM public.usage_credit_transactions WHERE id = $1',
-        [transactionId],
-      )
+      const row = await getUsageCreditTransactionById.run(pg, { id: transactionId })
+      transaction = row
+        ? {
+            ...row,
+            id: Number(row.id),
+            amount: Number(row.amount),
+            balance_after: row.balance_after === null ? null : Number(row.balance_after),
+          } as Database['public']['Tables']['usage_credit_transactions']['Row']
+        : null
     }
     catch (transactionError) {
       throw simpleError('transaction_lookup_failed', 'Failed to load usage credit transaction', { transactionId, error: transactionError })
@@ -45,11 +49,16 @@ app.post('/', middlewareAPISecret, async (c) => {
     const overageEventId = getCreditUsageSourceRefOverageEventId(transaction.source_ref)
     if (overageEventId) {
       try {
-        overageEvent = await queryJsonOne<UsageOverageEventRow>(
-          pg,
-          'SELECT * FROM public.usage_overage_events WHERE id = $1',
-          [overageEventId],
-        )
+        const row = await getUsageOverageEventById.run(pg, { id: overageEventId })
+        overageEvent = row
+          ? {
+              ...row,
+              overage_amount: Number(row.overage_amount),
+              credits_estimated: Number(row.credits_estimated),
+              credits_debited: Number(row.credits_debited),
+              credit_step_id: row.credit_step_id === null ? null : Number(row.credit_step_id),
+            } as UsageOverageEventRow
+          : null
       }
       catch (error) {
         throw simpleError('overage_lookup_failed', 'Failed to load usage overage event', { transactionId, overageEventId, error })

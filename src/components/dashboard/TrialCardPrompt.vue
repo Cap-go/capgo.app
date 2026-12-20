@@ -15,28 +15,33 @@
  * - An app of the organization reached a milestone the user was not asked about yet,
  *   or the page was opened with `?trial_card=1&oid=<org>` (CLI agent notices)
  * - The org has an onboarding plan to start and it is not scheduled yet
+ * - No other dialog is open; otherwise it waits and opens once that dialog closes
  */
 
 import type { TrialPlan, TrialPlanOption } from '~/services/stripe'
-import type { TrialCardMilestone } from '~/utils/trialCardPrompt'
+import type { TrialCardMilestone, TrialCardOtaSource } from '~/utils/trialCardPrompt'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconCheckCircle from '~icons/heroicons/check-circle'
-import IconLock from '~icons/heroicons/lock-closed'
 import BillingModal from '~/components/billing/BillingModal.vue'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
 import TrialPlanPicker from '~/components/billing/TrialPlanPicker.vue'
+import IconCheckCircle from '~/icons/check-circle.svg?component'
+import IconLock from '~/icons/lock.svg?component'
+import { billingModalOpen } from '~/services/billingModalState'
 import { getLocalConfig, stripeEnabled } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
 import { pushEvent } from '~/services/posthog'
 import { formatStripeAmount, getTrialPlan, scheduleTrialPlan } from '~/services/stripe'
+import { useDialogV2Store } from '~/stores/dialogv2'
+import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { isAuthFlowPath } from '~/utils/authFlowRoutes'
 import { readTrialCardDeepLink, TRIAL_CARD_PARAM } from '~/utils/billingDeepLinks'
+import { hasGettingStartedMilestoneLockinTreatment } from '~/utils/onboardingABTests'
 import {
   getReachedTrialCardMilestones,
   markTrialCardMilestonesHandled,
@@ -47,15 +52,19 @@ import {
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const main = useMainStore()
+const dialogStore = useDialogV2Store()
 const organizationStore = useOrganizationStore()
 const config = getLocalConfig()
 const hideExternalPurchaseFlows = isNativeAppStoreContext()
+const milestoneLockinTreatment = computed(() => hasGettingStartedMilestoneLockinTreatment(main.user))
 
 interface ActivePrompt {
   // Pinned when shown so switching organization while it is open cannot misattribute it.
   orgId: string
   // null when opened from the deep link rather than a milestone.
   milestone: TrialCardMilestone | null
+  otaSource?: TrialCardOtaSource
   reached: TrialCardMilestone[]
   trialDaysLeft: number
   plan: TrialPlan
@@ -80,14 +89,20 @@ const isTrial = computed(() => {
   const org = currentOrg.value
   return !!org && !org.paying && (org.trial_left ?? 0) > 0
 })
-const reachedMilestones = computed(() => orgId.value ? getReachedTrialCardMilestones(organizationStore.getAppsByOrgId(orgId.value)) : [])
+const reachedMilestones = computed(() => orgId.value
+  ? getReachedTrialCardMilestones(organizationStore.getAppsByOrgId(orgId.value), {
+      includeBundleUpload: milestoneLockinTreatment.value,
+    })
+  : [])
+const isGettingStartedRoute = computed(() => /^\/app\/[^/]+\/getting-started\/?$/.test(route.path))
 // Onboarding pages run their own success flow, and sign-in or authorization pages (CLI login,
-// MCP connect) must stay uninterrupted; ask once the user lands on the dashboard.
+// MCP connect) must stay uninterrupted; ask once the user lands on the dashboard (or right on
+// getting-started once a milestone is reached in the milestone-lockin treatment).
 const isOnboardingRoute = computed(() => isAuthFlowPath(route.path)
   || route.path === '/onboarding'
   || route.path.startsWith('/onboarding/')
   || /^\/app\/new\/?$/.test(route.path)
-  || /^\/app\/[^/]+\/getting-started\/?$/.test(route.path))
+  || (isGettingStartedRoute.value && !(milestoneLockinTreatment.value && reachedMilestones.value.length > 0)))
 const pendingMilestone = computed(() => {
   if (!orgId.value || !isTrial.value || isOnboardingRoute.value)
     return null
@@ -124,7 +139,11 @@ const planDate = computed(() => prompt.value ? formatLocalDate(prompt.value.plan
 const title = computed(() => {
   if (prompt.value && !prompt.value.milestone)
     return t('trial-plan-offer-title', { plan: selectedPlanName.value })
-  return prompt.value?.milestone === 'builder' ? t('trial-card-prompt-title-builder') : t('trial-card-prompt-title-ota')
+  if (prompt.value?.milestone === 'builder')
+    return t('trial-card-prompt-title-builder')
+  if (prompt.value?.milestone === 'ota' && prompt.value.otaSource === 'bundle')
+    return t('trial-card-prompt-title-bundle')
+  return t('trial-card-prompt-title-ota')
 })
 const showPicker = computed(() => (prompt.value?.plans.length ?? 0) > 1)
 
@@ -137,15 +156,26 @@ function track(event: string) {
     milestone: prompt.value.milestone,
     trial_days_left: prompt.value.trialDaysLeft,
     plan: selectedPlanName.value,
+    ab_getting_started_lockin: milestoneLockinTreatment.value ? 'A' : 'B',
   })
 }
 
-watch([orgId, pendingMilestone, isDeepLinked, () => !!stripeEnabled.value], async ([id, pending, deepLinked, enabled]) => {
+// Changelog, onboarding reminder or another billing dialog: never stack on top of them.
+const otherDialogOpen = computed(() => dialogStore.showDialog || billingModalOpen.value)
+// Set when a prompt was due but another dialog was open; nothing is marked handled meanwhile.
+let waitingForDialog = false
+
+async function lookup(id: string, pending: TrialCardMilestone | null, deepLinked: boolean, enabled: boolean) {
   const run = ++lookupRun
+  waitingForDialog = false
   if (step.value)
     return
   if (!id || !(pending || deepLinked) || !enabled || hideExternalPurchaseFlows)
     return
+  if (otherDialogOpen.value) {
+    waitingForDialog = true
+    return
+  }
   if (!await checkPermissions('org.update_billing', { orgId: id }) || run !== lookupRun)
     return
   let trial: Awaited<ReturnType<typeof getTrialPlan>>
@@ -160,14 +190,20 @@ watch([orgId, pendingMilestone, isDeepLinked, () => !!stripeEnabled.value], asyn
     return
   // Every milestone reached so far counts as asked: one prompt per new milestone, not a backlog.
   const reached = reachedMilestones.value.map(entry => entry.milestone)
+  const otaSource = reachedMilestones.value.find(entry => entry.milestone === 'ota')?.otaSource
   if (!trial.plan || trial.plan.scheduled) {
     markTrialCardMilestonesHandled(id, reached)
+    return
+  }
+  if (otherDialogOpen.value) {
+    waitingForDialog = true
     return
   }
   const plans = trial.plans ?? []
   prompt.value = {
     orgId: id,
     milestone: deepLinked ? null : pending,
+    otaSource: !deepLinked && pending === 'ota' ? otaSource : undefined,
     reached,
     trialDaysLeft: currentOrg.value?.trial_left ?? 0,
     plan: trial.plan,
@@ -181,7 +217,14 @@ watch([orgId, pendingMilestone, isDeepLinked, () => !!stripeEnabled.value], asyn
   step.value = 'ask'
   deepLinkOrgId.value = ''
   track('trial_card_prompt_shown')
-}, { immediate: true })
+}
+
+watch([orgId, pendingMilestone, isDeepLinked, () => !!stripeEnabled.value], ([id, pending, deepLinked, enabled]) => lookup(id, pending, deepLinked, enabled), { immediate: true })
+// Open the deferred prompt once the other dialog closes (same page visit).
+watch(otherDialogOpen, (open) => {
+  if (!open && waitingForDialog)
+    void lookup(orgId.value, pendingMilestone.value, isDeepLinked.value, !!stripeEnabled.value)
+})
 
 // A failed schedule keeps the milestones pending so the prompt comes back next visit.
 function close(event: string, handled = true) {
@@ -267,7 +310,7 @@ function onCardSaved() {
         {{ t('trial-card-prompt-later') }}
       </button>
       <button type="button" class="d-btn d-btn-primary" :disabled="isScheduling" data-test="trial-card-prompt-add" @click="accept">
-        <span v-if="isScheduling" class="d-loading d-loading-spinner d-loading-sm" />
+        <Spinner v-if="isScheduling" inline class="size-5" />
         {{ prompt?.hasCard ? t('trial-plan-start', { plan: selectedPlanName }) : t('trial-card-prompt-add') }}
       </button>
     </div>

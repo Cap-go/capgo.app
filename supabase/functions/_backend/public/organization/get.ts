@@ -5,8 +5,10 @@ import type { Database } from '../../utils/supabase.types.ts'
 import { z } from 'zod'
 import { integerLikeSchema, safeParseSchema } from '../../utils/schema_validation.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
-import { apikeyPrincipal, queryJson, withRlsContext } from '../../utils/pg_rls.ts'
+import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { limit, offset, where } from '../../utils/reylo_clauses.ts'
+import { orgsFull } from '../../utils/shared_queries/billing.generated.ts'
 import { createSignedImageUrl } from '../../utils/storage.ts'
 import { apikeyHasOrgRightWithPolicy } from '../../utils/supabase.ts'
 import { fetchLimit } from '../../utils/utils.ts'
@@ -92,18 +94,18 @@ async function fetchOrg(
   principal: RlsPrincipal,
   orgId: string,
 ) {
-  let data: unknown[]
+  let data: unknown
   try {
-    data = await withRlsContext(c, principal, client => queryJson(client, 'SELECT * FROM public.orgs WHERE id = $1', [orgId]))
+    data = await withRlsContext(c, principal, client => orgsFull.extend(where`${orgsFull.$id} = ${orgId}`, limit(1)).run(client).then(rows => rows[0] ?? null))
   }
   catch (error) {
     throw simpleError('cannot_get_organization', 'Cannot get organization', { error })
   }
   // single(): no visible row was an error too.
-  if (data.length !== 1) {
+  if (!data) {
     throw simpleError('cannot_get_organization', 'Cannot get organization', { error: null })
   }
-  return parseOrg(data[0])
+  return parseOrg(data)
 }
 
 async function fetchOrgs(
@@ -114,7 +116,7 @@ async function fetchOrgs(
   const from = page * fetchLimit
   let data: unknown[]
   try {
-    data = await withRlsContext(c, principal, client => queryJson(client, 'SELECT * FROM public.orgs LIMIT $1 OFFSET $2', [fetchLimit, from]))
+    data = await withRlsContext(c, principal, client => orgsFull.extend(limit(fetchLimit), offset(from)).run(client))
   }
   catch (error) {
     throw simpleError('cannot_get_organizations', 'Cannot get organizations', { error })

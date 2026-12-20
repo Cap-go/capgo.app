@@ -3432,6 +3432,7 @@ export type Database = {
           app_id: string
           channel_id: number | null
           channel_name: string | null
+          id: number
           timestamp: string
           version_id: number | null
           version_name: string | null
@@ -3441,6 +3442,7 @@ export type Database = {
           app_id: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
@@ -3450,6 +3452,7 @@ export type Database = {
           app_id?: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
@@ -3867,7 +3870,6 @@ export type Database = {
       cleanup_expired_demo_apps: { Args: never; Returns: undefined }
       cleanup_frequent_job_details: { Args: never; Returns: undefined }
       cleanup_job_run_details_7days: { Args: never; Returns: undefined }
-      cleanup_net_http_response: { Args: never; Returns: undefined }
       cleanup_old_audit_logs: {
         Args: { batch_size?: number; max_batches?: number }
         Returns: undefined
@@ -3942,7 +3944,6 @@ export type Database = {
         Args: { group_id: string }
         Returns: undefined
       }
-      delete_http_response: { Args: { request_id: number }; Returns: undefined }
       delete_non_compliant_bundles: {
         Args: { org_id: string; required_key?: string }
         Returns: number

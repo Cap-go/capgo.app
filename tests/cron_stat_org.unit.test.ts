@@ -1,5 +1,8 @@
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '11111111-1111-4111-8111-111111111111'
 
 const mockedModules = [
   '../supabase/functions/_backend/utils/hono.ts',
@@ -16,8 +19,8 @@ describe('cron_stat_org resilience', () => {
     let clientSeq = 0
     const withPgTransaction = withPgTransactionImpl ?? vi.fn(async (
       _client: unknown,
-      fn: (tx: { query: ReturnType<typeof vi.fn> }) => Promise<unknown>,
-    ) => await fn({ query: vi.fn().mockResolvedValue({ rows: [] }) }))
+      fn: (tx: ReturnType<typeof mockPgClient>) => Promise<unknown>,
+    ) => await fn(mockPgClient(vi.fn().mockResolvedValue({ rows: [{ mark_org_stats_refreshed: null }] }))))
 
     vi.doMock('../supabase/functions/_backend/utils/hono.ts', () => ({
       BRES: { status: 'ok' },
@@ -29,7 +32,7 @@ describe('cron_stat_org resilience', () => {
     }))
     vi.doMock('../supabase/functions/_backend/utils/pg.ts', () => ({
       closeClient: vi.fn(),
-      getDrizzleClient: vi.fn((client: { id: number }) => ({ client })),
+      getPgExecutor: vi.fn((client: { id: number }) => ({ client })),
       getPgClient: vi.fn(async () => ({ id: ++clientSeq })),
       withPgTransaction,
     }))
@@ -53,7 +56,7 @@ describe('cron_stat_org resilience', () => {
 
   async function runCronStatOrg(
     checkPlanStatusOnly: ReturnType<typeof vi.fn>,
-    body: Record<string, unknown> = { orgId: 'org-example', statsTargetAt: '2026-12-01T00:00:00.000Z' },
+    body: Record<string, unknown> = { orgId: ORG_ID, statsTargetAt: '2026-12-01T00:00:00.000Z' },
     withPgTransactionImpl?: ReturnType<typeof vi.fn>,
   ) {
     setupCommonMocks(checkPlanStatusOnly, withPgTransactionImpl)
@@ -120,8 +123,8 @@ describe('cron_stat_org resilience', () => {
     const txDrop = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
     const withPgTransaction = vi.fn()
       .mockRejectedValueOnce(txDrop)
-      .mockImplementationOnce(async (_client: unknown, fn: (tx: { query: ReturnType<typeof vi.fn> }) => Promise<unknown>) =>
-        await fn({ query: vi.fn().mockResolvedValue({ rows: [] }) }))
+      .mockImplementationOnce(async (_client: unknown, fn: (tx: ReturnType<typeof mockPgClient>) => Promise<unknown>) =>
+        await fn(mockPgClient(vi.fn().mockResolvedValue({ rows: [{ mark_org_stats_refreshed: null }] }))))
 
     const response = await runCronStatOrg(checkPlanStatusOnly, undefined, withPgTransaction)
 
@@ -149,7 +152,7 @@ describe('cron_stat_org resilience', () => {
     const response = await cronStatOrg.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ orgId: 'org-shared-pool' }),
+      body: JSON.stringify({ orgId: ORG_ID }),
     })
 
     expect(response.status).toBe(200)

@@ -53,6 +53,18 @@ describe('visual screenshot review', () => {
     }
   })
 
+  it('accepts a pull request artifact pointer', () => {
+    const body = `${template}\nEvidence: see Artifacts tab → ui-walkthrough (before/after of the login page)`
+    expect(reviewVisualScreenshot(['src/pages/login.vue'], body)).toEqual({ ok: true })
+    expect(descriptionHasScreenshot(`${template}\n- Evidence: see Artifacts tab → perf-report`)).toBe(true)
+    expect(descriptionHasScreenshot(`${template}\nThe Artifacts tab is empty for now.`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: the Artifacts tab is empty for now.`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: see Artifacts tab →`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: see Artifacts tab → (before/after)`)).toBe(false)
+    expect(descriptionHasScreenshot(`${template}\nEvidence: see Artifacts tab -> ui-walkthrough`)).toBe(true)
+    expect(descriptionHasScreenshot(`${template}\n<!-- Evidence: see Artifacts tab → x -->`)).toBe(false)
+  })
+
   it('ignores images hidden in comments or code fences', () => {
     const hidden = `${template}\n<!-- ![login](https://github.com/user-attachments/assets/hidden) -->\n\`\`\`\n![login](./login.png)\n\`\`\``
     expect(descriptionHasScreenshot(hidden)).toBe(false)

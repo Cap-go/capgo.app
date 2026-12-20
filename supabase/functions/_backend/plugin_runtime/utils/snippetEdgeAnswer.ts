@@ -65,10 +65,14 @@ export const SNIPPET_EDGE_INVALID_HEADER = 'X-Capgo-Edge-Invalid'
 export const SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS = 3600
 /** Share of devices answered by the snippet when the secret is unset. */
 export const SNIPPET_EDGE_ANSWER_DEFAULT_SHARE = '10%'
+/** Share of devices whose positive /updates offer the snippet may cache and replay. */
+export const SNIPPET_EDGE_OFFER_ANSWER_DEFAULT_SHARE = 'off'
 const SNIPPET_EDGE_ANSWER_MIN_TTL_SECONDS = 10
 const SNIPPET_EDGE_ANSWER_MAX_TTL_SECONDS = 3600
 /** On every snippet entry: one purge drops them all. */
 export const SNIPPET_EDGE_ANSWERS_TAG = 'capgo-snippet-edge-answers'
+/** Maximum manifest entry count eligible for Snippet v9 positive offer caching. */
+export const SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES = 500
 /**
  * Apps with at most this many device overrides still teach the snippet,
  * listing the overridden devices (`xd`). More overrides: worker only.
@@ -108,8 +112,8 @@ function withExcludedDevices<T extends SnippetFillBase>(fill: T, appId: string, 
     return null
   return {
     ...fill,
-    // A v7 (blocked) fill keeps its version: xd is optional there.
-    v: fill.v === 7 ? 7 : 6,
+    // v7 (blocked) and v9 (offer) fills keep their own version: xd is optional on them.
+    v: fill.v === 7 || fill.v === 9 ? fill.v : 6,
     ttl: keepTtl ? fill.ttl : Math.min(fill.ttl, SNIPPET_EDGE_EXCLUDED_TTL_SECONDS),
     xd: [...new Set(excludedDevices.map(deviceId => snippetDeviceHash(appId, deviceId)))],
   }
@@ -136,8 +140,10 @@ interface SnippetFillBase {
    * `kv` or `b`; older snippets reject it, so they never store it.
    * 8: /channel_self get answer, with or without `pa`, never `kv`, `b`, `xd`
    * or `bl`; older snippets reject it, so they never store it.
+   * 9: /updates positive offer + up-to-date fill (`of`), with or without
+   * `pa` / `xd`, never `kv`, `b`, `bl` or `sb`.
    */
-  v: 2 | 3 | 4 | 5 | 6 | 7 | 8
+  v: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
   /**
    * Share of devices the worker serves from KV (PLUGIN_STATE_KV), basis
    * points. The snippet gives a database answer only to devices outside it
@@ -193,6 +199,29 @@ export interface SnippetUpdatesFill extends SnippetFillBase {
    * change purges the app's entries.
    */
   sb?: true
+  /**
+   * v9 only: positive offer rule alongside the channel's current bundle `n`,
+   * allowing the snippet to serve both `no_new_version_available` and the
+   * cached streamed offer response under one `edgeKey`.
+   */
+  of?: SnippetOfferRule
+}
+
+export interface SnippetOfferRule {
+  /** Offered bundle version name (`res.version`). */
+  ver: string
+  /** Resolved update package mode (`all`, `zip`, `delta`). */
+  pkg: 'all' | 'zip' | 'delta'
+  /** Bundle encryption key_id (null when unencrypted). */
+  key: string | null
+  prod: boolean
+  dev: boolean
+  device: boolean
+  emulator: boolean
+  chId: number
+  chName: string
+  /** Offer answer share in basis points (`<= fill.bps`). */
+  bps?: number
 }
 
 /** Stats actions of the auto-update strategy blocks the snippet may repeat. */
@@ -249,8 +278,14 @@ export interface SnippetUpdatesAnswer {
 /** Stats replay of a snippet-answered request (see snippetEdgeReplay.ts). */
 export interface SnippetEdgeReplay {
   endpoint: 'updates' | 'stats' | 'channel_self'
-  /** `action`: a v7 blocked answer's stat; absent for an up-to-date one. */
-  updates?: { versionName: string, action?: SnippetBlockedAction }
+  /** `action`: a v7 blocked answer's stat; `kind: 'offer'`: a v9 positive offer replay. */
+  updates?: {
+    versionName: string
+    action?: SnippetBlockedAction
+    kind?: 'offer'
+    channelId?: number
+    channelName?: string
+  }
   /** Unix ms of the snippet answer (Logpush EdgeStartTimestamp). */
   eventTime?: number
 }
@@ -272,6 +307,12 @@ export function getSnippetEdgeAnswerBps(c: Context) {
   if (!hasUpdatesPurgeTarget(c))
     return 0
   return parseEdgeShareBps(getEnv(c, 'SNIPPET_EDGE_ANSWER').trim() || SNIPPET_EDGE_ANSWER_DEFAULT_SHARE)
+}
+
+export function getSnippetEdgeOfferAnswerBps(c: Context) {
+  if (!hasUpdatesPurgeTarget(c))
+    return 0
+  return parseEdgeShareBps(getEnv(c, 'SNIPPET_EDGE_OFFER_ANSWER').trim() || SNIPPET_EDGE_OFFER_ANSWER_DEFAULT_SHARE)
 }
 
 export function getSnippetEdgeAnswerTtlSeconds(c: Context) {
@@ -420,6 +461,50 @@ export async function setSnippetBlockedFill(c: Context, appId: string, answer: S
   }, appId, opts.excludedDevices, sharedKv)
   if (fill)
     setFillHeader(c, fill)
+}
+
+/**
+ * Call right before returning a positive bundle offer whose payload is device-
+ * independent (no `device_id=` in `url` or `manifest`), under `SNIPPET_EDGE_OFFER_ANSWER`.
+ * Emits a v9 fill carrying both `n` (up-to-date version) and `of` (offer gate)
+ * so one `edgeKey` serves both paths.
+ */
+export async function setSnippetOfferFill(
+  c: Context,
+  appId: string,
+  answer: SnippetUpdatesAnswer,
+  opts: {
+    blockProviderInfraRequests: boolean
+    legacyChannelSelfStore: boolean
+    replicaSource?: string | null
+    excludedDevices?: string[]
+    offer: Omit<SnippetOfferRule, 'bps'>
+  },
+) {
+  const offerBps = getSnippetEdgeOfferAnswerBps(c)
+  if (offerBps <= 0)
+    return
+  const base = await fillBase(c, appId, opts.blockProviderInfraRequests, answer.planValidUntil, opts.replicaSource)
+  if (!base || base.kv)
+    return
+  const sharedKv = isPluginStateServed(c) && isPluginStateShared(c)
+  const fill = withExcludedDevices<SnippetUpdatesFill>({
+    ...base,
+    v: 9,
+    e: 'updates',
+    n: answer.versionName,
+    k: answer.keyId,
+    cs: opts.legacyChannelSelfStore,
+    of: {
+      ...opts.offer,
+      bps: Math.min(base.bps, offerBps),
+    },
+  }, appId, opts.excludedDevices, sharedKv)
+  if (fill) {
+    // base.pa already promotes v to 3 for provider-ASN checks; restore v = 9 for offer fills.
+    fill.v = 9
+    setFillHeader(c, fill)
+  }
 }
 
 /**

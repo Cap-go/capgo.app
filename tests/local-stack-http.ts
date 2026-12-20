@@ -2,13 +2,14 @@ import type { Context } from 'hono'
 import type { GotrueAdmin, GotrueUser } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { cloudflareWorkerUrl } from '../scripts/cloudflare-test-config.ts'
 import { gotrueAdmin } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
 
 /**
  * The non-PostgREST parts of a supabase-js client for tests, over plain fetch
- * to the local stack: GoTrue (`/auth/v1`), Storage (`/storage/v1`) and Edge
- * Functions (`/functions/v1`). Each sends the requests and headers supabase-js
+ * to the local stack: GoTrue (`/auth/v1`), Storage (`/storage/v1`) and
+ * `functions.invoke`, which calls the local API worker. Each sends the requests and headers supabase-js
  * sends and answers with the same `{ data, error }` shapes, so tests only swap
  * the client. `createClient` in ./sql-data-client puts them next to `from()` /
  * `rpc()`.
@@ -402,7 +403,7 @@ export function createLocalStackHttp(url: string, key: string, options: LocalSta
 
   const functions = {
     invoke: async (name: string, init: { body?: unknown, headers?: Record<string, string>, method?: string } = {}) => {
-      const { status, payload, error } = await send('FunctionsHttpError', `${base}/functions/v1/${name}`, {
+      const { status, payload, error } = await send('FunctionsHttpError', `${cloudflareWorkerUrl('CLOUDFLARE_API_URL', 8787)}/${name}`, {
         method: init.method ?? 'POST',
         headers: stackHeaders({ 'Content-Type': 'application/json', ...init.headers }),
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
@@ -415,20 +416,31 @@ export function createLocalStackHttp(url: string, key: string, options: LocalSta
 }
 
 /**
+ * A `GOTRUE` binding for backend code run in-process under Node (`app.request`): what the
+ * local GoTrue Worker does for the local Workers, it sends `https://gotrue/<path>` to the
+ * local stack's GoTrue. `key`, when given, replaces the caller's credentials.
+ */
+export function localGotrueBinding(base: string, key?: string) {
+  return {
+    fetch: (url: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers)
+      if (key) {
+        headers.set('apikey', key)
+        headers.set('Authorization', `Bearer ${key}`)
+      }
+      return fetch(url.replace(/^https:\/\/gotrue\//, `${base}/auth/v1/`), { ...init, headers })
+    },
+  }
+}
+
+/**
  * `gotrueAdmin()` from the backend with this client's URL and key. Under Node,
  * the backend's getEnv reads process.env, not the context, so the request goes
  * through the context's GOTRUE binding and the binding sets the key, as
  * supabase-js does with the client's key.
  */
 function localGotrueAdmin(base: string, key: string): GotrueAdmin {
-  const GOTRUE = {
-    fetch: (url: string, init: RequestInit = {}) => {
-      const headers = new Headers(init.headers)
-      headers.set('apikey', key)
-      headers.set('Authorization', `Bearer ${key}`)
-      return fetch(url.replace(/^https:\/\/gotrue\//, `${base}/auth/v1/`), { ...init, headers })
-    },
-  }
+  const GOTRUE = localGotrueBinding(base, key)
   return gotrueAdmin({ env: { GOTRUE } } as unknown as Context)
 }
 

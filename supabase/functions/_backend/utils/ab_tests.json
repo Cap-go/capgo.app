@@ -73,5 +73,47 @@
       "A": { "bento_tag": "ab:todo_list_v4_double_intent", "label": "Both V4 checklists" },
       "B": { "bento_tag": "ab:no_todo_list_v4_double_intent", "label": "Current checklist" }
     }
+  },
+  "fast_first_app_onboarding": {
+    "comment": "Exp P1: single-field About You + 30s AI-to-manual fallback to lift first-app creation.",
+    "allocation": "deterministic",
+    "audience": "self_signup",
+    "enroll_new_users_after": "2026-12-07T00:00:00.000Z",
+    "label": "Fast first-app onboarding",
+    "treatment_percentage": 50,
+    "treatment_branch": "A",
+    "control_branch": "B",
+    "branches": {
+      "A": { "bento_tag": "ab:fast_first_app_onboarding", "label": "Fast-track profile and AI escape" },
+      "B": { "bento_tag": "ab:no_fast_first_app_onboarding", "label": "Current profile and AI wait" }
+    }
+  },
+  "getting_started_milestone_lockin": {
+    "comment": "Exp P2: trigger TrialCardPrompt on getting-started right when first bundle upload or milestone completes.",
+    "allocation": "deterministic",
+    "audience": "self_signup",
+    "enroll_new_users_after": "2026-12-07T00:00:00.000Z",
+    "label": "Getting-started milestone card prompt",
+    "treatment_percentage": 50,
+    "treatment_branch": "A",
+    "control_branch": "B",
+    "branches": {
+      "A": { "bento_tag": "ab:getting_started_milestone_lockin", "label": "Prompt on getting-started milestone" },
+      "B": { "bento_tag": "ab:no_getting_started_milestone_lockin", "label": "Dashboard-only card prompt" }
+    }
+  },
+  "plans_annual_payg_clarity": {
+    "comment": "Exp P3: default non-paying orgs on Plans to yearly billing (matching pricing page) + surface Pay-As-You-Go strip.",
+    "allocation": "deterministic",
+    "audience": "self_signup",
+    "enroll_new_users_after": "2026-12-07T00:00:00.000Z",
+    "label": "Plans yearly default and PAYG strip",
+    "treatment_percentage": 50,
+    "treatment_branch": "A",
+    "control_branch": "B",
+    "branches": {
+      "A": { "bento_tag": "ab:plans_annual_payg_clarity", "label": "Yearly default and PAYG strip" },
+      "B": { "bento_tag": "ab:no_plans_annual_payg_clarity", "label": "Monthly default plans" }
+    }
   }
 }

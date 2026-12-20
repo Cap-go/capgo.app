@@ -1,12 +1,12 @@
 import type { Context } from 'hono'
 import type { PgClient, PlanAction } from './pg.ts'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
-import { eq, sql } from 'drizzle-orm'
 import { cloudlog } from './logging.ts'
-import { buildPlanValidationExpression, closeClient, getDrizzleClient, getPgClient, logPgError } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
-import * as schema from './postgres_schema.ts'
+import { getAppByIdWithPlan } from '../plugin_runtime/queries.generated.ts'
+import { getUserIdFromApikey as getUserIdFromApikeyQuery } from './queries.generated.ts'
 
 /**
  * Get user_id from apikey using the existing Postgres function
@@ -23,11 +23,9 @@ export async function getUserIdFromApikey(
       apikeyPrefix: apikey?.substring(0, 15),
     })
 
-    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getDrizzleClient(client).execute<{ get_user_id: string }>(
-      sql`SELECT get_user_id(${apikey})`,
-    ))
+    const result = await withFreshPgRetry(c, 'getUserIdFromApikey', pgClient, client => getUserIdFromApikeyQuery.run(getPgExecutor(client), { apikey }))
 
-    const userId = result.rows[0]?.get_user_id ?? null
+    const userId = result.get_user_id ?? null
 
     cloudlog({
       requestId: c.get('requestId'),
@@ -97,15 +95,11 @@ export async function getAppPlanStatePg(
     throw new Error('getAppPlanStatePg requires at least one plan action')
 
   try {
-    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getDrizzleClient(client)
-      .select({
-        owner_org: schema.apps.owner_org,
-        plan_valid: buildPlanValidationExpression(actions, schema.apps.owner_org),
-      })
-      .from(schema.apps)
-      .where(eq(schema.apps.app_id, appId))
-      .limit(1)
-      .then(data => data[0]))
+    const app = await withFreshPgRetry(c, 'getAppPlanStatePg', pgClient, client => getAppByIdWithPlan.run(getPgExecutor(client), {
+      checkMau: actions.includes('mau'),
+      checkStorage: actions.includes('storage'),
+      appId,
+    }))
     return app ? { kind: 'ok', value: app } : { kind: 'not_found' }
   }
   catch (e: unknown) {

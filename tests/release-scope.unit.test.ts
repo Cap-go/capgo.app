@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import {
@@ -39,7 +42,6 @@ describe('release scope matching', () => {
     ], null],
     ['root package and test inputs', ['package.json', 'bun.lock', 'tsconfig.json', 'vitest.config.ts'], 'capgo'],
     ['unit vitest config', ['vitest.config.unit.ts'], 'capgo'],
-    ['read-replica schema sync scripts', ['scripts/sync-read-replica-schema.ts', 'scripts/check-read-replica-hyperdrive-schema.sh'], 'capgo'],
     ['capgo deploy workflow', ['.github/workflows/build_and_deploy.yml', 'scripts/deploy-scope.ts', 'scripts/deploy-state.ts', 'scripts/deployment-state.ts', 'scripts/resolve-deploy-tag.ts', 'scripts/release-scope.ts', 'scripts/push-release-migrations.sh'], 'capgo'],
     ['inventory queue provisioning', ['scripts/ensure-r2-inventory-queues.ts'], 'capgo'],
     ['console runtime code', ['src/pages/index.vue'], 'capgo'],
@@ -70,7 +72,7 @@ describe('release scope matching', () => {
 
     const run = gitStub({
       'rev-list --reverse release-parent..release-fix': 'release-fix',
-      'show --format= --name-only release-fix': files.join('\n'),
+      'show --format= --name-only --no-renames release-fix': files.join('\n'),
       'log -1 --format=%s release-fix': 'fix(release): scope release tooling to capgo',
       'log -1 --format=%b release-fix': '',
     })
@@ -85,6 +87,69 @@ describe('release scope matching', () => {
         releaseAs: 'patch',
       })
     }
+  })
+
+  it.concurrent.each([
+    'README.md', 'CHANGELOG.md', '.gitignore', 'docs/setup.md', 'Package.resolved',
+    'android/src/test/java/ExampleTest.java', 'ios/Tests/PluginTests.swift', 'src/README.md',
+  ])('skips notifications releases for %s', (path) => {
+    expect(matchesComponent('notifications', [`packages/capacitor-notifications/${path}`])).toBe(false)
+  })
+
+  it.concurrent.each([
+    'package.json', 'tsconfig.json', 'src/definitions.ts', 'Package.swift',
+    'CapgoCapacitorNotifications.podspec', 'ios/Sources/Plugin/Plugin.swift',
+    'android/src/main/AndroidManifest.xml', 'android/src/main/res/values/strings.xml',
+    'android/src/main/java/Plugin.java', 'android/build.gradle', 'android/gradle.properties',
+    'android/consumer-rules.pro',
+  ])('releases notifications for %s even alongside docs', (path) => {
+    expect(matchesComponent('notifications', [
+      'packages/capacitor-notifications/README.md',
+      `packages/capacitor-notifications/${path}`,
+    ])).toBe(true)
+  })
+
+  it.concurrent('releases when a rename removes a shipped notifications source', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'notifications-rename-'))
+    const git = (args: string[]) => execFileSync('git', [
+      '-c', 'user.name=test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+      '-c', 'diff.renames=true', ...args,
+    ], { cwd, encoding: 'utf8' }).trim()
+    const pkg = 'packages/capacitor-notifications'
+    try {
+      git(['init', '-q'])
+      mkdirSync(join(cwd, pkg, 'src'), { recursive: true })
+      writeFileSync(join(cwd, pkg, 'src/index.ts'), 'export const value = 1')
+      git(['add', '-A'])
+      git(['commit', '-qm', 'initial'])
+      git(['mv', `${pkg}/src/index.ts`, `${pkg}/example.ts`])
+      git(['commit', '-qm', 'fix: remove shipped source'])
+      expect(resolveReleaseScope('notifications', 'HEAD^', 'HEAD', git)).toEqual({
+        shouldRelease: true,
+        releaseAs: 'patch',
+      })
+    }
+    finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it.concurrent('keeps a pending notifications patch at patch when a CLI feature edits the plugin README', () => {
+    const run = gitStub({
+      'describe --tags --match notifications-[0-9]* --exclude notifications-*-alpha.* --abbrev=0 head': 'notifications-9.1.0',
+      'rev-list --reverse notifications-9.1.0..head': 'fix\nhead',
+      'show --format= --name-only --no-renames fix': 'packages/capacitor-notifications/src/index.ts',
+      'log -1 --format=%s fix': 'fix: handle notifications',
+      'log -1 --format=%b fix': '',
+      'show --format= --name-only --no-renames head': 'cli/src/index.ts\npackages/capacitor-notifications/README.md',
+      'log -1 --format=%s head': 'feat(cli): support another Capacitor version',
+      'log -1 --format=%b head': '',
+    })
+    expect(resolvePendingReleaseScope('notifications', 'head', run)).toEqual({
+      base: 'notifications-9.1.0',
+      shouldRelease: true,
+      releaseAs: 'patch',
+    })
   })
 
   it.concurrent('keeps the notifications plugin major aligned with Capacitor', () => {
@@ -116,7 +181,7 @@ describe('release scope matching', () => {
     expect(() => parse(workflow)).not.toThrow()
     expect(workflow).toContain('npm install -g npm@^11.15.0')
     expect(workflow).toContain('npm stage publish --tag latest --provenance --access public --ignore-scripts')
-    expect(workflow).toContain('npm stage publish --tag next --provenance --access public --ignore-scripts')
+    expect(workflow).not.toContain('--tag next')
     expect(workflow).toContain('NODE_AUTH_TOKEN: $' + '{{ secrets.NPM_TOKEN }}')
     expect(workflow).toContain('GH_TOKEN: $' + '{{ secrets.NPM_STAGE_DISPATCH_TOKEN }}')
     expect(workflow).toContain('repos/Cap-go/automations/dispatches')
@@ -130,12 +195,12 @@ describe('release scope matching', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 auto-sync-head': 'capgo-12.0.0',
       'rev-list --reverse capgo-12.0.0..auto-sync-head': 'auto-sync-head',
-      'show --format= --name-only auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
+      'show --format= --name-only --no-renames auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
       'log -1 --format=%s auto-sync-head': 'chore(auto-sync): update supabase schema and generated types',
       'log -1 --format=%b auto-sync-head': '',
     })
 
-    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', run)).toEqual({
       base: 'capgo-12.0.0',
       shouldRelease: false,
       releaseAs: 'patch',
@@ -146,15 +211,15 @@ describe('release scope matching', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 auto-sync-head': 'capgo-12.0.0',
       'rev-list --reverse capgo-12.0.0..auto-sync-head': 'feature-head\nauto-sync-head',
-      'show --format= --name-only feature-head': 'src/pages/index.vue',
-      'show --format= --name-only auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
+      'show --format= --name-only --no-renames feature-head': 'src/pages/index.vue',
+      'show --format= --name-only --no-renames auto-sync-head': 'supabase/schemas/prod.sql\nsrc/types/database.types.ts',
       'log -1 --format=%s feature-head': 'feat: pending console change',
       'log -1 --format=%b feature-head': '',
       'log -1 --format=%s auto-sync-head': 'chore(auto-sync): update supabase schema and generated types',
       'log -1 --format=%b auto-sync-head': '',
     })
 
-    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', run)).toEqual({
       base: 'capgo-12.0.0',
       shouldRelease: true,
       releaseAs: 'minor',
@@ -165,13 +230,13 @@ describe('release scope matching', () => {
     const run = gitStub({
       'describe --tags --match capgo-[0-9]* --exclude capgo-*-alpha.* --abbrev=0 head-cli-only': 'capgo-12.0.0',
       'rev-list --reverse capgo-12.0.0..head-cli-only': 'capgo-change\ncli-change',
-      'show --format= --name-only capgo-change': 'src/pages/index.vue',
-      'show --format= --name-only cli-change': 'cli/src/index.ts',
+      'show --format= --name-only --no-renames capgo-change': 'src/pages/index.vue',
+      'show --format= --name-only --no-renames cli-change': 'cli/src/index.ts',
       'log -1 --format=%s capgo-change': 'feat: pending console change',
       'log -1 --format=%b capgo-change': '',
     })
 
-    expect(resolvePendingReleaseScope('capgo', 'head-cli-only', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'head-cli-only', run)).toEqual({
       base: 'capgo-12.0.0',
       shouldRelease: true,
       releaseAs: 'minor',
@@ -185,7 +250,7 @@ describe('release scope matching', () => {
       'rev-list --reverse cli-8.50.2..head': '',
     }, calls)
 
-    expect(resolvePendingReleaseScope('cli', 'head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('cli', 'head', run)).toEqual({
       base: 'cli-8.50.2',
       shouldRelease: false,
       releaseAs: 'patch',
@@ -202,34 +267,12 @@ describe('release scope matching', () => {
     ])
   })
 
-  it.concurrent('uses the latest alpha component tag as the development baseline', () => {
-    const calls: string[][] = []
-    const run = gitStub({
-      'describe --tags --match notifications-*-alpha.* --abbrev=0 head': 'notifications-0.2.0-alpha.3',
-      'rev-list --reverse notifications-0.2.0-alpha.3..head': '',
-    }, calls)
-
-    expect(resolvePendingReleaseScope('notifications', 'head', true, run)).toEqual({
-      base: 'notifications-0.2.0-alpha.3',
-      shouldRelease: false,
-      releaseAs: 'patch',
-    })
-    expect(calls).toContainEqual([
-      'describe',
-      '--tags',
-      '--match',
-      'notifications-*-alpha.*',
-      '--abbrev=0',
-      'head',
-    ])
-  })
-
   it.concurrent('rethrows unexpected git describe failures', () => {
     const run = () => {
       throw new Error('fatal: unable to access network')
     }
 
-    expect(() => resolvePendingReleaseScope('capgo', 'head', false, run)).toThrow(
+    expect(() => resolvePendingReleaseScope('capgo', 'head', run)).toThrow(
       'fatal: unable to access network',
     )
   })
@@ -243,8 +286,8 @@ describe('release scope matching', () => {
 
       const responses: Record<string, string> = {
         'rev-list --reverse divergent-head': 'root\ndivergent-head',
-        'show --format= --name-only root': 'README.md',
-        'show --format= --name-only divergent-head': 'src/main.ts',
+        'show --format= --name-only --no-renames root': 'README.md',
+        'show --format= --name-only --no-renames divergent-head': 'src/main.ts',
         'log -1 --format=%s divergent-head': 'fix: divergent release',
         'log -1 --format=%b divergent-head': '',
       }
@@ -255,7 +298,7 @@ describe('release scope matching', () => {
       throw new Error(`Unexpected git call: ${key}`)
     }
 
-    expect(resolvePendingReleaseScope('capgo', 'divergent-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'divergent-head', run)).toEqual({
       base: null,
       shouldRelease: true,
       releaseAs: 'patch',
@@ -271,8 +314,8 @@ describe('release scope matching', () => {
 
       const responses: Record<string, string> = {
         'rev-list --reverse first-head': 'root\nfirst-head',
-        'show --format= --name-only root': 'README.md',
-        'show --format= --name-only first-head': 'src/main.ts',
+        'show --format= --name-only --no-renames root': 'README.md',
+        'show --format= --name-only --no-renames first-head': 'src/main.ts',
         'log -1 --format=%s first-head': 'fix: first release',
         'log -1 --format=%b first-head': '',
       }
@@ -284,7 +327,7 @@ describe('release scope matching', () => {
       throw new Error(`Unexpected git call: ${key}`)
     }
 
-    expect(resolvePendingReleaseScope('capgo', 'first-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'first-head', run)).toEqual({
       base: null,
       shouldRelease: true,
       releaseAs: 'patch',

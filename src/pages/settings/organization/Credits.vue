@@ -6,18 +6,20 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import ArchiveBoxIcon from '~icons/heroicons/archive-box'
-import BanknotesIcon from '~icons/heroicons/banknotes'
-import ChevronDownIcon from '~icons/heroicons/chevron-down'
-import CommandLineIcon from '~icons/heroicons/command-line'
-import ScaleIcon from '~icons/heroicons/scale'
-import UserGroupIcon from '~icons/heroicons/user-group'
+import BillingModal from '~/components/billing/BillingModal.vue'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
 import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vue'
 import TrialPlanOfferModal from '~/components/billing/TrialPlanOfferModal.vue'
-import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
+import ArchiveBoxIcon from '~/icons/archive.svg?component'
+import ChevronDownIcon from '~/icons/chevron-down.svg?component'
+import PlusIcon from '~/icons/plus.svg?component'
+import ScaleIcon from '~/icons/scale.svg?component'
+import CommandLineIcon from '~/icons/terminal.svg?component'
+import UserGroupIcon from '~/icons/users.svg?component'
 import { getCreditPricingSteps, useConsole } from '~/services/console'
 import { creditPricedMetrics, creditPricingMetricOrder, formatCreditPricingPrice, formatCreditPricingTierLabel } from '~/services/creditPricing'
 import { formatLocalDate } from '~/services/date'
@@ -28,7 +30,6 @@ import { completeCreditTopUp, getCreditAutoTopUp, getCreditQuote, saveCreditAuto
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
-import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
 
 interface UsageCreditLedgerRow {
   id: number
@@ -70,7 +71,6 @@ const { t } = useI18n()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
 const { currentOrganization } = storeToRefs(organizationStore)
-const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization.value))
 const displayStore = useDisplayStore()
 const isMobile = isNativeAppStoreContext()
 
@@ -87,7 +87,8 @@ const loadError = ref<string | null>(null)
 const creditQuote = ref<{ currency: string, unitPrice: number } | null>(null)
 const creditQuoteFailed = ref(false)
 const isStartingCheckout = ref(false)
-const embeddedCheckout = ref<{ clientSecret: string, publishableKey: string, sessionId: string } | null>(null)
+const showBuyCreditsModal = ref(false)
+const embeddedCheckout = ref<{ orgId: string, clientSecret: string, publishableKey: string, sessionId: string } | null>(null)
 const showCardModal = ref(false)
 const showTrialPlanOffer = ref(false)
 const isCompletingTopUp = ref(false)
@@ -170,11 +171,6 @@ const isAutoTopUpMonthlyLimitReached = computed(() => {
 const creditTotal = computed(() => Number(currentOrganization.value?.credit_total ?? 0))
 const creditAvailable = computed(() => Number(currentOrganization.value?.credit_available ?? 0))
 const creditUsed = computed(() => Math.max(creditTotal.value - creditAvailable.value, 0))
-const creditUsagePercent = computed(() => {
-  if (creditTotal.value <= 0)
-    return 0
-  return Math.min(100, Math.round((creditUsed.value / creditTotal.value) * 100))
-})
 const creditNextExpiration = computed(() => {
   const expiresAt = currentOrganization.value?.credit_next_expiration
   return expiresAt ? formatLocalDate(expiresAt) || null : null
@@ -189,31 +185,26 @@ const creditPricingSectionsMeta: Record<CreditPricedMetricType, {
   icon: typeof UserGroupIcon
   titleKey: string
   subtitleKey: string
-  accentClass: string
 }> = {
   mau: {
     icon: UserGroupIcon,
     titleKey: 'credits-pricing-mau-title',
     subtitleKey: 'credits-pricing-mau-subtitle',
-    accentClass: 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300',
   },
   storage: {
     icon: ArchiveBoxIcon,
     titleKey: 'credits-pricing-storage-title',
     subtitleKey: 'credits-pricing-storage-subtitle',
-    accentClass: 'bg-purple-100 text-purple-600 dark:bg-purple-900/40 dark:text-purple-300',
   },
   build_time: {
     icon: ScaleIcon,
     titleKey: 'credits-pricing-build-title',
     subtitleKey: 'credits-pricing-build-subtitle',
-    accentClass: 'bg-sky-100 text-sky-600 dark:bg-sky-900/40 dark:text-sky-300',
   },
   terminal_time: {
     icon: CommandLineIcon,
     titleKey: 'credits-pricing-terminal-title',
     subtitleKey: 'credits-pricing-terminal-subtitle',
-    accentClass: 'bg-teal-100 text-teal-600 dark:bg-teal-900/40 dark:text-teal-300',
   },
 }
 
@@ -232,7 +223,6 @@ const creditPricingSections = computed(() =>
 
     return [{
       icon: meta.icon,
-      accentClass: meta.accentClass,
       title: t(meta.titleKey),
       subtitle: t(meta.subtitleKey),
       tiers,
@@ -443,15 +433,19 @@ function metricsWithData(day: DailyLedgerRow) {
  * the oldest (possibly partial) day is held back so every shown day is complete;
  * the next batch starts below the oldest kept row and fetches that day in full.
  */
-async function fetchLedgerBatch(orgId: string, before?: string) {
+async function fetchLedgerBatch(orgId: string, before?: UsageCreditLedgerRow) {
   let query = capgo
     .from('usage_credit_ledger')
     .select('*')
     .eq('org_id', orgId)
     .order('occurred_at', { ascending: false })
+    .order('id', { ascending: false })
     .limit(LEDGER_BATCH_ROWS + 1)
-  if (before)
-    query = query.lt('occurred_at', before)
+  if (before) {
+    // A single day can span batches with many identical timestamps.
+    const { occurred_at: timestamp, id } = before
+    query = query.or(`occurred_at.lt.${timestamp},and(occurred_at.eq.${timestamp},id.lt.${id})`)
+  }
   const { data, error } = await query
   if (error)
     return { rows: [] as UsageCreditLedgerRow[], hasMore: false, error }
@@ -465,58 +459,61 @@ async function fetchLedgerBatch(orgId: string, before?: string) {
   return { rows: completeDays.length ? completeDays : batch, hasMore: true, error: null }
 }
 
-async function loadTransactions() {
+let creditsScope = 0
+let ledgerGeneration = 0
+
+async function loadTransactions(before?: UsageCreditLedgerRow) {
   const orgId = currentOrganization.value?.gid
-  if (!orgId) {
-    transactions.value = []
-    hasMoreTransactions.value = false
+  if (!orgId || !hasReadBillingAccess.value)
     return
+
+  // A refresh supersedes both the previous list and any pending older page.
+  if (!before) {
+    ledgerGeneration++
+    isLoadingMoreTransactions.value = false
+    loadError.value = null
   }
-
-  isLoadingTransactions.value = true
-  loadError.value = null
-
-  const { rows, hasMore, error } = await fetchLedgerBatch(orgId)
-
-  if (error) {
-    console.error('Failed to load usage credit ledger entries', error)
-    loadError.value = error.message
-    transactions.value = []
-    hasMoreTransactions.value = false
-  }
-  else {
-    transactions.value = rows
+  const generation = ledgerGeneration
+  const isCurrent = () => generation === ledgerGeneration && currentOrganization.value?.gid === orgId
+  const loading = before ? isLoadingMoreTransactions : isLoadingTransactions
+  loading.value = true
+  try {
+    const { rows, hasMore, error } = await fetchLedgerBatch(orgId, before)
+    if (!isCurrent())
+      return
+    if (error) {
+      console.error('Failed to load usage credit ledger entries', error)
+      if (before) {
+        toast.error(error.message)
+        return
+      }
+      loadError.value = error.message
+    }
+    transactions.value = before ? [...transactions.value, ...rows] : rows
     hasMoreTransactions.value = hasMore
-    currentPage.value = 1
+    currentPage.value = before ? Math.min(totalPages.value, currentPage.value + 1) : 1
   }
-
-  isLoadingTransactions.value = false
-}
-
-async function loadMoreTransactions() {
-  const orgId = currentOrganization.value?.gid
-  const oldest = transactions.value[transactions.value.length - 1]?.occurred_at
-  if (!orgId || !oldest || isLoadingMoreTransactions.value)
-    return
-  isLoadingMoreTransactions.value = true
-  const { rows, hasMore, error } = await fetchLedgerBatch(orgId, oldest)
-  isLoadingMoreTransactions.value = false
-  if (error) {
-    console.error('Failed to load older usage credit ledger entries', error)
-    toast.error(error.message)
-    return
+  finally {
+    if (isCurrent())
+      loading.value = false
   }
-  transactions.value = [...transactions.value, ...rows]
-  hasMoreTransactions.value = hasMore
 }
 
 async function goToNextLedgerPage() {
-  if (currentPage.value >= totalPages.value && hasMoreTransactions.value)
-    await loadMoreTransactions()
-  currentPage.value = Math.min(totalPages.value, currentPage.value + 1)
+  if (isLoadingTransactions.value || isLoadingMoreTransactions.value)
+    return
+  if (currentPage.value < totalPages.value) {
+    currentPage.value++
+    return
+  }
+  const oldest = transactions.value.at(-1)
+  if (hasMoreTransactions.value && oldest)
+    await loadTransactions(oldest)
 }
 
+let quoteRequest = 0
 async function loadCreditQuote() {
+  const request = ++quoteRequest
   const orgId = currentOrganization.value?.gid
   creditQuote.value = null
   creditQuoteFailed.value = false
@@ -524,17 +521,21 @@ async function loadCreditQuote() {
     return
   try {
     const quote = await getCreditQuote(orgId)
-    if (currentOrganization.value?.gid === orgId)
+    if (request === quoteRequest && currentOrganization.value?.gid === orgId)
       creditQuote.value = quote
   }
   catch {
-    if (currentOrganization.value?.gid === orgId)
+    if (request === quoteRequest && currentOrganization.value?.gid === orgId)
       creditQuoteFailed.value = true
   }
 }
 
 async function loadPricingSteps() {
-  pricingSteps.value = await getCreditPricingSteps(currentOrganization.value?.gid)
+  const scope = creditsScope
+  const orgId = currentOrganization.value?.gid
+  const steps = await getCreditPricingSteps(orgId)
+  if (scope === creditsScope && currentOrganization.value?.gid === orgId)
+    pricingSteps.value = steps
 }
 
 function applyAutoTopUpSettings(settings: { enabled?: boolean | null, threshold?: number | null, hasPaymentMethod?: boolean | null, monthlyLimit?: number | null, monthlyTotal?: number | null }) {
@@ -698,7 +699,8 @@ async function openCardForm() {
   const orgId = currentOrganization.value?.gid
   if (!orgId)
     return
-  if (!(await ensureUpdateBillingAccess()))
+  const scope = creditsScope
+  if (!(await ensureUpdateBillingAccess(orgId)) || scope !== creditsScope || currentOrganization.value?.gid !== orgId)
     return
   showCardModal.value = true
 }
@@ -714,23 +716,17 @@ async function onCardSaved() {
 async function onCreditCheckoutComplete() {
   const session = embeddedCheckout.value
   embeddedCheckout.value = null
-  if (!session)
+  if (!session || session.orgId !== currentOrganization.value?.gid)
     return
   await router.replace({ query: { ...route.query, creditCheckout: 'success', session_id: session.sessionId } })
-  await handleCreditCheckoutReturn()
+  await handleCreditCheckoutReturn(session.orgId)
 }
 
 // Page view requires org.read_billing; buy/checkout still requires org.update_billing.
-async function ensureReadBillingAccess(expectedOrgId?: string) {
-  const orgId = expectedOrgId ?? currentOrganization.value?.gid
-  // Hide previous org data immediately while the async permission check runs.
-  hasReadBillingAccess.value = false
-  if (!orgId)
-    return false
-
+async function ensureReadBillingAccess(orgId: string, scope: number) {
   const allowed = await checkPermissions('org.read_billing', { orgId })
-  // Ignore stale results if the user switched orgs mid-check.
-  if (currentOrganization.value?.gid !== orgId)
+  // Ignore stale results even after switching away and back.
+  if (scope !== creditsScope || currentOrganization.value?.gid !== orgId)
     return false
 
   if (allowed) {
@@ -760,10 +756,12 @@ function onEscapeDismiss(event: KeyboardEvent) {
   dismissUpdateBillingModal()
 }
 
-async function ensureUpdateBillingAccess() {
-  const orgId = currentOrganization.value?.gid
+async function ensureUpdateBillingAccess(orgId = currentOrganization.value?.gid) {
+  const scope = creditsScope
   if (orgId && await checkPermissions('org.update_billing', { orgId }))
     return true
+  if (scope !== creditsScope || orgId !== currentOrganization.value?.gid)
+    return false
   updateBillingFocusEl = document.activeElement instanceof HTMLElement
     ? document.activeElement
     : null
@@ -780,33 +778,43 @@ async function handleBuyCredits() {
     toast.error(t('credits-top-up-quantity-invalid'))
     return
   }
+  const orgId = currentOrganization.value?.gid
+  const scope = creditsScope
+  const isCurrent = () => scope === creditsScope && currentOrganization.value?.gid === orgId
   isStartingCheckout.value = true
   try {
-    if (!(await ensureUpdateBillingAccess()))
-      return
-    const orgId = currentOrganization.value?.gid
-    if (!orgId)
+    if (!orgId || !(await ensureUpdateBillingAccess(orgId)) || !isCurrent())
       return
     const session = await startCreditTopUp(orgId, quantity)
+    if (!isCurrent())
+      return
+    showBuyCreditsModal.value = false
     if (session.kind === 'embedded')
-      embeddedCheckout.value = session
+      embeddedCheckout.value = { ...session, orgId }
     else if (session.kind === 'hosted')
       globalThis.location.href = session.url
   }
   catch (error) {
+    if (!isCurrent())
+      return
     console.error('Failed to initiate credit checkout', error)
     toast.error(t('billing-checkout-error'))
   }
   finally {
-    isStartingCheckout.value = false
+    if (isCurrent())
+      isStartingCheckout.value = false
   }
+}
+
+function refreshCreditsPage() {
+  void Promise.allSettled([loadTransactions(), loadAutoTopUpSettings(), loadCreditQuote()])
 }
 
 function handleCreditPricingToggle(event: Event) {
   isCreditPricingOpen.value = (event.currentTarget as HTMLDetailsElement).open
 }
 
-async function handleCreditCheckoutReturn() {
+async function handleCreditCheckoutReturn(orgId: string) {
   if (isCompletingTopUp.value)
     return
   const checkoutStatusRaw = route.query.creditCheckout
@@ -815,8 +823,8 @@ async function handleCreditCheckoutReturn() {
     return
   }
 
-  const newQuery = { ...route.query }
   if (checkoutStatus !== 'success') {
+    const newQuery = { ...route.query }
     delete newQuery.creditCheckout
     delete newQuery.session_id
     await router.replace({ query: newQuery })
@@ -828,26 +836,26 @@ async function handleCreditCheckoutReturn() {
   const sessionId = typeof sessionIdParam === 'string'
     ? (sessionIdParam.match(/^cs_[\w-]+/)?.[0] ?? null)
     : null
-  if (!currentOrganization.value?.gid)
-    return
-
-  // Lock before any await so mount + org-switch cannot double-complete the same session.
+  // Keep the permission check and checkout on the same organization across switches.
+  const scope = creditsScope
+  const isCurrent = () => scope === creditsScope && currentOrganization.value?.gid === orgId
   isCompletingTopUp.value = true
   try {
-    // Completing a Stripe top-up is a billing mutation; require update access.
-    if (!(await ensureUpdateBillingAccess())) {
-      delete newQuery.creditCheckout
-      delete newQuery.session_id
-      await router.replace({ query: newQuery })
+    if (!(await ensureUpdateBillingAccess(orgId)))
       return
-    }
 
-    await completeCreditTopUp(currentOrganization.value.gid, sessionId)
-    toast.success(t('credits-top-up-success'))
-    const orgId = currentOrganization.value?.gid
+    try {
+      await completeCreditTopUp(orgId, sessionId)
+    }
+    catch (error) {
+      if (isCurrent())
+        toast.error('Cannot finalize credit checkout')
+      throw error
+    }
+    if (isCurrent())
+      toast.success(t('credits-top-up-success'))
+    // The store preserves the current selection even if it changed during checkout.
     await organizationStore.fetchOrganizations()
-    if (orgId)
-      organizationStore.setCurrentOrganization(orgId)
     // Do not load the ledger here: callers with org.update_billing but without
     // org.read_billing must still finalize checkout, then the read gate loads
     // transactions only when allowed.
@@ -856,10 +864,17 @@ async function handleCreditCheckoutReturn() {
     console.error('Failed to finalize credit top-up', error)
   }
   finally {
-    isCompletingTopUp.value = false
-    delete newQuery.creditCheckout
-    delete newQuery.session_id
-    await router.replace({ query: newQuery })
+    try {
+      if (route.query.session_id === sessionIdRaw && route.query.creditCheckout === checkoutStatusRaw) {
+        const query = { ...route.query }
+        delete query.creditCheckout
+        delete query.session_id
+        await router.replace({ query })
+      }
+    }
+    finally {
+      isCompletingTopUp.value = false
+    }
   }
 }
 
@@ -883,13 +898,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onEscapeDismiss)
   window.addEventListener('focus', onWindowFocus)
   displayStore.NavTitle = t('credits')
-  await organizationStore.awaitInitialLoad()
-  // Finalize Stripe return before the read gate so update-billing holders can
-  // complete a top-up even when they temporarily lack org.read_billing.
-  await handleCreditCheckoutReturn()
-  if (!(await ensureReadBillingAccess()))
-    return
-  await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])
+  watch(() => currentOrganization.value?.gid, loadCredits, { immediate: true })
 })
 
 onUnmounted(() => {
@@ -897,378 +906,144 @@ onUnmounted(() => {
   window.removeEventListener('focus', onWindowFocus)
 })
 
-watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined, oldOrgId: string | undefined) => {
-  if (isMobile)
+async function loadCredits(newOrgId?: string) {
+  const scope = ++creditsScope
+  quoteRequest++
+  creditQuote.value = null
+  creditQuoteFailed.value = false
+  // Checkout sessions and open forms belong only to the selection that opened them.
+  embeddedCheckout.value = null
+  isStartingCheckout.value = false
+  showBuyCreditsModal.value = false
+  topUpQuantityInput.value = String(DEFAULT_TOP_UP_QUANTITY)
+  showCardModal.value = false
+  showTrialPlanOffer.value = false
+  showAdminModal.value = false
+  updateBillingFocusEl = null
+  ledgerGeneration++
+  hasReadBillingAccess.value = false
+  transactions.value = []
+  pricingSteps.value = []
+  currentPage.value = 1
+  hasMoreTransactions.value = false
+  isLoadingTransactions.value = false
+  isLoadingMoreTransactions.value = false
+  loadError.value = null
+  if (!newOrgId)
     return
-
-  if (!newOrgId || newOrgId === oldOrgId)
+  // Finalize Stripe return before the read gate so update-billing holders can
+  // complete a top-up even when they temporarily lack org.read_billing.
+  await handleCreditCheckoutReturn(newOrgId)
+  if (scope !== creditsScope || currentOrganization.value?.gid !== newOrgId)
     return
-  await handleCreditCheckoutReturn()
-  if (!(await ensureReadBillingAccess(newOrgId)))
+  if (!(await ensureReadBillingAccess(newOrgId, scope)) || scope !== creditsScope)
     return
   await Promise.allSettled([loadTransactions(), loadPricingSteps(), loadAutoTopUpSettings(), loadCreditQuote()])
-})
+}
 </script>
 
 <template>
-  <div class="relative space-y-8 px-4 pt-6 pb-6 mx-auto max-w-7xl lg:px-8 sm:px-6">
+  <div class="relative space-y-5 px-4 pt-4 pb-8 sm:px-0 md:pt-0">
+    <PageHeader
+      :title="t('credits')"
+      :help="t('credits-pricing-description')"
+      docs-url="https://capgo.app/docs/webapp/payment/"
+    />
+
     <div
       v-if="hasReadBillingAccess"
-      class="space-y-8"
+      class="space-y-5"
       :inert="showAdminModal && adminModalPermission === 'org.update_billing'"
       :class="{ 'blur-sm pointer-events-none select-none': showAdminModal && adminModalPermission === 'org.update_billing' }"
     >
-      <div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <div class="flex h-full flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-slate-800/60">
-          <div class="flex items-start justify-between gap-4">
-            <div>
-              <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                <ScaleIcon class="h-4 w-4" />
-                {{ t('credits-balance') }}
-              </div>
-              <div class="mt-2 text-2xl font-semibold text-gray-900 dark:text-white">
-                {{ formatCredits(creditAvailable) }} <span class="font-medium text-gray-900 dark:text-white">/ {{ formatCredits(creditTotal) }}</span>
-              </div>
-              <p class="text-sm text-gray-500 dark:text-gray-400">
-                {{ t('credits-available') }}
-              </p>
-            </div>
-            <div v-if="creditNextExpiration" class="text-right">
-              <div class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                {{ t('credits-next-expiration') }}
-              </div>
-              <div class="mt-1 text-sm font-medium text-gray-900 dark:text-white">
-                {{ creditNextExpiration }}
-              </div>
-            </div>
+      <!-- Compact Balance Strip -->
+      <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-white/10 dark:bg-slate-800/60">
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+          <div class="flex items-baseline gap-2">
+            <span class="text-slate-500 dark:text-slate-400">{{ t('credits-balance') }}</span>
+            <span class="font-semibold tabular-nums text-slate-900 dark:text-white">
+              {{ formatCredits(creditAvailable) }}
+              <span class="font-normal text-slate-500 dark:text-slate-400">/ {{ formatCredits(creditTotal) }}</span>
+            </span>
+            <span v-if="hasCreditSummary && creditQuote" class="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+              ({{ formatCurrency(creditsAvailableValue) }})
+            </span>
+            <span v-else-if="!hasCreditSummary" class="text-xs text-slate-500 dark:text-slate-400">
+              · {{ t('no-credits-available') }}
+            </span>
           </div>
-          <div class="mt-6">
-            <div class="mb-2 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-              <span>{{ t('credits-used-in-period') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">{{ formatCredits(creditUsed) }}</span>
-            </div>
-            <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
-              <div
-                class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-600 transition-[width] duration-300 ease-out"
-                :style="{ width: `${creditUsagePercent}%` }"
-              />
-            </div>
-            <p v-if="!hasCreditSummary" class="mt-4 text-sm text-gray-500 dark:text-gray-400">
-              {{ t('no-credits-available') }}
-            </p>
+
+          <div class="flex items-baseline gap-2">
+            <span class="text-slate-500 dark:text-slate-400">{{ t('credits-used-in-period') }}</span>
+            <span class="font-semibold tabular-nums text-slate-900 dark:text-white">{{ formatCredits(creditUsed) }}</span>
+            <span v-if="creditQuote" class="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+              ({{ formatCurrency(creditUsedValue) }})
+            </span>
+          </div>
+
+          <div v-if="creditNextExpiration" class="flex items-baseline gap-2">
+            <span class="text-slate-500 dark:text-slate-400">{{ t('credits-next-expiration') }}</span>
+            <span class="font-medium tabular-nums text-slate-900 dark:text-white">{{ creditNextExpiration }}</span>
           </div>
         </div>
 
-        <div class="flex h-full flex-col justify-between rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-slate-800/60">
-          <div>
-            <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-              <BanknotesIcon class="h-4 w-4" />
-              {{ t('credits-used-dollars') }}
-            </div>
-            <div class="mt-3 text-3xl font-semibold text-gray-900 dark:text-white">
-              {{ formatCurrency(creditUsedValue) }}
-            </div>
-            <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
-              {{ t('credits-used-dollars-description') }}
-            </p>
-          </div>
-          <div class="mt-6">
-            <div class="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-              <span>{{ t('credits-available') }}</span>
-              <span class="font-medium text-gray-900 dark:text-white">
-                {{ formatCurrency(creditsAvailableValue) }}
-              </span>
-            </div>
-          </div>
+        <div class="text-xs text-slate-500 dark:text-slate-400">
+          <span v-if="creditQuoteFailed" role="alert" class="text-red-600 dark:text-red-400">
+            {{ t('credits-currency-error') }}
+            <button type="button" class="underline" @click="loadCreditQuote">
+              {{ t('retry') }}
+            </button>
+          </span>
+          <span v-else-if="creditQuote" class="tabular-nums">
+            {{ t('credits-billing-currency', { currency: creditQuote.currency.toUpperCase(), price: formatCurrency(1) }) }}
+          </span>
         </div>
       </div>
 
-      <div class="rounded-3xl border border-blue-500 p-6 text-white shadow-lg">
-        <div class="flex flex-col items-start justify-between gap-6 sm:flex-col sm:items-start">
-          <div class="max-w-xl">
-            <h3 class="text-2xl font-semibold text-gray-900 dark:text-white">
-              {{ t('credits-cta-title') }}
-            </h3>
-            <p class="mt-2 max-w-xl text-sm opacity-90 font-medium text-gray-900 dark:text-white">
-              {{ t('credits-cta-description') }}
-            </p>
-            <CreditsOnlyTip v-if="!isCreditsOnly" class="mt-4" />
-          </div>
-          <form class="flex w-full flex-col p-3 sm:flex-row sm:items-center sm:justify-between" @submit.prevent="handleBuyCredits">
-            <div class="flex w-full flex-col gap-3 sm:max-w-md">
-              <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
-                <div class="relative w-full sm:flex-1">
-                  <FormField
-                    v-model="topUpQuantityInput"
-                    type="number"
-                    name="creditsTopUpQuantity"
-                    data-test="credits-top-up-quantity"
-                    inputmode="numeric"
-                    min="1"
-                    step="1"
-                    :placeholder="`${DEFAULT_TOP_UP_QUANTITY}`"
-                    :label="t('credits-top-up-quantity-label')"
-                    :errors="topUpQuantityErrors"
-                    validation-visibility="live"
-                    outer-class="w-full !mb-0"
-                    label-class="text-xs font-semibold uppercase tracking-wide"
-                    message-class="text-xs text-rose-200 mt-1"
-                  >
-                    <template #suffix>
-                      {{ t('credits-unit') }}
-                    </template>
-                  </FormField>
-                </div>
-                <div class="grid grid-cols-3 gap-2 sm:flex sm:shrink-0 sm:items-end">
-                  <button
-                    v-for="amount in QUICK_TOP_UP_OPTIONS"
-                    :key="amount"
-                    type="button"
-                    class="d-btn d-btn-sm h-11 min-w-0 sm:min-w-[4.25rem]"
-                    :class="topUpQuantity === amount
-                      ? 'border border-blue-600 bg-blue-600 text-white hover:border-blue-700 hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-500 dark:hover:border-blue-400 dark:hover:bg-blue-500/90'
-                      : 'border border-blue-200 bg-white text-blue-700 hover:border-blue-400 hover:bg-blue-50 dark:border-blue-500/60 dark:bg-gray-900 dark:text-blue-200 dark:hover:border-blue-400 dark:hover:bg-blue-900/40'"
-                    @click="selectTopUpQuantity(amount)"
-                  >
-                    {{ formatCurrency(amount) }}
-                  </button>
-                </div>
-              </div>
-              <button
-                type="submit"
-                data-test="credits-top-up-submit"
-                :disabled="isProcessingCheckout || !isTopUpQuantityValid || !creditQuote"
-                :class="{ 'opacity-75 pointer-events-none': isProcessingCheckout || !isTopUpQuantityValid || !creditQuote }"
-                class="inline-flex w-full justify-center items-center py-2 px-3 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white text-sm font-semibold rounded-lg transition-[box-shadow,translate] duration-200 ease-out shadow-md hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60 disabled:cursor-not-allowed sm:w-auto"
-              >
-                <Spinner v-if="isProcessingCheckout" size="w-4 h-4" class="mr-2" color="white" />
-                <span>{{ t('buy-credits') }}</span>
-              </button>
-              <div class="text-xs opacity-90 space-y-1 font-medium text-gray-900 dark:text-white">
-                <p v-if="creditQuoteFailed" role="alert">
-                  {{ t('credits-currency-error') }} <button type="button" class="underline" @click="loadCreditQuote">
-                    {{ t('retry') }}
-                  </button>
-                </p>
-                <p>
-                  {{ t('credits-top-up-quantity-help') }}
-                  <span v-if="creditQuote">{{ t('credits-billing-currency', { currency: creditQuote.currency.toUpperCase(), price: formatCurrency(1) }) }}</span>
-                </p>
-                <p v-if="creditQuote" class="font-medium">
-                  {{ t('credits-top-up-total-estimate', { amount: formatCurrency(topUpQuantityValue) }) }}
-                </p>
-              </div>
-            </div>
-          </form>
-        </div>
-      </div>
-
-      <div class="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm dark:border-white/10 dark:bg-slate-800/60" data-test="credits-auto-top-up">
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div class="max-w-xl">
-            <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
-              {{ t('credits-auto-top-up-title') }}
-            </h3>
-            <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">
-              {{ t('credits-auto-top-up-description') }}
-            </p>
-          </div>
-          <div class="flex items-center gap-3">
-            <label for="credits-auto-top-up-enabled" class="text-sm font-medium text-gray-900 dark:text-white">
-              {{ t('credits-auto-top-up-label') }}
-            </label>
-            <input
-              id="credits-auto-top-up-enabled"
-              type="checkbox"
-              class="d-toggle"
-              :checked="autoTopUpEnabled"
-              :disabled="isAutoTopUpToggleDisabled"
-              :aria-label="t('credits-auto-top-up-label')"
-              @change="onAutoTopUpToggle"
-            >
-          </div>
-        </div>
-        <div
-          v-if="autoTopUpLoadFailed"
-          class="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-200"
-          data-test="credits-auto-top-up-load-error"
-        >
-          <p>{{ t('credits-auto-top-up-load-error') }}</p>
-          <button
-            type="button"
-            class="d-btn d-btn-sm d-btn-outline mt-3"
-            :disabled="isLoadingAutoTopUp"
-            @click="loadAutoTopUpSettings"
-          >
-            {{ t('retry') }}
-          </button>
-        </div>
-        <div class="mt-6 max-w-md">
-          <FormField
-            id="credits-auto-top-up-threshold"
-            v-model="autoTopUpThresholdInput"
-            type="number"
-            name="creditsAutoTopUpThreshold"
-            data-test="credits-auto-top-up-threshold"
-            inputmode="numeric"
-            min="10"
-            step="1"
-            :label="t('credits-auto-top-up-threshold-label')"
-            :errors="autoTopUpThresholdErrors"
-            validation-visibility="live"
-            outer-class="w-full !mb-0"
-            :disabled="isAutoTopUpControlsDisabled"
-            @blur="onAutoTopUpFieldBlur"
-          >
-            <template #suffix>
-              {{ t('credits-unit') }}
-            </template>
-          </FormField>
-          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('credits-auto-top-up-min') }}
-          </p>
-          <FormField
-            id="credits-auto-top-up-monthly-limit"
-            v-model="autoTopUpMonthlyLimitInput"
-            type="number"
-            name="creditsAutoTopUpMonthlyLimit"
-            data-test="credits-auto-top-up-monthly-limit"
-            inputmode="numeric"
-            min="0"
-            step="1"
-            :label="t('credits-auto-top-up-monthly-limit-label')"
-            :errors="autoTopUpMonthlyLimitErrors"
-            validation-visibility="live"
-            outer-class="w-full !mb-0 mt-4"
-            :disabled="isAutoTopUpControlsDisabled"
-            @blur="onAutoTopUpFieldBlur"
-          >
-            <template #suffix>
-              {{ t('credits-unit') }}
-            </template>
-          </FormField>
-          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('credits-auto-top-up-monthly-limit-help') }}
-          </p>
-          <p
-            v-if="!isLoadingAutoTopUp && confirmedAutoTopUpMonthlyLimit > 0 && autoTopUpMonthlyTotal !== null"
-            class="mt-1 text-xs text-gray-500 dark:text-gray-400"
-            data-test="credits-auto-top-up-monthly-usage"
-          >
-            {{ t('credits-auto-top-up-monthly-usage', { used: formatCurrency(autoTopUpMonthlyTotal ?? 0), limit: formatCurrency(confirmedAutoTopUpMonthlyLimit) }) }}
-          </p>
-          <p
-            v-if="!isLoadingAutoTopUp && !autoTopUpLoadFailed && confirmedAutoTopUpMonthlyLimit > 0 && autoTopUpMonthlyTotal === null"
-            class="mt-1 text-xs text-gray-500 dark:text-gray-400"
-            data-test="credits-auto-top-up-monthly-usage-unavailable"
-          >
-            {{ t('credits-auto-top-up-monthly-usage-unavailable') }}
-          </p>
-          <p
-            v-if="isAutoTopUpMonthlyLimitReached"
-            class="mt-2 text-xs font-medium text-amber-700 dark:text-amber-300"
-            data-test="credits-auto-top-up-monthly-limit-reached"
-          >
-            {{ t('credits-auto-top-up-monthly-limit-reached') }}
-          </p>
-          <button
-            v-if="!autoTopUpHasCard"
-            type="button"
-            class="d-btn d-btn-sm d-btn-outline mt-4"
-            @click="openCardForm"
-          >
-            {{ t('credits-auto-top-up-add-card') }}
-          </button>
-        </div>
-      </div>
-
-      <details id="credit-pricing" class="group rounded-3xl border border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60" :open="isCreditPricingOpen" @toggle="handleCreditPricingToggle">
-        <summary class="flex w-full cursor-pointer items-center justify-between gap-4 p-6 text-left [&::-webkit-details-marker]:hidden">
-          <div>
-            <h2 class="text-2xl font-semibold text-gray-900 dark:text-white">
-              {{ t('credits-pricing-title') }}
-            </h2>
-            <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">
-              {{ t('credits-pricing-description') }}
-            </p>
-          </div>
-          <div class="flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 text-blue-700 transition-transform duration-200 dark:bg-blue-900/40 dark:text-blue-200">
-            <ChevronDownIcon class="h-5 w-5 transition-transform duration-200 group-open:rotate-180" />
-          </div>
-        </summary>
-        <div class="space-y-8 border-t border-gray-200 p-6 lg:p-8 dark:border-gray-700">
-          <div class="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
-            <div
-              v-for="section in creditPricingSections"
-              :key="section.title"
-              class="flex h-full flex-col rounded-2xl border border-gray-200 bg-gray-50 p-6 shadow-sm dark:border-white/10 dark:bg-white/[0.03]"
-            >
-              <div class="flex items-start gap-3">
-                <div class="flex h-10 w-20 items-center justify-center rounded-full" :class="section.accentClass">
-                  <component :is="section.icon" class="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
-                    {{ section.title }}
-                  </h3>
-                  <p class="text-sm text-gray-500 dark:text-gray-400">
-                    {{ section.subtitle }}
-                  </p>
-                </div>
-              </div>
-              <dl class="mt-6 flex-1 space-y-3">
-                <div
-                  v-for="tier in section.tiers"
-                  :key="tier.label"
-                  class="flex items-baseline justify-between gap-3 rounded-lg bg-white px-4 py-3 text-sm text-gray-600 shadow-sm dark:bg-gray-900/60 dark:text-gray-300"
-                >
-                  <dt class="font-medium text-gray-700 dark:text-gray-200">
-                    {{ tier.label }}
-                  </dt>
-                  <dd class="shrink-0 text-right font-semibold text-gray-900 dark:text-white">
-                    {{ tier.price }}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          </div>
-          <div class="space-y-2 text-center text-xs text-gray-500 dark:text-gray-400">
-            <p>
-              {{ t('credits-pricing-mau-unit-note') }}
-            </p>
-            <p>
-              {{ creditPricingFootnote }}
-            </p>
-            <p>
-              {{ creditPricingDisclaimer }}
-            </p>
-          </div>
-        </div>
-      </details>
-      <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60">
-        <div class="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-700">
-          <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+      <!-- Transactions Table (primary content) -->
+      <div
+        data-test="credits-table"
+        class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-white/10">
+          <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
             {{ t('credits-transactions') }}
           </h2>
+          <div class="flex items-center gap-2">
+            <RefreshButton
+              size="sm"
+              :loading="isLoadingTransactions"
+              @click="refreshCreditsPage"
+            />
+            <button
+              type="button"
+              data-test="credits-add-button"
+              class="d-btn d-btn-primary d-btn-sm h-9 [--size:2.25rem]"
+              @click="showBuyCreditsModal = true"
+            >
+              <PlusIcon class="h-4 w-4" aria-hidden="true" />
+              <span>{{ t('buy-credits') }}</span>
+            </button>
+          </div>
         </div>
         <div>
-          <div v-if="loadError" class="rounded-lg border border-red-200 bg-red-50 p-4 m-8 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-200">
+          <div v-if="loadError" class="m-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-200">
             {{ t('credits-load-error') }}
           </div>
           <div v-else-if="isLoadingTransactions" class="flex items-center justify-center py-12">
-            <Spinner size="w-6 h-6" class="text-blue-500" />
+            <Spinner size="w-6 h-6" class="text-azure-500" />
           </div>
-          <div v-else-if="transactions.length === 0" class="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+          <div v-else-if="transactions.length === 0" class="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
             {{ t('credits-empty-state') }}
           </div>
-          <div v-else class="-mx-4 overflow-x-auto sm:mx-0">
+          <div v-else class="overflow-x-auto">
             <table class="min-w-full text-sm">
-              <thead class="text-[11px] font-semibold tracking-wider uppercase border-y border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
+              <thead class="text-[11px] font-semibold tracking-wider uppercase border-b border-slate-200 text-slate-500 bg-slate-50 dark:border-white/10 dark:text-slate-400 dark:bg-white/[0.03]">
                 <tr>
-                  <th scope="col" class="px-4 py-3">
+                  <th scope="col" class="px-4 py-3 text-left">
                     {{ t('credit-transaction-occurred-at') }}
                   </th>
-                  <th scope="col" class="px-4 py-3">
+                  <th scope="col" class="px-4 py-3 text-left">
                     {{ t('credit-transaction-description') }}
                   </th>
                   <th scope="col" class="px-4 py-3 text-right">
@@ -1278,94 +1053,82 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
               </thead>
               <tbody class="divide-y divide-slate-100 dark:divide-white/5">
                 <template v-for="day in paginatedDailyTransactions" :key="day.dateKey">
-                  <tr class="bg-slate-50 text-slate-900 dark:bg-white/[0.02] dark:text-white">
-                    <td class="px-4 py-3 font-semibold">
+                  <tr class="bg-slate-50/80 text-slate-900 dark:bg-white/[0.02] dark:text-white">
+                    <td class="px-4 py-3 font-semibold whitespace-nowrap">
                       {{ day.dateLabel }}
                     </td>
-                    <td class="px-4 py-3 text-xs text-gray-700 dark:text-gray-200">
-                      {{ t('credits-daily-transaction-count', { count: day.transactionCount }) }} • {{ summarizeTypes(day.typeCounts) }}
+                    <td class="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
+                      {{ t('credits-daily-transaction-count', { count: day.transactionCount }) }} · {{ summarizeTypes(day.typeCounts) }}
                     </td>
-                    <td class="px-4 py-3 text-right font-semibold text-gray-900 dark:text-white">
-                      <div class="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                        {{ t('credits-daily-balance-label') }}
-                      </div>
-                      <div>
-                        {{ day.latestBalance !== null ? formatCredits(day.latestBalance) : '—' }}
-                      </div>
+                    <td class="px-4 py-3 text-right font-semibold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
+                      <span class="mr-1.5 text-xs font-normal text-slate-500 dark:text-slate-400">{{ t('credits-daily-balance-label') }}</span>
+                      <span>{{ day.latestBalance !== null ? formatCredits(day.latestBalance) : '—' }}</span>
                     </td>
                   </tr>
                   <tr
                     v-if="day.grantsCount > 0"
                     :key="`${day.dateKey}-grants`"
-                    class="transition hover:bg-gray-50 dark:hover:bg-gray-700/60"
+                    class="transition-colors hover:bg-slate-50 dark:hover:bg-white/[0.02]"
                   >
-                    <td class="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-200">
+                    <td class="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                       {{ day.dateLabel }}
                     </td>
-                    <td class="px-4 py-3 text-gray-700 dark:text-gray-200">
-                      <div class="font-semibold text-gray-900 dark:text-white">
-                        {{ t('credits-daily-grants-purchases') }}
-                      </div>
+                    <td class="px-4 py-3 font-medium text-slate-900 dark:text-white">
+                      {{ t('credits-daily-grants-purchases') }}
                     </td>
-                    <td
-                      class="whitespace-nowrap px-4 py-3 text-right font-semibold text-emerald-600 dark:text-emerald-400"
-                    >
+                    <td class="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                       +{{ formatCredits(day.grantsTotal) }}
                     </td>
                   </tr>
                   <tr
                     v-for="(entry) in metricsWithData(day)"
                     :key="`${day.dateKey}-${entry.metric}`"
-                    class="transition hover:bg-gray-50 dark:hover:bg-gray-700/60"
+                    class="transition-colors hover:bg-slate-50 dark:hover:bg-white/[0.02]"
                   >
-                    <td class="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-200">
+                    <td class="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                       {{ day.dateLabel }}
                     </td>
-                    <td class="px-4 py-3 text-gray-700 dark:text-gray-200">
-                      <div class="font-semibold text-gray-900 dark:text-white">
+                    <td class="px-4 py-3 text-slate-700 dark:text-slate-200">
+                      <div class="font-medium text-slate-900 dark:text-white">
                         {{ t('credits-daily-deduction-title', { metric: metricLabel(entry.metric) }) }}
                       </div>
-                      <div class="text-xs text-gray-500 dark:text-gray-400">
+                      <div class="text-xs text-slate-500 dark:text-slate-400">
                         {{ t('credits-daily-deduction-count', { count: entry.data?.count ?? 0 }) }}
-                        <span v-if="entry.data?.total && pricingSteps.length > 0" class="ml-2 inline-flex items-center rounded-full bg-orange-100 px-2 py-0.5 text-xs font-medium text-orange-700 dark:bg-orange-900/40 dark:text-orange-300">
+                        <span v-if="entry.data?.total && pricingSteps.length > 0" class="ml-2 inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-300">
                           ~{{ formatMetricAmount(entry.metric, computeUsageFromCredits(entry.metric, entry.data.total)) }}
                         </span>
                       </div>
                     </td>
-                    <td
-                      class="whitespace-nowrap px-4 py-3 text-right font-semibold text-rose-500 dark:text-rose-400"
-                    >
+                    <td class="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums text-rose-600 dark:text-rose-400">
                       -{{ formatCredits(Math.abs(entry.data?.total ?? 0)) }}
                     </td>
                   </tr>
                   <tr
                     v-if="day.grantsCount === 0 && metricsWithData(day).length === 0"
                     :key="`${day.dateKey}-empty`"
-                    class="transition hover:bg-gray-50 dark:hover:bg-gray-700/60"
+                    class="transition-colors hover:bg-slate-50 dark:hover:bg-white/[0.02]"
                   >
-                    <td class="whitespace-nowrap px-4 py-3 text-gray-700 dark:text-gray-200">
+                    <td class="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                       {{ day.dateLabel }}
                     </td>
-                    <td class="px-4 py-3 text-gray-700 dark:text-gray-200">
-                      <div class="text-sm text-gray-600 dark:text-gray-300">
-                        {{ t('credits-daily-no-activity') }}
-                      </div>
+                    <td class="px-4 py-3 text-slate-500 dark:text-slate-400">
+                      {{ t('credits-daily-no-activity') }}
                     </td>
-                    <td class="whitespace-nowrap px-4 py-3 text-right font-semibold text-gray-700 dark:text-gray-200">
+                    <td class="whitespace-nowrap px-4 py-3 text-right font-medium tabular-nums text-slate-500 dark:text-slate-400">
                       0.00
                     </td>
                   </tr>
                 </template>
               </tbody>
             </table>
-            <div class="mt-4 flex items-center justify-between px-6 py-4 text-sm">
-              <span>
+            <div class="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-sm text-slate-600 dark:border-white/10 dark:text-slate-300">
+              <span class="tabular-nums">
                 {{ t('credits-pagination-label', { current: currentPage, total: hasMoreTransactions ? `${totalPages}+` : totalPages }) }}
               </span>
               <div class="flex items-center gap-2">
                 <button
                   type="button"
-                  class="d-btn d-btn-sm"
+                  class="d-btn d-btn-sm d-btn-outline"
                   :disabled="currentPage === 1"
                   @click="currentPage = Math.max(1, currentPage - 1)"
                 >
@@ -1373,7 +1136,7 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
                 </button>
                 <button
                   type="button"
-                  class="d-btn d-btn-sm"
+                  class="d-btn d-btn-sm d-btn-outline"
                   :disabled="(currentPage >= totalPages && !hasMoreTransactions) || isLoadingMoreTransactions"
                   @click="goToNextLedgerPage"
                 >
@@ -1384,7 +1147,271 @@ watch(() => currentOrganization.value?.gid, async (newOrgId: string | undefined,
           </div>
         </div>
       </div>
+
+      <!-- Auto Top-Up Settings -->
+      <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4 dark:border-white/10 dark:bg-slate-800/60" data-test="credits-auto-top-up">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+              {{ t('credits-auto-top-up-title') }}
+            </h2>
+            <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              {{ t('credits-auto-top-up-description') }}
+            </p>
+          </div>
+          <label for="credits-auto-top-up-enabled" class="inline-flex items-center gap-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">
+            <span>{{ t('credits-auto-top-up-label') }}</span>
+            <input
+              id="credits-auto-top-up-enabled"
+              type="checkbox"
+              class="d-toggle d-toggle-sm"
+              :checked="autoTopUpEnabled"
+              :disabled="isAutoTopUpToggleDisabled"
+              :aria-label="t('credits-auto-top-up-label')"
+              @change="onAutoTopUpToggle"
+            >
+          </label>
+        </div>
+
+        <div
+          v-if="autoTopUpLoadFailed"
+          class="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-200"
+          data-test="credits-auto-top-up-load-error"
+        >
+          <p>{{ t('credits-auto-top-up-load-error') }}</p>
+          <button
+            type="button"
+            class="d-btn d-btn-xs d-btn-outline shrink-0"
+            :disabled="isLoadingAutoTopUp"
+            @click="loadAutoTopUpSettings"
+          >
+            {{ t('retry') }}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:max-w-2xl">
+          <div>
+            <FormField
+              id="credits-auto-top-up-threshold"
+              v-model="autoTopUpThresholdInput"
+              type="number"
+              name="creditsAutoTopUpThreshold"
+              data-test="credits-auto-top-up-threshold"
+              inputmode="numeric"
+              min="10"
+              step="1"
+              :label="t('credits-auto-top-up-threshold-label')"
+              :errors="autoTopUpThresholdErrors"
+              validation-visibility="live"
+              outer-class="w-full !mb-0"
+              :disabled="isAutoTopUpControlsDisabled"
+              @blur="onAutoTopUpFieldBlur"
+            >
+              <template #suffix>
+                {{ t('credits-unit') }}
+              </template>
+            </FormField>
+            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {{ t('credits-auto-top-up-min') }}
+            </p>
+          </div>
+
+          <div>
+            <FormField
+              id="credits-auto-top-up-monthly-limit"
+              v-model="autoTopUpMonthlyLimitInput"
+              type="number"
+              name="creditsAutoTopUpMonthlyLimit"
+              data-test="credits-auto-top-up-monthly-limit"
+              inputmode="numeric"
+              min="0"
+              step="1"
+              :label="t('credits-auto-top-up-monthly-limit-label')"
+              :errors="autoTopUpMonthlyLimitErrors"
+              validation-visibility="live"
+              outer-class="w-full !mb-0"
+              :disabled="isAutoTopUpControlsDisabled"
+              @blur="onAutoTopUpFieldBlur"
+            >
+              <template #suffix>
+                {{ t('credits-unit') }}
+              </template>
+            </FormField>
+            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {{ t('credits-auto-top-up-monthly-limit-help') }}
+            </p>
+          </div>
+        </div>
+
+        <div v-if="(!isLoadingAutoTopUp && confirmedAutoTopUpMonthlyLimit > 0) || isAutoTopUpMonthlyLimitReached || !autoTopUpHasCard" class="flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-1">
+            <p
+              v-if="!isLoadingAutoTopUp && confirmedAutoTopUpMonthlyLimit > 0 && autoTopUpMonthlyTotal !== null"
+              class="text-xs tabular-nums text-slate-500 dark:text-slate-400"
+              data-test="credits-auto-top-up-monthly-usage"
+            >
+              {{ t('credits-auto-top-up-monthly-usage', { used: formatCurrency(autoTopUpMonthlyTotal ?? 0), limit: formatCurrency(confirmedAutoTopUpMonthlyLimit) }) }}
+            </p>
+            <p
+              v-if="!isLoadingAutoTopUp && !autoTopUpLoadFailed && confirmedAutoTopUpMonthlyLimit > 0 && autoTopUpMonthlyTotal === null"
+              class="text-xs text-slate-500 dark:text-slate-400"
+              data-test="credits-auto-top-up-monthly-usage-unavailable"
+            >
+              {{ t('credits-auto-top-up-monthly-usage-unavailable') }}
+            </p>
+            <p
+              v-if="isAutoTopUpMonthlyLimitReached"
+              class="text-xs font-medium text-amber-700 dark:text-amber-300"
+              data-test="credits-auto-top-up-monthly-limit-reached"
+            >
+              {{ t('credits-auto-top-up-monthly-limit-reached') }}
+            </p>
+          </div>
+
+          <button
+            v-if="!autoTopUpHasCard"
+            type="button"
+            class="d-btn d-btn-sm d-btn-outline"
+            @click="openCardForm"
+          >
+            {{ t('credits-auto-top-up-add-card') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Credit Pricing (collapsed by default) -->
+      <details id="credit-pricing" class="group overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-white/10 dark:bg-slate-800/60" :open="isCreditPricingOpen" @toggle="handleCreditPricingToggle">
+        <summary class="flex w-full cursor-pointer items-center justify-between gap-4 px-4 py-3.5 text-left list-none [&::-webkit-details-marker]:hidden">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold text-slate-900 dark:text-white">
+              {{ t('credits-pricing-title') }}
+            </h2>
+            <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              {{ t('credits-pricing-description') }}
+            </p>
+          </div>
+          <ChevronDownIcon class="h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 group-open:rotate-180" />
+        </summary>
+        <div class="space-y-5 border-t border-slate-200 p-4 dark:border-white/10">
+          <div class="grid gap-5 md:grid-cols-2">
+            <div
+              v-for="section in creditPricingSections"
+              :key="section.title"
+              class="space-y-2"
+            >
+              <div class="flex items-center gap-2">
+                <component :is="section.icon" class="h-4 w-4 shrink-0 text-slate-400" />
+                <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
+                  {{ section.title }}
+                </h3>
+                <span class="text-xs text-slate-500 dark:text-slate-400">· {{ section.subtitle }}</span>
+              </div>
+              <dl class="divide-y divide-slate-100 rounded-lg border border-slate-200/80 dark:divide-white/5 dark:border-white/10">
+                <div
+                  v-for="tier in section.tiers"
+                  :key="tier.label"
+                  class="flex items-baseline justify-between gap-3 px-3.5 py-2 text-sm"
+                >
+                  <dt class="text-slate-600 dark:text-slate-300">
+                    {{ tier.label }}
+                  </dt>
+                  <dd class="shrink-0 text-right font-medium tabular-nums text-slate-900 dark:text-white">
+                    {{ tier.price }}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+          <div class="space-y-1 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-white/5 dark:text-slate-400">
+            <p>{{ t('credits-pricing-mau-unit-note') }}</p>
+            <p>{{ creditPricingFootnote }}</p>
+            <p>{{ creditPricingDisclaimer }}</p>
+          </div>
+        </div>
+      </details>
     </div>
+
+    <!-- Buy Credits Modal -->
+    <BillingModal
+      v-if="showBuyCreditsModal"
+      :title="t('credits-cta-title')"
+      :description="t('credits-cta-description')"
+      :busy="isProcessingCheckout"
+      @close="showBuyCreditsModal = false"
+    >
+      <form id="credits-top-up-form" class="space-y-4" @submit.prevent="handleBuyCredits">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div class="flex-1 min-w-0">
+            <FormField
+              v-model="topUpQuantityInput"
+              type="number"
+              name="creditsTopUpQuantity"
+              data-test="credits-top-up-quantity"
+              inputmode="numeric"
+              min="1"
+              step="1"
+              :placeholder="`${DEFAULT_TOP_UP_QUANTITY}`"
+              :label="t('credits-top-up-quantity-label')"
+              :errors="topUpQuantityErrors"
+              validation-visibility="live"
+              outer-class="w-full !mb-0"
+            >
+              <template #suffix>
+                {{ t('credits-unit') }}
+              </template>
+            </FormField>
+          </div>
+          <div class="grid grid-cols-3 gap-2 sm:flex sm:shrink-0">
+            <button
+              v-for="amount in QUICK_TOP_UP_OPTIONS"
+              :key="amount"
+              type="button"
+              class="d-btn h-11 [--size:2.75rem] px-3 tabular-nums"
+              :class="topUpQuantity === amount ? 'd-btn-primary' : 'd-btn-outline'"
+              @click="selectTopUpQuantity(amount)"
+            >
+              {{ formatCurrency(amount) }}
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-1 text-xs text-slate-500 dark:text-slate-400">
+          <p v-if="creditQuoteFailed" role="alert" class="text-red-600 dark:text-red-400">
+            {{ t('credits-currency-error') }}
+            <button type="button" class="underline" @click="loadCreditQuote">
+              {{ t('retry') }}
+            </button>
+          </p>
+          <p>
+            {{ t('credits-top-up-quantity-help') }}
+            <span v-if="creditQuote">{{ t('credits-billing-currency', { currency: creditQuote.currency.toUpperCase(), price: formatCurrency(1) }) }}</span>
+          </p>
+          <p v-if="creditQuote" class="text-sm font-medium tabular-nums text-slate-900 dark:text-white pt-1">
+            {{ t('credits-top-up-total-estimate', { amount: formatCurrency(topUpQuantityValue) }) }}
+          </p>
+        </div>
+      </form>
+      <template #footer>
+        <button
+          type="button"
+          class="d-btn d-btn-ghost d-btn-sm"
+          :disabled="isProcessingCheckout"
+          @click="showBuyCreditsModal = false"
+        >
+          {{ t('button-cancel') }}
+        </button>
+        <button
+          type="submit"
+          form="credits-top-up-form"
+          data-test="credits-top-up-submit"
+          :disabled="isProcessingCheckout || !isTopUpQuantityValid || !creditQuote"
+          class="d-btn d-btn-primary d-btn-sm"
+        >
+          <Spinner v-if="isProcessingCheckout" size="w-4 h-4" color="white" />
+          <span>{{ t('buy-credits') }}</span>
+        </button>
+      </template>
+    </BillingModal>
     <!-- Permission modal: read denial is not dismissible; update denial can be closed -->
     <EmbeddedCheckoutModal
       v-if="embeddedCheckout"

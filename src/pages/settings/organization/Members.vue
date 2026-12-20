@@ -4,24 +4,25 @@ import type { SsoManagedAccess } from '~/services/ssoManaged'
 import type { ExtendedOrganizationMember } from '~/stores/organization'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, h, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconInformation from '~icons/heroicons/information-circle'
-import IconSearch from '~icons/heroicons/magnifying-glass'
-import IconShield from '~icons/heroicons/shield-check'
-import IconTrash from '~icons/heroicons/trash'
-import IconWrench from '~icons/heroicons/wrench'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import RoleSelect from '~/components/forms/RoleSelect.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconInformation from '~/icons/info.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
+import IconWrench from '~/icons/wrench.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getConsoleApiHost, useConsole } from '~/services/console'
 import { organizationIdentityKey } from '~/services/organizationWatchKeys'
 import { checkPermissions } from '~/services/permissions'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
-import { fetchSsoManagedAccess } from '~/services/ssoManaged'
+import { fetchSsoManagedAccess, requireSsoManagedAccess } from '~/services/ssoManaged'
 import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
@@ -119,7 +120,7 @@ const ssoManaged = ref<SsoManagedAccess>(new Map())
 function isSsoManaged(member: OrganizationMemberRow) {
   return !!member.uid && ssoManaged.value.has(member.uid)
 }
-let memberImageLoadRun = 0
+let memberLoadRun = 0
 
 interface MemberImageSource {
   key: string
@@ -152,7 +153,7 @@ async function loadMemberImages(sources: MemberImageSource[], run: number) {
     }
   }))
 
-  if (run !== memberImageLoadRun)
+  if (run !== memberLoadRun)
     return
 
   const signedImages = new Map<string, string>()
@@ -173,7 +174,8 @@ const isInviteFormValid = computed(() => {
 
 const appAccessMember = ref<OrganizationMemberRow | null>(null)
 const appAccessSearch = ref('')
-const appAccessSelectedAppIds = ref<string[]>([])
+const appAccessSelection = ref(new Set<string>())
+const appAccessSelectedAppIds = computed(() => [...appAccessSelection.value])
 const appAccessSelectedRole = ref('')
 const appAccessApps = ref<OrgApp[]>([])
 const appAccessBindings = ref<RoleBinding[]>([])
@@ -350,6 +352,8 @@ columns.value = [
     renderFunction: (member: OrganizationMemberRow) => {
       const avatar = member.image_url
         ? h('img', {
+            loading: 'lazy',
+            decoding: 'async',
             src: member.image_url,
             alt: `Profile picture for ${member.email}`,
             class: 'rounded-sm shrink-0 d-mask d-mask-squircle',
@@ -414,7 +418,7 @@ columns.value = [
 
 async function reloadData() {
   isLoading.value = true
-  const imageLoadRun = ++memberImageLoadRun
+  const loadRun = ++memberLoadRun
   try {
     if (!currentOrganization.value)
       return
@@ -425,7 +429,7 @@ async function reloadData() {
       fetchSsoManagedAccess(orgId),
     ])
     // The org may have changed while loading.
-    if (currentOrganization.value?.gid !== orgId)
+    if (loadRun !== memberLoadRun || currentOrganization.value?.gid !== orgId)
       return
     ssoManaged.value = managed
 
@@ -455,19 +459,26 @@ async function reloadData() {
         is_invite: isInvite,
       }
     })
-    void loadMemberImages(memberImageSources, imageLoadRun)
+    void loadMemberImages(memberImageSources, loadRun)
   }
   catch (error) {
+    if (loadRun !== memberLoadRun)
+      return
     console.error('Error reloading members:', error)
     toast.error(t('error-fetching-members'))
   }
   finally {
-    isLoading.value = false
+    if (loadRun === memberLoadRun)
+      isLoading.value = false
   }
 }
 
 // Reload on organization switch (or role change), not on every refreshed copy.
-watch(() => organizationIdentityKey(currentOrganization.value), reloadData)
+watch(() => organizationIdentityKey(currentOrganization.value), () => {
+  members.value = []
+  ssoManaged.value = new Map()
+  void reloadData()
+})
 
 watch([isInviteFormValid, isSubmittingInvite, isInviteNewUserDialogOpen], ([_valid, _submitting, open]) => {
   if (!open)
@@ -1134,9 +1145,38 @@ async function _changeMemberPermission(member: OrganizationMemberRow, perm: stri
     isLoading.value = false
   }
 }
+let editorRequest = 0
+onScopeDispose(() => {
+  editorRequest++
+})
+
+// Local searches do not refresh SSO mappings. Recheck before opening either editor.
+async function refreshEditorAccess() {
+  const orgId = currentOrganization.value?.gid
+  const run = memberLoadRun
+  const request = ++editorRequest
+  const isCurrent = () => request === editorRequest && run === memberLoadRun && currentOrganization.value?.gid === orgId
+  if (!orgId)
+    return false
+  try {
+    const managed = await requireSsoManagedAccess(orgId)
+    if (!isCurrent())
+      return false
+    ssoManaged.value = managed
+    return true
+  }
+  catch {
+    if (isCurrent())
+      toast.error(t('error-fetching-members'))
+    return false
+  }
+}
+
 async function changeMemberPermission(member: OrganizationMemberRow) {
   const targetOrgId = currentOrganization.value?.gid
   const isInvite = isInviteMember(member)
+  if (!isInvite && (!await refreshEditorAccess() || isSsoManaged(member)))
+    return
   const perm = await showPermModal(isInvite, undefined, member.role)
 
   if (!perm)
@@ -1337,9 +1377,11 @@ async function openAppAccessModal(member: OrganizationMemberRow) {
     return
   }
 
+  if (!await refreshEditorAccess())
+    return
   appAccessMember.value = member
   appAccessSearch.value = ''
-  appAccessSelectedAppIds.value = []
+  appAccessSelection.value = new Set()
   appAccessSelectedRole.value = ''
   appAccessRoleTouched.value = false
 
@@ -1555,30 +1597,28 @@ async function handleInviteNewUserSubmit() {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:p-8 md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
-      <div class="w-full px-4 mb-5 md:px-0">
-        <h2 class="text-2xl font-bold dark:text-white text-slate-800">
-          {{ t('members') }}
-        </h2>
-        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          {{ t('members-page-description') }}
-        </p>
-      </div>
-      <DataTable
-        v-model:columns="columns"
-        v-model:current-page="currentPage"
-        v-model:search="search"
-        show-add
-        :total="filteredMembers.length"
-        :element-list="filteredMembers"
-        :search-placeholder="t('search-by-name-or-email')"
-        :is-loading="isLoading"
-        @reload="reloadData"
-        @add="showInviteModal"
-        @update:search="search = $event"
-        @update:current-page="currentPage = $event"
-        @update:columns="columns = $event"
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <PageHeader
+        class="w-full px-4 pt-4 mb-5 sm:px-0 md:pt-0"
+        :title="t('members')"
+        :help="t('members-page-description')"
+        docs-url="https://capgo.app/docs/webapp/organization-roles/"
       />
+      <div class="overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:border-white/10 dark:bg-slate-800/60">
+        <DataTable
+          v-model:columns="columns"
+          v-model:current-page="currentPage"
+          v-model:search="search"
+          :auto-reload="false"
+          show-add
+          :total="filteredMembers.length"
+          :element-list="filteredMembers"
+          :search-placeholder="t('search-by-name-or-email')"
+          :is-loading="isLoading"
+          @reset="reloadData"
+          @add="showInviteModal"
+        />
+      </div>
     </div>
 
     <!-- Teleport for email input dialog -->
@@ -1748,10 +1788,10 @@ async function handleInviteNewUserSubmit() {
                     v-for="app in filteredAppAccessApps"
                     :key="app.id"
                     class="flex items-start gap-3 p-3 rounded-lg cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800"
-                    :class="{ 'bg-gray-50 dark:bg-gray-800': appAccessSelectedAppIds.includes(app.id) }"
+                    :class="{ 'bg-gray-50 dark:bg-gray-800': appAccessSelection.has(app.id) }"
                   >
                     <input
-                      v-model="appAccessSelectedAppIds"
+                      v-model="appAccessSelection"
                       type="checkbox"
                       name="app-access-app"
                       :value="app.id"

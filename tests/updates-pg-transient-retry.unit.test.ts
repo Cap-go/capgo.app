@@ -25,7 +25,10 @@ describe('withReadOnlyPgTransientRetry', () => {
     cloudlogMock.mockReset()
   })
 
-  it('retries once on a transient drizzle failure with a fresh session', async () => {
+  it.each([
+    new Error('Client has encountered a connection error and is not queryable'),
+    new TypeError('This socket has been closed.'),
+  ])('retries once with a fresh session when pgSession wraps %s', async (cause) => {
     const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
@@ -35,7 +38,7 @@ describe('withReadOnlyPgTransientRetry', () => {
       if (runCalls === 1) {
         throw Object.assign(new Error('Failed query: SELECT 1'), {
           name: 'DrizzleQueryError',
-          cause: new Error('Client has encountered a connection error and is not queryable'),
+          cause,
         })
       }
       return 'ok'
@@ -45,7 +48,7 @@ describe('withReadOnlyPgTransientRetry', () => {
       sessions++
       return {
         pgClient: { id: sessions } as unknown as PluginPgClient,
-        drizzle: {} as any,
+        pgSession: {} as any,
         cleanup: vi.fn(async () => undefined),
       }
     }, async (session) => {
@@ -71,7 +74,7 @@ describe('withReadOnlyPgTransientRetry', () => {
       sessions++
       return {
         pgClient: {} as PluginPgClient,
-        drizzle: {} as any,
+        pgSession: {} as any,
         cleanup: vi.fn(async () => undefined),
       }
     }, async () => {
@@ -102,7 +105,7 @@ describe('withReadOnlyPgTransientRetry', () => {
       sessions++
       return {
         pgClient: {} as PluginPgClient,
-        drizzle: {} as any,
+        pgSession: {} as any,
         cleanup: vi.fn(async () => undefined),
       }
     }, async () => {
@@ -130,7 +133,7 @@ describe('withReadOnlyPgTransientRetry', () => {
         throw connectionError
       return {
         pgClient: {} as PluginPgClient,
-        drizzle: {} as any,
+        pgSession: {} as any,
         cleanup: vi.fn(async () => undefined),
       }
     }, async () => 'ok')
@@ -140,10 +143,12 @@ describe('withReadOnlyPgTransientRetry', () => {
     expect(cloudlogMock).toHaveBeenCalledTimes(1)
   })
 
-  it('does not retry capacity or DNS or socket timeout errors', async () => {
+  it('does not retry unrelated socket errors, capacity failures, DNS failures or timeouts', async () => {
     const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
     const { isReadOnlyPgConnectionRetryError: isConnectionRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_errors.ts')
     const cases = [
+      new TypeError('This socket has been closed.'),
+      Object.assign(new Error('Failed query: SELECT 1'), { name: 'DrizzleQueryError', cause: new Error('Other socket failure') }),
       Object.assign(new Error('too many clients already'), { name: 'DrizzleQueryError', code: '53300' }),
       Object.assign(new Error('getaddrinfo ENOTFOUND db.example.com'), { name: 'DrizzleQueryError', code: 'ENOTFOUND' }),
       Object.assign(new Error('connect ETIMEDOUT'), { name: 'DrizzleQueryError', code: 'ETIMEDOUT' }),
@@ -159,7 +164,7 @@ describe('withReadOnlyPgTransientRetry', () => {
         sessions++
         return {
           pgClient: {} as PluginPgClient,
-          drizzle: {} as any,
+          pgSession: {} as any,
           cleanup: vi.fn(async () => undefined),
         }
       }, async () => {
@@ -179,7 +184,7 @@ describe('withReadOnlyPgTransientRetry', () => {
       sessions++
       return {
         pgClient: {} as PluginPgClient,
-        drizzle: {} as any,
+        pgSession: {} as any,
         cleanup: vi.fn(async () => undefined),
       }
     }, async () => {
@@ -209,7 +214,7 @@ describe('withReadOnlyPgTransientRetry', () => {
       sessions++
       return {
         pgClient: {} as PluginPgClient,
-        drizzle: {} as any,
+        pgSession: {} as any,
         cleanup: vi.fn(async () => {
           if (sessions === 1)
             throw new Error('cleanup failed')
@@ -237,7 +242,7 @@ describe('withReadOnlyPgTransientRetry', () => {
 
     await expect(withReadOnlyPgTransientRetry(c, 'test', async () => ({
       pgClient: {} as PluginPgClient,
-      drizzle: {} as any,
+      pgSession: {} as any,
       cleanup: vi.fn(async () => {
         throw new Error('cleanup failed')
       }),
@@ -246,7 +251,7 @@ describe('withReadOnlyPgTransientRetry', () => {
     })).rejects.toBe(connectionError)
   })
 
-  it('does not retry non-transient drizzle failures', async () => {
+  it('does not retry non-transient pgSession failures', async () => {
     const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
@@ -255,7 +260,7 @@ describe('withReadOnlyPgTransientRetry', () => {
       sessions++
       return {
         pgClient: {} as PluginPgClient,
-        drizzle: {} as any,
+        pgSession: {} as any,
         cleanup: vi.fn(async () => undefined),
       }
     }, async () => {

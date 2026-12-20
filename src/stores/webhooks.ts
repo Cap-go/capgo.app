@@ -9,7 +9,8 @@ import { useOrganizationStore } from './organization'
 export interface DeliveryPagination {
   page: number
   per_page: number
-  total: number
+  total: number | null
+  total_is_estimated?: boolean
   has_more: boolean
 }
 
@@ -52,7 +53,26 @@ function getFunctionErrorMessage(error: unknown, fallback: string) {
   return errorMessage(error, fallback)
 }
 
+function validateWebhookUrl(url: string): string | null {
+  try {
+    const parsedUrl = new URL(url)
+    const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname.endsWith('.localhost')
+    const isLoopback = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === '::1'
+    if (parsedUrl.protocol !== 'https:' && !isLocalhost && !isLoopback)
+      return 'Webhook URL must use HTTPS'
+    return null
+  }
+  catch {
+    return 'Invalid URL'
+  }
+}
+
 const VALID_WEBHOOK_EVENT_VALUES = new Set<string>(WEBHOOK_EVENT_TYPES.map(e => e.value))
+
+function validateWebhookEvents(events: string[]): string | null {
+  const invalidEvents = events.filter(e => !VALID_WEBHOOK_EVENT_VALUES.has(e))
+  return invalidEvents.length > 0 ? `Invalid event types: ${invalidEvents.join(', ')}` : null
+}
 
 export const useWebhooksStore = defineStore('webhooks', () => {
   const webhooks: Ref<Webhook[]> = ref([])
@@ -60,6 +80,12 @@ export const useWebhooksStore = defineStore('webhooks', () => {
   const deliveryPagination: Ref<DeliveryPagination | null> = ref(null)
   const isLoading = ref(false)
   const isLoadingDeliveries = ref(false)
+  const webhooksError = ref<string | null>(null)
+  const deliveriesError = ref<string | null>(null)
+  let webhooksRequestId = 0
+  let deliveriesRequestId = 0
+  let activeDeliveriesWebhookId: string | null = null
+  let activeDeliveriesOrgId: string | null = null
 
   /**
    * Fetch all webhooks for the current organization
@@ -74,24 +100,34 @@ export const useWebhooksStore = defineStore('webhooks', () => {
       return
     }
 
+    const requestId = ++webhooksRequestId
+    webhooksError.value = null
     isLoading.value = true
     try {
       const { data, error } = await invokeCapgoApi(buildWebhookFunctionPath('webhooks', { orgId }), {
         method: 'GET',
       })
 
+      if (requestId !== webhooksRequestId || organizationStore.currentOrganization?.gid !== orgId)
+        return
+
       if (error) {
         console.error('Failed to fetch webhooks:', error)
+        webhooksError.value = getFunctionErrorMessage(error, 'Failed to fetch webhooks')
         return
       }
 
       webhooks.value = Array.isArray(data) ? data : []
     }
     catch (err) {
+      if (requestId !== webhooksRequestId || organizationStore.currentOrganization?.gid !== orgId)
+        return
       console.error('Error fetching webhooks:', err)
+      webhooksError.value = errorMessage(err, 'Error fetching webhooks')
     }
     finally {
-      isLoading.value = false
+      if (requestId === webhooksRequestId && organizationStore.currentOrganization?.gid === orgId)
+        isLoading.value = false
     }
   }
 
@@ -143,24 +179,13 @@ export const useWebhooksStore = defineStore('webhooks', () => {
       return { success: false, error: 'No organization selected' }
     }
 
-    // Validate URL is HTTPS (except localhost for testing)
-    try {
-      const parsedUrl = new URL(webhookData.url)
-      const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname.endsWith('.localhost')
-      const isLoopback = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === '::1'
-      if (parsedUrl.protocol !== 'https:' && !isLocalhost && !isLoopback) {
-        return { success: false, error: 'Webhook URL must use HTTPS' }
-      }
-    }
-    catch {
-      return { success: false, error: 'Invalid URL' }
-    }
+    const urlError = validateWebhookUrl(webhookData.url)
+    if (urlError)
+      return { success: false, error: urlError }
 
-    // Validate events
-    const invalidEvents = webhookData.events.filter(e => !VALID_WEBHOOK_EVENT_VALUES.has(e))
-    if (invalidEvents.length > 0) {
-      return { success: false, error: `Invalid event types: ${invalidEvents.join(', ')}` }
-    }
+    const eventsError = validateWebhookEvents(webhookData.events)
+    if (eventsError)
+      return { success: false, error: eventsError }
 
     try {
       const { data, error } = await invokeCapgoApi('webhooks', {
@@ -179,8 +204,8 @@ export const useWebhooksStore = defineStore('webhooks', () => {
         return { success: false, error: getFunctionErrorMessage(error, 'Failed to create webhook') }
       }
 
-      // Add to local list
-      if (data?.webhook) {
+      // Add to local list only if still viewing the same organization
+      if (data?.webhook && organizationStore.currentOrganization?.gid === orgId) {
         webhooks.value.unshift(data.webhook)
       }
 
@@ -212,27 +237,16 @@ export const useWebhooksStore = defineStore('webhooks', () => {
       return { success: false, error: 'No organization selected' }
     }
 
-    // Validate URL if provided
     if (webhookData.url) {
-      try {
-        const parsedUrl = new URL(webhookData.url)
-        const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname.endsWith('.localhost')
-        const isLoopback = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === '::1'
-        if (parsedUrl.protocol !== 'https:' && !isLocalhost && !isLoopback) {
-          return { success: false, error: 'Webhook URL must use HTTPS' }
-        }
-      }
-      catch {
-        return { success: false, error: 'Invalid URL' }
-      }
+      const urlError = validateWebhookUrl(webhookData.url)
+      if (urlError)
+        return { success: false, error: urlError }
     }
 
-    // Validate events if provided
     if (webhookData.events) {
-      const invalidEvents = webhookData.events.filter(e => !VALID_WEBHOOK_EVENT_VALUES.has(e))
-      if (invalidEvents.length > 0) {
-        return { success: false, error: `Invalid event types: ${invalidEvents.join(', ')}` }
-      }
+      const eventsError = validateWebhookEvents(webhookData.events)
+      if (eventsError)
+        return { success: false, error: eventsError }
     }
 
     try {
@@ -249,8 +263,8 @@ export const useWebhooksStore = defineStore('webhooks', () => {
         return { success: false, error: getFunctionErrorMessage(error, 'Failed to update webhook') }
       }
 
-      // Update local list
-      if (data?.webhook) {
+      // Update local list only if still viewing the same organization
+      if (data?.webhook && organizationStore.currentOrganization?.gid === orgId) {
         const index = webhooks.value.findIndex(w => w.id === webhookId)
         if (index !== -1) {
           webhooks.value[index] = data.webhook
@@ -286,8 +300,10 @@ export const useWebhooksStore = defineStore('webhooks', () => {
         return { success: false, error: getFunctionErrorMessage(error, 'Failed to delete webhook') }
       }
 
-      // Remove from local list
-      webhooks.value = webhooks.value.filter(w => w.id !== webhookId)
+      // Remove from local list only if still viewing the same organization
+      if (organizationStore.currentOrganization?.gid === orgId) {
+        webhooks.value = webhooks.value.filter(w => w.id !== webhookId)
+      }
 
       return { success: true }
     }
@@ -358,6 +374,15 @@ export const useWebhooksStore = defineStore('webhooks', () => {
       return
     }
 
+    const requestId = ++deliveriesRequestId
+    const isContextSwitch = webhookId !== activeDeliveriesWebhookId || orgId !== activeDeliveriesOrgId
+    if (isContextSwitch) {
+      deliveries.value = []
+      deliveryPagination.value = null
+    }
+    activeDeliveriesWebhookId = webhookId
+    activeDeliveriesOrgId = orgId
+    deliveriesError.value = null
     isLoadingDeliveries.value = true
     try {
       const { data, error } = await invokeCapgoApi(buildWebhookFunctionPath('webhooks/deliveries', {
@@ -369,8 +394,16 @@ export const useWebhooksStore = defineStore('webhooks', () => {
         method: 'GET',
       })
 
+      if (requestId !== deliveriesRequestId || organizationStore.currentOrganization?.gid !== orgId)
+        return
+
       if (error) {
         console.error('Failed to fetch deliveries:', error)
+        deliveriesError.value = getFunctionErrorMessage(error, 'Failed to fetch deliveries')
+        if (isContextSwitch) {
+          deliveries.value = []
+          deliveryPagination.value = null
+        }
         return
       }
 
@@ -378,10 +411,18 @@ export const useWebhooksStore = defineStore('webhooks', () => {
       deliveryPagination.value = data?.pagination || null
     }
     catch (err) {
+      if (requestId !== deliveriesRequestId || organizationStore.currentOrganization?.gid !== orgId)
+        return
       console.error('Error fetching deliveries:', err)
+      deliveriesError.value = errorMessage(err, 'Error fetching deliveries')
+      if (isContextSwitch) {
+        deliveries.value = []
+        deliveryPagination.value = null
+      }
     }
     finally {
-      isLoadingDeliveries.value = false
+      if (requestId === deliveriesRequestId && organizationStore.currentOrganization?.gid === orgId)
+        isLoadingDeliveries.value = false
     }
   }
 
@@ -406,11 +447,13 @@ export const useWebhooksStore = defineStore('webhooks', () => {
         return { success: false, error: getFunctionErrorMessage(error, 'Failed to retry delivery') }
       }
 
-      // Update local delivery status
-      const index = deliveries.value.findIndex(d => d.id === deliveryId)
-      if (index !== -1) {
-        deliveries.value[index].status = 'pending'
-        deliveries.value[index].attempt_count = 0
+      // Update local delivery status only if still viewing the same organization
+      if (organizationStore.currentOrganization?.gid === orgId) {
+        const index = deliveries.value.findIndex(d => d.id === deliveryId)
+        if (index !== -1) {
+          deliveries.value[index].status = 'pending'
+          deliveries.value[index].attempt_count = 0
+        }
       }
 
       return { success: true }
@@ -436,9 +479,15 @@ export const useWebhooksStore = defineStore('webhooks', () => {
    * Clear store state
    */
   function reset(): void {
+    webhooksRequestId += 1
+    deliveriesRequestId += 1
+    activeDeliveriesWebhookId = null
+    activeDeliveriesOrgId = null
     webhooks.value = []
     deliveries.value = []
     deliveryPagination.value = null
+    webhooksError.value = null
+    deliveriesError.value = null
     isLoading.value = false
     isLoadingDeliveries.value = false
   }
@@ -450,6 +499,8 @@ export const useWebhooksStore = defineStore('webhooks', () => {
     deliveryPagination,
     isLoading,
     isLoadingDeliveries,
+    webhooksError,
+    deliveriesError,
 
     // Actions
     fetchWebhooks,

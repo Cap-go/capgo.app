@@ -4,11 +4,11 @@
 #   docker run -d -p 80:80 -p 443:443 -v capgo-proxy-data:/data \
 #     -e DOMAIN=capgo.example.com -e ACME_EMAIL=admin@example.com \
 #     -e CAPGO_API_UPSTREAM=api:8787 -e CAPGO_PLUGIN_UPSTREAM=plugin:8787 -e CAPGO_FILES_UPSTREAM=files:8787 \
-#     ghcr.io/cap-go/capgo-proxy
+#     capgo-proxy
 #
 # Every env var and route: selfhost/capgo-proxy/README.md.
-# Build from the repository root: docker build -f selfhost/capgo-proxy/Dockerfile .
-# Built and published by .github/workflows/selfhost_images.yml.
+# Build from the repository root: docker build -t capgo-proxy -f selfhost/capgo-proxy/Dockerfile .
+# Built and tested by .github/workflows/selfhost_images.yml (nothing is published).
 
 # Same Bun version as scripts/setup-bun.sh.
 FROM oven/bun:1.3.11-alpine AS console

@@ -1,40 +1,28 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import process, { env } from 'node:process'
+import { getLocalDbConfig, localDbUrl } from './local-db'
+import { localStackEnv } from './local-stack-env'
 import { getPlaywrightStripeApiBaseUrl } from './playwright-stripe'
-import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
-import { getSupabaseStatus, type SupabaseStatus } from './supabase-worktree-status'
 
 const repoRoot = process.cwd()
-const sourceEnvPath = resolve(repoRoot, 'supabase/functions/.env')
-const generatedEnvPath = resolve(repoRoot, '.context/playwright/supabase-functions.playwright.env')
-const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
+// Extra worker env for E2E (Stripe emulator, web app URL), appended last by
+// scripts/start-cloudflare-workers.sh so it overrides cloudflare_workers/.env.local.
+const generatedEnvPath = resolve(repoRoot, '.context/playwright/cloudflare-workers.playwright.env')
+const workerPortOffset = Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')
+const apiWorkerUrl = `http://127.0.0.1:${8787 + workerPortOffset}`
 
 const stripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(env)
 const webAppUrl = env.WEBAPP_URL || 'http://localhost:5173'
-const functionsReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '360000')
-// Comma-separated Supabase services to skip (`supabase start -x`). CI skips the ones E2E
-// never touches so a cold runner pulls fewer images before the stack is healthy.
-const supabaseStartExclude = env.PLAYWRIGHT_SUPABASE_EXCLUDE?.trim()
+const backendReadyTimeoutMs = Number(env.PLAYWRIGHT_BACKEND_TIMEOUT_MS || '360000')
+// Postgres, GoTrue and its /auth/v1 gateway (scripts/local-db.ts); tests and Workers get the
+// URLs and keys `supabase status` used to give.
+const localDbConfig = getLocalDbConfig(repoRoot)
+const stackEnv = localStackEnv(localDbUrl(localDbConfig), localDbConfig.authPort)
 
-function upsertEnvValue(content: string, key: string, value: string): string {
-  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const matcher = new RegExp(`^${escapedKey}=.*$`, 'm')
-  const line = `${key}=${value}`
-
-  if (matcher.test(content))
-    return content.replace(matcher, line)
-
-  return content.endsWith('\n') || content.length === 0
-    ? `${content}${line}\n`
-    : `${content}\n${line}\n`
-}
-
-const baseEnv = existsSync(sourceEnvPath) ? readFileSync(sourceEnvPath, 'utf8') : ''
 const overriddenEnv = [
   ['ENV', env.ENV || 'local'],
-  ['S3_ENDPOINT', `127.0.0.1:${supabaseConfig.ports.api}/storage/v1/s3`],
   ['STRIPE_SECRET_KEY', env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
   ['STRIPE_SECRET_KEY_US', env.STRIPE_SECRET_KEY_US || env.STRIPE_SECRET_KEY || 'sk_test_emulator'],
   ['STRIPE_API_BASE_URL', stripeApiBaseUrl],
@@ -47,83 +35,44 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-function hasHealthySupabaseApi(status: SupabaseStatus | null) {
-  return Boolean(
-    status?.API_URL
-    && (status?.ANON_KEY || status?.PUBLISHABLE_KEY)
-    && (status?.SERVICE_ROLE_KEY || status?.SECRET_KEY),
-  )
-}
-
-function stopSupabase() {
-  spawnSync('bun', ['run', 'supabase:stop'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-    env: process.env,
-  })
-}
-
 function stopExistingPlaywrightBackend() {
-  spawnSync('pkill', ['-f', 'supabase-functions.playwright.env'], {
+  spawnSync('pkill', ['-f', 'cloudflare-workers.playwright.env'], {
     cwd: repoRoot,
     stdio: 'ignore',
     env: process.env,
   })
 }
 
-async function resetSupabaseDb() {
-  const maxAttempts = 3
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const resetResult = spawnSync('bun', ['run', 'supabase:db:reset'], {
-      cwd: repoRoot,
-      stdio: 'inherit',
-      env: process.env,
-    })
-
-    if ((resetResult.status ?? 1) === 0)
-      return
-
-    stopSupabase()
-
-    if (attempt === maxAttempts)
-      process.exit(resetResult.status ?? 1)
-
-    await sleep(attempt * 2000)
-    await ensureSupabaseStarted()
-  }
+function runOrExit(args: string[], extraEnv: Record<string, string> = {}) {
+  const result = spawnSync('bun', args, { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, ...extraEnv } })
+  if ((result.status ?? 1) !== 0)
+    process.exit(result.status ?? 1)
 }
 
-async function ensureSupabaseStarted() {
-  const maxAttempts = 4
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (hasHealthySupabaseApi(getSupabaseStatus()))
-      return
-
-    const startResult = spawnSync('bun', ['run', 'supabase:start', ...(supabaseStartExclude ? ['-x', supabaseStartExclude] : [])], {
-      cwd: repoRoot,
-      stdio: 'inherit',
-      env: process.env,
-    })
-
-    if ((startResult.status ?? 1) === 0 && hasHealthySupabaseApi(getSupabaseStatus()))
-      return
-
-    stopSupabase()
-
-    if (attempt === maxAttempts)
-      process.exit(startResult.status ?? 1)
-
-    await sleep(attempt * 2000)
-  }
+// Playwright E2E expects the seeded schema helpers and deterministic fixture data, so by
+// default the stack starts from a fresh database. `up` is a no-op on running containers and
+// `provision` applies only what is missing, so SKIP_SUPABASE_DB_RESET reuses a running stack.
+function ensureStack() {
+  if (!env.SKIP_SUPABASE_DB_RESET)
+    runOrExit(['scripts/local-db.ts', 'down'])
+  runOrExit(['scripts/local-db.ts', 'up', '--auth'])
+  runOrExit(['scripts/local-db.ts', 'provision'])
 }
 
-async function waitForFunctionsReady(timeoutMs: number) {
-  const apiUrl = getSupabaseStatus()?.API_URL || `http://127.0.0.1:${supabaseConfig.ports.api}`
-  // The console's first paint now goes through the `private` function
-  // (/private/console/query), so warm it too instead of only the `ok` probe.
-  const targetUrls = [`${apiUrl}/functions/v1/ok`, `${apiUrl}/functions/v1/private/config`]
+// The queue backlog seed.sql leaves would start running on the Queue DOs as soon as the
+// workers boot, and on direct connections that burst can use up Postgres' connection slots
+// while the tests start. CI empties it first (scripts/quiesce-test-scheduler.ts).
+function quiesceTestScheduler() {
+  runOrExit(['scripts/quiesce-test-scheduler.ts'], stackEnv)
+}
+
+async function waitForBackendReady(timeoutMs: number) {
+  // The console's first paint goes through /private/config and the console
+  // query routes, so warm them too instead of only the `ok` probe.
+  const targetUrls = [
+    `${apiWorkerUrl}/ok`,
+    `${apiWorkerUrl}/private/config`,
+  ]
   const startedAt = Date.now()
 
   for (const targetUrl of targetUrls) {
@@ -134,13 +83,13 @@ async function waitForFunctionsReady(timeoutMs: number) {
         ready = response.ok
       }
       catch {
-        // Keep polling until the edge runtime serves requests again.
+        // Keep polling until wrangler serves requests.
       }
       if (!ready)
         await sleep(1000)
     }
     if (!ready)
-      throw new Error(`Timed out waiting for Supabase functions at ${targetUrl}`)
+      throw new Error(`Timed out waiting for the backend at ${targetUrl}`)
   }
 }
 
@@ -163,37 +112,34 @@ async function stopChildProcess(child: ReturnType<typeof spawn>, signal: NodeJS.
   ])
 }
 
-let envFileContent = baseEnv
-for (const [key, value] of overriddenEnv)
-  envFileContent = upsertEnvValue(envFileContent, key, value)
+const envFileContent = overriddenEnv.map(([key, value]) => `${key}=${value}\n`).join('')
 
 mkdirSync(dirname(generatedEnvPath), { recursive: true })
 writeFileSync(generatedEnvPath, envFileContent)
 
 stopExistingPlaywrightBackend()
-await ensureSupabaseStarted()
+ensureStack()
 
-// Playwright E2E expects the seeded schema helpers and deterministic fixture data.
-if (!env.SKIP_SUPABASE_DB_RESET) {
-  await resetSupabaseDb()
-  await ensureSupabaseStarted()
-}
+if (env.PLAYWRIGHT_QUIESCE_SCHEDULER === 'true')
+  quiesceTestScheduler()
 
-const child = spawn('bun', ['scripts/supabase-worktree.ts', 'functions', 'serve', '--env-file', generatedEnvPath], {
-  cwd: repoRoot,
-  stdio: 'inherit',
-  env: process.env,
-})
+const children = [
+  spawn('./scripts/start-cloudflare-workers.sh', [], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: { ...process.env, ...stackEnv, CLOUDFLARE_WORKERS_EXTRA_ENV_FILE: generatedEnvPath },
+  }),
+]
 
-let childStarted = false
+let childrenStarted = false
 
 try {
-  await waitForFunctionsReady(functionsReadyTimeoutMs)
-  childStarted = true
+  await waitForBackendReady(backendReadyTimeoutMs)
+  childrenStarted = true
 }
 finally {
-  if (!childStarted)
-    await stopChildProcess(child)
+  if (!childrenStarted)
+    await Promise.all(children.map(child => stopChildProcess(child)))
 }
 
 if (env.PLAYWRIGHT_READY_FILE) {
@@ -205,7 +151,8 @@ const signalHandlers = new Map<NodeJS.Signals, () => void>()
 
 function forwardSignal(signal: NodeJS.Signals) {
   const handler = () => {
-    child.kill(signal)
+    for (const child of children)
+      child.kill(signal)
   }
   signalHandlers.set(signal, handler)
   process.on(signal, handler)
@@ -214,12 +161,16 @@ function forwardSignal(signal: NodeJS.Signals) {
 forwardSignal('SIGINT')
 forwardSignal('SIGTERM')
 
-child.on('exit', (code, signal) => {
-  if (signal) {
-    for (const [registeredSignal, handler] of signalHandlers)
-      process.off(registeredSignal, handler)
-    process.kill(process.pid, signal)
-    return
-  }
-  process.exit(code ?? 0)
-})
+// The Workers exiting ends the backend, the same way.
+for (const child of children) {
+  child.on('exit', async (code, signal) => {
+    await Promise.all(children.filter(other => other !== child).map(other => stopChildProcess(other)))
+    if (signal) {
+      for (const [registeredSignal, handler] of signalHandlers)
+        process.off(registeredSignal, handler)
+      process.kill(process.pid, signal)
+      return
+    }
+    process.exit(code ?? 0)
+  })
+}

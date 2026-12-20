@@ -36,14 +36,17 @@ Replace `$LOCAL_DATABASE_URL` with the URL of your local development database.
 
 4. **Run Local Supabase DB:**
 
-Before running migrations locally, make sure you have the local Supabase DB running. Use the following command to start the Supabase DB:
-   
+Before running migrations locally, make sure the local database is running, then apply them:
+
 ```bash
-
-bun run supabase:start
-
+bun run db:up -- --auth
+bun run db:provision
 ```
-If the command completes successfully, your console output should provide details about the locally running Supabase instance.
+
+`db:provision` applies every pending migration in `supabase/migrations` and prints the connection URL.
+Start GoTrue (`--auth`) before the first `db:provision`: GoTrue creates its `auth` tables when it starts,
+and a database provisioned without it gets stand-in tables that GoTrue's migrations cannot build on.
+If that happened, start again from a fresh database with `bun run reset`.
 
 
 5. **Commit and Push:**
@@ -59,12 +62,10 @@ Our CI/CD workflow will automatically deploy the migration to the production dat
 
 7. **Reset Local Supabase DB (Optional):**
 
-If needed, you can reset the local Supabase DB to its initial state. Use the following command to reset the local database:
-   
+If needed, you can reset the local database to its initial state:
+
 ```bash
-
-supabase db reset
-
+bun run reset
 ```
 
 This command will clear all data and revert schema changes made to the local database, restoring it to its initial state.

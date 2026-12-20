@@ -6,13 +6,14 @@ import { computed, onMounted, ref, unref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconVersion from '~icons/heroicons/arrow-path'
-import IconEmail from '~icons/heroicons/envelope'
-import IconFlag from '~icons/heroicons/flag'
-import IconName from '~icons/heroicons/user'
 import GitHubProfileDialog from '~/components/dashboard/GitHubProfileDialog.vue'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
 import VueTurnstile from '~/components/VueTurnstile.vue'
+import IconFlag from '~/icons/flag.svg?component'
+import IconEmail from '~/icons/mail.svg?component'
+import IconVersion from '~/icons/refresh.svg?component'
+import IconName from '~/icons/user.svg?component'
 import { getCurrentPlanNameOrg, isPayingOrg, useConsole } from '~/services/console'
 import { getRecentEmailOtpVerification } from '~/services/emailOtp'
 import { getFormatLocaleOptions, resolveFormatLocale } from '~/services/formatLocale'
@@ -23,6 +24,7 @@ import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { isSuperAdminRole, useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
+import { allowsBlankAccountFirstName, allowsBlankAccountLastName } from '~/utils/onboardingProfile'
 import { safeResetTurnstile } from '~/utils/turnstile'
 // tabs handled by settings layout
 
@@ -68,8 +70,14 @@ seedAccountForm()
 // The profile can load after the page mounts.
 watch(() => main.user?.id, seedAccountForm)
 
-const firstNameErrors = computed(() => validateField(firstName.value, [rules.required(t('first-name'), { trim: true })]))
-const lastNameErrors = computed(() => validateField(lastName.value, [rules.required(t('last-name'), { trim: true })]))
+const allowsBlankFirstName = computed(() => allowsBlankAccountFirstName(main.user))
+const firstNameErrors = computed(() => allowsBlankFirstName.value
+  ? []
+  : validateField(firstName.value, [rules.required(t('first-name'), { trim: true })]))
+const allowsBlankLastName = computed(() => allowsBlankAccountLastName(main.user))
+const lastNameErrors = computed(() => allowsBlankLastName.value
+  ? []
+  : validateField(lastName.value, [rules.required(t('last-name'), { trim: true })]))
 const accountEmailErrors = computed(() => validateField(accountEmail.value, [rules.required(t('email'), { trim: true }), rules.email()]))
 const countryErrors = computed(() => validateField(country.value, [rules.required(t('country'), { trim: true })]))
 const discordUsernameErrors = computed(() => validateField(discordUsername.value, [rules.length(t('discord-username'), 0, 32)]))
@@ -441,6 +449,8 @@ const acronym = computed(() => {
     res = main.user?.first_name[0]
   else if (main.user?.last_name)
     res = main.user?.last_name[0]
+  else if (main.user?.email?.trim())
+    res = main.user.email.trim()[0]
   return res.toUpperCase()
 })
 
@@ -597,16 +607,15 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="flex flex-col h-full pb-8 overflow-hidden overflow-y-auto bg-white border shadow-sm md:pb-0 max-h-fit grow md:rounded-xl dark:bg-slate-800/60 border-slate-200 dark:border-white/10">
+    <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
       <form id="update-account" novalidate @submit.prevent="onSubmit">
         <!-- Panel body -->
-        <div class="p-6 space-y-6">
-          <h2 class="mb-5 text-2xl font-bold dark:text-white text-slate-800">
-            {{ t('personal-information') }}
-          </h2>
-          <div class="dark:text-gray-100">
-            {{ t('you-can-change-your-') }}
-          </div>
+        <div class="px-4 py-4 space-y-6 sm:px-0 md:py-0">
+          <PageHeader
+            :title="t('personal-information')"
+            :help="t('you-can-change-your-')"
+            docs-url="https://capgo.app/docs/webapp/settings/"
+          />
           <!-- Picture -->
           <section>
             <div class="flex items-center">
@@ -641,7 +650,7 @@ onMounted(async () => {
                   :errors="firstNameErrors"
                   :submitted="accountSubmitted"
                   enterkeyhint="next"
-                  autofocus
+                  :autofocus="!isNativeApp"
                   :label="t('first-name')"
                 />
               </div>
@@ -821,7 +830,7 @@ onMounted(async () => {
           :aria-busy="isPreparingDelete ? 'true' : 'false'"
           @click="deleteAccount()"
         >
-          <span v-if="isPreparingDelete" class="d-loading d-loading-spinner d-loading-xs" aria-hidden="true" />
+          <Spinner v-if="isPreparingDelete" inline class="size-4" aria-hidden="true" />
           {{ t('delete-account') }}
         </button>
       </div>

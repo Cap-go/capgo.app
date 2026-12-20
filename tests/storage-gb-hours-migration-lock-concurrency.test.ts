@@ -1,10 +1,11 @@
+import { runSqlScript } from '../scripts/run-sql-script.ts'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   invertStorageMigrationLockOrder,
@@ -44,10 +45,13 @@ function databaseUrl(baseUrl: string, database: string) {
 }
 
 async function terminateDatabaseConnections(admin: Client, database: string) {
+  // Only client connections: on PG18 a NOSUPERUSER role may not signal autovacuum workers
+  // (they need pg_signal_autovacuum_worker), and DROP DATABASE stops those by itself.
   await admin.query(
     `SELECT pg_terminate_backend(activity.pid)
      FROM pg_catalog.pg_stat_activity activity
      WHERE activity.datname = $1
+       AND activity.backend_type = 'client backend'
        AND activity.pid <> pg_catalog.pg_backend_pid()`,
     [database],
   )
@@ -60,7 +64,7 @@ async function dropDatabase(admin: Client, database: string) {
 
 async function runSqlFile(client: Client, sql: string, label: string) {
   try {
-    await client.query(sql)
+    await runSqlScript(client, sql)
   }
   catch (error) {
     throw new Error(`${label} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
@@ -266,7 +270,7 @@ async function runMigrationWithConcurrentWriter(
          FOR SHARE`,
         [DEMO_APP, ORG_ID],
       )
-      migrationPromise = migrator.query(migrationSql)
+      migrationPromise = runSqlScript(migrator, migrationSql)
       if (!skipMigratorLockWait)
         await waitForMigratorLocks(observer, migratorPid, waitRelations)
       writerPromise = (async () => {
@@ -278,7 +282,7 @@ async function runMigrationWithConcurrentWriter(
       // Run the migration up to its final COMMIT: its locks stay held until the
       // writer is seen waiting on them. A fast migration would otherwise commit
       // and release them before the first pg_locks poll.
-      await migrator.query(withoutFinalCommit(migrationSql))
+      await runSqlScript(migrator, withoutFinalCommit(migrationSql))
       await waitForMigratorLocks(observer, migratorPid, waitRelations)
       await writer.query('BEGIN')
       await writer.query(`SET LOCAL lock_timeout = '0'`)

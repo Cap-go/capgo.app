@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest'
 import { coveredBy, keyboardOverlap, trackKeyboardInset } from '../src/services/keyboardInset.ts'
+import { OVERLAY_INSETS_CHANGE } from '../src/utils/overlayBounds.ts'
 
 describe('keyboardOverlap', () => {
   it('is the full keyboard height when the WebView keeps its size (native app shell)', () => {
@@ -61,5 +62,24 @@ describe('trackKeyboardInset', () => {
 
     hide()
     expect(inset()).toBe('0px')
+  })
+
+  it('announces inset changes so open panels can re-fit', () => {
+    setViewport(402, 874)
+    let show: (height: number) => void = () => {}
+    let hide: () => void = () => {}
+    trackKeyboardInset({ onShow: (l) => { show = l }, onHide: (l) => { hide = l } })
+    let changes = 0
+    const count = () => { changes++ }
+    window.addEventListener(OVERLAY_INSETS_CHANGE, count)
+
+    show(336)
+    expect(changes).toBe(1)
+    show(336)
+    expect(changes).toBe(1)
+    hide()
+    expect(changes).toBe(2)
+
+    window.removeEventListener(OVERLAY_INSETS_CHANGE, count)
   })
 })

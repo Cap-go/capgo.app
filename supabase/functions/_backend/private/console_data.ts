@@ -243,15 +243,45 @@ export function consoleEventsAuthorization(authorization: string | undefined, pr
   return token ? `Bearer ${token.slice(BEARER_PROTOCOL_PREFIX.length)}` : undefined
 }
 
+const TRANSIENT_CONSOLE_EVENTS_ERROR_FRAGMENTS = [
+  'network connection lost',
+  'moved to a different machine',
+  'storage operation exceeded timeout',
+  'caused object to be reset',
+  // Cloudflare raises a generic "internal error; reference = <id>" with no
+  // retryable flag when a Worker-to-Durable-Object call fails at the infra layer.
+  'internal error; reference',
+]
+
 export function isTransientConsoleEventsError(error: unknown): boolean {
   if (!error || typeof error !== 'object')
     return false
-  if ((error as { retryable?: unknown }).retryable === true)
+  const candidate = error as { retryable?: unknown, durableObjectReset?: unknown, overloaded?: unknown, message?: unknown }
+  if (candidate.retryable === true || candidate.durableObjectReset === true || candidate.overloaded === true)
     return true
-  const message = 'message' in error && typeof (error as { message?: unknown }).message === 'string'
-    ? (error as { message: string }).message
-    : ''
-  return /network connection lost|durable object.*reset|storage operation exceeded timeout/i.test(message)
+  if (typeof candidate.message !== 'string')
+    return false
+  const normalized = candidate.message.toLowerCase()
+  if (normalized.includes('durable object') && normalized.includes('reset'))
+    return true
+  return TRANSIENT_CONSOLE_EVENTS_ERROR_FRAGMENTS.some(fragment => normalized.includes(fragment))
+}
+
+export async function fetchConsoleEventsSubscription(
+  events: DurableObjectNamespace,
+  orgId: string,
+  headers: Record<string, string>,
+) {
+  const subscribe = () => events.get(events.idFromName(orgId)).fetch('https://console-events/subscribe', { headers })
+  try {
+    return await subscribe()
+  }
+  catch (error) {
+    if (!isTransientConsoleEventsError(error))
+      throw error
+    // Re-acquire a fresh stub once so a transient DO reset/placement error recovers inline.
+    return await subscribe()
+  }
 }
 
 app.get('/events', async (c) => {
@@ -278,7 +308,7 @@ app.get('/events', async (c) => {
     headers['x-session-expires-at'] = String(claims.exp * 1000)
   let response: Awaited<ReturnType<ReturnType<DurableObjectNamespace['get']>['fetch']>>
   try {
-    response = await events.get(events.idFromName(orgId.data)).fetch('https://console-events/subscribe', { headers })
+    response = await fetchConsoleEventsSubscription(events, orgId.data, headers)
   }
   catch (error) {
     if (isTransientConsoleEventsError(error))

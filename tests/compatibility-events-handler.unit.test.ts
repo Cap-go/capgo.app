@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '11111111-1111-4111-8111-111111111111'
+const T1 = '2026-06-01T00:00:00.000Z'
+const T2 = '2026-06-02T00:00:00.000Z'
 
 const PKG_V6 = [{ name: '@capacitor/core', version: '6.0.0' }]
 const PKG_V7 = [{ name: '@capacitor/core', version: '7.0.0' }]
@@ -29,7 +34,7 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
   if (sql.includes('public.channels')) {
     // getCurrentChannel: select by id -> return the record as a public default.
     if (sql.startsWith('SELECT id, app_id, public'))
-      return [{ id: params[0], app_id: 'com.test.app', public: true, ios: true, android: false, electron: false, updated_at: 't', created_at: 't' }]
+      return [{ id: Number(params[0]), app_id: 'com.test.app', public: true, ios: true, android: false, electron: false, updated_at: T1, created_at: T1 }]
     // getPreviousDefaultChannel: excludes record.id -> no other public default (Case B).
     if (sql.startsWith('SELECT id, version'))
       return []
@@ -41,14 +46,14 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
   }
 
   if (sql.includes('FROM public.app_versions')) {
-    const row = ctx.appVersionsById[params[0]]
+    const row = ctx.appVersionsById[Number(params[0])]
     return row ? [row] : []
   }
 
   if (sql.includes('public.compatibility_events')) {
     if (sql.startsWith('INSERT')) {
       const [org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders, change_occurred_at] = params
-      const row = { org_id, app_id, source, platform, channel_id, channel_name, current_version_id, current_version_name, previous_version_id, previous_version_name, offenders: JSON.parse(offenders), change_occurred_at }
+      const row = { org_id, app_id, source, platform, channel_id: Number(channel_id), channel_name, current_version_id: Number(current_version_id), current_version_name, previous_version_id: Number(previous_version_id), previous_version_name, offenders: JSON.parse(offenders), change_occurred_at }
       const k = dedupKey(row)
       const existing = ctx.events.find(e => dedupKey(e) === k)
       if (existing) {
@@ -71,21 +76,24 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
     }
     if (sql.startsWith('UPDATE')) {
       const [resolvedAt, note, id] = params
-      const target = ctx.events.find(e => e.id === id && e.resolved_at == null)
+      const target = ctx.events.find(e => e.id === Number(id) && e.resolved_at == null)
       if (target)
         Object.assign(target, { resolved_at: resolvedAt, resolved_by: null, resolution_kind: 'auto_compatible', resolution_note: note })
       return []
     }
     // select unresolved for app (and channel, for revert detection)
-    const channelId = sql.includes('channel_id = $2') ? params[1] : undefined
+    const channelId = sql.includes('channel_id = $2') ? Number(params[1]) : undefined
     return ctx.events.filter(e => e.app_id === params[0] && e.resolved_at == null && (channelId === undefined || e.channel_id === channelId))
   }
+
+  if (sql.includes('enqueue_updates_cache_purge'))
+    return [{ ok: null }]
 
   return []
 }
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: pgQuery })),
+  getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
   // Runs the body on the mocked client: tests see the same queries.
   withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
@@ -94,6 +102,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
+  serializeError: vi.fn((err: unknown) => String(err)),
 }))
 
 // Stub the API-secret guard and provide a minimal triggerValidator that mirrors
@@ -118,7 +127,7 @@ function channelRecord(overrides: Record<string, unknown> = {}) {
   return {
     id: 101,
     app_id: 'com.test.app',
-    owner_org: 'org-1',
+    owner_org: ORG_ID,
     name: 'production',
     version: 700,
     public: true,
@@ -126,8 +135,8 @@ function channelRecord(overrides: Record<string, unknown> = {}) {
     android: false,
     electron: false,
     disable_auto_update: 'major',
-    created_at: 't',
-    updated_at: 't',
+    created_at: T1,
+    updated_at: T1,
     created_by: 'user-1',
     ...overrides,
   }
@@ -166,7 +175,7 @@ describe('on_channel_update compatibility events (integration)', () => {
     expect(eventStore).toHaveLength(1)
     expect(eventStore[0]).toMatchObject({
       app_id: 'com.test.app',
-      org_id: 'org-1',
+      org_id: ORG_ID,
       source: 'default_channel_version_changed',
       platform: 'ios',
       channel_id: 101,
@@ -232,14 +241,14 @@ describe('on_channel_update compatibility events (integration)', () => {
     // create a fresh unresolved row instead of being absorbed by the resolved
     // first occurrence.
     await post(updatePayload(
-      channelRecord({ version: 700, updated_at: 't2' }),
-      channelRecord({ version: 600, updated_at: 't' }),
+      channelRecord({ version: 700, updated_at: T2 }),
+      channelRecord({ version: 600, updated_at: T1 }),
     ))
 
     expect(eventStore).toHaveLength(2)
     expect(eventStore[0].resolution_kind).toBe('accepted')
     expect(eventStore[1].resolved_at).toBeNull()
-    expect(eventStore[1].change_occurred_at).toBe('t2')
+    expect(eventStore[1].change_occurred_at).toBe(T2)
   })
 
   it('records no event when the version change is OTA-compatible', async () => {

@@ -2,13 +2,23 @@ import forge from 'node-forge'
 import { exportPKCS8, generateKeyPair } from 'jose'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build_credentials_crypto.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_1 = '11111111-1111-4111-8111-111111111111'
+const ORG_2 = '22222222-2222-4222-8222-222222222222'
+const OLD_ORG = '33333333-3333-4333-8333-333333333333'
+const NEW_ORG = '44444444-4444-4444-8444-444444444444'
+const USER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+const USER_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+const DEV_ROW_1 = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1'
+const DEV_ROW_2 = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2'
 
 const state = vi.hoisted(() => ({
   stored: {} as Record<string, string>,
   updatedAt: '2026-12-04T00:00:00.000Z' as string | null,
   version: 'v0' as string | null,
   versionSeq: 0,
-  ownerOrg: 'org-1',
+  ownerOrg: '11111111-1111-4111-8111-111111111111',
   codeSyncRow: null as Record<string, unknown> | null,
   codeSyncUpdateMatches: true,
   poolConnects: 0,
@@ -44,13 +54,11 @@ async function mockStoreWithVersion(_c: unknown, input: {
     throw err
   }
   if (input.verifyInTx) {
-    await input.verifyInTx({
-      query: async (sql: string, params?: unknown[]) => {
-        state.queries.push({ sql, params })
-        state.txQueries.push({ sql, params })
-        return { rows: sql.startsWith('SELECT') ? state.devices : [] }
-      },
-    })
+    await input.verifyInTx(mockPgClient(async (sql: string, params?: readonly unknown[]) => {
+      state.queries.push({ sql, params: params ? [...params] : undefined })
+      state.txQueries.push({ sql, params: params ? [...params] : undefined })
+      return { rows: sql.startsWith('SELECT') ? state.devices : [] }
+    }) as any)
   }
   state.stores.push({ ...input.incoming })
   Object.assign(state.stored, input.incoming)
@@ -83,10 +91,10 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
     query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
     connect: () => Promise<{ query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>, release: () => void }>
   }) => unknown) => {
-    const runQuery = async (sql: string, params?: unknown[], fromClient = false) => {
-      state.queries.push({ sql, params })
+    const runQuery = async (sql: string, params?: readonly unknown[], fromClient = false) => {
+      state.queries.push({ sql, params: params ? [...params] : undefined })
       if (fromClient)
-        state.txQueries.push({ sql, params })
+        state.txQueries.push({ sql, params: params ? [...params] : undefined })
       else
         state.poolDirectQueries++
       if (sql.includes('FROM public.build_requests'))
@@ -108,14 +116,14 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
       if (sql.includes('INSERT INTO public.app_code_sync')) {
         return {
           rows: [{
-            app_id: params?.[0],
-            owner_org: params?.[1],
+            app_id: params?.[1],
+            owner_org: params?.[2],
             provider: 'github',
-            repository: params?.[2],
-            branch: params?.[3],
-            ciphertext: params?.[4],
-            key_version: params?.[5],
-            account_login: params?.[6],
+            repository: params?.[3],
+            branch: params?.[4],
+            ciphertext: params?.[5],
+            key_version: params?.[6],
+            account_login: params?.[7],
             updated_at: '2026-12-05T00:00:00.000Z',
           }],
         }
@@ -123,23 +131,34 @@ vi.mock('../supabase/functions/_backend/public/build/credentials.ts', () => ({
       if (sql.includes('FROM public.app_code_sync'))
         return { rows: state.codeSyncRow ? [state.codeSyncRow] : [] }
       if (sql.includes('UPDATE public.app_code_sync') && sql.includes('RETURNING'))
-        return { rows: state.codeSyncUpdateMatches && state.codeSyncRow ? [{ ...state.codeSyncRow, branch: params?.[4] }] : [] }
+        return { rows: state.codeSyncUpdateMatches && state.codeSyncRow ? [{ ...state.codeSyncRow, branch: params?.[0] }] : [] }
+      if (sql.includes('UPDATE public.build_ios_devices')) {
+        const dev = state.devices.find(d => d.id === params?.[1])
+        if (dev) {
+          if (sql.includes(`status = 'registered'`)) {
+            dev.status = 'registered'
+            dev.apple_device_id = params?.[0] as string
+          }
+          else if (sql.includes(`status = 'failed'`)) {
+            dev.status = 'failed'
+          }
+        }
+        return { rows: [] }
+      }
       if (sql.includes('INSERT INTO public.build_ios_devices'))
         return { rows: [{ inserted: true }] }
       return { rows: sql.startsWith('SELECT') ? state.devices : [] }
     }
-    return fn({
-      query: (sql: string, params?: unknown[]) => runQuery(sql, params, false),
+    return fn(Object.assign(mockPgClient((sql, params) => runQuery(sql, params, false)), {
       connect: async () => {
         state.poolConnects++
-        return {
-          query: (sql: string, params?: unknown[]) => runQuery(sql, params, true),
+        return Object.assign(mockPgClient((sql, params) => runQuery(sql, params, true)), {
           release: () => {
             state.poolReleases++
           },
-        }
+        })
       },
-    })
+    }) as any)
   },
 }))
 
@@ -158,7 +177,7 @@ const { keystoreSha256FromStored, setupAndroidSigning } = await import('../supab
 const { deleteCodeSync, getCodeSync, openCodeSyncToken, putCodeSync, terminalGitSync } = await import('../supabase/functions/_backend/public/build/code_sync.ts')
 const { createInstallLink } = await import('../supabase/functions/_backend/public/build/install.ts')
 const { iosRegistrationCallback, iosRegistrationDone } = await import('../supabase/functions/_backend/public/build/ios_devices.ts')
-const { setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
+const { listRemoteIosApps, setupIosSigning } = await import('../supabase/functions/_backend/public/build/ios_signing.ts')
 
 const envMap: Record<string, string> = {
   BUILD_CREDENTIALS_ENCRYPTION_KEY: 'new-key-0123456789abcdef0123456789abcdef',
@@ -209,7 +228,7 @@ describe('iOS signing setup', () => {
     state.updatedAt = '2026-12-04T00:00:00.000Z'
     state.version = 'v0'
     state.versionSeq = 0
-    state.ownerOrg = 'org-1'
+    state.ownerOrg = ORG_1
     state.codeSyncRow = null
     state.codeSyncUpdateMatches = true
     state.stores = []
@@ -272,7 +291,7 @@ describe('iOS signing setup', () => {
   })
 
   it('re-registers a device whose stored apple_device_id belongs to an older Apple team', async () => {
-    state.devices = [{ id: 'row-1', udid: '00008110-000A1B2C3D4E5F60', name: 'Test iPhone', status: 'registered', apple_device_id: 'OLD_TEAM_DEV' }]
+    state.devices = [{ id: DEV_ROW_1, udid: '00008110-000A1B2C3D4E5F60', name: 'Test iPhone', status: 'registered', apple_device_id: 'OLD_TEAM_DEV' }]
     let certificateContent = ''
     let profileDeviceIds: string[] = []
     const fetchImpl = async (url: string, init?: RequestInit) => {
@@ -468,7 +487,7 @@ describe('iOS signing setup', () => {
     state.stored.BUILD_CERTIFICATE_BASE64 = p12
     state.stored.P12_PASSWORD = 'pw'
     state.stored.CAPGO_IOS_DISTRIBUTION = 'ad_hoc'
-    state.devices = [{ id: 'row-1', udid: '00008110-000A1B2C3D4E5F61', name: 'Phone 1', status: 'registered', apple_device_id: 'D1' }]
+    state.devices = [{ id: DEV_ROW_1, udid: '00008110-000A1B2C3D4E5F61', name: 'Phone 1', status: 'registered', apple_device_id: 'D1' }]
 
     let firstProfileAttempt = true
     let releaseFirst!: () => void
@@ -521,7 +540,7 @@ describe('iOS signing setup', () => {
       ])
 
       // Second iPhone enrolls and finishes signing first, saving a 2-device profile.
-      state.devices.push({ id: 'row-2', udid: '00008110-000A1B2C3D4E5F62', name: 'Phone 2', status: 'registered', apple_device_id: 'D2' })
+      state.devices.push({ id: DEV_ROW_2, udid: '00008110-000A1B2C3D4E5F62', name: 'Phone 2', status: 'registered', apple_device_id: 'D2' })
       const secondResult = await setupIosSigning(c, { appId: 'com.example.app', actor, distribution: 'ad_hoc', fetchImpl })
       expect(secondResult.registered_devices).toBe(2)
 
@@ -696,7 +715,7 @@ describe('code sync key rotation', () => {
   beforeEach(() => {
     stubTestEnv()
     state.queries = []
-    state.ownerOrg = 'org-1'
+    state.ownerOrg = ORG_1
     state.codeSyncRow = null
     state.codeSyncUpdateMatches = true
   })
@@ -717,9 +736,9 @@ describe('code sync key rotation', () => {
     expect(opened).toBe(token)
     const update = state.queries.find(q => q.sql.startsWith('UPDATE public.app_code_sync'))
     expect(update).toBeDefined()
-    expect(update!.params?.[0]).toBe('com.example.app')
-    expect(update!.params?.[1]).toBe(oldSealed.keyVersion)
-    expect(update!.params?.[3]).not.toBe(oldSealed.keyVersion)
+    expect(update!.params?.[2]).toBe('com.example.app')
+    expect(update!.params?.[3]).toBe(oldSealed.keyVersion)
+    expect(update!.params?.[1]).not.toBe(oldSealed.keyVersion)
   })
 
   it('hides former-org code sync after transfer, blocks terminal sync and blank-token reuse, preserves microsecond updated_at on branch-only save, and rejects stale overwrites', async () => {
@@ -733,7 +752,7 @@ describe('code sync key rotation', () => {
     })
     state.codeSyncRow = {
       app_id: 'com.example.app',
-      owner_org: 'old-org',
+      owner_org: OLD_ORG,
       provider: 'github',
       repository: 'octo/app',
       branch: 'main',
@@ -742,22 +761,22 @@ describe('code sync key rotation', () => {
       account_login: 'octo',
       updated_at: microTimestamp,
     }
-    state.ownerOrg = 'new-org'
+    state.ownerOrg = NEW_ORG
     const statusRes = await getCodeSync(c, 'com.example.app')
     expect(await statusRes.json()).toMatchObject({ configured: false, repository: null })
 
     // Blank-token save after transfer cannot reuse the former org's saved token.
-    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }))
+    await expect(putCodeSync(c, USER_1, { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }))
       .rejects.toMatchObject({ status: 400, cause: { error: 'invalid_token' } })
 
     // Terminal git sync after transfer rejects the former org's token with 409 code_sync_owner_changed.
-    await expect(terminalGitSync(c, 'push', 'sess-1', { app_id: 'com.example.app' }, 'user-1', { authType: 'jwt', userId: 'user-1' } as never))
+    await expect(terminalGitSync(c, 'push', 'sess-1', { app_id: 'com.example.app' }, USER_1, { authType: 'jwt', userId: USER_1 } as never))
       .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_owner_changed' } })
 
     // Same org, unreadable saved ciphertext on blank-token save returns actionable 409 instead of 500.
-    state.ownerOrg = 'old-org'
+    state.ownerOrg = OLD_ORG
     state.codeSyncRow = { ...state.codeSyncRow, ciphertext: 'corrupt-ciphertext' }
-    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }))
+    await expect(putCodeSync(c, USER_1, { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }))
       .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_token_unreadable' } })
 
     // Same org, unchanged row with microsecond updated_at::text passes verbatim to conditional UPDATE and succeeds.
@@ -767,40 +786,40 @@ describe('code sync key rotation', () => {
     const ghFetch = async (url: string) => url.endsWith('/user')
       ? Response.json({ login: 'octo' })
       : Response.json({ permissions: { push: true }, default_branch: 'main' })
-    const branchRes = await putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch)
+    const branchRes = await putCodeSync(c, USER_1, { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch)
     expect(branchRes.status).toBe(200)
     expect(state.queries.find(q => q.sql.includes('FROM public.app_code_sync'))?.sql).toContain('updated_at::text AS updated_at')
     const branchUpdate = state.queries.find(q => q.sql.startsWith('UPDATE public.app_code_sync'))
-    expect(branchUpdate?.params?.[3]).toBe(microTimestamp)
+    expect(branchUpdate?.params?.[6]).toBe(microTimestamp)
     expect(branchUpdate?.sql).not.toContain('ciphertext =')
 
     // Same org, valid token, but row changed concurrently while GitHub verified -> 409 code_sync_conflict (no stale token write-back).
     state.codeSyncUpdateMatches = false
-    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch))
+    await expect(putCodeSync(c, USER_1, { app_id: 'com.example.app', repository: 'octo/app', branch: 'dev', token: '' }, ghFetch))
       .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_conflict' } })
 
     // Full save that pauses during GitHub verification while app transfers to org-2 must fail with 409
     // instead of overwriting org-2's row with owner_org = org-1.
-    state.ownerOrg = 'org-1'
+    state.ownerOrg = ORG_1
     state.queries = []
     state.txQueries = []
     const ghFetchDuringTransfer = async (url: string) => {
-      state.ownerOrg = 'org-2'
+      state.ownerOrg = ORG_2
       return url.endsWith('/user')
         ? Response.json({ login: 'octo' })
         : Response.json({ permissions: { push: true }, default_branch: 'main' })
     }
     const ghToken = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
-    await expect(putCodeSync(c, 'user-1', { app_id: 'com.example.app', repository: 'octo/app', branch: 'main', token: ghToken }, ghFetchDuringTransfer))
+    await expect(putCodeSync(c, USER_1, { app_id: 'com.example.app', repository: 'octo/app', branch: 'main', token: ghToken }, ghFetchDuringTransfer))
       .rejects.toMatchObject({ status: 409, cause: { error: 'code_sync_conflict' } })
-    expect(state.txQueries.some(q => q.sql.includes('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE'))).toBe(true)
+    expect(state.txQueries.some(q => q.sql.replace(/\s+/g, ' ').includes('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE'))).toBe(true)
     expect(state.txQueries.some(q => q.sql.includes('INSERT INTO public.app_code_sync'))).toBe(false)
 
     // Saving over or deleting a former org's row after transfer must NOT leak the former org's repo in destination audit logs.
-    state.ownerOrg = 'org-2'
+    state.ownerOrg = ORG_2
     state.codeSyncRow = {
       app_id: 'com.example.app',
-      owner_org: 'org-1',
+      owner_org: ORG_1,
       provider: 'github',
       repository: 'secret-former-org/private-repo',
       branch: 'secret-branch',
@@ -810,19 +829,19 @@ describe('code sync key rotation', () => {
       updated_at: microTimestamp,
     }
     state.queries = []
-    const saveAfterTransfer = await putCodeSync(c, 'user-2', { app_id: 'com.example.app', repository: 'org2/app', branch: 'main', token: ghToken }, ghFetch)
+    const saveAfterTransfer = await putCodeSync(c, USER_2, { app_id: 'com.example.app', repository: 'org2/app', branch: 'main', token: ghToken }, ghFetch)
     expect(saveAfterTransfer.status).toBe(200)
     const saveAudit = state.queries.find(q => q.sql.includes('INSERT INTO public.audit_logs'))
-    expect(saveAudit?.params?.[1]).toBe('INSERT')
-    expect(saveAudit?.params?.[2]).toBe('org-2')
+    expect(saveAudit?.params?.[2]).toBe('INSERT')
+    expect(saveAudit?.params?.[3]).toBe(ORG_2)
     expect(saveAudit?.params?.[4]).toBeNull()
 
     state.queries = []
-    const delAfterTransfer = await deleteCodeSync(c, 'user-2', 'com.example.app')
+    const delAfterTransfer = await deleteCodeSync(c, USER_2, 'com.example.app')
     expect(delAfterTransfer.status).toBe(200)
     const delAudit = state.queries.find(q => q.sql.includes('INSERT INTO public.audit_logs'))
-    expect(delAudit?.params?.[1]).toBe('DELETE')
-    expect(delAudit?.params?.[2]).toBe('org-2')
+    expect(delAudit?.params?.[2]).toBe('DELETE')
+    expect(delAudit?.params?.[3]).toBe(ORG_2)
     expect(delAudit?.params?.[4]).toBeNull()
   })
 })
@@ -835,7 +854,7 @@ describe('iOS registration done page & failed-device signing setup', () => {
     state.stores = []
     state.queries = []
     state.txQueries = []
-    state.ownerOrg = 'org-1'
+    state.ownerOrg = ORG_1
     state.onStore = null
     state.onLoad = null
   })
@@ -868,9 +887,9 @@ describe('iOS registration done page & failed-device signing setup', () => {
     const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
     state.stored = { APPLE_KEY_ID: 'KEY123', APPLE_ISSUER_ID: 'ISS456', APPLE_KEY_CONTENT: p8 }
     state.devices = [
-      { id: 'd1', udid: '00008110-0001111111111111', name: 'Good iPhone', status: 'pending', apple_device_id: null },
+      { id: DEV_ROW_1, udid: '00008110-0001111111111111', name: 'Good iPhone', status: 'pending', apple_device_id: null },
       // Device from an earlier team that retains an old apple_device_id and fails on the current team.
-      { id: 'd2', udid: '00008110-0002222222222222', name: 'Bad iPhone', status: 'failed', apple_device_id: 'OLD_TEAM_DEV_ID' },
+      { id: DEV_ROW_2, udid: '00008110-0002222222222222', name: 'Bad iPhone', status: 'failed', apple_device_id: 'OLD_TEAM_DEV_ID' },
     ]
     const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -904,6 +923,146 @@ describe('iOS registration done page & failed-device signing setup', () => {
     expect(result.failed_devices).toHaveLength(1)
     expect(result.failed_devices[0]?.name).toBe('Bad iPhone')
   })
+
+  it('listRemoteIosApps returns paginated ASC apps and bundle IDs without exposing the stored .p8 key', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    const requestedUrls: string[] = []
+    const fetchMock = async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      if (url === 'https://api.appstoreconnect.apple.com/v1/apps?limit=200') {
+        return Response.json({
+          data: [{ id: '1', attributes: { name: 'Demo One', bundleId: 'com.example.one', sku: 'SKU1' } }],
+          links: { next: 'https://api.appstoreconnect.apple.com/v1/apps?limit=200&cursor=p2' },
+        })
+      }
+      if (url === 'https://api.appstoreconnect.apple.com/v1/apps?limit=200&cursor=p2') {
+        return Response.json({
+          data: [{ id: '2', attributes: { name: 'Demo Two', bundleId: 'com.example.two', sku: 'SKU2' } }],
+          // Non-ASC host must be ignored for SSRF safety.
+          links: { next: 'https://evil.example.test/v1/apps?cursor=p3' },
+        })
+      }
+      if (url === 'https://api.appstoreconnect.apple.com/v1/bundleIds?limit=200') {
+        return Response.json({
+          data: [
+            { id: 'B1', attributes: { identifier: 'com.example.one' } },
+            { id: 'B2', attributes: { identifier: 'com.example.two' } },
+          ],
+        })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }
+
+    const res = await listRemoteIosApps(c, { appId: 'com.example.app', fetchImpl: fetchMock })
+    expect(res).toEqual({
+      app_id: 'com.example.app',
+      apps: [
+        { id: '1', name: 'Demo One', bundleId: 'com.example.one', sku: 'SKU1' },
+        { id: '2', name: 'Demo Two', bundleId: 'com.example.two', sku: 'SKU2' },
+      ],
+      bundle_ids: ['com.example.one', 'com.example.two'],
+    })
+    expect(requestedUrls.some(u => u.includes('evil.example.test'))).toBe(false)
+    expect(JSON.stringify(res)).not.toContain('BEGIN PRIVATE KEY')
+  })
+
+  it('listRemoteIosApps returns 409 when no App Store Connect API key is stored', async () => {
+    await expect(listRemoteIosApps(c, { appId: 'com.example.app' })).rejects.toMatchObject({
+      status: 409,
+      cause: { error: 'missing_app_store_connect_key' },
+    })
+  })
+
+  it('listRemoteIosApps maps Apple 401 responses to 403 app_store_connect_unauthorized', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    const fetchMock = async () => Response.json({ errors: [{ title: 'NOT_AUTHORIZED', detail: 'Invalid key' }] }, { status: 401 })
+    await expect(listRemoteIosApps(c, { appId: 'com.example.app', fetchImpl: fetchMock })).rejects.toMatchObject({
+      status: 403,
+      cause: { error: 'app_store_connect_unauthorized' },
+    })
+  })
+
+  it('listRemoteIosApps rejects with 502 instead of returning a truncated app list when ASC exceeds MAX_LIST_PAGES', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    let page = 0
+    const fetchMock = async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/v1/apps')) {
+        page++
+        return Response.json({
+          data: [{ id: String(page), attributes: { name: `App ${page}`, bundleId: `com.example.app${page}`, sku: `SKU${page}` } }],
+          links: { next: `https://api.appstoreconnect.apple.com/v1/apps?limit=200&cursor=p${page + 1}` },
+        })
+      }
+      return Response.json({ data: [] })
+    }
+    await expect(listRemoteIosApps(c, { appId: 'com.example.app', fetchImpl: fetchMock })).rejects.toMatchObject({
+      status: 502,
+      cause: { error: 'app_store_connect_error' },
+    })
+    expect(page).toBe(10)
+  })
+
+  it('setupIosSigning creates profiles for every target in bundleIds (main app + extensions)', async () => {
+    const p8 = await exportPKCS8((await generateKeyPair('ES256', { extractable: true })).privateKey)
+    state.stored = {
+      APPLE_KEY_ID: 'KEY123',
+      APPLE_ISSUER_ID: 'ISSUER456',
+      APPLE_KEY_CONTENT: btoa(p8),
+    }
+    const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.includes('/v1/certificates') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { data: { attributes: { csrContent: string } } }
+        return Response.json({ data: { id: 'CERT1', attributes: { certificateContent: issueCertificate(body.data.attributes.csrContent), expirationDate: '2027-12-04T00:00:00Z' } } })
+      }
+      if (url.includes('/v1/bundleIds') && method === 'GET') {
+        const id = new URL(url).searchParams.get('filter[identifier]')
+        return Response.json({ data: [{ id: `BID_${id}`, attributes: { identifier: id } }] })
+      }
+      if (url.includes('/v1/profiles') && method === 'GET')
+        return Response.json({ data: [] })
+      if (url.includes('/v1/profiles') && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { data: { attributes: { name: string } } }
+        return Response.json({ data: { id: `PROF_${body.data.attributes.name}`, attributes: { name: body.data.attributes.name, profileContent: btoa('prof'), expirationDate: '2027-12-04T00:00:00Z' } } })
+      }
+      return Response.json({ data: [] })
+    }
+    const result = await setupIosSigning(c, {
+      appId: 'com.example.app',
+      actor,
+      distribution: 'app_store',
+      bundleId: 'com.example.app',
+      bundleIds: ['com.example.app', 'com.example.app.NotificationService'],
+      fetchImpl: fetchMock,
+    })
+    expect(result.profiles.map(p => p.bundle_id).sort()).toEqual([
+      'com.example.app',
+      'com.example.app.NotificationService',
+    ])
+    const savedMap = JSON.parse(state.stored.CAPGO_IOS_PROVISIONING_MAP!)
+    expect(Object.keys(savedMap).sort()).toEqual([
+      'com.example.app',
+      'com.example.app.NotificationService',
+    ])
+  })
 })
 
 describe('iOS device registration pooled transaction', () => {
@@ -915,15 +1074,15 @@ describe('iOS device registration pooled transaction', () => {
     state.poolConnects = 0
     state.poolReleases = 0
     state.poolDirectQueries = 0
-    state.ownerOrg = 'org-1'
+    state.ownerOrg = ORG_1
   })
 
   it('pins the FOR UPDATE owner check and enrollment write to one pooled client and rejects after transfer', async () => {
     const exp = Math.floor(Date.now() / 1000) + 3600
     const token = await createSignedLinkToken(envMap.BUILD_CREDENTIALS_UPLOAD_SECRET, 'ios_device_registration', {
       app_id: 'com.example.app',
-      owner_org: 'org-1',
-      user_id: 'user-1',
+      owner_org: ORG_1,
+      user_id: USER_1,
       apikey_id: null,
     }, exp)
     const plistBody = `<?xml version="1.0" encoding="UTF-8"?><plist><dict><key>UDID</key><string>00008110-000A1B2C3D4E5F60</string><key>PRODUCT</key><string>iPhone16,1</string><key>VERSION</key><string>18.0</string></dict></plist>`
@@ -940,20 +1099,20 @@ describe('iOS device registration pooled transaction', () => {
     }) as never
 
     // Transfer committed before callback locked the row: rejected with 410, never inserted, pinned to 1 checked-out client.
-    state.ownerOrg = 'org-2'
+    state.ownerOrg = ORG_2
     const transferRes = await iosRegistrationCallback(makeCtx(), token)
     expect(transferRes.status).toBe(410)
     expect(state.poolConnects).toBe(1)
     expect(state.poolReleases).toBe(1)
     expect(state.poolDirectQueries).toBe(0)
     expect(state.txQueries[0]?.sql).toMatch(/^BEGIN\b/)
-    expect(state.txQueries.some(q => q.sql.includes('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE'))).toBe(true)
+    expect(state.txQueries.some(q => q.sql.replace(/\s+/g, ' ').includes('SELECT owner_org FROM public.apps WHERE app_id = $1 FOR UPDATE'))).toBe(true)
     expect(state.txQueries.some(q => q.sql.includes('INSERT INTO public.build_ios_devices'))).toBe(false)
     expect(state.txQueries.at(-1)?.sql).toBe('COMMIT')
 
     // Matching owner: runs FOR UPDATE + INSERT on the same pinned client and redirects to /done.
     state.txQueries = []
-    state.ownerOrg = 'org-1'
+    state.ownerOrg = ORG_1
     const okRes = await iosRegistrationCallback(makeCtx(), token)
     expect(okRes.status).toBe(301)
     expect(okRes.headers.get('location')).toMatch(/\/done$/)

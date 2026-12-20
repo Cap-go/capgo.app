@@ -56,7 +56,7 @@ watchEffect(async () => {
   <div>
     <div v-if="app || isLoading">
       <div class="mt-0">
-        <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+        <div class="w-full h-full px-0 pt-4 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <SectionIntro section="devices" />
           <div class="flex flex-col overflow-hidden overflow-y-auto bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10">
             <DeviceTable :app-id="id" :version-name="typeof route.query.version === 'string' ? route.query.version : undefined" :device-data-collection="deviceDataCollection" />

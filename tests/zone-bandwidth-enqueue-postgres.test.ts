@@ -1,6 +1,5 @@
-import type { PoolClient } from 'pg'
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { afterAll, describe, expect, it } from 'vitest'
 import { getPostgresClient } from './test-utils.ts'
 
@@ -218,7 +217,6 @@ describe('enqueue_zone_bandwidth_jobs', () => {
         [JSON.stringify(jobMessage)],
       )
       await client.query(`DELETE FROM public.http_dispatch_outbox`)
-      await client.query(`INSERT INTO public.http_dispatch_targets (target) VALUES ('cron_bandwidth_zone') ON CONFLICT DO NOTHING`)
       await client.query(`SELECT public.wake_cron_bandwidth_zone_queue()`)
       const { rows } = await client.query<{ calls: number, body: { batch_size: number, queue_name: string } }>(
         `SELECT calls, body FROM public.http_dispatch_outbox WHERE target = 'cron_bandwidth_zone'`,
@@ -243,59 +241,6 @@ describe('enqueue_zone_bandwidth_jobs', () => {
         [msgId],
       )
       expect(vtRows[0]!.delay_seconds).toBeGreaterThanOrEqual(299)
-    })
-  })
-})
-
-describe('unlimited bandwidth migration: stale is_good_plan', () => {
-  // The exact statement of the migration, so the test cannot drift from it.
-  const refreshStatement = /UPDATE public\.org_stats_refresh_state AS state[\s\S]*?;/.exec(
-    readFileSync(new URL('../supabase/migrations/20261201120300_unlimited_bandwidth.sql', import.meta.url), 'utf8'),
-  )![0]
-
-  async function createPayingOrg(client: PoolClient, isGoodPlan: boolean, isAbovePlan = false) {
-    const orgId = randomUUID()
-    const customerId = `cus_zonebw_${orgId.slice(0, 8)}`
-    await client.query(
-      `INSERT INTO public.stripe_info (customer_id, status, product_id, is_good_plan, is_above_plan)
-       SELECT $1, 'succeeded', stripe_id, $2, $3 FROM public.plans ORDER BY price_m LIMIT 1`,
-      [customerId, isGoodPlan, isAbovePlan],
-    )
-    await client.query('INSERT INTO public.orgs (id, created_by, name, management_email, customer_id) VALUES ($1, $2, $3, $4, $5)', [orgId, USER_ID, `Zone bandwidth plan ${orgId}`, 'test@capgo.app', customerId])
-    // Plan state already calculated and nothing requested: idle until the migration asks.
-    await client.query(
-      `INSERT INTO public.org_stats_refresh_state (org_id, stats_updated_at, stats_refresh_requested_at)
-       VALUES ($1, pg_catalog.timezone('UTC', now()) - interval '1 hour', NULL)
-       ON CONFLICT (org_id) DO UPDATE SET stats_updated_at = EXCLUDED.stats_updated_at, stats_refresh_requested_at = NULL`,
-      [orgId],
-    )
-    return orgId
-  }
-
-  it('requests a stats refresh for orgs with is_good_plan false or is_above_plan true only, and the scheduler queues them', async () => {
-    await withTransaction(async (client) => {
-      const staleOrg = await createPayingOrg(client, false)
-      // Good plan, but still marked above plan (a bandwidth overage covered by credits).
-      const aboveOrg = await createPayingOrg(client, true, true)
-      const goodOrg = await createPayingOrg(client, true)
-      const orgs = [staleOrg, aboveOrg, goodOrg]
-
-      await client.query(refreshStatement)
-
-      const { rows } = await client.query<{ org_id: string, requested: boolean }>(
-        'SELECT org_id::text, stats_refresh_requested_at IS NOT NULL AS requested FROM public.org_stats_refresh_state WHERE org_id = ANY($1::uuid[])',
-        [orgs],
-      )
-      expect(Object.fromEntries(rows.map(row => [row.org_id, row.requested]))).toEqual({ [staleOrg]: true, [aboveOrg]: true, [goodOrg]: false })
-
-      // The org stats scheduler picks the requested orgs up (cron_stat_org then recomputes the plan state).
-      for (const orgId of orgs)
-        await client.query('SELECT public.process_cron_stat_org_jobs(500, $1::uuid)', [orgId])
-      const queued = await client.query<{ org_id: string }>(
-        `SELECT message->'payload'->>'orgId' AS org_id FROM pgmq.q_cron_stat_org WHERE message->'payload'->>'orgId' = ANY($1::text[])`,
-        [orgs],
-      )
-      expect(queued.rows.map(row => row.org_id).sort()).toEqual([staleOrg, aboveOrg].sort())
     })
   })
 })

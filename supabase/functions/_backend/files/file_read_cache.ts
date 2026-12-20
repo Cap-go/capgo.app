@@ -5,6 +5,7 @@ import { requestServingPolicy } from '../plugin_runtime/utils/servingPolicyAdmis
 import { servingRegionReaderEpoch } from '../plugin_runtime/utils/servingRegionRollout.js'
 import { closeClient, getDatabaseURL, getPgClient } from '../plugin_runtime/utils/pg.ts'
 import { cloudlog } from '../utils/logging.ts'
+import { findDeletedAttachmentVersion } from './queries.generated.ts'
 
 // The serving grant (servingGrant.ts SERVING_GRANT_QUERY_PARAM) is verified at
 // ingress and must not split the byte caches.
@@ -240,34 +241,14 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
   try {
     pgClient = await raceWithDeadline(deadlineMs, clientPromise)
-    const result = await raceWithDeadline(deadlineMs, (async () => {
-      try {
-        // Inside try: if the batch fails after BEGIN ran, the catch still rolls it back.
-        // Replica reads remain cacheable. Do not put them inside a transaction
-        // to bypass Hyperdrive's query cache. Disabled releases keep the legacy path.
-        if (!useReplica)
-          await pgClient!.query(DELETED_LOOKUP_BEGIN)
-        const queryResult = await pgClient!.query<{ deleted: boolean | null, deleted_at: string | null }>(
-          `
-          SELECT deleted, deleted_at
-          FROM public.app_versions
-          WHERE r2_path = $1
-            AND (COALESCE(deleted, false) = true OR deleted_at IS NOT NULL)
-          LIMIT 1
-        `,
-          [fileId],
-        )
-        if (!useReplica)
-          await pgClient!.query('COMMIT')
-        return queryResult
-      }
-      catch (error) {
-        if (!useReplica)
-          await pgClient!.query('ROLLBACK').catch(() => {})
-        throw error
-      }
-    })())
-    return result.rows.length > 0
+    // Run as a single standalone SELECT (no BEGIN/COMMIT transaction wrapper)
+    // so Hyperdrive can cache the lookup and avoid 2 extra round-trips.
+    // raceWithDeadline bounds wait time and fails open on error/timeout.
+    const deletedRow = await raceWithDeadline(
+      deadlineMs,
+      findDeletedAttachmentVersion.run(pgClient, { r2Path: fileId }),
+    )
+    return deletedRow !== null
   }
   catch (error) {
     if (!pgClient)
@@ -279,6 +260,61 @@ async function lookupAttachmentVersionDeleted(c: Context, fileId: string): Promi
       error: error instanceof Error ? error.message : String(error),
     })
     return false
+  }
+  finally {
+    if (pgClient)
+      closeClient(c, pgClient)
+  }
+}
+
+/**
+ * Uncached primary lookup used only before restoring a cached .zip back to R2
+ * when the object is missing from R2. Unlike the hot serving check, restore
+ * must not rely on Hyperdrive's query cache or fail open, otherwise a recently
+ * deleted bundle could be written back to R2.
+ */
+export async function isAttachmentVersionDeletedForRestore(c: Context, fileId: string): Promise<boolean> {
+  if (!fileId.endsWith('.zip'))
+    return false
+
+  if (!deletionEvidenceAllowsRestore(c))
+    return true
+
+  if (await hasDeletedFileMarker(fileId))
+    return true
+
+  const deadlineMs = Date.now() + DELETED_LOOKUP_TIMEOUT_MS
+  const clientPromise = getPgClient(c, false)
+  let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
+  try {
+    pgClient = await raceWithDeadline(deadlineMs, clientPromise)
+    const result = await raceWithDeadline(deadlineMs, (async () => {
+      try {
+        // Inside try: if the batch fails after BEGIN ran, the catch still rolls it back.
+        // The explicit transaction bypasses Hyperdrive's query cache so restore never
+        // resurrects a bundle deleted within the cache TTL.
+        await pgClient!.query(DELETED_LOOKUP_BEGIN)
+        const deletedRow = await findDeletedAttachmentVersion.run(pgClient!, { r2Path: fileId })
+        await pgClient!.query('COMMIT')
+        return deletedRow
+      }
+      catch (error) {
+        await pgClient!.query('ROLLBACK').catch(() => {})
+        throw error
+      }
+    })())
+    return result !== null
+  }
+  catch (error) {
+    if (!pgClient)
+      closeLatePgClient(c, clientPromise)
+    cloudlog({
+      requestId: c.get('requestId'),
+      message: 'isAttachmentVersionDeletedForRestore lookup failed, skipping restore',
+      fileId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return true
   }
   finally {
     if (pgClient)

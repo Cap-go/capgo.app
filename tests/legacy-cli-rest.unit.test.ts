@@ -3,7 +3,7 @@ import type { LegacyRestInput } from '../supabase/functions/_backend/private/leg
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PostgrestClient } from '@supabase/postgrest-js'
-import { escapeLiteral } from 'pg'
+import { escapeLiteral } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/legacy_cli_manifest_warning/index.js'
 import { SNIPPETS } from '../scripts/snippet/catalog'
@@ -264,12 +264,12 @@ describe('legacy CLI PostgREST routing on sb.capgo.app', () => {
     expect(await response.json()).toMatchObject({ code: '42501', hint: null, details: null, message: expect.stringContaining('npx @capgo/cli@latest') })
   })
 
-  it.each(['/rest/v1/devices', '/rest/v1/apps', '/rest/v1/rpc/get_orgs_v7'])('passes %s with the secret key to hosted PostgREST', async (path) => {
+  it.each(['/rest/v1/devices', '/rest/v1/apps', '/rest/v1/rpc/get_orgs_v7'])('answers %s with the secret key with a 403: nothing reaches Supabase', async (path) => {
     const origin = vi.fn(async (_input: RequestInfo | URL) => Response.json([]))
     vi.stubGlobal('fetch', origin)
-    const request = new Request(`https://sb.capgo.app${path}`, { headers: { apikey: 'sb_secret_x', authorization: 'Bearer sb_secret_x', capgkey: 'key-123' } })
-    await snippet.fetch(request)
-    expect(origin).toHaveBeenCalledWith(request)
+    const response = await snippet.fetch(new Request(`https://sb.capgo.app${path}`, { headers: { apikey: 'sb_secret_x', authorization: 'Bearer sb_secret_x' } }))
+    expect(origin).not.toHaveBeenCalled()
+    expect(response.status).toBe(403)
   })
 
   it('answers the old CLI through the real PostgREST client when a path is closed', async () => {
@@ -296,7 +296,7 @@ describe('legacy CLI PostgREST routing on sb.capgo.app', () => {
 
   it('sends every sb.capgo.app PostgREST path to the snippet, which lists the same paths as the API', () => {
     const rule = SNIPPETS.find(item => item.name === 'legacy_cli_manifest_warning')?.rule?.expression ?? ''
-    expect(rule).toContain('(http.host eq "sb.capgo.app" and starts_with(http.request.uri.path, "/rest/v1/"))')
+    expect(rule).toBe('(http.host eq "sb.capgo.app")')
     const source = readFileSync(join(import.meta.dirname, '../cloudflare_workers/legacy_cli_manifest_warning/index.js'), 'utf8')
     const listed = (name: string) => [...(new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]\\)`).exec(source)?.[1] ?? '').matchAll(/'([a-z0-9_]+)'/g)].map(match => match[1])
     expect(listed('LEGACY_REST_TABLES')).toEqual([...LEGACY_CLI_REST_TABLES])

@@ -6,10 +6,11 @@ import { cloudlogErr } from '../../utils/logging.ts'
 import type { EmulatorSessionData } from './simulator_host.ts'
 import { recordBuildTime } from '../../utils/supabase.ts'
 import { backgroundTask, getEnv } from '../../utils/utils.ts'
+import { getOwnedSimulatorSession, listAppSimulatorSessions, updateSimulatorSessionStatus } from '../queries.generated.ts'
 import { expireSimulatorSessions, reserveSimulatorSlot } from './concurrency.ts'
 import { savedOutputsForJobs } from './outputs.ts'
 import { ensureBuildPermission, ensureBuildTimePlanAllowed, getBuildOwnerOrg } from './request.ts'
-import { deviceStopTime, postEmulator, queryRead, queryWrite, rememberDeviceStop, SIMULATOR_HOST_TIMEOUT_MS, SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES, SimulatorHostError, simulatorConfig } from './simulator_host.ts'
+import { deviceStopTime, postEmulator, rememberDeviceStop, SIMULATOR_HOST_TIMEOUT_MS, SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES, SimulatorHostError, simulatorConfig, withSimulatorRead, withSimulatorWrite } from './simulator_host.ts'
 
 export { SIMULATOR_IDLE_MINUTES, SIMULATOR_MAX_MINUTES } from './simulator_host.ts'
 
@@ -227,23 +228,19 @@ interface SimulatorRow {
   emulator_id: string | null
   started_at: string | null
   device_stopped_at: string | null
-  requested_by: string
+  requested_by: string | null
   max_duration_minutes: number
 }
 
 async function markSession(c: Context, id: string, status: 'in-progress' | 'stopped' | 'errored', extra?: { url?: string, emulatorId?: string, finishedAt?: string }) {
-  const rows = await queryWrite<{ id: string }>(c, `
-    UPDATE public.simulator_sessions
-    SET status = $2,
-        url = COALESCE($3, url),
-        emulator_id = COALESCE($4, emulator_id),
-        started_at = CASE WHEN $2 = 'in-progress' AND started_at IS NULL THEN now() ELSE started_at END,
-        finished_at = CASE WHEN $2 IN ('stopped', 'errored') THEN COALESCE($5::timestamptz, now()) ELSE finished_at END,
-        updated_at = now()
-    WHERE id = $1::uuid
-    RETURNING id
-  `, [id, status, extra?.url ?? null, extra?.emulatorId ?? null, extra?.finishedAt ?? null])
-  if (rows.length !== 1)
+  const row = await withSimulatorWrite(c, client => updateSimulatorSessionStatus.run(client, {
+    id,
+    status,
+    url: extra?.url ?? null,
+    emulatorId: extra?.emulatorId ?? null,
+    finishedAt: extra?.finishedAt ?? null,
+  }))
+  if (!row)
     throw simpleError('not_found', 'Simulator session not found.')
 }
 
@@ -330,12 +327,11 @@ async function ownedSession(c: Context, principal: RlsPrincipal, userId: string,
     throw simpleError('not_found', 'Simulator session not found.')
   await ensureBuildPermission(c, appId, userId)
   const orgId = await getBuildOwnerOrg(c, principal, appId)
-  const rows = await queryRead<SimulatorRow>(c, `
-    SELECT id, app_id, platform, status, url, emulator_id, started_at, device_stopped_at, requested_by, max_duration_minutes
-    FROM public.simulator_sessions
-    WHERE id = $1::uuid AND owner_org = $2 AND app_id = $3
-  `, [sessionId, orgId, appId])
-  const row = rows[0]
+  const row = await withSimulatorRead(c, client => getOwnedSimulatorSession.run(client, {
+    sessionId,
+    orgId,
+    appId,
+  }))
   if (!row)
     throw simpleError('not_found', 'Simulator session not found.')
   return { orgId, row }
@@ -671,13 +667,13 @@ interface SimulatorListRow {
   url: string | null
   started_at: string | null
   finished_at: string | null
-  build_time_unit: number | string | null
-  billable_seconds: number | string | null
+  build_time_unit: number | bigint | string | null
+  billable_seconds: number | bigint | string | null
 }
 
 export function simulatorListItem(row: SimulatorListRow) {
   const running = row.status === 'in-progress'
-  const seconds = (value: number | string | null) => value == null ? null : Number(value)
+  const seconds = (value: number | bigint | string | null) => value == null ? null : Number(value)
   return {
     id: row.id,
     platform: row.platform,
@@ -705,15 +701,7 @@ export async function listSimulators(c: Context, body: SimulatorBody, userId: st
   }
   // A cached read (up to a minute old): the console polls this list, and a row settled just now
   // shows up stopped on a later poll.
-  const rows = await queryRead<SimulatorListRow>(c, `
-    SELECT s.id, s.platform, s.status, s.url, s.started_at, s.finished_at,
-           l.build_time_unit, l.billable_seconds
-    FROM public.simulator_sessions s
-    LEFT JOIN public.build_logs l ON l.build_id = s.id::varchar AND l.org_id = s.owner_org
-    WHERE s.owner_org = $1 AND s.app_id = $2
-    ORDER BY s.created_at DESC
-    LIMIT 50
-  `, [orgId, appId])
+  const rows = await withSimulatorRead(c, client => listAppSimulatorSessions.run(client, { orgId, appId }))
   return c.json({
     data: rows.map(simulatorListItem),
     idle_minutes: SIMULATOR_IDLE_MINUTES,

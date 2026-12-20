@@ -1,8 +1,9 @@
 # capgo-proxy
 
 The public entry point of a self-hosted Capgo: Caddy on one domain, serving the console and routing
-to the API, plugin and files Workers. Capgo Cloud doesn't use it. Image: `ghcr.io/cap-go/capgo-proxy`
-(built by `.github/workflows/selfhost_images.yml`).
+to the API, plugin and files Workers. Capgo Cloud doesn't use it. Nothing is published to a registry: build it from the repository root
+with `docker build -t capgo-proxy -f selfhost/capgo-proxy/Dockerfile .` (CI builds and tests it in
+`.github/workflows/selfhost_images.yml`).
 
 ## Env vars
 

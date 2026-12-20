@@ -1,6 +1,6 @@
 # Self-host Workers image (`capgo-workers`)
 
-`ghcr.io/cap-go/capgo-workers` runs Capgo's api, plugin and files Workers on
+The `capgo-workers` image runs Capgo's api, plugin and files Workers on
 [workerd](https://github.com/cloudflare/workerd), Cloudflare's open-source Workers runtime, for
 the self-host stack. Capgo Cloud does not use it.
 
@@ -18,7 +18,10 @@ container and point the proxy's upstreams at its three ports (`CAPGO_API_UPSTREA
 network (create it first), next to the proxy, Postgres, GoTrue and the S3 server, and don't publish
 its ports.
 
+Build it from the repository root (nothing is published to a registry), then run it:
+
 ```sh
+docker build -t capgo-workers -f selfhost/capgo-workers/Dockerfile .
 docker run -d --name workers --network <stack network> -v capgo-workers:/data \
   -e DATABASE_URL=postgresql://postgres:<password>@db:5432/postgres \
   -e API_SECRET=<random> \
@@ -26,16 +29,16 @@ docker run -d --name workers --network <stack network> -v capgo-workers:/data \
   -e SUPABASE_SERVICE_ROLE_KEY=<service_role JWT> \
   -e SUPABASE_ANON_KEY=<anon JWT> \
   -e S3_ENDPOINT=https://s3.<domain> -e S3_ACCESS_KEY_ID=<key> -e S3_SECRET_ACCESS_KEY=<secret> \
-  ghcr.io/cap-go/capgo-workers
+  capgo-workers
 ```
 
 ## How it works
 
-- **Build time.** `scripts/selfhost/workers-plan.ts` bundles `env.selfhost` of
-  `cloudflare_workers/{api,plugin,files}/wrangler.jsonc` the way the deploy does
-  (`wrangler deploy --dry-run --outdir`), builds the R2 S3 shim (`selfhost/r2-shim`), and
+- **Build time.** `scripts/selfhost/workers-plan.ts` bundles the `selfhost` mode of
+  `cloudflare_workers/{api,plugin,files}/cloudflare.config.ts` the way the deploy does
+  (`scripts/cloudflare.ts`), builds the R2 S3 shim (`selfhost/r2-shim`), and
   writes `plan.json`: every module and binding of the three Workers. It refuses Cloud-only
-  bindings in `env.selfhost` (AI, Analytics Engine, Hyperdrive, D1, `send_email`, routes).
+  bindings in that mode (AI, Analytics Engine, Hyperdrive, D1, `send_email`, routes).
   `selfhost/capgo-workers/render-config.ts` then writes the workerd config template. The final
   image holds only Debian slim, workerd, the bundles and the template: no Node, no bun.
 - **Start.** `selfhost/capgo-workers/entrypoint.sh` (plain `sh`) checks the required variables,

@@ -1,7 +1,7 @@
 # Our GoTrue fork, Cap-go/auth: upstream v2.199.0 (the release hosted Supabase
 # Auth runs for our project) plus Capgo's patch, where a passkey sign-in counts
 # as password and 2FA (aal2, user verification required). Built from source at
-# a pinned commit; `wrangler deploy` pushes the image to Cloudflare's registry.
+# a pinned commit; the deploy pushes the image to Cloudflare's registry.
 # To bump: merge into the fork's capgo/<version> branch, then update
 # GOTRUE_COMMIT and GOTRUE_VERSION (docs/gotrue-cloudflare.md).
 FROM golang:1.27.4-alpine3.23 AS build
@@ -26,4 +26,4 @@ ENV GOTRUE_DB_MIGRATIONS_PATH=/usr/local/etc/auth/migrations
 COPY supabase-ca.crt /etc/ssl/certs/supabase-ca.crt
 USER supabase
 CMD ["auth"]
-LABEL capgo.config-rev="2026-12-03 GOTRUE_DB_MAX_IDLE_POOL_SIZE: a new image restarts the container, which reads vars only at start"
+LABEL capgo.config-rev="2026-12-16 test GOTRUE_JWT_KEYS without the hosted Auth key: a new image restarts the container, which reads vars only at start"

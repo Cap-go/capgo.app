@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
 import colors from 'tailwindcss/colors'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import ArrowDownOnSquareIcon from '~icons/heroicons/arrow-down-on-square'
-import GlobeAltIcon from '~icons/heroicons/globe-alt'
-import XCircleIcon from '~icons/heroicons/x-circle'
 import UpdateStatsChart from '~/components/dashboard/UpdateStatsChart.vue'
 import { useDashboardRequestState } from '~/composables/useDashboardRequestState'
+import ArrowDownOnSquareIcon from '~/icons/download.svg?component'
+import GlobeAltIcon from '~/icons/globe.svg?component'
+import XCircleIcon from '~/icons/x-circle.svg?component'
 import { useConsole } from '~/services/console'
 import { readAllConsoleRows } from '~/services/consoleRows'
+import { createUsageDayIndex } from '~/services/dashboardUsageSeries'
 import { addUtcDays, formatUtcDateParam, normalizeToUtcStartOfDay } from '~/services/date'
 import { calculateDemoEvolution, calculateDemoTotal, generateDemoUpdateStatsData } from '~/services/demoChartData'
 import { formatNumberValue } from '~/services/formatLocale'
@@ -60,21 +61,46 @@ const totalFailed = ref(0)
 const totalRequested = ref(0)
 const lastDayEvolution = ref(0)
 const updateData = ref<(number | undefined)[]>([])
-const updateDataByApp = ref<{ [appId: string]: (number | undefined)[] }>({})
 const updateDataByAction = ref<{ [action: string]: (number | undefined)[] }>({})
-const appNames = ref<{ [appId: string]: string }>({})
 const dataScope = computed(() => `${effectiveOrganization.value?.gid}:${props.appId}:${props.useBillingPeriod}:${props.forceDemo}`)
 const loading = useDashboardRequestState(dataScope)
 const { isLoading, isRefreshing, error: loadError } = loading
 
 type UpdateDailyCount = Database['public']['Functions']['get_update_daily_counts']['Returns'][number]
 
-// Per-org cache for raw API data, keyed by "orgId:billingMode"
-// Using shallowRef for Vue reactivity - cache invalidates properly on org changes
-const cacheByOrgAndMode = shallowRef(new Map<string, any[]>())
+// Keep four daily series per range instead of retaining every app/day row.
+const cacheByOrgAndMode = new Map<string, ReturnType<typeof summarizeUpdates>>()
+
+function summarizeUpdates(rows: ReturnType<typeof toDailyVersionStat>[], rangeStart: Date, dayCount: number) {
+  const dailyCounts = createUndefinedArray(dayCount)
+  const actionData = {
+    install: createUndefinedArray(dayCount),
+    fail: createUndefinedArray(dayCount),
+    requested: createUndefinedArray(dayCount),
+  }
+  const dayIndex = createUsageDayIndex(rangeStart)
+  const indices = new Map<string, number>()
+  for (const stat of rows) {
+    let index = indices.get(stat.date)
+    if (index === undefined) {
+      index = dayIndex(stat.date)
+      indices.set(stat.date, index)
+    }
+    if (!(index >= 0 && index < dayCount))
+      continue
+
+    const installed = stat.install || 0
+    const failed = stat.fail || 0
+    const requested = stat.get || 0
+    incrementArrayValue(dailyCounts, index, installed + failed + requested)
+    incrementArrayValue(actionData.install, index, installed)
+    incrementArrayValue(actionData.fail, index, failed)
+    incrementArrayValue(actionData.requested, index, requested)
+  }
+  return { dailyCounts, actionData }
+}
 
 const dashboardAppsStore = useDashboardAppsStore()
-const singleAppNameCache = new Map<string, string>()
 
 // Convert undefined values to 0 for chart consumption
 function capitalize(text: string) {
@@ -163,7 +189,6 @@ async function calculateStats(forceRefetch = false) {
     totalFailed.value = 0
     totalRequested.value = 0
     lastDayEvolution.value = 0
-    updateDataByApp.value = {}
     updateDataByAction.value = {}
     updateData.value = []
   }
@@ -195,33 +220,11 @@ async function calculateStats(forceRefetch = false) {
     if (props.forceDemo)
       return
     // Determine target apps
-    const localAppNames: { [appId: string]: string } = {}
     let targetAppIds: string[] = []
 
     if (props.appId) {
       // Single app mode
       targetAppIds = [props.appId]
-      // The name only labels the series: resolve it once per app, not per load.
-      let cachedName = singleAppNameCache.get(props.appId) ?? dashboardAppsStore.appNames[props.appId] ?? ''
-      if (!cachedName) {
-        try {
-          const { data: appRow } = await useConsole()
-            .from('apps')
-            .select('name')
-            .eq('app_id', props.appId)
-            .single()
-          cachedName = appRow?.name ?? props.appId
-        }
-        catch (error) {
-          console.error('Error fetching app name for update stats:', error)
-          cachedName = props.appId
-        }
-        singleAppNameCache.set(props.appId, cachedName)
-      }
-      localAppNames[props.appId] = cachedName || props.appId
-      if (!request.isCurrent())
-        return
-      appNames.value = localAppNames
     }
     else {
       // Multiple apps mode - use store for shared apps data
@@ -232,7 +235,6 @@ async function calculateStats(forceRefetch = false) {
         throw new Error('App catalog unavailable')
 
       targetAppIds = [...dashboardAppsStore.appIds]
-      appNames.value = dashboardAppsStore.appNames
     }
 
     if (targetAppIds.length === 0) {
@@ -241,90 +243,27 @@ async function calculateStats(forceRefetch = false) {
       totalRequested.value = 0
       lastDayEvolution.value = 0
       updateData.value = createUndefinedArray(dayCount) as (number | undefined)[]
-      updateDataByApp.value = {}
       updateDataByAction.value = {}
       return
     }
 
-    // Check per-org cache - only use if not forcing refetch
-    let data: any[] | null = null
-    const cachedData = cacheByOrgAndMode.value.get(cacheKey)
-
-    if (cachedData && !forceRefetch) {
-      data = cachedData
-    }
-    else {
-      // Per app and day update sums from daily_version, aggregated in the database
-      data = await fetchDailyVersionStats(targetAppIds, startDate, endDate, request.isCurrent)
+    let summary = cacheByOrgAndMode.get(cacheKey)
+    if (!summary || forceRefetch) {
+      const rows = await fetchDailyVersionStats(targetAppIds, startDate, endDate, request.isCurrent)
       if (!request.isCurrent())
         return
-
-      // Store in per-org cache (immutable update for reactivity)
-      if (data) {
-        cacheByOrgAndMode.value = new Map([...cacheByOrgAndMode.value, [cacheKey, data]])
-      }
+      summary = summarizeUpdates(rows, rangeStart, dayCount)
+      cacheByOrgAndMode.set(cacheKey, summary)
     }
 
-    // Create fresh arrays for processing
-    const dailyCounts = createUndefinedArray(dayCount) as (number | undefined)[]
-    const actionData = {
-      install: createUndefinedArray(dayCount) as (number | undefined)[],
-      fail: createUndefinedArray(dayCount) as (number | undefined)[],
-      requested: createUndefinedArray(dayCount) as (number | undefined)[],
-    }
-    const appData: { [appId: string]: (number | undefined)[] } = {}
-    targetAppIds.forEach((appId) => {
-      appData[appId] = createUndefinedArray(dayCount) as (number | undefined)[]
-    })
-
-    // Track totals separately
-    let installedTotal = 0
-    let failedTotal = 0
-    let requestedTotal = 0
-
-    if (data && data.length > 0) {
-      // Process each stat entry
-      data.forEach((stat: any) => {
-        if (stat.date) {
-          const statDate = normalizeToUtcStartOfDay(new Date(stat.date))
-
-          // Calculate days since start of range
-          const daysDiff = Math.floor((statDate.getTime() - rangeStart.getTime()) / DAY_IN_MS)
-
-          if (daysDiff >= 0 && daysDiff < dayCount) {
-            const installedCount = stat.install || 0
-            const failedCount = stat.fail || 0
-            const requestedCount = stat.get || 0
-            const totalForDay = installedCount + failedCount + requestedCount
-
-            // Increment arrays
-            incrementArrayValue(dailyCounts, daysDiff, totalForDay)
-
-            // Track by action type
-            incrementArrayValue(actionData.install, daysDiff, installedCount)
-            incrementArrayValue(actionData.fail, daysDiff, failedCount)
-            incrementArrayValue(actionData.requested, daysDiff, requestedCount)
-
-            // Track by app
-            if (appData[stat.app_id]) {
-              incrementArrayValue(appData[stat.app_id], daysDiff, totalForDay)
-            }
-          }
-        }
-      })
-    }
-
-    const finalDailyCounts = dailyCounts
-    const finalActionData = actionData
-    const finalAppData = appData
-
+    const { dailyCounts, actionData } = summary
     const sumSeries = (series: (number | undefined)[]) =>
       series.reduce<number>((sum, value) => sum + (value ?? 0), 0)
-    installedTotal = sumSeries(finalActionData.install)
-    failedTotal = sumSeries(finalActionData.fail)
-    requestedTotal = sumSeries(finalActionData.requested)
+    const installedTotal = sumSeries(actionData.install)
+    const failedTotal = sumSeries(actionData.fail)
+    const requestedTotal = sumSeries(actionData.requested)
 
-    const nonZeroDays = finalDailyCounts.filter(count => (count || 0) > 0)
+    const nonZeroDays = dailyCounts.filter(count => (count || 0) > 0)
     lastDayEvolution.value = 0
     if (nonZeroDays.length >= 2) {
       const lastDayCount = nonZeroDays[nonZeroDays.length - 1] || 0
@@ -335,9 +274,8 @@ async function calculateStats(forceRefetch = false) {
     }
 
     // Set all display values at once
-    updateData.value = finalDailyCounts
-    updateDataByAction.value = finalActionData
-    updateDataByApp.value = finalAppData
+    updateData.value = dailyCounts
+    updateDataByAction.value = actionData
     totalInstalled.value = installedTotal
     totalFailed.value = failedTotal
     totalRequested.value = requestedTotal

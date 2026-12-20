@@ -28,6 +28,7 @@ test('credits display the billing currency and block purchases when pricing is u
   await page.route('**/private/credits/auto-top-up', route => route.fulfill(json({ enabled: false, threshold: 10, monthlyLimit: 0, monthlyTotal: 0, hasPaymentMethod: true })))
   await page.goto('/settings/organization/credits')
   await expect(page.getByText('Billed in EUR', { exact: false })).toBeVisible()
+  await page.locator('[data-test="credits-add-button"]').click()
   await expect(page.getByText('Subtotal: €92.00.', { exact: false })).toBeVisible()
   await expect(page.locator('[data-test="credits-top-up-submit"]')).toBeEnabled()
   if (process.env.CAPGO_PR_SCREENSHOTS) {
@@ -39,6 +40,7 @@ test('credits display the billing currency and block purchases when pricing is u
   unavailable = true
   await page.reload()
   await expect(page.getByText('Could not load prices in your billing currency.', { exact: false })).toBeVisible()
+  await page.locator('[data-test="credits-add-button"]').click()
   await expect(page.locator('[data-test="credits-top-up-submit"]')).toBeDisabled()
 })
 
@@ -159,5 +161,6 @@ test('can disable automatic top-up even when the credit quote is unavailable', a
   await toggle.uncheck()
   await expect(toggle).not.toBeChecked()
   await expect.poll(() => saved).toMatchObject({ enabled: false, threshold: 10, monthlyLimit: 100 })
+  await page.locator('[data-test="credits-add-button"]').click()
   await expect(page.locator('[data-test="credits-top-up-submit"]')).toBeDisabled()
 })

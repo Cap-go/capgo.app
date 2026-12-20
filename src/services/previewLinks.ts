@@ -4,6 +4,7 @@ export interface ChannelPreviewLink {
   channelId?: number
   channelName: string
   payloadUrl?: string
+  previewBaseDomain?: string
 }
 
 export interface BundlePreviewLink {
@@ -11,6 +12,7 @@ export interface BundlePreviewLink {
   appId?: string
   versionId?: number
   payloadUrl?: string
+  previewBaseDomain?: string
 }
 
 export type PreviewDeepLink = ChannelPreviewLink | BundlePreviewLink
@@ -19,6 +21,7 @@ const CHANNEL_PREVIEW_PATH = '/preview/channel'
 const BUNDLE_PREVIEW_PATH = '/preview/bundle'
 const CHANNEL_PREVIEW_SCHEME_URL = 'capgo://preview/channel'
 const BUNDLE_PREVIEW_SCHEME_URL = 'capgo://preview/bundle'
+const DEFAULT_PUBLIC_PREVIEW_ORIGIN = 'https://console.capgo.app'
 const LOCAL_PREVIEW_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 export const NATIVE_CONFIRMED_PREVIEW_PARAM = 'nativeConfirmedPreview'
 
@@ -31,12 +34,76 @@ function parseUrl(value: string): URL | null {
   }
 }
 
+const PREVIEW_ENV_HOST_RE = /^console\.(dev|development|preprod|staging)\.capgo\.app$/i
+
+function isPublicCapgoPreviewHost(hostname: string) {
+  const normalizedHostname = hostname.toLowerCase()
+  return normalizedHostname === 'web.capgo.app'
+    || normalizedHostname === 'console.capgo.app'
+    || PREVIEW_ENV_HOST_RE.test(normalizedHostname)
+}
+
+function resolvePreviewBaseDomain(originOrHost?: string): string {
+  if (!originOrHost)
+    return 'capgo.app'
+
+  const parsed = parseUrl(originOrHost)
+  const hostname = (parsed ? parsed.hostname : originOrHost).toLowerCase()
+  const match = hostname.match(PREVIEW_ENV_HOST_RE)
+  if (match) {
+    const env = match[1].toLowerCase() === 'development' ? 'dev' : match[1].toLowerCase()
+    return `${env}.capgo.app`
+  }
+
+  return 'capgo.app'
+}
+
 function isAllowedWebPreviewHost(hostname: string) {
   const normalizedHostname = hostname.toLowerCase()
   return LOCAL_PREVIEW_HOSTS.has(normalizedHostname)
-    || normalizedHostname === 'web.capgo.app'
-    || normalizedHostname === 'console.capgo.app'
-    || /^console\.(?:dev|preprod|staging)\.capgo\.app$/.test(normalizedHostname)
+    || isPublicCapgoPreviewHost(normalizedHostname)
+}
+
+function normalizeWebPreviewOrigin(origin?: string): string | undefined {
+  if (!origin)
+    return undefined
+
+  const parsed = parseUrl(origin)
+  if (!parsed)
+    return undefined
+
+  if (parsed.protocol === 'https:' && isAllowedWebPreviewHost(parsed.hostname))
+    return parsed.origin
+
+  if (parsed.protocol === 'http:' && LOCAL_PREVIEW_HOSTS.has(parsed.hostname.toLowerCase()))
+    return parsed.origin
+
+  return undefined
+}
+
+export function resolvePreviewLinkOrigin(options: {
+  isNativePlatform?: boolean
+  locationOrigin?: string
+  configuredAppUrl?: string
+} = {}): string | undefined {
+  const configuredUrl = options.configuredAppUrl ? parseUrl(options.configuredAppUrl) : null
+  const publicConfiguredOrigin = configuredUrl
+    && configuredUrl.protocol === 'https:'
+    && isPublicCapgoPreviewHost(configuredUrl.hostname)
+    ? configuredUrl.origin
+    : undefined
+
+  if (options.isNativePlatform) {
+    if (publicConfiguredOrigin)
+      return publicConfiguredOrigin
+
+    if (configuredUrl && !LOCAL_PREVIEW_HOSTS.has(configuredUrl.hostname.toLowerCase()))
+      return undefined
+
+    return DEFAULT_PUBLIC_PREVIEW_ORIGIN
+  }
+
+  return normalizeWebPreviewOrigin(options.locationOrigin) ?? publicConfiguredOrigin
 }
 
 function isPreviewLinkOriginAllowed(url: URL) {
@@ -46,7 +113,7 @@ function isPreviewLinkOriginAllowed(url: URL) {
   if (url.protocol === 'https:')
     return isAllowedWebPreviewHost(url.hostname)
 
-  if (url.protocol === 'http:')
+  if (url.protocol === 'http:' || url.protocol === 'capacitor:')
     return LOCAL_PREVIEW_HOSTS.has(url.hostname.toLowerCase())
 
   return false
@@ -98,8 +165,9 @@ export function buildChannelPreviewDeepLink(options: {
   payloadUrl?: string
   origin?: string
 }) {
-  const url = options.origin
-    ? new URL(CHANNEL_PREVIEW_PATH, options.origin)
+  const normalizedOrigin = normalizeWebPreviewOrigin(options.origin)
+  const url = normalizedOrigin
+    ? new URL(CHANNEL_PREVIEW_PATH, normalizedOrigin)
     : new URL(CHANNEL_PREVIEW_SCHEME_URL)
   url.searchParams.set('appId', options.appId)
   url.searchParams.set('channel', options.channelName)
@@ -116,8 +184,9 @@ export function buildBundlePreviewDeepLink(options: {
   payloadUrl?: string
   origin?: string
 }) {
-  const url = options.origin
-    ? new URL(BUNDLE_PREVIEW_PATH, options.origin)
+  const normalizedOrigin = normalizeWebPreviewOrigin(options.origin)
+  const url = normalizedOrigin
+    ? new URL(BUNDLE_PREVIEW_PATH, normalizedOrigin)
     : new URL(BUNDLE_PREVIEW_SCHEME_URL)
   if (options.payloadUrl)
     url.searchParams.set('url', options.payloadUrl)
@@ -126,6 +195,43 @@ export function buildBundlePreviewDeepLink(options: {
   if (typeof options.versionId === 'number')
     url.searchParams.set('versionId', String(options.versionId))
   return url.toString()
+}
+
+export function canonicalizePreviewLink(
+  value: string,
+  options: {
+    isNativePlatform?: boolean
+    locationOrigin?: string
+    configuredAppUrl?: string
+  } = {},
+) {
+  const parsed = parsePreviewDeepLink(value)
+  if (!parsed)
+    return value
+
+  const origin = resolvePreviewLinkOrigin(options)
+  const canonical = parsed.type === 'channel'
+    ? buildChannelPreviewDeepLink({
+        appId: parsed.appId,
+        channelId: parsed.channelId,
+        channelName: parsed.channelName,
+        origin,
+        payloadUrl: parsed.payloadUrl,
+      })
+    : buildBundlePreviewDeepLink({
+        appId: parsed.appId,
+        origin,
+        payloadUrl: parsed.payloadUrl,
+        versionId: parsed.versionId,
+      })
+
+  if (hasNativeConfirmedPreview(value)) {
+    const url = new URL(canonical)
+    url.searchParams.set(NATIVE_CONFIRMED_PREVIEW_PARAM, '1')
+    return url.toString()
+  }
+
+  return canonical
 }
 
 export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
@@ -141,6 +247,8 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
     return null
 
   const payloadUrl = getHttpUrlParam(url, 'url', 'payloadUrl')
+  const resolvedBaseDomain = url.protocol === 'https:' ? resolvePreviewBaseDomain(url.hostname) : 'capgo.app'
+  const previewBaseDomain = resolvedBaseDomain !== 'capgo.app' ? resolvedBaseDomain : undefined
   if (previewPath === BUNDLE_PREVIEW_PATH) {
     const parsedVersionId = parseSafeIntegerParam(url, ['versionId', 'bundleId'], { min: 0 })
     const appId = getTrimmedParam(url, 'appId', 'app')
@@ -151,6 +259,7 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
       type: 'bundle',
       appId,
       payloadUrl,
+      ...(previewBaseDomain ? { previewBaseDomain } : {}),
       versionId: parsedVersionId,
     }
   }
@@ -168,7 +277,48 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
     channelId,
     channelName,
     payloadUrl,
+    ...(previewBaseDomain ? { previewBaseDomain } : {}),
   }
+}
+
+const BARE_HOST_URL_RE = /^(?:localhost|[a-z\d-]+(?:\.[a-z\d-]+)+)(?::\d+)?(?:[/?#][^\r\n"'<>`]*)?$/i
+const EMBEDDED_SCHEME_AFTER_SPACE_RE = /\s\S*:\/\//
+
+function isStandaloneSupportedUrl(value: string) {
+  if (!value || /[\r\n]/.test(value))
+    return false
+
+  // If whitespace is followed by another scheme (e.g. "See https://... then capgo://..."),
+  // treat the input as surrounding prose so the link extractor can pick the right URL.
+  if (EMBEDDED_SCHEME_AFTER_SPACE_RE.test(value))
+    return false
+
+  const hasWhitespace = /\s/.test(value)
+  if (hasWhitespace) {
+    // If the leading token is already a structured preview deep link (e.g.
+    // "https://console.capgo.app/preview/bundle?... please open"), do not treat
+    // trailing prose as part of the URL.
+    const firstToken = value.split(/\s/, 1)[0]
+    if (parsePreviewDeepLink(firstToken))
+      return false
+  }
+
+  const parsed = parseUrl(value)
+  if (parsed && (parsed.protocol === 'capgo:' || parsed.protocol === 'capacitor:' || parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
+    if (!hasWhitespace)
+      return true
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !/\s["'<>`([]/.test(value)
+  }
+
+  if (BARE_HOST_URL_RE.test(value))
+    return parseUrl(`https://${value}`) !== null
+
+  return false
+}
+
+function matchBoundedUrl(value: string, pattern: RegExp) {
+  const match = value.match(pattern)
+  return match ? match[1] : null
 }
 
 /**
@@ -178,16 +328,28 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
  */
 export function normalizeScannedPreviewValue(value: string) {
   const trimmed = value.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
-  // A capgo:// link wins over any earlier https:// URL in the surrounding text.
-  const match = trimmed.match(/capgo:\/\/[^\s"'<>`]+/i) ?? trimmed.match(/https?:\/\/[^\s"'<>`]+/i)
-  if (!match)
+  // Keep complete standalone URLs (including scheme-less bare-host URLs and
+  // HTTP(S) URLs containing embedded query parameters) verbatim before
+  // attempting to extract a link from surrounding prose.
+  if (isStandaloneSupportedUrl(trimmed))
+    return trimmed
+
+  // A capgo:// link wins over any earlier https:// URL in surrounding prose.
+  // Match capacitor:// at a token boundary so an embedded query param like
+  // `?returnTo=capacitor://...` inside an HTTP URL is not extracted by mistake.
+  const extracted = matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(capgo:\/\/[^\s"'<>`]+)/i)
+    ?? matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(capacitor:\/\/[^\s"'<>`]+)/i)
+    ?? matchBoundedUrl(trimmed, /(?:^|[\s"'<>`([])(https?:\/\/[^\s"'<>`]+)/i)
+    ?? trimmed.match(/capgo:\/\/[^\s"'<>`]+/i)?.[0]
+    ?? trimmed.match(/https?:\/\/[^\s"'<>`]+/i)?.[0]
+  if (!extracted)
     return trimmed
   // A clean payload is kept verbatim: channel names may legitimately end in "."
-  if (match[0] === trimmed)
+  if (extracted === trimmed)
     return trimmed
 
   // Wrapped in text: drop sentence punctuation and closers that are not part of the URL.
-  let url = match[0]
+  let url = extracted
   for (;;) {
     const last = url[url.length - 1]
     if (last && '.,;:!?'.includes(last)) {

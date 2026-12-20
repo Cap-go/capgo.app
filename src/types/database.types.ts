@@ -2414,22 +2414,6 @@ export type Database = {
         }
         Relationships: []
       }
-      http_dispatch_targets: {
-        Row: {
-          created_at: string
-          target: string
-        }
-        ComputedFields: never
-        Insert: {
-          created_at?: string
-          target: string
-        }
-        Update: {
-          created_at?: string
-          target?: string
-        }
-        Relationships: []
-      }
       invoice_email_deliveries: {
         Row: {
           accepted_recipients: string[]
@@ -3678,22 +3662,6 @@ export type Database = {
         }
         Relationships: []
       }
-      queue_do_targets: {
-        Row: {
-          created_at: string
-          queue_name: string
-        }
-        ComputedFields: never
-        Insert: {
-          created_at?: string
-          queue_name: string
-        }
-        Update: {
-          created_at?: string
-          queue_name?: string
-        }
-        Relationships: []
-      }
       read_replica_commit_marker: {
         Row: {
           committed_at: string
@@ -4918,6 +4886,7 @@ export type Database = {
           app_id: string
           channel_id: number | null
           channel_name: string | null
+          id: number
           timestamp: string
           version_id: number | null
           version_name: string | null
@@ -4928,6 +4897,7 @@ export type Database = {
           app_id: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
@@ -4937,6 +4907,7 @@ export type Database = {
           app_id?: string
           channel_id?: number | null
           channel_name?: string | null
+          id?: number
           timestamp?: string
           version_id?: number | null
           version_name?: string | null
@@ -5666,10 +5637,6 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
-      cleanup_net_http_response: {
-        Args: Record<PropertyKey, never>
-        Returns: undefined
-      }
       cleanup_old_audit_logs: {
         Args: {
           batch_size?: number
@@ -5796,7 +5763,6 @@ export type Database = {
         Args: { group_id: string }
         Returns: undefined
       }
-      delete_http_response: { Args: { request_id: number }; Returns: undefined }
       delete_non_compliant_bundles: {
         Args: { org_id: string; required_key?: string }
         Returns: number

@@ -1,18 +1,16 @@
 SET default_transaction_isolation = 'repeatable read';
 BEGIN;
 
-SELECT plan(3);
-
-DELETE FROM public.http_dispatch_targets;
+SELECT plan(2);
 
 SELECT pgmq.purge_queue('cron_bandwidth_zone');
 
+-- Wakeups only go through the outbox (20261208100000_drop_pg_net_major); each
+-- row carries how many consumer calls it stands for.
 CREATE TEMP VIEW test_cron_bandwidth_zone_dispatch AS
-SELECT count(*) AS requests
-FROM net.http_request_queue
-WHERE
-  pg_catalog.convert_from(body, 'utf8')::jsonb ->> 'queue_name'
-  = 'cron_bandwidth_zone';
+SELECT COALESCE(sum(calls), 0)::bigint AS calls
+FROM public.http_dispatch_outbox
+WHERE target = 'cron_bandwidth_zone';
 
 SELECT pgmq.send_batch(
   'cron_bandwidth_zone',
@@ -31,42 +29,27 @@ SELECT pgmq.send_batch(
   )
 );
 
-CREATE TEMP TABLE outbox_baseline AS
-SELECT COALESCE(sum(calls), 0)::bigint AS calls
-FROM public.http_dispatch_outbox
-WHERE target = 'cron_bandwidth_zone';
-
 CREATE TEMP TABLE dispatch_baseline_pf AS
-SELECT requests FROM test_cron_bandwidth_zone_dispatch;
+SELECT calls FROM test_cron_bandwidth_zone_dispatch;
 
 SELECT public.process_function_queue('cron_bandwidth_zone', 2);
 
 SELECT cmp_ok(
-  (SELECT requests FROM test_cron_bandwidth_zone_dispatch) - (SELECT requests FROM dispatch_baseline_pf),
+  (SELECT calls FROM test_cron_bandwidth_zone_dispatch) - (SELECT calls FROM dispatch_baseline_pf),
   '>=',
   2::bigint,
   'process_function_queue fans out multiple consumer calls with backlog (batch_size 2)'
 );
 
 CREATE TEMP TABLE dispatch_baseline_wake AS
-SELECT requests FROM test_cron_bandwidth_zone_dispatch;
+SELECT calls FROM test_cron_bandwidth_zone_dispatch;
 
 SELECT public.wake_cron_bandwidth_zone_queue();
 
 SELECT is(
-  (SELECT requests FROM test_cron_bandwidth_zone_dispatch) - (SELECT requests FROM dispatch_baseline_wake),
+  (SELECT calls FROM test_cron_bandwidth_zone_dispatch) - (SELECT calls FROM dispatch_baseline_wake),
   1::bigint,
   'wake_cron_bandwidth_zone_queue dispatches exactly one consumer call even with queue backlog'
-);
-
-SELECT is(
-  (
-    SELECT COALESCE(sum(calls), 0)::bigint
-    FROM public.http_dispatch_outbox
-    WHERE target = 'cron_bandwidth_zone'
-  ) - (SELECT calls FROM outbox_baseline),
-  0::bigint,
-  'wake_cron_bandwidth_zone_queue does not fan out through the outbox on the pg_net path'
 );
 
 SELECT * FROM finish();

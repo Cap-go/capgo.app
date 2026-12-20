@@ -4,11 +4,13 @@ import {
   buildChannelPreviewDeepLink,
   buildChannelPreviewLatestOptions,
   buildDeferredPreviewInstallReferrerUrl,
+  canonicalizePreviewLink,
   hasNativeConfirmedPreview,
   normalizeScannedPreviewValue,
   parseChannelPreviewDeepLink,
   parsePreviewDeepLink,
   previewLinkFromInstallReferrer,
+  resolvePreviewLinkOrigin,
 } from '../src/services/previewLinks.ts'
 
 describe('channel preview deep links', () => {
@@ -216,6 +218,141 @@ describe('channel preview deep links', () => {
     expect(parsePreviewDeepLink('capgo://preview/bundle?appId=com.example.other-user-app&versionId=-1')).toBeNull()
     expect(parsePreviewDeepLink(`capgo://preview/bundle?appId=com.example.other-user-app&versionId=${Number.MAX_SAFE_INTEGER + 1}`)).toBeNull()
   })
+
+  it.concurrent('never emits capacitor or untrusted origins from preview link builders', () => {
+    expect(buildBundlePreviewDeepLink({
+      appId: 'com.example.app',
+      origin: 'capacitor://localhost',
+      versionId: 12345,
+    })).toBe('capgo://preview/bundle?appId=com.example.app&versionId=12345')
+
+    expect(buildChannelPreviewDeepLink({
+      appId: 'com.example.app',
+      channelId: 7,
+      channelName: 'beta',
+      origin: 'capacitor://localhost',
+    })).toBe('capgo://preview/channel?appId=com.example.app&channel=beta&channelId=7')
+
+    expect(buildBundlePreviewDeepLink({
+      appId: 'com.example.app',
+      origin: 'https://evil.example',
+      versionId: 12345,
+    })).toBe('capgo://preview/bundle?appId=com.example.app&versionId=12345')
+  })
+
+  it.concurrent('resolves canonical preview origins for Capacitor native and web environments', () => {
+    expect(resolvePreviewLinkOrigin({
+      configuredAppUrl: 'https://console.capgo.app',
+      isNativePlatform: true,
+      locationOrigin: 'capacitor://localhost',
+    })).toBe('https://console.capgo.app')
+
+    expect(resolvePreviewLinkOrigin({
+      configuredAppUrl: 'https://console.capgo.app',
+      isNativePlatform: true,
+      locationOrigin: 'https://localhost',
+    })).toBe('https://console.capgo.app')
+
+    expect(resolvePreviewLinkOrigin({
+      configuredAppUrl: 'https://console.preprod.capgo.app',
+      isNativePlatform: true,
+      locationOrigin: 'http://localhost',
+    })).toBe('https://console.preprod.capgo.app')
+
+    expect(resolvePreviewLinkOrigin({
+      configuredAppUrl: 'http://localhost:3332',
+      isNativePlatform: true,
+      locationOrigin: 'capacitor://localhost',
+    })).toBe('https://console.capgo.app')
+
+    expect(resolvePreviewLinkOrigin({
+      isNativePlatform: true,
+      locationOrigin: 'capacitor://localhost',
+    })).toBe('https://console.capgo.app')
+
+    expect(resolvePreviewLinkOrigin({
+      configuredAppUrl: 'https://console.selfhost.example',
+      isNativePlatform: true,
+      locationOrigin: 'capacitor://localhost',
+    })).toBeUndefined()
+
+    expect(resolvePreviewLinkOrigin({
+      configuredAppUrl: 'https://console.capgo.app',
+      isNativePlatform: false,
+      locationOrigin: 'https://console.capgo.app',
+    })).toBe('https://console.capgo.app')
+
+    expect(resolvePreviewLinkOrigin({
+      isNativePlatform: false,
+      locationOrigin: 'http://localhost:5173',
+    })).toBe('http://localhost:5173')
+
+    expect(resolvePreviewLinkOrigin({
+      configuredAppUrl: 'https://console.selfhost.example',
+      isNativePlatform: false,
+      locationOrigin: 'https://console.selfhost.example',
+    })).toBeUndefined()
+  })
+
+  it.concurrent('canonicalizes Capacitor local preview links to public console URLs', () => {
+    expect(canonicalizePreviewLink(
+      'capacitor://localhost/preview/bundle?appId=com.example.app&versionId=12345',
+      {
+        configuredAppUrl: 'https://console.capgo.app',
+        isNativePlatform: true,
+        locationOrigin: 'capacitor://localhost',
+      },
+    )).toBe('https://console.capgo.app/preview/bundle?appId=com.example.app&versionId=12345')
+
+    expect(canonicalizePreviewLink(
+      'https://localhost/preview/channel?appId=com.example.app&channel=beta&channelId=7&nativeConfirmedPreview=1',
+      {
+        configuredAppUrl: 'https://console.capgo.app',
+        isNativePlatform: true,
+        locationOrigin: 'https://localhost',
+      },
+    )).toBe('https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7&nativeConfirmedPreview=1')
+
+    expect(canonicalizePreviewLink(
+      'https://evil.example/preview/bundle?appId=com.example.app&versionId=12345',
+      { isNativePlatform: true },
+    )).toBe('https://evil.example/preview/bundle?appId=com.example.app&versionId=12345')
+  })
+
+  it.concurrent('parses Capacitor localhost bundle and channel preview links gracefully', () => {
+    expect(parsePreviewDeepLink('capacitor://localhost/preview/bundle?appId=com.example.app&versionId=12345')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 12345,
+    })
+
+    expect(parsePreviewDeepLink('capacitor://localhost/preview/channel?appId=com.example.app&channel=beta&channelId=7')).toEqual({
+      type: 'channel',
+      appId: 'com.example.app',
+      channelId: 7,
+      channelName: 'beta',
+      payloadUrl: undefined,
+    })
+
+    expect(parsePreviewDeepLink('https://localhost/preview/bundle?appId=com.example.app&versionId=12345')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 12345,
+    })
+
+    expect(parsePreviewDeepLink('http://localhost/preview/channel?appId=com.example.app&channel=beta&channelId=7')).toEqual({
+      type: 'channel',
+      appId: 'com.example.app',
+      channelId: 7,
+      channelName: 'beta',
+      payloadUrl: undefined,
+    })
+
+    expect(parsePreviewDeepLink('capacitor://evil.example/preview/bundle?appId=com.example.app&versionId=12345')).toBeNull()
+    expect(parsePreviewDeepLink('capacitor://localhost/app/com.example.app/bundle/12345')).toBeNull()
+  })
 })
 
 describe('scanned preview value normalization', () => {
@@ -260,5 +397,83 @@ describe('scanned preview value edge cases', () => {
     const link = 'capgo://preview/bundle?appId=x&versionId=7&url=https://example.com/foo(bar)'
     expect(normalizeScannedPreviewValue(link)).toBe(link)
     expect(normalizeScannedPreviewValue(`(open ${link})`)).toBe(link)
+  })
+
+  it.concurrent('normalizes clean and wrapped capacitor preview links without matching nested payload URLs', () => {
+    const bundleLink = 'capacitor://localhost/preview/bundle?appId=com.example.app&versionId=12345'
+    expect(normalizeScannedPreviewValue(bundleLink)).toBe(bundleLink)
+    expect(normalizeScannedPreviewValue(`"${bundleLink}"`)).toBe(bundleLink)
+    expect(normalizeScannedPreviewValue(`Open: ${bundleLink}.`)).toBe(bundleLink)
+
+    const withPayload = 'capacitor://localhost/preview/bundle?appId=com.example.app&versionId=12345&url=https://12345-com_u2eexample.preview.capgo.app/.capgo/preview.json'
+    expect(normalizeScannedPreviewValue(withPayload)).toBe(withPayload)
+    expect(parsePreviewDeepLink(normalizeScannedPreviewValue(withPayload))).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: 'https://12345-com_u2eexample.preview.capgo.app/.capgo/preview.json',
+      versionId: 12345,
+    })
+  })
+
+  it.concurrent('preserves complete HTTP URLs containing embedded capacitor:// query parameters', () => {
+    const httpWithReturnTo = 'https://downloads.example/bundle.zip?returnTo=capacitor://localhost/done'
+    expect(normalizeScannedPreviewValue(httpWithReturnTo)).toBe(httpWithReturnTo)
+    expect(normalizeScannedPreviewValue(`Download: ${httpWithReturnTo}`)).toBe(httpWithReturnTo)
+    expect(normalizeScannedPreviewValue(`"${httpWithReturnTo}"`)).toBe(httpWithReturnTo)
+  })
+
+  it.concurrent('preserves scheme-less bare-host URLs containing embedded https:// query parameters', () => {
+    const bareHostUrl = 'downloads.example/bundle.zip?source=https://app.example/'
+    expect(normalizeScannedPreviewValue(bareHostUrl)).toBe(bareHostUrl)
+    expect(normalizeScannedPreviewValue(`  ${bareHostUrl}  `)).toBe(bareHostUrl)
+  })
+
+  it.concurrent('preserves internal spaces inside standalone manual HTTP URLs while stripping trailing prose from preview links', () => {
+    const httpWithSpace = 'https://downloads.example/my bundle.zip'
+    expect(normalizeScannedPreviewValue(httpWithSpace)).toBe(httpWithSpace)
+    expect(normalizeScannedPreviewValue(`  ${httpWithSpace}  `)).toBe(httpWithSpace)
+
+    const bareHostWithSpace = 'downloads.example/my bundle.zip'
+    expect(normalizeScannedPreviewValue(bareHostWithSpace)).toBe(bareHostWithSpace)
+
+    const previewWithTrailingProse = 'https://console.capgo.app/preview/bundle?appId=com.example.app&versionId=123 please open'
+    expect(normalizeScannedPreviewValue(previewWithTrailingProse)).toBe('https://console.capgo.app/preview/bundle?appId=com.example.app&versionId=123')
+    expect(parsePreviewDeepLink(normalizeScannedPreviewValue(previewWithTrailingProse))).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 123,
+    })
+  })
+
+  it.concurrent('preserves non-production preview base domain and maps console.development to dev.capgo.app', () => {
+    expect(parsePreviewDeepLink('https://console.preprod.capgo.app/preview/bundle?appId=com.example.app&versionId=42')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      previewBaseDomain: 'preprod.capgo.app',
+      versionId: 42,
+    })
+    expect(parsePreviewDeepLink('https://console.development.capgo.app/preview/bundle?appId=com.example.app&versionId=42')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      previewBaseDomain: 'dev.capgo.app',
+      versionId: 42,
+    })
+    expect(parsePreviewDeepLink('https://console.dev.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7')).toEqual({
+      type: 'channel',
+      appId: 'com.example.app',
+      channelId: 7,
+      channelName: 'beta',
+      payloadUrl: undefined,
+      previewBaseDomain: 'dev.capgo.app',
+    })
+    expect(parsePreviewDeepLink('https://console.capgo.app/preview/bundle?appId=com.example.app&versionId=42')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 42,
+    })
   })
 })

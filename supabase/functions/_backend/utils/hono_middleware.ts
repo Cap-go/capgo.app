@@ -2,17 +2,21 @@ import type { Context } from 'hono'
 import type { PgAuthLookupResult } from './pg_auth_lookup.ts'
 import type { APIKeyRateLimitScope } from './rate_limit.ts'
 import type { Database } from './supabase.types.ts'
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { honoFactory, quickError, simpleRateLimit } from './hono.ts'
 import { getClaimsFromJWT } from './hono_jwt.ts'
 import { cloudlog } from './logging.ts'
 import { getInternalVerifiedApikey } from './internal_dispatch_auth.ts'
-import { closeClient, getDrizzleClient, getPgClient, logPgError } from './pg.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from './pg.ts'
 import { throwDatabaseUnavailable } from './pg_auth_lookup.ts'
 import { waitAuthPgRetryJitter } from './pg_auth_retry.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
-import * as schema from './postgres_schema.ts'
-import { isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth, setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from './rate_limit.ts'
+import {
+  checkLimitedRbacSubkeyScope,
+  checkParentCanDelegateToSubkey,
+  findActiveApikeyById,
+  findApikeyByValueSingle,
+} from './queries.generated.ts'
+import { getClientIP, isAPIKeyRateLimited, isIPRateLimited, recordAPIKeyUsage, recordFailedAuth, setAPIKeyRateLimitHeaders, setFailedAuthRateLimitPolicyHeader } from './rate_limit.ts'
 import { buildRateLimitInfo } from './rateLimitInfo.ts'
 import { checkKey, checkKeyById } from './supabase.ts'
 
@@ -43,29 +47,12 @@ function maskSecret(value?: string | null) {
   return `${value.slice(0, 8)}...`
 }
 
-/**
- * SQL condition for non-expired API keys: expires_at IS NULL OR expires_at > now()
- */
-const notExpiredCondition = or(
-  isNull(schema.apikeys.expires_at),
-  sql`${schema.apikeys.expires_at} > now()`,
-)
 
 // Type for the find_apikey_by_value result
-type FindApikeyByValueResult = {
-  id: number
-  created_at: string | null
-  user_id: string
-  key: string | null
-  key_hash: string | null
-  rbac_id: string
-  updated_at: string | null
-  name: string
-  expires_at: string | null
-} & Record<string, unknown>
+type FindApikeyByValueResult = findApikeyByValueSingle.Row
 
 /**
- * Check API key using Postgres/Drizzle instead of Supabase SDK
+ * Check API key using Postgres instead of Supabase SDK
  * Uses find_apikey_by_value SQL function to look up both plain-text and hashed keys
  */
 type ApikeyRow = Database['public']['Tables']['apikeys']['Row']
@@ -87,14 +74,10 @@ function mapFindApikeyRow(apiKey: FindApikeyByValueResult): ApikeyRow {
 async function checkKeyPg(
   _c: Context,
   keyString: string,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
 ): Promise<PgAuthLookupResult<ApikeyRow>> {
   try {
-    const result = await drizzleClient.execute<FindApikeyByValueResult>(
-      sql`SELECT * FROM find_apikey_by_value(${keyString})`,
-    )
-
-    const apiKey = result.rows[0]
+    const apiKey = await findApikeyByValueSingle.run(pgDb, { keyString })
     if (!apiKey) {
       cloudlog({ requestId: _c.get('requestId'), message: 'Invalid apikey (pg)', keyStringPrefix: keyString?.substring(0, 8) })
       return { kind: 'not_found' }
@@ -114,31 +97,20 @@ async function checkKeyPg(
 }
 
 /**
- * Check API key by ID using Postgres/Drizzle instead of Supabase SDK
+ * Check API key by ID using Postgres instead of Supabase SDK
  * Expiration is checked directly in SQL query - no JS check needed
  */
 async function checkKeyByIdPg(
   _c: Context,
   id: number,
-  drizzleClient: ReturnType<typeof getDrizzleClient>,
+  pgDb: ReturnType<typeof getPgExecutor>,
   expectedUserId?: string,
 ): Promise<PgAuthLookupResult<ApikeyRow>> {
   try {
-    const conditions = [
-      eq(schema.apikeys.id, id),
-      notExpiredCondition,
-    ]
-    if (expectedUserId) {
-      conditions.push(eq(schema.apikeys.user_id, expectedUserId))
-    }
-    const result = await drizzleClient
-      .select()
-      .from(schema.apikeys)
-      .where(and(
-        ...conditions,
-      ))
-      .limit(1)
-      .then(data => data[0])
+    const result = await findActiveApikeyById.run(pgDb, {
+      id,
+      expectedUserId: expectedUserId || null,
+    })
 
     if (!result) {
       return { kind: 'not_found' }
@@ -147,15 +119,15 @@ async function checkKeyByIdPg(
     return {
       kind: 'ok',
       value: {
-        id: result.id,
-        created_at: result.created_at?.toISOString() || null,
+        id: Number(result.id),
+        created_at: result.created_at ?? null,
         user_id: result.user_id,
         key: result.key,
         key_hash: result.key_hash,
         rbac_id: result.rbac_id,
-        updated_at: result.updated_at?.toISOString() || null,
+        updated_at: result.updated_at ?? null,
         name: result.name,
-        expires_at: result.expires_at?.toISOString() || null,
+        expires_at: result.expires_at ?? null,
       } as ApikeyRow,
     }
   }
@@ -250,69 +222,12 @@ async function hasLimitedRbacSubkeyScope(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ is_limited: boolean }>(
-      `
-      WITH user_orgs AS (
-        SELECT rb.org_id
-        FROM public.role_bindings rb
-        WHERE rb.principal_type = public.rbac_principal_user()
-          AND rb.principal_id = $1::uuid
-          AND rb.org_id IS NOT NULL
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
+    const row = await checkLimitedRbacSubkeyScope.run(pgClient, {
+      userId: subkey.user_id,
+      apikeyRbacId: subkey.rbac_id,
+    })
 
-        UNION
-
-        SELECT g.org_id
-        FROM public.group_members gm
-        INNER JOIN public.groups g ON g.id = gm.group_id
-        INNER JOIN public.role_bindings rb
-          ON rb.principal_type = public.rbac_principal_group()
-          AND rb.principal_id = gm.group_id
-          AND rb.org_id = g.org_id
-        WHERE gm.user_id = $1::uuid
-          AND rb.org_id IS NOT NULL
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
-      ),
-      active_bindings AS (
-        SELECT rb.scope_type, rb.org_id, r.name AS role_name
-        FROM public.role_bindings rb
-        INNER JOIN public.roles r ON r.id = rb.role_id
-        WHERE rb.principal_type = public.rbac_principal_apikey()
-          AND rb.principal_id = $2::uuid
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
-      )
-      SELECT (
-        EXISTS (SELECT 1 FROM active_bindings)
-        AND (
-          EXISTS (
-            SELECT 1
-            FROM active_bindings
-            WHERE scope_type <> public.rbac_scope_org()
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM user_orgs u
-            WHERE NOT EXISTS (
-              SELECT 1
-              FROM active_bindings b
-              WHERE b.scope_type = public.rbac_scope_org()
-                AND b.org_id = u.org_id
-                AND b.role_name IN (public.rbac_role_org_super_admin(), public.rbac_role_org_admin())
-            )
-          )
-          OR NOT EXISTS (
-            SELECT 1
-            FROM active_bindings b
-            WHERE b.scope_type = public.rbac_scope_org()
-              AND b.role_name IN (public.rbac_role_org_super_admin(), public.rbac_role_org_admin())
-          )
-        )
-      ) AS is_limited
-      `,
-      [subkey.user_id, subkey.rbac_id],
-    )
-
-    return result.rows[0]?.is_limited === true
+    return row.is_limited === true
   }
   catch (error) {
     logPgError(c, 'hasLimitedRbacSubkeyScope', error)
@@ -404,176 +319,12 @@ async function parentCanDelegateToSubkey(
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pgClient = await getPgClient(c)
-    const result = await pgClient.query<{ can_delegate: boolean }>(
-      `
-      WITH RECURSIVE child_direct_bindings AS (
-        SELECT
-          rb.role_id,
-          rb.scope_type,
-          rb.org_id,
-          rb.app_id,
-          rb.bundle_id,
-          rb.channel_id
-        FROM public.role_bindings AS rb
-        INNER JOIN public.roles AS child_role
-          ON child_role.id = rb.role_id
-          AND child_role.scope_type = rb.scope_type
-        WHERE rb.principal_type = public.rbac_principal_apikey()
-          AND rb.principal_id = $2::uuid
-          AND (rb.expires_at IS NULL OR rb.expires_at > now())
-          AND (
-            child_role.name <> 'channel_preview'
-            OR (
-              rb.is_direct IS FALSE
-              AND rb.parent_binding_id IS NOT NULL
-              AND EXISTS (
-                SELECT 1
-                FROM public.role_bindings AS parent_binding
-                INNER JOIN public.roles AS parent_role
-                  ON parent_role.id = parent_binding.role_id
-                  AND parent_role.scope_type = parent_binding.scope_type
-                WHERE parent_binding.id = rb.parent_binding_id
-                  AND parent_binding.principal_type = rb.principal_type
-                  AND parent_binding.principal_id = rb.principal_id
-                  AND parent_binding.scope_type = public.rbac_scope_app()
-                  AND parent_binding.org_id = rb.org_id
-                  AND parent_binding.app_id = rb.app_id
-                  AND parent_role.name = 'app_preview'
-                  AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > now())
-              )
-            )
-          )
-      ),
-      child_role_closure AS (
-        SELECT
-          child_direct_bindings.role_id,
-          child_direct_bindings.role_id AS effective_role_id,
-          child_direct_bindings.scope_type,
-          child_direct_bindings.org_id,
-          child_direct_bindings.app_id,
-          child_direct_bindings.bundle_id,
-          child_direct_bindings.channel_id
-        FROM child_direct_bindings
+    const row = await checkParentCanDelegateToSubkey.run(pgClient, {
+      parentRbacId: parent.rbac_id,
+      subkeyRbacId: subkey.rbac_id,
+    })
 
-        UNION
-
-        SELECT
-          child_role_closure.role_id,
-          role_hierarchy.child_role_id,
-          child_role_closure.scope_type,
-          child_role_closure.org_id,
-          child_role_closure.app_id,
-          child_role_closure.bundle_id,
-          child_role_closure.channel_id
-        FROM child_role_closure
-        INNER JOIN public.role_hierarchy
-          ON role_hierarchy.parent_role_id = child_role_closure.effective_role_id
-        INNER JOIN public.roles AS child_role
-          ON child_role.id = role_hierarchy.child_role_id
-          AND child_role.scope_type = child_role_closure.scope_type
-      ),
-      child_permissions AS (
-        SELECT DISTINCT
-          permissions.key AS permission_key,
-          child_role_closure.scope_type,
-          child_role_closure.org_id,
-          child_role_closure.app_id,
-          child_role_closure.bundle_id,
-          child_role_closure.channel_id
-        FROM child_role_closure
-        INNER JOIN public.role_permissions
-          ON role_permissions.role_id = child_role_closure.effective_role_id
-        INNER JOIN public.permissions
-          ON permissions.id = role_permissions.permission_id
-      ),
-      uncovered_permission AS (
-        SELECT child_permissions.permission_key
-        FROM child_permissions
-        WHERE NOT EXISTS (
-          SELECT 1
-          FROM public.role_bindings AS parent_binding
-          WHERE parent_binding.principal_type = public.rbac_principal_apikey()
-            AND parent_binding.principal_id = $1::uuid
-            AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > now())
-            AND (
-              (
-                parent_binding.scope_type = public.rbac_scope_org()
-                AND parent_binding.org_id = child_permissions.org_id
-              )
-              OR (
-                child_permissions.scope_type IN (
-                  public.rbac_scope_app(),
-                  public.rbac_scope_bundle(),
-                  public.rbac_scope_channel()
-                )
-                AND parent_binding.scope_type = public.rbac_scope_app()
-                AND parent_binding.org_id = child_permissions.org_id
-                AND parent_binding.app_id = child_permissions.app_id
-              )
-              OR (
-                child_permissions.scope_type IN (
-                  public.rbac_scope_bundle(),
-                  public.rbac_scope_channel()
-                )
-                AND parent_binding.scope_type = public.rbac_scope_bundle()
-                AND parent_binding.org_id = child_permissions.org_id
-                AND parent_binding.app_id = child_permissions.app_id
-                AND parent_binding.bundle_id = child_permissions.bundle_id
-              )
-              OR (
-                child_permissions.scope_type = public.rbac_scope_channel()
-                AND parent_binding.scope_type = public.rbac_scope_channel()
-                AND parent_binding.org_id = child_permissions.org_id
-                AND parent_binding.app_id = child_permissions.app_id
-                AND parent_binding.channel_id = child_permissions.channel_id
-              )
-            )
-            AND EXISTS (
-              WITH RECURSIVE parent_role_closure AS (
-                SELECT parent_binding.role_id AS effective_role_id
-
-                UNION
-
-                SELECT role_hierarchy.child_role_id
-                FROM parent_role_closure
-                INNER JOIN public.role_hierarchy
-                  ON role_hierarchy.parent_role_id = parent_role_closure.effective_role_id
-                INNER JOIN public.roles AS inherited_role
-                  ON inherited_role.id = role_hierarchy.child_role_id
-                  AND inherited_role.scope_type = parent_binding.scope_type
-              )
-              SELECT 1
-              FROM parent_role_closure
-              INNER JOIN public.role_permissions
-                ON role_permissions.role_id = parent_role_closure.effective_role_id
-              INNER JOIN public.permissions
-                ON permissions.id = role_permissions.permission_id
-              WHERE permissions.key = child_permissions.permission_key
-            )
-        )
-        LIMIT 1
-      ),
-      uncovered_global AS (
-        SELECT child_global.permission_key
-        FROM public.apikey_global_permissions AS child_global
-        WHERE child_global.apikey_rbac_id = $2::uuid
-          AND NOT EXISTS (
-            SELECT 1
-            FROM public.apikey_global_permissions AS parent_global
-            WHERE parent_global.apikey_rbac_id = $1::uuid
-              AND parent_global.permission_key = child_global.permission_key
-          )
-        LIMIT 1
-      )
-      SELECT (
-        NOT EXISTS (SELECT 1 FROM uncovered_permission)
-        AND NOT EXISTS (SELECT 1 FROM uncovered_global)
-      ) AS can_delegate
-      `,
-      [parent.rbac_id, subkey.rbac_id],
-    )
-
-    return result.rows[0]?.can_delegate === true
+    return row.can_delegate === true
   }
   catch (error) {
     logPgError(c, 'parentCanDelegateToSubkey', error)
@@ -640,7 +391,12 @@ function readAuthorizationHeader(c: Context) {
   return bearer && isApiKeyFormat(bearer[1]) ? bearer[1] : value
 }
 
-function resolveAuthHeaders(c: Context) {
+function isJwtLike(token: string): boolean {
+  const parts = token.split('.')
+  return parts.length === 3 && parts.every(part => part.length > 0)
+}
+
+function resolveAuthHeaders(c: Context, preferApiKey = false) {
   let jwt = readAuthorizationHeader(c)
   let capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key')
 
@@ -650,7 +406,7 @@ function resolveAuthHeaders(c: Context) {
     jwt = undefined
   }
 
-  return { jwt, capgkey }
+  return { jwt: capgkey && preferApiKey ? undefined : jwt, capgkey }
 }
 
 function resolveKeyHeaders(c: Context) {
@@ -681,8 +437,8 @@ async function resolveApiKey(
     let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
     try {
       pgClient = await getPgClient(c, readOnly)
-      const drizzleClient = getDrizzleClient(pgClient)
-      const outcome = await checkKeyPg(c, key, drizzleClient)
+      const pgDb = getPgExecutor(pgClient)
+      const outcome = await checkKeyPg(c, key, pgDb)
       lastOutcome = outcome
       if (outcome.kind === 'db_error' && attempt === 0 && isFreshPgClientRetryError(outcome.error)) {
         await waitAuthPgRetryJitter()
@@ -741,8 +497,8 @@ async function resolveSubkey(
     let subkeyPgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
     try {
       subkeyPgClient = await getPgClient(c, readOnly)
-      const drizzleClient = getDrizzleClient(subkeyPgClient)
-      const outcome = await checkKeyByIdPg(c, subkeyId, drizzleClient, expectedUserId)
+      const pgDb = getPgExecutor(subkeyPgClient)
+      const outcome = await checkKeyByIdPg(c, subkeyId, pgDb, expectedUserId)
       lastOutcome = outcome
       if (outcome.kind === 'db_error' && attempt === 0 && isFreshPgClientRetryError(outcome.error)) {
         await waitAuthPgRetryJitter()
@@ -835,12 +591,58 @@ async function foundAPIKey(c: Context, capgkeyString: string, verifiedApikey: Ap
   }
 }
 
+async function failedAuthLimitResponse(c: Context, known?: Awaited<ReturnType<typeof isIPRateLimited>>) {
+  const limit = known ?? await isIPRateLimited(c)
+  if (limit.limited)
+    return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(limit.resetAt) })
+}
+
+// Separate, short allowance for cold verification from already limited IPs.
+// Charge each network call synchronously within this isolate, including JWKS
+// misses. Cached claims and locally verifiable signatures need no allowance.
+const remoteWindows = new Map<string, { until: number, used: number }>()
+const remoteWindowMs = 10_000
+const maxRemoteCalls = 5
+const maxRemoteWindows = 1024
+
+function reserveRemoteCall(ip: string): number | undefined {
+  const now = Date.now()
+  for (const [key, window] of remoteWindows) {
+    if (window.until > now)
+      break
+    remoteWindows.delete(key)
+  }
+  let counter = remoteWindows.get(ip)
+  if (!counter) {
+    if (remoteWindows.size >= maxRemoteWindows)
+      return remoteWindows.values().next().value?.until ?? now + remoteWindowMs
+    counter = { until: now + remoteWindowMs, used: 0 }
+    remoteWindows.set(ip, counter)
+  }
+  if (counter.used >= maxRemoteCalls)
+    return counter.until
+  counter.used++
+  return undefined
+}
+
 async function foundJWT(c: Context, jwt: string) {
   cloudlog({ requestId: c.get('requestId'), message: 'JWT provided', jwtPrefix: maskSecret(jwt) })
 
-  // Decode JWT claims via Supabase Auth `getClaims()`.
-  const claims = await getClaimsFromJWT(c, jwt)
+  let status: Awaited<ReturnType<typeof isIPRateLimited>> | undefined
+  const claims = await getClaimsFromJWT(c, jwt, async () => {
+    status ??= await isIPRateLimited(c)
+    if (!status.limited)
+      return true
+    const retryAt = reserveRemoteCall(getClientIP(c))
+    if (retryAt === undefined)
+      return true
+    status = { ...status, resetAt: Math.min(status.resetAt ?? retryAt, retryAt) }
+    return false
+  })
   if (!claims?.sub) {
+    const limited = await failedAuthLimitResponse(c, status)
+    if (limited)
+      return limited
     cloudlog({ requestId: c.get('requestId'), message: 'Invalid JWT claims' })
     // Record failed auth attempt - await to ensure accurate counting
     await recordFailedAuth(c)
@@ -859,27 +661,29 @@ async function foundJWT(c: Context, jwt: string) {
 export function middlewareAuth(options: { preferApiKey?: boolean } = {}) {
   return honoFactory.createMiddleware(async (c, next) => {
     setFailedAuthRateLimitPolicyHeader(c)
-    const { jwt, capgkey } = resolveAuthHeaders(c)
-    const useJwt = !!jwt && !(capgkey && options.preferApiKey)
-    // The MCP entry point already ran the failed-auth IP check for this same client request.
-    const verifiedApikey = !useJwt && capgkey ? getInternalVerifiedApikey(c, capgkey) : null
-    if (!verifiedApikey) {
-      // Check if IP is rate limited due to failed auth attempts
-      const ipRateLimited = await isIPRateLimited(c)
-      if (ipRateLimited.limited) {
-        return simpleRateLimit({ reason: 'too_many_failed_auth_attempts', ...buildRateLimitInfo(ipRateLimited.resetAt) })
-      }
+    const { jwt: jwtToken, capgkey } = resolveAuthHeaders(c, options.preferApiKey)
+
+    // Local JWT verification can proceed even on a limited IP.
+    // The MCP entry point already checked the IP for internally verified keys.
+    const verifiedApikey = !jwtToken && capgkey ? getInternalVerifiedApikey(c, capgkey) : null
+    if (!verifiedApikey && !(jwtToken && isJwtLike(jwtToken))) {
+      const limited = await failedAuthLimitResponse(c)
+      if (limited)
+        return limited
     }
 
-    if (useJwt && jwt) {
-      const res = await foundJWT(c, jwt)
+    if (jwtToken) {
+      const res = await foundJWT(c, jwtToken)
       if (res) {
         return res
       }
       // JWT sessions are not covered by the failed-auth or API key quotas advertised for keys.
       c.header('RateLimit-Policy', undefined)
+      await next()
+      return
     }
-    else if (capgkey) {
+
+    if (capgkey) {
       const res = await foundAPIKey(c, capgkey, verifiedApikey)
       if (res) {
         return res

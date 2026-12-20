@@ -180,10 +180,6 @@ export function extractDataEvent(c: Context, event: Stripe.Event): StripeData {
     subscription_anchor_start: undefined,
     subscription_anchor_end: undefined,
     customer_id: '',
-    is_good_plan: true,
-    mau_exceeded: false,
-    storage_exceeded: false,
-    bandwidth_exceeded: false,
     status: 'succeeded',
   }
   let isUpgrade = false

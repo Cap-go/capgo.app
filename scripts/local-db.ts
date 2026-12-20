@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
@@ -8,19 +8,22 @@ import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
  * Local Postgres without the Supabase stack: the database only.
  *
  *   bun run db:up         start this worktree's Postgres container
+ *   bun run db:up -- --auth  also start our GoTrue and its /auth/v1 gateway (before db:provision)
  *   bun run db:provision  bootstrap, apply pending migrations, seed a fresh database
  *   bun run db:test       run the pgTAP tests in supabase/tests
  *   bun run db:url        print the connection URL
- *   bun run db:down       stop the container and delete its data
+ *   bun run db:env        print the test/Worker environment (scripts/local-stack-env.ts)
+ *   bun run db:with-env -- <command...>  run a command with that environment
+ *   bun run db:down       stop the containers and delete their data
  *
- * `supabase start` is unchanged and runs its own database; this is a separate path for
- * work that only needs Postgres (SQL tests, checking that migrations apply).
  * No Supabase CLI: psql runs inside the container.
  */
 
 // Not used by supabase/config.toml. Worktree offsets are multiples of 10, so it never
 // lands on another worktree's Supabase ports either.
 const BASE_PORT = 54328
+// The /auth/v1 gateway: the next port (54329 is the Supabase pooler's default, disabled in config.toml).
+const AUTH_PORT_OFFSET = 1
 const SUPABASE_DB_BASE_PORT = 54322
 const MIGRATION_FILE = /^(\d+)_(\w+)\.sql$/
 const SEED_PATH = 'supabase/seed.sql'
@@ -30,6 +33,7 @@ export interface LocalDbConfig {
   repoRoot: string
   project: string
   port: number
+  authPort: number
 }
 
 export interface MigrationFile {
@@ -41,7 +45,8 @@ export interface MigrationFile {
 export function getLocalDbConfig(cwd: string = process.cwd()): LocalDbConfig {
   const cfg = getSupabaseWorktreeConfig(cwd)
   const offset = cfg.ports.db - SUPABASE_DB_BASE_PORT
-  return { repoRoot: cfg.repoRoot, project: `capgo-db-${cfg.worktreeHash}`, port: BASE_PORT + offset }
+  const port = BASE_PORT + offset
+  return { repoRoot: cfg.repoRoot, project: `capgo-db-${cfg.worktreeHash}`, port, authPort: port + AUTH_PORT_OFFSET }
 }
 
 export function localDbUrl(cfg: LocalDbConfig): string {
@@ -63,6 +68,34 @@ export function parseMigrationFiles(fileNames: readonly string[]): MigrationFile
 
 export function pendingMigrations(all: readonly MigrationFile[], applied: ReadonlySet<string>): MigrationFile[] {
   return all.filter(migration => !applied.has(migration.version))
+}
+
+/**
+ * A database migrated before the squash into `*_baseline.sql` still records the old versions,
+ * so the baseline looks pending and would run on top of the schema it already has. When the
+ * database has the last squashed migration (named in the baseline's header), swap those rows
+ * for the baseline: history only, like scripts/repair-prod-migration-squash.sh on prod.
+ * Returns the SQL to run, or null when there is nothing to do. Throws when the database
+ * stopped before the squash point: the missing migrations no longer exist.
+ */
+export function squashHistorySql(all: readonly MigrationFile[], applied: ReadonlySet<string>, baselineSql: (file: string) => string): string | null {
+  const baseline = all.find(migration => migration.name.endsWith('baseline'))
+  const local = new Set(all.map(migration => migration.version))
+  const stale = [...applied].filter(version => !local.has(version))
+  if (!baseline || applied.has(baseline.version) || stale.length === 0)
+    return null
+  if (stale.some(version => !/^\d+$/.test(version)))
+    throw new Error(`Unexpected version in supabase_migrations.schema_migrations: ${stale.join(', ')}`)
+  const through = /every migration up to (\d{14})/.exec(baselineSql(baseline.file))?.[1]
+  if (!through || !applied.has(through))
+    throw new Error(`This database has migrations from before ${baseline.file} but not ${through ?? 'the last one it squashes'}. Apply the last release before the squash first, or start from a fresh database (bun run db:down && bun run db:up).`)
+  return [
+    'BEGIN;',
+    `INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('${baseline.version}', '${baseline.name}');`,
+    `DELETE FROM supabase_migrations.schema_migrations WHERE version IN (${stale.map(version => `'${version}'`).join(', ')});`,
+    'COMMIT;',
+    '',
+  ].join('\n')
 }
 
 export interface MigrationToApply extends MigrationFile {
@@ -170,31 +203,44 @@ export interface MigrateResult {
 /**
  * bootstrap.sql as supabase_admin, then every pending migration as postgres.
  * Shared by `db:provision` and the self-host setup image (scripts/selfhost-setup.ts).
- * `lastVersion` stops after that migration: the self-host setup applies the rest once GoTrue
- * has created its tables.
+ * `migrate: false` stops after bootstrap.sql: the self-host setup applies the migrations once
+ * GoTrue has created its tables.
  */
-export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string, lastVersion?: string): MigrateResult {
+export function bootstrapAndMigrate(run: PsqlRunner, supabaseDir: string, migrate = true): MigrateResult {
   run('supabase_admin', readFileSync(resolve(supabaseDir, 'bootstrap.sql'), 'utf8'), 'bootstrap.sql', ['--single-transaction'])
   const history = parseHistory(run('postgres', HISTORY_SQL, 'migration history', ['--single-transaction', '-A', '-t']))
 
-  const all = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
-  if (lastVersion !== undefined && !all.some(migration => migration.version === lastVersion))
-    throw new Error(`No migration with version ${lastVersion}`)
-  const migrations = lastVersion === undefined ? all : all.filter(migration => migration.version.localeCompare(lastVersion) <= 0)
+  const migrations = parseMigrationFiles(readdirSync(resolve(supabaseDir, 'migrations')))
+  const squashSql = squashHistorySql(migrations, history.applied, file => readFileSync(resolve(supabaseDir, 'migrations', file), 'utf8'))
+  if (squashSql !== null) {
+    run('postgres', squashSql, 'migration history after the squash', [])
+    const baseline = migrations.find(migration => migration.name.endsWith('baseline'))!
+    history.applied = new Set([...history.applied].filter(version => migrations.some(migration => migration.version === version)).concat(baseline.version))
+  }
   const pending = pendingMigrations(migrations, history.applied).map(migration => ({
     ...migration,
     sql: readFileSync(resolve(supabaseDir, 'migrations', migration.file), 'utf8'),
   }))
-  if (pending.length > 0)
+  if (migrate && pending.length > 0)
     run('postgres', migrationsScript(pending), 'migrations', [])
-  return { history, applied: pending.length, total: migrations.length }
+  return { history, applied: migrate ? pending.length : 0, total: migrations.length }
+}
+
+function composeEnv(cfg: LocalDbConfig, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return { ...process.env, CAPGO_LOCAL_DB_PORT: String(cfg.port), CAPGO_LOCAL_AUTH_PORT: String(cfg.authPort), ...extra }
+}
+
+/** GOTRUE_JWT_KEYS for local GoTrue: a fresh ES256 signing key, like production's (never committed). */
+export function localSigningKeys(): string {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  return JSON.stringify([{ ...privateKey.export({ format: 'jwk' }), kid: randomUUID(), use: 'sig', key_ops: ['sign', 'verify'], alg: 'ES256' }])
 }
 
 /** `docker compose` for this worktree's project. `inherit` streams output to the terminal. */
-function compose(cfg: LocalDbConfig, args: string[], options: { input?: string, inherit?: boolean } = {}) {
+function compose(cfg: LocalDbConfig, args: string[], options: { input?: string, inherit?: boolean, env?: Record<string, string> } = {}) {
   return spawnSync('docker', ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'supabase/local-db.compose.yml'), ...args], {
     cwd: cfg.repoRoot,
-    env: { ...process.env, CAPGO_LOCAL_DB_PORT: String(cfg.port) },
+    env: composeEnv(cfg, options.env),
     input: options.input,
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
@@ -225,16 +271,23 @@ function isRunning(cfg: LocalDbConfig): boolean {
   return res.status === 0 && (res.stdout || '').trim().length > 0
 }
 
-function up(cfg: LocalDbConfig): number {
-  const res = compose(cfg, ['up', '-d', '--wait'], { inherit: true })
+// GoTrue runs its own migrations on `auth` when it starts, so it has to start before
+// db:provision: bootstrap.sql then finds GoTrue's tables instead of creating stand-ins.
+function up(cfg: LocalDbConfig, withAuth: boolean): number {
+  const res = withAuth
+    ? compose(cfg, ['--profile', 'auth', 'up', '-d', '--wait'], { inherit: true, env: { CAPGO_LOCAL_GOTRUE_JWT_KEYS: localSigningKeys() } })
+    : compose(cfg, ['up', '-d', '--wait'], { inherit: true })
   if (res.status !== 0)
     return res.status ?? 1
-  console.log(`Local Postgres is up: ${localDbUrl(cfg)}\nNext: bun run db:provision`)
+  console.log(`Local Postgres is up: ${localDbUrl(cfg)}`)
+  if (withAuth)
+    console.log(`GoTrue is up: http://127.0.0.1:${cfg.authPort}/auth/v1`)
+  console.log('Next: bun run db:provision')
   return 0
 }
 
 function down(cfg: LocalDbConfig): number {
-  return compose(cfg, ['down', '-v', '--remove-orphans'], { inherit: true }).status ?? 1
+  return compose(cfg, ['--profile', 'auth', 'down', '-v', '--remove-orphans'], { inherit: true }).status ?? 1
 }
 
 function provision(cfg: LocalDbConfig): number {
@@ -245,6 +298,20 @@ function provision(cfg: LocalDbConfig): number {
   const run: PsqlRunner = (user, sql, label, psqlArgs) => psql(cfg, user, sql, label, psqlArgs)
   const { history, applied, total } = bootstrapAndMigrate(run, resolve(cfg.repoRoot, 'supabase'))
   console.log(`Migrations: ${applied} applied, ${total - applied} already there.`)
+
+  // SELECT * views retain the column list from their creation. Refresh only
+  // the local auth stubs after upgrading a previously provisioned database.
+  run('postgres', `
+    DO $upgrade$
+    DECLARE stub text;
+    BEGIN
+      FOREACH stub IN ARRAY ARRAY['identities', 'sessions'] LOOP
+        IF EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('auth_cf.' || stub) AND relkind = 'v') THEN
+          EXECUTE format('CREATE OR REPLACE VIEW auth_cf.%I AS SELECT * FROM auth.%I', stub, stub);
+        END IF;
+      END LOOP;
+    END $upgrade$;
+  `, 'refresh local auth views', ['--single-transaction'])
 
   if (history.seeded) {
     console.log('Seed: already applied (`bun run db:down && bun run db:up` for a fresh database).')
@@ -306,7 +373,7 @@ function test(cfg: LocalDbConfig): number {
     ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'supabase/local-db.compose.yml'), 'exec', '-T', 'db', 'sh', '-c', runnerScript],
     {
       cwd: cfg.repoRoot,
-      env: { ...process.env, CAPGO_LOCAL_DB_PORT: String(cfg.port) },
+      env: composeEnv(cfg),
       input: tar.stdout,
       encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,
@@ -327,7 +394,9 @@ function test(cfg: LocalDbConfig): number {
     const body = firstNewline >= 0 ? section.slice(firstNewline + 1) : ''
     const exitIdx = body.lastIndexOf(exitPrefix)
     const output = exitIdx >= 0 ? body.slice(0, exitIdx) : body
-    const exitCode = exitIdx >= 0 ? Number(body.slice(exitIdx + exitPrefix.length).trim()) : 1
+    // Only the marker's own line: stderr (such as GNU tar warning about macOS tar headers)
+    // is appended after the last file's marker.
+    const exitCode = exitIdx >= 0 ? Number(body.slice(exitIdx + exitPrefix.length).split('\n')[0].trim()) : 1
     const summary = summarizeTap(output, Number.isFinite(exitCode) ? exitCode : 1)
     assertions += summary.ok
     if (summary.failure === null) {
@@ -346,7 +415,7 @@ function test(cfg: LocalDbConfig): number {
 }
 
 // Matches the noisy Postgres 17 / plpgsql_check volatility warning class that
-// `scripts/supabase-worktree.ts` previously bypassed by rewriting `--fail-on warning`
+// `supabase db lint` (the Supabase stack) previously bypassed by rewriting `--fail-on warning`
 // to `--fail-on error` (intentional STABLE/IMMUTABLE helpers calling auth.uid() or
 // request-header / text helpers). Keep failing on errors and all other warnings.
 const NON_BLOCKING_VOLATILITY_WARNINGS = new Set([
@@ -388,7 +457,7 @@ export function classifyPlpgsqlCheckDiagnostics(output: string): PlpgsqlLintSumm
  * Runs plpgsql_check across every PL/pgSQL function in `public`, matching
  * `supabase db lint -s public` without booting the Supabase stack. Fails on
  * every `error` and every `warning` except the known non-blocking volatility
- * warnings that `scripts/supabase-worktree.ts` previously exempted.
+ * warnings that `supabase db lint` runs previously exempted.
  */
 function lint(cfg: LocalDbConfig): number {
   if (!isRunning(cfg)) {
@@ -427,14 +496,14 @@ function lint(cfg: LocalDbConfig): number {
   return 0
 }
 
-const USAGE = 'Usage: bun scripts/local-db.ts <up|provision|test|lint|url|down>'
+const USAGE = 'Usage: bun scripts/local-db.ts <up [--auth]|provision|test|lint|url|down>'
 
 function main(): number {
   try {
     const cfg = getLocalDbConfig()
     switch (process.argv[2]) {
       case 'up':
-        return up(cfg)
+        return up(cfg, process.argv.slice(3).includes('--auth'))
       case 'provision':
         return provision(cfg)
       case 'test':

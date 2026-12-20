@@ -30,5 +30,6 @@
   "sidebar-collapse.spec.ts": 11,
   "sso-login.spec.ts": 7,
   "startup-loader.spec.ts": 1,
-  "subscription-checkout.spec.ts": 5
+  "subscription-checkout.spec.ts": 5,
+  "toast-layout.spec.ts": 5
 }

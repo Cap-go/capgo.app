@@ -127,7 +127,7 @@ async function copy(value: string) {
 </script>
 
 <template>
-  <section class="p-4 mt-6 mb-6 border rounded-lg border-slate-200 dark:border-slate-700" data-test="custom-domain-settings" :aria-busy="busy">
+  <section class="p-4 mt-6 mb-6 bg-white border rounded-xl shadow-xs border-slate-200 dark:border-white/10 dark:bg-slate-800/60" data-test="custom-domain-settings" :aria-busy="busy">
     <h3 class="text-base font-semibold text-slate-800 dark:text-white">
       {{ t('custom-domain-title') }}
     </h3>

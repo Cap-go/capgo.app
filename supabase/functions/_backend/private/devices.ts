@@ -4,6 +4,7 @@ import type { Order, ReadDevicesParams } from '../utils/types.ts'
 import type { VersionCompareFilter, VersionCompareOp } from '../utils/versionCompare.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
+import { normalizeAnalyticsEngineCursorTime } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { sanitizeFilename, toCsv } from '../utils/csv.ts'
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
@@ -15,6 +16,7 @@ import { countDevices, countInstallSources, readDevices } from '../utils/stats.t
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { Constants } from '../utils/supabase.types.ts'
 import { parseVersionCompareFilter, VERSION_COMPARE_OPS } from '../utils/versionCompare.ts'
+import { listOverrideDeviceIds } from './queries.generated.ts'
 
 interface DataDevice {
   appId: string
@@ -138,6 +140,27 @@ function resolveVersionCompares(body: {
   }
 }
 
+function hasInvalidDevicesDateOrCursor(body: DataDevice): boolean {
+  if (body.updated_at_gt !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_gt))
+    return true
+  if (body.updated_at_lte !== undefined && !normalizeAnalyticsEngineCursorTime(body.updated_at_lte))
+    return true
+  if (!body.cursor?.includes('|'))
+    return false
+  const [cursorTime, cursorDeviceId] = body.cursor.split('|')
+  return Boolean(cursorTime && cursorDeviceId && !normalizeAnalyticsEngineCursorTime(cursorTime))
+}
+
+function hasInvalidDevicesVersionCompares(body: DataDevice): boolean {
+  if (body.osVersion?.trim() && !parseVersionCompareFilter(body.osVersionOp ?? 'eq', body.osVersion))
+    return true
+  if (!body.versionNameOp || body.versionNameOp === 'in')
+    return false
+  const names = resolveVersionNameFilter(body)
+  const nameList = Array.isArray(names) ? names : names ? [names] : []
+  return nameList.length > 1 || !parseVersionCompareFilter(body.versionNameOp, firstVersionName(names))
+}
+
 async function parseAuthorizedDevicesBody(c: Context<MiddlewareKeyVariables>, schema: typeof devicesBodySchema | typeof exportSchema, logLabel: string) {
   const bodyRaw = await parseBody<DataDevice>(c)
   if (hasInvalidQueryLimitInput(bodyRaw.limit))
@@ -146,16 +169,8 @@ async function parseAuthorizedDevicesBody(c: Context<MiddlewareKeyVariables>, sc
   if (!parsed.success)
     throw simpleError('invalid_body', 'Invalid body', { error: parsed.error })
   const body = parsed.data as DataDevice
-  if (hasUnsafeDevicesQueryText(body))
+  if (hasUnsafeDevicesQueryText(body) || hasInvalidDevicesDateOrCursor(body) || hasInvalidDevicesVersionCompares(body))
     throw simpleError('invalid_body', 'Invalid body')
-  if (body.osVersion?.trim() && !parseVersionCompareFilter(body.osVersionOp ?? 'eq', body.osVersion))
-    throw simpleError('invalid_body', 'Invalid body')
-  if (body.versionNameOp && body.versionNameOp !== 'in') {
-    const names = resolveVersionNameFilter(body)
-    const nameList = Array.isArray(names) ? names : names ? [names] : []
-    if (nameList.length > 1 || !parseVersionCompareFilter(body.versionNameOp, firstVersionName(names)))
-      throw simpleError('invalid_body', 'Invalid body')
-  }
   cloudlog({ requestId: c.get('requestId'), message: logLabel, body })
   if (!(await checkPermission(c, 'app.read_devices', { appId: body.appId })))
     throw simpleError('app_access_denied', 'You can\'t access this app', { app_id: body.appId })
@@ -173,19 +188,14 @@ async function resolveOverrideDeviceIds(c: Context<MiddlewareKeyVariables>, body
   const requested = body.devicesId ?? body.deviceIds
   let data: { device_id: string }[]
   try {
-    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), async (client) => {
+    data = await withRlsContext(c, authPrincipal(c, c.get('auth')!), client =>
       // One row past the ceiling tells "exactly at the limit" from "over it".
-      const { rows } = await client.query<{ device_id: string }>(
-        `SELECT device_id FROM public.channel_devices
-        WHERE app_id = $1
-          AND ($2::bigint IS NULL OR channel_id = $2::bigint)
-          AND ($3::text[] IS NULL OR device_id = ANY($3::text[]))
-        ORDER BY device_id
-        LIMIT $4`,
-        [body.appId, body.overrideChannelId ?? null, requested?.length ? requested : null, MAX_OVERRIDE_DEVICE_IDS + 1],
-      )
-      return rows
-    })
+      listOverrideDeviceIds.run(client, {
+        appId: body.appId,
+        channelId: body.overrideChannelId ?? null,
+        deviceIds: requested?.length ? requested : null,
+        limit: MAX_OVERRIDE_DEVICE_IDS + 1,
+      }))
   }
   catch (error) {
     throw simpleError('cannot_read_device_overrides', 'Cannot read device overrides', { error })

@@ -454,6 +454,15 @@ describe('onError PostHog capture', () => {
     },
     { name: 'transient native pg errors', error: pgTerminated, makeRequest: notificationsRequest, logsPgCode: true },
     {
+      name: 'pgbouncer cached server login connect failures',
+      error: () => Object.assign(new Error('server login has been failing, cached error: connect failed (server_login_retry)'), {
+        code: '08P01',
+        name: 'error',
+        severity: 'ERROR',
+      }),
+      makeRequest: () => new Request('https://api.capgo.app/private/console/events?org_id=00000000-0000-4000-8000-000000000001'),
+    },
+    {
       name: 'transient database errors wrapped in quickError',
       error: () => new HTTPException(500, {
         cause: {
@@ -505,6 +514,20 @@ describe('onError PostHog capture', () => {
       message: 'Unknown error',
       moreInfo: {},
     })
+    expect(sendDiscordAlert500Mock).toHaveBeenCalledOnce()
+    expect(capturePosthogExceptionMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps 500 alerts for pgbouncer cached authentication failures', async () => {
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+
+    const response = await onError('api')(Object.assign(new Error('server login has been failing, cached error: password authentication failed for user "postgres" (server_login_retry)'), {
+      code: '08P01',
+      name: 'error',
+      severity: 'ERROR',
+    }), createContext(new Request('https://api.capgo.app/private/console/events?org_id=00000000-0000-4000-8000-000000000001')))
+
+    expect(response.status).toBe(500)
     expect(sendDiscordAlert500Mock).toHaveBeenCalledOnce()
     expect(capturePosthogExceptionMock).toHaveBeenCalledOnce()
   })

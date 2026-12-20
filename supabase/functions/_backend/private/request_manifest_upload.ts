@@ -1,7 +1,5 @@
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { ManifestUploadRequest, ManifestUploadResponse } from '../utils/manifest_upload.ts'
-import { eq } from 'drizzle-orm'
-import { getRuntimeKey } from 'hono/adapter'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { quickError } from '../utils/hono.ts'
@@ -9,15 +7,15 @@ import { middlewareKey } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { manifestReuseResolver } from '../utils/manifest_upload_reuse.ts'
 import { createManifestUploadResponse, ManifestUploadRequestError, parseManifestUploadRequestBody, resolveManifestUploadPublicBaseUrl, validateManifestUploadRequest } from '../utils/manifest_upload.ts'
-import { closeClient, getDrizzleClient, getPgClient, logPgError } from '../utils/pg.ts'
+import { closeClient, getPgExecutor, getPgClient, logPgError } from '../utils/pg.ts'
 import { throwDatabaseLookupError, throwDatabaseUnavailable } from '../utils/pg_auth_lookup.ts'
 import { isTransientPgError } from '../utils/pg_errors.ts'
 import { getAppPlanStatePg } from '../utils/pg_files.ts'
-import * as schema from '../utils/postgres_schema.ts'
 import { chinaApiOriginForRequest } from '../utils/publicApiUrl.ts'
 import { onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPg } from '../utils/rbac.ts'
 import { getEnv } from '../utils/utils.ts'
+import { getManifestUploadVersion } from './queries.generated.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 // Bandwidth is unlimited on every plan, so it never blocks an upload.
@@ -32,12 +30,7 @@ export function manifestUploadPublicUrl(c: Parameters<typeof getEnv>[0]): string
   const chinaApiOrigin = chinaApiOriginForRequest(c.req.url)
   if (chinaApiOrigin)
     return chinaApiOrigin
-  const configured = getEnv(c, 'FILES_PUBLIC_URL') || getEnv(c, 'PUBLIC_URL')
-  if (configured || getRuntimeKey() === 'workerd')
-    return configured
-
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL').replace(/\/+$/, '')
-  return supabaseUrl ? `${supabaseUrl}/functions/v1` : ''
+  return getEnv(c, 'FILES_PUBLIC_URL') || getEnv(c, 'PUBLIC_URL')
 }
 
 app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope: 'upload' }), async (c) => {
@@ -61,22 +54,11 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
 
   const pgClient = await getPgClient(c, false)
   try {
-    const drizzleClient = getDrizzleClient(pgClient)
-    const [version] = await drizzleClient
-      .select({
-        id: schema.app_versions.id,
-        appId: schema.app_versions.app_id,
-        deleted: schema.app_versions.deleted,
-        deletedAt: schema.app_versions.deleted_at,
-        storageProvider: schema.app_versions.storage_provider,
-        sessionKey: schema.app_versions.session_key,
-      })
-      .from(schema.app_versions)
-      .where(eq(schema.app_versions.id, request.version_id))
-      .limit(1)
+    const pgDb = getPgExecutor(pgClient)
+    const version = await getManifestUploadVersion.run(pgDb, { versionId: request.version_id })
 
     const apikey = c.get('capgkey') ?? null
-    if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, drizzleClient, auth.userId, apikey)))
+    if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, pgDb, auth.userId, apikey)))
       return quickError(404, 'error_version_not_found', 'Version not found')
 
     const appPlanLookup = await getAppPlanStatePg(c, version.appId, pgClient, ATTACHMENT_PLAN_LIMIT)

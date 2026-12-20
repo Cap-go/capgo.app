@@ -14,7 +14,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDirectApiKeyWithBindings, getSupabaseClient, normalizeLocalhostUrl, SUPABASE_ANON_KEY } from './test-utils.ts'
 
 const SUPABASE_URL = normalizeLocalhostUrl(env.SUPABASE_URL) ?? ''
-const USE_CLOUDFLARE_WORKERS = env.USE_CLOUDFLARE_WORKERS === 'true'
 
 if (!SUPABASE_URL)
   throw new Error('SUPABASE_URL is required for plan-check appid passthrough tests')
@@ -51,7 +50,7 @@ function createCapgkeyClient(apikey: string) {
   })
 }
 
-describe.skipIf(USE_CLOUDFLARE_WORKERS)('plan-check appid passthrough (RBAC bindings)', () => {
+describe('plan-check appid passthrough (RBAC bindings)', () => {
   beforeAll(async () => {
     // 1. User. public.users has a FK to auth.users, so we provision via
     //    auth admin first. The CLI authenticates by capgkey header, not by

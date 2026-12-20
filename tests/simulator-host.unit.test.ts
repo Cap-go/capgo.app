@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { recordStoppedSimulatorDevices, simulatorMaxSessionStopIso } from '../supabase/functions/_backend/public/build/simulator_host.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockGetPgClient, mockCloseClient, mockGetEnv, mockLogErr } = vi.hoisted(() => ({
   mockGetPgClient: vi.fn(),
@@ -33,30 +34,34 @@ const syncNow = Date.parse('2026-11-09T12:10:00.000Z')
 const context = { get: () => 'req-simulator-host' } as any
 
 describe('stopped simulator devices', () => {
-  const queries: Array<{ sql: string, params?: unknown[] }> = []
+  const queries: Array<{ sql: string, params?: readonly unknown[] }> = []
+
+  function mockPool(queryFn: (sql: string, params?: readonly unknown[]) => Promise<{ rows?: Record<string, unknown>[] }> | { rows?: Record<string, unknown>[] }) {
+    return {
+      connect: async () => ({
+        ...mockPgClient(queryFn),
+        release: () => {},
+      }),
+    }
+  }
 
   beforeEach(() => {
     queries.length = 0
     const fiveMinutesAgo = new Date(Date.now() - 5 * 60_000).toISOString()
     mockGetEnv.mockImplementation((_c: unknown, key: string) => key === 'SIMULATOR_ACCESS_KEY' ? 'access-key' : key === 'SIMULATOR_ORIGIN' ? 'https://sim.example.test/' : undefined)
-    mockGetPgClient.mockResolvedValue({
-      connect: async () => ({
-        query: async (sql: string, params?: unknown[]) => {
-          queries.push({ sql, params })
-          if (sql.includes('SELECT id, emulator_id'))
-            return {
-              rows: [
-                { id: idle, emulator_id: idle, started_at: fiveMinutesAgo, created_at: fiveMinutesAgo, max_duration_minutes: 40 },
-                { id: busy, emulator_id: busy, started_at: fiveMinutesAgo, created_at: fiveMinutesAgo, max_duration_minutes: 40 },
-              ],
-            }
-          if (sql.includes('device_stopped_at = COALESCE'))
-            return { rows: [{ device_stopped_at: params?.[1] }] }
-          return { rows: [] }
-        },
-        release: () => {},
-      }),
-    })
+    mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+      queries.push({ sql, params })
+      if (sql.includes('SELECT id, emulator_id'))
+        return {
+          rows: [
+            { id: idle, emulator_id: idle, started_at: fiveMinutesAgo, created_at: fiveMinutesAgo, max_duration_minutes: 40 },
+            { id: busy, emulator_id: busy, started_at: fiveMinutesAgo, created_at: fiveMinutesAgo, max_duration_minutes: 40 },
+          ],
+        }
+      if (sql.includes('device_stopped_at = COALESCE'))
+        return { rows: [{ device_stopped_at: params?.[0] }] }
+      return { rows: [] }
+    }))
   })
 
   afterEach(() => {
@@ -70,25 +75,20 @@ describe('stopped simulator devices', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(syncNow)
-      mockGetPgClient.mockResolvedValue({
-        connect: async () => ({
-          query: async (sql: string, params?: unknown[]) => {
-            queries.push({ sql, params })
-            if (sql.includes('SELECT id, emulator_id'))
-              return {
-                rows: [
-                  { id: idle, emulator_id: idle, started_at: '2026-11-09T11:55:00.000Z', created_at: '2026-11-09T11:55:00.000Z', max_duration_minutes: 40 },
-                  { id: busy, emulator_id: busy, started_at: busyStartedAt, created_at: busyStartedAt, max_duration_minutes: 40 },
-                  { id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 },
-                ],
-              }
-            if (sql.includes('device_stopped_at = COALESCE'))
-              return { rows: [{ device_stopped_at: params?.[1] }] }
-            return { rows: [] }
-          },
-          release: () => {},
-        }),
-      })
+      mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+        queries.push({ sql, params })
+        if (sql.includes('SELECT id, emulator_id'))
+          return {
+            rows: [
+              { id: idle, emulator_id: idle, started_at: '2026-11-09T11:55:00.000Z', created_at: '2026-11-09T11:55:00.000Z', max_duration_minutes: 40 },
+              { id: busy, emulator_id: busy, started_at: busyStartedAt, created_at: busyStartedAt, max_duration_minutes: 40 },
+              { id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 },
+            ],
+          }
+        if (sql.includes('device_stopped_at = COALESCE'))
+          return { rows: [{ device_stopped_at: params?.[0] }] }
+        return { rows: [] }
+      }))
       const fetchMock = vi.fn(async (url: string) => {
         if (url === `https://sim.example.test/v2/device-run-sessions/${idle}`)
           return Response.json({ data: { id: idle, url: 'u', status: 'stopped', finishedAt: '2026-11-09T12:07:00.000Z' } })
@@ -100,10 +100,10 @@ describe('stopped simulator devices', () => {
       const stops = queries.filter(query => query.sql.includes('device_stopped_at = COALESCE'))
       expect(stops).toHaveLength(2)
       expect(stops.map(stop => stop.params)).toEqual(expect.arrayContaining([
-        [maxed, '2026-11-09T11:40:00.000Z'],
-        [idle, '2026-11-09T12:07:00.000Z'],
+        ['2026-11-09T11:40:00.000Z', maxed],
+        ['2026-11-09T12:07:00.000Z', idle],
       ]))
-      expect(stops.some(stop => stop.params?.[0] === busy)).toBe(false)
+      expect(stops.some(stop => stop.params?.[1] === busy)).toBe(false)
     }
     finally {
       vi.useRealTimers()
@@ -131,26 +131,21 @@ describe('stopped simulator devices', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(syncNow)
-      mockGetPgClient.mockResolvedValue({
-        connect: async () => ({
-          query: async (sql: string, params?: unknown[]) => {
-            queries.push({ sql, params })
-            if (sql.includes('SELECT id, emulator_id'))
-              return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
-            if (sql.includes('device_stopped_at = COALESCE'))
-              return { rows: [{ device_stopped_at: params?.[1] }] }
-            return { rows: [] }
-          },
-          release: () => {},
-        }),
-      })
+      mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+        queries.push({ sql, params })
+        if (sql.includes('SELECT id, emulator_id'))
+          return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
+        if (sql.includes('device_stopped_at = COALESCE'))
+          return { rows: [{ device_stopped_at: params?.[0] }] }
+        return { rows: [] }
+      }))
       vi.stubGlobal('fetch', vi.fn(async () => (
         Response.json({ data: { id: maxed, url: 'u', status: 'stopped', finishedAt: '2026-11-09T11:12:00.000Z' } })
       )))
       await recordStoppedSimulatorDevices(context, orgId)
       const stops = queries.filter(query => query.sql.includes('device_stopped_at = COALESCE'))
       expect(stops).toHaveLength(1)
-      expect(stops[0]?.params).toEqual([maxed, '2026-11-09T11:12:00.000Z'])
+      expect(stops[0]?.params).toEqual(['2026-11-09T11:12:00.000Z', maxed])
     }
     finally {
       vi.useRealTimers()
@@ -162,23 +157,18 @@ describe('stopped simulator devices', () => {
     try {
       vi.setSystemTime(syncNow)
       let stopWrites = 0
-      mockGetPgClient.mockResolvedValue({
-        connect: async () => ({
-          query: async (sql: string, params?: unknown[]) => {
-            queries.push({ sql, params })
-            if (sql.includes('SELECT id, emulator_id'))
-              return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
-            if (sql.includes('device_stopped_at = COALESCE')) {
-              stopWrites += 1
-              if (stopWrites === 1)
-                throw new Error('transient write')
-              return { rows: [{ device_stopped_at: params?.[1] }] }
-            }
-            return { rows: [] }
-          },
-          release: () => {},
-        }),
-      })
+      mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+        queries.push({ sql, params })
+        if (sql.includes('SELECT id, emulator_id'))
+          return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
+        if (sql.includes('device_stopped_at = COALESCE')) {
+          stopWrites += 1
+          if (stopWrites === 1)
+            throw new Error('transient write')
+          return { rows: [{ device_stopped_at: params?.[0] }] }
+        }
+        return { rows: [] }
+      }))
       vi.stubGlobal('fetch', vi.fn(async () => (
         Response.json({ data: { id: maxed, url: 'u', status: 'stopped', finishedAt: '2026-11-09T11:12:00.000Z' } })
       )))
@@ -186,8 +176,8 @@ describe('stopped simulator devices', () => {
       const stops = queries.filter(query => query.sql.includes('device_stopped_at = COALESCE'))
       expect(stops).toHaveLength(2)
       expect(stops.map(stop => stop.params)).toEqual([
-        [maxed, '2026-11-09T11:12:00.000Z'],
-        [maxed, '2026-11-09T11:12:00.000Z'],
+        ['2026-11-09T11:12:00.000Z', maxed],
+        ['2026-11-09T11:12:00.000Z', maxed],
       ])
     }
     finally {
@@ -199,26 +189,21 @@ describe('stopped simulator devices', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(syncNow)
-      mockGetPgClient.mockResolvedValue({
-        connect: async () => ({
-          query: async (sql: string, params?: unknown[]) => {
-            queries.push({ sql, params })
-            if (sql.includes('SELECT id, emulator_id'))
-              return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
-            if (sql.includes('device_stopped_at = COALESCE'))
-              return { rows: [{ device_stopped_at: params?.[1] }] }
-            return { rows: [] }
-          },
-          release: () => {},
-        }),
-      })
+      mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+        queries.push({ sql, params })
+        if (sql.includes('SELECT id, emulator_id'))
+          return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
+        if (sql.includes('device_stopped_at = COALESCE'))
+          return { rows: [{ device_stopped_at: params?.[0] }] }
+        return { rows: [] }
+      }))
       vi.stubGlobal('fetch', vi.fn(async () => {
         throw new Error('offline')
       }))
       await recordStoppedSimulatorDevices(context, orgId)
       const stops = queries.filter(query => query.sql.includes('device_stopped_at = COALESCE'))
       expect(stops).toHaveLength(1)
-      expect(stops[0]?.params).toEqual([maxed, '2026-11-09T11:40:00.000Z'])
+      expect(stops[0]?.params).toEqual(['2026-11-09T11:40:00.000Z', maxed])
       expect(mockLogErr).not.toHaveBeenCalled()
     }
     finally {
@@ -230,26 +215,21 @@ describe('stopped simulator devices', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(Date.parse('2026-11-09T11:25:00.000Z'))
-      mockGetPgClient.mockResolvedValue({
-        connect: async () => ({
-          query: async (sql: string, params?: unknown[]) => {
-            queries.push({ sql, params })
-            if (sql.includes('SELECT id, emulator_id'))
-              return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 20 }] }
-            if (sql.includes('device_stopped_at = COALESCE'))
-              return { rows: [{ device_stopped_at: params?.[1] }] }
-            return { rows: [] }
-          },
-          release: () => {},
-        }),
-      })
+      mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+        queries.push({ sql, params })
+        if (sql.includes('SELECT id, emulator_id'))
+          return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 20 }] }
+        if (sql.includes('device_stopped_at = COALESCE'))
+          return { rows: [{ device_stopped_at: params?.[0] }] }
+        return { rows: [] }
+      }))
       vi.stubGlobal('fetch', vi.fn(async () => (
         Response.json({ data: { id: maxed, url: 'u', status: 'in-progress', finishedAt: null } })
       )))
       await recordStoppedSimulatorDevices(context, orgId)
       const stops = queries.filter(query => query.sql.includes('device_stopped_at = COALESCE'))
       expect(stops).toHaveLength(1)
-      expect(stops[0]?.params).toEqual([maxed, '2026-11-09T11:20:00.000Z'])
+      expect(stops[0]?.params).toEqual(['2026-11-09T11:20:00.000Z', maxed])
     }
     finally {
       vi.useRealTimers()
@@ -260,34 +240,29 @@ describe('stopped simulator devices', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(syncNow)
-      mockGetPgClient.mockResolvedValue({
-        connect: async () => ({
-          query: async (sql: string, params?: unknown[]) => {
-            queries.push({ sql, params })
-            if (sql.includes('SELECT id, emulator_id'))
-              return {
-                rows: [{
-                  id: maxed,
-                  emulator_id: maxed,
-                  started_at: maxedStartedAt,
-                  created_at: '2026-11-09T10:50:00.000Z',
-                  max_duration_minutes: 40,
-                }],
-              }
-            if (sql.includes('device_stopped_at = COALESCE'))
-              return { rows: [{ device_stopped_at: params?.[1] }] }
-            return { rows: [] }
-          },
-          release: () => {},
-        }),
-      })
+      mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+        queries.push({ sql, params })
+        if (sql.includes('SELECT id, emulator_id'))
+          return {
+            rows: [{
+              id: maxed,
+              emulator_id: maxed,
+              started_at: maxedStartedAt,
+              created_at: '2026-11-09T10:50:00.000Z',
+              max_duration_minutes: 40,
+            }],
+          }
+        if (sql.includes('device_stopped_at = COALESCE'))
+          return { rows: [{ device_stopped_at: params?.[0] }] }
+        return { rows: [] }
+      }))
       vi.stubGlobal('fetch', vi.fn(async () => (
         Response.json({ data: { id: maxed, url: 'u', status: 'in-progress', finishedAt: null } })
       )))
       await recordStoppedSimulatorDevices(context, orgId)
       const stops = queries.filter(query => query.sql.includes('device_stopped_at = COALESCE'))
       expect(stops).toHaveLength(1)
-      expect(stops[0]?.params).toEqual([maxed, '2026-11-09T11:40:00.000Z'])
+      expect(stops[0]?.params).toEqual(['2026-11-09T11:40:00.000Z', maxed])
     }
     finally {
       vi.useRealTimers()
@@ -298,26 +273,21 @@ describe('stopped simulator devices', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(syncNow)
-      mockGetPgClient.mockResolvedValue({
-        connect: async () => ({
-          query: async (sql: string, params?: unknown[]) => {
-            queries.push({ sql, params })
-            if (sql.includes('SELECT id, emulator_id'))
-              return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
-            if (sql.includes('device_stopped_at = COALESCE'))
-              return { rows: [{ device_stopped_at: params?.[1] }] }
-            return { rows: [] }
-          },
-          release: () => {},
-        }),
-      })
+      mockGetPgClient.mockResolvedValue(mockPool(async (sql, params) => {
+        queries.push({ sql, params })
+        if (sql.includes('SELECT id, emulator_id'))
+          return { rows: [{ id: maxed, emulator_id: maxed, started_at: maxedStartedAt, created_at: maxedStartedAt, max_duration_minutes: 40 }] }
+        if (sql.includes('device_stopped_at = COALESCE'))
+          return { rows: [{ device_stopped_at: params?.[0] }] }
+        return { rows: [] }
+      }))
       vi.stubGlobal('fetch', vi.fn(async () => (
         Response.json({ data: { id: maxed, url: 'u', status: 'stopped', finishedAt: '2026-11-09T11:45:00.000Z' } })
       )))
       await recordStoppedSimulatorDevices(context, orgId)
       const stops = queries.filter(query => query.sql.includes('device_stopped_at = COALESCE'))
       expect(stops).toHaveLength(1)
-      expect(stops[0]?.params).toEqual([maxed, '2026-11-09T11:40:00.000Z'])
+      expect(stops[0]?.params).toEqual(['2026-11-09T11:40:00.000Z', maxed])
     }
     finally {
       vi.useRealTimers()

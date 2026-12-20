@@ -2,12 +2,13 @@
 import { computed, useId, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconClipboard from '~icons/heroicons/clipboard-document'
-import IconInformation from '~icons/heroicons/information-circle'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
+import IconClipboard from '~/icons/clipboard.svg?component'
+import IconInformation from '~/icons/info.svg?component'
+import { logMetadataPreview } from '~/services/logTableDisplay'
 
 const props = defineProps<{
-  json: string
+  metadata: Record<string, string>
 }>()
 
 const { t } = useI18n()
@@ -63,9 +64,10 @@ function tokenizeJson(source: string): JsonToken[] {
   return tokens
 }
 
-const tokens = computed(() => tokenizeJson(props.json))
+const json = computed(() => JSON.stringify(props.metadata, null, 2))
+const tokens = computed(() => tokenizeJson(json.value))
 const triggerLabel = computed(() => {
-  const compact = props.json.replace(/\s+/g, ' ').slice(0, 80)
+  const compact = logMetadataPreview(props.metadata)
   return `${t('metadata')}: ${compact}`
 })
 
@@ -90,7 +92,7 @@ function onTriggerEnter() {
 
 async function copyJson() {
   try {
-    await navigator.clipboard.writeText(props.json)
+    await navigator.clipboard.writeText(json.value)
     toast.success(t('copied-to-clipboard'))
   }
   catch (error) {

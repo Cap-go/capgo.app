@@ -27,7 +27,17 @@ async function prepareSecurityUpdatesNotificationsSection(page: Page, viewport: 
 async function prepareSecurityUpdatesObserveTab(page: Page, viewport: { width: number, height: number }) {
   await page.setViewportSize(viewport)
   await dismissRemindMeLater(page)
-  const securityTab = page.getByRole('button', { name: /security updates/i })
+  const breadcrumbSubpageTrigger = page.locator('[data-test="breadcrumb-app-subpage"]')
+  const legacyMobileSubNavTrigger = page.locator('[data-test="app-section-subnav"] [data-test="section-subnav-trigger"]')
+  if (viewport.width < 1024 && await breadcrumbSubpageTrigger.isVisible().catch(() => false)) {
+    await breadcrumbSubpageTrigger.click()
+    await page.locator('[data-test="breadcrumb-dropdown-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
+  }
+  else if (await legacyMobileSubNavTrigger.isVisible().catch(() => false)) {
+    await legacyMobileSubNavTrigger.click()
+    await page.locator('[data-test="section-subnav-menu"]').waitFor({ state: 'visible', timeout: 15_000 })
+  }
+  const securityTab = page.getByRole('menuitem', { name: /security updates/i }).or(page.getByRole('link', { name: /security updates/i })).or(page.getByRole('button', { name: /security updates/i })).first()
   if (await securityTab.isVisible().catch(() => false)) {
     await securityTab.scrollIntoViewIfNeeded()
     await securityTab.click()
@@ -70,8 +80,9 @@ export interface VisualDiffRoute {
   /** Override default visual-diff login credentials. */
   authCredentials?: { email: string, password: string }
   /**
-   * Keep the support usernames prompt eligible after login and never auto-dismiss it, for
-   * routes that assert no popup opens on top of them.
+   * Keep global console popups (the support usernames prompt and legacy channel_self notice)
+   * eligible after login and never auto-dismiss them, for routes that assert no popup opens
+   * on top of them.
    */
   keepSupportPrompt?: boolean
   /** Install deterministic fixtures before login or route navigation starts. */
@@ -99,7 +110,7 @@ async function prepareOrgWebhooksMcpScreenshot(
     }, iphone.userAgent)
   }
   await page.goto('/settings/organization/webhooks/')
-  await page.getByRole('heading', { level: 2, name: 'Webhooks' }).waitFor({ timeout: 120_000 })
+  await page.getByRole('heading', { name: 'Webhooks', exact: true }).waitFor({ timeout: 120_000 })
   await page.locator('.py-12 .w-8.h-8').waitFor({ state: 'detached', timeout: 120_000 }).catch(() => {})
   await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {})
   if (process.env.VISUAL_DIFF_PHASE === 'after') {
@@ -414,7 +425,7 @@ async function prepareOrganizationCredits(page: Page) {
   await page.reload()
   if (process.env.VISUAL_DIFF_PHASE === 'after')
     await page.getByText('Billed in EUR', { exact: false }).waitFor()
-  await page.locator('[data-test="credits-top-up-submit"]').waitFor()
+  await page.locator('[data-test="credits-add-button"], [data-test="credits-top-up-submit"]').first().waitFor()
 }
 
 /**
@@ -453,10 +464,19 @@ const BUILD_FIXTURES = [
   { id: '7c0d1b1e-0000-4000-8000-000000000001', app_id: 'com.demo.app', platform: 'android', build_mode: 'debug', status: 'failed', builder_job_id: 'job_failed', last_error: 'Gradle task assembleRelease failed: missing keystore password', created_at: '2026-11-16T15:00:00Z', updated_at: '2026-11-16T15:04:00Z', started_at: '2026-11-16T15:00:20Z', completed_at: '2026-11-16T15:04:00Z' },
 ]
 
-// The build history table lives on Builds > History, on main too since #4425, so
-// both phases open it (the before phase reloading the overview never finds a row).
+// The build history table moved from the Builds overview to Builds > History.
+// Builds > History holds the build table since the Builds overview shipped (#4425);
+// /builds now lands on the overview. A base older than that (explicit --base or
+// VISUAL_DIFF_BASE_REF) has no History route: it renders the catch-all 404 page
+// there and keeps the table on /builds. Wait for either outcome instead of timing
+// out, so a slow table on a newer revision never sends us to the overview.
 async function openBuildHistory(page: Page) {
   await page.goto('/app/com.demo.app/builds/history')
+  const table = page.locator('tr', { hasText: 'succeeded' }).first()
+  const notFound = page.locator('img[alt="404"]')
+  await table.or(notFound).first().waitFor({ state: 'visible', timeout: 120_000 })
+  if (await notFound.isVisible())
+    await page.goto('/app/com.demo.app/builds')
 }
 
 async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | 'next-steps', width = 1440) {
@@ -489,6 +509,10 @@ async function prepareBuildsWithResults(page: Page, open: 'table' | 'detail' | '
   await target.scrollIntoViewIfNeeded()
 }
 
+async function mockNoLegacyChannelSelf(page: Page) {
+  await page.route('**/private/legacy_channel_self', route => route.fulfill({ json: { apps: [] } }))
+}
+
 async function mockCodeSyncConfigured(page: Page) {
   await page.route('**/build/code-sync?app_id=**', route => route.fulfill({ json: {
     app_id: 'com.demo.app',
@@ -516,6 +540,47 @@ async function prepareBuildsCodeSync(page: Page, width = 1440) {
     await section.waitFor({ state: 'visible', timeout: 120_000 })
     await section.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible', timeout: 120_000 })
     await section.scrollIntoViewIfNeeded()
+  }
+}
+
+async function prepareBuildsSigningCredentials(
+  page: Page,
+  options: { width?: number, openModal?: 'ios' | 'android' } = {},
+) {
+  await page.setViewportSize({ width: options.width ?? 1440, height: 900 })
+  await page.route('**/build/credentials/session?app_id=**', route => route.fulfill({
+    json: {
+      platforms: [
+        { platform: 'ios', configured: false },
+        { platform: 'android', configured: false },
+      ],
+    },
+  }))
+  await mockCodeSyncConfigured(page)
+  await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
+    json: { app_id: 'com.demo.app', configured: false, revision: 0, public_key_sha256: null, updated_at: null, envelope_access: true },
+  }))
+  await page.reload()
+  const section = page.locator('[data-test="signing-credentials"]')
+  await section.waitFor({ state: 'visible', timeout: 120_000 })
+  if (process.env.VISUAL_DIFF_PHASE === 'after')
+    await section.locator('[data-test="signing-credentials-guide"]').waitFor({ state: 'visible', timeout: 120_000 })
+  if (!options.openModal) {
+    await section.scrollIntoViewIfNeeded()
+    return
+  }
+  const addButton = section.locator('[data-test="signing-add"]')
+  await addButton.waitFor({ state: 'visible', timeout: 120_000 })
+  await addButton.click()
+  const modalForm = page.locator('[data-test="signing-add-form"]')
+  await modalForm.waitFor({ state: 'visible', timeout: 120_000 })
+  if (options.openModal === 'android') {
+    await modalForm.locator('select').selectOption('android')
+    if (process.env.VISUAL_DIFF_PHASE === 'after')
+      await modalForm.locator('[data-test="signing-android-notice"]').waitFor({ state: 'visible', timeout: 120_000 })
+  }
+  else if (process.env.VISUAL_DIFF_PHASE === 'after') {
+    await modalForm.locator('[data-test="signing-ios-notice"]').waitFor({ state: 'visible', timeout: 120_000 })
   }
 }
 
@@ -560,8 +625,13 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'builds-next-steps', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps') },
   { slug: 'builds-table-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'table', 390) },
   // Code sync (GitHub) section on Builds > Credentials (#code-sync).
-  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page) },
-  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, prepare: page => prepareBuildsCodeSync(page, 390) },
+  { slug: 'builds-code-sync', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsCodeSync(page) },
+  { slug: 'builds-code-sync-mobile', path: '/app/com.demo.app/builds/credentials#code-sync', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsCodeSync(page, 390) },
+  // Build signing credentials guide and modal on Builds > Credentials (#signing-credentials).
+  { slug: 'builds-signing-credentials', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page) },
+  { slug: 'builds-signing-credentials-modal-ios', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-ios-mobile', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { width: 390, openModal: 'ios' }) },
+  { slug: 'builds-signing-credentials-modal-android', path: '/app/com.demo.app/builds/credentials#signing-credentials', auth: true, beforeNavigate: mockNoLegacyChannelSelf, prepare: page => prepareBuildsSigningCredentials(page, { openModal: 'android' }) },
   { slug: 'builds-detail-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'detail', 390) },
   { slug: 'builds-next-steps-mobile', path: '/app/com.demo.app/builds', auth: true, rendersPaths: ['/app/com.demo.app/builds/history'], prepare: page => prepareBuildsWithResults(page, 'next-steps', 390) },
   {
@@ -641,18 +711,26 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     slug: 'builds-credentials',
     path: '/app/com.demo.app/builds',
     auth: true,
+    beforeNavigate: mockNoLegacyChannelSelf,
     rendersPaths: ['/app/com.demo.app/builds/credentials'],
     prepare: async (page) => {
       await mockCodeSyncConfigured(page)
       await routeConsoleQuery(page, 'build_requests', route => route.fulfill(consoleQueryJson([], 0)))
       await page.route('**/app/com.demo.app/onboarding/builder', route => route.fulfill({ json: { canEnable: true } }))
+      // Fictional stored credentials so the stored-credentials table renders rows (ignored by bases without it).
+      await page.route('**/build/credentials/session*', route => route.request().method() === 'GET'
+        ? route.fulfill({ json: { app_id: 'com.demo.app', platforms: [
+            { platform: 'ios', configured: true, updated_at: '2026-11-28T12:00:00.000Z', summary: { platform: 'ios', keys: ['BUILD_CERTIFICATE_BASE64', 'P12_PASSWORD', 'CAPGO_IOS_PROVISIONING_MAP', 'APP_STORE_CONNECT_TEAM_ID'], missing: [], ios_distribution: 'app_store', app_store_connect_team_id: 'DEMO123456', ios_upload_auth: 'none', provisioning_profiles: [{ bundle_id: 'com.demo.app', name: 'Demo App Store', expires_at: '2030-01-01T00:00:00.000Z' }], play_store_upload: false, custom_build_env_keys: [] } },
+            { platform: 'android', configured: false, updated_at: null, summary: null },
+          ] } })
+        : route.fallback())
       await page.route('**/app/com.demo.app/ota-key-vault*', route => route.fulfill({
         json: { app_id: 'com.demo.app', configured: true, revision: 42, public_key_sha256: '3f1c9a7e5b2d4c6f8a0e1b3d5f7a9c2e4b6d8f0a1c3e5b7d9f2a4c6e8b0d1f3a', updated_at: '2026-11-28T12:00:00.000Z', envelope_access: true },
       }))
       await page.reload()
       const introduction = page.locator('[data-test="builder-introduction"]')
       await introduction.waitFor({ state: 'visible' })
-      const credentialsTab = page.getByRole('button', { name: 'Credentials', exact: true }).first()
+      const credentialsTab = page.getByRole('link', { name: 'Credentials', exact: true }).or(page.getByRole('button', { name: 'Credentials', exact: true })).first()
       const legacySigningSummary = page.locator('summary').filter({ hasText: 'Build signing credentials' })
       await credentialsTab.or(legacySigningSummary).waitFor({ state: 'visible' })
       if (await credentialsTab.isVisible()) {
@@ -664,7 +742,8 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
         for (const name of ['Build signing credentials', 'OTA encryption key vault'])
           await page.locator('summary').filter({ hasText: name }).click()
       }
-      await page.getByLabel('Distribution certificate (.p12)').waitFor({ state: 'visible' })
+      // Older bases show the add form inline; newer ones list stored credentials in a table first.
+      await page.getByLabel('Distribution certificate (.p12)').or(page.locator('[data-test="signing-keys"]')).first().waitFor({ state: 'visible' })
       await page.locator('[data-test="ota-key-vault"]').getByText('Stored (revision 42)').waitFor({ state: 'visible' })
       if (process.env.VISUAL_DIFF_PHASE === 'after')
         await page.locator('[data-test="code-sync-status"]').waitFor({ state: 'visible' })
@@ -1332,7 +1411,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await routeConsoleQuery(page, 'get_org_apps_with_last_upload', route => route.fulfill(consoleQueryJson([])))
       await page.reload()
-      await page.getByRole('button', { name: 'Start onboarding' }).waitFor({ state: 'visible' })
+      await page.getByRole('link', { name: 'Start onboarding' }).or(page.getByRole('button', { name: 'Start onboarding' })).first().waitFor({ state: 'visible' })
     },
   },
   {
@@ -1474,6 +1553,28 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
   { slug: 'app-settings-access', path: '/app/com.demo.app/settings/access', auth: true },
   { slug: 'org-settings', path: '/settings/organization', auth: true },
   { slug: 'org-settings-team', path: '/settings/organization/members', auth: true },
+  {
+    slug: 'org-settings-team-mobile',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
+  {
+    slug: 'org-settings-team-mobile-open',
+    path: '/settings/organization/members',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      if (process.env.VISUAL_DIFF_PHASE === 'after') {
+        const trigger = page.locator('[data-test="breadcrumb-settings-page"]')
+        await trigger.waitFor({ state: 'visible' })
+        await trigger.click()
+        await page.locator('[data-test="breadcrumb-dropdown-menu"]').waitFor({ state: 'visible' })
+      }
+    },
+  },
   { slug: 'org-settings-billing', path: '/settings/organization/plans', auth: true },
   {
     slug: 'org-settings-plans-terminal',
@@ -1626,7 +1727,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await mockNativeObserveStats(page)
       await page.goto('/app/com.demo.app/observe/native')
       // Base renders "Action breakdown" as a heading, head as a detail tab.
-      await page.getByRole('heading', { name: 'Action breakdown' }).or(page.getByRole('button', { name: 'Action breakdown', exact: true })).first().waitFor()
+      await page.getByRole('heading', { name: 'Action breakdown' }).or(page.getByRole('link', { name: 'Action breakdown', exact: true })).or(page.getByRole('button', { name: 'Action breakdown', exact: true })).first().waitFor()
     },
   },
   {
@@ -1637,7 +1738,7 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
       await mockNativeObserveStats(page)
       await page.goto('/app/com.demo.app/observe/native')
       const heading = page.getByRole('heading', { name: 'Action breakdown' })
-      const tab = page.getByRole('button', { name: 'Action breakdown', exact: true })
+      const tab = page.getByRole('link', { name: 'Action breakdown', exact: true }).or(page.getByRole('button', { name: 'Action breakdown', exact: true })).first()
       await heading.or(tab).first().waitFor()
       // Head shows one detail table at a time behind third-level tabs; base stacks them.
       if (await tab.isVisible())
@@ -1647,6 +1748,14 @@ export const visualDiffRoutes: VisualDiffRoute[] = [
     },
   },
   { slug: 'observe-compatibility', path: '/app/com.demo.app/observe/compatibility', auth: true },
+  {
+    slug: 'observe-compatibility-mobile',
+    path: '/app/com.demo.app/observe/compatibility',
+    auth: true,
+    prepare: async (page) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+    },
+  },
   { slug: 'observe-plugins', path: '/app/com.demo.app/observe/plugins', auth: true },
   {
     slug: 'channel-statistics',

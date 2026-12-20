@@ -16,7 +16,6 @@ import { ALERT_UPLOAD_SIZE_BYTES, MAX_UPLOAD_LENGTH_BYTES } from '../../files/ut
 import { runCliPreflight } from '../../private/cli/index.ts'
 import { deleteFailedVersionRow } from '../../private/delete_failed_version.ts'
 import { acceptTrackEvent } from '../../private/events.ts'
-import { manifestUploadPublicUrl } from '../../private/request_manifest_upload.ts'
 import { compareNativePackages, summarizeBundleCompatibility } from '../../utils/bundle_compatibility.ts'
 import { BundleUploadTokenError, getBundleUploadSessionSecret, signBundleUploadToken, verifyBundleUploadToken } from '../../utils/bundle_upload_token.ts'
 import { BundleZipError, checksumAlgorithmForUpdater, isCordovaUpdaterPackage, isExactUpdaterVersion, compressDeltaFile, containsAscii, Crc32, extractDeltaPack, findCentralDirectory, hasRootIndexHtml, inflateEntry, isJsEntry, parseCentralDirectory, selectDeltaEntries, sha256Hex, updaterSupportsDelta, walkZipStream, ZIP_TAIL_READ_SIZE } from '../../utils/bundle_zip.ts'
@@ -25,14 +24,27 @@ import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { MAX_MANIFEST_ENTRIES } from '../../utils/manifest_limits.ts'
 import { persistVersionManifestEntries } from '../../utils/manifest_persist.ts'
-import { createManifestUploadResponse, ManifestUploadRequestError, resolveManifestUploadPublicBaseUrl, validateManifestUploadRequest } from '../../utils/manifest_upload.ts'
+import { ManifestUploadRequestError, resolveManifestUploadPaths, validateManifestUploadRequest } from '../../utils/manifest_upload.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import type { StoredObjectInfo } from '../../utils/s3.ts'
 import { s3, StorageObjectChangedError } from '../../utils/s3.ts'
-import { bundleStorage } from '../../utils/bundle_storage.ts'
+import { bundleStorage, getDirectR2Bucket } from '../../utils/bundle_storage.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
-import { apikeyPrincipal, queryJson, queryJsonOne, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
-import { backgroundTask, getEnv, isValidAppId, isValidSemver } from '../../utils/utils.ts'
+import { apikeyPrincipal, servicePrincipal, withRlsContext } from '../../utils/pg_rls.ts'
+import { limit, where } from '../../utils/reylo_clauses.ts'
+import { atMostOne } from '../../utils/reylo_rows.ts'
+import { appsRef, appVersionsRef, channelsRef } from '../../utils/shared_queries/tenancy.generated.ts'
+import { backgroundTask, isValidAppId, isValidSemver } from '../../utils/utils.ts'
+import {
+  claimOpenUploadSession,
+  claimStaleUploadSession,
+  finalizeUploadSessionVersion,
+  getBundleExistenceByName,
+  getBundleLinkStatus,
+  getUploadSessionVersion,
+  releaseUploadSessionClaim,
+  upsertBundleVersionMeta,
+} from '../app_queries.generated.ts'
 import { post as postChannel } from '../channel/post.ts'
 import { getCurrentBundle } from '../channel/current_bundle.ts'
 import { deleteBundle } from './delete.ts'
@@ -70,6 +82,15 @@ export const MAX_SERVER_DELTA_BYTES = 48 * 1024 * 1024
 export const MAX_DELTA_PACK_BYTES = 64 * 1024 * 1024
 const MAX_NOTIFY_SCAN_FILE_BYTES = 32 * 1024 * 1024
 const STORAGE_CONCURRENCY = 6
+/** Cloudflare Workers caps simultaneous open connections (including R2 bindings) at 6 per request. */
+export const R2_DELTA_STORAGE_CONCURRENCY = 6
+/** Match manifest_upload_reuse.ts: use direct R2 head() for small uploads instead of scanning a large app prefix. */
+export const R2_DELTA_LIST_MIN_FILES = 256
+const R2_DELTA_LIST_PAGE_LIMIT = 1_000
+export const R2_DELTA_LIST_MAX_PAGES = 50
+const R2_DELTA_LIST_TIMEOUT_MS = 15_000
+const R2_DELTA_HEAD_TIMEOUT_MS = 15_000
+const R2_DELTA_PUT_TIMEOUT_MS = 60_000
 const CLI_HINT = 'Use `npx @capgo/cli@latest bundle upload` for this bundle instead.'
 
 const nativePackageSchema = z.object({
@@ -78,6 +99,7 @@ const nativePackageSchema = z.object({
   requested_version: z.string().max(256).optional(),
   ios_checksum: z.string().max(256).optional(),
   android_checksum: z.string().max(256).optional(),
+  native_fingerprint: z.string().max(256).optional(),
 })
 
 const prepareSchema = z.object({
@@ -356,18 +378,13 @@ async function channelsAfterChecksumCheck(c: UploadContext, apikey: ApikeyRow, a
 
 async function findUploadTargetChannel(c: UploadContext, appId: string, channel: string): Promise<UploadTargetChannel | null> {
   // Caller-key read, like the CLI: hidden channels behave as missing.
-  let data: Partial<UploadTargetChannel> | null = null
+  let data: channelsRef.Row | null = null
   try {
-    // LIMIT 2 + length check keeps maybeSingle(): (app_id, name) is not unique, and a duplicate
-    // name must stop the upload rather than promote onto an arbitrary one of the channels.
-    const rows = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), client => queryJson<Partial<UploadTargetChannel>>(
-      client,
-      'SELECT id, public, version, rollout_version, rollout_enabled, rollout_percentage_bps FROM public.channels WHERE app_id = $1 AND name = $2 LIMIT 2',
-      [appId, channel],
-    ))
-    if (rows.length > 1)
-      throw new Error('JSON object requested, multiple (or no) rows returned')
-    data = rows[0] ?? null
+    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), async client => atMostOne(await channelsRef.extend(
+      where`${channelsRef.$app_id} = ${appId}`,
+      where`${channelsRef.$name} = ${channel}`,
+      limit(2),
+    ).run(client)))
   }
   catch (error) {
     throw simpleError('cannot_check_channel', `Cannot check channel ${channel}`, { error })
@@ -375,10 +392,10 @@ async function findUploadTargetChannel(c: UploadContext, appId: string, channel:
   if (!data?.id)
     return null
   return {
-    id: data.id,
+    id: Number(data.id),
     public: data.public ?? false,
-    version: data.version ?? null,
-    rollout_version: data.rollout_version ?? null,
+    version: data.version !== null ? Number(data.version) : null,
+    rollout_version: data.rollout_version !== null ? Number(data.rollout_version) : null,
     rollout_enabled: data.rollout_enabled ?? false,
     rollout_percentage_bps: data.rollout_percentage_bps ?? null,
   }
@@ -498,11 +515,8 @@ async function resolveChannels(c: UploadContext, body: PrepareUploadBody): Promi
   }
   let data: { default_upload_channel: string | null } | null = null
   try {
-    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), client => queryJsonOne<{ default_upload_channel: string | null }>(
-      client,
-      'SELECT default_upload_channel FROM public.apps WHERE app_id = $1',
-      [body.app_id],
-    ))
+    data = await withRlsContext(c, apikeyPrincipal(c, c.get('capgkey')), async client =>
+      atMostOne(await appsRef.extend(where`${appsRef.$app_id} = ${body.app_id}`).run(client)))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'default upload channel lookup failed', app_id: body.app_id, error })
@@ -596,11 +610,9 @@ export async function prepareBundleUpload(c: UploadContext, rawBody: unknown, ap
 
   let existing: { id: number, deleted: boolean } | null = null
   try {
-    existing = await withRlsContext(c, servicePrincipal, client => queryJsonOne<{ id: number, deleted: boolean }>(
-      client,
-      'SELECT id, deleted FROM public.app_versions WHERE app_id = $1 AND name = $2',
-      [body.app_id, body.version],
-    ))
+    const row = await withRlsContext(c, servicePrincipal, client =>
+      getBundleExistenceByName.run(client, { appId: body.app_id, version: body.version }))
+    existing = row ? { id: Number(row.id), deleted: row.deleted } : null
   }
   catch (existingError) {
     throw simpleError('cannot_check_version', 'Cannot check bundle version', { error: existingError })
@@ -823,12 +835,10 @@ async function loadSessionVersion(c: UploadContext, claims: UploadSessionClaims)
   type VersionRow = Pick<Database['public']['Tables']['app_versions']['Row'], 'id' | 'name' | 'app_id' | 'owner_org' | 'storage_provider' | 'deleted' | 'r2_path' | 'session_key' | 'checksum' | 'native_packages' | 'min_update_version' | 'updated_at'>
   let version: VersionRow | null = null
   try {
-    // JSON rows keep updated_at in PostgREST's text form; claimSession matches on it.
-    version = await withRlsContext(c, servicePrincipal, client => queryJsonOne<VersionRow>(
-      client,
-      'SELECT id, name, app_id, owner_org, storage_provider, deleted, r2_path, session_key, checksum, native_packages, min_update_version, updated_at FROM public.app_versions WHERE id = $1',
-      [claims.version_id],
-    ))
+    // Reylo preserves Postgres microsecond precision in updated_at ISO text; claimSession matches on it.
+    const row = await withRlsContext(c, servicePrincipal, client =>
+      getUploadSessionVersion.run(client, { versionId: claims.version_id }))
+    version = row ? { ...row, id: Number(row.id) } as unknown as VersionRow : null
   }
   catch (error) {
     throw quickError(503, 'upstream_unavailable', 'Cannot load the upload session version', { error })
@@ -872,19 +882,9 @@ async function claimSession(c: UploadContext, claims: UploadSessionClaims, versi
   try {
     claimed = await withRlsContext(c, servicePrincipal, async (client) => {
       const result = state === 'open'
-        ? await client.query(
-            `UPDATE public.app_versions SET r2_path = NULL
-            WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path = $2
-            RETURNING id`,
-            [claims.version_id, claims.bundle_path],
-          )
-        : await client.query(
-            `UPDATE public.app_versions SET r2_path = NULL
-            WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL AND updated_at = $2::timestamptz
-            RETURNING id`,
-            [claims.version_id, version.updated_at!],
-          )
-      return result.rows.length === 1
+        ? await claimOpenUploadSession.run(client, { versionId: claims.version_id, bundlePath: claims.bundle_path })
+        : await claimStaleUploadSession.run(client, { versionId: claims.version_id, updatedAt: version.updated_at! })
+      return result !== null
     })
   }
   catch (error) {
@@ -897,11 +897,8 @@ async function claimSession(c: UploadContext, claims: UploadSessionClaims, versi
 /** Give the claim back after a retryable failure so complete (or abort) can run again. */
 async function releaseClaim(c: UploadContext, claims: UploadSessionClaims) {
   try {
-    await withRlsContext(c, servicePrincipal, client => client.query(
-      `UPDATE public.app_versions SET r2_path = $2
-      WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL`,
-      [claims.version_id, claims.bundle_path],
-    ))
+    await withRlsContext(c, servicePrincipal, client =>
+      releaseUploadSessionClaim.run(client, { versionId: claims.version_id, bundlePath: claims.bundle_path }))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'bundle upload claim release failed', version_id: claims.version_id, error })
@@ -1054,23 +1051,90 @@ async function readDeltaPack(c: UploadContext, claims: UploadSessionClaims, sess
   }
 }
 
+interface DeltaPrefixListing {
+  existingSizes: Map<string, number>
+  complete: boolean
+}
+
+async function withR2Timeout<T>(operation: () => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (timeoutMs <= 0)
+    return operation()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
+      }),
+    ])
+  }
+  finally {
+    if (timer !== undefined)
+      clearTimeout(timer)
+  }
+}
+
+async function listExistingDeltaObjects(
+  c: UploadContext,
+  r2Bucket: R2Bucket,
+  prefix: string,
+  wantedPaths: ReadonlySet<string>,
+  maxPages: number,
+  listTimeoutMs: number,
+): Promise<DeltaPrefixListing> {
+  const existingSizes = new Map<string, number>()
+  if (wantedPaths.size === 0)
+    return { existingSizes, complete: true }
+
+  let cursor: string | undefined
+  let pages = 0
+  try {
+    while (pages < maxPages && existingSizes.size < wantedPaths.size) {
+      const listed = await withR2Timeout(
+        () => r2Bucket.list({ prefix, limit: R2_DELTA_LIST_PAGE_LIMIT, cursor }),
+        listTimeoutMs,
+        'R2 delta list',
+      )
+      pages++
+      for (const object of listed.objects) {
+        if (wantedPaths.has(object.key))
+          existingSizes.set(object.key, object.size)
+      }
+      if (!listed.truncated)
+        return { existingSizes, complete: true }
+      if (!listed.cursor)
+        return { existingSizes, complete: false }
+      cursor = listed.cursor
+    }
+  }
+  catch (error) {
+    cloudlog({ requestId: c.get('requestId'), message: 'bundle upload delta R2 list failed, falling back to head', prefix, pages, error })
+    return { existingSizes, complete: false }
+  }
+
+  return { existingSizes, complete: existingSizes.size === wantedPaths.size }
+}
+
 /** Reserve manifest paths, write blobs (skipping existing objects) and persist manifest rows like set_manifest. */
-async function writeDeltaManifest(
+export async function writeDeltaManifest(
   c: UploadContext,
   claims: UploadSessionClaims,
   sessionKey: string | null,
   files: DeltaFile[],
   format: ManifestUploadRequest['file_hash_format'],
   encryptionEnabled: boolean,
+  options?: {
+    maxListPages?: number
+    listMinFiles?: number
+    listTimeoutMs?: number
+    headTimeoutMs?: number
+    putTimeoutMs?: number
+  },
 ) {
-  let request: ManifestUploadRequest
-  const capabilitySecret = getEnv(c, 'MANIFEST_UPLOAD_CAPABILITY_SECRET')
-  if (capabilitySecret && capabilitySecret === getEnv(c, 'MANIFEST_SIZE_RECEIPT_SECRET'))
-    throw quickError(503, 'upload_authorization_unavailable', 'Upload authorization is unavailable')
   let prefix: string
-  let suffixes: string[]
+  let paths: string[]
   try {
-    request = validateManifestUploadRequest({
+    const request = validateManifestUploadRequest({
       protocol_version: 1,
       version_id: claims.version_id,
       delta_encryption: { enabled: encryptionEnabled },
@@ -1085,17 +1149,13 @@ async function writeDeltaManifest(
         uploaded_bytes_size: file.payload.byteLength,
       })),
     })
-    const response = await createManifestUploadResponse(request, {
+    const resolved = await resolveManifestUploadPaths(request, {
       ownerOrg: claims.owner_org,
       appId: claims.app_id,
       sessionKey,
-      secret: capabilitySecret,
-      keyId: getEnv(c, 'MANIFEST_UPLOAD_CAPABILITY_KEY_ID'),
-      publicBaseUrl: resolveManifestUploadPublicBaseUrl(c.req.url, manifestUploadPublicUrl(c)),
     })
-    prefix = response.default_s3_path_prefix
-    const byId = new Map(response.entries.map(entry => [entry.id, entry.s3_path_suffix]))
-    suffixes = files.map((_, index) => byId.get(index)!)
+    prefix = resolved.defaultS3PathPrefix
+    paths = resolved.paths
   }
   catch (error) {
     if (error instanceof ManifestUploadRequestError)
@@ -1104,17 +1164,56 @@ async function writeDeltaManifest(
   }
 
   let uploaded = 0
-  const results = await mapWithConcurrency(files, STORAGE_CONCURRENCY, async (file, index) => {
-    const path = `${prefix}${suffixes[index]}`
-    let info = await bundleStorage.statObject(c, path)
-    if (!info) {
-      await bundleStorage.putObject(c, path, file.payload)
-      uploaded++
-      info = { size: file.payload.byteLength, etag: null, lastModified: null }
-    }
-    const entry: ManifestPersistEntry = { file_name: file.file_name, file_hash: file.file_hash, s3_path: path, file_size: info.size }
-    return entry
-  })
+  let results: ManifestPersistEntry[]
+  const r2Bucket = getDirectR2Bucket(c)
+  if (r2Bucket) {
+    const wantedPaths = new Set(paths)
+    const listMinFiles = options?.listMinFiles ?? R2_DELTA_LIST_MIN_FILES
+    const listTimeoutMs = options?.listTimeoutMs ?? R2_DELTA_LIST_TIMEOUT_MS
+    const headTimeoutMs = options?.headTimeoutMs ?? R2_DELTA_HEAD_TIMEOUT_MS
+    const putTimeoutMs = options?.putTimeoutMs ?? R2_DELTA_PUT_TIMEOUT_MS
+    const maxListPages = Math.max(1, options?.maxListPages ?? R2_DELTA_LIST_MAX_PAGES)
+    // Skip prefix listing on small uploads (<= R2_DELTA_LIST_MIN_FILES) so apps with
+    // tens of thousands of stored delta objects do not paginate 50 list pages for a few files.
+    const { existingSizes, complete } = wantedPaths.size > listMinFiles
+      ? await listExistingDeltaObjects(c, r2Bucket, prefix, wantedPaths, maxListPages, listTimeoutMs)
+      : { existingSizes: new Map<string, number>(), complete: false }
+    results = await mapWithConcurrency(files, R2_DELTA_STORAGE_CONCURRENCY, async (file, index) => {
+      const path = paths[index]!
+      let fileSize = existingSizes.get(path)
+      if (fileSize === undefined && !complete) {
+        const existing = await withR2Timeout(() => r2Bucket.head(path), headTimeoutMs, 'R2 delta head')
+        if (existing)
+          fileSize = existing.size
+      }
+      if (fileSize === undefined) {
+        await withR2Timeout(
+          () => r2Bucket.put(path, file.payload, {
+            httpMetadata: { contentType: 'application/octet-stream' },
+          }),
+          putTimeoutMs,
+          'R2 delta put',
+        )
+        uploaded++
+        fileSize = file.payload.byteLength
+      }
+      const entry: ManifestPersistEntry = { file_name: file.file_name, file_hash: file.file_hash, s3_path: path, file_size: fileSize }
+      return entry
+    })
+  }
+  else {
+    results = await mapWithConcurrency(files, STORAGE_CONCURRENCY, async (file, index) => {
+      const path = paths[index]!
+      let info = await bundleStorage.statObject(c, path)
+      if (!info) {
+        await bundleStorage.putObject(c, path, file.payload)
+        uploaded++
+        info = { size: file.payload.byteLength, etag: null, lastModified: null }
+      }
+      const entry: ManifestPersistEntry = { file_name: file.file_name, file_hash: file.file_hash, s3_path: path, file_size: info.size }
+      return entry
+    })
+  }
 
   await persistVersionManifestEntries(
     c,
@@ -1130,11 +1229,9 @@ async function linkedVersionOf(c: UploadContext, appId: string, versionId: numbe
     return null
   let data: { id: number, name: string, deleted: boolean } | null = null
   try {
-    data = await withRlsContext(c, servicePrincipal, client => queryJsonOne<{ id: number, name: string, deleted: boolean }>(
-      client,
-      'SELECT id, name, deleted FROM public.app_versions WHERE app_id = $1 AND id = $2',
-      [appId, versionId],
-    ))
+    const row = await withRlsContext(c, servicePrincipal, client =>
+      getBundleLinkStatus.run(client, { appId, versionId }))
+    data = row ? { id: Number(row.id), name: row.name, deleted: row.deleted } : null
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'linked version lookup failed', app_id: appId, version_id: versionId, error })
@@ -1349,17 +1446,27 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
     const setChecksum = !version.checksum
     const setMinUpdateVersion = minUpdateVersion !== (version.min_update_version ?? null)
     finalized = await withRlsContext(c, servicePrincipal, async (client) => {
-      const result = await client.query(
-        `UPDATE public.app_versions SET
-          storage_provider = 'r2',
-          r2_path = $2,
-          checksum = CASE WHEN $3::boolean THEN $4 ELSE checksum END,
-          min_update_version = CASE WHEN $5::boolean THEN $6 ELSE min_update_version END
-        WHERE id = $1 AND storage_provider = 'r2-direct' AND deleted = false AND r2_path IS NULL
-        RETURNING id`,
-        [claims.version_id, claims.bundle_path, setChecksum, setChecksum ? checksum : null, setMinUpdateVersion, setMinUpdateVersion ? minUpdateVersion : null],
-      )
-      return result.rows.length === 1
+      const result = await finalizeUploadSessionVersion.run(client, {
+        versionId: claims.version_id,
+        bundlePath: claims.bundle_path,
+        setChecksum,
+        checksum: setChecksum ? checksum : null,
+        setMinUpdateVersion,
+        minUpdateVersion: setMinUpdateVersion ? minUpdateVersion : null,
+      })
+      if (!result)
+        return false
+      if (staged.size > 0) {
+        const storedChecksum = result.checksum ?? checksum ?? ''
+        await upsertBundleVersionMeta.run(client, {
+          versionId: claims.version_id,
+          appId: claims.app_id,
+          ownerOrg: claims.owner_org,
+          size: staged.size,
+          checksum: storedChecksum,
+        })
+      }
+      return true
     })
   }
   catch (finalizeError) {
@@ -1370,7 +1477,7 @@ async function finishClaimedUpload(c: UploadContext, claims: UploadSessionClaims
     let still = false
     try {
       still = await withRlsContext(c, servicePrincipal, async client =>
-        (await client.query('SELECT id FROM public.app_versions WHERE id = $1', [claims.version_id])).rows.length === 1)
+        (await appVersionsRef.extend(where`${appVersionsRef.$id} = ${claims.version_id}`).run(client)).length > 0)
     }
     catch (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'finalize version recheck failed', version_id: claims.version_id, error })

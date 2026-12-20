@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   backgroundTaskMock,
@@ -53,6 +54,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+  LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
 }))
 
@@ -107,9 +109,11 @@ function createContext(url = 'https://api.capgo.app/device') {
 }
 
 function mockChannelLookup(channel = { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false }) {
-  withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({
-    query: vi.fn(async () => ({ rows: [{ row: channel }] })),
-  }))
+  withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(vi.fn(async (sql: string) => (
+    sql.includes('FROM public.channels')
+      ? { rows: [{ ...channel, id: BigInt(channel.id) }] }
+      : { rowCount: 0, rows: [] }
+  )))))
 }
 
 describe('device channel override error handling', () => {
@@ -121,7 +125,7 @@ describe('device channel override error handling', () => {
     checkPermissionMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(true)
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(true)
-    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null })
+    updateOrCreateChannelDeviceMock.mockResolvedValue({ error: null, hasLegacyConflict: false })
     mockChannelLookup()
   })
 
@@ -273,9 +277,9 @@ describe('device channel override error handling', () => {
     // Case 1: transient DB error during upsert -> 503, no 500 alert
     const transientError = Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' })
     withRlsContextMock
-      .mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
-        query: vi.fn(async () => ({ rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] })),
-      }))
+      .mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(vi.fn(async () => ({
+        rows: [{ id: 42n, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false }],
+      })))))
       .mockRejectedValueOnce(transientError)
 
     const c1 = createContext('https://api.capgo.app/private/channel_device')
@@ -293,9 +297,9 @@ describe('device channel override error handling', () => {
     // Case 2: concurrent channel deletion (23503) -> 404 channel_not_found
     const fkError = Object.assign(new Error('violates foreign key constraint'), { code: '23503' })
     withRlsContextMock
-      .mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run({
-        query: vi.fn(async () => ({ rows: [{ row: { id: 42, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false } }] })),
-      }))
+      .mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(vi.fn(async () => ({
+        rows: [{ id: 42n, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false }],
+      })))))
       .mockRejectedValueOnce(fkError)
 
     const c2 = createContext('https://api.capgo.app/private/channel_device')
@@ -310,5 +314,131 @@ describe('device channel override error handling', () => {
     expect(res2.status).toBe(404)
     expect(await res2.json()).toMatchObject({ error: 'channel_not_found' })
     expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+  })
+
+  it('normalizes uppercase and padded device_id in POST /device and reconciles legacy rows including tab-padded IDs', async () => {
+    const queryMock = vi.fn(async (sql: string) => (
+      sql.includes('FROM public.channels')
+        ? { rows: [{ id: 42n, app_id: 'com.example.app', owner_org: '22222222-2222-4222-8222-222222222222', public: false }] }
+        : { rowCount: 1, rows: [] }
+    ))
+    withRlsContextMock.mockImplementation(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(queryMock)))
+
+    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const c = createContext()
+    const rawDeviceId = '\tA1B2C3D4-1111-4111-8111-ABCDEF123456\t'
+    const normalized = 'a1b2c3d4-1111-4111-8111-abcdef123456'
+
+    const response = await post(
+      c,
+      { app_id: 'com.example.app', channel: 'beta', device_id: rawDeviceId },
+      { key: 'capg-key' } as any,
+    )
+
+    expect(response.status).toBe(200)
+    expect(updateOrCreateChannelDeviceMock).toHaveBeenCalledWith(
+      c,
+      expect.objectContaining({
+        app_id: 'com.example.app',
+        channel_id: 42,
+        device_id: normalized,
+        is_self_set: false,
+      }),
+      expect.objectContaining({
+        principal: expect.anything(),
+        rawDeviceId,
+      }),
+    )
+    expect(syncLegacyChannelSelfOverrideForDeviceMock).toHaveBeenCalledWith(
+      c,
+      expect.anything(),
+      expect.objectContaining({
+        app_id: 'com.example.app',
+        channel_id: 42,
+        device_id: normalized,
+      }),
+    )
+  })
+
+  it('rejects POST /device with 403 when the atomic upsert reports a remaining unmanageable legacy row', async () => {
+    updateOrCreateChannelDeviceMock.mockResolvedValueOnce({ error: null, hasLegacyConflict: true })
+
+    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const c = createContext()
+
+    let thrown: unknown
+    try {
+      await post(
+        c,
+        { app_id: 'com.example.app', channel: 'beta', device_id: 'A1B2C3D4-1111-4111-8111-ABCDEF123456' },
+        { key: 'capg-key' } as any,
+      )
+    }
+    catch (error) {
+      thrown = error
+    }
+
+    const response = await onError('api')(thrown, c)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: 'cannot_access_channel' })
+    expect(syncLegacyChannelSelfOverrideForDeviceMock).not.toHaveBeenCalled()
+  })
+
+  it('normalizes uppercase and padded device_id in DELETE /device and removes legacy variants', async () => {
+    const queryMock = vi.fn(async (_sql: string, _values?: readonly unknown[]) => ({ rowCount: 1, rows: [] }))
+    withRlsContextMock.mockImplementationOnce(async (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(queryMock)))
+
+    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
+    const c = createContext()
+    const rawDeviceId = '  A1B2C3D4-1111-4111-8111-ABCDEF123456  '
+    const trimmed = 'A1B2C3D4-1111-4111-8111-ABCDEF123456'
+    const normalized = 'a1b2c3d4-1111-4111-8111-abcdef123456'
+
+    const response = await deleteOverride(
+      c,
+      { app_id: 'com.example.app', device_id: rawDeviceId },
+      { key: 'capg-key' } as any,
+    )
+
+    expect(response.status).toBe(200)
+    expect(queryMock).toHaveBeenCalledTimes(1)
+    const [deleteSql, deleteValues = []] = queryMock.mock.calls[0]!
+    expect(deleteSql.replace(/\s+/g, ' ').trim()).toBe(
+      `DELETE FROM public.channel_devices WHERE app_id = $1 AND (device_id = ANY($2::text[]) OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3)`,
+    )
+    expect(deleteValues[0]).toBe('com.example.app')
+    expect(deleteValues[2]).toBe(normalized)
+    const candidateArray = typeof deleteValues[1] === 'string'
+      ? deleteValues[1].replace(/^\{|\}$/g, '').split(',').map(v => v.replace(/^"|"$/g, ''))
+      : deleteValues[1]
+    expect(candidateArray).toEqual([normalized, trimmed, rawDeviceId])
+    expect(syncLegacyChannelSelfOverrideDeleteForDeviceMock).toHaveBeenCalledWith(
+      c,
+      expect.anything(),
+      'com.example.app',
+      normalized,
+    )
+  })
+
+  it.each([
+    ['whitespace-only device_id', '   '],
+    ['device_id containing NUL byte', 'device\u0000id'],
+  ])('rejects %s in DELETE /device with 400 invalid_device_id', async (_label, deviceId) => {
+    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
+    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const c = createContext()
+
+    let thrown: unknown
+    try {
+      await deleteOverride(c, { app_id: 'com.example.app', device_id: deviceId }, { key: 'capg-key' } as any)
+    }
+    catch (error) {
+      thrown = error
+    }
+
+    const response = await onError('api')(thrown, c)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'invalid_device_id' })
   })
 })

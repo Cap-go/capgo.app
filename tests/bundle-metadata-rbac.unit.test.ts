@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionMock = vi.fn()
 const queryMock = vi.fn()
@@ -20,7 +21,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: (_c: unknown, principal: unknown, run: (client: unknown) => unknown) => {
     withRlsContextMock(principal)
-    return run({ query: queryMock })
+    return run(mockPgClient(queryMock))
   },
 }))
 
@@ -40,7 +41,7 @@ describe('bundle metadata RBAC guard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     checkPermissionMock.mockResolvedValue(true)
-    queryMock.mockImplementation(async (text: string) => text.startsWith('SELECT')
+    queryMock.mockImplementation(async (text: string) => /^select/i.test(text)
       ? { rows: [{ id: 123 }], rowCount: 1 }
       : { rows: [], rowCount: 1 })
   })
@@ -80,7 +81,7 @@ describe('bundle metadata RBAC guard', () => {
   })
 
   it('fails when the RLS-scoped update modifies zero rows', async () => {
-    queryMock.mockImplementation(async (text: string) => text.startsWith('SELECT')
+    queryMock.mockImplementation(async (text: string) => /^select/i.test(text)
       ? { rows: [{ id: 123 }], rowCount: 1 }
       : { rows: [], rowCount: 0 })
 

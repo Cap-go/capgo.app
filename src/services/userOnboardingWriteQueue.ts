@@ -28,6 +28,7 @@ export function mergeUserOnboardingProgress(
   if (options.clearProfileDraft) {
     delete merged.profile_draft
     delete merged.profile_completed_at
+    delete merged.profile_fast_mode
   }
 
   const next = isJsonObject(nextProgress) ? { ...nextProgress } : {}

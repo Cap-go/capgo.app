@@ -32,7 +32,7 @@ export interface ScanContext {
   config?: CapacitorConfig
   /** merged credentials, env-var style keys (BUILD_CERTIFICATE_BASE64, ANDROID_KEYSTORE_FILE, ...) */
   credentials?: Record<string, string>
-  distributionMode?: 'app_store' | 'ad_hoc'
+  distributionMode?: 'app_store' | 'ad_hoc' | 'unsigned'
   androidFlavor?: string
   apikey?: string
   client?: CapgoClient

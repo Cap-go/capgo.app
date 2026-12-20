@@ -54,7 +54,20 @@ describe('Observe monitoring API', () => {
     expect(mocks.release).toHaveBeenCalledWith(expect.anything(), 'com.example.monitoring', 7, '1.2.0')
     expect(await response.json()).toMatchObject({ release: null, poll_after_seconds: 60 })
   })
-  it.each([{ channelId: -1 }, { source: 'bad' }, { view: 'logs', channelId: 1 }, { view: 'release', source: 'native' }])('rejects invalid query %j', async (query) => {
+  it.each([
+    [{ view: 'logs', channelId: 1 }, ['channelId']],
+    [{ view: 'release', source: 'native' }, ['source']],
+    [{ view: 'release', days: 7, action: 'update_fail' }, ['days', 'action']],
+    [{ view: 'events', deviceId: '00000000-0000-0000-0000-000000000001' }, ['deviceId']],
+  ])('ignores parameters the view does not use %j', async (query, ignored) => {
+    const response = await post(query)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ ignored_params: ignored })
+  })
+  it('does not add ignored_params when every parameter applies', async () => {
+    expect(await (await post({ view: 'logs', source: 'native' })).json()).not.toHaveProperty('ignored_params')
+  })
+  it.each([{ channelId: -1 }, { source: 'bad' }, { view: 'device' }])('rejects invalid query %j', async (query) => {
     expect((await post(query)).status).toBeGreaterThanOrEqual(400)
     expect(mocks.stats).not.toHaveBeenCalled()
     expect(mocks.release).not.toHaveBeenCalled()

@@ -1,5 +1,18 @@
-import type { QueryResultRow } from 'pg'
-import { Client } from 'pg'
+import type { Connection, QueryResult } from 'drizzle-orm/postgres/client'
+import { connect } from 'drizzle-orm/postgres/client'
+import {
+  checkAllowedCapgkey,
+  checkBuildNativePermission,
+  consumeTerminalWsToken as consumeTerminalWsTokenQuery,
+  findApikeyByValue,
+  finishTerminalSession as finishTerminalSessionQuery,
+  finishTerminalSessionAt as finishTerminalSessionAtQuery,
+  getApikeyScopeBindings,
+  getAppOwnerOrg,
+  getTerminalSessionStatus,
+  reserveTerminalSession as reserveTerminalSessionQuery,
+  setTerminalWsToken as setTerminalWsTokenQuery,
+} from '../queries.generated.ts'
 import { sha256Hex } from './crypto.ts'
 
 export { sha256Hex }
@@ -17,6 +30,15 @@ export interface TerminalApiKeyContext {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const TERMINAL_APIKEY_MODES = ['write', 'all'] as const
+
+function connectTerminalDb(hyperdrive: PostgresHyperdrive): Promise<Connection<{ pooled: false }>> {
+  return connect({
+    url: hyperdrive.connectionString,
+    connectTimeout: 5000,
+    int8: 'string',
+    temporal: 'string',
+  })
+}
 
 export function assertTerminalApiKeyPolicy(allowedModes: boolean, appScoped: boolean): void {
   if (!allowedModes)
@@ -38,83 +60,42 @@ export async function validateApiKeyForApp(
 ): Promise<TerminalApiKeyContext> {
   // PostgreSQL returns UUIDs in lowercase; compare one canonical spelling everywhere.
   const orgId = rawOrgId.toLowerCase()
-  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
-  await client.connect()
+  const client = await connectTerminalDb(hyperdrive)
   try {
-    const keyRows = await client.query<{
-      id: string
-      user_id: string
-      rbac_id: string
-      expires_at: string | null
-    }>(
-      'SELECT id, user_id, rbac_id, expires_at FROM public.find_apikey_by_value($1::text)',
-      [apiKey],
-    )
-    if (keyRows.rowCount !== 1)
+    const keyRows = await findApikeyByValue.run(client, { apiKey })
+    if (keyRows.length !== 1)
       throw new Error('invalid_apikey')
-    const row = keyRows.rows[0]!
+    const row = keyRows[0]!
+    if (row.id === null || !row.user_id || !row.rbac_id)
+      throw new Error('invalid_apikey')
     if (row.expires_at && new Date(row.expires_at) < new Date())
       throw new Error('apikey_expired')
-
-    const allowed = await client.query<{ ok: boolean }>(
-      `SELECT public.is_allowed_capgkey($1::text, $2::text[], $3::varchar) AS ok`,
-      [apiKey, [...TERMINAL_APIKEY_MODES], appId],
-    )
 
     // Same permission as /build/terminal and native builds: a write key with other app
     // permissions (notifications, settings) may not start billed sandboxes.
     if (!UUID_RE.test(orgId))
       throw new Error('app_org_mismatch')
-    const buildAllowed = await client.query<{ ok: boolean }>(
-      `SELECT public.rbac_check_permission_direct('app.build_native', $1::uuid, $2::uuid, $3::varchar, NULL::bigint, $4::text) AS ok`,
-      [row.user_id, orgId, appId, apiKey],
-    )
-    if (!buildAllowed.rows[0]?.ok)
+
+    // Pipeline the four independent read-only checks in a single round trip over Hyperdrive.
+    // No now() in the scope read: Hyperdrive never caches a query with a volatile function, so
+    // the binding expiries are returned and compared here instead.
+    const [allowed, buildAllowed, scoped, orgRow] = await Promise.all([
+      checkAllowedCapgkey.run(client, { apiKey, modes: [...TERMINAL_APIKEY_MODES], appId }),
+      checkBuildNativePermission.run(client, { userId: row.user_id, orgId, appId, apiKey }),
+      getApikeyScopeBindings.run(client, { rbacId: row.rbac_id, appId, orgId }),
+      getAppOwnerOrg.run(client, { appId }),
+    ])
+
+    if (!buildAllowed.ok)
       throw new Error('apikey_missing_build_permission')
 
-    // No now() in this read: Hyperdrive never caches a query with a volatile function, so the
-    // binding expiries are returned and compared here instead.
-    const scoped = await client.query<BindingValidity & { [key: string]: unknown }>(
-      `SELECT
-        (SELECT bool_or(rb.expires_at IS NULL)
-          FROM public.role_bindings AS rb
-          INNER JOIN public.apps AS a ON a.id = rb.app_id
-          WHERE rb.principal_type = public.rbac_principal_apikey()
-            AND rb.principal_id = $1::uuid
-            AND rb.scope_type = public.rbac_scope_app()
-            AND a.app_id = $2::varchar) AS app_forever,
-        (SELECT floor(extract(epoch FROM max(rb.expires_at)) * 1000)::bigint
-          FROM public.role_bindings AS rb
-          INNER JOIN public.apps AS a ON a.id = rb.app_id
-          WHERE rb.principal_type = public.rbac_principal_apikey()
-            AND rb.principal_id = $1::uuid
-            AND rb.scope_type = public.rbac_scope_app()
-            AND a.app_id = $2::varchar) AS app_until_ms,
-        (SELECT bool_or(rb.expires_at IS NULL)
-          FROM public.role_bindings AS rb
-          WHERE rb.principal_type = public.rbac_principal_apikey()
-            AND rb.principal_id = $1::uuid
-            AND rb.scope_type = public.rbac_scope_org()
-            AND rb.org_id = $3::uuid) AS org_forever,
-        (SELECT floor(extract(epoch FROM max(rb.expires_at)) * 1000)::bigint
-          FROM public.role_bindings AS rb
-          WHERE rb.principal_type = public.rbac_principal_apikey()
-            AND rb.principal_id = $1::uuid
-            AND rb.scope_type = public.rbac_scope_org()
-            AND rb.org_id = $3::uuid) AS org_until_ms`,
-      [row.rbac_id, appId, orgId],
-    )
     const nowMs = Date.now()
-    const appScoped = bindingValid(scoped.rows[0]?.app_forever, scoped.rows[0]?.app_until_ms, nowMs)
-    const orgScoped = bindingValid(scoped.rows[0]?.org_forever, scoped.rows[0]?.org_until_ms, nowMs)
-    assertTerminalApiKeyPolicy(Boolean(allowed.rows[0]?.ok), appScoped)
+    const appScoped = bindingValid(scoped.app_forever, scoped.app_until_ms, nowMs)
+    const orgScoped = bindingValid(scoped.org_forever, scoped.org_until_ms, nowMs)
+    assertTerminalApiKeyPolicy(Boolean(allowed.ok), appScoped)
     assertApiKeyScopeExclusive(appScoped, orgScoped)
 
-    const orgRow = await client.query<{ owner_org: string }>(
-      'SELECT owner_org FROM public.apps WHERE app_id = $1',
-      [appId],
-    )
-    if (orgRow.rowCount !== 1 || orgRow.rows[0]!.owner_org !== orgId)
+    if (!orgRow || orgRow.owner_org !== orgId)
       throw new Error('app_org_mismatch')
 
     return {
@@ -134,29 +115,41 @@ export async function validateApiKeyForApp(
  * repeated call with the same params (a replayed ws token hash, a reserve after the
  * session ended, a finish retry) could be answered from cache and the write would never
  * reach the database. Queries inside a transaction are not cached.
+ *
+ * Reylo can issue its query after an await. Drizzle's pipelinedTransaction requires
+ * synchronous enqueueing, otherwise it rolls back before the write reaches the wire.
  */
-export async function queryInWriteTransaction<R extends QueryResultRow>(
-  client: Pick<Client, 'query'>,
-  sql: string,
-  params: unknown[],
-): Promise<{ rows: R[] }> {
-  await client.query('BEGIN READ WRITE; SET LOCAL statement_timeout = 10000')
+async function runInWriteTransaction<T>(
+  client: Pick<Connection<{ pooled: false }>, 'transaction'>,
+  run: (tx: Connection<{ pooled: false }>) => Promise<T>,
+): Promise<T> {
+  let phase = 'begin'
+  const started = Date.now()
   try {
-    const result = await client.query<R>(sql, params)
-    await client.query('COMMIT')
-    return result
+    return await client.transaction({ readOnly: false }, async (tx) => {
+      phase = 'set_timeout'
+      await tx.query('SET LOCAL statement_timeout = 10000', [], { mode: 'object' })
+      phase = 'write'
+      const result = await run(tx)
+      phase = 'commit'
+      return result
+    })
   }
   catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
+    console.error(JSON.stringify({ event: 'terminal_transaction_failed', phase, elapsed_ms: Date.now() - started }))
     throw error
   }
 }
 
-interface BindingValidity {
-  app_forever: boolean | null
-  app_until_ms: string | number | null
-  org_forever: boolean | null
-  org_until_ms: string | number | null
+export async function queryInWriteTransaction<R extends Record<string, unknown>>(
+  client: Pick<Connection<{ pooled: false }>, 'transaction'>,
+  sql: string,
+  params: unknown[],
+): Promise<{ rows: R[] }> {
+  return await runInWriteTransaction(
+    client,
+    tx => tx.query(sql, params, { mode: 'object' }) as Promise<QueryResult<R>>,
+  )
 }
 
 /** A role binding scope is valid when one binding never expires or the latest expiry is ahead. */
@@ -168,7 +161,7 @@ export function bindingValid(forever: boolean | null | undefined, untilMs: unkno
 }
 
 /** Shared expiry check for session status reads, done here so those reads stay cacheable. */
-export function sessionLiveAt(row: { status: string, started_at_ms: string | number, max_duration_minutes: number } | undefined, nowMs: number): number | null {
+export function sessionLiveAt(row: { status: string, started_at_ms: string | number | bigint, max_duration_minutes: number } | undefined, nowMs: number): number | null {
   if (!row || row.status !== 'active')
     return null
   const startedAtMs = parseEpochMs(row.started_at_ms)
@@ -184,7 +177,7 @@ export function parseSessionMinutes(value: unknown): number | undefined {
 }
 
 function parseEpochMs(value: unknown): number | undefined {
-  const ms = typeof value === 'string' ? Number(value) : value
+  const ms = typeof value === 'string' || typeof value === 'bigint' ? Number(value) : value
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined
 }
 
@@ -204,26 +197,22 @@ export async function reserveTerminalSession(
     maxConcurrency: number
   },
 ): Promise<{ ok: boolean, error?: string, reused?: boolean, created?: boolean, startedAtMs?: number, maxDurationMinutes?: number, reservedKeyId?: string }> {
-  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
-  await client.connect()
+  const client = await connectTerminalDb(hyperdrive)
   try {
     // A reused reservation returns the key id it was made with, from the write itself, so
     // the session knows which key may still become its creator.
-    const result = await queryInWriteTransaction<{ result: { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number, apikey_id?: number | string | null } }>(
+    const row = await runInWriteTransaction(
       client,
-      `SELECT public.terminal_session_reserve(
-      $1::text, $2::uuid, $3::text, $4::bigint, $5::integer, $6::integer
-    ) AS result`,
-      [
-        input.sessionKey,
-        input.orgId,
-        input.appId,
-        input.apikeyId,
-        input.maxDurationMinutes,
-        input.maxConcurrency,
-      ],
+      tx => reserveTerminalSessionQuery.run(tx, {
+        sessionKey: input.sessionKey,
+        orgId: input.orgId,
+        appId: input.appId,
+        apikeyId: input.apikeyId,
+        maxDurationMinutes: input.maxDurationMinutes,
+        maxConcurrency: input.maxConcurrency,
+      }),
     )
-    const payload = result.rows[0]?.result
+    const payload = row.result as { ok: boolean, error?: string, reused?: boolean, created?: boolean, started_at_ms?: number | string, max_duration_minutes?: number, apikey_id?: number | string | null } | null | undefined
     if (!payload?.ok)
       return { ok: false, error: payload?.error ?? 'reserve_failed' }
     return {
@@ -246,15 +235,13 @@ export async function setTerminalWsToken(
   tokenHash: string,
   ttlSeconds: number,
 ): Promise<boolean> {
-  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
-  await client.connect()
+  const client = await connectTerminalDb(hyperdrive)
   try {
-    const result = await queryInWriteTransaction<{ ok: boolean }>(
+    const result = await runInWriteTransaction(
       client,
-      'SELECT public.terminal_session_set_ws_token($1::text, $2::text, $3::integer) AS ok',
-      [sessionKey, tokenHash, ttlSeconds],
+      tx => setTerminalWsTokenQuery.run(tx, { sessionKey, tokenHash, ttlSeconds }),
     )
-    return Boolean(result.rows[0]?.ok)
+    return Boolean(result.ok)
   }
   finally {
     await client.end().catch(() => {})
@@ -266,17 +253,15 @@ export async function consumeTerminalWsToken(
   sessionKey: string,
   tokenHash: string,
 ): Promise<number | null> {
-  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
-  await client.connect()
+  const client = await connectTerminalDb(hyperdrive)
   try {
     // The consume is a write, so its result (the live session's started_at) is never a
     // cached read; the upgrade relies on it instead of a separate status read.
-    const result = await queryInWriteTransaction<{ started_at_ms: string | number | null }>(
+    const result = await runInWriteTransaction(
       client,
-      'SELECT public.terminal_session_consume_ws_token($1::text, $2::text) AS started_at_ms',
-      [sessionKey, tokenHash],
+      tx => consumeTerminalWsTokenQuery.run(tx, { sessionKey, tokenHash }),
     )
-    return parseEpochMs(result.rows[0]?.started_at_ms) ?? null
+    return parseEpochMs(result.started_at_ms) ?? null
   }
   finally {
     await client.end().catch(() => {})
@@ -289,16 +274,8 @@ export async function consumeTerminalWsToken(
  * lag an end by up to the cache TTL; the session Durable Object stays authoritative and
  * refuses tools once it has ended, and every write runs in a transaction.
  */
-async function readSessionStatus(client: Pick<Client, 'query'>, sessionKey: string) {
-  const result = await client.query<{ status: string, started_at_ms: string | number, max_duration_minutes: number }>(
-    `SELECT t.status,
-      floor(extract(epoch FROM t.started_at) * 1000)::bigint AS started_at_ms,
-      t.max_duration_minutes
-    FROM public.terminal_sessions t
-    WHERE t.session_key = $1::text`,
-    [sessionKey],
-  )
-  return result.rows[0]
+async function readSessionStatus(client: Connection<{ pooled: false }>, sessionKey: string) {
+  return (await getTerminalSessionStatus.run(client, { sessionKey })) ?? undefined
 }
 
 /**
@@ -309,8 +286,7 @@ export async function activeTerminalSession(
   hyperdrive: PostgresHyperdrive,
   sessionKey: string,
 ): Promise<{ startedAtMs: number, maxDurationMinutes?: number } | null> {
-  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
-  await client.connect()
+  const client = await connectTerminalDb(hyperdrive)
   try {
     const row = await readSessionStatus(client, sessionKey)
     const startedAtMs = sessionLiveAt(row, Date.now())
@@ -330,17 +306,16 @@ export async function finalizeTerminalSession(
   reason: string,
   endedAtMs?: number,
 ): Promise<{ billedMinutes: number, finalized: boolean, sessionExists: boolean }> {
-  const client = new Client({ connectionString: hyperdrive.connectionString, connectionTimeoutMillis: 5000 })
-  await client.connect()
+  const client = await connectTerminalDb(hyperdrive)
   try {
-    const endedAt = endedAtMs === undefined ? null : new Date(endedAtMs).toISOString()
-    const result = await queryInWriteTransaction<{ minutes: number | null }>(
+    const result = await runInWriteTransaction(
       client,
-      'SELECT public.terminal_session_finish($1::text, $2::text, $3::timestamptz) AS minutes',
-      [sessionKey, reason, endedAt],
+      tx => endedAtMs === undefined
+        ? finishTerminalSessionQuery.run(tx, { sessionKey, reason })
+        : finishTerminalSessionAtQuery.run(tx, { sessionKey, reason, endedAt: new Date(endedAtMs).toISOString() }),
     )
     // NULL means no session exists for the key (see terminal_session_finish).
-    const minutes = result.rows[0]?.minutes
+    const minutes = result.minutes
     return { billedMinutes: minutes ?? 0, finalized: true, sessionExists: minutes !== null && minutes !== undefined }
   }
   finally {
