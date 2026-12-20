@@ -60,11 +60,13 @@ const liveLocation = computed(() => {
   }
 })
 
-// A new release changes the marker, so it shows again once cleared.
+// A new deployment changes the marker, so it shows again once cleared.
+// marker_at stays the same when a rollout starts or stops (deployed_at of a
+// rollout target is its upload time), so that alone does not bring it back.
 const dismissMarker = computed(() => {
   if (!props.release)
     return ''
-  return [props.release.version_name, props.release.channel_id ?? '', props.release.deployed_at].join('|')
+  return [props.release.version_name, props.release.channel_id ?? '', props.release.marker_at ?? props.release.deployed_at].join('|')
 })
 
 const visible = computed(() => Boolean(hasRecentRelease.value && liveLocation.value)

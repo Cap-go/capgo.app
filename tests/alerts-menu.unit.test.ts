@@ -33,7 +33,8 @@ vi.mock('~/services/console', () => ({
   useConsole: () => ({}),
 }))
 
-vi.mock('~/services/compatibilityEvents', () => ({
+vi.mock('~/services/compatibilityEvents', async importOriginal => ({
+  isSameOccurrence: (await importOriginal<typeof import('~/services/compatibilityEvents')>()).isSameOccurrence,
   loadOrgProblemOccurrences: mocks.loadOrgProblemOccurrences,
 }))
 
@@ -364,7 +365,7 @@ describe('AlertsMenu refresh behavior', () => {
   }
 
   it('clears org-wide alerts until a newer event arrives', async () => {
-    const alert = { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['10', '11'] }
+    const alert = { appId: 'com.example.alpha', count: 2, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['t@10000000', 't@11000000'] }
     mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
     const toggle = await mountOrgMenu()
 
@@ -382,18 +383,18 @@ describe('AlertsMenu refresh behavior', () => {
     expect(container.querySelector('[data-testid="alerts-menu-badge"]')).toBeNull()
 
     // Resolving a cleared occurrence does not bring back the other cleared one.
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 1, occurrenceIds: ['10'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 1, occurrenceIds: ['t@10000000'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
 
     // A newer event shows the alert again.
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 3, latestAt: '2026-12-11T10:00:00Z', occurrenceIds: ['10', '11', '12'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 3, latestAt: '2026-12-11T10:00:00Z', occurrenceIds: ['t@10000000', 't@11000000', 't@12000000'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')?.textContent).toContain('Alpha Wallet (3)')
   })
 
   it('keeps a cleared occurrence hidden when some of its platform rows resolve', async () => {
-    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['40+41'] }
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['t@40000000'] }
     mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
     const toggle = await mountOrgMenu()
 
@@ -403,13 +404,13 @@ describe('AlertsMenu refresh behavior', () => {
     document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
     await nextTick()
 
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['41'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['t@40001000'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
   })
 
-  it('keeps a cleared occurrence hidden after a joined row stays and the cleared row resolves', async () => {
-    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['40'] }
+  it('keeps a cleared occurrence hidden when a refresh only sees a later platform row', async () => {
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['t@40000000'] }
     mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
     const toggle = await mountOrgMenu()
 
@@ -419,17 +420,17 @@ describe('AlertsMenu refresh behavior', () => {
     document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
     await nextTick()
 
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['40+41'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['t@40000000'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
 
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['41'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['t@40001000'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
   })
 
   it('remembers earlier cleared occurrences after clearing a new one', async () => {
-    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['10'] }
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['t@10000000'] }
     mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
     const toggle = await mountOrgMenu()
 
@@ -439,12 +440,12 @@ describe('AlertsMenu refresh behavior', () => {
     document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
     await nextTick()
 
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['20'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['t@20000000'] }])
     await reopen(toggle)
     document.body.querySelector<HTMLButtonElement>('[data-testid="alerts-menu-clear-all"]')!.click()
     await nextTick()
 
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['10'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, occurrenceIds: ['t@10000000'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')).toBeNull()
   })
@@ -454,7 +455,7 @@ describe('AlertsMenu refresh behavior', () => {
   // channel strategy change turns an old expected event into a problem, or when
   // an event's transaction (created_at = start time) commits after the clear.
   it('shows a problem the user never cleared even when it is older than the cleared ones', async () => {
-    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['20'] }
+    const alert = { appId: 'com.example.alpha', count: 1, latestAt: '2026-12-10T10:00:00Z', occurrenceIds: ['t@20000000'] }
     mocks.loadOrgProblemOccurrences.mockResolvedValue([alert])
     const toggle = await mountOrgMenu()
 
@@ -467,7 +468,7 @@ describe('AlertsMenu refresh behavior', () => {
 
     // Occurrence 5 is older (created 2026-12-09) and was not a problem when cleared;
     // the newest event time is unchanged.
-    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 2, occurrenceIds: ['20', '5'] }])
+    mocks.loadOrgProblemOccurrences.mockResolvedValue([{ ...alert, count: 2, occurrenceIds: ['t@20000000', 't@5000000'] }])
     await reopen(toggle)
     expect(document.body.querySelector('[data-testid="alerts-menu-org-list"]')?.textContent).toContain('Alpha Wallet (2)')
   })

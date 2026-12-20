@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
 import { describe, expect, it, vi } from 'vitest'
-import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -222,13 +222,24 @@ describe('loadProblemOccurrences', () => {
 })
 
 describe('occurrenceId', () => {
-  it('lists every row of the occurrence', () => {
+  it('does not change when platform rows join or resolve', () => {
     const ios = makeRow({ id: 40, platform: 'ios', change_occurred_at: '2026-06-09T12:00:00.000Z' })
-    const android = makeRow({ id: 41, platform: 'android', change_occurred_at: '2026-06-09T12:00:01.000Z' })
+    const android = makeRow({ id: 41, platform: 'android', change_occurred_at: '2026-06-09T12:00:00.000Z' })
     const [before] = groupCompatibilityEvents([ios])
-    const [after] = groupCompatibilityEvents([ios, android])
-    expect(occurrenceId(before)).toBe('40')
-    expect(occurrenceId(after)).toBe('40+41')
+    const [joined] = groupCompatibilityEvents([ios, android])
+    const [afterResolve] = groupCompatibilityEvents([android])
+    expect(occurrenceId(joined)).toBe(occurrenceId(before))
+    expect(occurrenceId(afterResolve)).toBe(occurrenceId(before))
+  })
+
+  it('matches backfilled rows a few seconds apart, not a later re-occurrence', () => {
+    const [cleared] = groupCompatibilityEvents([makeRow({ id: 40, change_occurred_at: '2026-06-09T12:00:00.000Z' })])
+    const [shifted] = groupCompatibilityEvents([makeRow({ id: 41, platform: 'android', change_occurred_at: '2026-06-09T12:00:02.000Z' })])
+    const [later] = groupCompatibilityEvents([makeRow({ id: 90, change_occurred_at: '2026-06-10T12:00:00.000Z' })])
+    const [otherChannel] = groupCompatibilityEvents([makeRow({ id: 91, channel_id: 11, change_occurred_at: '2026-06-09T12:00:00.000Z' })])
+    expect(isSameOccurrence(occurrenceId(cleared), occurrenceId(shifted))).toBe(true)
+    expect(isSameOccurrence(occurrenceId(cleared), occurrenceId(later))).toBe(false)
+    expect(isSameOccurrence(occurrenceId(cleared), occurrenceId(otherChannel))).toBe(false)
   })
 })
 
@@ -308,7 +319,7 @@ describe('loadOrgProblemOccurrences', () => {
 
     const alerts = await loadOrgProblemOccurrences(client, ['com.demo.expected', 'com.demo.problem'])
     expect(alerts).toEqual([
-      { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z', occurrenceIds: ['500'] },
+      { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z', occurrenceIds: [occurrenceId({ events: [genuineProblem] })] },
     ])
   })
 })

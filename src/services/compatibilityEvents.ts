@@ -205,13 +205,35 @@ function buildEventGroup<T extends GroupableEvent>(members: T[]): CompatibilityE
   }
 }
 
+function transitionKey(event: GroupableEvent) {
+  return `${event.channel_id}|${event.current_version_id}|${event.previous_version_id}|${event.source}`
+}
+
 /**
- * Identity of one occurrence: the ids of its event rows, sorted and joined with
- * "+". A cleared occurrence is matched by any shared row, so it stays cleared
- * when another platform row joins it or when some of its rows resolve.
+ * Identity of one occurrence: its channel transition and the earliest
+ * change_occurred_at of its rows ("transition@ms"). It does not list row ids,
+ * so it stays the same when another platform row joins or some rows resolve.
  */
 export function occurrenceId(group: Pick<CompatibilityEventGroup<GroupableEvent>, 'events'>) {
-  return group.events.map(event => event.id).sort((a, b) => a - b).join('+')
+  const first = group.events.reduce((min, event) => Math.min(min, Date.parse(event.change_occurred_at)), Number.POSITIVE_INFINITY)
+  return `${transitionKey(group.events[0])}@${first}`
+}
+
+/**
+ * Two occurrence ids name the same occurrence when they share the transition
+ * and their times fall within the grouping gap (backfilled platform rows can
+ * be a few seconds apart, so the earliest open row may shift).
+ */
+export function isSameOccurrence(a: string, b: string) {
+  if (a === b)
+    return true
+  const splitA = a.lastIndexOf('@')
+  const splitB = b.lastIndexOf('@')
+  if (splitA < 0 || splitB < 0 || a.slice(0, splitA) !== b.slice(0, splitB))
+    return false
+  const timeA = Number(a.slice(splitA + 1))
+  const timeB = Number(b.slice(splitB + 1))
+  return Number.isFinite(timeA) && Number.isFinite(timeB) && Math.abs(timeA - timeB) <= OCCURRENCE_GAP_MS
 }
 
 /**
@@ -222,12 +244,12 @@ export function occurrenceId(group: Pick<CompatibilityEventGroup<GroupableEvent>
 export function groupCompatibilityEvents<T extends GroupableEvent>(events: readonly T[]): CompatibilityEventGroup<T>[] {
   const byTransition = new Map<string, T[]>()
   for (const event of events) {
-    const transitionKey = `${event.channel_id}|${event.current_version_id}|${event.previous_version_id}|${event.source}`
-    const members = byTransition.get(transitionKey)
+    const key = transitionKey(event)
+    const members = byTransition.get(key)
     if (members)
       members.push(event)
     else
-      byTransition.set(transitionKey, [event])
+      byTransition.set(key, [event])
   }
 
   const groups: CompatibilityEventGroup<T>[] = []
@@ -311,7 +333,7 @@ export interface OrgCompatibilityAlert {
   appId: string
   count: number
   latestAt: string
-  /** occurrenceId() of each open problem occurrence (its open row ids), so a cleared alert can tell new ones apart. */
+  /** occurrenceId() of each open problem occurrence, so a cleared alert can tell new ones apart. */
   occurrenceIds: string[]
 }
 

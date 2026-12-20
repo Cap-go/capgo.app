@@ -44,8 +44,6 @@ const occurrenceIds = computed(() => (
 
 const visible = computed(() => unresolvedCount.value > 0 && !dismissedAlerts.isCompatDismissed(props.appId, occurrenceIds.value))
 
-watch(occurrenceIds, ids => dismissedAlerts.rememberClearedRows(props.appId, ids), { immediate: true })
-
 function dismiss() {
   if (visible.value)
     dismissedAlerts.dismissCompat(props.appId, occurrenceIds.value)

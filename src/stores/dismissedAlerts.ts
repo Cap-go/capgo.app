@@ -1,9 +1,12 @@
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed } from 'vue'
+import { isSameOccurrence } from '~/services/compatibilityEvents'
 import { useMainStore } from '~/stores/main'
 
 type Markers = Record<string, string>
+
+const STORAGE_KEY = 'capgo-dismissed-alerts-v3'
 
 function compatKey(appId: string) {
   return `compat:${appId}`
@@ -18,8 +21,21 @@ function releaseKey(appId: string, channelId: string, versionName: string) {
   return `release:${appId}:${channelId}:${versionName}`
 }
 
-function compareRowIds(a: string, b: string) {
-  return Number(a) - Number(b) || a.localeCompare(b)
+function isMarkersByUser(value: unknown): value is Record<string, Markers> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseOccurrences(cleared: string | undefined): string[] {
+  if (!cleared)
+    return []
+  try {
+    const parsed: unknown = JSON.parse(cleared)
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []
+  }
+  catch {
+    // Unreadable marker: treat it as nothing cleared.
+    return []
+  }
 }
 
 /**
@@ -33,14 +49,35 @@ function compareRowIds(a: string, b: string) {
  */
 export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
   const main = useMainStore()
-  const byUser = useLocalStorage<Record<string, Markers>>('capgo-dismissed-alerts-v2', {})
+  const byUser = useLocalStorage<Record<string, Markers>>(STORAGE_KEY, {})
   const userId = computed(() => main.auth?.id ?? main.user?.id ?? '')
   const markers = computed<Markers>(() => (userId.value ? byUser.value[userId.value] ?? {} : {}))
 
-  function dismiss(key: string, marker: string) {
+  // Another tab may have written after this tab last synced, so writes merge
+  // into what is stored now, not only into the in-memory copy.
+  function storedByUser(): Record<string, Markers> {
+    try {
+      const raw = globalThis.localStorage?.getItem(STORAGE_KEY)
+      const parsed: unknown = raw ? JSON.parse(raw) : null
+      if (isMarkersByUser(parsed))
+        return { ...byUser.value, ...parsed }
+    }
+    catch {
+      // Storage unavailable or unreadable: the in-memory copy is the best we have.
+      return byUser.value
+    }
+    return byUser.value
+  }
+
+  function updateMarkers(update: (current: Markers) => Markers) {
     if (!userId.value)
       return
-    byUser.value = { ...byUser.value, [userId.value]: { ...markers.value, [key]: marker } }
+    const latest = storedByUser()
+    byUser.value = { ...latest, [userId.value]: update(latest[userId.value] ?? {}) }
+  }
+
+  function dismiss(key: string, marker: string) {
+    updateMarkers(current => ({ ...current, [key]: marker }))
   }
 
   function isDismissed(key: string, marker: string) {
@@ -59,65 +96,35 @@ export const useDismissedAlertsStore = defineStore('dismissed-alerts', () => {
     return currentTime <= clearedTime
   }
 
-  // Compatibility alerts remember the event rows that were cleared, not a time.
-  // Each occurrence id lists its open rows ("40+41", see occurrenceId()). An
-  // occurrence stays cleared while any of its rows was cleared, so resolving
-  // some platforms of a cleared occurrence does not bring it back, while a new
-  // occurrence (only new rows) shows again.
-  function clearedRows(appId: string) {
-    const cleared = markers.value[compatKey(appId)]
-    return new Set(cleared ? cleared.split(',').filter(Boolean) : [])
-  }
-
+  // Compatibility alerts remember the occurrences that were cleared, not a
+  // time. An occurrence id is its channel transition plus when it happened (see
+  // occurrenceId()), so it does not depend on which platform rows are open: a
+  // cleared occurrence stays hidden when platform rows join or resolve, even
+  // if a refresh never saw them together, while a new occurrence shows again.
   function isCompatDismissed(appId: string, occurrenceIds: readonly string[]) {
     if (occurrenceIds.length === 0)
       return false
-    const rows = clearedRows(appId)
-    if (rows.size === 0)
+    const cleared = parseOccurrences(markers.value[compatKey(appId)])
+    if (cleared.length === 0)
       return false
-    return occurrenceIds.every(id => id.split('+').some(row => rows.has(row)))
+    return occurrenceIds.every(id => cleared.some(clearedId => isSameOccurrence(clearedId, id)))
   }
 
   // Adds to what was cleared before, so earlier cleared occurrences stay hidden.
   function dismissCompat(appId: string, occurrenceIds: readonly string[]) {
     if (occurrenceIds.length === 0)
       return
-    const rows = clearedRows(appId)
-    for (const id of occurrenceIds) {
-      for (const row of id.split('+')) {
-        if (row)
-          rows.add(row)
-      }
-    }
-    dismiss(compatKey(appId), [...rows].sort(compareRowIds).join(','))
-  }
-
-  // A row that joins a cleared occurrence later (another platform) is hidden by
-  // the shared-row match; remember it too, so resolving the originally cleared
-  // rows does not bring the occurrence back.
-  function rememberClearedRows(appId: string, occurrenceIds: readonly string[]) {
-    const rows = clearedRows(appId)
-    if (rows.size === 0)
-      return
-    let changed = false
-    for (const id of occurrenceIds) {
-      const ids = id.split('+').filter(Boolean)
-      if (!ids.some(row => rows.has(row)))
-        continue
-      for (const row of ids) {
-        if (!rows.has(row)) {
-          rows.add(row)
-          changed = true
-        }
-      }
-    }
-    if (changed)
-      dismiss(compatKey(appId), [...rows].sort(compareRowIds).join(','))
+    const key = compatKey(appId)
+    updateMarkers((current) => {
+      const cleared = new Set(parseOccurrences(current[key]))
+      for (const id of occurrenceIds)
+        cleared.add(id)
+      return { ...current, [key]: JSON.stringify([...cleared].sort((a, b) => a.localeCompare(b))) }
+    })
   }
 
   return {
     deployKey,
-    rememberClearedRows,
     releaseKey,
     dismiss,
     isDismissed,

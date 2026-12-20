@@ -10,6 +10,8 @@ export interface ReleaseLiveDeployment {
   channel_id: number | null
   channel_name: string | null
   deployed_at: string
+  // Stable across rollout start and stop; the release banner clears on it.
+  marker_at?: string
 }
 
 export interface ReleaseLiveChannel {
