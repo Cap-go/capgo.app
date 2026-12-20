@@ -3,10 +3,11 @@ import type { TableColumn } from '~/components/comp_def'
 import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconTrash from '~icons/heroicons/trash'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconExternalLink from '~icons/lucide/external-link'
 import FormField from '~/components/forms/FormField.vue'
+import PageHeader from '~/components/PageHeader.vue'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconExternalLink from '~/icons/external-link.svg?component'
+import IconTrash from '~/icons/trash.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { formatDate } from '~/services/date'
 import { checkPermissions } from '~/services/permissions'
@@ -101,6 +102,7 @@ interface CredentialSectionSpec {
 
 const IOS_CERT_GENERATOR_URL = 'https://capgo.app/tools/ios-certificate-generator/'
 const CREDENTIALS_DOCS_URL = 'https://capgo.app/docs/cli/cloud-build/credentials/'
+const UNSIGNED_IOS_COMMAND = 'npx @capgo/cli build request --platform ios --ios-distribution unsigned --install'
 const ENV_VAR_EXAMPLES = ['BUILD_CERTIFICATE_BASE64', 'CAPGO_IOS_PROVISIONING_MAP', 'APPLE_KEY_CONTENT', 'ANDROID_KEYSTORE_FILE'] as const
 
 const platform = ref<Platform>('ios')
@@ -582,16 +584,13 @@ watch(() => props.appId, init)
 </script>
 
 <template>
-  <section id="signing-credentials" class="mb-6" data-test="signing-credentials">
-    <div class="mb-3">
-      <h2 class="text-lg font-semibold">
-        {{ t('signing-credentials') }}
-        <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-      </h2>
-      <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">
-        {{ t('signing-credentials-description') }}
-      </p>
-    </div>
+  <section id="signing-credentials" class="mb-6 space-y-3" data-test="signing-credentials">
+    <PageHeader
+      size="section"
+      :title="t('signing-credentials')"
+      :help="t('signing-credentials-description')"
+      docs-url="https://capgo.app/docs/builder/credentials/"
+    />
 
     <div class="flex flex-col overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="signing-credentials-table">
       <DataTable
@@ -682,7 +681,11 @@ watch(() => props.appId, init)
             {{ t('signing-guide-accounts-title') }}
           </dt>
           <dd>
-            {{ t('signing-guide-accounts-body') }}
+            <i18n-t keypath="signing-guide-accounts-body" tag="span">
+              <template #unsignedCommand>
+                <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">{{ UNSIGNED_IOS_COMMAND }}</code>
+              </template>
+            </i18n-t>
           </dd>
         </div>
       </dl>
@@ -703,9 +706,17 @@ watch(() => props.appId, init)
               class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs leading-5 text-slate-600 dark:border-white/10 dark:bg-slate-800/70 dark:text-slate-300"
               :data-test="platform === 'ios' ? 'signing-ios-notice' : 'signing-android-notice'"
             >
-              <i18n-t :keypath="platform === 'ios' ? 'signing-ios-account-note' : 'signing-android-account-note'" tag="p">
+              <i18n-t v-if="platform === 'ios'" keypath="signing-ios-account-note" tag="p">
                 <template #tool>
-                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">{{ platform === 'ios' ? 'capgo_setup_ios_signing' : 'capgo_setup_android_signing' }}</code>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">capgo_setup_ios_signing</code>
+                </template>
+                <template #unsignedCommand>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">{{ UNSIGNED_IOS_COMMAND }}</code>
+                </template>
+              </i18n-t>
+              <i18n-t v-else keypath="signing-android-account-note" tag="p">
+                <template #tool>
+                  <code class="rounded bg-slate-200/70 px-1 py-0.5 text-[11px] text-slate-800 dark:bg-white/10 dark:text-slate-100">capgo_setup_android_signing</code>
                 </template>
               </i18n-t>
             </div>

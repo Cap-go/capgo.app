@@ -1,3 +1,4 @@
+import { runSqlScript } from './run-sql-script.ts'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,22 +8,14 @@ import { pathToFileURL } from 'node:url'
 import net from 'node:net'
 import type { Browser, Page } from '@playwright/test'
 import { chromium } from '@playwright/test'
-import { Client } from 'pg'
+import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { installMocks, maskIdentities } from './marketing-screenshots/mocks'
 import { getPlaywrightStripeApiBaseUrl, getStripeEmulatorPort } from './playwright-stripe'
-import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
-import { signInWithPassword } from './gotrue_password_sign_in'
+import { getSupabaseStatus } from './supabase-worktree-status'
 
 interface ManagedProcess {
   child: ChildProcessWithoutNullStreams
   name: string
-}
-
-interface SupabaseStatus {
-  API_URL?: string
-  ANON_KEY?: string
-  PUBLISHABLE_KEY?: string
-  DB_URL?: string
 }
 
 interface ScreenshotDevice {
@@ -61,8 +54,6 @@ const composeRoot = resolve(repoRoot, '.context/app-store-screenshots/compose')
 const brandMarkPath = resolve(repoRoot, 'assets/brand/capgo-mark-white.svg')
 const logRoot = resolve(repoRoot, '.context/app-store-screenshots/logs')
 const screenshotBaseUrl = process.env.APP_STORE_SCREENSHOT_BASE_URL || 'http://127.0.0.1:5173'
-const supabaseConfig = getSupabaseWorktreeConfig(repoRoot)
-const localSupabaseUrl = `http://127.0.0.1:${supabaseConfig.ports.api}`
 // `bun run backend:playwright` serves the API from the local Cloudflare Workers.
 const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(process.env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
 const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
@@ -334,30 +325,6 @@ async function stopProcess(processToStop: ManagedProcess) {
   await waitForExit(2000)
 }
 
-function parseSupabaseStatus(stdout: string): SupabaseStatus | null {
-  const jsonStart = stdout.indexOf('{')
-  if (jsonStart < 0)
-    return null
-
-  try {
-    return JSON.parse(stdout.slice(jsonStart)) as SupabaseStatus
-  }
-  catch {
-    return null
-  }
-}
-
-function getSupabaseStatus(): SupabaseStatus | null {
-  const result = spawnSync('bun', ['scripts/supabase-worktree.ts', 'status', '-o', 'json'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    env: process.env,
-  })
-  if ((result.status ?? 1) !== 0)
-    return null
-  return parseSupabaseStatus(result.stdout || '')
-}
-
 function readPngSize(path: string): { width: number, height: number } {
   const buffer = readFileSync(path)
   if (buffer.toString('ascii', 1, 4) !== 'PNG')
@@ -399,9 +366,9 @@ async function ensureLocalStack() {
     await waitForFile(readyFile, 360_000, 'Cloudflare Workers')
   }
 
-  const status = getSupabaseStatus()
-  const supabaseUrl = status?.API_URL || localSupabaseUrl
-  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status?.ANON_KEY || status?.PUBLISHABLE_KEY
+  const status = getSupabaseStatus(repoRoot)
+  const supabaseUrl = status.API_URL!
+  const supabaseAnon = process.env.SUPABASE_ANON_KEY || status.ANON_KEY
   if (!supabaseAnon)
     throw new Error('Unable to resolve the local Supabase anon key from environment or worktree status')
 
@@ -422,8 +389,10 @@ async function ensureLocalStack() {
   return { supabaseUrl, supabaseAnon }
 }
 
-async function seedDemoData() {
-  const dbUrl = process.env.DB_URL || getSupabaseStatus()?.DB_URL
+// Local database only: the demo seed and the screenshot fixture are written with SQL
+// (the local stack serves only GoTrue at /auth/v1, no PostgREST).
+async function withLocalDb<T>(run: (client: Client) => Promise<T>): Promise<T> {
+  const dbUrl = process.env.DB_URL || getSupabaseStatus(repoRoot).DB_URL
   if (!dbUrl)
     throw new Error('Unable to resolve the local database URL for the demo seed')
   // IPv6 hosts come back bracketed (`[::1]`) from URL.hostname
@@ -433,34 +402,21 @@ async function seedDemoData() {
   const client = new Client({ connectionString: dbUrl })
   await client.connect()
   try {
-    await client.query(readFileSync(resolve(repoRoot, 'scripts/marketing-screenshots/seed.sql'), 'utf8'))
+    return await run(client)
   }
   finally {
     await client.end()
   }
 }
 
-async function prepareScreenshotData(supabaseUrl: string, supabaseAnon: string) {
-  let accessToken: string
-  try {
-    accessToken = (await signInWithPassword(supabaseUrl, supabaseAnon, 'test@capgo.app', 'testtest')).access_token
-  }
-  catch (error) {
-    throw new Error(`Unable to sign in for screenshot data setup: ${error instanceof Error ? error.message : String(error)}`)
-  }
+async function seedDemoData() {
+  await withLocalDb(client => runSqlScript(client, readFileSync(resolve(repoRoot, 'scripts/marketing-screenshots/seed.sql'), 'utf8')))
+}
 
-  // Same PostgREST update supabase-js sent, as the signed-in user (RLS applies).
-  const response = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/rest/v1/apps?app_id=eq.com.demo.app`, {
-    method: 'PATCH',
-    headers: {
-      'apikey': supabaseAnon,
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ allow_preview: true }),
-  })
-  if (!response.ok)
-    throw new Error(`Unable to enable demo preview for screenshots: ${await response.text()}`)
+async function prepareScreenshotData() {
+  const updated = await withLocalDb(client => client.query(`UPDATE public.apps SET allow_preview = true WHERE app_id = 'com.demo.app'`))
+  if (updated.rowCount !== 1)
+    throw new Error(`Unable to enable demo preview for screenshots: ${updated.rowCount ?? 0} demo app rows updated`)
 }
 
 // Runs in the browser before every navigation: keep first-run hints, the
@@ -688,9 +644,9 @@ async function captureScreenshots() {
 }
 
 try {
-  const localStack = await ensureLocalStack()
+  await ensureLocalStack()
   await seedDemoData()
-  await prepareScreenshotData(localStack.supabaseUrl, localStack.supabaseAnon)
+  await prepareScreenshotData()
   await captureScreenshots()
   console.log(`Screenshots written to ${outputRoot}, ${appStoreAssetsRoot} and ${androidOutputRoot}`)
 }

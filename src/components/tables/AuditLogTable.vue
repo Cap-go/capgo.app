@@ -5,15 +5,14 @@ import { useDebounceFn } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconDown from '~icons/ic/round-keyboard-arrow-down'
-import IconFastBackward from '~icons/ic/round-keyboard-double-arrow-left'
-import IconSearch from '~icons/ic/round-search'
-import IconSortDown from '~icons/lucide/chevron-down'
-import IconSortUp from '~icons/lucide/chevron-up'
-import IconSort from '~icons/lucide/chevrons-up-down'
-import IconFilter from '~icons/system-uicons/filtering'
-import IconReload from '~icons/tabler/reload'
 import FormField from '~/components/forms/FormField.vue'
+import RefreshButton from '~/components/RefreshButton.vue'
+import IconDown from '~/icons/chevron-down.svg?component'
+import IconSortUp from '~/icons/chevron-up.svg?component'
+import IconFastBackward from '~/icons/chevrons-left.svg?component'
+import IconSort from '~/icons/chevrons-up-down.svg?component'
+import IconSearch from '~/icons/search.svg?component'
+import IconFilter from '~/icons/sliders.svg?component'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -403,13 +402,10 @@ async function fetchAuditLogs({ append = false } = {}) {
   const isCurrent = () => requestId === latestFetchId && props.orgId === requestedOrgId
   isLoading.value = true
   try {
-    await loadMembers(requestedOrgId)
-    if (!isCurrent())
-      return
-
-    const query = buildAuditLogsQuery(requestedOrgId, sort)
-    const { data, error, count } = await query
-      .range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1)
+    const [{ data, error, count }] = await Promise.all([
+      buildAuditLogsQuery(requestedOrgId, sort).range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1),
+      loadMembers(requestedOrgId),
+    ])
 
     if (!isCurrent())
       return
@@ -543,12 +539,15 @@ onUnmounted(() => {
 <template>
   <div class="pb-4 md:pb-0">
     <div class="flex items-start justify-between p-3 pb-4 overflow-visible md:items-center">
-      <div class="flex h-10 md:mb-0">
-        <button class="d-btn d-btn-outline mr-2 px-3 font-medium" type="button" :aria-label="t('reload')" @click="refreshData">
-          <IconReload v-if="!isLoading" class="m-1 md:mr-2" />
-          <Spinner v-else size="w-[16.8px] h-[16.8px] m-1 mr-2" />
-          <span class="hidden text-sm md:block">{{ t('reload') }}</span>
-        </button>
+      <div class="flex h-10 items-center md:mb-0">
+        <RefreshButton
+          size="sm"
+          hide-label-on-mobile
+          class="mr-2"
+          :label="t('reload')"
+          :loading="isLoading"
+          @click="refreshData"
+        />
       </div>
 
       <!-- Filter Dropdown - same design as LogTable -->
@@ -632,7 +631,7 @@ onUnmounted(() => {
                 {{ t(col.label) }}
                 <div v-if="col.sortable">
                   <IconSortUp v-if="col.sortable === 'asc'" />
-                  <IconSortDown v-else-if="col.sortable === 'desc'" />
+                  <IconDown v-else-if="col.sortable === 'desc'" />
                   <IconSort v-else />
                 </div>
               </div>

@@ -1,5 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const {
   assertApiKeyManagerCanAssignBindingsMock,
@@ -11,7 +12,7 @@ const {
   createRoleBindingForPrincipalMock,
   ensureApiKeyManagementAllowedMock,
   getApiKeyBindingOrgIdsMock,
-  getDrizzleClientMock,
+  getPgExecutorMock,
   getPgClientMock,
   lockRbacOrgsMock,
   parseApiKeyGlobalPermissionsMock,
@@ -30,7 +31,7 @@ const {
   createRoleBindingForPrincipalMock: vi.fn(),
   ensureApiKeyManagementAllowedMock: vi.fn(),
   getApiKeyBindingOrgIdsMock: vi.fn(),
-  getDrizzleClientMock: vi.fn(),
+  getPgExecutorMock: vi.fn(),
   getPgClientMock: vi.fn(),
   lockRbacOrgsMock: vi.fn(),
   parseApiKeyGlobalPermissionsMock: vi.fn(),
@@ -71,8 +72,10 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
-  getDrizzleClient: getDrizzleClientMock,
+  getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
+  releasePgClient: vi.fn(),
+  withPgTransaction: async (pg: unknown, run: (tx: unknown) => Promise<unknown>) => run(pg),
 }))
 
 vi.mock('../supabase/functions/_backend/private/role_bindings.ts', () => ({
@@ -85,6 +88,7 @@ vi.mock('../supabase/functions/_backend/private/role_bindings.ts', () => ({
 vi.mock('../supabase/functions/_backend/public/apikey/global_permissions.ts', () => ({
   apiKeyBindingsAllowOrgCreate: vi.fn(),
   assertApiKeyCanKeepOrgCreate: assertCanKeepOrgCreateMock,
+  assertApiKeyCanKeepOrgCreateGrant: assertCanKeepOrgCreateMock,
   parseApiKeyGlobalPermissions: parseApiKeyGlobalPermissionsMock,
   replaceApiKeyGlobalPermissions: replaceApiKeyGlobalPermissionsMock,
   validateApiKeyGlobalPermissionsForBindings: vi.fn(),
@@ -140,25 +144,29 @@ describe('api key create postgres round trips', () => {
     assertExpirationMatchesOrgPoliciesMock.mockReturnValue(undefined)
     createRoleBindingForPrincipalMock.mockResolvedValue({ ok: true, data: { id: 'binding-1' } })
     replaceApiKeyGlobalPermissionsMock.mockResolvedValue(undefined)
-    getDrizzleClientMock.mockReturnValue({
-      transaction: async (callback: (tx: { execute: () => Promise<{ rows: unknown[] }> }) => Promise<unknown>) => await callback({
-        execute: async () => ({
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql) => {
+      if (sql.includes('FROM public.orgs')) {
+        return {
           rows: [{
-            id: 99,
-            rbac_id: APIKEY_RBAC_ID,
-            user_id: USER_ID,
-            name: 'fast-key',
-            key: null,
-            key_hash: null,
-            expires_at: null,
-            created_at: null,
-            updated_at: null,
             require_apikey_expiration: false,
             max_apikey_expiration_days: null,
           }],
-        }),
-      }),
-    })
+        }
+      }
+      return {
+        rows: [{
+          id: 99,
+          rbac_id: APIKEY_RBAC_ID,
+          user_id: USER_ID,
+          name: 'fast-key',
+          key: null,
+          key_hash: null,
+          expires_at: null,
+          created_at: null,
+          updated_at: null,
+        }],
+      }
+    }))
   })
 
   it('creates an org-scoped key without extra postgres pools or pre-transaction RBAC lookups', async () => {
@@ -224,6 +232,75 @@ describe('api key create postgres round trips', () => {
     )
     expect(replaceApiKeyGlobalPermissionsMock).not.toHaveBeenCalled()
   })
+
+  it('rejects whitespace-only API key names before opening Postgres', async () => {
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+
+    const response = await app.request(new Request('http://local/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '   ',
+        bindings: [{
+          role_name: 'org_admin',
+          scope_type: 'org',
+          org_id: ORG_ID,
+        }],
+      }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(getPgClientMock).not.toHaveBeenCalled()
+  })
+
+  it('normalizes date-only expires_at to ISO-8601 UTC before calling Reylo insertApikey', async () => {
+    const capturedParams: (readonly unknown[])[] = []
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql, params) => {
+      if (sql.includes('FROM public.orgs')) {
+        return {
+          rows: [{
+            require_apikey_expiration: false,
+            max_apikey_expiration_days: null,
+          }],
+        }
+      }
+      if (sql.includes('INSERT INTO public.apikeys')) {
+        capturedParams.push(params ?? [])
+      }
+      return {
+        rows: [{
+          id: 99,
+          rbac_id: APIKEY_RBAC_ID,
+          user_id: USER_ID,
+          name: 'date-only-key',
+          key: null,
+          key_hash: null,
+          expires_at: '2030-01-01T00:00:00.000Z',
+          created_at: null,
+          updated_at: null,
+        }],
+      }
+    }))
+
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+    const response = await app.request(new Request('http://local/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'date-only-key',
+        expires_at: '2030-01-01',
+        bindings: [{
+          role_name: 'org_admin',
+          scope_type: 'org',
+          org_id: ORG_ID,
+        }],
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(capturedParams).toHaveLength(1)
+    expect(capturedParams[0]).toContain('2030-01-01T00:00:00.000Z')
+  })
 })
 
 describe('api key update authorization recheck', () => {
@@ -241,7 +318,7 @@ describe('api key update authorization recheck', () => {
     })
     parseApiKeyGlobalPermissionsMock.mockReturnValue(['org.create'])
     checkPermissionPgMock.mockResolvedValue(false)
-    getDrizzleClientMock.mockReturnValue({
+    getPgExecutorMock.mockReturnValue({
       transaction: async (callback: (tx: unknown) => Promise<unknown>) => await callback({ id: 'tx' }),
     })
   })
@@ -328,5 +405,106 @@ describe('api key update authorization recheck', () => {
     )
     expect(assertApiKeyManagerCanAssignBindingsMock.mock.invocationCallOrder[0])
       .toBeLessThan(checkPermissionMock.mock.invocationCallOrder[0])
+  })
+
+  it.each(['', '   '])('rejects empty or whitespace-only name %j on PUT /apikey', async (invalidName) => {
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 41,
+        name: invalidName,
+      }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(selectOwnedApiKeyByIdentifierMock).not.toHaveBeenCalled()
+    expect(getPgClientMock).not.toHaveBeenCalled()
+  })
+
+  it('trims name on PUT /apikey and awaits closeClient in runServiceQuery', async () => {
+    let closeResolved = false
+    const queryMock = vi.fn(async () => ({
+      rows: [{
+        row: {
+          created_at: '2026-01-01T00:00:00.000Z',
+          expires_at: null,
+          id: 41,
+          key_hash: null,
+          name: 'Renamed Key',
+          rbac_id: APIKEY_RBAC_ID,
+          updated_at: '2026-01-02T00:00:00.000Z',
+          user_id: USER_ID,
+        },
+      }],
+    }))
+    getPgClientMock.mockResolvedValue({ query: queryMock })
+    closeClientMock.mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      closeResolved = true
+    })
+    parseApiKeyGlobalPermissionsMock.mockReturnValue(undefined)
+
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 41,
+        name: '  Renamed Key  ',
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(closeResolved).toBe(true)
+    expect(queryMock).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE public.apikeys SET "name" = $3'),
+      [41, USER_ID, 'Renamed Key'],
+    )
+  })
+
+  it('normalizes date-only expires_at to ISO-8601 UTC on PUT /apikey with global_permissions', async () => {
+    const capturedParams: (readonly unknown[])[] = []
+    checkPermissionMock.mockResolvedValue(true)
+    checkPermissionPgMock.mockResolvedValue(true)
+    assertCanKeepOrgCreateMock.mockResolvedValue(undefined)
+    replaceApiKeyGlobalPermissionsMock.mockResolvedValue(undefined)
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(async (sql, params) => {
+      if (sql.includes('UPDATE public.apikeys')) {
+        capturedParams.push(params ?? [])
+        return { rows: [{ id: 41 }] }
+      }
+      return { rows: [] }
+    }))
+    getPgClientMock.mockResolvedValue(mockPgClient(async () => ({
+      rows: [{
+        created_at: '2026-01-01T00:00:00.000Z',
+        expires_at: '2030-01-01T00:00:00.000Z',
+        id: 41,
+        key_hash: null,
+        name: 'Updated Key',
+        rbac_id: APIKEY_RBAC_ID,
+        updated_at: '2026-01-02T00:00:00.000Z',
+        user_id: USER_ID,
+      }],
+    })))
+
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const response = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 41,
+        expires_at: '2030-01-01',
+        global_permissions: ['org.create'],
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(capturedParams).toHaveLength(1)
+    expect(capturedParams[0]).toContain('2030-01-01T00:00:00.000Z')
   })
 })

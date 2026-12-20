@@ -18,15 +18,11 @@ const deployTargets = ['supabase', 'api', 'translation', 'files', 'plugins', 'go
 const deployTargetSchema = z.enum(deployTargets)
 
 const workerDependencyMatchers = [
+  /^cloudflare_workers\/shared\//,
   /^package\.json$/,
   /^\.npmrc$/,
   /^bunfig\.toml$/,
   /^tsconfig\.json$/,
-  /^deno-env\.d\.ts$/,
-]
-
-const backendDependencyMatchers = [
-  /^supabase\/functions\/deno\.(json|lock)$/,
 ]
 
 const backendUtilityMatchers = [
@@ -37,42 +33,105 @@ const mcpCatalogMatchers = [
   /^cli\/src\/mcp\/(skill-catalog\.ts|skills\.generated\.json)$/,
 ]
 
+// plugin_runtime files that shared utilities and the API and MCP workers load,
+// directly or through other modules. A change to one of them must redeploy the API and MCP
+// workers, not only the plugin workers. tests/deploy-scope.unit.test.ts walks those imports
+// and fails when a reached file is missing here.
+const apiPluginRuntimeFiles = [
+  'notification_queries.generated.ts',
+  'plugins/stats_actions.ts',
+  'queries.generated.ts',
+  'utils/alert_webhook.ts',
+  'utils/analyticsEngineSqlString.ts',
+  'utils/analyticsWriteDedup.ts',
+  'utils/appLogDebugLease.ts',
+  'utils/appLogSampling.ts',
+  'utils/attachmentPath.ts',
+  'utils/cache.ts',
+  'utils/channelSelfStore.ts',
+  'utils/console_web_origins.ts',
+  'utils/deviceComparison.ts',
+  'utils/deviceDataCollection.ts',
+  'utils/discord.ts',
+  'utils/geolocation.ts',
+  'utils/hono.ts',
+  'utils/hyperdriveFreshRead.ts',
+  'utils/logging.ts',
+  'utils/on_error.ts',
+  'utils/pg.ts',
+  'utils/pg_cf_transport.ts',
+  'utils/pg_driver.ts',
+  'utils/pg_errors.ts',
+  'utils/pg_executor.ts',
+  'utils/pg_sql.ts',
+  'utils/pg_transaction_mode.ts',
+  'utils/plan_sql.ts',
+  'utils/pluginRegionTargets.ts',
+  'utils/pluginRouteHosts.generated.ts',
+  'utils/pluginStateFormat.ts',
+  'utils/pluginStatePrewarmLimits.ts',
+  'utils/pluginStatePushPrewarm.ts',
+  'utils/pluginStateRegistry.ts',
+  'utils/pluginStateSelects.ts',
+  'utils/pluginStateSwitch.ts',
+  'utils/pluginStateValidation.ts',
+  'utils/plugin_compatibility.ts',
+  'utils/postgres_error.ts',
+  'utils/posthog.ts',
+  'utils/posthog_exception_throttle.ts',
+  'utils/providerAsns.ts',
+  'utils/replicaFreshness.ts',
+  'utils/rollout.ts',
+  'utils/servingPolicy.ts',
+  'utils/servingPolicyAdmission.ts',
+  'utils/servingPolicyGateway.ts',
+  'utils/servingRegionIngress.ts',
+  'utils/servingRegionRollout.js',
+  'utils/servingRegions.ts',
+  'utils/snippetEdgeAnswer.ts',
+  'utils/supabase_write_guard.ts',
+  'utils/updatesCacheTag.ts',
+  'utils/updatesEdgeCache.ts',
+  'utils/utils.ts',
+  'utils/version.ts',
+  'utils/version_manifest_sql.ts',
+  'utils/zoneBandwidthConfig.ts',
+]
+
+const apiPluginRuntimeMatchers = apiPluginRuntimeFiles.map(file => new RegExp('^supabase/functions/_backend/plugin_runtime/' + file.replaceAll('.', '\\.') + '$'))
+
 export const deployMatchers: Record<DeployTarget, RegExp[]> = {
+  // Database migrations and configuration only — Capgo Cloud no longer deploys
+  // Supabase Edge Functions (all backend routes run on Cloudflare Workers).
   supabase: [
-    ...backendDependencyMatchers,
-    ...mcpCatalogMatchers,
     /^supabase\/config\.toml$/,
-    /^supabase\/functions\//,
     /^supabase\/migrations\//,
-    /^messages\/en\.json$/,
-    /^supabase\/functions\/shared\/preview-subdomain\.ts$/,
-    /^cloudflare_workers\/read-replica-schema-check\//,
-    /^read_replicate\//,
-    /^scripts\/(check-read-replica-hyperdrive-schema\.sh|sync-read-replica-schema\.ts)$/,
     /^scripts\/push-release-migrations\.sh$/,
-    /^scripts\/supabase-cloud-functions\.ts$/,
   ],
   api: [
     ...workerDependencyMatchers,
     ...mcpCatalogMatchers,
-    ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/api\//,
-    /^supabase\/functions\/_backend\/files\/util\.ts$/,
+    /^cloudflare_workers\/mcp\//,
+    ...apiPluginRuntimeMatchers,
+    // Keep in sync with the API and MCP import walk in deploy-scope.unit.test.ts.
+    /^supabase\/functions\/shared\/(billing-profile|bundle-columns|invite-name|invoice-email|invoice-pdf|openai-click-reference|signup-attribution|stripe-amount)\.ts$/,
+    /^supabase\/functions\/_backend\/auth\//,
+    /^supabase\/functions\/_backend\/files\/(file_read_cache|preview-host-headers|queries\.generated|util)\.ts$/,
     /^supabase\/functions\/_backend\/mcp\//,
     /^supabase\/functions\/_backend\/private\//,
     /^supabase\/functions\/_backend\/public\//,
     /^supabase\/functions\/_backend\/triggers\//,
-    /^messages\/en\.json$/,
   ],
   translation: [
     ...workerDependencyMatchers,
     /^cloudflare_workers\/translation\//,
     /^messages\/en\.json$/,
+    /^messages\/en\.context\.json$/,
   ],
   files: [
     ...workerDependencyMatchers,
-    ...backendDependencyMatchers,
     ...backendUtilityMatchers,
     /^cloudflare_workers\/files\//,
     /^supabase\/functions\/_backend\/files\//,
@@ -82,9 +141,8 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   ],
   plugins: [
     ...workerDependencyMatchers,
-    ...backendDependencyMatchers,
     // Isolated plugin tree only — do not match shared _backend/utils (API dual-use).
-    // Deno-only shared/plugin_deno_stats_fallbacks.ts is supabase-scoped, not CF plugin.
+    // Self-host-only shared/plugin_stats_fallbacks.ts is not deployed by CF Cloud plugin or Supabase.
     /^cloudflare_workers\/plugin\//,
     /^supabase\/functions\/_backend\/plugin_runtime\//,
     /^supabase\/functions\/(updates|stats|channel_self|updates_debug)\//,

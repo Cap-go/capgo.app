@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { requestBuild } from '../supabase/functions/_backend/public/build/request.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   mockRlsQuery,
@@ -51,7 +52,7 @@ vi.mock('../supabase/functions/_backend/public/build/concurrency.ts', () => ({
 describe('native build request plan gate', () => {
   const requestId = 'req-build-plan-gate'
   const appId = 'com.test.native.build.plan'
-  const orgId = 'org-native-build-plan'
+  const orgId = '00000000-0000-4000-8000-000000000099'
 
   function createContext() {
     return {
@@ -67,7 +68,7 @@ describe('native build request plan gate', () => {
     mockRlsQuery.mockReset()
     mockWithRlsContext.mockReset()
     mockGetPgClient.mockReset()
-    mockWithRlsContext.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mockRlsQuery }))
+    mockWithRlsContext.mockImplementation(async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mockRlsQuery)))
     mockCheckPermission.mockReset()
     mockGetEnv.mockReset()
     mockSendEventToTracking.mockReset()
@@ -92,6 +93,22 @@ describe('native build request plan gate', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it.each([undefined, {}])('rejects Android requests with %j credentials before reserving a runner', async (credentials) => {
+    allowBuildTime(true)
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected builder call'))
+
+    await expect(requestBuild(
+      createContext() as any,
+      { app_id: appId, platform: 'android', build_options: { buildMode: 'debug' }, build_credentials: credentials },
+      { key: 'api-key-build-plan', user_id: 'user-native-build-plan' } as any,
+    )).rejects.toMatchObject({
+      status: 400,
+      cause: expect.objectContaining({ error: 'invalid_build_credentials', suppressDiscordAlert: true }),
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mockGetPgClient).not.toHaveBeenCalled()
   })
 
   it('blocks builder job creation when build time action is over plan', async () => {
@@ -120,10 +137,10 @@ describe('native build request plan gate', () => {
 
       expect(mockCheckPermission).toHaveBeenCalledWith(expect.anything(), 'app.build_native', { appId })
       expect(mockWithRlsContext).toHaveBeenCalledWith(expect.anything(), { kind: 'apikey', apikey: 'api-key-build-plan' }, expect.any(Function))
-      expect(mockRlsQuery).toHaveBeenCalledWith('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])
+      expect(mockRlsQuery).toHaveBeenCalledWith(expect.stringContaining('reylo_query."app_id" = $1'), [appId, 1])
       expect(mockRlsQuery).toHaveBeenCalledWith(
         expect.stringContaining('public.is_allowed_action_org_action(orgid => $1, actions => $2::public.action_type[], appid => $3)'),
-        [orgId, ['build_time'], appId],
+        [orgId, '{"build_time"}', appId],
       )
       expect(mockAssertNativeBuildConcurrencyAvailable).not.toHaveBeenCalled()
       expect(fetchMock).not.toHaveBeenCalled()

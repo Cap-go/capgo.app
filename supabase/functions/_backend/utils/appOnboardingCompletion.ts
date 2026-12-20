@@ -1,6 +1,6 @@
-import type { getDrizzleClient } from './pg.ts'
-import { sql } from 'drizzle-orm'
+import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
+import { tryCompletePendingAppOnboarding as tryCompletePendingAppOnboardingQuery } from './billing_queries.generated.ts'
 
-export async function tryCompletePendingAppOnboarding(tx: Pick<ReturnType<typeof getDrizzleClient>, 'execute'>, { appId }: { appId: string }) {
-  await tx.execute(sql`SELECT public.try_complete_pending_onboarding_if_setup_done(${appId})`)
+export async function tryCompletePendingAppOnboarding(tx: PgExecutor | PgTransaction, { appId }: { appId: string }) {
+  await tryCompletePendingAppOnboardingQuery.run(tx, { appId })
 }

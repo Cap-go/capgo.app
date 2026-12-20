@@ -15,28 +15,13 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
+# This worktree's local stack (`bun run db:up -- --auth`): the URLs and keys
+# `supabase status -o env` used to print, as KEY=VALUE lines.
 run_supabase_status_env() {
-  # Prefer the repo wrapper so worktrees get isolated Supabase stacks.
-  if command -v bun >/dev/null 2>&1; then
-    if bun run supabase:status -- -o env 2>/dev/null; then
-      return 0
-    fi
-  fi
-
-  # A scoped job must never discover another job's default Supabase stack.
-  if [[ -n "${SUPABASE_WORKTREE_INSTANCE:-}" || -n "${SUPABASE_WORKTREE_PORT_OFFSET:-}" ]]; then
-    return 1
-  fi
-
-  # Legacy fallback for unscoped developer commands.
-  if command -v supabase >/dev/null 2>&1; then
-    supabase status -o env 2>/dev/null && return 0
-  fi
-  bunx supabase status -o env 2>/dev/null && return 0
-  return 1
+  bun "${ROOT_DIR}/scripts/local-stack-env.ts" env 2>/dev/null
 }
 
-# Extract a single variable from `supabase status -o env`, preserving any '=' in values (JWT padding).
+# Extract a single variable from that output, preserving any '=' in values (JWT padding).
 get_supabase_status_var() {
   local key_regex="$1"
   # Output looks like: KEY="value" or KEY=value
@@ -47,7 +32,7 @@ get_supabase_status_var() {
     | sed -E 's/^"//; s/"$//'
 }
 
-# Build a runtime env file with local Supabase keys so we don't commit secrets.
+# Build a runtime env file with the local stack's keys so we don't commit secrets.
 BASE_ENV_FILE="${ROOT_DIR}/cloudflare_workers/.env.local"
 RUNTIME_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/capgo-cloudflare-env.XXXXXX")"
 chmod 600 "${RUNTIME_ENV_FILE}"
@@ -58,14 +43,18 @@ else
   echo -e "${YELLOW}Warning: ${BASE_ENV_FILE} not found - starting with empty base env${NC}"
 fi
 
-SUPA_ENV="$(run_supabase_status_env || true)"
+if [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_DB_URL:-}" ] && [ -n "${MAIN_SUPABASE_DB_URL:-}" ] && [ -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ] && [ -n "${SUPABASE_ANON_KEY:-}" ]; then
+  SUPA_ENV=""
+else
+  SUPA_ENV="$(run_supabase_status_env || true)"
+fi
 SUPABASE_URL_FROM_STATUS="$(get_supabase_status_var 'API_URL')"
 SUPABASE_DB_URL_FROM_STATUS="$(get_supabase_status_var 'DB_URL')"
 # Supabase CLI has historically emitted either SERVICE_ROLE_KEY/ANON_KEY or SECRET_KEY/PUBLISHABLE_KEY.
 SUPABASE_SERVICE_ROLE_KEY_FROM_STATUS="$(get_supabase_status_var 'SERVICE_ROLE_KEY|SECRET_KEY')"
 SUPABASE_ANON_KEY_FROM_STATUS="$(get_supabase_status_var 'ANON_KEY|PUBLISHABLE_KEY')"
 
-# Allow overrides via environment, otherwise use supabase status output.
+# Allow overrides via environment, otherwise use the local stack's values.
 SUPABASE_URL="${SUPABASE_URL:-${SUPABASE_URL_FROM_STATUS}}"
 SUPABASE_DB_URL="${SUPABASE_DB_URL:-${SUPABASE_DB_URL_FROM_STATUS}}"
 MAIN_SUPABASE_DB_URL="${MAIN_SUPABASE_DB_URL:-${SUPABASE_DB_URL_FROM_STATUS}}"
@@ -74,8 +63,8 @@ SUPABASE_SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-${SUPABASE_SERVICE_ROLE_
 SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY:-${SUPABASE_ANON_KEY_FROM_STATUS}}"
 
 if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ] || [ -z "${SUPABASE_ANON_KEY}" ] || [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_DB_URL}" ] || [ -z "${MAIN_SUPABASE_DB_URL}" ]; then
-  echo -e "${YELLOW}Missing Supabase keys for Cloudflare Workers.${NC}"
-  echo "Ensure Supabase is running, or set SUPABASE_URL, SUPABASE_DB_URL, MAIN_SUPABASE_DB_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_ANON_KEY in your environment."
+  echo -e "${YELLOW}Missing stack variables for Cloudflare Workers.${NC}"
+  echo "Start the local stack (bun run db:up -- --auth && bun run db:provision), or set SUPABASE_URL, SUPABASE_DB_URL, MAIN_SUPABASE_DB_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_ANON_KEY in your environment."
   exit 1
 fi
 
@@ -193,7 +182,7 @@ done
 # One Wrangler multi-config runtime owns the shared local SQLite storage. Two
 # loopback proxies retain the plugin/files ports without opening that storage.
 echo -e "${GREEN}Starting API, Plugin and Files workers in one local runtime...${NC}"
-bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${ROOT_DIR}" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" "${CLOUDFLARE_S3_PORT}" &
+bun "${ROOT_DIR}/scripts/local-cloudflare-workers.ts" "${RUNTIME_ENV_FILE}" "${PERSIST_DIR}" "${CLOUDFLARE_API_PORT}" "${CLOUDFLARE_PLUGIN_PORT}" "${CLOUDFLARE_FILES_PORT}" "${API_INSPECTOR_PORT}" "${CLOUDFLARE_S3_PORT}" &
 WORKERS_PID=$!
 
 # The QueueDispatcher Durable Object is the only thing that drains the queue

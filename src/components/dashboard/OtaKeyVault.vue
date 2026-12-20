@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -206,14 +207,13 @@ async function remove() {
 </script>
 
 <template>
-  <section class="mb-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-800/60" data-test="ota-key-vault">
-    <h2 class="text-lg font-semibold">
-      {{ t('ota-key-vault') }}
-      <span class="ml-2 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
-    </h2>
-    <p class="mt-3 text-sm text-gray-600 dark:text-gray-300">
-      {{ t('ota-key-vault-description') }}
-    </p>
+  <section class="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-slate-800/60" data-test="ota-key-vault">
+    <PageHeader
+      size="section"
+      :title="t('ota-key-vault')"
+      :help="t('ota-key-vault-description')"
+      docs-url="https://capgo.app/docs/live-updates/encryption/#setting-up-encryption"
+    />
     <p v-if="status?.configured" class="mt-3 text-sm break-all">
       {{ t('ota-key-vault-stored', { revision: status.revision }) }}
       <code>{{ status.public_key_sha256 }}</code>

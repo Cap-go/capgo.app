@@ -3,16 +3,15 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconCircleCheck from '~icons/lucide/circle-check'
-import IconCopy from '~icons/lucide/copy'
-import IconLoader from '~icons/lucide/loader-2'
-import IconShieldCheck from '~icons/lucide/shield-check'
 import AppOnboardingHeader from '~/components/dashboard/AppOnboardingHeader.vue'
 import AppOnboardingPageFrame from '~/components/dashboard/AppOnboardingPageFrame.vue'
 import { builderSetupAssistants, developmentEnvironmentOptions } from '~/components/dashboard/onboardingDevelopmentEnvironmentOptions'
 import { useSetupMethodPreference } from '~/composables/useSetupMethodPreference'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCircleCheck from '~/icons/check-circle.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconShieldCheck from '~/icons/shield-check.svg?component'
 import { createDefaultApiKey, findUsablePlainApiKey, shareInFlightApiKeyLoad } from '~/services/apikeys'
 import { buildAiOnboardingPrompt } from '~/services/cliAiPrompt'
 import { useConsole } from '~/services/console'
@@ -22,6 +21,7 @@ import { useMainStore } from '~/stores/main'
 import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { hasFastFirstAppOnboardingTreatment } from '~/utils/onboardingABTests'
 import { onboardingPrimaryButtonClass, onboardingSecondaryButtonClass } from '~/utils/onboardingButtonClasses'
+import { isCurrentBrowserPhone, showsInitialNameStep } from '~/utils/onboardingProfile'
 import { allowOnboardingDashboardExploration, getAppGettingStartedPath, ONBOARDING_DASHBOARD_EXPLORED_EVENT } from '~/utils/onboardingRedirect'
 import { aiIntentEventProperties, readAiAgentProgress, readAiOnboardingGoal, withOnboardingSetupMode } from '~/utils/onboardingSetupMode'
 
@@ -68,7 +68,9 @@ let disposed = false
 // to their dashboard; first-time users only get a logout.
 const isAdditionalOrganization = computed(() => organizationStore.organizations.filter(org => !isPendingOrganizationInvite(org)).length > 1)
 const steps = computed(() => [
-  ...(isAdditionalOrganization.value ? [] : [{ id: 'name', label: t('unified-onboarding-step-about-you') }]),
+  ...(!isAdditionalOrganization.value && showsInitialNameStep(main.user?.onboarding, { isPhone: isCurrentBrowserPhone() })
+    ? [{ id: 'name', label: t('unified-onboarding-step-about-you') }]
+    : []),
   { id: 'mode', label: t('ai-onboarding-step-mode') },
   { id: 'plan', label: t('ai-onboarding-step-plan') },
   { id: 'agent', label: t('ai-onboarding-step-agent') },
@@ -385,7 +387,7 @@ onBeforeUnmount(() => {
                   {{ detectedApp.app_id }}
                 </p>
                 <p class="mt-2 flex items-center gap-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                  <IconLoader class="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <Spinner inline class="h-4 w-4" aria-hidden="true" />
                   {{ t('ai-onboarding-app-detected-desc') }}
                 </p>
               </div>
@@ -399,19 +401,24 @@ onBeforeUnmount(() => {
 
           <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95" data-test="onboarding-ai-prompt-card">
             <div class="space-y-5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="min-w-0 break-all text-sm font-semibold text-primary-500 dark:text-slate-300">
+                  {{ organization?.name }}
+                </p>
+                <button v-if="!detectedApp" type="button" class="d-btn min-h-11" :class="onboardingSecondaryButtonClass" :disabled="isLeaving" data-test="onboarding-ai-manual" @click="switchToManual">
+                  {{ t('ai-onboarding-switch-manual') }}
+                </button>
+              </div>
               <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div>
-                  <p class="text-sm font-semibold text-primary-500 dark:text-slate-300">
-                    {{ organization?.name }}
-                  </p>
-                  <h2 class="mt-2 text-2xl font-semibold text-slate-950 dark:text-white">
+                  <h2 class="text-2xl font-semibold text-slate-950 dark:text-white">
                     {{ t('ai-onboarding-prompt-title') }}
                   </h2>
                   <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
                     {{ t('ai-onboarding-prompt-subtitle') }}
                   </p>
                 </div>
-                <div class="flex shrink-0 -space-x-2" aria-hidden="true">
+                <div class="hidden shrink-0 -space-x-2 sm:flex" aria-hidden="true">
                   <img v-for="icon in assistantIcons" :key="icon" :src="icon" alt="" class="h-8 w-8 rounded-full border-2 border-white bg-white p-1 dark:border-slate-900">
                 </div>
               </div>
@@ -419,7 +426,7 @@ onBeforeUnmount(() => {
               <div v-if="loadFailed" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
                 {{ t('app-onboarding-toast-apikey-error') }}
                 <button type="button" class="ml-2 inline-flex items-center gap-1 font-semibold underline disabled:opacity-50" :disabled="isRetryingKey" data-test="onboarding-ai-retry-key" @click="loadApiKey">
-                  <IconLoader v-if="isRetryingKey" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Spinner v-if="isRetryingKey" inline class="h-3.5 w-3.5" aria-hidden="true" />
                   {{ t('retry') }}
                 </button>
               </div>
@@ -524,7 +531,7 @@ onBeforeUnmount(() => {
               </li>
             </ol>
             <div v-if="!detectedApp" class="mt-5 flex items-center gap-2 rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600 dark:bg-slate-950/60 dark:text-slate-300" role="status" data-test="onboarding-ai-waiting">
-              <IconLoader class="h-4 w-4 animate-spin text-primary-500" aria-hidden="true" />
+              <Spinner inline class="h-4 w-4 text-primary-500" aria-hidden="true" />
               {{ waitingMessage }}
             </div>
             <div v-if="stalledConnection && !detectedApp && !agentProgress.agentConnected" class="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/10 dark:text-amber-200" data-test="onboarding-ai-stalled-help">
@@ -537,10 +544,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <button type="button" class="d-btn min-h-11" :class="onboardingSecondaryButtonClass" :disabled="isLeaving" data-test="onboarding-ai-manual" @click="switchToManual">
-              {{ t('ai-onboarding-switch-manual') }}
-            </button>
+          <div class="flex justify-end">
             <button type="button" class="d-btn d-btn-ghost min-h-11 text-slate-600 dark:text-slate-300" data-test="onboarding-ai-explore" @click="exploreDashboard">
               {{ t('ai-onboarding-explore-dashboard') }}
             </button>

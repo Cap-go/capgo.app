@@ -15,13 +15,12 @@ bun run deploy:cloudflare:notifications:queues
 To create only one environment:
 
 ```bash
-bun scripts/ensure-native-notification-queues.ts alpha
 bun scripts/ensure-native-notification-queues.ts preprod
 bun scripts/ensure-native-notification-queues.ts prod
 ```
 
 The script creates the primary queue and dead-letter queue names referenced by
-`cloudflare_workers/api/wrangler.jsonc`.
+`cloudflare_workers/api/cloudflare.config.ts`.
 
 ## Platform secrets
 

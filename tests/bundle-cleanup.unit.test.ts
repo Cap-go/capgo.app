@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { planBundleCleanup } from '../supabase/functions/_backend/public/bundle/cleanup.ts'
 import { lockBundleLifecycles, retryOnDeadlock, softDeleteLockedBundles } from '../supabase/functions/_backend/utils/bundle_soft_delete.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // Newest first, the order the endpoint selects them in.
 const versions = [
@@ -80,14 +81,14 @@ describe('retryOnDeadlock', () => {
 })
 
 describe('bundle soft-delete helpers', () => {
-  function fakeTx(rows: unknown[] = []) {
-    const queries: { text: string, params?: unknown[] }[] = []
-    const tx = {
-      query: async (text: string, params?: unknown[]) => {
-        queries.push({ text, params })
-        return { rows: text.includes('UPDATE') ? rows : [] } as any
-      },
-    }
+  function fakeTx(rows: Record<string, unknown>[] = []) {
+    const queries: { text: string, params?: readonly unknown[] }[] = []
+    const tx = mockPgClient(async (text: string, params?: readonly unknown[]) => {
+      queries.push({ text, params })
+      if (text.includes('set_config'))
+        return { rows: [{ set_config: '' }] }
+      return { rows: text.includes('UPDATE') ? rows : [] }
+    }) as any
     return { tx, queries }
   }
 
@@ -97,7 +98,7 @@ describe('bundle soft-delete helpers', () => {
     expect(queries).toHaveLength(1)
     expect(queries[0].text).toContain('lock_channel_bundle_lifecycle(id, NULL)')
     expect(queries[0].text).toContain('ORDER BY id')
-    expect(queries[0].params).toEqual([[9, 3]])
+    expect(queries[0].params).toEqual(['{"9","3"}'])
   })
 
   it('attributes the write to the caller key, then deletes and returns numeric ids', async () => {
@@ -106,7 +107,7 @@ describe('bundle soft-delete helpers', () => {
     expect(queries[0].text).toContain('set_config')
     expect(queries[0].params).toEqual([JSON.stringify({ capgkey: 'caller-key' })])
     expect(queries[1].text).toContain('UPDATE public.app_versions')
-    expect(queries[1].params).toEqual(['com.test.app', [3, 9], false])
+    expect(queries[1].params).toEqual(['com.test.app', '{"3","9"}', false])
   })
 })
 

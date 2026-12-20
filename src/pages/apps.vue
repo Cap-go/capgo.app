@@ -11,6 +11,7 @@ import { createSignedImageUrl, resolveImagePath } from '~/services/storage'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const route = useRoute('/apps')
 const router = useRouter()
@@ -216,7 +217,7 @@ displayStore.defaultBack = '/apps'
     </div>
     <div v-else>
       <div class="relative h-full pb-4 overflow-hidden">
-        <div class="w-full h-full px-0 pt-6 mx-auto mb-8 overflow-y-auto sm:px-6 md:pt-8 lg:px-8 max-w-9xl max-h-fit">
+        <div class="w-full h-full px-0 pt-2 mx-auto mb-8 overflow-y-auto sm:px-6 lg:px-8 max-w-9xl max-h-fit">
           <SectionIntro v-if="!isLoading && (totalApps > 0 || searchQuery)" section="apps" />
           <!-- No apps yet: this card is the page. One heading, one sentence, one action. -->
           <div
@@ -231,13 +232,21 @@ displayStore.defaultBack = '/apps'
               {{ t('apps-empty-description') }}
             </p>
             <div class="flex flex-col gap-4 mt-6 sm:flex-row sm:items-center">
+              <a
+                v-if="canCreateApp"
+                :href="resolveRouterHref(router, '/app/new')"
+                class="d-btn d-btn-primary"
+                @click="handleNavigationClick($event, () => router.push('/app/new'))"
+              >
+                {{ t('start-onboarding') }}
+              </a>
               <button
+                v-else
                 type="button"
-                :aria-describedby="!canCreateApp ? 'cannot-add-app-no-permission' : undefined"
-                :aria-disabled="!canCreateApp"
-                :title="!canCreateApp ? t('cannot-add-app-no-permission') : undefined"
+                aria-describedby="cannot-add-app-no-permission"
+                aria-disabled="true"
+                :title="t('cannot-add-app-no-permission')"
                 class="d-btn d-btn-primary aria-disabled:cursor-not-allowed aria-disabled:border-slate-200 aria-disabled:bg-slate-200 aria-disabled:text-slate-500 dark:aria-disabled:border-transparent dark:aria-disabled:bg-white/10 dark:aria-disabled:text-slate-400"
-                @click="canCreateApp && router.push('/app/new')"
               >
                 {{ t('start-onboarding') }}
               </button>

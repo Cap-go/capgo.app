@@ -1,9 +1,10 @@
 import type { RealtimeChannel } from '~/services/consoleClient'
 import { useEventBus } from '@vueuse/core'
-import { onUnmounted, ref, watch } from 'vue'
+import { markRaw, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import IconTerminal from '~/icons/terminal.svg?component'
 import { shouldShowCLIActivity } from '~/services/cliActivity'
 import { useConsole } from '~/services/console'
 import { isUploadReplicationEvent, showUploadReplicationToast } from '~/services/updateReplicationToast'
@@ -100,8 +101,7 @@ export function useRealtimeCLIFeed() {
       return
 
     const route = getRouteForEvent(payload)
-    const icon = payload.icon ?? '📡'
-    const title = `${icon} ${payload.event}`
+    const title = payload.event
     const description = payload.description
       ?? (payload.app_id ? `App: ${payload.app_id}` : undefined)
     const actionLabel = t('view')
@@ -122,6 +122,7 @@ export function useRealtimeCLIFeed() {
 
     if (route) {
       toast(title, {
+        icon: markRaw(IconTerminal),
         description,
         duration: 15000,
         action: {
@@ -132,6 +133,7 @@ export function useRealtimeCLIFeed() {
     }
     else {
       toast(title, {
+        icon: markRaw(IconTerminal),
         description,
         duration: 10000,
       })

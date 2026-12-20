@@ -5,6 +5,7 @@ import { BRES, quickError, simpleError } from '../../utils/hono.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { isValidAppId } from '../../utils/utils.ts'
+import { deleteChannelDeviceOverride } from '../app_queries.generated.ts'
 
 export interface DeviceLink {
   app_id: string
@@ -35,10 +36,12 @@ export async function deleteOverride(c: Context, body: DeviceLink, apikey: Datab
   const principal = apikeyPrincipal(c, apikey.key)
   const candidateDeviceIds = [...new Set([normalizedDeviceId, trimmedDeviceId, body.device_id])]
   try {
-    await withRlsContext(c, principal, client => client.query(
-      `DELETE FROM public.channel_devices WHERE app_id = $1 AND (device_id = ANY($2::text[]) OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3)`,
-      [body.app_id, candidateDeviceIds, normalizedDeviceId],
-    ))
+    await withRlsContext(c, principal, client =>
+      deleteChannelDeviceOverride.run(client, {
+        appId: body.app_id,
+        candidateDeviceIds,
+        normalizedDeviceId,
+      }))
   }
   catch {
     throw simpleError('invalid_app_id', 'You can\'t access this app', { app_id: body.app_id })

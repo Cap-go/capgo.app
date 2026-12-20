@@ -1,9 +1,11 @@
+import type { KeyObject } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import {
   constants,
   createCipheriv,
   createDecipheriv,
   createHash,
+  createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
   privateEncrypt,
@@ -12,12 +14,19 @@ import {
   timingSafeEqual,
 } from 'node:crypto'
 
+export type PrivateKeyInput = string | KeyObject
+
+/** Parse a PEM private key once so callers can reuse the KeyObject across many RSA operations. */
+export function toPrivateKeyObject(key: PrivateKeyInput): KeyObject {
+  return typeof key === 'string' ? createPrivateKey(key) : key
+}
+
 const algorithm = 'aes-128-cbc'
 const formatB64 = 'base64'
 const formatHex = 'hex'
 const padding = constants.RSA_PKCS1_PADDING
 
-export function generateSessionKey(key: string): { sessionKey: Buffer, ivSessionKey: string } {
+export function generateSessionKey(key: PrivateKeyInput): { sessionKey: Buffer, ivSessionKey: string } {
   const initVector = randomBytes(16)
   const sessionKey = randomBytes(16)
   const ivB64 = initVector.toString(formatB64)
@@ -71,7 +80,7 @@ export function decryptSource(source: Buffer, ivSessionKey: string, key: string)
  * Encrypt a checksum with V2 RSA (legacy: treats the digest argument as base64 bytes, not hex).
  * Prefer encryptChecksumV3 for current plugin versions.
  */
-export function encryptChecksum(checksum: string, key: string): string {
+export function encryptChecksum(checksum: string, key: PrivateKeyInput): string {
   const checksumEncrypted = privateEncrypt(
     {
       key,
@@ -84,7 +93,7 @@ export function encryptChecksum(checksum: string, key: string): string {
 }
 
 /** Encrypt a SHA-256 hex digest with V3 RSA; ciphertext is hex-encoded. */
-export function encryptChecksumV3(checksum: string, key: string): string {
+export function encryptChecksumV3(checksum: string, key: PrivateKeyInput): string {
   const checksumEncrypted = privateEncrypt(
     {
       key,
@@ -120,7 +129,7 @@ function sha256HexToBytes(digest: string, label: string): Buffer {
  * so tampered ciphertext is rejected without ever reaching the CBC padding check.
  * The output has the same shape as V3: hex RSA ciphertext.
  */
-export function encryptChecksumV4(plainSha256Hex: string, ciphertextSha256Hex: string, key: string): string {
+export function encryptChecksumV4(plainSha256Hex: string, ciphertextSha256Hex: string, key: PrivateKeyInput): string {
   const payload = Buffer.concat([
     sha256HexToBytes(plainSha256Hex, 'Plaintext checksum'),
     sha256HexToBytes(ciphertextSha256Hex, 'Ciphertext checksum'),

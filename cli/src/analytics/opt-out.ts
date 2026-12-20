@@ -5,12 +5,17 @@ const analyticsOptOutCommands = new Set(['init', 'build init', 'build onboarding
 // for optional analytics or background onboarding checks.
 const offlineCommands = new Set(['bundle zip', 'build zip'])
 
-export function isOfflineCommand(commandPath: string): boolean {
-  return offlineCommands.has(commandPath)
+export function isOfflineCommand(commandPath: string, options: Record<string, unknown> = {}): boolean {
+  if (offlineCommands.has(commandPath))
+    return true
+  // Migration dry-run previews inspect projects statically and never call Capgo.
+  if (commandPath === 'migrate appflow' && (!options.apply || Boolean(options.dryRun)))
+    return true
+  return false
 }
 
 export function applyCommandAnalyticsOptOut(commandPath: string, options: Record<string, unknown>, targetEnv = process.env) {
-  if (isOfflineCommand(commandPath)) {
+  if (isOfflineCommand(commandPath, options)) {
     targetEnv.CAPGO_DISABLE_TELEMETRY = 'true'
     return true
   }

@@ -27,6 +27,7 @@ const IGNORED_FILES = new Set([
 // The release bot only changes the top-level "version" field in these manifests.
 const VERSIONED_MANIFESTS = new Set([
   'package.json',
+  'server.json',
   'cli/package.json',
   'packages/capacitor-notifications/package.json',
 ])

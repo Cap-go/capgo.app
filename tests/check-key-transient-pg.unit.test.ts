@@ -1,6 +1,7 @@
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   capturePosthogExceptionMock,
@@ -67,11 +68,11 @@ const sampleApiKeyRow = {
   created_at: '2026-01-01T00:00:00.000Z',
   user_id: '00000000-0000-0000-0000-000000000001',
   key: null,
-  key_hash: 'hashed-value',
-  rbac_id: '00000000-0000-0000-0000-000000000002',
   updated_at: '2026-01-01T00:00:00.000Z',
   name: 'test-key',
+  key_hash: 'hashed-value',
   expires_at: null,
+  rbac_id: '00000000-0000-0000-0000-000000000002',
 }
 
 function createContext() {
@@ -94,14 +95,10 @@ describe('checkKey and checkKeyById transient Postgres resilience', () => {
 
   it('retries checkKey once on a fresh pg client after a dead Hyperdrive connection', async () => {
     const deadConnectionError = new Error('Client has encountered a connection error and is not queryable')
-    const deadClient = {
-      query: vi.fn(async () => {
-        throw deadConnectionError
-      }),
-    }
-    const freshClient = {
-      query: vi.fn(async () => ({ rows: [{ row: sampleApiKeyRow }] })),
-    }
+    const deadClient = mockPgClient(vi.fn(async () => {
+      throw deadConnectionError
+    }))
+    const freshClient = mockPgClient(vi.fn(async () => ({ rows: [{ ...sampleApiKeyRow, id: BigInt(sampleApiKeyRow.id) }] })))
     getPgClientMock
       .mockResolvedValueOnce(deadClient)
       .mockResolvedValueOnce(freshClient)
@@ -118,9 +115,7 @@ describe('checkKey and checkKeyById transient Postgres resilience', () => {
   })
 
   it('retries checkKey when getPgClient throws a transient connect timeout', async () => {
-    const freshClient = {
-      query: vi.fn(async () => ({ rows: [{ row: sampleApiKeyRow }] })),
-    }
+    const freshClient = mockPgClient(vi.fn(async () => ({ rows: [{ ...sampleApiKeyRow, id: BigInt(sampleApiKeyRow.id) }] })))
     getPgClientMock
       .mockRejectedValueOnce(new Error('timeout exceeded when trying to connect'))
       .mockResolvedValueOnce(freshClient)
@@ -134,11 +129,9 @@ describe('checkKey and checkKeyById transient Postgres resilience', () => {
 
   it('returns quiet retryable 503 on POST /mcp without firing 5xx alerts or recording failed auth', async () => {
     const transientError = new Error('Timed out while waiting for an open slot in the pool.')
-    const failingClient = {
-      query: vi.fn(async () => {
-        throw transientError
-      }),
-    }
+    const failingClient = mockPgClient(vi.fn(async () => {
+      throw transientError
+    }))
     getPgClientMock.mockResolvedValue(failingClient)
 
     const response = await createMcpTestApp().fetch(new Request('https://api.capgo.app/mcp', {
@@ -168,11 +161,9 @@ describe('checkKey and checkKeyById transient Postgres resilience', () => {
 
   it('returns 401 and records failed auth on POST /mcp for non-transient SQL errors', async () => {
     const badInputError = Object.assign(new Error('invalid byte sequence for encoding "UTF8": 0x00'), { code: '22021' })
-    const client = {
-      query: vi.fn(async () => {
-        throw badInputError
-      }),
-    }
+    const client = mockPgClient(vi.fn(async () => {
+      throw badInputError
+    }))
     getPgClientMock.mockResolvedValue(client)
 
     const response = await createMcpTestApp().fetch(new Request('https://api.capgo.app/mcp', {
@@ -192,14 +183,10 @@ describe('checkKey and checkKeyById transient Postgres resilience', () => {
 
   it('retries checkKeyById once on transient PG errors and throws quiet 503 if retries are exhausted', async () => {
     const transientError = new Error('Connection terminated unexpectedly')
-    const firstClient = {
-      query: vi.fn(async () => {
-        throw transientError
-      }),
-    }
-    const freshClient = {
-      query: vi.fn(async () => ({ rows: [{ row: sampleApiKeyRow }] })),
-    }
+    const firstClient = mockPgClient(vi.fn(async () => {
+      throw transientError
+    }))
+    const freshClient = mockPgClient(vi.fn(async () => ({ rows: [{ ...sampleApiKeyRow, id: BigInt(sampleApiKeyRow.id) }] })))
     getPgClientMock
       .mockResolvedValueOnce(firstClient)
       .mockResolvedValueOnce(freshClient)

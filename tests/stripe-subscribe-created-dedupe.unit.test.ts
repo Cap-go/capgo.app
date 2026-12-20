@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
   notifToOrgMembersMock,
@@ -25,15 +26,18 @@ vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: syncBillingBentoTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getDrizzleClient: vi.fn(() => ({})),
-  getPgClient: vi.fn(async () => ({ query: pgClientQuery })),
-  closeClient: vi.fn(),
-  checkoutPgClient: vi.fn(async () => ({ query: pgClientQuery })),
-  beginWriteTransaction: vi.fn(async () => {}),
-  releasePgClient: vi.fn(),
-  withAdminPg: vi.fn(async (_c: unknown, fn: (pg: { query: typeof pgClientQuery }) => unknown) => fn({ query: pgClientQuery })),
-}))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => {
+  const makeClient = () => mockPgClient((sql, params) => pgClientQuery(sql, params ? [...params] : []))
+  return {
+    getPgExecutor: vi.fn(() => ({})),
+    getPgClient: vi.fn(async () => makeClient()),
+    closeClient: vi.fn(),
+    checkoutPgClient: vi.fn(async () => makeClient()),
+    beginWriteTransaction: vi.fn(async () => {}),
+    releasePgClient: vi.fn(),
+    withAdminPg: vi.fn(async (_c: unknown, fn: (pg: unknown) => unknown) => fn(makeClient())),
+  }
+})
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: async (_c: unknown, promise: Promise<unknown>) => promise,
@@ -138,22 +142,22 @@ function setupPgMockForCreatedOrUpdated(options?: { processedStripeEventInserts?
   let processedEventClaimed = false
   pgClientQuery.mockImplementation(async (sql: string) => {
     const normalized = sql.replace(/\s+/g, ' ').trim()
-    if (sql.includes('pg_catalog.to_json'))
-      return { rows: [{ row: SOLO_PLAN }] }
+    if (normalized.includes('FROM public.plans'))
+      return { rows: sql.includes('pg_catalog.to_json') ? [{ row: SOLO_PLAN }] : [SOLO_PLAN] }
     if (normalized.includes('SELECT last_stripe_event_at'))
       return { rows: [{ last_stripe_event_at: null, past_due_at: null, status: 'updated', paid_at: null }], rowCount: 1 }
     if (normalized.includes('INSERT INTO public.processed_stripe_events')) {
       if (options?.processedStripeEventInserts === 0 || processedEventClaimed)
-        return { rowCount: 0 }
+        return { rows: [], rowCount: 0 }
       processedEventClaimed = true
-      return { rowCount: 1 }
+      return { rows: [{ ok: 1 }], rowCount: 1 }
     }
     if (normalized.includes('UPDATE public.stripe_info'))
-      return { rowCount: 1 }
+      return { rows: [], rowCount: 1 }
     if (normalized.includes('DELETE FROM public.processed_stripe_events'))
-      return { rowCount: 1 }
+      return { rows: [], rowCount: 1 }
     if (normalized === 'ROLLBACK' || normalized === 'COMMIT' || normalized === 'BEGIN')
-      return { rowCount: 0 }
+      return { rows: [], rowCount: 0 }
     return { rows: [], rowCount: 0 }
   })
 }
@@ -276,20 +280,20 @@ describe('subscription subscribe_created Bento dedupe', () => {
     let releaseLedger = false
     pgClientQuery.mockImplementation(async (sql: string) => {
       const normalized = sql.replace(/\s+/g, ' ').trim()
-      if (sql.includes('pg_catalog.to_json'))
-        return { rows: [{ row: SOLO_PLAN }] }
+      if (normalized.includes('FROM public.plans'))
+        return { rows: sql.includes('pg_catalog.to_json') ? [{ row: SOLO_PLAN }] : [SOLO_PLAN] }
       if (normalized.includes('SELECT last_stripe_event_at'))
         return { rows: [{ last_stripe_event_at: null, past_due_at: null, status: 'updated', paid_at: null }], rowCount: 1 }
       if (normalized.includes('INSERT INTO public.processed_stripe_events'))
-        return { rowCount: 1 }
+        return { rows: [{ ok: 1 }], rowCount: 1 }
       if (normalized.includes('DELETE FROM public.processed_stripe_events')) {
         releaseLedger = true
-        return { rowCount: 1 }
+        return { rows: [], rowCount: 1 }
       }
       if (normalized.includes('UPDATE public.stripe_info'))
-        return { rowCount: 1 }
+        return { rows: [], rowCount: 1 }
       if (normalized === 'ROLLBACK' || normalized === 'COMMIT' || normalized === 'BEGIN')
-        return { rowCount: 0 }
+        return { rows: [], rowCount: 0 }
       return { rows: [], rowCount: 0 }
     })
 
@@ -334,22 +338,20 @@ describe('subscription subscribe_created Bento dedupe', () => {
     let ledgerClaimed = false
     pgClientQuery.mockImplementation(async (sql: string) => {
       const normalized = sql.replace(/\s+/g, ' ').trim()
-      if (sql.includes('pg_catalog.to_json'))
-        return { rows: [{ row: SOLO_PLAN }] }
-      if (normalized.includes('name = ANY'))
-        return { rows: [SOLO_PLAN].map(row => ({ row })) }
+      if (normalized.includes('FROM public.plans'))
+        return { rows: sql.includes('pg_catalog.to_json') ? [{ row: SOLO_PLAN }] : [SOLO_PLAN] }
       if (normalized.includes('SELECT last_stripe_event_at'))
         return { rows: [{ last_stripe_event_at: null, past_due_at: null, status: 'updated', paid_at: null }], rowCount: 1 }
       if (normalized.includes('INSERT INTO public.processed_stripe_events')) {
         if (ledgerClaimed)
-          return { rowCount: 0 }
+          return { rows: [], rowCount: 0 }
         ledgerClaimed = true
-        return { rowCount: 1 }
+        return { rows: [{ ok: 1 }], rowCount: 1 }
       }
       if (normalized.includes('UPDATE public.stripe_info'))
-        return { rowCount: 1 }
+        return { rows: [], rowCount: 1 }
       if (normalized === 'ROLLBACK' || normalized === 'COMMIT' || normalized === 'BEGIN')
-        return { rowCount: 0 }
+        return { rows: [], rowCount: 0 }
       return { rows: [], rowCount: 0 }
     })
 

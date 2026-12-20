@@ -47,6 +47,7 @@ you have to assume that some handler leaves one behind.
 | `ConsoleEvents`                             | api (`cloudflare_workers/api/console_events.ts`)             | one per org                                  | Hibernatable WebSockets. The alarm only exists while sockets do, and every socket expires after 5 minutes |
 | `UploadHandler` / `AttachmentUploadHandler` | files (`supabase/functions/_backend/files/uploadHandler.ts`) | one per upload                               | One cleanup alarm per upload (1 day), which does not re-arm                                               |
 | `GoTrue`                                    | gotrue (`cloudflare_workers/gotrue/index.ts`)                | exactly one (`gotrue`)                       | Kept warm on purpose (`sleepAfter = '24h'`). It is a single container, not a fan-out                      |
+| `PluginStateRegion`                         | plugin (`cloudflare_workers/plugin/plugin_state_region_do.ts`) | 16 shards per non-EU regional prod plugin worker (`me`, `hk`, `jp`, `as`, `na`, `af`, `oc`, `sa`) plus `preprod` and `local` (`ps-region:<region>:<0..15>`); omitted on `prod_eu` (deploys via Workers Versions next to WEUR R2/KV) and `selfhost` | Pure synchronous SQLite + bounded in-memory LRU (256 entries / 8 MiB), 24h entry TTL, bounded indexed maintenance (up to 64 expired/excess rows pruned per write, max 4096 rows per shard), single-pointer-verified reads before KV, and `app_id`-scoped invalidation via `/plugin_state/prewarm` and `/plugin_state/region_sync`. Zero timers, alarms, sockets, `waitUntil`, or Hyperdrive clients |
 
 The queue DOs are the dangerous ones, because the number of objects grows with
 traffic. Busy queues (`on_channel_update`, `webhook_dispatcher`) see around 1,000
@@ -61,7 +62,11 @@ inside its `QueueConsumer`.
    work to its `waitUntil`. `pg.ts` registers every Hyperdrive client with
    `onEnd`. `settle()` waits for the background work, including work started
    while it waits, and then closes the clients. `QueueMessage` caps this wait at
-   30 s, the same limit Cloudflare puts on `waitUntil`.
+   30 s, the same limit Cloudflare puts on `waitUntil`. Closing a client only
+   frees the socket because `pg_driver.ts` uses its own workerd transport
+   (`pg_cf_transport.ts`), which calls `Socket.close()`. drizzle's own workerd
+   transport never does: with it every `QueueConsumer` run stayed billed about
+   15 minutes (December 2026). Keep that transport when you change the driver.
 2. **Reset after every message.** `settle()` cannot clear timers that trigger
    code left behind. So once its result is read, the caller resets the
    `QueueMessage` with `ctx.abort()`. That drops every timer and socket, like the
@@ -94,8 +99,7 @@ You MUST NOT:
   binding removed), and there must be only one such object.
 - Add a timer, `AbortSignal.timeout`, socket or unawaited promise to the
   `QueueConsumer` path (it is never reset), unless you clear or close it before
-  the call returns. `QueueDispatcher` already uses `AbortSignal.timeout`; that is
-  harmless only because its single object is awake every second anyway.
+  the call returns.
 - Add a caller-side timeout or `AbortSignal` to `QueueDispatcher.runQueueDo()`
   calling `QueueConsumer`. Outbox `timeout_ms` (8 s for most queues) is for the
   HTTP `/sync` 202 handshake, whereas `QueueConsumer` awaits the full batch;
@@ -121,6 +125,11 @@ clear in a `finally` block over `AbortSignal.timeout`. `withTimeout` in
       the reset?
 - [ ] Do the tests prove the cleanup? (`tests/queue-do*.test.ts`,
       `tests/do-request-scope*.test.ts`)
+- [ ] Does `tests/do-leak-workerd.unit.test.ts` still pass? It runs the queue
+      DOs in real workerd and fails if one still holds a socket, timer,
+      `AbortSignal.timeout`, subrequest or alarm after its call returns
+      (QueueMessage is checked without its reset). New code paths in a queue DO
+      get a case there.
 
 ## How to check a change after deploy
 
@@ -183,12 +192,44 @@ leftover timer or open connection.
 
 ## Emergency stop
 
-- **A queue on the Queue DO:** delete its row in `public.queue_do_targets`. The
-  next dispatcher claim (about 1 s) sends that queue back to
-  `/triggers/queue_consumer/sync`. No deploy needed. Objects already running
-  finish their current run.
-- **Every queue at once:** delete all rows in `public.queue_do_targets`, or set
-  `QUEUE_DO_ROUTING` to anything but `on` in the API worker (needs a deploy).
-- **The `QueueDispatcher` loop:** remove the `QUEUE_DISPATCHER` binding and
-  deploy. The next alarm sees no binding and deletes itself. Queue wakeups then
-  stop entirely, so only do this if the dispatcher itself is the problem.
+pgmq queues have no other consumer than the Queue DOs: the per-queue switch
+(`public.queue_do_targets`) and `/triggers/queue_consumer/sync` were removed in
+`20261214152058_drop_queue_do_targets`. There is no rollback without a deploy.
+
+- **Stop every Queue DO (billing runaway):** remove the `QUEUE_DISPATCHER`
+  binding and deploy. The next alarm sees no binding and deletes itself.
+  Wakeups pile up in `public.http_dispatch_outbox` and messages wait in pgmq;
+  nothing is lost as long as the stop is shorter than the queues' read limits
+  allow. The `plugin_state_sync` and `updates_cache_purge` wakeups stop too.
+  Objects already running finish their current run.
+- **Back to the `/sync` consumer (requires production access):** First confirm
+  that the legacy handler can reach the current production database and that
+  the rollback Worker allows the direct Supabase origin. If either check fails,
+  keep the dispatcher stopped until a compatible Worker is available.
+  1. Recreate the empty table using the full migration from before the schema
+     squash (`git show 259855f269^:supabase/migrations/20261202145317_queue_do_targets.sql`).
+     Include the grants, row-level security and deny-all policy.
+  2. Manually redeploy the `triggers` Edge Function from the last release before
+     the `/sync` removal. Verify the restored `/functions/v1/triggers/queue_consumer/sync`
+     handler on `https://<project-ref>.supabase.co` and point `db_url` at that
+     direct origin. Check that pending and newly generated outbox URLs reach
+     the restored handler before resuming dispatch.
+  3. Roll back to a tested API Worker version that supports `/sync`. Verify
+     that the empty table sends queues to `/sync` and that pgmq drains.
+
+  Do not rely on a temporary passthrough at `sb.capgo.app`. Every stable
+  release reconciles the snippet even when its files have not changed. That
+  would send wakeups back to the API Worker while the Edge consumer is still
+  needed. Keep the direct origin until Worker-based processing is restored
+  and verified.
+
+  Rolling the worker back without step 1 stops every queue: the previous claim
+  SQL reads the dropped table and every claim fails. Then follow up in the repo
+  with a revert plus a forward migration that recreates the table.
+
+- **`PluginStateRegion` regional cache:** set worker secret
+  `PLUGIN_STATE_REGION_DO_ENABLED=off` (separate from the
+  `PLUGIN_STATE_REGION_DO` DO binding name to avoid Cloudflare Workers
+  binding-name collisions; local/test environments also honor
+  `PLUGIN_STATE_REGION_DO=off`). Reads fail open directly to R2/KV and
+  background DO sync stops without a deploy.

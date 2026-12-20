@@ -4,16 +4,15 @@ import type { ChecklistTaskListMode } from '~/utils/onboardingSetupMode'
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconCopy from '~icons/ion/copy-outline'
-import IconArrowRight from '~icons/lucide/arrow-right'
-import IconCheck from '~icons/lucide/check'
-import IconChevronDown from '~icons/lucide/chevron-down'
-import IconCircle from '~icons/lucide/circle'
-import IconFileText from '~icons/lucide/file-text'
-import IconInfo from '~icons/lucide/info'
-import IconLoader from '~icons/lucide/loader-2'
-import IconMinus from '~icons/lucide/minus'
 import { useAppOnboardingCliProgress } from '~/composables/useAppOnboardingCliProgress'
+import IconArrowRight from '~/icons/arrow-right.svg?component'
+import IconCheck from '~/icons/check.svg?component'
+import IconChevronDown from '~/icons/chevron-down.svg?component'
+import IconCircle from '~/icons/circle.svg?component'
+import IconCopy from '~/icons/copy.svg?component'
+import IconFileText from '~/icons/file-text.svg?component'
+import IconInfo from '~/icons/info.svg?component'
+import IconMinus from '~/icons/minus.svg?component'
 import { getAppOnboardingStepIds, hasSupportedOtaTodoList, isOpenOnboardingStepStatus } from '~/services/appOnboarding'
 import { isAppOnboardingChecklistStep } from '~/utils/appOnboardingChecklist'
 import { APP_ONBOARDING_STEP_GUIDES } from '~/utils/appOnboardingGuides'
@@ -329,7 +328,7 @@ function statusLabel(status: string | undefined) {
             <IconInfo v-if="refreshError" class="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
             <IconCheck v-else-if="selectedStep.status === 'done'" class="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
             <IconMinus v-else-if="selectedStep.status === 'skipped'" class="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-            <IconLoader v-else-if="isSelectedCurrent || selectedStep.id === 'add_channel'" class="mt-0.5 h-4 w-4 shrink-0 text-slate-400 motion-safe:animate-spin" aria-hidden="true" />
+            <Spinner v-else-if="isSelectedCurrent || selectedStep.id === 'add_channel'" inline class="mt-0.5 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
             <IconCircle v-else class="mt-0.5 h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" aria-hidden="true" />
             <span class="font-medium text-slate-800 dark:text-slate-200">{{ selectedStatusText }}</span>
           </output>
@@ -391,7 +390,7 @@ function statusLabel(status: string | undefined) {
           :disabled="hiding || leaving"
           @click="emit('hide')"
         >
-          <IconLoader v-if="hiding" class="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />
+          <Spinner v-if="hiding" inline class="h-4 w-4" aria-hidden="true" />
           {{ t('app-onboarding-dont-show-again') }}
         </button>
         <p class="sr-only">

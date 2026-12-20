@@ -2,20 +2,23 @@ import { Hono } from 'hono/tiny'
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
-const { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock } = vi.hoisted(() => {
+const { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock, cloudlogErrMock, sendDiscordAlert500Mock } = vi.hoisted(() => {
   const pgQueryMock = vi.fn()
   const closeClientMock = vi.fn()
   const getPgClientMock = vi.fn()
   const withRlsContextMock = vi.fn()
-  return { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock }
+  const cloudlogErrMock = vi.fn()
+  const sendDiscordAlert500Mock = vi.fn().mockResolvedValue(true)
+  return { pgQueryMock, closeClientMock, getPgClientMock, withRlsContextMock, cloudlogErrMock, sendDiscordAlert500Mock }
 })
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   beginWriteTransaction: vi.fn(),
   checkoutPgClient: vi.fn(),
   closeClient: closeClientMock,
-  getDrizzleClient: vi.fn(() => ({})),
+  getPgExecutor: vi.fn(() => ({})),
   getPgClient: getPgClientMock,
   releasePgClient: vi.fn(),
   withPgTransaction: vi.fn(),
@@ -29,8 +32,12 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
-  cloudlogErr: vi.fn(),
+  cloudlogErr: cloudlogErrMock,
   serializeError: (error: unknown) => (error instanceof Error ? { message: error.message, stack: error.stack } : { message: String(error) }),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+  sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
 const EE_WEBHOOK_SECRET = 'whsec_test_ee_webhook_secret_123'
@@ -59,9 +66,13 @@ describe('triggers/stripe_event and triggers/stripe_event_us HTTP middleware & e
     vi.stubEnv('STRIPE_WEBHOOK_SECRET', EE_WEBHOOK_SECRET)
     vi.stubEnv('STRIPE_SECRET_KEY_US', 'sk_test_us_dummy')
     vi.stubEnv('STRIPE_WEBHOOK_SECRET_US', US_WEBHOOK_SECRET)
-    getPgClientMock.mockResolvedValue({ query: pgQueryMock })
+    const wrappedPg = mockPgClient(async (sql, params) => {
+      const res = await pgQueryMock(sql, params ? [...params] : [])
+      return Array.isArray(res) ? { rows: res } : (res ?? { rows: [] })
+    })
+    getPgClientMock.mockResolvedValue(wrappedPg)
     withRlsContextMock.mockImplementation(async (_c: unknown, _principal: unknown, fn: (client: unknown) => Promise<unknown>) => {
-      return fn({ query: pgQueryMock })
+      return fn(wrappedPg)
     })
   })
 
@@ -95,8 +106,9 @@ describe('triggers/stripe_event and triggers/stripe_event_us HTTP middleware & e
     expect((await res.json() as { error: string }).error).toBe('webhook_error_no_signature')
   })
 
-  it('rejects tampered payloads, wrong-entity signatures, and expired timestamps', async () => {
-    const app = await makeWebhookApp('ee')
+  it('returns 400 without 500 alerts for tampered payloads, wrong-entity signatures, malformed headers, empty bodies, and expired timestamps', async () => {
+    const eeApp = await makeWebhookApp('ee')
+    const usApp = await makeWebhookApp('us')
     const payload = JSON.stringify({
       id: 'evt_refund_tamper',
       object: 'event',
@@ -104,32 +116,77 @@ describe('triggers/stripe_event and triggers/stripe_event_us HTTP middleware & e
       data: { object: { id: 'ch_1', object: 'charge', customer: 'cus_123' } },
     })
 
+    const assertInvalidSignature = async (res: Response) => {
+      expect(res.status).toBe(400)
+      const body = await res.json() as { error: string, message: string }
+      expect(body.error).toBe('webhook_error_invalid_signature')
+      expect(body.message).toBe('Webhook Error: invalid signature')
+    }
+
     // Wrong signature secret (US secret sent to EE endpoint)
     const wrongEntitySig = makeSignedHeader(payload, US_WEBHOOK_SECRET)
-    const wrongEntityRes = await app.fetch(new Request('http://localhost/', {
+    await assertInvalidSignature(await eeApp.fetch(new Request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'stripe-signature': wrongEntitySig },
       body: payload,
-    }))
-    expect(wrongEntityRes.status).toBeGreaterThanOrEqual(400)
+    })))
+
+    // Wrong signature secret (EE secret sent to US endpoint)
+    const eeSigOnUs = makeSignedHeader(payload, EE_WEBHOOK_SECRET)
+    await assertInvalidSignature(await usApp.fetch(new Request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': eeSigOnUs },
+      body: payload,
+    })))
 
     // Expired timestamp (outside Stripe's 300s replay window)
     const expiredSig = makeSignedHeader(payload, EE_WEBHOOK_SECRET, Math.floor(Date.now() / 1000) - 600)
-    const expiredRes = await app.fetch(new Request('http://localhost/', {
+    await assertInvalidSignature(await eeApp.fetch(new Request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'stripe-signature': expiredSig },
       body: payload,
-    }))
-    expect(expiredRes.status).toBeGreaterThanOrEqual(400)
+    })))
 
     // Tampered body after signing
     const validSig = makeSignedHeader(payload, EE_WEBHOOK_SECRET)
-    const tamperedRes = await app.fetch(new Request('http://localhost/', {
+    await assertInvalidSignature(await eeApp.fetch(new Request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'stripe-signature': validSig },
       body: payload.replace('cus_123', 'cus_999'),
+    })))
+
+    // Malformed stripe-signature header
+    await assertInvalidSignature(await eeApp.fetch(new Request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': 'not-a-valid-header' },
+      body: payload,
+    })))
+
+    // Empty body with stripe-signature header
+    await assertInvalidSignature(await eeApp.fetch(new Request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': validSig },
+      body: '',
+    })))
+
+    expect(sendDiscordAlert500Mock).not.toHaveBeenCalled()
+    expect(cloudlogErrMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps returning 500 for non-signature errors after signature verification passes', async () => {
+    const app = await makeWebhookApp('ee')
+    const invalidJsonPayload = 'not-json'
+    const res = await app.fetch(new Request('http://localhost/', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': makeSignedHeader(invalidJsonPayload, EE_WEBHOOK_SECRET),
+      },
+      body: invalidJsonPayload,
     }))
-    expect(tamperedRes.status).toBeGreaterThanOrEqual(400)
+
+    expect(res.status).toBe(500)
+    expect(sendDiscordAlert500Mock).toHaveBeenCalledTimes(1)
   })
 
   it('accepts validly signed charge.refunded on EE and US endpoints even without a customer', async () => {
@@ -191,15 +248,45 @@ describe('triggers/stripe_event and triggers/stripe_event_us HTTP middleware & e
     pgQueryMock
       .mockResolvedValueOnce([{
         id: 'org-us-1',
-        name: 'US Customer Org',
         management_email: 'billing@example.com',
         created_by: 'user-1',
+        name: 'US Customer Org',
         customer_id: 'cus_us_only_1',
+        signup_plugin: null,
       }])
       .mockResolvedValueOnce([{
+        created_at: '2025-01-01T00:00:00.000Z',
+        updated_at: '2025-01-01T00:00:00.000Z',
+        subscription_id: null,
         customer_id: 'cus_us_only_1',
-        billing_account: 'us',
         status: 'succeeded',
+        product_id: '',
+        trial_at: '2025-01-01T00:00:00.000Z',
+        price_id: null,
+        is_good_plan: null,
+        plan_usage: null,
+        subscription_anchor_start: '2025-01-01T00:00:00.000Z',
+        subscription_anchor_end: '2025-02-01T00:00:00.000Z',
+        canceled_at: null,
+        mau_exceeded: null,
+        storage_exceeded: null,
+        bandwidth_exceeded: null,
+        id: 1,
+        plan_calculated_at: null,
+        build_time_exceeded: null,
+        upgraded_at: null,
+        paid_at: null,
+        customer_country: null,
+        last_stripe_event_at: null,
+        past_due_at: null,
+        churn_reason: null,
+        is_above_plan: null,
+        extra_mau: 0,
+        billing_account: 'us',
+        billing_address: null,
+        billing_currency: null,
+        terminal_time_exceeded: null,
+        dunning_emails: [],
       }])
 
     const eeApp = await makeWebhookApp('ee')

@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAnchorPopover } from '~/composables/useAnchorPopover'
 import { formatBundleListChannels, mergeBundleListChannels } from '~/services/bundleLinkedChannels'
+import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   appId: string
@@ -32,11 +33,17 @@ const {
 const merged = computed(() => mergeBundleListChannels(props.channels))
 const label = computed(() => formatBundleListChannels(merged.value).label)
 
+function channelLocation(channelId: number) {
+  return `/app/${props.appId}/channel/${channelId}`
+}
+
 function onTriggerClick(event: MouseEvent) {
   event.stopPropagation()
   // Single channel: navigate directly (no need for a one-item menu).
   if (merged.value.length === 1) {
-    router.push(`/app/${props.appId}/channel/${merged.value[0].id}`)
+    handleNavigationClick(event, () => {
+      void router.push(channelLocation(merged.value[0].id))
+    })
     return
   }
   if (event.detail === 0) {
@@ -58,15 +65,26 @@ function onTriggerEnter() {
 
 function goToChannel(channelId: number) {
   closePanel()
-  router.push(`/app/${props.appId}/channel/${channelId}`)
+  router.push(channelLocation(channelId))
 }
 </script>
 
 <template>
+  <a
+    v-if="merged.length === 1"
+    :href="resolveRouterHref(router, channelLocation(merged[0].id))"
+    class="block w-full cursor-pointer rounded-md text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500"
+    :aria-label="label"
+    data-test="bundle-row-channels"
+    @click="onTriggerClick"
+  >
+    {{ label }}
+  </a>
   <button
+    v-else
     ref="triggerRef"
     type="button"
-    class="w-full cursor-pointer rounded-md text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500"
+    class="block w-full cursor-pointer rounded-md text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500"
     :aria-label="label"
     :aria-expanded="merged.length > 1 ? isOpen : undefined"
     :aria-controls="merged.length > 1 ? panelId : undefined"
@@ -97,14 +115,14 @@ function goToChannel(channelId: number) {
       </h3>
       <ul class="min-h-0 flex-1 space-y-0.5 overflow-auto">
         <li v-for="channel in merged" :key="channel.id">
-          <button
-            type="button"
+          <a
+            :href="resolveRouterHref(router, channelLocation(channel.id))"
             class="flex w-full cursor-pointer items-center rounded-md px-2 py-1.5 text-left text-sm font-medium text-azure-600 underline-offset-2 hover:bg-slate-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-azure-500 dark:text-azure-400 dark:hover:bg-slate-800"
             :data-test="`bundle-row-channel-${channel.id}`"
-            @click.stop="goToChannel(channel.id)"
+            @click.stop="handleNavigationClick($event, () => goToChannel(channel.id))"
           >
             {{ channel.name }}
-          </button>
+          </a>
         </li>
       </ul>
     </div>

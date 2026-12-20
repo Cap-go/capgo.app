@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import type { DateRangePreset, DateRangePresetGroupKey, RollingDateRangePreset } from '~/services/dateRange'
-import { VueDatePicker } from '@vuepic/vue-datepicker'
 import { onClickOutside, onKeyStroke, useMutationObserver } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import CalendarDaysIcon from '~icons/heroicons/calendar-days'
-import ChevronDownIcon from '~icons/heroicons/chevron-down'
 import { useAnchorPlacement } from '~/composables/useAnchorPopover'
+import { datePickerIcons } from '~/constants/datePickerIcons'
+import CalendarDaysIcon from '~/icons/calendar.svg?component'
+import ChevronDownIcon from '~/icons/chevron-down.svg?component'
 import { formatLocalDateTime } from '~/services/date'
 import {
   clampDateRange,
@@ -15,7 +15,7 @@ import {
   DEFAULT_DATE_RANGE_PRESET,
   getDateRangeForPreset,
 } from '~/services/dateRange'
-import '@vuepic/vue-datepicker/dist/main.css'
+import { VueDatePicker } from './lazyDatePicker'
 
 const props = withDefaults(defineProps<{
   modelValue?: [Date, Date] | null
@@ -161,6 +161,22 @@ function closePicker() {
   returnFocusTarget.value = null
   positionAnchor.value = null
   nextTick(() => target?.focus())
+}
+
+// The inline calendar focuses a time control on mount. Preserve the user’s
+// latest focus target even if they tabbed outside while the chunk loaded.
+let focusBeforeCalendar: HTMLElement | null = null
+function rememberPickerFocus() {
+  const active = document.activeElement
+  focusBeforeCalendar = active instanceof HTMLElement && active !== document.body ? active : null
+}
+
+async function onCalendarMounted() {
+  await nextTick()
+  updatePopoverPosition()
+  if (focusBeforeCalendar?.isConnected && popoverRef.value?.querySelector('.date-range-calendar')?.contains(document.activeElement))
+    focusBeforeCalendar.focus({ preventScroll: true })
+  focusBeforeCalendar = null
 }
 
 async function openPicker(invoker?: HTMLElement) {
@@ -386,8 +402,14 @@ function presetButtonClass(active: boolean, disabled: boolean) {
               :min-date="minDate"
               :max-date="effectiveMaxDate"
               :action-row="{ showSelect: false, showCancel: false, showNow: false, showPreview: false }"
+              @vue:before-mount="rememberPickerFocus"
+              @vue:mounted="onCalendarMounted"
               @update:model-value="onRangeUpdate"
-            />
+            >
+              <template v-for="(icon, slot) in datePickerIcons" #[slot] :key="slot">
+                <component :is="icon" class="size-4" />
+              </template>
+            </VueDatePicker>
           </div>
         </div>
 
@@ -694,14 +716,10 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   color: var(--drp-cal-muted) !important;
 }
 
-.date-range-calendar :deep(.dp__range_start .dp__cell_inner),
-.date-range-calendar :deep(.dp__range_end .dp__cell_inner),
-.date-range-calendar :deep(.dp__active_date .dp__cell_inner),
-.date-range-calendar :deep(.dp--range-border-start .dp--cell-inner),
-.date-range-calendar :deep(.dp--range-border-end .dp--cell-inner),
-.date-range-calendar :deep(.dp--active .dp--cell-inner) {
-  background: var(--color-azure-500) !important;
-  color: #fff !important;
+/* An endpoint can also be disabled or belong to an adjacent month. */
+.date-range-calendar :deep(.dp--cell-inner.dp--active) {
+  background: var(--color-azure-900);
+  color: var(--dp-primary-text-color) !important;
   font-weight: 600;
 }
 
@@ -803,8 +821,9 @@ function presetButtonClass(active: boolean, disabled: boolean) {
   border-radius: 0.375rem;
 }
 
-.date-range-calendar :deep(.dp--tp-inline-btn-bar) {
-  background-color: var(--drp-text-subtle) !important;
+.date-range-calendar :deep(.dp--inc-dec-button-inline) {
+  justify-content: center;
+  height: 1.25rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

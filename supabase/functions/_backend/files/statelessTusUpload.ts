@@ -6,7 +6,7 @@ import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { createManifestSizeReceipt, getManifestReceiptBucket, MANIFEST_SIZE_RECEIPT_HEADER, manifestSizeReceiptEvidenceFromR2 } from '../utils/manifest_size_receipt.ts'
 import { getEnv } from '../utils/utils.ts'
 import { parseChecksum, parseUploadMetadata } from './parse.ts'
-import { DEFAULT_RETRY_PARAMS, isR2ChecksumError, RetryBucket } from './retry.ts'
+import { DEFAULT_RETRY_PARAMS, isR2ChecksumError, isR2TransientError, RetryBucket } from './retry.ts'
 import {
   ALLOWED_HEADERS,
   ALLOWED_METHODS,
@@ -214,12 +214,44 @@ export function stripStatelessTusTokenFromUrl(url: URL): void {
   url.searchParams.delete(STATELESS_TUS_TOKEN_PARAM)
 }
 
-async function verifyDeclaredChecksum(c: Context, bytes: Uint8Array, expectedChecksum: Uint8Array): Promise<void> {
-  const actualSha256 = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
+async function verifyDeclaredChecksum(c: Context, bytes: Uint8Array, expectedChecksum: Uint8Array): Promise<ArrayBuffer> {
+  const actualSha256Buffer = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+  const actualSha256 = new Uint8Array(actualSha256Buffer)
   if (!bytesEqual(actualSha256, expectedChecksum)) {
     cloudlog({ requestId: c.get('requestId'), message: 'stateless TUS checksum mismatch' })
     throw new HTTPException(415)
   }
+  return actualSha256Buffer
+}
+
+async function tryReuseExistingDeltaObject(
+  c: Context,
+  headObject: (key: string) => Promise<R2Object | null>,
+  r2Key: string,
+  bytes: Uint8Array,
+  computedSha256: ArrayBuffer | undefined,
+  hitMessage: string,
+  errorMessage: string,
+): Promise<{ result: SinglePartPutResult | null, computedSha256: ArrayBuffer | undefined }> {
+  try {
+    const readStartedAt = Date.now()
+    const existing = await headObject(r2Key)
+    if (existing && existing.key === r2Key && existing.size === bytes.byteLength && existing.checksums?.sha256 != null) {
+      const sha256 = computedSha256 ?? await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+      if (await bytesMatchExistingR2Object(bytes, existing, sha256)) {
+        cloudlog({ requestId: c.get('requestId'), message: hitMessage, r2Key, size: existing.size })
+        return {
+          result: { object: existing, evidenceSource: 'r2_read', readStartedAt, deduplicated: true },
+          computedSha256: sha256,
+        }
+      }
+      return { result: null, computedSha256: sha256 }
+    }
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: errorMessage, r2Key, error })
+  }
+  return { result: null, computedSha256 }
 }
 
 /**
@@ -243,35 +275,34 @@ export async function putOrReuseSinglePart(
 ): Promise<SinglePartPutResult> {
   const isUnencryptedDelta = isUnencryptedContentAddressedDeltaKey(r2Key)
   let computedSha256: ArrayBuffer | undefined
+  let declaredChecksumVerified = false
   if (options.checkExistingDelta && isUnencryptedDelta) {
-    if (options.checksum != null)
-      await verifyDeclaredChecksum(c, bytes, options.checksum)
+    if (options.checksum != null) {
+      computedSha256 = await verifyDeclaredChecksum(c, bytes, options.checksum)
+      declaredChecksumVerified = true
+    }
 
-    try {
-      const readStartedAt = Date.now()
-      const existing = await retryBucket.head(r2Key)
-      if (existing && existing.key === r2Key && existing.size === bytes.byteLength && existing.checksums?.sha256 != null) {
-        computedSha256 = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
-        if (await bytesMatchExistingR2Object(bytes, existing, computedSha256)) {
-          cloudlog({ requestId: c.get('requestId'), message: 'stateless TUS skipped redundant R2 put for identical delta object', r2Key, size: existing.size })
-          return { object: existing, evidenceSource: 'r2_read', readStartedAt, deduplicated: true }
-        }
-      }
-    }
-    catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'stateless TUS dedup HEAD failed, proceeding with R2 put', r2Key, error })
-    }
+    const dedup = await tryReuseExistingDeltaObject(
+      c,
+      key => retryBucket.head(key),
+      r2Key,
+      bytes,
+      computedSha256,
+      'stateless TUS skipped redundant R2 put for identical delta object',
+      'stateless TUS dedup HEAD failed, proceeding with R2 put',
+    )
+    computedSha256 = dedup.computedSha256
+    if (dedup.result)
+      return dedup.result
   }
 
   try {
     const httpMetadata = buildFileHttpMetadata(options.contentType)
     // Persist R2 SHA-256 checksum metadata on unencrypted content-addressed delta puts so future
     // dedup HEAD checks can verify identity strictly with SHA-256.
-    const putChecksum = options.checksum ?? (
-      isUnencryptedDelta
-        ? (computedSha256 ?? await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
-        : undefined
-    )
+    if (options.checksum == null && isUnencryptedDelta && computedSha256 == null)
+      computedSha256 = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)
+    const putChecksum = options.checksum ?? computedSha256
     const customMetadata = options.tusSessionId
       ? { [STATELESS_TUS_SESSION_METADATA_KEY]: options.tusSessionId }
       : undefined
@@ -282,6 +313,36 @@ export async function putOrReuseSinglePart(
     if (isR2ChecksumError(error)) {
       cloudlogErr({ requestId: c.get('requestId'), message: `checksum failure: ${error}` })
       throw new HTTPException(415)
+    }
+    if (isR2TransientError(error)) {
+      // For unencrypted content-addressed delta objects, a concurrent upload or a prior retry
+      // whose response was lost may already have committed the exact same bytes to R2.
+      if (isUnencryptedDelta) {
+        if (options.checksum != null && !declaredChecksumVerified)
+          computedSha256 = await verifyDeclaredChecksum(c, bytes, options.checksum)
+
+        const singleHead = (key: string) => retryBucket.bucket ? retryBucket.bucket.head(key) : retryBucket.head(key)
+        const recovered = await tryReuseExistingDeltaObject(
+          c,
+          singleHead,
+          r2Key,
+          bytes,
+          computedSha256,
+          'stateless TUS recovered from transient R2 put error via verified existing delta object',
+          'stateless TUS post-put-error dedup HEAD failed',
+        )
+        if (recovered.result)
+          return recovered.result
+      }
+      cloudlogErr({ requestId: c.get('requestId'), message: 'stateless TUS R2 put temporarily unavailable', r2Key, error })
+      throw quickError(
+        503,
+        'upstream_unavailable',
+        'File storage temporarily unavailable. Retry the upload request.',
+        { retryAfterSeconds: 1 },
+        error,
+        { alert: false },
+      )
     }
     throw error
   }
@@ -795,7 +856,24 @@ export async function tryStatelessTusCompletedHead(
 
   const retryBucket = new RetryBucket(config.bucket, DEFAULT_RETRY_PARAMS)
   const readStartedAt = Date.now()
-  const existing = await retryBucket.head(r2Key)
+  let existing: R2Object | null
+  try {
+    existing = await retryBucket.head(r2Key)
+  }
+  catch (error) {
+    if (isR2TransientError(error)) {
+      cloudlogErr({ requestId: c.get('requestId'), message: 'stateless TUS completed HEAD R2 metadata unavailable', r2Key, error })
+      throw quickError(
+        503,
+        'upstream_unavailable',
+        'File storage temporarily unavailable. Retry the upload request.',
+        { retryAfterSeconds: 1 },
+        error,
+        { alert: false },
+      )
+    }
+    throw error
+  }
   if (!existing || existing.key !== r2Key || existing.size !== payload.l)
     return null
 

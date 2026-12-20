@@ -1,4 +1,4 @@
-import { Pool } from 'pg'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { POSTGRES_URL } from './test-utils.ts'
 

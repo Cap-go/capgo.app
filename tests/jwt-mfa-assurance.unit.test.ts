@@ -1,6 +1,7 @@
 import type { AuthInfo } from '../supabase/functions/_backend/utils/hono.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const USER_ID = '00000000-0000-4000-8000-000000000101'
 const SESSION_ID = '11111111-2222-3333-4444-555555555555'
@@ -43,7 +44,7 @@ function mockPgResponses(hasVerifiedMfa: boolean, isImpersonating?: boolean) {
   if (isImpersonating !== undefined) {
     queryMock.mockResolvedValueOnce({ rows: [{ is_active: isImpersonating }] })
   }
-  getPgClientMock.mockReturnValue({ query: queryMock })
+  getPgClientMock.mockReturnValue(mockPgClient(queryMock))
 }
 
 describe('getJwtAal', () => {

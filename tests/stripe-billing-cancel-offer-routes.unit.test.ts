@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 // Cancel flow routes of private/stripe_billing: what they forward to the save offer
 // helpers and to Stripe, and what they return. Auth and Stripe are mocked.
@@ -14,8 +15,13 @@ vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
   },
 }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
-  authPrincipal: vi.fn(), queryJsonOne: mocks.org,
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run({}),
+  authPrincipal: vi.fn(),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
+    mockPgClient(async () => {
+      const row = await mocks.org()
+      return { rows: row ? [row] : [] }
+    }),
+  ),
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
 vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', async importOriginal => ({
@@ -33,11 +39,12 @@ vi.mock('../supabase/functions/_backend/utils/cancel_save_offer.ts', async impor
 }))
 const { app } = await import('../supabase/functions/_backend/private/stripe_billing')
 
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
 const OFFER_ID = '00000000-0000-4000-8000-000000000002'
 const ctx = { customerId: 'cus_resolved', billingAccount: 'us' }
 
 function request(path: string, body: Record<string, unknown>) {
-  return app.request(`/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ orgId: 'org_example', ...body }) })
+  return app.request(`/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ orgId: ORG_ID, ...body }) })
 }
 
 beforeEach(() => {

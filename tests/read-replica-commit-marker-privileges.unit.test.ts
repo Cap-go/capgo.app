@@ -1,15 +1,11 @@
-import { createPgliteEngine, Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 import { describe, expect, it } from 'vitest'
+import { createMigratedPgliteDatabase } from './pglite-migrated-snapshot.ts'
 
 describe('read_replica_commit_marker privileges', () => {
   it('denies anon and authenticated select, insert, update, delete, truncate, and function execute', async () => {
-    const project = await loadSupabaseProject(process.cwd())
-    const database = await Database.create(await createPgliteEngine())
+    const { database } = await createMigratedPgliteDatabase()
 
     try {
-      await database.runMigrations(project.migrations)
-
       const [privileges] = (await database.query(`
         SELECT
           has_table_privilege('anon', 'public.read_replica_commit_marker', 'SELECT') AS anon_select,

@@ -5,6 +5,7 @@ import type { McpApiRequest, McpApiResponse, McpCaller, McpToolContext } from '.
 import { accepts } from 'hono/accepts'
 import { cors } from 'hono/cors'
 import { Hono } from 'hono/tiny'
+import { markHostedMcpConnected } from '../utils/ai_onboarding_agent.ts'
 import { CLI_CI_HEADER, readCliCiProvider } from '../utils/cicdDetection.ts'
 import { setApiKeyAuthContext } from '../utils/hono_middleware.ts'
 import { markInternalRequestVerified } from '../utils/internal_dispatch_auth.ts'
@@ -17,9 +18,10 @@ import { backgroundTask } from '../utils/utils.ts'
 import { mcpToolCallEvent, newMcpSessionId } from './analytics.ts'
 import { createMcpDiscoveryApp, mcpSetupPage } from './discovery.ts'
 import { isModernRequest, modernErrorStatus, record, validateModernHttpRequest } from './modern_protocol.ts'
-import { getProtectedResourceMetadataUrl, MCP_PATH, app as oauthApp } from './oauth.ts'
+import { getProtectedResourceMetadataUrl, getResourceUrl, MCP_PATH, app as oauthApp } from './oauth.ts'
 import { withPg } from './oauth_shared.ts'
 import { handleJsonRpcMessage, JSON_RPC_ERRORS, jsonRpcError } from './protocol.ts'
+import { getMcpOauthClientNameByApikey } from './queries.generated.ts'
 import { TERMINAL_REQUEST_MAX_BYTES } from '../public/build/terminal.ts'
 import { MCP_TOOLS_BY_NAME } from './tools.ts'
 
@@ -225,11 +227,8 @@ export function hostedMcpToolEvent(message: unknown, response: JsonRpcResponse |
 
 /** Client name from the OAuth request that minted the key; never the user-editable key name. */
 async function hostedMcpClient(c: Context<MiddlewareKeyVariables>, apikeyId: number): Promise<string> {
-  const { rows } = await withPg(c, pg => pg.query<{ client_name: string }>(
-    'SELECT client_name FROM public.mcp_oauth_requests WHERE apikey_id = $1 ORDER BY created_at DESC LIMIT 1',
-    [apikeyId],
-  ))
-  return rows[0]?.client_name ?? 'api_key'
+  const row = await withPg(c, pg => getMcpOauthClientNameByApikey.run(pg, { apikeyId }))
+  return row?.client_name ?? 'api_key'
 }
 
 interface McpExchange {
@@ -265,6 +264,7 @@ async function trackHostedMcpToolCalls(c: Context<MiddlewareKeyVariables>, calle
   await Promise.all([
     ...toolCalls.map(({ legacy }) => trackPosthogEvent(c, { ...legacy, nonPersonTags: { ...legacy.nonPersonTags, client } })),
     trackPosthogEventBatch(c, analytics),
+    markHostedMcpConnected(c, caller.userId, c.get('apikey')?.rbac_id),
   ])
 }
 
@@ -306,7 +306,7 @@ export function createMcpApp(dispatch: McpDispatch) {
     if (representation === 'text/html')
       return mcpSetupPage(c)
     c.header('Allow', 'POST, OPTIONS')
-    return c.json(jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, 'Use POST for MCP requests (Streamable HTTP, stateless). Configure your MCP client with the URL https://api.capgo.app/mcp and the HTTP transport.'), 405)
+    return c.json(jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, `Use POST for MCP requests (Streamable HTTP, stateless). Configure your MCP client with the URL ${getResourceUrl(c)} and the HTTP transport.`), 405)
   })
   app.delete(MCP_PATH, (c) => {
     c.header('Allow', 'POST, OPTIONS')
@@ -370,7 +370,6 @@ export function createMcpApp(dispatch: McpDispatch) {
     const ctx: McpToolContext = {
       call: createCaller(c, dispatch, token, apikey),
       caller,
-      apikey: token,
       hono: c,
       apikeyRow: apikey,
     }

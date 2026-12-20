@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMcpApp } from '../supabase/functions/_backend/mcp/index.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   track: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', async original => ({
 }))
 vi.mock('../supabase/functions/_backend/mcp/oauth_shared.ts', async original => ({
   ...await original<typeof import('../supabase/functions/_backend/mcp/oauth_shared.ts')>(),
-  withPg: async (_c: unknown, fn: (pg: unknown) => unknown) => fn({ query: mocks.query }),
+  withPg: async (_c: unknown, fn: (pg: unknown) => unknown) => fn(mockPgClient(mocks.query)),
 }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: unknown, task: unknown) => await task }))
 vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track, trackPosthogEventBatch: mocks.batch }))

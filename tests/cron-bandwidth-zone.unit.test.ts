@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -6,7 +7,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
-  getPgClient: vi.fn(async () => ({ query: mocks.query })),
+  getPgClient: vi.fn(async () => mockPgClient(mocks.query)),
   closeClient: mocks.closeClient,
 }))
 vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => ({
@@ -77,7 +78,7 @@ describe('cron_bandwidth_zone', () => {
     expect(await response.json()).toEqual({ status: 'ok', date: DATE, apps: 2 })
     expect(mocks.query).toHaveBeenCalledTimes(1)
     const [sql, [rows]] = mocks.query.mock.calls[0]!
-    expect(sql).toBe(DAILY_BANDWIDTH_UPSERT_SQL)
+    expect(sql).toBe(DAILY_BANDWIDTH_UPSERT_SQL.replace(':rows', '$1').trim())
     // com.b.app had no reads: written as zero, replacing any older value of the day.
     expect(JSON.parse(rows)).toEqual([
       { app_id: 'com.a.app', date: DATE, bandwidth: 1_021_500 - 13 * DEFAULT_HEADER_BYTES },
@@ -148,7 +149,7 @@ describe('cron_bandwidth_zone', () => {
     })
     expect(await (await post({ ...job, date: oldDate })).json()).toEqual({ status: 'ok', date: oldDate, apps: 2 })
     const [sql, [rows]] = mocks.query.mock.calls[0]!
-    expect(sql).toBe(DAILY_BANDWIDTH_RAISE_SQL)
+    expect(sql).toBe(DAILY_BANDWIDTH_RAISE_SQL.replace(':rows', '$1').trim())
     expect(JSON.parse(rows)).toEqual([
       { app_id: 'com.a.app', date: oldDate, bandwidth: 0 },
       { app_id: 'com.b.app', date: oldDate, bandwidth: 3_500 - DEFAULT_HEADER_BYTES },

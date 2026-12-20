@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../../utils/hono.ts'
+import type { PgClient } from '../../utils/pg.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { AiBinding } from '../../utils/workers_ai.ts'
 import { greaterThan, parse } from '@std/semver'
@@ -9,8 +10,15 @@ import { closeClient, getPgClient } from '../../utils/pg.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { requirePaidPlan } from '../../utils/plan-gating.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { appVersionByName, getAppOwnerOrg } from '../../utils/shared_queries/lookups.ts'
 import { getEnv, isValidAppId } from '../../utils/utils.ts'
 import { extractAiText, parseJsonObjectFromAiText } from '../../utils/workers_ai.ts'
+import {
+  incrementAiReleaseUsageFailures,
+  incrementAiReleaseUsageSuccesses,
+  listRecentBundlesForRecommend,
+  upsertAiReleaseUsageRequest,
+} from '../app_queries.generated.ts'
 
 // Live Workers AI catalog: created 2026-10-17; no planned deprecation (checked 2026-11-11).
 export const DEFAULT_RELEASE_MODEL = '@cf/deepseek-ai/deepseek-v4.1-flash-1017'
@@ -61,13 +69,11 @@ export async function recommendRelease(c: Context<MiddlewareKeyVariables>, raw: 
     throw quickError(403, 'not_authorized', 'You cannot access this app')
 
   const metadata = await withRlsContext(c, apikeyPrincipal(c, apikey.key), async (pg) => {
-    const app = await pg.query<{ owner_org: string }>('SELECT owner_org FROM public.apps WHERE app_id = $1', [body.appId])
-    if (!app.rows[0])
+    const ownerOrg = await getAppOwnerOrg(pg, body.appId)
+    if (!ownerOrg)
       throw quickError(403, 'not_authorized', 'You cannot access this app')
-    const history = await pg.query<{ name: string, comment: string | null, min_update_version: string | null }>(
-      'SELECT name, left(comment, 500) AS comment, min_update_version FROM public.app_versions WHERE app_id = $1 ORDER BY id DESC LIMIT 30', [body.appId],
-    )
-    return { orgId: app.rows[0].owner_org, history: history.rows }
+    const history = await listRecentBundlesForRecommend.run(pg, { appId: body.appId })
+    return { orgId: ownerOrg, history }
   })
   await requirePaidPlan(c, metadata.orgId, 'AI release recommendations')
   const ai = c.env.AI as AiBinding | undefined
@@ -79,23 +85,23 @@ export async function recommendRelease(c: Context<MiddlewareKeyVariables>, raw: 
   const model = getEnv(c, 'RELEASE_RECOMMENDATION_MODEL') || DEFAULT_RELEASE_MODEL
   const day = new Date().toISOString().slice(0, 10)
   // Release database connections while waiting for the external model.
-  const query = async (text: string, values: unknown[]) => {
+  const runPg = async <T>(fn: (pg: PgClient) => Promise<T>) => {
     const pg = await getPgClient(c)
     try {
-      return await pg.query(text, values)
+      return await fn(pg)
     }
     finally {
       closeClient(c, pg)
     }
   }
   // Await durable accounting before inference. Each invocation counts once; no AI retries.
-  await query(`INSERT INTO public.ai_release_usage_daily (day, org_id, app_id, requests, changelog_requests)
-    VALUES ($1, $2, $3, 1, $4)
-    ON CONFLICT (day, org_id, app_id) DO UPDATE SET
-    requests = public.ai_release_usage_daily.requests + 1,
-    changelog_requests = public.ai_release_usage_daily.changelog_requests + EXCLUDED.changelog_requests`,
-  [day, metadata.orgId, body.appId, body.changelog ? 1 : 0])
-  let decision
+  await runPg(pg => upsertAiReleaseUsageRequest.run(pg, {
+    day,
+    orgId: metadata.orgId,
+    appId: body.appId,
+    changelogRequests: body.changelog ? 1 : 0,
+  }))
+  let decision: ReturnType<typeof parseRecommendation>
   try {
     const result = await ai.run(model, {
       reasoning_effort: 'none',
@@ -119,16 +125,16 @@ export async function recommendRelease(c: Context<MiddlewareKeyVariables>, raw: 
       ],
     })
     decision = parseRecommendation(result, base, body.changelog)
-    const occupied = await query('SELECT 1 FROM public.app_versions WHERE app_id = $1 AND name = $2 LIMIT 1', [body.appId, decision.nextVersion])
-    if (occupied.rows.length)
+    const occupied = await runPg(pg => appVersionByName(body.appId, decision.nextVersion).run(pg))
+    if (occupied.length > 0)
       throw new Error('Occupied version')
   }
   catch {
     // Do not log provider errors: they can contain submitted private context.
-    await query('UPDATE public.ai_release_usage_daily SET failures = failures + 1 WHERE day = $1 AND org_id = $2 AND app_id = $3', [day, metadata.orgId, body.appId])
+    await runPg(pg => incrementAiReleaseUsageFailures.run(pg, { day, orgId: metadata.orgId, appId: body.appId }))
     throw quickError(502, 'ai_recommendation_failed', 'Could not produce a valid unused version. Try again or select a version manually.')
   }
-  await query('UPDATE public.ai_release_usage_daily SET successes = successes + 1 WHERE day = $1 AND org_id = $2 AND app_id = $3', [day, metadata.orgId, body.appId])
+  await runPg(pg => incrementAiReleaseUsageSuccesses.run(pg, { day, orgId: metadata.orgId, appId: body.appId }))
   c.header('Cache-Control', 'no-store')
   return c.json({ ...decision, baseVersion: base, model, contextTruncated: body.context.truncated })
 }

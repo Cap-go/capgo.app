@@ -7,6 +7,7 @@ import {
   reserveNativeBuildSlot,
   reserveSimulatorSlot,
 } from '../supabase/functions/_backend/public/build/concurrency.ts'
+import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 const { mockCloseClient, mockGetPgClient, mockLogPgError, mockGetEnv, mockSendEventToTracking } = vi.hoisted(() => ({
   mockCloseClient: vi.fn(),
@@ -47,7 +48,7 @@ describe('native build concurrency limits', () => {
     orgId: '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57',
     appId: 'com.test.native.concurrency',
     jobId: 'job-native-build-concurrency',
-    userId: 'user-native-build-concurrency',
+    userId: '00000000-0000-4000-8000-000000000005',
   }
 
   beforeEach(() => {
@@ -118,7 +119,7 @@ describe('native build concurrency limits', () => {
     })
 
     expect(client.query).toHaveBeenCalledWith('ROLLBACK')
-    expect(client.query).not.toHaveBeenCalledWith(expect.stringContaining('UPDATE public.build_requests'), expect.anything())
+    expect(client.query.mock.calls.some(([sql]) => typeof sql === 'string' && sql.includes('UPDATE public.build_requests'))).toBe(false)
     expect(client.release).toHaveBeenCalledTimes(2)
     expect(mockSendEventToTracking).toHaveBeenCalledWith(context, expect.objectContaining({
       event: 'Native build concurrency limit reached',
@@ -148,7 +149,7 @@ describe('native build concurrency limits', () => {
 
     expect(result.limit).toBe(6)
     expect(result.planName).toBe('Enterprise')
-    expect(client.query).toHaveBeenCalledWith(expect.stringContaining('current_plan.native_build_concurrency'), [input.orgId])
+    expect(client.query).toHaveBeenCalledWith(expect.stringContaining('current_plan.native_build_concurrency'), [input.orgId], expect.anything())
   })
 
   it('prechecks concurrency before request creates a builder job', async () => {
@@ -197,7 +198,7 @@ describe('native build concurrency limits', () => {
     })).rejects.toMatchObject({ status: 429 })
 
     expect(client.query).toHaveBeenCalledWith(expect.stringContaining('public.simulator_sessions'), expect.anything())
-    expect(client.query).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO public.simulator_sessions'), expect.anything())
+    expect(client.query.mock.calls.some(([sql]) => typeof sql === 'string' && sql.includes('INSERT INTO public.simulator_sessions'))).toBe(false)
     expect(occupiedBuilderSlotsSql()).toContain('public.simulator_sessions')
   })
 
@@ -253,27 +254,32 @@ function mockPgClient(options: {
 }) {
   const mode = options.mode ?? 'reserve'
   const client = {
-    query: vi.fn(async (query: string, params?: unknown[]) => {
+    [DRIZZLE_CONNECTION_SYMBOL]: true,
+    isPooled: false,
+    query: vi.fn(async (query: string, params?: unknown[], queryOptions?: { mode?: 'buffer' | 'object' }) => {
+      const respond = (result: { rowCount?: number | null, rows: Record<string, unknown>[] }) =>
+        encodeMockQueryResult({ rows: result.rows, rowCount: result.rowCount ?? undefined }, queryOptions as any)
+
       if (query === 'BEGIN' || query === 'COMMIT' || query === 'ROLLBACK')
-        return { rowCount: null, rows: [] }
+        return respond({ rowCount: null, rows: [] })
 
       if (query.includes('expire_simulator_sessions'))
-        return { rowCount: 1, rows: [{ expire_simulator_sessions: 0 }] }
+        return respond({ rowCount: 1, rows: [{ expire_simulator_sessions: 0 }] })
 
-      if (query.includes('SELECT id FROM public.orgs')) {
+      if (query.includes('SELECT id') && query.includes('FROM public.orgs')) {
         expect(params).toEqual(['91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57'])
-        return { rowCount: 1, rows: [{ id: '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57' }] }
+        return respond({ rowCount: 1, rows: [{ id: '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57' }] })
       }
 
       if (query.includes('current_plan.native_build_concurrency')) {
         expect(params).toEqual(['91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57'])
-        return {
+        return respond({
           rowCount: 1,
           rows: [{
-            native_build_concurrency: options.planLimit,
             plan_name: options.planName,
+            native_build_concurrency: options.planLimit,
           }],
-        }
+        })
       }
 
       if (query.includes('AS active_count')) {
@@ -293,16 +299,16 @@ function mockPgClient(options: {
             ['pending', 'succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'],
           ])
         }
-        return { rowCount: 1, rows: [{ active_count: String(options.activeCount) }] }
+        return respond({ rowCount: 1, rows: [{ active_count: String(options.activeCount) }] })
       }
 
-      if (query.includes('SELECT owner_org FROM public.apps')) {
+      if (query.includes('SELECT owner_org') && query.includes('FROM public.apps')) {
         expect(params).toEqual(['com.test.native.concurrency'])
-        return { rowCount: 1, rows: [{ owner_org: options.appOwnerOrg ?? '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57' }] }
+        return respond({ rowCount: 1, rows: [{ owner_org: options.appOwnerOrg ?? '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57' }] })
       }
 
       if (query.includes('INSERT INTO public.simulator_sessions')) {
-        return { rowCount: 1, rows: [{ id: '6a0d9c2e-1b4f-4e8a-9c33-0b7e5d2a11c4' }] }
+        return respond({ rowCount: 1, rows: [{ id: '6a0d9c2e-1b4f-4e8a-9c33-0b7e5d2a11c4' }] })
       }
 
       if (query.includes('UPDATE public.build_requests')) {
@@ -311,9 +317,9 @@ function mockPgClient(options: {
           '91f8cce5-76bc-48f7-8c0e-f4ca64fa2f57',
           'com.test.native.concurrency',
           'job-native-build-concurrency',
-          ['succeeded', 'failed', 'expired', 'released', 'cancelled', 'canceled'],
+          '{"succeeded","failed","expired","released","cancelled","canceled"}',
         ])
-        return { rowCount: 1, rows: [{ status: options.reservationStatus ?? 'starting' }] }
+        return respond({ rowCount: 1, rows: [{ status: options.reservationStatus ?? 'starting' }] })
       }
 
       throw new Error(`Unexpected query: ${query}`)

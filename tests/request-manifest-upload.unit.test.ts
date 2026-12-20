@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 vi.stubGlobal('EdgeRuntime', {})
 
 const mocks = vi.hoisted(() => ({
   closeClient: vi.fn(async () => undefined),
   getAppPlanStatePg: vi.fn(),
-  getDrizzleClient: vi.fn(),
+  getPgExecutor: vi.fn(),
   getPgClient: vi.fn(() => ({ id: 'primary-client' })),
   checkPermissionPg: vi.fn(),
   statObject: vi.fn(async (_c: unknown, _key: string) => null as null | { size: number, etag: string | null, lastModified: number | null }),
@@ -35,7 +36,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   return {
     ...actual,
     closeClient: mocks.closeClient,
-    getDrizzleClient: mocks.getDrizzleClient,
+    getPgExecutor: mocks.getPgExecutor,
     getPgClient: mocks.getPgClient,
   }
 })
@@ -101,15 +102,7 @@ describe('request_manifest_upload', () => {
       storageProvider: 'r2-direct',
       sessionKey: null,
     }]
-    mocks.getDrizzleClient.mockReturnValue({
-      select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          where: vi.fn(() => ({
-            limit: vi.fn(async () => mocks.versionRows),
-          })),
-        })),
-      })),
-    })
+    mocks.getPgExecutor.mockReturnValue(mockPgExecutor(async () => ({ rows: mocks.versionRows })))
     mocks.checkPermissionPg.mockResolvedValue(true)
     mocks.getAppPlanStatePg.mockResolvedValue({
       kind: 'ok',

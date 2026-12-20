@@ -14,7 +14,9 @@ import { getCustomerBilling, isRegionalCurrency } from '../utils/regional_price.
 import { getCheckoutPlanPrice, getPriceCurrencyAmounts, getStripe } from '../utils/stripe.ts'
 import { getBillingAccountForCustomer, getRequestCountry, isStripeConfiguredForAccount } from '../utils/stripe_billing.ts'
 import { isProvisionedStripeCustomerId } from '../utils/stripe_org.ts'
-import { authPrincipal, queryJson, queryJsonOne, withRlsContext } from '../utils/pg_rls.ts'
+import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import { plansFull } from '../utils/shared_queries/billing.generated.ts'
+import { orgBillingById } from '../utils/shared_queries/lookups.ts'
 
 const PLAN_PRICES_CACHE_PATH = '/private/plan_prices'
 const PLAN_PRICES_TTL_SECONDS = 60 * 60
@@ -69,6 +71,7 @@ export function pickCurrency(currencies: string[], lockedCurrency: string | null
 
 interface PlanPriceRow {
   stripe_id: string
+  stripe_id_us: string | null
   price_m_id: string
   price_y_id: string
   price_m_id_us: string | null
@@ -79,10 +82,7 @@ interface PlanPriceRow {
 // The plan catalog is readable by anyone through RLS; signed-in requests read it as the user.
 async function listPlans(c: Context, authorization: string | null): Promise<PlanPriceRow[]> {
   try {
-    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => queryJson<PlanPriceRow>(
-      client,
-      'SELECT stripe_id, price_m_id, price_y_id, price_m_id_us, price_y_id_us, regional_price_ids FROM public.plans',
-    ))
+    return await withRlsContext(c, authorization ? authPrincipal(c) : { kind: 'anon' }, client => plansFull.run(client))
   }
   catch (error) {
     throw simpleError('plans_not_found', 'Cannot load plans', { error })
@@ -91,7 +91,16 @@ async function listPlans(c: Context, authorization: string | null): Promise<Plan
 
 // Changes whenever a plan switches to another Stripe price, so the cached catalog never outlives it.
 export function planPricesVersion(plans: PlanPriceRow[]) {
-  const ids = plans.flatMap(plan => [plan.stripe_id, plan.price_m_id, plan.price_y_id, plan.price_m_id_us ?? '', plan.price_y_id_us ?? '', JSON.stringify(plan.regional_price_ids ?? {})]).sort((a, b) => a.localeCompare(b)).join(',')
+  // Sort whole rows so a reassignment between accounts, intervals or products invalidates the cache.
+  const ids = JSON.stringify(plans.map(plan => JSON.stringify([
+    plan.stripe_id,
+    plan.stripe_id_us,
+    plan.price_m_id,
+    plan.price_y_id,
+    plan.price_m_id_us,
+    plan.price_y_id_us,
+    plan.regional_price_ids ?? {},
+  ])).sort((a, b) => a.localeCompare(b, 'en')))
   let hash = 0x811C9DC5
   for (let i = 0; i < ids.length; i++) {
     hash ^= ids.codePointAt(i) ?? 0
@@ -101,16 +110,12 @@ export function planPricesVersion(plans: PlanPriceRow[]) {
 }
 
 async function loadPlanPrices(c: Context, plans: PlanPriceRow[], billingAccount: BillingAccount, tier: PriceTier): Promise<{ prices: PlanPriceAmounts, complete: boolean }> {
-  let complete = true
   const entries = await Promise.all(plans.map(async ({ stripe_id }) => {
     try {
       const [month, year] = await Promise.all([
         getCheckoutPlanPrice(c, stripe_id, 'month', billingAccount, tier),
         getCheckoutPlanPrice(c, stripe_id, 'year', billingAccount, tier),
       ])
-      // A null price means the lookup and its stored-ID fallback both failed: do not cache it.
-      if (!month || !year)
-        complete = false
       return [stripe_id, {
         month: month ? getPriceCurrencyAmounts(month) : {},
         year: year ? getPriceCurrencyAmounts(year) : {},
@@ -118,11 +123,12 @@ async function loadPlanPrices(c: Context, plans: PlanPriceRow[], billingAccount:
     }
     catch (priceError) {
       // One broken plan must not hide the others; its empty amounts disable localized currencies.
-      complete = false
       cloudlogErr({ requestId: c.get('requestId'), message: 'plan_prices price lookup failed', planProductId: stripe_id, error: serializeError(priceError) })
       return [stripe_id, { month: {}, year: {} }] as const
     }
   }))
+  // A Stripe object can still lack a usable amount. Keep those responses on the short retry path.
+  const complete = entries.length > 0 && entries.every(([, plan]) => Object.keys(plan.month).length > 0 && Object.keys(plan.year).length > 0)
   return { prices: Object.fromEntries(entries), complete }
 }
 
@@ -202,11 +208,7 @@ app.get('/', middlewareAuth, async (c) => {
   // RLS: only members of the org can read its billing currency.
   let org: { customer_id: string | null } | null = null
   try {
-    org = await withRlsContext(c, authPrincipal(c), client => queryJsonOne<{ customer_id: string | null }>(
-      client,
-      'SELECT customer_id FROM public.orgs WHERE id = $1',
-      [orgId],
-    ))
+    org = await withRlsContext(c, authPrincipal(c), client => orgBillingById(orgId).run(client).then(rows => rows[0] ?? null))
   }
   catch {}
   if (!org)
@@ -235,6 +237,6 @@ app.get('/public', async (c) => {
     return c.json({ complete: true, currencies: [], currency: null, prices: {}, discount: null, regularPrices: {} })
   const catalog = await buildPlanPrices(c, await listPlans(c, null), 'ee', [getRequestCountry(c)], null)
   // Depends on the visitor country: browsers may reuse it briefly, shared caches must not.
-  c.header('Cache-Control', 'private, max-age=300')
+  c.header('Cache-Control', catalog.complete ? 'private, max-age=300' : 'no-store')
   return c.json(catalog)
 })

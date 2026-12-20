@@ -102,7 +102,7 @@ wait_for Postgres 90 docker exec "$PREFIX-db" pg_isready -U postgres -h 127.0.0.
 
 echo "Phase 1: setup-db"
 setup setup-db
-expect "phase 1 stops before the auth_cf cutover" 0 "select count(*) from supabase_migrations.schema_migrations where version > '20261110143436'"
+expect "phase 1 applies no migration" 0 "select count(*) from supabase_migrations.schema_migrations"
 expect "phase 1 creates the role and the empty schema" t "select to_regnamespace('auth_cf') is not null and to_regclass('auth_cf.users') is null and exists (select 1 from pg_roles where rolname = 'gotrue_cf')"
 
 echo "Starting GoTrue as gotrue_cf on auth_cf"

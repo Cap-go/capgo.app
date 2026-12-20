@@ -8,6 +8,7 @@ import { isTransientDatabaseError } from '../../utils/pg_errors.ts'
 import { getClientIP } from '../../utils/rate_limit.ts'
 import { safeParseSchema } from '../../utils/schema_validation.ts'
 import { version } from '../../utils/version.ts'
+import { checkDomainSso } from '../auth_queries.generated.ts'
 import { querySsoEnforcementByDomain, querySsoRpcWithRetry } from './domain-enforcement.ts'
 
 // Rate limiting: 10 requests per minute per IP
@@ -43,8 +44,8 @@ async function checkDomainRateLimit(c: Context): Promise<boolean> {
 }
 
 // supabase-js style result, so both lookups can run concurrently and report their own error.
-async function callAsAnon<T>(c: Context, text: string, domain: string): Promise<{ data: T[] | null, error: Error | null }> {
-  return querySsoRpcWithRetry<T>(c, { kind: 'anon' }, text, [domain], 'check_domain')
+async function callDomainSsoAsAnon(c: Context, domain: string): Promise<{ data: checkDomainSso.Row[] | null, error: Error | null }> {
+  return querySsoRpcWithRetry(c, { kind: 'anon' }, client => checkDomainSso.run(client, { domain }), 'check_domain')
 }
 
 function selectPrimaryQueryError(enforcementError: Error | null, legacyError: Error | null): Error | null {
@@ -92,7 +93,7 @@ app.post('/', async (c) => {
       { data: legacyData, error: legacyError },
     ] = await Promise.all([
       querySsoEnforcementByDomain(c, domain),
-      callAsAnon<{ has_sso: boolean, provider_id: string, org_id: string }>(c, 'SELECT * FROM public.check_domain_sso(p_domain => $1)', domain),
+      callDomainSsoAsAnon(c, domain),
     ])
 
     if (enforcementError || legacyError) {

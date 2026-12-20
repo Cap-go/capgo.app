@@ -1,21 +1,25 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { withBillingProfileLock } from '../supabase/functions/_backend/utils/billing_profile_lock'
 import { resumeSubscription } from '../supabase/functions/_backend/utils/stripe_in_app'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const state = vi.hoisted(() => ({ tail: Promise.resolve(), query: vi.fn(), sync: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: {},
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     let release: (() => void) | undefined
-    const client = { query: async (sql: string, values?: unknown[]) => {
+    const client = mockPgClient(async (sql: string, values?: readonly unknown[]) => {
       state.query(sql, values)
       if (sql.includes('pg_advisory_xact_lock')) {
         const previous = state.tail
         state.tail = new Promise<void>(resolve => { release = resolve })
         await previous
+        return { rows: [{ pg_advisory_xact_lock: '' }] }
       }
+      if (sql.trim().startsWith('SELECT 1'))
+        return { rows: [{ ok: 1 }] }
       return { rows: [] }
-    } }
+    })
     try { return await run(client) }
     finally { release?.() }
   },

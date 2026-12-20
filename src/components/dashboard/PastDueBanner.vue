@@ -15,8 +15,8 @@ import type { PastDueStatus } from '~/services/stripe'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import IconExclamationTriangle from '~icons/heroicons/exclamation-triangle'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
+import IconExclamationTriangle from '~/icons/alert-triangle.svg?component'
 import { getLocalConfig, stripeEnabled } from '~/services/console'
 import { isNativeAppStoreContext } from '~/services/nativeCompliance'
 import { checkPermissions } from '~/services/permissions'
@@ -189,7 +189,7 @@ async function onCardSaved() {
         data-test="past-due-pay-now"
         @click="payNow"
       >
-        <span v-if="isPaying" class="d-loading d-loading-spinner d-loading-xs" />
+        <Spinner v-if="isPaying" inline class="size-4" />
         {{ t('past-due-banner-pay-now') }}
       </button>
     </div>

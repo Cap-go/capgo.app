@@ -17,8 +17,8 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => 
   serializeError: vi.fn(error => error),
 }))
 
-// Exercise the Cloudflare analytics bindings instead of the Deno-only
-// Supabase fallback. Keep the handler and analytics writers unmocked.
+// Exercise the Cloudflare analytics bindings instead of the self-host
+// Postgres fallback. Keep the handler and analytics writers unmocked.
 vi.mock('hono/adapter', async (importOriginal) => ({
   ...await importOriginal<typeof import('hono/adapter')>(),
   getRuntimeKey: () => 'workerd',

@@ -1,12 +1,12 @@
 import type { Tab } from '~/components/comp_def'
-import IconCompatibility from '~icons/heroicons/check-circle'
-import IconHistory from '~icons/heroicons/clock'
-import IconDevice from '~icons/heroicons/device-phone-mobile'
-import IconError from '~icons/heroicons/exclamation-triangle'
-import IconPuzzle from '~icons/heroicons/puzzle-piece'
-import IconRocket from '~icons/heroicons/rocket-launch'
-import IconShield from '~icons/heroicons/shield-check'
-import IconTable from '~icons/heroicons/table-cells'
+import IconError from '~/icons/alert-triangle.svg?component'
+import IconCompatibility from '~/icons/check-circle.svg?component'
+import IconHistory from '~/icons/clock.svg?component'
+import IconPuzzle from '~/icons/puzzle.svg?component'
+import IconRocket from '~/icons/rocket.svg?component'
+import IconShield from '~/icons/shield-check.svg?component'
+import IconDevice from '~/icons/smartphone.svg?component'
+import IconTable from '~/icons/table.svg?component'
 
 // Keys are relative to the app root: Live release is the Observe landing page.
 // Grouped by the question each tab answers: did my OTA release land, what is
@@ -20,7 +20,7 @@ export const observeTabs: Tab[] = [
   { label: 'security-updates-tab', icon: IconShield, key: '/observe/security' },
 ]
 
-// Third-level tabs inside an Observe page, selected with ?view=<key>. The
+// Views inside an Observe page, picked with ObserveViewSwitch (?view=<key>). The
 // first entry is the default view.
 export const observeViewTabs: Record<string, Tab[]> = {
   native: [

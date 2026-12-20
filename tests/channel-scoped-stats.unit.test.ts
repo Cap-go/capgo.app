@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import * as pluginRuntimeCloudflare from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { buildDeviceChannelScopeCF, buildDeviceVersionCountsCFQuery, buildVersionUsageChannelFilterCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { countChannelScopedDeviceVersions, MAX_CHANNEL_DEVICE_OVERRIDES_FOR_COUNTS, partitionChannelDeviceOverrides, pickChannelDefaultPlatforms, readDeviceVersionCountsSB } from '../supabase/functions/_backend/utils/supabase.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const pgMocks = vi.hoisted(() => ({
   getPgClient: vi.fn(),
@@ -155,33 +156,41 @@ interface FakeDevice {
   version_name: string
 }
 
+function parsePgTextArray(value: unknown): string[] {
+  if (Array.isArray(value))
+    return value.map(String)
+  if (typeof value === 'string') {
+    const inner = value.replace(/^\{|\}$/g, '')
+    return inner ? inner.split(',').map(v => v.replace(/^"|"$/g, '')) : []
+  }
+  return []
+}
+
 // Minimal node-postgres client over an in-memory devices table. Records a
 // label for every query so tests can assert the queries that were sent.
 function createFakeDevicesClient(devices: FakeDevice[]) {
   const requests: string[] = []
   const pick = (rows: FakeDevice[]) => ({ rows: rows.map(row => ({ device_id: row.device_id, version_name: row.version_name })) })
-  const client = {
-    async query(text: string, values: unknown[]) {
-      expect(text).toContain('FROM public.devices')
-      const appRows = devices.filter(row => row.app_id === values[0])
-      if (text.includes('default_channel IS NULL OR default_channel = \'\'')) {
-        const platforms = values[1] as string[]
-        requests.push(`unreported:${platforms.join(',')}`)
-        return pick(appRows.filter(row => (row.default_channel === null || row.default_channel === '') && platforms.includes(row.platform)))
-      }
-      if (text.includes('device_id = ANY')) {
-        const ids = values[1] as string[]
-        requests.push(`forced:${ids.join(',')}`)
-        return pick(appRows.filter(row => ids.includes(row.device_id)))
-      }
-      if (text.includes('default_channel = $2')) {
-        requests.push(`channel:${values[1]}`)
-        return pick(appRows.filter(row => row.default_channel === values[1]))
-      }
-      requests.push('all')
-      return pick(appRows)
-    },
-  }
+  const client = mockPgClient(async (text: string, values: readonly unknown[] = []) => {
+    expect(text).toContain('FROM public.devices')
+    const appRows = devices.filter(row => row.app_id === values[0])
+    if (text.includes('default_channel IS NULL OR default_channel = \'\'')) {
+      const platforms = parsePgTextArray(values[1])
+      requests.push(`unreported:${platforms.join(',')}`)
+      return pick(appRows.filter(row => (row.default_channel === null || row.default_channel === '') && platforms.includes(row.platform)))
+    }
+    if (text.includes('device_id = ANY')) {
+      const ids = parsePgTextArray(values[1])
+      requests.push(`forced:${ids.join(',')}`)
+      return pick(appRows.filter(row => ids.includes(row.device_id)))
+    }
+    if (text.includes('default_channel = $2')) {
+      requests.push(`channel:${values[1]}`)
+      return pick(appRows.filter(row => row.default_channel === values[1]))
+    }
+    requests.push('all')
+    return pick(appRows)
+  })
   return { client, requests }
 }
 

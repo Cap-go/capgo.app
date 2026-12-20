@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { sendMock, queryMock, releaseMock, logMock, runtimeMock, bentoConfiguredMock, trackBentoEventsMock, updateBentoFieldsMock, smtpEnv, smtpConnectMock, smtpSendMock } = vi.hoisted(() => ({
   sendMock: vi.fn(async (_message: unknown) => ({ messageId: 'message-id' })),
@@ -30,7 +31,13 @@ vi.mock('hono/adapter', async () => ({
 
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   ...await vi.importActual('../supabase/functions/_backend/utils/pg.ts'),
-  getPgClient: async () => ({ connect: async () => ({ query: queryMock, release: releaseMock }) }),
+  getPgClient: async () => ({
+    connect: async () => ({
+      ...mockPgClient((text: string, values?: readonly unknown[]) =>
+        values === undefined ? queryMock(text) : queryMock(text, values)),
+      release: releaseMock,
+    }),
+  }),
   closeClient: vi.fn(),
 }))
 
@@ -105,7 +112,7 @@ function mockInvitation(overrides: Partial<typeof invitation> = {}, openInvites 
   let row = { ...invitation, ...overrides }
   queryMock.mockImplementation(async (query: string, params?: unknown[]) => {
     if (query.includes('SET bento_email')) {
-      row = { ...row, bento_email: params![1] as string }
+      row = { ...row, bento_email: params![0] as string }
       return { rows: [], rowCount: 1 }
     }
     if (query.includes('SET sent_at')) {
@@ -116,6 +123,8 @@ function mockInvitation(overrides: Partial<typeof invitation> = {}, openInvites 
       row = { ...row, bento_synced_at: providerAcceptedAt }
       return { rows: [], rowCount: 1 }
     }
+    if (query.includes('pg_advisory_xact_lock'))
+      return { rows: [{ pg_advisory_xact_lock: '' }] }
     if (query.includes('r.bento_email = $1'))
       return { rows: openInvites.map(id => ({ id })) }
     if (query.includes('SELECT r.id,'))
@@ -163,7 +172,7 @@ describe('send_email queue handler', () => {
     expect(content.html).toContain('/invitation?invite_magic_string=secret-invite-token')
     expect(content.text).toContain('Pat Admin')
     expect(content.text).toContain('valid for 7 days')
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), [orgInvitationId, 'message-id'])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), ['message-id', orgInvitationId])
     expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['invitee@example.com'])
     expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('r.bento_email = $1'), ['invitee@example.com', orgInvitationId])
     expect(trackBentoEventsMock).toHaveBeenCalledOnce()
@@ -182,7 +191,7 @@ describe('send_email queue handler', () => {
       },
       fields: { capgo_open_invites: `${otherInvitationId} ${orgInvitationId}` },
     }], expect.any(AbortSignal))
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), [orgInvitationId, 'invitee@example.com'])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), ['invitee@example.com', orgInvitationId])
     // The email commits before Bento is contacted, so a Bento failure never resends it.
     const emailCommit = sqlIndex('COMMIT')
     expect(emailCommit).toBeGreaterThan(sqlIndex('SET sent_at'))
@@ -214,8 +223,8 @@ describe('send_email queue handler', () => {
     expect(response.status).toBe(200)
     expect(waitUntil).toHaveBeenCalledWith(expect.any(Promise))
     expect(queryMock).toHaveBeenCalledWith('SET LOCAL idle_in_transaction_session_timeout = 60000')
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), [orgInvitationId, 'message-id'])
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), [orgInvitationId, 'invitee@example.com'])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), ['message-id', orgInvitationId])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), ['invitee@example.com', orgInvitationId])
   })
 
   it('sends an existing-account organization invite and starts the existing-user flow', async () => {
@@ -244,7 +253,7 @@ describe('send_email queue handler', () => {
     expect(response.status).toBe(200)
     expect(sendMock).not.toHaveBeenCalled()
     expect(trackBentoEventsMock).toHaveBeenCalledOnce()
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), [orgInvitationId, 'invitee@example.com'])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), ['invitee@example.com', orgInvitationId])
   })
 
   it('uses one normalized Bento subscriber for differently cased invitation addresses', async () => {
@@ -253,7 +262,7 @@ describe('send_email queue handler', () => {
     expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['invitee@example.com'])
     expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('r.bento_email = $1'), ['invitee@example.com', orgInvitationId])
     expect(trackBentoEventsMock.mock.calls[0]![1]).toBe('invitee@example.com')
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), [orgInvitationId, 'invitee@example.com'])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET bento_synced_at'), ['invitee@example.com', orgInvitationId])
   })
 
   it('retries an uncertain enrollment against its original subscriber after an account email change', async () => {
@@ -330,7 +339,7 @@ describe('send_email queue handler', () => {
     const response = await postSendEmail({ org_invitation_bento_sync: { email: 'invitee@example.com' } }, false)
     expect(response.status).toBe(200)
     expect(sqlIndex('pg_advisory_xact_lock')).toBeLessThan(sqlIndex('r.bento_email = $1'))
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('r.bento_email = $1'), ['invitee@example.com', null])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('r.bento_email = $1'), ['invitee@example.com'])
     expect(updateBentoFieldsMock).toHaveBeenCalledWith(expect.anything(), 'invitee@example.com', { capgo_open_invites: otherInvitationId }, expect.any(AbortSignal))
     expect(queryMock).toHaveBeenCalledWith('COMMIT')
     expect(sendMock).not.toHaveBeenCalled()
@@ -340,7 +349,7 @@ describe('send_email queue handler', () => {
     mockInvitation({}, [])
     const response = await postSendEmail({ org_invitation_bento_sync: { email: 'member@example.com' } }, false)
     expect(response.status).toBe(200)
-    expect(updateBentoFieldsMock).toHaveBeenCalledWith(expect.anything(), 'member@example.com', { capgo_open_invites: '' }, expect.any(AbortSignal))
+    expect(updateBentoFieldsMock).toHaveBeenCalledWith(expect.anything(), 'member@example.com', { capgo_open_invites: 'none' }, expect.any(AbortSignal))
   })
 
   it.each([false, undefined])('retries a field sync without confirmed Bento acceptance (%s)', async (result) => {
@@ -560,7 +569,7 @@ describe('send_email queue handler', () => {
     const response = await postSendEmail({ org_invitation_id: orgInvitationId }, false)
     expect(response.status).toBe(200)
     expect(smtpSendMock).toHaveBeenCalledWith(expect.objectContaining({ to: 'invitee@example.com' }))
-    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), [orgInvitationId, expect.stringMatching(/^<.+@capgo\.app>$/)])
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('SET sent_at'), [expect.stringMatching(/^<.+@capgo\.app>$/), orgInvitationId])
   })
 
   it('fails without a required link before sending anything', async () => {
@@ -576,6 +585,45 @@ describe('send_email queue handler', () => {
     sendMock.mockRejectedValueOnce(new Error('provider unavailable'))
     const response = await postSendEmail(signupEvent)
     expect(response.status).toBe(500)
+  })
+
+  it('acknowledges suppressed auth email recipients without retrying or logging the address', async () => {
+    sendMock.mockRejectedValueOnce(new Error('[pg:E_RECIPIENT_SUPPRESSED] Cannot send emails to this recipient. This email address has been suppressed due to repeated bounces or because it reported your emails as spam'))
+    const response = await postSendEmail(signupEvent)
+    expect(response.status).toBe(200)
+    expect(JSON.stringify(logMock.mock.calls)).toContain('recipient suppressed')
+    expect(JSON.stringify(logMock.mock.calls)).not.toContain('customer-onboarding@example.com')
+  })
+
+  it('still delivers the remaining email_change recipient when one recipient is suppressed', async () => {
+    sendMock
+      .mockRejectedValueOnce(Object.assign(new Error('suppressed'), { code: 'E_RECIPIENT_SUPPRESSED' }))
+      .mockResolvedValueOnce({ messageId: 'second-message-id' })
+    const response = await postSendEmail({
+      user: { email: 'suppressed@example.com', new_email: 'active@example.com' },
+      email_data: {
+        email_action_type: 'email_change',
+        token: '111111',
+        token_new: '222222',
+        token_hash: 'hash-new',
+        token_hash_new: 'hash-current',
+      },
+    })
+    expect(response.status).toBe(200)
+    expect(sendMock).toHaveBeenCalledTimes(2)
+    expect(sendMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ to: 'suppressed@example.com' }))
+    expect(sendMock).toHaveBeenNthCalledWith(2, expect.objectContaining({ to: 'active@example.com' }))
+  })
+
+  it('acknowledges suppressed organization invite recipients without marking sent_at or enrolling in Bento', async () => {
+    sendMock.mockRejectedValueOnce(new Error('[pg:E_RECIPIENT_SUPPRESSED] Cannot send emails to this recipient.'))
+    const response = await postSendEmail({ org_invitation_id: orgInvitationId })
+    expect(response.status).toBe(200)
+    expect(sqlIndex('SET sent_at')).toBe(-1)
+    expect(sqlIndex('SET bento_email')).toBe(-1)
+    expect(trackBentoEventsMock).not.toHaveBeenCalled()
+    expect(JSON.stringify(logMock.mock.calls)).toContain('recipient suppressed')
+    expect(JSON.stringify(logMock.mock.calls)).not.toContain('invitee@example.com')
   })
 
   it('rejects unsupported auth email actions', async () => {

@@ -1,10 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import { pickSavedOutput, savedOutputsForJobs } from '../supabase/functions/_backend/public/build/outputs.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
-  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({
-    query: async (_sql: string, params: [string, string, string[]]) => ({ rows: params[2].map(id => ({ builder_job_id: id, platform: 'ios' })) }),
-  }),
+  withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(
+    async (_sql, params) => {
+      const raw = params?.[2]
+      const jobIds = Array.isArray(raw)
+        ? raw as string[]
+        : typeof raw === 'string'
+          ? raw.replace(/^\{|\}$/g, '').split(',').filter(Boolean).map(s => s.replace(/^"|"$/g, ''))
+          : []
+      return { rows: jobIds.map(id => ({ builder_job_id: id, platform: 'ios' })) }
+    },
+  )),
 }))
 vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => 'https://builder.example' }))
 
@@ -42,7 +51,7 @@ describe('saved native build output', () => {
       throw new Error('timeout')
     }))
     const failed: string[] = []
-    const outputs = await savedOutputsForJobs({} as never, {} as never, 'app', 'org', ['job_ok', 'job_gone', 'job_down', 'job_garbled', 'job_slow'], failed)
+    const outputs = await savedOutputsForJobs({} as never, {} as never, 'app', '00000000-0000-4000-8000-000000000001', ['job_ok', 'job_gone', 'job_down', 'job_garbled', 'job_slow'], failed)
     vi.unstubAllGlobals()
     expect(Object.keys(outputs)).toEqual(['job_ok'])
     expect(failed.sort()).toEqual(['job_down', 'job_garbled', 'job_slow'])

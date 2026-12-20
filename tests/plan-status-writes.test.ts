@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { getDrizzleClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { updatePlanStatus } from '../supabase/functions/_backend/utils/plans.ts'
 import { cleanupPostgresClient, getPostgresClient, getSupabaseClient, PRODUCT_ID } from './test-utils.ts'
 
@@ -35,7 +35,7 @@ describe('conditional plan status writes', () => {
     const pool = await getPostgresClient()
     const client = await pool.connect()
     try {
-      const drizzleClient = getDrizzleClient(client, { logger: false })
+      const pgDb = getPgExecutor(client, { logger: false })
       const org = { customer_id: customerId }
       const result = {
         exceededFlags: {
@@ -61,7 +61,7 @@ describe('conditional plan status writes', () => {
         WHERE customer_id = $1
       `, [customerId])
 
-      await updatePlanStatus(org, result, true, usage, drizzleClient)
+      await updatePlanStatus(org, result, true, usage, pgDb)
 
       const changed = await client.query<{
         bandwidth_exceeded: boolean
@@ -96,7 +96,7 @@ describe('conditional plan status writes', () => {
       })
       expect(changed.rows[0]?.row_version).not.toBe(initial.rows[0]?.row_version)
 
-      await updatePlanStatus(org, result, true, usage, drizzleClient)
+      await updatePlanStatus(org, result, true, usage, pgDb)
 
       const unchanged = await client.query<{ row_version: string }>(`
         SELECT xmin::text AS row_version
@@ -114,7 +114,7 @@ describe('conditional plan status writes', () => {
     const pool = await getPostgresClient()
     const client = await pool.connect()
     try {
-      const drizzleClient = getDrizzleClient(client, { logger: false })
+      const pgDb = getPgExecutor(client, { logger: false })
       const org = { customer_id: customerId }
       const result = {
         exceededFlags: {
@@ -138,7 +138,7 @@ describe('conditional plan status writes', () => {
         FROM public.stripe_info
         WHERE customer_id = $1
       `, [customerId])
-      await updatePlanStatus(org, result, false, usage, drizzleClient, {
+      await updatePlanStatus(org, result, false, usage, pgDb, {
         productId: 'prod_stale_guard',
         priceId: 'price_stale_guard',
       })
