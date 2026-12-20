@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
+import { parseBranch } from '../../../shared/code-sync-branch.ts'
 import { getBuildCredentialsKeyring, openBuildCredentials, sealBuildCredentials } from '../../utils/build_credentials_crypto.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
@@ -18,6 +19,8 @@ import { userById } from '../../utils/shared_queries/lookups.ts'
 import { getAppOwnerOrg, requireAppPermission, withAdminPg } from './credentials.ts'
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
 import { callerApikeyId, callTerminal, requireSessionId, resolveTerminalApp } from './terminal.ts'
+
+export { parseBranch }
 
 /**
  * Code sync: the GitHub repository an app's cloud terminal pushes its code to and restores it
@@ -38,7 +41,6 @@ import { callerApikeyId, callTerminal, requireSessionId, resolveTerminalApp } fr
 const GITHUB_API = 'https://api.github.com'
 const GITHUB_TIMEOUT_MS = 15_000
 const REPOSITORY_RE = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
-const BRANCH_CHARS_RE = /^[\w./-]{1,200}$/
 const TOKEN_RE = /^[\w-]{20,255}$/
 
 export interface CodeSyncRow {
@@ -77,21 +79,6 @@ export function parseRepository(input: unknown): string | null {
   if (!REPOSITORY_RE.test(value) || value.split('/').some(part => part === '.' || part === '..'))
     return null
   return value
-}
-
-export function parseBranch(input: unknown): string | null {
-  if (input === undefined || input === null || input === '')
-    return 'main'
-  if (typeof input !== 'string')
-    return null
-  const branch = input.trim()
-  if (!BRANCH_CHARS_RE.test(branch))
-    return null
-  if (branch === '@' || branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.'))
-    return null
-  if (branch.includes('..') || branch.includes('//'))
-    return null
-  return branch.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock')) ? branch : null
 }
 
 type GithubFetch = (input: string, init?: RequestInit) => Promise<Response>

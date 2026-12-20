@@ -1028,6 +1028,20 @@ describe('OnboardingMobilePathChoice component', () => {
     tokenField.dispatchEvent(new Event('input'))
     await flush()
 
+    const branch = container.querySelector<HTMLInputElement>('[data-test="code-sync"] input[name="branch"]')!
+    branch.value = 'my branch'
+    branch.dispatchEvent(new Event('input'))
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush()
+    expect(putAttempts).toBe(0)
+    expect(branch.getAttribute('aria-invalid')).toBe('true')
+    container.querySelector<HTMLButtonElement>('[data-test="code-sync-reset-branch"]')!.click()
+    await flush()
+    expect(branch.value).toBe('main')
+    expect(branch.getAttribute('aria-invalid')).toBe('false')
+    expect(tokenField.value).toBe('bad-token-value-1234567890')
+    expect(repoField.value).toBe('acme/right')
+
     // First submit fails — edited repository must NOT revert to acme/wrong.
     form.dispatchEvent(new Event('submit', { cancelable: true }))
     await flush()

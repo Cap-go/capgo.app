@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { parseBranch } from '../../../shared/code-sync-branch'
 import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
@@ -48,6 +49,10 @@ const repositoryValue = computed(() => status.value?.repository ?? props.initial
 const branchValue = computed(() => status.value?.branch ?? '')
 const repositoryInput = ref(repositoryValue.value)
 const branchInput = ref(branchValue.value)
+const branchField = ref<HTMLInputElement | null>(null)
+const invalidBranch = computed(() => !parseBranch(branchInput.value.trim()))
+const suggestedBranch = computed(() => parseBranch(branchValue.value) ?? 'main')
+
 watch(repositoryValue, (next) => {
   repositoryInput.value = next
 })
@@ -83,6 +88,12 @@ async function save(event: SubmitEvent) {
     return
   const form = event.currentTarget as HTMLFormElement
   const values = new FormData(form)
+  const branch = formText(values, 'branch').trim()
+  if (!parseBranch(branch)) {
+    branchInput.value = branch
+    branchField.value?.focus()
+    return
+  }
   busy.value = true
   feedback.value = ''
   feedbackIsError.value = false
@@ -94,7 +105,7 @@ async function save(event: SubmitEvent) {
       body: {
         app_id: props.appId,
         repository: formText(values, 'repository'),
-        branch: formText(values, 'branch') || undefined,
+        branch: branch || undefined,
         token: formText(values, 'token'),
         create: values.get('create') === 'on',
       },
@@ -221,10 +232,35 @@ watch(() => props.appId, (nextAppId, prevAppId) => {
           {{ t('code-sync-repository') }}
           <input v-model="repositoryInput" name="repository" type="text" required :placeholder="repositoryValue || 'owner/my-app'" class="d-input d-input-bordered">
         </label>
-        <label class="grid gap-1">
-          {{ t('code-sync-branch') }}
-          <input v-model="branchInput" name="branch" type="text" :placeholder="status?.branch ?? 'main'" class="d-input d-input-bordered">
-        </label>
+        <div class="grid gap-1">
+          <label for="code-sync-branch">{{ t('code-sync-branch') }}</label>
+          <input
+            id="code-sync-branch"
+            ref="branchField"
+            v-model="branchInput"
+            name="branch"
+            type="text"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="main"
+            class="d-input d-input-bordered"
+            :aria-invalid="invalidBranch"
+            aria-describedby="code-sync-branch-hint"
+          >
+          <p id="code-sync-branch-hint" class="text-xs" :class="invalidBranch ? 'text-rose-700 dark:text-rose-300' : 'text-slate-500 dark:text-slate-400'" aria-live="polite">
+            {{ invalidBranch ? t('code-sync-branch-invalid') : t('code-sync-branch-hint') }}
+          </p>
+          <button
+            v-if="invalidBranch"
+            type="button"
+            class="d-btn d-btn-outline min-h-11 h-auto max-w-full justify-self-start py-2"
+            data-test="code-sync-reset-branch"
+            @click="branchInput = suggestedBranch"
+          >
+            <span class="min-w-0 break-all whitespace-normal">{{ t('code-sync-use-branch', { branch: suggestedBranch }) }}</span>
+          </button>
+        </div>
         <label class="grid gap-1">
           {{ t('code-sync-token') }}
           <input name="token" type="password" :required="!status?.configured" class="d-input d-input-bordered">

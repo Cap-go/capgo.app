@@ -49,7 +49,7 @@ const writerMocks = vi.hoisted(() => ({
   storageUpload: vi.fn(async (..._args: unknown[]) => ({ error: null })),
 }))
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: { appId?: string }) => key === 'app-onboarding-use-id' ? `Use ${params?.appId}` : key }) }))
 vi.mock('vue-router', () => ({
   useRoute: () => writerMocks.route,
   useRouter: () => writerMocks.router,
