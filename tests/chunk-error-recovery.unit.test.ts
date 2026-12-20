@@ -20,10 +20,16 @@ function memoryStorage(initial: Record<string, string> = {}) {
   }
 }
 
-function setup({ now = 1_000_000, mounted = true, storage = memoryStorage() } = {}) {
+function setup({
+  now = 1_000_000,
+  mounted = true,
+  storage = memoryStorage(),
+  locationHref = () => 'https://console.capgo.app/dashboard',
+} = {}) {
   const deps = {
     storage: () => storage,
     now: () => now,
+    locationHref,
     assign: vi.fn(),
     reload: vi.fn(),
     isDocumentNavigationPending: () => false,
@@ -36,6 +42,18 @@ function setup({ now = 1_000_000, mounted = true, storage = memoryStorage() } = 
 }
 
 describe('chunk error recovery', () => {
+  it('reloads instead of assigning when the recovery target matches the document except for the hash', () => {
+    const { deps, recovery } = setup({
+      locationHref: () => 'https://console.capgo.app/settings/account#section',
+    })
+    recovery.setPendingNavigationTarget('/settings/account#section')
+
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.reload).toHaveBeenCalledTimes(1)
+    expect(deps.assign).not.toHaveBeenCalled()
+  })
+
   it('reloads into the route being navigated to when the preload error carries no target', () => {
     const { deps, recovery, storage } = setup()
     recovery.setPendingNavigationTarget('/settings/account')
@@ -272,18 +290,17 @@ describe('chunk load toast with a broken toast chunk', () => {
   it('does not feed a failed toast import back into recovery', async () => {
     const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(1_000_000 - 1_000) })
     const loadToast = vi.fn(() => Promise.reject(new Error(CHUNK_ERROR)))
-    const warn = vi.fn()
+    const assign = vi.fn()
+    const reload = vi.fn()
     let recovery: ReturnType<typeof createChunkErrorRecovery>
-    // Stands in for the window unhandledrejection listener in main.ts, which
-    // sends any chunk error rejection back into handleChunkError.
     const notifyRepeatedFailure = vi.fn(() => {
-      showToastSafely(loadToast, warn).catch(error => recovery.handleChunkError(String(error)))
+      void recovery.showToastSafely(loadToast)
     })
     recovery = createChunkErrorRecovery({
       storage: () => storage,
       now: () => 1_000_000,
-      assign: vi.fn(),
-      reload: vi.fn(),
+      assign,
+      reload,
       isDocumentNavigationPending: () => false,
       isAppMounted: () => true,
       notifyRepeatedFailure,
@@ -297,6 +314,44 @@ describe('chunk load toast with a broken toast chunk', () => {
 
     expect(notifyRepeatedFailure).toHaveBeenCalledTimes(1)
     expect(loadToast).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalledTimes(1)
+    expect(assign).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('ignores vite:preloadError from the toast chunk while the toast import is in flight', async () => {
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(1_000_000 - 1_000) })
+    let rejectToast!: (error: Error) => void
+    const loadToast = vi.fn(() => new Promise<void>((_, reject) => {
+      rejectToast = reject
+    }))
+    const assign = vi.fn()
+    const reload = vi.fn()
+    let recovery: ReturnType<typeof createChunkErrorRecovery>
+    const notifyRepeatedFailure = vi.fn(() => {
+      void recovery.showToastSafely(loadToast)
+    })
+    recovery = createChunkErrorRecovery({
+      storage: () => storage,
+      now: () => 1_000_000,
+      assign,
+      reload,
+      isDocumentNavigationPending: () => false,
+      isAppMounted: () => true,
+      notifyRepeatedFailure,
+      leaveBrokenPage: vi.fn(),
+      warn: vi.fn(),
+    })
+
+    recovery.handleChunkError(CHUNK_ERROR)
+    await Promise.resolve()
+
+    // Vite dispatches vite:preloadError before the dynamic import promise rejects.
+    recovery.handleChunkError(CHUNK_ERROR)
+    expect(loadToast).toHaveBeenCalledTimes(1)
+    expect(notifyRepeatedFailure).toHaveBeenCalledTimes(1)
+    expect(assign).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+
+    rejectToast(new Error(CHUNK_ERROR))
   })
 })

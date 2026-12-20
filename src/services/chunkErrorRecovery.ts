@@ -27,6 +27,8 @@ export interface ChunkErrorRecoveryDeps {
    * a page that loaded, where the stored failure toast is shown after mount.
    */
   leaveBrokenPage: () => void
+  /** Current document URL; used to avoid same-document assign when only the hash differs. */
+  locationHref?: () => string
   warn?: (...args: unknown[]) => void
 }
 
@@ -48,6 +50,12 @@ export interface ChunkErrorRecovery {
   clearReloadToastPending: () => void
   /** True once after a page was left because its chunk kept failing; clears the flag. */
   consumeFailedToastPending: () => boolean
+  /**
+   * Shows a toast that loads vue-sonner. While the import runs, chunk recovery
+   * is ignored so vite:preloadError from the toast chunk cannot re-enter recovery.
+   * After a failed attempt, recovery stays suppressed until resetAfterPageRestore.
+   */
+  showToastSafely: (show: () => Promise<void>) => Promise<void>
 }
 
 export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErrorRecovery {
@@ -58,6 +66,37 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
   // One navigation per page lifetime: the error that started it is often
   // reported again (preload event, then router.onError) while the page unloads.
   let navigationStarted = false
+  let toastChunkLoadInFlight = false
+  let toastChunkRecoverySuppressed = false
+
+  const locationHref = deps.locationHref ?? (() => (typeof window !== 'undefined' ? window.location.href : ''))
+
+  function isSameDocumentUrl(target: string): boolean {
+    const href = locationHref()
+    if (!href || !target)
+      return false
+    try {
+      const current = new URL(href)
+      const next = new URL(target, href)
+      return current.origin === next.origin
+        && current.pathname === next.pathname
+        && current.search === next.search
+    }
+    catch {
+      return false
+    }
+  }
+
+  function navigateToRecoveryTarget(target: string | undefined) {
+    if (!target) {
+      deps.reload()
+      return
+    }
+    if (isSameDocumentUrl(target))
+      deps.reload()
+    else
+      deps.assign(target)
+  }
 
   function read(key: string): string | null {
     try {
@@ -104,6 +143,8 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
   }
 
   function handleChunkError(message: string, targetPath?: string) {
+    if (toastChunkLoadInFlight || toastChunkRecoverySuppressed)
+      return
     if (navigationStarted || deps.isDocumentNavigationPending())
       return
 
@@ -139,10 +180,17 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
     write(CHUNK_RELOAD_TOAST_KEY, 'true')
     // A bare reload restores the URL the browser is still on, the page the user
     // is leaving, and silently throws the navigation away.
-    if (target)
-      deps.assign(target)
-    else
-      deps.reload()
+    navigateToRecoveryTarget(target)
+  }
+
+  async function showToastSafelyForRecovery(show: () => Promise<void>) {
+    if (toastChunkRecoverySuppressed)
+      return
+    toastChunkLoadInFlight = true
+    const shown = await runToastSafely(show, warn)
+    toastChunkLoadInFlight = false
+    if (!shown)
+      toastChunkRecoverySuppressed = true
   }
 
   return {
@@ -158,6 +206,8 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
     },
     resetAfterPageRestore() {
       navigationStarted = false
+      toastChunkLoadInFlight = false
+      toastChunkRecoverySuppressed = false
       // The navigation that recorded it was left behind with the page.
       pendingNavigationTarget = undefined
       pendingNavigationOwner = undefined
@@ -170,6 +220,7 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
       remove(CHUNK_FAILED_TOAST_KEY)
       return pending
     },
+    showToastSafely: showToastSafelyForRecovery,
   }
 }
 
@@ -179,11 +230,18 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
  * count as another chunk error inside the cooldown and ask for the same toast
  * again, forever. A failed toast is only logged.
  */
-export async function showToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<void> {
+/** @returns true when the toast rendered; false when the toast chunk failed. */
+export async function runToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<boolean> {
   try {
     await show()
+    return true
   }
   catch (error) {
     warn('Could not show the chunk load toast', error)
+    return false
   }
+}
+
+export async function showToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<void> {
+  await runToastSafely(show, warn)
 }

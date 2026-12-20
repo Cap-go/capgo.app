@@ -9,7 +9,7 @@ import { isGuestRoutePath } from '~/constants/guestRoutes'
 import selectChevron from '~/icons/chevron-down.svg?raw'
 import { i18n } from '~/modules/i18n'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
-import { createChunkErrorRecovery, showToastSafely } from '~/services/chunkErrorRecovery'
+import { createChunkErrorRecovery } from '~/services/chunkErrorRecovery'
 import { getLocalConfig } from '~/services/console'
 import { installDeepLinkHandler } from '~/services/deepLinks'
 import { isDocumentNavigationPending, replaceDocument } from '~/services/documentNavigation'
@@ -30,19 +30,10 @@ import './styles/style.css'
 // When a new version is deployed, old chunk URLs return 404/HTML instead of JS
 let appMounted = false
 
-// The automatic reload already ran and the chunk still fails, so the browser
-// most likely holds a broken cached copy. Tell the user how to get out.
-// Never rejects, so a broken vue-sonner chunk cannot feed back into recovery.
-function showChunkLoadFailedToast() {
-  return showToastSafely(async () => {
-    const { toast } = await import('vue-sonner')
-    toast.error(i18n.global.t('chunk-load-failed-clear-cache'), { id: 'chunk-load-failed', duration: 15_000 })
-  })
-}
-
 const chunkErrorRecovery = createChunkErrorRecovery({
   storage: () => sessionStorage,
   now: () => Date.now(),
+  locationHref: () => window.location.href,
   assign: path => window.location.assign(path),
   reload: () => window.location.reload(),
   isDocumentNavigationPending,
@@ -59,6 +50,16 @@ const chunkErrorRecovery = createChunkErrorRecovery({
       window.location.replace('/dashboard')
   },
 })
+
+// The automatic reload already ran and the chunk still fails, so the browser
+// most likely holds a broken cached copy. Tell the user how to get out.
+function showChunkLoadFailedToast() {
+  return chunkErrorRecovery.showToastSafely(async () => {
+    const { toast } = await import('vue-sonner')
+    toast.error(i18n.global.t('chunk-load-failed-clear-cache'), { id: 'chunk-load-failed', duration: 15_000 })
+  })
+}
+
 const { handleChunkError } = chunkErrorRecovery
 
 // history.back() from a broken page can restore the previous page from the
@@ -379,8 +380,7 @@ void Promise.all([router.isReady(), moduleSetup]).then(() => {
     }
     if (!consumeChunkReloadToastPending())
       return
-    // Never rejects, so a broken vue-sonner chunk cannot feed back into recovery.
-    await showToastSafely(async () => {
+    await chunkErrorRecovery.showToastSafely(async () => {
       const { toast } = await import('vue-sonner')
       toast.info('App updated! Page was refreshed to load the latest version.')
     })
