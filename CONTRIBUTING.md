@@ -56,12 +56,11 @@ This project uses a custom test runner located in
 [tests_backend](https://github.com/Cap-go/capgo/tree/main/tests_backend). There
 exists some requirements to run the tests:
 
-- Having `bun` installed
-- Having the [supabase cli](https://supabase.com/docs/guides/cli) installed
-- Having a running supabase (`bun run supabase:start`)
+- Having `bun` and Docker installed
+- Having the local stack running (`bun run db:up -- --auth && bun run db:provision`:
+  Postgres 18 and our GoTrue)
 - Having the local Cloudflare Workers running (`bun run backend:workers`, or
-  `bun backend` to start Supabase, the workers and the one Supabase Edge
-  Function left, `triggers`, together).
+  `bun backend` to start the local stack and the workers together).
 
 The tests can be run with the following commands:
 

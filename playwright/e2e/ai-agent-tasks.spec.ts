@@ -43,7 +43,20 @@ test.describe('AI agent alternatives to manual actions', () => {
     await expect(page.locator('[data-test="add-app-setup-mode"]')).toBeVisible()
 
     await page.click('[data-test="add-app-setup-mode-ai"]')
-    await page.locator('[data-test="ai-task-add-app"] [data-test="ai-task-copy-prompt"]').click()
+    // The waiting indicator appears before the newest-app query finishes.
+    // Inserting sooner can make the agent's new app part of the baseline.
+    const [baseline] = await Promise.all([
+      page.waitForResponse((response) => {
+        const query = consoleQueryFromResponse(response)
+        return query?.name === 'apps'
+          && query.operations.some(op => op.method === 'select' && op.args[0] === 'created_at')
+          && query.operations.some(op => op.method === 'order' && op.args[0] === 'created_at' && op.args[1]?.ascending === false)
+          && query.operations.some(op => op.method === 'limit' && op.args[0] === 1)
+      }),
+      page.locator('[data-test="ai-task-add-app"] [data-test="ai-task-copy-prompt"]').click(),
+    ])
+    expect(baseline.ok()).toBe(true)
+    expect((await baseline.json()).data).toEqual(expect.any(Array))
     const prompt = await readClipboard(page)
     expect(prompt).toContain('npx install-mcp \'npx @capgo/cli@latest mcp\'')
     expect(prompt).toContain('I want to add a new app to it')

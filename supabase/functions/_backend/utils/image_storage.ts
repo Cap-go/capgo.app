@@ -35,15 +35,13 @@ function expectedAttachmentBucketName(envName: string): string | null {
     return 'capgo'
   if (envName.endsWith('-preprod'))
     return 'capgo-preprod'
-  if (envName.endsWith('-alpha'))
-    return 'capgo-alpha'
   if (envName.endsWith('-local'))
     return 'capgo-local'
   return null
 }
 
 // On Cloudflare Workers, ATTACHMENT_BUCKET is bound per worker environment
-// (`capgo` / `capgo-preprod` / `capgo-alpha` / `capgo-local` in api/cloudflare.config.ts).
+// (`capgo` / `capgo-preprod` / `capgo-local` in api/cloudflare.config.ts).
 // Only use direct R2 list/delete when ATTACHMENT_BUCKET is bound and does not disagree
 // with the configured S3_BUCKET used by uploadImage/listImageFolder; otherwise fall back
 // to batched S3 DeleteObjects so non-prod environments with mismatched S3_BUCKET stay safe.

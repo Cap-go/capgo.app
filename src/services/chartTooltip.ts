@@ -1,7 +1,6 @@
 import type { Chart, TooltipItem as ChartTooltipItem, TooltipLabelStyle, TooltipModel } from 'chart.js'
-import { useDark } from '@vueuse/core'
 import { formatLocalDateLong, utcCalendarDayAsLocalDate } from '~/services/date'
-import { formatNumberValue } from '~/services/formatLocale'
+import { createNumberFormatter, formatNumberValue } from '~/services/formatLocale'
 
 interface TooltipContext {
   chart: Chart
@@ -48,13 +47,15 @@ function clearTooltipSelection(chart: Chart) {
   chart.update('none')
 }
 
+const formatTooltipNumber = createNumberFormatter({ minimumFractionDigits: 0, maximumFractionDigits: 1 })
+
 // Whole counts (builds, uploads, devices) must render as integers ("4", not
 // "4.0"); only genuinely fractional values (percentages, GB) keep one decimal.
 export function formatTooltipValue(value: unknown) {
   if (typeof value !== 'number' || Number.isNaN(value))
     return '0'
 
-  return formatNumberValue(value, { minimumFractionDigits: 0, maximumFractionDigits: 1 })
+  return formatTooltipNumber(value)
 }
 
 /**
@@ -130,7 +131,9 @@ function getDatasetBaseValue(
 export function createCustomTooltip(context: TooltipContext, isAccumulated: boolean = false, hasMultipleDatasets: boolean = true, dateStartOrUseBillingPeriod?: Date | boolean, clickHandler?: TooltipClickHandler, totalCountLabel: string = 'Total devices') {
   const { chart, tooltip } = context
   const { canvas } = chart
-  const isDark = useDark()
+  // Chart.js invokes this outside Vue's component scope on every hover.
+  // Read the applied theme without registering new storage or media listeners.
+  const isDark = document.documentElement.classList.contains('dark')
   const isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0
 
   // Get or create tooltip element
@@ -140,11 +143,8 @@ export function createCustomTooltip(context: TooltipContext, isAccumulated: bool
     tooltipEl.className = 'chartjs-tooltip'
     tooltipEl.style.opacity = '0'
     tooltipEl.style.position = 'absolute'
-    tooltipEl.style.background = isDark.value ? 'rgba(17, 24, 39, 0.97)' : 'rgba(255, 255, 255, 1)'
     tooltipEl.style.backdropFilter = 'blur(12px)'
     tooltipEl.style.borderRadius = '8px'
-    tooltipEl.style.color = isDark.value ? 'white' : 'black'
-    tooltipEl.style.border = isDark.value ? '1px solid rgba(55, 65, 81, 0.6)' : '1px solid rgba(209, 213, 219, 0.8)'
     // Default to non-interactive; we'll enable pointer events when needed
     tooltipEl.style.pointerEvents = 'none'
     tooltipEl.style.transform = 'translate(-50%, 0)'
@@ -198,6 +198,13 @@ export function createCustomTooltip(context: TooltipContext, isAccumulated: bool
       // Trigger chart update to clear tooltip
       clearTooltipSelection(chart)
     }, 3000)
+  }
+
+  if (tooltipEl.dataset.tooltipTheme !== (isDark ? 'dark' : 'light')) {
+    tooltipEl.dataset.tooltipTheme = isDark ? 'dark' : 'light'
+    tooltipEl.style.background = isDark ? 'rgba(17, 24, 39, 0.97)' : 'rgba(255, 255, 255, 1)'
+    tooltipEl.style.color = isDark ? 'white' : 'black'
+    tooltipEl.style.border = isDark ? '1px solid rgba(55, 65, 81, 0.6)' : '1px solid rgba(209, 213, 219, 0.8)'
   }
 
   // Set content
@@ -265,8 +272,8 @@ export function createCustomTooltip(context: TooltipContext, isAccumulated: bool
     const totalCount = items.reduce((sum, item) => sum + (typeof item.count === 'number' ? item.count : 0), 0)
     const hasCountValues = items.some(item => typeof item.count === 'number')
 
-    const titleColor = isDark.value ? '#e5e7eb' : '#374151'
-    const totalColor = isDark.value ? '#60a5fa' : '#2563eb'
+    const titleColor = isDark ? '#e5e7eb' : '#374151'
+    const totalColor = isDark ? '#60a5fa' : '#2563eb'
     const container = document.createElement('div')
     container.style.padding = '12px'
 
@@ -284,7 +291,7 @@ export function createCustomTooltip(context: TooltipContext, isAccumulated: bool
       totalEl.style.fontWeight = '600'
       totalEl.style.marginBottom = '8px'
       totalEl.style.paddingBottom = '8px'
-      totalEl.style.borderBottom = `1px solid ${isDark.value ? 'rgba(75, 85, 99, 0.3)' : 'rgba(209, 213, 219, 0.3)'}`
+      totalEl.style.borderBottom = `1px solid ${isDark ? 'rgba(75, 85, 99, 0.3)' : 'rgba(209, 213, 219, 0.3)'}`
       totalEl.style.color = totalColor
       totalEl.textContent = hasCountValues
         ? `${totalCountLabel}: ${formatNumberValue(Math.round(totalCount))}`
@@ -351,7 +358,7 @@ export function createCustomTooltip(context: TooltipContext, isAccumulated: bool
         if (appId) {
           // Add hover effect
           element.addEventListener('mouseenter', () => {
-            element.style.backgroundColor = isDark.value ? 'rgba(55, 65, 81, 0.5)' : 'rgba(229, 231, 235, 0.8)'
+            element.style.backgroundColor = isDark ? 'rgba(55, 65, 81, 0.5)' : 'rgba(229, 231, 235, 0.8)'
           })
           element.addEventListener('mouseleave', () => {
             element.style.backgroundColor = 'transparent'

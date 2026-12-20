@@ -755,6 +755,14 @@ export async function requestBuild(
     userId: apikey.user_id,
   })
 
+  // The builder cannot serve an empty Android credential set, even for debug builds.
+  if (platform === 'android' && (!build_credentials || Object.keys(build_credentials).length === 0)) {
+    throw quickError(400, 'invalid_build_credentials', 'Android builds require signing credentials. Provide build_credentials or set use_stored_credentials to true.', {
+      app_id,
+      platform,
+    }, undefined, { alert: false })
+  }
+
   cloudlog({
     requestId: c.get('requestId'),
     message: 'Creating job in builder',

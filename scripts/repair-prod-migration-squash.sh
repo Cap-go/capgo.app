@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repair Capgo-EU / Alpha migration history after a *_baseline.sql squash.
+# Repair Capgo-EU migration history after a *_baseline.sql squash.
 # Updates supabase_migrations history only — never runs baseline DDL.
 #
 # Usage:

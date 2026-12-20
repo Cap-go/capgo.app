@@ -402,13 +402,10 @@ async function fetchAuditLogs({ append = false } = {}) {
   const isCurrent = () => requestId === latestFetchId && props.orgId === requestedOrgId
   isLoading.value = true
   try {
-    await loadMembers(requestedOrgId)
-    if (!isCurrent())
-      return
-
-    const query = buildAuditLogsQuery(requestedOrgId, sort)
-    const { data, error, count } = await query
-      .range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1)
+    const [{ data, error, count }] = await Promise.all([
+      buildAuditLogsQuery(requestedOrgId, sort).range((requestedPage - 1) * pageSize, requestedPage * pageSize - 1),
+      loadMembers(requestedOrgId),
+    ])
 
     if (!isCurrent())
       return

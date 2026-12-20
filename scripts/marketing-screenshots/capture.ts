@@ -9,7 +9,7 @@
  *
  * Env:
  *   BASE_URL     frontend URL (default http://localhost:5173)
- *   DB_URL       local Postgres, set by `supabase:with-env`; seeding is skipped without it
+ *   DB_URL       local Postgres, set by `db:with-env`; seeding is skipped without it
  *   WEBSITE_DIR  website repo root; webp files are written to apps/web/public/landing-demos
  *   OUT_DIR      raw png + webp output (default .context/marketing-screenshots)
  *
@@ -42,7 +42,7 @@ const selectedByName = (name: string) => filters.length === 0 || filters.some(fi
 const HIDE_CHROME_CSS = `
   #__vue-devtools-container__, [id^="vue-devtools"], vite-error-overlay { display: none !important; }
   *, *::before, *::after { caret-color: transparent !important; }
-  [data-sonner-toaster], [data-test="getting-started-nav"], [data-test="section-intro"] { display: none !important; }
+  [data-sonner-toaster], [data-test="getting-started-nav"], [data-test="section-intro"], [data-test="assistant-root"] { display: none !important; }
 `
 
 async function seed() {

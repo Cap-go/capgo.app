@@ -51,7 +51,7 @@ export interface AppLogDebugLeaseEnv {
 
 /**
  * Normalize `ENV_NAME` across Workers (`capgo_api-prod` and `capgo_plugin-eu-prod`
- * both resolve to `prod`) so prod, preprod, and alpha never share `caches.default`
+ * both resolve to `prod`) so prod and preprod never share `caches.default`
  * debug lease entries while the API and plugin Workers of one environment share it.
  */
 export function resolveAppLogDebugCacheEnv(env?: Pick<AppLogDebugLeaseEnv, 'ENV_NAME'>): string {
@@ -62,8 +62,6 @@ export function resolveAppLogDebugCacheEnv(env?: Pick<AppLogDebugLeaseEnv, 'ENV_
     return 'prod'
   if (raw === 'preprod' || raw.endsWith('-preprod'))
     return 'preprod'
-  if (raw === 'alpha' || raw.endsWith('-alpha'))
-    return 'alpha'
   if (raw === 'local' || raw.endsWith('-local'))
     return 'local'
   return encodeURIComponent(raw)

@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
-import { isBentoConfigured, trackBentoEvents, updateBentoFields } from './bento.ts'
+import { BENTO_EMPTY_FIELD_VALUE, isBentoConfigured, trackBentoEvents, updateBentoFields } from './bento.ts'
 import {
   getUserBentoEventsState,
   lockUserBentoEventsState,
@@ -95,6 +95,17 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// A real app name can be "none" or start with "none:". Store such names with a
+// "none:" prefix so the templates can tell them apart from the cleared
+// placeholder ("none", BENTO_EMPTY_FIELD_VALUE), and strip one prefix when rendering.
+const ENCODED_APP_NAME_PREFIX = 'none:'
+
+function encodeBentoAppName(value: string) {
+  return value === 'none' || value.startsWith(ENCODED_APP_NAME_PREFIX)
+    ? ENCODED_APP_NAME_PREFIX + value
+    : value
+}
+
 function truncate(value: string, maxLength: number) {
   return Array.from(value).slice(0, maxLength).join('')
 }
@@ -115,11 +126,12 @@ export function buildUserBentoFieldUpdate(input: {
     return undefined
 
   if (input.sourceEvent === 'onboarding_resume_restarted') {
+    // Bento ignores "" field values, so reset with its empty placeholder.
     return {
-      preorg_app_id: '',
-      preorg_app_name: '',
-      preorg_app_name_followup_at: '',
-      preorg_intent: '',
+      preorg_app_id: BENTO_EMPTY_FIELD_VALUE,
+      preorg_app_name: BENTO_EMPTY_FIELD_VALUE,
+      preorg_app_name_followup_at: BENTO_EMPTY_FIELD_VALUE,
+      preorg_intent: BENTO_EMPTY_FIELD_VALUE,
     }
   }
 
@@ -136,7 +148,8 @@ export function buildUserBentoFieldUpdate(input: {
       ...(typeof input.tags.app_id === 'string' && input.tags.app_id.length > 0
         ? { preorg_app_id: truncate(input.tags.app_id, 255) }
         : {}),
-      preorg_app_name: truncate(input.tags.app_name, 255),
+      // Keep a real name like "none" distinct from the cleared placeholder.
+      preorg_app_name: encodeBentoAppName(truncate(input.tags.app_name, 255)),
       preorg_app_name_followup_at: followupAt,
     }
   }

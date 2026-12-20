@@ -1,12 +1,8 @@
 import { spawnSync } from 'node:child_process'
 
-type QueueEnv = 'alpha' | 'preprod' | 'prod'
+type QueueEnv = 'preprod' | 'prod'
 
 const queueNames: Record<QueueEnv, string[]> = {
-  alpha: [
-    'capgo-native-notifications-alpha',
-    'capgo-native-notifications-alpha-dlq',
-  ],
   preprod: [
     'capgo-native-notifications-preprod',
     'capgo-native-notifications-preprod-dlq',
@@ -20,10 +16,10 @@ const queueNames: Record<QueueEnv, string[]> = {
 function selectedEnvs(): QueueEnv[] {
   const arg = process.argv[2] || 'all'
   if (arg === 'all')
-    return ['alpha', 'preprod', 'prod']
-  if (arg === 'alpha' || arg === 'preprod' || arg === 'prod')
+    return ['preprod', 'prod']
+  if (arg === 'preprod' || arg === 'prod')
     return [arg]
-  throw new Error('Usage: bun scripts/ensure-native-notification-queues.ts [alpha|preprod|prod|all]')
+  throw new Error('Usage: bun scripts/ensure-native-notification-queues.ts [preprod|prod|all]')
 }
 
 function createQueue(name: string) {

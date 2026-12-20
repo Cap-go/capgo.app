@@ -3,7 +3,7 @@ import type { BentoBatchEvent } from '../../../supabase/functions/_backend/utils
 import type { MiddlewareKeyVariables } from '../../../supabase/functions/_backend/utils/hono.ts'
 import type { PgQueryClient } from '../../../supabase/functions/_backend/utils/pg.ts'
 import type { OrgInvitation } from './org_invitation_email.ts'
-import { isBentoConfigured, trackBentoEvents, updateBentoFields } from '../../../supabase/functions/_backend/utils/bento.ts'
+import { BENTO_EMPTY_FIELD_VALUE, isBentoConfigured, trackBentoEvents, updateBentoFields } from '../../../supabase/functions/_backend/utils/bento.ts'
 import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../../supabase/functions/_backend/utils/pg.ts'
 import { escapeHtml } from '../email_templates/render.ts'
@@ -20,6 +20,12 @@ import { orgInvitationLink, selectOrgInvitation, selectOrgInvitationForUpdate } 
 // sends a reminder only while the invite id is still in OPEN_INVITES_FIELD.
 export const INVITE_SENT_EVENT = 'org:invite_sent'
 export const OPEN_INVITES_FIELD = 'capgo_open_invites'
+
+// With no open invite the list is written as BENTO_EMPTY_FIELD_VALUE, never
+// "": Bento ignores empty values and reminders would keep firing.
+function openInvitesFieldValue(openInvites: readonly string[]): string {
+  return openInvites.length === 0 ? BENTO_EMPTY_FIELD_VALUE : openInvites.join(' ')
+}
 
 // Serializes every Bento field write for one subscriber so a stale list can
 // never land after a newer one. Each caller reads the open list after this.
@@ -51,7 +57,7 @@ export function buildInviteSentEvent(invitation: OrgInvitation, inviteLink: stri
       invited_last_name: escapeHtml(invitation.last_name?.trim() || ''),
       invite_link: inviteLink,
     },
-    fields: { [OPEN_INVITES_FIELD]: openInvites.join(' ') },
+    fields: { [OPEN_INVITES_FIELD]: openInvitesFieldValue(openInvites) },
   }
 }
 
@@ -124,7 +130,7 @@ export async function syncOrgInvitationBentoField(c: Context<MiddlewareKeyVariab
       await client.query('SET LOCAL idle_in_transaction_session_timeout = 60000')
       await lockBentoSubscriber(client, email)
       const openInvites = await readOpenInvites(client, email, null)
-      const accepted = await updateBentoFields(c, email, { [OPEN_INVITES_FIELD]: openInvites.join(' ') }, AbortSignal.timeout(10_000))
+      const accepted = await updateBentoFields(c, email, { [OPEN_INVITES_FIELD]: openInvitesFieldValue(openInvites) }, AbortSignal.timeout(10_000))
       if (accepted !== true)
         throw new Error('Bento rejected the organization invitation field update')
     })

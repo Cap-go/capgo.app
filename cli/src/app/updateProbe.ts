@@ -282,7 +282,7 @@ export async function singleProbeRequest(endpoint: string, payload: UpdateProbeP
   try {
     response = await fetch(endpoint, {
       method: 'POST',
-headers: buildCliRequestHeaders({ 'Content-Type': 'application/json' }),
+      headers: buildCliRequestHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     })
@@ -479,11 +479,6 @@ const errorHints: Record<string, { cause: string, fix: string, docsUrl?: string 
   revert_to_builtin_plugin_version_too_old: {
     cause: 'Plugin version is too old for safe builtin revert.',
     fix: 'Run npm install @capgo/capacitor-updater@latest, then npx cap sync, and rebuild native.',
-  },
-  provider_infrastructure_request_blocked: {
-    cause: 'Update requests from known provider infrastructure networks are intentionally blocked.',
-    fix: 'Retry from a normal client device network or test through the same updater path used by users.',
-    docsUrl: commonProblemsDocsUrl,
   },
   on_premise_app: {
     cause: 'App is either flagged as on-premise or does not exist in Capgo Cloud.',

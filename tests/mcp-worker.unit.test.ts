@@ -45,7 +45,7 @@ describe('dedicated MCP worker config', () => {
   })
 
   it('replays tool calls on the production API worker and reuses its database binding', () => {
-    expect(prodConfig.services).toEqual([{ binding: 'API', service: 'capgo_api-prod' }])
+    expect(prodConfig.services).toEqual([{ binding: 'API', service: 'capgo_api-prod' }, { binding: 'GOTRUE', service: 'capgo_gotrue-prod' }])
     const direct = (bindings: { binding: string, id?: string }[] | undefined) => bindings?.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')?.id
     expect(direct(prodConfig.hyperdrive)).toBeTruthy()
     expect(direct(prodConfig.hyperdrive)).toBe(direct(apiProd.hyperdrive))

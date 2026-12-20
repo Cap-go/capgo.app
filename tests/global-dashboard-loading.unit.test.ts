@@ -48,9 +48,9 @@ vi.mock('~/composables/useNativeChrome', () => ({
   nativeNavbarSegmentsSupported: false,
   useNativeNavbarSegments: () => undefined,
 }))
-vi.mock('../src/components/dashboard/OrgNativeBuildStatsPanel.vue', () => ({ default: { template: '<div data-test="builds-panel" />' } }))
-vi.mock('../src/components/dashboard/DeliveryLatencyPanel.vue', () => ({ default: { template: '<div data-test="delivery-panel" />' } }))
-vi.mock('../src/components/dashboard/OrgNotificationStatsPanel.vue', () => ({ default: { template: '<div data-test="notifications-panel" />' } }))
+vi.mock('../src/components/dashboard/OrgNativeBuildStatsPanel.vue', () => ({ __esModule: true, default: { template: '<div data-test="builds-panel" />' } }))
+vi.mock('../src/components/dashboard/DeliveryLatencyPanel.vue', () => ({ __esModule: true, default: { template: '<div data-test="delivery-panel" />' } }))
+vi.mock('../src/components/dashboard/OrgNotificationStatsPanel.vue', () => ({ __esModule: true, default: { template: '<div data-test="notifications-panel" />' } }))
 
 let mounted: App | undefined
 let container: HTMLDivElement
@@ -102,12 +102,13 @@ describe('global dashboard loading does not block the page', () => {
     expect(container.textContent).not.toContain('add-your-first-app-to-see-dashboard')
 
     reactiveRoute.query = { tab: 'builds' }
-    await nextTick()
-    expect(container.querySelector('[data-test="builds-panel"]')).not.toBeNull()
+    await vi.waitFor(() => expect(container.querySelector('[data-test="builds-panel"]')).not.toBeNull())
+
+    reactiveRoute.query = { tab: 'delivery' }
+    await vi.waitFor(() => expect(container.querySelector('[data-test="delivery-panel"]')).not.toBeNull())
 
     reactiveRoute.query = { tab: 'notifications' }
-    await nextTick()
-    expect(container.querySelector('[data-test="notifications-panel"]')).not.toBeNull()
+    await vi.waitFor(() => expect(container.querySelector('[data-test="notifications-panel"]')).not.toBeNull())
   })
 
   it('shows the empty-state overlay only after a successful load for the selected organization', async () => {

@@ -23,7 +23,7 @@ const REPRESENTATIVE_FILES = [
   'cloudflare_workers/plugin/selfhost.ts',
   'supabase/functions/_backend/public/app/get.ts',
   'supabase/functions/_backend/plugin_runtime/utils/update.ts',
-  'supabase/functions/shared/plugin_deno_stats_fallbacks.ts',
+  'supabase/functions/shared/plugin_stats_fallbacks.ts',
   'cli/src/mcp/skill-catalog.ts',
   'messages/en.json',
   'messages/en.context.json',

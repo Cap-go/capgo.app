@@ -1,9 +1,10 @@
 import type { TestClient } from './sql-data-client'
 import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { Database } from '../src/types/database.types'
-import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import process, { env } from 'node:process'
+import { getLocalDbConfig, localDbUrl } from '../scripts/local-db.ts'
+import { localStackEnv } from '../scripts/local-stack-env.ts'
 import { createClient } from './sql-data-client'
 import { Hono } from 'hono/tiny'
 import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
@@ -78,79 +79,36 @@ export const CLOUDFLARE_API_URL = env.CLOUDFLARE_API_URL ?? 'http://127.0.0.1:87
 export const CLOUDFLARE_PLUGIN_URL = env.CLOUDFLARE_PLUGIN_URL ?? 'http://127.0.0.1:8788'
 export const CLOUDFLARE_FILES_URL = env.CLOUDFLARE_FILES_URL ?? 'http://127.0.0.1:8789'
 
-function parseSupabaseStatusJson(mixed: string): Record<string, string> {
-  const idx = mixed.indexOf('{')
-  if (idx < 0)
-    throw new Error('Failed to parse Supabase status output')
+// Names that mean the same value. A value supplied under any name of a group wins for the
+// whole group; the local stack only fills a group nobody supplied.
+const LOCAL_STACK_ALIASES = [
+  ['SUPABASE_URL'],
+  ['SUPABASE_DB_URL', 'DB_URL'],
+  ['SUPABASE_ANON_KEY'],
+  ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_KEY', 'SERVICE_ROLE_KEY'],
+] as const
 
-  return JSON.parse(mixed.slice(idx)) as Record<string, string>
-}
-
-function getLocalSupabaseStatus() {
-  return spawnSync('bun', ['scripts/supabase-worktree.ts', 'status', '-o', 'json'], {
-    cwd: process.cwd(),
-    encoding: 'utf8',
-    env: process.env,
-  })
-}
-
-function hydrateLocalSupabaseEnvFromStatus(): void {
+// Missing stack variables come from this worktree's local stack (`bun run db:up -- --auth`,
+// scripts/local-stack-env.ts). Nothing is started here: start the stack before the tests.
+function hydrateLocalStackEnv(): void {
   try {
-    const currentSupabaseUrl = normalizeLocalhostUrl(env.SUPABASE_URL) ?? ''
-    const currentAnonKey = env.SUPABASE_ANON_KEY ?? ''
-    const existingServiceKey = env.SUPABASE_SERVICE_KEY ?? env.SUPABASE_SERVICE_ROLE_KEY ?? env.SERVICE_ROLE_KEY ?? ''
-    const currentDbUrl = env.SUPABASE_DB_URL ?? env.DB_URL ?? ''
-    if (currentSupabaseUrl && currentAnonKey && existingServiceKey && currentDbUrl)
-      return
-
-    let status = getLocalSupabaseStatus()
-
-    if ((status.status ?? 1) !== 0) {
-      const start = spawnSync('bun', ['run', 'supabase:start'], {
-        cwd: process.cwd(),
-        encoding: 'utf8',
-        env: process.env,
-      })
-
-      if ((start.status ?? 1) !== 0)
-        return
-
-      status = getLocalSupabaseStatus()
+    const cfg = getLocalDbConfig()
+    const stack = localStackEnv(localDbUrl(cfg), cfg.authPort)
+    for (const names of LOCAL_STACK_ALIASES) {
+      const value = names.map(name => env[name]).find(supplied => supplied !== undefined) ?? stack[names[0]]
+      for (const name of names)
+        env[name] ??= value
     }
-
-    if ((status.status ?? 1) !== 0)
-      return
-
-    try {
-      const parsed = parseSupabaseStatusJson(status.stdout || '')
-      const supabaseUrl = normalizeLocalhostUrl(parsed.API_URL)
-      const dbUrl = parsed.DB_URL ? normalizePostgresUrl(parsed.DB_URL) : undefined
-      const anonKey = parsed.ANON_KEY || parsed.PUBLISHABLE_KEY
-      const serviceKey = parsed.SERVICE_ROLE_KEY || parsed.SECRET_KEY
-
-      if (supabaseUrl)
-        env.SUPABASE_URL = supabaseUrl
-      if (dbUrl) {
-        env.SUPABASE_DB_URL = dbUrl
-        env.DB_URL = dbUrl
-      }
-      if (anonKey)
-        env.SUPABASE_ANON_KEY = anonKey
-      if (serviceKey) {
-        env.SUPABASE_SERVICE_ROLE_KEY = serviceKey
-        env.SUPABASE_SERVICE_KEY = serviceKey
-      }
-    }
-    catch {
-      // Keep the existing environment when status output is unavailable or malformed.
-    }
+  }
+  catch {
+    // Outside a git checkout: keep the environment as it is.
   }
   finally {
     POSTGRES_URL = getPostgresUrlFromEnv()
   }
 }
 
-hydrateLocalSupabaseEnvFromStatus()
+hydrateLocalStackEnv()
 
 export const SUPABASE_BASE_URL = normalizeLocalhostUrl(env.SUPABASE_URL) ?? ''
 export const BASE_URL = CLOUDFLARE_API_URL
@@ -453,7 +411,7 @@ let cachedAuthHeaders: Record<string, string> | null = null
 let authHeadersPromise: Promise<Record<string, string>> | null = null
 
 async function signInAndBuildAuthHeaders(email: string, password: string): Promise<Record<string, string>> {
-  hydrateLocalSupabaseEnvFromStatus()
+  hydrateLocalStackEnv()
 
   const supabaseBaseUrl = normalizeLocalhostUrl(env.SUPABASE_URL) ?? SUPABASE_BASE_URL
   const supabaseAnonKey = env.SUPABASE_ANON_KEY ?? SUPABASE_ANON_KEY
@@ -860,7 +818,7 @@ export async function resetAppDataStats(appId: string): Promise<void> {
 
 export function getSupabaseClient(): TestClient<Database> {
   if (!supabaseClient) {
-    hydrateLocalSupabaseEnvFromStatus()
+    hydrateLocalStackEnv()
 
     const supabaseUrl = normalizeLocalhostUrl(env.SUPABASE_URL) ?? SUPABASE_BASE_URL
     // Support both env names. Supabase CLI exposes SERVICE_ROLE_KEY, and our wrapper exports
@@ -1000,7 +958,7 @@ export async function cleanup(): Promise<void> {
 let pool: Pool | null = null
 
 export async function getPostgresClient(): Promise<Pool> {
-  hydrateLocalSupabaseEnvFromStatus()
+  hydrateLocalStackEnv()
 
   if (!pool) {
     pool = new Pool({

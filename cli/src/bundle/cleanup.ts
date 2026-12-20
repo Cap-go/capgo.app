@@ -1,12 +1,13 @@
 import type { CleanupBundleRow, CleanupBundlesResult } from '../api/versions'
 import type { BundleCleanupOptions } from '../schemas/bundle'
 import { confirm as confirmC, intro, isCancel, log, outro } from '@clack/prompts'
-import { format, increment, parse } from '@std/semver'
+import { format, increment } from '@std/semver'
 import { trackEvent } from '../analytics/track'
 import { checkAppExistsAndHasPermissionOrgErr } from '../api/app'
 import { checkAlerts } from '../api/update'
 import { cleanupAppVersions, displayBundles } from '../api/versions'
 import { CliUserError } from '../shared/cli-user-error'
+import { parseFlexibleSemver } from '../shared/semver'
 import {
   createCapgoClient,
   findSavedKey,
@@ -42,7 +43,8 @@ export async function cleanupBundleInternal(appId: string, options: BundleCleanu
   await checkAlerts()
 
   options.apikey = options.apikey || findSavedKey()
-  const { bundle, keep = 4 } = options
+  const keep = options.keep ?? 4
+  let bundle = options.bundle
   const force = options.force || false
   const ignoreChannel = options.ignoreChannel || false
 
@@ -65,7 +67,8 @@ export async function cleanupBundleInternal(appId: string, options: BundleCleanu
   await checkAppExistsAndHasPermissionOrgErr(client, options.apikey, appId, 'bundle.delete', silent)
 
   if (bundle) {
-    const bundleVersion = parse(bundle)
+    const bundleVersion = parseFlexibleSemver(bundle, 'bundle')
+    bundle = format(bundleVersion)
     if (!silent)
       log.info(`Cleaning versions in Capgo between ${format(bundleVersion)} and ${format(increment(bundleVersion, 'major'))}`)
   }

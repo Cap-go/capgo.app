@@ -83,16 +83,14 @@ feature flag, hold queue, generic analytics ingress, or Supabase fallback.
    native-notification-only queue handler while PostHog messages remain queued.
    Never purge or delete queues to roll back a Worker.
 
-The same idempotent command supports `alpha`, `preprod`, and `all`. The guarded
-`deploy:cloudflare:api:dev` and `:preprod` commands select alpha and preprod
-respectively. They support non-production verification, not a staged production
-rollout requirement. Local Wrangler uses a local queue pair to exercise the same
+The same idempotent command supports `preprod` and `all`. The guarded
+`deploy:cloudflare:api:preprod` command selects preprod. It supports
+non-production verification, not a staged production rollout requirement. Local Wrangler uses a local queue pair to exercise the same
 path. Endpoint/Bento integration tests run in Cloudflare CI; Supabase CI does not
 simulate a queue or restore direct delivery.
 
 | Environment | Main queue | DLQ |
 | --- | --- | --- |
-| alpha | `capgo-posthog-events-alpha` | `capgo-posthog-events-alpha-dlq` |
 | preprod | `capgo-posthog-events-preprod` | `capgo-posthog-events-preprod-dlq` |
 | prod | `capgo-posthog-events-prod` | `capgo-posthog-events-prod-dlq` |
 
