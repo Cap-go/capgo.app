@@ -1,5 +1,5 @@
 import type { HttpDispatchRow } from '../supabase/functions/_backend/utils/http_dispatch.ts'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { QueueDispatcher } from '../cloudflare_workers/api/queue_dispatcher.ts'
 import {
   buildHttpDispatchRequests,
@@ -99,10 +99,39 @@ describe('http dispatch requests', () => {
   })
 
   it.concurrent('builds the allowlist from configured origins', () => {
-    expect(dispatchAllowedOrigins(['https://sb.capgo.app', undefined, ' ', `${ORIGIN}/rest/v1`, ORIGIN, 'bad'])).toEqual(['https://sb.capgo.app', ORIGIN])
+    expect(dispatchAllowedOrigins(['https://example.supabase.co', undefined, ' ', `${ORIGIN}/rest/v1`, ORIGIN, 'bad'])).toEqual(['https://example.supabase.co', ORIGIN])
     expect(isAllowedDispatchUrl(`${ORIGIN}.evil.example/x`, [ORIGIN])).toBe(false)
   })
 })
+
+// Tracks the dispatcher's own timers (claim 10 s, row timeout_ms 8 s) so vitest's
+// waitFor timers don't count.
+function dispatcherTimers() {
+  const delays = new Set([10_000, 8000])
+  const started = new Set<unknown>()
+  const cleared = new Set<unknown>()
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const setSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) => {
+    const timer = realSetTimeout(handler, ms)
+    if (ms !== undefined && delays.has(ms))
+      started.add(timer)
+    return timer
+  }) as typeof setTimeout)
+  const clearSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
+    if (started.has(timer))
+      cleared.add(timer)
+    realClearTimeout(timer)
+  }) as typeof clearTimeout)
+  onTestFinished(() => {
+    setSpy.mockRestore()
+    clearSpy.mockRestore()
+  })
+  return {
+    started: () => [...started],
+    live: () => [...started].filter(timer => !cleared.has(timer)),
+  }
+}
 
 function createDispatcher(claimResponse: () => Promise<Response>, env: Record<string, unknown> = {}) {
   const alarms: number[] = []
@@ -117,7 +146,7 @@ function createDispatcher(claimResponse: () => Promise<Response>, env: Record<st
   const apiSelf = { fetch: vi.fn(claimResponse) }
   const dispatcher = new QueueDispatcher(
     { storage } as never,
-    { API_SECRET: 'secret', SUPABASE_URL: 'https://sb.capgo.app', HTTP_DISPATCH_ALLOWED_ORIGINS: ORIGIN, API_SELF: apiSelf, QUEUE_DISPATCHER: {}, ...env } as never,
+    { API_SECRET: 'secret', SUPABASE_URL: 'https://example.supabase.co', HTTP_DISPATCH_ALLOWED_ORIGINS: ORIGIN, API_SELF: apiSelf, QUEUE_DISPATCHER: {}, ...env } as never,
   )
   return { dispatcher, storage, apiSelf, alarms }
 }
@@ -178,15 +207,37 @@ describe('QueueDispatcher', () => {
   })
 
   it('starts each timeout only when its request is sent', async () => {
-    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+    const timers = dispatcherTimers()
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
     const { dispatcher } = createDispatcher(async () => Response.json({ rows: [httpRow({ calls: 8 })] }))
 
     await dispatcher.alarm()
     // One for the claim plus one per started call; the two waiting calls have
     // no timer yet.
-    await vi.waitFor(() => expect(timeoutSpy).toHaveBeenCalledTimes(7))
-    timeoutSpy.mockRestore()
+    await vi.waitFor(() => expect(timers.started()).toHaveLength(7))
+    // The claim is done, so its timer is cleared; the hanging calls keep theirs.
+    expect(timers.live()).toHaveLength(6)
+  })
+
+  it('leaves no timer behind once the claim and its calls finish', async () => {
+    const timers = dispatcherTimers()
+    const fetchMock = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { dispatcher } = createDispatcher(async () => Response.json({ rows: [httpRow({ calls: 2 })] }))
+
+    await dispatcher.alarm()
+    await vi.waitFor(() => expect(timers.started()).toHaveLength(3))
+    await vi.waitFor(() => expect(timers.live()).toHaveLength(0))
+  })
+
+  it('clears the claim timer when the claim fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const timers = dispatcherTimers()
+    const { dispatcher } = createDispatcher(async () => new Response('boom', { status: 500 }))
+
+    await dispatcher.alarm()
+    expect(timers.started()).toHaveLength(1)
+    expect(timers.live()).toHaveLength(0)
   })
 
   it('does not queue more unsent calls per target than one dispatch can use', async () => {

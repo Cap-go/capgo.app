@@ -1,6 +1,6 @@
 -- Permission containment for role bindings written directly through PostgREST.
 -- The priority trigger also requires the request principal to hold every
--- permission of the target role (see migration 20261216175800).
+-- permission of the target role (see migration 20261220060000).
 BEGIN;
 
 SELECT plan(79);

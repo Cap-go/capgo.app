@@ -4,7 +4,7 @@ import type { SsoManagedAccess } from '~/services/ssoManaged'
 import type { ExtendedOrganizationMember } from '~/stores/organization'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, h, onMounted, ref, watch } from 'vue'
+import { computed, h, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
@@ -22,7 +22,7 @@ import { getConsoleApiHost, useConsole } from '~/services/console'
 import { organizationIdentityKey } from '~/services/organizationWatchKeys'
 import { checkPermissions } from '~/services/permissions'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
-import { fetchSsoManagedAccess } from '~/services/ssoManaged'
+import { fetchSsoManagedAccess, requireSsoManagedAccess } from '~/services/ssoManaged'
 import { createSignedImageUrl, getImmediateImageUrl } from '~/services/storage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
@@ -120,7 +120,7 @@ const ssoManaged = ref<SsoManagedAccess>(new Map())
 function isSsoManaged(member: OrganizationMemberRow) {
   return !!member.uid && ssoManaged.value.has(member.uid)
 }
-let memberImageLoadRun = 0
+let memberLoadRun = 0
 
 interface MemberImageSource {
   key: string
@@ -153,7 +153,7 @@ async function loadMemberImages(sources: MemberImageSource[], run: number) {
     }
   }))
 
-  if (run !== memberImageLoadRun)
+  if (run !== memberLoadRun)
     return
 
   const signedImages = new Map<string, string>()
@@ -418,7 +418,7 @@ columns.value = [
 
 async function reloadData() {
   isLoading.value = true
-  const imageLoadRun = ++memberImageLoadRun
+  const loadRun = ++memberLoadRun
   try {
     if (!currentOrganization.value)
       return
@@ -429,7 +429,7 @@ async function reloadData() {
       fetchSsoManagedAccess(orgId),
     ])
     // The org may have changed while loading.
-    if (currentOrganization.value?.gid !== orgId)
+    if (loadRun !== memberLoadRun || currentOrganization.value?.gid !== orgId)
       return
     ssoManaged.value = managed
 
@@ -459,19 +459,26 @@ async function reloadData() {
         is_invite: isInvite,
       }
     })
-    void loadMemberImages(memberImageSources, imageLoadRun)
+    void loadMemberImages(memberImageSources, loadRun)
   }
   catch (error) {
+    if (loadRun !== memberLoadRun)
+      return
     console.error('Error reloading members:', error)
     toast.error(t('error-fetching-members'))
   }
   finally {
-    isLoading.value = false
+    if (loadRun === memberLoadRun)
+      isLoading.value = false
   }
 }
 
 // Reload on organization switch (or role change), not on every refreshed copy.
-watch(() => organizationIdentityKey(currentOrganization.value), reloadData)
+watch(() => organizationIdentityKey(currentOrganization.value), () => {
+  members.value = []
+  ssoManaged.value = new Map()
+  void reloadData()
+})
 
 watch([isInviteFormValid, isSubmittingInvite, isInviteNewUserDialogOpen], ([_valid, _submitting, open]) => {
   if (!open)
@@ -1138,9 +1145,38 @@ async function _changeMemberPermission(member: OrganizationMemberRow, perm: stri
     isLoading.value = false
   }
 }
+let editorRequest = 0
+onScopeDispose(() => {
+  editorRequest++
+})
+
+// Local searches do not refresh SSO mappings. Recheck before opening either editor.
+async function refreshEditorAccess() {
+  const orgId = currentOrganization.value?.gid
+  const run = memberLoadRun
+  const request = ++editorRequest
+  const isCurrent = () => request === editorRequest && run === memberLoadRun && currentOrganization.value?.gid === orgId
+  if (!orgId)
+    return false
+  try {
+    const managed = await requireSsoManagedAccess(orgId)
+    if (!isCurrent())
+      return false
+    ssoManaged.value = managed
+    return true
+  }
+  catch {
+    if (isCurrent())
+      toast.error(t('error-fetching-members'))
+    return false
+  }
+}
+
 async function changeMemberPermission(member: OrganizationMemberRow) {
   const targetOrgId = currentOrganization.value?.gid
   const isInvite = isInviteMember(member)
+  if (!isInvite && (!await refreshEditorAccess() || isSsoManaged(member)))
+    return
   const perm = await showPermModal(isInvite, undefined, member.role)
 
   if (!perm)
@@ -1341,6 +1377,8 @@ async function openAppAccessModal(member: OrganizationMemberRow) {
     return
   }
 
+  if (!await refreshEditorAccess())
+    return
   appAccessMember.value = member
   appAccessSearch.value = ''
   appAccessSelection.value = new Set()
@@ -1571,16 +1609,14 @@ async function handleInviteNewUserSubmit() {
           v-model:columns="columns"
           v-model:current-page="currentPage"
           v-model:search="search"
+          :auto-reload="false"
           show-add
           :total="filteredMembers.length"
           :element-list="filteredMembers"
           :search-placeholder="t('search-by-name-or-email')"
           :is-loading="isLoading"
-          @reload="reloadData"
+          @reset="reloadData"
           @add="showInviteModal"
-          @update:search="search = $event"
-          @update:current-page="currentPage = $event"
-          @update:columns="columns = $event"
         />
       </div>
     </div>

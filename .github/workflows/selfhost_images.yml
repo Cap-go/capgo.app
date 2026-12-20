@@ -35,7 +35,6 @@ on:
       - bunfig.toml
       - tsconfig*.json
       - .npmrc
-      - deno-env.d.ts
       - patches/**
 
 concurrency:
@@ -45,7 +44,7 @@ concurrency:
 permissions: {}
 
 env:
-  # Same database image as supabase/local-db.compose.yml (Docker Hub: no pull limit on hosted runners).
+  # Supabase's Postgres image, the self-host stack's default (selfhost/compose.yml). Docker Hub: no pull limit on hosted runners.
   POSTGRES_IMAGE: supabase/postgres:17.6.1.143
 
 jobs:

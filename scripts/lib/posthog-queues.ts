@@ -1,7 +1,7 @@
 import process from 'node:process'
 
 export const POSTHOG_RETENTION_SECONDS = 14 * 24 * 60 * 60
-export type QueueEnvironment = 'alpha' | 'preprod' | 'prod'
+export type QueueEnvironment = 'preprod' | 'prod'
 export interface QueueInfo {
   queue_id: string
   queue_name: string
@@ -11,8 +11,8 @@ export interface QueueInfo {
 export type QueueApi = <T>(path: string, method?: string, body?: unknown) => Promise<T>
 
 export function queueEnvironment(value: string): QueueEnvironment {
-  if (!['alpha', 'preprod', 'prod'].includes(value))
-    throw new Error('Expected alpha, preprod, or prod')
+  if (!['preprod', 'prod'].includes(value))
+    throw new Error('Expected preprod or prod')
   return value as QueueEnvironment
 }
 

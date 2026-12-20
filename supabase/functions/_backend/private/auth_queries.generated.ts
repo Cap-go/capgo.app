@@ -158,6 +158,31 @@ export declare namespace checkInvitedUserAdopted {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "adopted"; decode(value: string): boolean }] } }
 }
 
+export const checkOrg2faBlocksAccess = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.get_orgs_v7() AS o\n  WHERE o.gid = :orgId\n    AND o.is_invite IS NOT TRUE\n    AND o.enforcing_2fa IS TRUE\n    AND o.\"2fa_has_access\" IS FALSE\n) AS blocked\n",
+  params: ["orgId"],
+  cardinality: "one",
+  text: "SELECT EXISTS (\n  SELECT 1\n  FROM public.get_orgs_v7() AS o\n  WHERE o.gid = $1\n    AND o.is_invite IS NOT TRUE\n    AND o.enforcing_2fa IS TRUE\n    AND o.\"2fa_has_access\" IS FALSE\n) AS blocked",
+  order: ["orgId"],
+  marks: [[76,78]],
+  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["blocked","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "blocked": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/auth/check_org_2fa_blocks_access.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkOrg2faBlocksAccess.Params, checkOrg2faBlocksAccess.Row, "one", "postgres", checkOrg2faBlocksAccess.QueryError> & QueryColumns<checkOrg2faBlocksAccess.Row> & {
+  readonly source: string;
+  readonly "~standard": checkOrg2faBlocksAccess.StandardQuery;
+};
+export declare namespace checkOrg2faBlocksAccess {
+  type Params = { orgId: string };
+  type Row = { blocked: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "blocked"; decode(value: string): boolean }] } }
+}
+
 export const checkPrincipalCanManageGroupRank = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.principal_can_manage_group_rank(\n  :principalType::text,\n  :principalId::uuid,\n  :groupId::uuid\n) AS allowed\n",
   params: ["principalType","principalId","groupId"],

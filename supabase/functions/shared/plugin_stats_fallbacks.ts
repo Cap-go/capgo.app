@@ -2,11 +2,12 @@ import { registerPluginStatsSupabaseFallbacks } from '../_backend/plugin_runtime
 import { trackBandwidthUsageSB, trackDevicesSB, trackDeviceUsageSB, trackLogsSB, trackVersionUsageSB } from '../_backend/utils/supabase.ts'
 
 /**
- * Deno/local Supabase function boot helper.
- * Bridges isolated plugin_runtime stats writers to supabase-js fallbacks.
- * Must not be imported by the Cloudflare plugin worker.
+ * Self-hosted plugin worker boot helper (cloudflare_workers/plugin/selfhost.ts).
+ * Bridges isolated plugin_runtime stats writers to the Postgres writers, since
+ * self-host has no Analytics Engine.
+ * Must not be imported by the Cloudflare plugin worker entry (index.ts).
  */
-export function registerPluginStatsSbFallbacksForDeno() {
+export function registerPluginStatsPostgresFallbacks() {
   registerPluginStatsSupabaseFallbacks({
     trackLogsSB,
     trackDevicesSB,

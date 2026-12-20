@@ -279,6 +279,7 @@ async function ensureOrgMembership(
 }
 
 app.post('/', async (c) => {
+  let creationError: { status: number, code?: string } | undefined
   let membershipFinalized = false
   let telemetryUserId: string | undefined
   let telemetryInvitationId: number | undefined
@@ -462,6 +463,7 @@ app.post('/', async (c) => {
           error: userError?.message ?? 'User already exists',
         })
       }
+      creationError = { status: userError?.status ?? 0, code: userError?.code }
       return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation createUser', { error: userError?.message ?? 'Unknown error' })
     }
 
@@ -573,7 +575,8 @@ app.post('/', async (c) => {
     if (telemetryUserId && !membershipFinalized) {
       await captureOrganizationInvitationPosthogEvent(c, {
         event: 'organization_membership_invitation_failed',
-        failureReason: sanitizeOrganizationInvitationFailureReason(error, 'acceptance_failed'),
+        creationError,
+        failureReason: creationError ? 'account_creation_failed' : sanitizeOrganizationInvitationFailureReason(error, 'acceptance_failed'),
         flow: 'new_user_magic_link',
         pendingInvitationCount: 1,
         userId: telemetryUserId,

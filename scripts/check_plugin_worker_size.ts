@@ -73,7 +73,7 @@ function writeBaseline(measured: Pick<SizeBaseline, 'uploadBytes' | 'gzipBytes'>
   const baseline: SizeBaseline = {
     generatedAt: new Date().toISOString(),
     gitHead: gitHead(),
-    note: 'Committed CF plugin worker size budget (minified build, mode alpha). Update with: bun run check:plugin-worker-size -- --update-baseline',
+    note: 'Committed CF plugin worker size budget (minified build, mode prod_me). Update with: bun run check:plugin-worker-size -- --update-baseline',
     uploadBytes: measured.uploadBytes,
     gzipBytes: measured.gzipBytes,
   }

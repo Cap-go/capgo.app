@@ -12,6 +12,7 @@ export type OrganizationInvitationEvent
 
 export type OrganizationInvitationFailureReason
   = 'acceptance_failed'
+    | 'account_creation_failed'
     | 'authentication_failed'
     | 'captcha_required'
     | 'decline_failed'
@@ -23,6 +24,7 @@ export type OrganizationInvitationFailureReason
     | 'unknown'
 
 interface OrganizationInvitationPosthogBaseInput {
+  creationError?: { status: number, code?: string }
   accountState?: OrganizationInvitationAccountState
   failureReason?: OrganizationInvitationFailureReason
   flow: OrganizationInvitationFlow
@@ -39,6 +41,13 @@ type OrganizationInvitationPosthogInput
     event: Extract<OrganizationInvitationEvent, 'organization_membership_invitation_failed' | 'organization_membership_invitation_viewed'>
     invitationId?: never
   }
+
+// Never forward provider messages or arbitrary codes into analytics.
+const CREATION_CODES = new Set([
+  'bad_json', 'email_address_invalid', 'email_exists', 'email_not_authorized',
+  'not_admin', 'over_request_rate_limit', 'request_timeout', 'signup_disabled',
+  'unexpected_failure', 'user_already_exists', 'validation_failed', 'weak_password',
+])
 
 const ENTRY_PATH_BY_FLOW: Record<OrganizationInvitationFlow, string> = {
   authenticated_pending_invite: '/onboarding/invitation',
@@ -118,6 +127,12 @@ export async function captureOrganizationInvitationPosthogEvent(
       event: input.event,
       nonPersonTags: {
         ...(input.accountState ? { account_state: input.accountState } : {}),
+        ...(input.creationError
+          ? {
+              auth_status: input.creationError.status,
+              auth_error_code: input.creationError.code && CREATION_CODES.has(input.creationError.code) ? input.creationError.code : 'unknown',
+            }
+          : {}),
         entry_path: ENTRY_PATH_BY_FLOW[input.flow],
         ...(input.failureReason ? { failure_reason: input.failureReason } : {}),
         flow: input.flow,

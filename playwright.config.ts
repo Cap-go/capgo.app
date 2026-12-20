@@ -5,7 +5,7 @@ import {
   getPlaywrightStripeApiBaseUrl,
   getStripeEmulatorPort,
 } from './scripts/playwright-stripe'
-import { getSupabaseWorktreeConfig } from './scripts/supabase-worktree-config'
+import { getSupabaseStatus } from './scripts/supabase-worktree-status'
 
 /**
  * Read environment variables from file.
@@ -21,13 +21,13 @@ const webServerTimeout = isCi ? 360_000 : 300_000
 const configuredWorkers = Number(env.PLAYWRIGHT_WORKERS || '1')
 
 const webServer: PlaywrightTestConfig['webServer'] = []
-const { ports: supabasePorts } = getSupabaseWorktreeConfig()
-const localSupabaseUrl = `http://127.0.0.1:${supabasePorts.api}`
+// The local stack (scripts/local-db.ts): GoTrue's /auth/v1 gateway and its anon key.
+const localStack = getSupabaseStatus()
+const localSupabaseUrl = env.SUPABASE_URL || localStack.API_URL
 // `bun run backend:playwright` serves the API from the local Cloudflare Workers.
 const localApiWorkerUrl = `http://127.0.0.1:${8787 + Number(env.CLOUDFLARE_WORKER_PORT_OFFSET || '0')}`
 const localApiDomain = localApiWorkerUrl.replace(/^http:\/\//, '')
-const localSupabaseAnonKey
-  = env.SUPABASE_ANON_KEY || 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH'
+const localSupabaseAnonKey = env.SUPABASE_ANON_KEY || localStack.ANON_KEY
 const localStripeEmulatorPort = getStripeEmulatorPort(env)
 const localStripeApiBaseUrl = getPlaywrightStripeApiBaseUrl(env)
 

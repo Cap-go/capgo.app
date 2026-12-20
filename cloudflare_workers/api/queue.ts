@@ -6,7 +6,7 @@ import { processPostHogQueueBatch } from '../../supabase/functions/_backend/util
 
 export async function processApiQueueBatch(batch: MessageBatch<unknown>, env: Bindings) {
   const environment = env.ENV_NAME?.replace(/^capgo_api-/, '')
-  if (!environment || !['alpha', 'preprod', 'prod', 'local'].includes(environment))
+  if (!environment || !['preprod', 'prod', 'local'].includes(environment))
     throw new Error('Unknown API queue environment')
   if (batch.queue === `capgo-native-notifications-${environment}`)
     return processNativeNotificationQueueBatch(batch as MessageBatch<NativeNotificationQueueMessage>, env)
