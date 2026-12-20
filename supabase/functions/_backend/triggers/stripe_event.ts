@@ -2780,15 +2780,15 @@ async function handleChargeSucceededStripeEvent(
   stripeData: StripeData,
   invoiceCustomerEmail?: string | null,
 ) {
-  // Canonical dunning exit. Do not also emit this from subscription.updated:
-  // Stripe sends both, and a plan change is not proof of payment recovery.
-  await emitDunningRecovery(c, org, stripeData.data.customer_id, invoiceCustomerEmail)
   // The org just paid: do not wait for the stripe_info trigger to reach every cache.
   await backgroundTask(c, Promise.all([
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
     purgeOrgPluginCaches(c, org.id),
   ]))
+  // Canonical dunning exit. Do not also emit this from subscription.updated:
+  // Stripe sends both, and a plan change is not proof of payment recovery.
+  await emitDunningRecovery(c, org, stripeData.data.customer_id, invoiceCustomerEmail)
   return c.json(BRES)
 }
 

@@ -33,8 +33,14 @@ const mocks = vi.hoisted(() => ({
   log: vi.fn(),
   queueInvoiceEmail: vi.fn(),
   purgeOrgPluginCaches: vi.fn(async () => true),
+  purgePlanCacheForOrg: vi.fn(async () => undefined),
+  purgeOnPremCacheForOrg: vi.fn(async () => undefined),
 }))
 
+vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+  purgePlanCacheForOrg: mocks.purgePlanCacheForOrg,
+  purgeOnPremCacheForOrg: mocks.purgeOnPremCacheForOrg,
+}))
 vi.mock('../supabase/functions/_backend/utils/org_plugin_cache_purge.ts', () => ({ purgeOrgPluginCaches: mocks.purgeOrgPluginCaches }))
 vi.mock('../supabase/functions/_backend/utils/invoice_email.ts', () => ({ queueInvoiceEmail: mocks.queueInvoiceEmail }))
 
@@ -649,6 +655,26 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     const sentEmails = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events).map(event => event.email)
     expect(sentEmails).toContain('former-email@example.com')
     expect(payment.dunning_emails).toEqual([])
+  })
+
+  it('still schedules cache purges when Bento rejects org:charge_succeeded on charge.succeeded', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_dunning',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    mocks.fetch.mockResolvedValueOnce(Response.json({ results: 0, failed: 1 }))
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(503)
+    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledTimes(1)
+    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id)
+    expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledTimes(1)
+    expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledTimes(1)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id)
   })
 
   it('exits dunning on invoice.paid when a past-due invoice is settled without a card charge', async () => {
