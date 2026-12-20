@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
-import { parseBranch } from '../../../shared/code-sync-branch.ts'
+import { parseBranch, parseRepository, trimTrailingSlashes } from '../../../shared/code-sync-inputs.ts'
 import { getBuildCredentialsKeyring, openBuildCredentials, sealBuildCredentials } from '../../utils/build_credentials_crypto.ts'
 import { quickError, simpleError } from '../../utils/hono.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
@@ -20,7 +20,7 @@ import { getAppOwnerOrg, requireAppPermission, withAdminPg } from './credentials
 import { ensureStoredCredentialsPermission } from './stored_credentials_access.ts'
 import { callerApikeyId, callTerminal, requireSessionId, resolveTerminalApp } from './terminal.ts'
 
-export { parseBranch }
+export { parseBranch, parseRepository }
 
 /**
  * Code sync: the GitHub repository an app's cloud terminal pushes its code to and restores it
@@ -40,7 +40,6 @@ export { parseBranch }
 
 const GITHUB_API = 'https://api.github.com'
 const GITHUB_TIMEOUT_MS = 15_000
-const REPOSITORY_RE = /^[\w.-]{1,100}\/[\w.-]{1,100}$/
 const TOKEN_RE = /^[\w-]{20,255}$/
 
 export interface CodeSyncRow {
@@ -55,30 +54,9 @@ export interface CodeSyncRow {
   updated_at: string
 }
 
-function trimTrailingSlashes(value: string): string {
-  let end = value.length
-  while (end > 0 && value[end - 1] === '/')
-    end--
-  return value.slice(0, end)
-}
-
 export function codeSyncSetupUrl(c: Context, appId: string): string {
   const base = trimTrailingSlashes(getEnv(c, 'WEBAPP_URL') || 'https://console.capgo.app')
   return `${base}/app/${encodeURIComponent(appId)}/builds/credentials#code-sync`
-}
-
-/** Accepts `owner/name`, `https://github.com/owner/name(.git)` and `git@github.com:owner/name.git`. */
-export function parseRepository(input: unknown): string | null {
-  if (typeof input !== 'string')
-    return null
-  let value = input.trim()
-  value = trimTrailingSlashes(value.replace(/^git@github\.com:/i, '').replace(/^https?:\/\/(?:www\.)?github\.com\//i, ''))
-  if (value.toLowerCase().endsWith('.git'))
-    value = value.slice(0, -4)
-  value = trimTrailingSlashes(value)
-  if (!REPOSITORY_RE.test(value) || value.split('/').some(part => part === '.' || part === '..'))
-    return null
-  return value
 }
 
 type GithubFetch = (input: string, init?: RequestInit) => Promise<Response>

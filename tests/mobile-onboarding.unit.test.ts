@@ -738,6 +738,13 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(tokenField.required).toBe(false)
 
     const repoField = container.querySelector<HTMLInputElement>('[data-test="code-sync"] input[name="repository"]')!
+    for (const equivalent of ['https://github.com/acme/notes.git', 'git@github.com:acme/notes.git', ' acme/notes/ ']) {
+      repoField.value = equivalent
+      repoField.dispatchEvent(new Event('input'))
+      await flush()
+      expect(tokenField.required).toBe(false)
+    }
+
     repoField.value = 'acme/other'
     repoField.dispatchEvent(new Event('input'))
     await flush()

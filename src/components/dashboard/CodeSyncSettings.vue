@@ -5,7 +5,7 @@ import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { GITHUB_FINE_GRAINED_TOKEN_URL } from '~/utils/mobileOnboarding'
-import { parseBranch } from '../../../shared/code-sync-branch'
+import { parseBranch, parseRepository } from '../../../shared/code-sync-inputs'
 
 export interface CodeSyncStatus {
   configured: boolean
@@ -52,12 +52,9 @@ const branchInput = ref(branchValue.value)
 const branchField = ref<HTMLInputElement | null>(null)
 const invalidBranch = computed(() => !parseBranch(branchInput.value.trim()))
 const suggestedBranch = computed(() => parseBranch(branchValue.value) ?? 'main')
-const savedRepository = computed(() => (status.value?.repository ?? '').trim())
-const tokenRequired = computed(() => {
-  if (!status.value?.configured)
-    return true
-  return repositoryInput.value.trim() !== savedRepository.value
-})
+const tokenRequired = computed(() => !status.value?.configured
+  || !status.value.repository
+  || parseRepository(repositoryInput.value) !== status.value.repository)
 
 watch(repositoryValue, (next) => {
   repositoryInput.value = next

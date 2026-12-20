@@ -129,7 +129,7 @@ it('deploys the API for each backend runtime dependency without selecting databa
     'supabase/functions/_backend/files/file_read_cache.ts',
     'supabase/functions/_backend/plugin_runtime/utils/hono.ts',
     'supabase/functions/shared/bundle-columns.ts',
-    'supabase/functions/shared/code-sync-branch.ts',
+    'supabase/functions/shared/code-sync-inputs.ts',
     'supabase/functions/shared/invite-name.ts',
     'supabase/functions/shared/signup-attribution.ts',
     'supabase/functions/shared/stripe-amount.ts',
