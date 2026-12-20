@@ -2501,6 +2501,44 @@ export declare namespace releaseAcceptingSaveOffer {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+/**
+ * The charge is known not to have happened: stop counting the claim.
+ *
+ * ```sql
+ * UPDATE public.credit_auto_top_up_claims
+ * SET released_at = pg_catalog.now()
+ * WHERE id = :claimId::uuid
+ *   AND org_id = :orgId::uuid
+ *   AND released_at IS NULL
+ * ```
+ */
+export const releaseCreditAutoTopUpClaim = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "-- The charge is known not to have happened: stop counting the claim.\nUPDATE public.credit_auto_top_up_claims\nSET released_at = pg_catalog.now()\nWHERE id = :claimId::uuid\n  AND org_id = :orgId::uuid\n  AND released_at IS NULL\n",
+  params: ["claimId","orgId"],
+  cardinality: "none",
+  text: "-- The charge is known not to have happened: stop counting the claim.\nUPDATE public.credit_auto_top_up_claims\nSET released_at = pg_catalog.now()\nWHERE id = $1::uuid\n  AND org_id = $2::uuid\n  AND released_at IS NULL",
+  order: ["claimId","orgId"],
+  marks: [[156,158],[180,182]],
+  inputs: {"claimId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "supabase/functions/_backend/utils/billing_queries/credits/release_credit_auto_top_up_claim.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<releaseCreditAutoTopUpClaim.Params, releaseCreditAutoTopUpClaim.Row, "none", "postgres", releaseCreditAutoTopUpClaim.QueryError> & QueryColumns<releaseCreditAutoTopUpClaim.Row> & {
+  readonly source: string;
+  readonly "~standard": releaseCreditAutoTopUpClaim.StandardQuery;
+};
+export declare namespace releaseCreditAutoTopUpClaim {
+  type Params = { claimId: string; orgId: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "amount" | "claimed_at" | "id" | "org_id"; table: "credit_auto_top_up_claims" };
+    "23503": { constraint: "credit_auto_top_up_claims_org_id_fkey"; table: "credit_auto_top_up_claims" | "orgs" };
+    "23505": { constraint: "credit_auto_top_up_claims_pkey"; table: "credit_auto_top_up_claims" };
+    "23514": { constraint: "credit_auto_top_up_claims_amount_check"; table: "credit_auto_top_up_claims" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
 export const releaseSessionAdvisoryLock = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtext(:lockKey))\n",
   params: ["lockKey"],
@@ -2894,9 +2932,9 @@ export const tryClaimCreditAutoTopUp = /*#__PURE__*/ reylo.definePostgresQuery({
   order: ["orgId"],
   marks: [[62,64]],
   inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["claimed","bool"],["auto_top_up_enabled","bool"],["auto_top_up_threshold","decimal"],["customer_id","text"],["available_credits","decimal"]],
+  columns: [["claimed","bool"],["auto_top_up_enabled","bool"],["auto_top_up_threshold","decimal"],["customer_id","text"],["available_credits","decimal"],["claim_id","text"]],
   readers: { bool: reylo.readBool },
-  row: (v) => ({ "claimed": v[0], "auto_top_up_enabled": v[1], "auto_top_up_threshold": v[2], "customer_id": v[3], "available_credits": v[4] }),
+  row: (v) => ({ "claimed": v[0], "auto_top_up_enabled": v[1], "auto_top_up_threshold": v[2], "customer_id": v[3], "available_credits": v[4], "claim_id": v[5] }),
   outer: {},
   source: "supabase/functions/_backend/utils/billing_queries/credits/try_claim_credit_auto_top_up.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
@@ -2906,9 +2944,9 @@ export const tryClaimCreditAutoTopUp = /*#__PURE__*/ reylo.definePostgresQuery({
 };
 export declare namespace tryClaimCreditAutoTopUp {
   type Params = { orgId: string };
-  type Row = { claimed: boolean | null; auto_top_up_enabled: boolean | null; auto_top_up_threshold: string | null; customer_id: string | null; available_credits: string | null };
+  type Row = { claimed: boolean | null; auto_top_up_enabled: boolean | null; auto_top_up_threshold: string | null; customer_id: string | null; available_credits: string | null; claim_id: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "claimed"; decode(value: string): boolean }, { readonly name: "auto_top_up_enabled"; decode(value: string): boolean }, { readonly name: "auto_top_up_threshold"; decode(value: string): string }, { readonly name: "customer_id"; decode(value: string): string }, { readonly name: "available_credits"; decode(value: string): string }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "claimed"; decode(value: string): boolean }, { readonly name: "auto_top_up_enabled"; decode(value: string): boolean }, { readonly name: "auto_top_up_threshold"; decode(value: string): string }, { readonly name: "customer_id"; decode(value: string): string }, { readonly name: "available_credits"; decode(value: string): string }, { readonly name: "claim_id"; decode(value: string): string }] } }
 }
 
 export const tryCompletePendingAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
