@@ -52,6 +52,12 @@ const branchInput = ref(branchValue.value)
 const branchField = ref<HTMLInputElement | null>(null)
 const invalidBranch = computed(() => !parseBranch(branchInput.value.trim()))
 const suggestedBranch = computed(() => parseBranch(branchValue.value) ?? 'main')
+const savedRepository = computed(() => (status.value?.repository ?? '').trim())
+const tokenRequired = computed(() => {
+  if (!status.value?.configured)
+    return true
+  return repositoryInput.value.trim() !== savedRepository.value
+})
 
 watch(repositoryValue, (next) => {
   repositoryInput.value = next
@@ -263,7 +269,7 @@ watch(() => props.appId, (nextAppId, prevAppId) => {
         </div>
         <label class="grid gap-1">
           {{ t('code-sync-token') }}
-          <input name="token" type="password" :required="!status?.configured" class="d-input d-input-bordered">
+          <input name="token" type="password" :required="tokenRequired" class="d-input d-input-bordered">
           <span class="text-xs text-gray-500 dark:text-gray-400">
             {{ t('code-sync-token-hint') }}
             <a

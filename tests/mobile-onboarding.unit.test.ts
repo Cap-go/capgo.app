@@ -716,6 +716,39 @@ describe('OnboardingMobilePathChoice component', () => {
     expect(mocks.createOnboardingAppWithFallbackIds).not.toHaveBeenCalled()
   })
 
+  it('requires a GitHub token in CodeSyncSettings when the repository differs from the saved one', async () => {
+    orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
+    mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_org_id: 'org-123', mobile_path_app_id: 'com.acme.notes' }
+    mocks.invokeCapgoApi.mockResolvedValue({
+      data: {
+        configured: true,
+        repository: 'acme/notes',
+        repository_url: 'https://github.com/acme/notes',
+        branch: 'main',
+        account_login: 'acme',
+      },
+      error: null,
+    })
+    const container = mountComponent()
+    await flush()
+    container.querySelector<HTMLButtonElement>('[data-test="onboarding-mobile-vibe-coded"] button:last-child.d-btn-ghost')!.click()
+    await flush()
+
+    const tokenField = container.querySelector<HTMLInputElement>('[data-test="code-sync"] input[name="token"]')!
+    expect(tokenField.required).toBe(false)
+
+    const repoField = container.querySelector<HTMLInputElement>('[data-test="code-sync"] input[name="repository"]')!
+    repoField.value = 'acme/other'
+    repoField.dispatchEvent(new Event('input'))
+    await flush()
+    expect(tokenField.required).toBe(true)
+
+    repoField.value = 'acme/notes'
+    repoField.dispatchEvent(new Event('input'))
+    await flush()
+    expect(tokenField.required).toBe(false)
+  })
+
   it('blocks navigation during removal and clears the connection even if refresh fails', async () => {
     orgState.organizations = [{ gid: 'org-123', name: 'Acme' }]
     mainState.user.onboarding = { mobile_path: 'vibe_coded', mobile_path_org_id: 'org-123', mobile_path_app_id: 'com.acme.notes' }
