@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { parseBranch } from '../../../shared/code-sync-branch'
 import PageHeader from '~/components/PageHeader.vue'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { FunctionsHttpError } from '~/services/consoleClient'
 import { GITHUB_FINE_GRAINED_TOKEN_URL } from '~/utils/mobileOnboarding'
+import { parseBranch } from '../../../shared/code-sync-branch'
 
 export interface CodeSyncStatus {
   configured: boolean
