@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CHUNK_FAILED_TOAST_KEY,
   CHUNK_RELOAD_COOLDOWN_MS,
   CHUNK_RELOAD_TIMESTAMP_KEY,
   CHUNK_RELOAD_TOAST_KEY,
   createChunkErrorRecovery,
+  createToasterMountWaiter,
   showToastSafely,
 } from '../src/services/chunkErrorRecovery'
 
@@ -507,5 +508,112 @@ describe('chunk error recovery review follow-ups', () => {
     now += CHUNK_RELOAD_COOLDOWN_MS
     recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
     expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+  })
+})
+
+describe('toaster mount waiter', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function setupWaiter({
+    mounted = false,
+    navigationPending = false,
+  }: {
+    mounted?: boolean
+    navigationPending?: boolean
+  } = {}) {
+    let toasterMounted = mounted
+    let documentNavigationPending = navigationPending
+    const emit = vi.fn()
+    const waiter = createToasterMountWaiter({
+      isToasterMounted: () => toasterMounted,
+      isDocumentNavigationPending: () => documentNavigationPending,
+      schedule: (fn, ms) => setTimeout(fn, ms),
+      cancelSchedule: id => clearTimeout(id),
+    })
+    return {
+      emit,
+      waiter,
+      mountToaster() {
+        toasterMounted = true
+      },
+      setNavigationPending(pending: boolean) {
+        documentNavigationPending = pending
+      },
+    }
+  }
+
+  it('does not emit at 10s while unmounted and emits once when Toaster mounts after 15s+', async () => {
+    vi.useFakeTimers()
+    const { emit, waiter, mountToaster } = setupWaiter({ mounted: false })
+
+    waiter.queueUntilToasterReady('chunk-load-failed', emit)
+    expect(emit).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(emit).not.toHaveBeenCalled()
+    expect(waiter.isPolling()).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(5_500)
+    expect(emit).not.toHaveBeenCalled()
+
+    mountToaster()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(waiter.isPolling()).toBe(false)
+    expect(waiter.pendingCount()).toBe(0)
+  })
+
+  it('cancels pending emission without emitting when document navigation becomes pending', async () => {
+    vi.useFakeTimers()
+    const { emit, waiter, setNavigationPending } = setupWaiter({ mounted: false })
+
+    waiter.queueUntilToasterReady('chunk-load-failed', emit)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(emit).not.toHaveBeenCalled()
+
+    setNavigationPending(true)
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(emit).not.toHaveBeenCalled()
+    expect(waiter.isPolling()).toBe(false)
+    expect(waiter.pendingCount()).toBe(0)
+  })
+
+  it('coalesces repeated queue calls for the same key into one emission on mount', async () => {
+    vi.useFakeTimers()
+    const first = vi.fn()
+    const second = vi.fn()
+    const { waiter, mountToaster } = setupWaiter({ mounted: false })
+
+    waiter.queueUntilToasterReady('chunk-load-failed', first)
+    waiter.queueUntilToasterReady('chunk-load-failed', second)
+    mountToaster()
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(first).not.toHaveBeenCalled()
+    expect(second).toHaveBeenCalledTimes(1)
+  })
+
+  it('never emits on a timer alone without toaster mount (guards against deadline fallback)', async () => {
+    vi.useFakeTimers()
+    const { emit, waiter, mountToaster } = setupWaiter({ mounted: false })
+
+    waiter.queueUntilToasterReady('chunk-load-failed', emit)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(emit).not.toHaveBeenCalled()
+
+    mountToaster()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(emit).toHaveBeenCalledTimes(1)
+  })
+
+  it('emits immediately when Toaster is already mounted', async () => {
+    const { emit, waiter } = setupWaiter({ mounted: true })
+    waiter.queueUntilToasterReady('chunk-load-failed', emit)
+    await Promise.resolve()
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(waiter.isPolling()).toBe(false)
   })
 })

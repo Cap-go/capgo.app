@@ -9,7 +9,7 @@ import { isGuestRoutePath } from '~/constants/guestRoutes'
 import selectChevron from '~/icons/chevron-down.svg?raw'
 import { i18n } from '~/modules/i18n'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
-import { createChunkErrorRecovery } from '~/services/chunkErrorRecovery'
+import { createChunkErrorRecovery, createToasterMountWaiter, isToasterMountedInDocument } from '~/services/chunkErrorRecovery'
 import { getLocalConfig } from '~/services/console'
 import { installDeepLinkHandler } from '~/services/deepLinks'
 import { isDocumentNavigationPending, replaceDocument } from '~/services/documentNavigation'
@@ -30,6 +30,11 @@ import './styles/style.css'
 // When a new version is deployed, old chunk URLs return 404/HTML instead of JS
 let appMounted = false
 
+const toasterMountWaiter = createToasterMountWaiter({
+  isToasterMounted: isToasterMountedInDocument,
+  isDocumentNavigationPending,
+})
+
 const chunkErrorRecovery = createChunkErrorRecovery({
   storage: () => sessionStorage,
   now: () => Date.now(),
@@ -41,7 +46,7 @@ const chunkErrorRecovery = createChunkErrorRecovery({
   notifyRepeatedFailure: () => {
     // Toast.vue is async: appMounted can be true before Toaster subscribes, and
     // vue-sonner does not replay earlier toasts, so wait for it first.
-    void whenToasterMounted().then(() => showChunkLoadFailedToast())
+    toasterMountWaiter.queueUntilToasterReady('chunk-load-failed', () => showChunkLoadFailedToast())
   },
   leaveBrokenPage: () => {
     // Back to the console page the user came from when there is one, otherwise the dashboard.
@@ -52,27 +57,6 @@ const chunkErrorRecovery = createChunkErrorRecovery({
       window.location.replace('/dashboard')
   },
 })
-
-const TOASTER_WAIT_MS = 10_000
-
-function isToasterMounted() {
-  return Boolean(document.querySelector('[data-test="toast"], section[aria-label^="Notifications"]'))
-}
-
-// Resolves once vue-sonner's Toaster is in the DOM (or after TOASTER_WAIT_MS),
-// so a toast emitted afterwards is not lost to a Toaster that has not subscribed.
-function whenToasterMounted(deadline = Date.now() + TOASTER_WAIT_MS): Promise<void> {
-  return new Promise((resolve) => {
-    const check = () => {
-      if (isToasterMounted() || Date.now() >= deadline) {
-        resolve()
-        return
-      }
-      setTimeout(check, 100)
-    }
-    check()
-  })
-}
 
 // The automatic reload already ran and the chunk still fails, so the browser
 // most likely holds a broken cached copy. Tell the user how to get out.
@@ -94,7 +78,7 @@ window.addEventListener('pageshow', (event) => {
   chunkErrorRecovery.resetAfterPageRestore()
   if (appMounted && chunkErrorRecovery.consumeFailedToastPending()) {
     chunkErrorRecovery.clearReloadToastPending()
-    void showChunkLoadFailedToast()
+    toasterMountWaiter.queueUntilToasterReady('chunk-load-failed', () => showChunkLoadFailedToast())
   }
 })
 
@@ -391,18 +375,10 @@ void Promise.all([router.isReady(), moduleSetup]).then(() => {
     return
 
   // Toast.vue is loaded via defineAsyncComponent; wait until vue-sonner's
-  // Toaster element is in the DOM instead of using a fixed 500ms timeout
-  // that can fire before Toaster subscribes under slow CPU/network load.
-  const deadline = Date.now() + TOASTER_WAIT_MS
-  const flushChunkReloadToast = async () => {
+  // Toaster element is in the DOM instead of emitting before it subscribes.
+  toasterMountWaiter.queueUntilToasterReady('post-mount-chunk-toast', async () => {
     if (isDocumentNavigationPending())
       return
-    if (!isToasterMounted() && Date.now() < deadline) {
-      setTimeout(() => {
-        void flushChunkReloadToast()
-      }, 100)
-      return
-    }
     if (failedToastPending) {
       await showChunkLoadFailedToast()
       return
@@ -413,8 +389,5 @@ void Promise.all([router.isReady(), moduleSetup]).then(() => {
       const { toast } = await import('vue-sonner')
       toast.info('App updated! Page was refreshed to load the latest version.')
     })
-  }
-  setTimeout(() => {
-    void flushChunkReloadToast()
-  }, 50)
+  })
 })

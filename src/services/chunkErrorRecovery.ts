@@ -300,3 +300,91 @@ export async function runToastSafely(show: () => Promise<void>, warn: (...args: 
 export async function showToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<void> {
   await runToastSafely(show, warn)
 }
+
+export const TOASTER_MOUNT_SELECTOR = '[data-test="toast"], section[aria-label^="Notifications"]'
+
+export function isToasterMountedInDocument(
+  query: (selector: string) => Element | null = selector => document.querySelector(selector),
+): boolean {
+  return Boolean(query(TOASTER_MOUNT_SELECTOR))
+}
+
+const TOASTER_POLL_MS = 100
+
+export interface ToasterMountWaiterDeps {
+  isToasterMounted: () => boolean
+  isDocumentNavigationPending: () => boolean
+  schedule?: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>
+  cancelSchedule?: (id: ReturnType<typeof setTimeout>) => void
+}
+
+/**
+ * Holds chunk-recovery toasts until vue-sonner's Toaster is in the DOM. No time
+ * limit: slow networks must not emit before Toaster subscribes. Cancels and
+ * clears pending work when document navigation starts. Coalesces by key.
+ */
+export function createToasterMountWaiter(deps: ToasterMountWaiterDeps) {
+  const schedule = deps.schedule ?? ((fn, delayMs) => setTimeout(fn, delayMs))
+  const cancelSchedule = deps.cancelSchedule ?? (id => clearTimeout(id))
+
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  const pendingEmissions = new Map<string, () => void | Promise<void>>()
+
+  function stopPolling() {
+    if (pollTimer !== undefined) {
+      cancelSchedule(pollTimer)
+      pollTimer = undefined
+    }
+  }
+
+  function cancelPending() {
+    stopPolling()
+    pendingEmissions.clear()
+  }
+
+  function runPendingEmissions() {
+    const emissions = [...pendingEmissions.values()]
+    pendingEmissions.clear()
+    for (const emit of emissions)
+      void Promise.resolve(emit())
+  }
+
+  function poll() {
+    pollTimer = undefined
+    if (deps.isDocumentNavigationPending()) {
+      cancelPending()
+      return
+    }
+    if (deps.isToasterMounted()) {
+      stopPolling()
+      runPendingEmissions()
+      return
+    }
+    pollTimer = schedule(poll, TOASTER_POLL_MS)
+  }
+
+  function ensurePolling() {
+    if (pollTimer !== undefined)
+      return
+    pollTimer = schedule(poll, TOASTER_POLL_MS)
+  }
+
+  function queueUntilToasterReady(key: string, emit: () => void | Promise<void>) {
+    if (deps.isDocumentNavigationPending())
+      return
+    if (deps.isToasterMounted()) {
+      void Promise.resolve(emit())
+      return
+    }
+    pendingEmissions.set(key, emit)
+    ensurePolling()
+  }
+
+  return {
+    queueUntilToasterReady,
+    cancelPending,
+    /** Test hook: whether a poll timer is active. */
+    isPolling: () => pollTimer !== undefined,
+    pendingCount: () => pendingEmissions.size,
+  }
+}
