@@ -610,7 +610,9 @@ class InitReplayRecorder implements InitReplayController {
   }
 
   private recordOutput(chunk: unknown, encoding?: BufferEncoding) {
-    if (this.disposed)
+    // `finishing` is set synchronously by finish(): nothing written after the
+    // stop was requested may reach the final frame.
+    if (this.disposed || this.finishing)
       return
 
     const text = chunkToString(chunk, encoding)
