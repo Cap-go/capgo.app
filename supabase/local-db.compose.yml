@@ -26,7 +26,7 @@ services:
       timeout: 5s
       retries: 90
 
-  # Our GoTrue (cloudflare_workers/gotrue/Dockerfile, the image production runs), set up the way
+  # Stock GoTrue (cloudflare_workers/gotrue/Dockerfile, the image production runs), set up the way
   # `supabase start` ran Supabase's: on the `auth` schema as supabase_auth_admin, with the Supabase
   # CLI's public local default JWT secret (supabase/cli, pkg/config) and supabase/config.toml's
   # [auth] settings. Sessions are ES256 like production; the anon and service_role keys
@@ -84,10 +84,6 @@ services:
       GOTRUE_MAILER_NOTIFICATIONS_EMAIL_CHANGED_ENABLED: "true"
       GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_ENROLLED_ENABLED: "true"
       GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_UNENROLLED_ENABLED: "true"
-      GOTRUE_PASSKEY_ENABLED: "true"
-      GOTRUE_WEBAUTHN_RP_ID: localhost
-      GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: Capgo
-      GOTRUE_WEBAUTHN_RP_ORIGINS: http://localhost:5173
       GOTRUE_HOOK_SEND_EMAIL_ENABLED: "true"
       GOTRUE_HOOK_SEND_EMAIL_URI: pg-functions://postgres/public/hook_send_email
       GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED: "true"
