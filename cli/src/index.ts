@@ -2090,7 +2090,7 @@ docs
   .option('--api-host <url>', optionDescriptions.apiHost)
   .option('--json', 'Print the API response as JSON')
   .action(async (options) => {
-    exit(await submitDocFeedbackCommand({
+    process.exitCode = await submitDocFeedbackCommand({
       page: options.page,
       message: options.message,
       kind: options.kind,
@@ -2100,7 +2100,7 @@ docs
       apikey: options.apikey,
       apiHost: options.apiHost,
       json: options.json,
-    }))
+    })
   })
 
 program
@@ -2246,6 +2246,14 @@ void (async () => {
       await waitForOnboardingChecks(currentActionCommand, currentCommandPath, analyticsStarted)
   }
   catch (error: unknown) {
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+      const commanderError = error as { code: string, exitCode?: number, message?: string }
+      // These are normal Commander.js exits (help, version, etc.) - exit silently
+      if (commanderError.code === 'commander.version' || commanderError.code === 'commander.helpDisplayed') {
+        await flushAnalytics()
+        exit(0)
+      }
+    }
     if (isDocsFeedbackJsonArgv(process.argv)) {
       console.log(JSON.stringify({ error: 'doc_feedback_failed', message: formatError(error) }, null, 2))
       trackCommandFailed(currentCommandPath, { errorCategory: categorizeCliError(error), exitCode: 1 })
@@ -2254,11 +2262,6 @@ void (async () => {
     }
     if (typeof error === 'object' && error !== null && 'code' in error) {
       const commanderError = error as { code: string, exitCode?: number, message?: string }
-      // These are normal Commander.js exits (help, version, etc.) - exit silently
-      if (commanderError.code === 'commander.version' || commanderError.code === 'commander.helpDisplayed') {
-        await flushAnalytics()
-        exit(0)
-      }
       const capturePromise = shouldCapturePosthogException(error)
         ? capturePosthogException({
             error,

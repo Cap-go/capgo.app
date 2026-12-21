@@ -269,6 +269,10 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText('{note: "}"} password: not-flow tail')).toBe('{note: "}"} password: [redacted] tail')
   })
 
+  it.concurrent('redacts secret assignments nested inside another field quoted scalar', () => {
+    expect(scrubDocFeedbackText('config="password=first second"')).toBe('config="[redacted]"')
+  })
+
   it.concurrent('keeps prose and quoted values unchanged around YAML flow mappings', () => {
     expect(scrubDocFeedbackText('I set password: demo keep-this-prose')).toBe('I set password: [redacted] keep-this-prose')
     expect(scrubDocFeedbackText('one, password: demo keep-this-prose')).toBe('one, password: [redacted] keep-this-prose')
@@ -429,13 +433,13 @@ describe('doc feedback rate limit', () => {
     expect(put?.timeoutMs).toBeLessThanOrEqual(1000)
   })
 
-  it('fails closed when the rate-limit counter write is not confirmed', async () => {
+  it('defers to Postgres when the rate-limit counter write is not confirmed', async () => {
     const params = { ip: 'write-fail-test' }
     const start = 8_000_000
     expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/write-fail', params, { max: 30, ttlSeconds: 60 }, start)).toBe(false)
     quotaCacheWriteFails.active = true
     try {
-      expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/write-fail', params, { max: 30, ttlSeconds: 60 }, start + 1000)).toBe(true)
+      expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/write-fail', params, { max: 30, ttlSeconds: 60 }, start + 1000)).toBe(false)
     }
     finally {
       quotaCacheWriteFails.active = false

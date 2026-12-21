@@ -8,6 +8,8 @@ const CACHE_METHOD = 'GET'
 export const CACHE_MATCH_TIMEOUT_MS = 20
 /** Cache puts also run under waitUntil and inflate Workers Wall Time charts. */
 export const CACHE_PUT_TIMEOUT_MS = 20
+/** Doc feedback edge quota counters: fail closed on read, so match the write budget. */
+export const CACHE_QUOTA_MATCH_TIMEOUT_MS = 500
 
 type CacheLike = Cache & { default?: Cache, open?: (cacheName: string) => Promise<Cache> }
 
@@ -103,7 +105,7 @@ export class CacheHelper {
    * Callers should fail closed (treat as over limit) when unavailable.
    */
   async matchJsonForQuota<T>(key: Request, options?: { timeoutMs?: number }): Promise<T | null | typeof CACHE_QUOTA_READ_UNAVAILABLE> {
-    const timeoutMs = options?.timeoutMs ?? CACHE_MATCH_TIMEOUT_MS
+    const timeoutMs = options?.timeoutMs ?? CACHE_QUOTA_MATCH_TIMEOUT_MS
     try {
       // Read here (not through matchJsonUnbound, which fails open), so a missing cache or a thrown
       // match() or json() is reported as unavailable instead of a miss. A genuine miss stays null.

@@ -75,7 +75,7 @@ Agents (and humans) can report a confusing, missing, or wrong docs page straight
 - MCP tool: `capgo_submit_doc_feedback` (hosted `https://api.capgo.app/mcp` and local `npx @capgo/cli@latest mcp`)
 - CLI: `npx @capgo/cli@latest docs feedback --page /docs/cli/reference/mcp/ --kind question --message "Where is the OAuth callback URL documented?"`
 
-Kinds are `question`, `frustration`, `bug`, and `suggestion`. Known secret shapes (Capgo API keys, JWTs, emails, `password=` style values) are scrubbed before storage, duplicates are merged per page for 7 days, and submissions are rate limited per API key or client IP.
+Kinds are `question`, `frustration`, `bug`, and `suggestion`. Known secret shapes (Capgo API keys, JWTs, emails, `password=` style values) are scrubbed before storage, duplicates are merged by page, message, and organization for 7 days, and submissions are rate limited per API key or client IP.
 
 ### Hosted MCP: accurate tool hints and read-only build status
 

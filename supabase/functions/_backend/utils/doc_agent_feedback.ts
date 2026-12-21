@@ -213,6 +213,22 @@ function findContainerEnd(text: string, start: number): number {
  * quotes a doubled apostrophe (`''`, the YAML escape) is part of the value, not its end, so no
  * part of a YAML single-quoted secret is left behind. One linear pass.
  */
+/** Opening quote index and exclusive end of the quoted scalar containing `index`, if any. */
+function quoteSpanContaining(text: string, index: number): { open: number, close: number } | null {
+  for (let i = 0; i < index; i++) {
+    const ch = text[i]
+    if (ch !== '"' && ch !== '\'')
+      continue
+    const close = findQuotedEnd(text, i)
+    if (close === -1)
+      return null
+    if (index > i && index < close)
+      return { open: i, close }
+    i = close - 1
+  }
+  return null
+}
+
 function findQuotedEnd(text: string, start: number): number {
   const quote = text[start]
   for (let i = start + 1; i < text.length; i++) {
@@ -546,6 +562,16 @@ function redactSecretAssignments(text: string): string {
         valueEnd = quotedEnd === -1 ? text.length : quotedEnd
       }
       else {
+        const foreignQuote = quoteSpanContaining(text, head.index)
+        if (foreignQuote && text[valueStart] !== '"' && text[valueStart] !== '\'') {
+          // `config="password=first second"`: do not leave the suffix inside the enclosing scalar.
+          const closing = text[foreignQuote.close - 1]
+          const closingQuote = closing === '"' || closing === '\'' ? closing : ''
+          output += `${text.slice(copiedUntil, head.index)}[redacted]${closingQuote}`
+          copiedUntil = foreignQuote.close
+          ASSIGNMENT_HEAD.lastIndex = copiedUntil
+          continue
+        }
         depths ??= flowDepths(text)
         valueEnd = findUnquotedSecretValueEnd(text, valueStart, head.index, whole, depths)
         if (valueEnd <= valueStart && !hasProperties && !isYamlBlockMappingKey(text, head.index, whole))
@@ -658,9 +684,7 @@ export async function bumpDocFeedbackRateLimit(
   const resetAt = active?.resetAt ?? now + limit.ttlSeconds * 1000
   const count = (active?.count ?? 0) + 1
   const remainingSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
-  const stored = await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
-  if (stored === false)
-    return true
+  await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
   return false
 }
 
