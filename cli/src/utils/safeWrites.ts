@@ -44,6 +44,30 @@ export async function appendToSafeFile(filePath: string, content: string, mode: 
   await appendFile(filePath, content, { mode })
 }
 
+const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const RENAME_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 160, 320]
+
+/**
+ * Windows refuses to replace a file while another handle has it open (a
+ * concurrent read, a second write landing on the same target, antivirus), and
+ * reports it as EPERM/EBUSY/EACCES. The condition clears within milliseconds,
+ * so retry briefly instead of failing the caller.
+ */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (const delay of RENAME_RETRY_DELAYS_MS) {
+    try {
+      await rename(from, to)
+      return
+    }
+    catch (error) {
+      if (!RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException).code ?? ''))
+        throw error
+      await new Promise(resolve => setTimeout(resolve, delay))
+    }
+  }
+  await rename(from, to)
+}
+
 /**
  * Write content atomically by writing a temp file and renaming.
  */
@@ -54,7 +78,7 @@ export async function writeFileAtomic(filePath: string, content: string, options
   const tempPath = join(dirname(filePath), `.capgo-tmp-${randomUUID()}`)
   try {
     await writeFile(tempPath, content, { encoding: options.encoding ?? 'utf-8', mode })
-    await rename(tempPath, filePath)
+    await renameWithRetry(tempPath, filePath)
   }
   catch (error) {
     await rm(tempPath, { force: true })

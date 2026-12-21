@@ -29,4 +29,12 @@ assert.notEqual(guardClaim, -1, 'keystore method selection must claim the per-st
 assert.ok(guardCheck < stateUpdate, 're-fire check must happen before the first state update')
 assert.ok(guardClaim < persist, 'guard must be claimed before starting the progress write')
 
+const passwordHandler = sourceBetween(
+  "{step === 'keystore-new-password-method'",
+  "{step === 'keystore-new-store-password'",
+)
+const passwordGuard = passwordHandler.indexOf('selectFiredRef.current = true')
+assert.notEqual(passwordHandler.indexOf('if (selectFiredRef.current)'), -1, 'keystore password method must ignore @inkjs/ui re-fires')
+assert.ok(passwordGuard !== -1 && passwordGuard < passwordHandler.indexOf('generateRandomPassword()'), 'guard must be claimed before a password is generated')
+
 console.log('✅ Android keystore method selection is guarded against duplicate progress writes')
