@@ -68,10 +68,27 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   await rename(from, to)
 }
 
+const writeQueues = new Map<string, Promise<void>>()
+
 /**
  * Write content atomically by writing a temp file and renaming.
+ *
+ * Writes to the same path are serialized in call order, so a retried rename
+ * can never let an older write land after a newer one.
  */
-export async function writeFileAtomic(filePath: string, content: string, options: WriteOptions = {}): Promise<void> {
+export function writeFileAtomic(filePath: string, content: string, options: WriteOptions = {}): Promise<void> {
+  const previous = writeQueues.get(filePath) ?? Promise.resolve()
+  const current = previous.catch(() => {}).then(() => writeFileAtomicNow(filePath, content, options))
+  writeQueues.set(filePath, current)
+  const release = () => {
+    if (writeQueues.get(filePath) === current)
+      writeQueues.delete(filePath)
+  }
+  current.then(release, release)
+  return current
+}
+
+async function writeFileAtomicNow(filePath: string, content: string, options: WriteOptions): Promise<void> {
   const mode = options.mode ?? 0o600
   await ensureNotSymlink(filePath)
 

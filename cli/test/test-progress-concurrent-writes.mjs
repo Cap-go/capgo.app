@@ -3,11 +3,12 @@
 // onto a file that another handle has open fails with EPERM/EBUSY, which used
 // to abort the Android onboarding when two writes raced.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const { loadAndroidProgress, saveAndroidProgress } = await import('../src/build/onboarding/android/progress.ts')
+const { writeFileAtomic } = await import('../src/utils/safeWrites.ts')
 
 const baseDir = await mkdtemp(join(tmpdir(), 'capgo-progress-'))
 const appId = 'com.example.app'
@@ -19,8 +20,18 @@ try {
       : loadAndroidProgress(appId, baseDir)))
   const failures = results.filter(r => r.status === 'rejected').map(r => String(r.reason))
   assert.deepEqual(failures, [], `concurrent progress writes/reads failed: ${failures.join(' | ')}`)
+  // The file exists before the race: a read that sees nothing would make the
+  // wizard restart from empty progress.
+  const emptyReads = results.filter((r, n) => n % 2 === 1 && r.value?.appId !== appId).length
+  assert.equal(emptyReads, 0, 'every concurrent read sees a complete progress file')
   const final = await loadAndroidProgress(appId, baseDir)
   assert.equal(final?.appId, appId, 'progress file is still valid JSON after the race')
+
+  // Writes to one path commit in the order writeFileAtomic was called, even
+  // when a rename has to be retried.
+  const ordered = join(baseDir, 'ordered.json')
+  await Promise.all(Array.from({ length: 30 }, (_, n) => writeFileAtomic(ordered, String(n))))
+  assert.equal(await readFile(ordered, 'utf8'), '29', 'the last write issued is the one left on disk')
 }
 finally {
   await rm(baseDir, { recursive: true, force: true })
