@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertRoleBindingWritten, RoleBindingConflictError, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
+import { assertRoleBindingWritten, hasUnaccountedConcurrentAppBindings, RoleBindingConflictError, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
 
 describe('syncGroupAppBindingChanges', () => {
   it('runs grants before removals', async () => {
@@ -46,5 +46,23 @@ describe('syncGroupAppBindingChanges', () => {
     expect(() => assertRoleBindingWritten([])).toThrow(RoleBindingConflictError)
     expect(() => assertRoleBindingWritten(null)).toThrow(RoleBindingConflictError)
     expect(() => assertRoleBindingWritten([{ id: 'b-1' }])).not.toThrow()
+  })
+})
+
+describe('hasUnaccountedConcurrentAppBindings', () => {
+  it('detects a concurrent app grant missing from the save snapshot and pending edits', () => {
+    expect(hasUnaccountedConcurrentAppBindings(
+      [{ id: 'b-a', app_id: 'app-a' }],
+      [{ id: 'b-a', app_id: 'app-a' }, { id: 'b-c', app_id: 'app-c' }],
+      { 'app-a': 'app_admin' },
+    )).toBe(true)
+  })
+
+  it('ignores bindings that were already in the snapshot', () => {
+    expect(hasUnaccountedConcurrentAppBindings(
+      [{ id: 'b-a', app_id: 'app-a' }],
+      [{ id: 'b-a', app_id: 'app-a' }],
+      {},
+    )).toBe(false)
   })
 })

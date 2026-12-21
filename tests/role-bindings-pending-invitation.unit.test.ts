@@ -16,4 +16,15 @@ describe('PATCH /private/role_bindings pending invitation guard', () => {
   ])('allows a role change on a binding with reason %s', (reason) => {
     expect(isPendingInvitationBinding({ reason })).toBe(false)
   })
+
+  it.each([
+    ['Pending invitation'],
+    ['Invited via invite_user_to_org_rbac'],
+  ])('does not treat a group binding with %s as a pending invitation', (reason) => {
+    expect(isPendingInvitationBinding({
+      reason,
+      principal_type: 'group',
+      scope_type: 'org',
+    })).toBe(false)
+  })
 })

@@ -19,7 +19,7 @@ import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
-import { assertRoleBindingWritten, RoleBindingConflictError, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
+import { assertRoleBindingWritten, hasUnaccountedConcurrentAppBindings, RoleBindingConflictError, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -833,6 +833,12 @@ async function syncAppBindings(target: SaveTarget, existing: readonly RoleBindin
     // Grants that already succeeded must be in the cache, or the next Save would
     // insert them again. The operator's pending selections stay as they are.
     await reconcileRoleBindings(target, true).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
+    if (
+      group.value?.id === target.id
+      && hasUnaccountedConcurrentAppBindings(existing, groupAppBindings.value, pending)
+    ) {
+      await refreshAfterConflict(target)
+    }
     throw error
   }
   await reconcileRoleBindings(target, false)

@@ -25,6 +25,27 @@ export function assertRoleBindingWritten(rows: readonly unknown[] | null | undef
     throw new RoleBindingConflictError()
 }
 
+/** App binding present after refresh that was neither in the save snapshot nor in pending edits (concurrent grant). */
+export function hasUnaccountedConcurrentAppBindings(
+  snapshot: readonly GroupAppBindingRow[],
+  refreshed: readonly GroupAppBindingRow[],
+  pending: Readonly<Record<string, string>>,
+): boolean {
+  const snapshotAppIds = new Set(
+    snapshot.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
+  )
+  for (const binding of refreshed) {
+    if (!binding.app_id)
+      continue
+    if (binding.app_id in pending)
+      continue
+    if (snapshotAppIds.has(binding.app_id))
+      continue
+    return true
+  }
+  return false
+}
+
 /**
  * Apply the Groups page app access changes. Grants and role changes run first,
  * removals last: the database refuses a grant whose permissions the operator
