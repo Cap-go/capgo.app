@@ -138,8 +138,6 @@ export interface OnboardingShellProps {
   onBeforeExit?: OnboardingBeforeExit
   /** Called after the login gate has verified a key. */
   onAuthenticated?: (key: string, metadata: BuilderLoginMetadata) => void
-  /** Called when the user asks to switch account, before any other account's details are shown. */
-  onSwitchAccount?: () => void
   onAppSelected?: (appId: string) => void
   onAppSelectionEvent?: (event: AppSelectionEvent) => void
 }
@@ -150,7 +148,7 @@ const AnalyticsNotice: FC<{ optOut?: string }> = ({ optOut = '--no-analytics' })
   </Box>
 )
 
-const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, appSelectionServices, iosBundleIdInitial, appflowPackageName, iosDir, androidDir, guidedHelperUsable, apikey, loginServices, apiHost, journeyId, initialPlatform, resolveChecklistPlatform, updateInfo, analyticsNotice, analyticsOptOut, onResolvePlatform, onStep, onResult, onBeforeExit, onAuthenticated, onSwitchAccount, onAppSelected, onAppSelectionEvent }) => {
+const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, appSelectionServices, iosBundleIdInitial, appflowPackageName, iosDir, androidDir, guidedHelperUsable, apikey, loginServices, apiHost, journeyId, initialPlatform, resolveChecklistPlatform, updateInfo, analyticsNotice, analyticsOptOut, onResolvePlatform, onStep, onResult, onBeforeExit, onAuthenticated, onAppSelected, onAppSelectionEvent }) => {
   const { exit } = useApp()
   const { cols, rows } = useTerminalSize()
   const [ready, setReady] = useState<ReadyApp | null>(null)
@@ -356,10 +354,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
           setSelectedAppId(chosenId)
           onAppSelected?.(chosenId)
         }}
-        onSwitchKey={() => {
-          onSwitchAccount?.()
-          setSwitchingKey(true)
-        }}
+        onSwitchKey={() => setSwitchingKey(true)}
         onCancel={() => {
           onResult?.({ outcome: 'cancelled' })
           setTimeout(exitAfterBeforeExit, 50)
@@ -397,7 +392,9 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
   return (
     <Box flexDirection="column" minHeight={rows} padding={1}>
       <Header />
-      {!checklistPlatform && <PlatformPicker layout={pickPlatformLayout(cols, rows)} onSelect={onPick} footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined} />}
+      {!checklistPlatform
+        ? <PlatformPicker layout={pickPlatformLayout(cols, rows)} onSelect={onPick} footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined} />
+        : analyticsNotice && <AnalyticsNotice optOut={analyticsOptOut} />}
     </Box>
   )
 }

@@ -399,7 +399,17 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
       iosDir,
       androidDir,
       apikey: candidateApiKey,
-      loginServices,
+      loginServices: {
+        ...loginServices,
+        // Every login path fetches the account email through here before
+        // showing it. The recorder is bound to the key it started with, so
+        // stop it before another account's email can reach the screen.
+        getAccountEmail: async (key: string) => {
+          if (key.trim() !== replayApikey?.trim())
+            await finishBuildReplay()
+          return loginServices.getAccountEmail(key)
+        },
+      },
       apiHost: options.apiHost,
       journeyId,
       initialPlatform,
@@ -483,9 +493,6 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
           })
         }
       },
-      // Stop before the login gate can show another account's email: the
-      // recorder is still bound to the first key.
-      onSwitchAccount: () => void finishBuildReplay(),
       onAppSelected: (chosenId: string) => {
         if (appId !== chosenId)
           appendInternalLog(`build init: selected Capgo app ${chosenId} instead of ${appId}`)

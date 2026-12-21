@@ -480,6 +480,8 @@ const defaultReplayTransport: InitReplayTransport = async (url, body, apikey, si
       body: JSON.stringify(body),
 headers: buildCliRequestHeaders({ 'Content-Type': 'application/json', capgkey: apikey }),
       method: 'POST',
+      // The request carries the API key: never follow a redirect to another origin.
+      redirect: 'error',
       signal,
     })
     return response.ok
