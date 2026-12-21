@@ -65,6 +65,8 @@ export interface ReleaseLiveDeployment {
   channel_id: number | null
   channel_name: string | null
   deployed_at: string
+  // Dismissal marker time for the release banner (see releaseMarkerAt()).
+  marker_at?: string
 }
 
 export interface ReleaseLiveChannel {
@@ -681,6 +683,15 @@ function pickRelease(candidates: ReleaseCandidates, channel: CandidateChannel, v
   return null
 }
 
+// Time the release banner keys its dismissal on. deployed_at of a rollout
+// target is its upload time, so it changes when a rollout starts or stops;
+// the newest deploy of the version on the channel does not. Upload time is
+// used only when the version has no deploy row there.
+function releaseMarkerAt(candidates: ReleaseCandidates, release: ResolvedRelease): string {
+  const deployed = candidates.deployments.find(deployment => deployment.channel_id === release.channel_id && deployment.version_name === release.version_name)
+  return deployed?.deployed_at ?? release.deployed_at
+}
+
 // Bundle named explicitly but never deployed on the channel (or history
 // pruned): show its activity on the channel since its upload.
 // Cached per app + version.
@@ -787,10 +798,11 @@ export async function readReleaseLive(
   if (!channel)
     return { release: null, ...context }
 
-  const release = pickRelease(candidates, channel, versionName)
+  const picked = pickRelease(candidates, channel, versionName)
     ?? (versionName ? await loadNamedBundle(c, appId, versionName, channel) : null)
-  if (!release)
+  if (!picked)
     return { release: null, ...context }
+  const release = { ...picked, marker_at: releaseMarkerAt(candidates, picked) }
 
   const now = new Date()
   const window = resolveWindow(release.deployed_at, now)
@@ -909,6 +921,7 @@ export const releaseLiveTestUtils = {
   pickDefaultChannel,
   pickChannel,
   pickRelease,
+  releaseMarkerAt,
   pickBucketMinutes,
   resolveWindow,
   fillBuckets,

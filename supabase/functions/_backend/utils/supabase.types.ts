@@ -1586,6 +1586,39 @@ export type Database = {
           },
         ]
       }
+      credit_auto_top_up_claims: {
+        Row: {
+          amount: number
+          claimed_at: string
+          id: string
+          org_id: string
+          released_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          claimed_at?: string
+          id?: string
+          org_id: string
+          released_at?: string | null
+        }
+        Update: {
+          amount?: number
+          claimed_at?: string
+          id?: string
+          org_id?: string
+          released_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "credit_auto_top_up_claims_org_id_fkey"
+            columns: ["org_id"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       cron_tasks: {
         Row: {
           batch_size: number | null
@@ -7909,6 +7942,7 @@ export type Database = {
           auto_top_up_enabled: boolean
           auto_top_up_threshold: number
           available_credits: number
+          claim_id: string
           claimed: boolean
           customer_id: string
         }[]
