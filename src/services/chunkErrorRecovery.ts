@@ -3,6 +3,8 @@
 // window; a repeat failure inside the window tells the user how to recover
 // instead of dropping the navigation without a word.
 
+import { getErrorMessage, isStaleAssetErrorMessage } from './staleAssetErrors'
+
 export const CHUNK_RELOAD_TIMESTAMP_KEY = 'capgo_chunk_reload_timestamp'
 export const CHUNK_RELOAD_TOAST_KEY = 'capgo_chunk_reload_toast'
 export const CHUNK_FAILED_TOAST_KEY = 'capgo_chunk_failed_toast'
@@ -53,7 +55,8 @@ export interface ChunkErrorRecovery {
   /**
    * Shows a toast that loads vue-sonner. While the import runs, chunk recovery
    * is ignored so vite:preloadError from the toast chunk cannot re-enter recovery.
-   * After a failed attempt, recovery stays suppressed until resetAfterPageRestore.
+   * After the toast chunk itself fails to load, recovery stays suppressed until
+   * resetAfterPageRestore. Any other toast failure leaves recovery untouched.
    */
   showToastSafely: (show: () => Promise<void>) => Promise<void>
 }
@@ -159,7 +162,12 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
       // Already sent back once in this window: stay rather than loop between pages.
       if (failedToastPending())
         return
-      write(CHUNK_FAILED_TOAST_KEY, String(deps.now()))
+      // Without the stored marker the next page cannot tell it was sent back
+      // already, and would leave again inside the window. Stay instead.
+      if (!write(CHUNK_FAILED_TOAST_KEY, String(deps.now()))) {
+        warn('Chunk load error detected but site storage is unavailable, staying on the current page.', message)
+        return
+      }
       remove(CHUNK_RELOAD_TOAST_KEY)
       navigationStarted = true
       deps.leaveBrokenPage()
@@ -187,9 +195,10 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
     if (toastChunkRecoverySuppressed)
       return
     toastChunkLoadInFlight = true
-    const shown = await runToastSafely(show, warn)
+    const error = await captureToastError(show, warn)
     toastChunkLoadInFlight = false
-    if (!shown)
+    // Only a broken toast chunk would loop back into recovery; latch on that alone.
+    if (error !== undefined && isToastChunkLoadError(error))
       toastChunkRecoverySuppressed = true
   }
 
@@ -224,6 +233,22 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
   }
 }
 
+function isToastChunkLoadError(error: unknown): boolean {
+  return isStaleAssetErrorMessage(getErrorMessage(error) ?? String(error))
+}
+
+/** Runs the toast and returns what it threw, or undefined when it rendered. */
+async function captureToastError(show: () => Promise<void>, warn: (...args: unknown[]) => void): Promise<unknown> {
+  try {
+    await show()
+    return undefined
+  }
+  catch (error) {
+    warn('Could not show the chunk load toast', error)
+    return error ?? new Error('Toast failed')
+  }
+}
+
 /**
  * Runs a toast that loads its own chunk (vue-sonner) and never rejects. When the
  * toast chunk itself is broken, a rejection would reach `unhandledrejection`,
@@ -232,14 +257,7 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
  */
 /** @returns true when the toast rendered; false when the toast chunk failed. */
 export async function runToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<boolean> {
-  try {
-    await show()
-    return true
-  }
-  catch (error) {
-    warn('Could not show the chunk load toast', error)
-    return false
-  }
+  return await captureToastError(show, warn) === undefined
 }
 
 export async function showToastSafely(show: () => Promise<void>, warn: (...args: unknown[]) => void = console.warn): Promise<void> {

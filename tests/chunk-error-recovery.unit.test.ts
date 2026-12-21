@@ -360,3 +360,47 @@ describe('chunk load toast with a broken toast chunk', () => {
     rejectToast(new Error(CHUNK_ERROR))
   })
 })
+
+describe('chunk error recovery review follow-ups', () => {
+  it('keeps recovery active after a toast fails with an error that is not a chunk load error', async () => {
+    const { deps, recovery } = setup({ mounted: true })
+
+    await recovery.showToastSafely(() => Promise.reject(new Error('toast render crashed')))
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+  })
+
+  it('suppresses recovery after the toast chunk itself fails to load', async () => {
+    const { deps, recovery } = setup({ mounted: true })
+
+    await recovery.showToastSafely(() => Promise.reject(new Error(CHUNK_ERROR)))
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
+  it('stays on the page when the fallback marker cannot be stored', () => {
+    const base = memoryStorage({
+      [CHUNK_RELOAD_TIMESTAMP_KEY]: String(1_000_000 - 1_000),
+      [CHUNK_RELOAD_TOAST_KEY]: 'true',
+    })
+    const storage = {
+      ...base,
+      setItem: (key: string, value: string) => {
+        if (key === CHUNK_FAILED_TOAST_KEY)
+          throw new Error('QuotaExceededError')
+        base.setItem(key, value)
+      },
+    }
+    const { deps } = setup({ mounted: false, storage })
+    const recovery = createChunkErrorRecovery(deps)
+
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+
+    expect(deps.leaveBrokenPage).not.toHaveBeenCalled()
+    expect(storage.values.get(CHUNK_RELOAD_TOAST_KEY)).toBe('true')
+    expect(storage.values.has(CHUNK_FAILED_TOAST_KEY)).toBe(false)
+  })
+})
