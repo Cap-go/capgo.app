@@ -213,13 +213,31 @@ function findContainerEnd(text: string, start: number): number {
  * quotes a doubled apostrophe (`''`, the YAML escape) is part of the value, not its end, so no
  * part of a YAML single-quoted secret is left behind. One linear pass.
  */
+/**
+ * Quote that can open a config/env value wrapping a nested secret assignment (`config="pw=x"`,
+ * `config=$'pw=x'`, `config = "pw=x"`). Prose contractions such as `rock 'n roll` are not openers.
+ */
+function isEnclosingAssignmentQuoteStart(text: string, index: number): boolean {
+  const ch = text[index]
+  if (ch !== '"' && ch !== '\'')
+    return false
+  if (index === 0)
+    return true
+  const prev = text[index - 1]
+  if (prev === '$' || prev === '=')
+    return true
+  if (ch === '"')
+    return /\s/.test(prev) || ',:[]{}?-'.includes(prev)
+  return ',:[]{}?-'.includes(prev)
+}
+
 /** Opening quote index and exclusive end of the quoted scalar containing `index`, if any. */
 function quoteSpanContaining(text: string, index: number): { open: number, close: number } | null {
   for (let i = 0; i < index; i++) {
     const ch = text[i]
     if (ch !== '"' && ch !== '\'')
       continue
-    if (!isYamlScalarStart(text, i))
+    if (!isEnclosingAssignmentQuoteStart(text, i))
       continue
     const close = findQuotedEnd(text, i)
     if (close === -1)

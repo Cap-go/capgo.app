@@ -208,6 +208,9 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText('credentials: {"password": ] demo] secret-tail')).toBe('credentials: [redacted]')
     expect(scrubDocFeedbackText('{password:\n  "abc,def secret"}')).toBe('{password: [redacted]}')
     expect(scrubDocFeedbackText("note: don't\npassword: demo's secret tail")).toBe("note: don't\npassword: [redacted]")
+    expect(scrubDocFeedbackText("config=$'password=demo secret tail'")).toBe('config=$\'[redacted]\'')
+    expect(scrubDocFeedbackText("msg: rock 'n password=hunter2'tail more")).toBe('msg: rock \'n password: [redacted] more')
+    expect(scrubDocFeedbackText('config = "password=first second"')).toBe('config = "[redacted]"')
   })
 
   it.concurrent('redacts a single-quoted YAML secret that contains a doubled apostrophe', () => {
