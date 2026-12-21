@@ -28,6 +28,11 @@ describe('credit auto top-up decision', () => {
     ['ignores the monthly limit when it is 0', { monthlyLimit: 0, monthlyTotal: 1000 }, true],
     ['attempts while the next charge fits in the monthly limit', { monthlyLimit: 30, monthlyTotal: 20 }, true],
     ['stops when the next charge would exceed the monthly limit', { monthlyLimit: 25, monthlyTotal: 20 }, false],
+    // Regression (found by model checking): a charge whose credits have not landed
+    // still counts, so a failed grant can no longer let every hourly claim charge again.
+    ['counts unsettled charges toward the monthly limit', { monthlyLimit: 29, monthlyTotal: 10, unsettledTotal: 10 }, false],
+    ['the same charge fits once the unsettled one is settled or released', { monthlyLimit: 29, monthlyTotal: 10 }, true],
+    ['does not attempt while a recent charge is unsettled, even without a limit', { monthlyLimit: 0, hasRecentUnsettled: true }, false],
   ])('%s', (_label, overrides, expected) => {
     expect(shouldAttemptAutoTopUp({ ...base, ...overrides })).toBe(expected)
   })
@@ -73,7 +78,8 @@ describe('credit auto top-up invoice', () => {
 
   // paid: card charged. declined: pay throws. unpaid: pay returns an open invoice.
   // covered: the customer balance pays it at finalize. item_error: adding the line fails.
-  function fakeStripe(mode: 'paid' | 'declined' | 'unpaid' | 'covered' | 'item_error') {
+  // lost: the card is charged but the pay response never arrives.
+  function fakeStripe(mode: 'paid' | 'declined' | 'unpaid' | 'covered' | 'item_error' | 'lost') {
     const state: { status: string } = { status: 'draft' }
     const payments = { data: mode === 'covered' ? [] : [{ payment: { type: 'payment_intent', payment_intent: 'pi_1' } }] }
     const stripe = {
@@ -86,6 +92,10 @@ describe('credit auto top-up invoice', () => {
         pay: vi.fn(async () => {
           if (mode === 'declined')
             throw new Error('card_declined')
+          if (mode === 'lost') {
+            state.status = 'paid'
+            throw new Error('socket hang up')
+          }
           return Object.assign(state, { status: mode === 'unpaid' ? 'open' : 'paid' })
         }),
         retrieve: vi.fn(async () => ({ id: 'in_1', ...state })),
@@ -106,14 +116,14 @@ describe('credit auto top-up invoice', () => {
 
   it('bills the top-up through a paid invoice and tags its PaymentIntent', async () => {
     const stripe = fakeStripe('paid')
-    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toBe('pi_1')
+    await expect(payAutoTopUpInvoice(context, stripe, { ...input, claimId: 'claim_1' })).resolves.toEqual({ paymentId: 'pi_1' })
 
     expect(stripe.invoices.create).toHaveBeenCalledWith(expect.objectContaining({
       customer: 'cus_1',
       currency: 'eur',
       automatic_tax: { enabled: true },
       pending_invoice_items_behavior: 'exclude',
-      metadata: expect.objectContaining({ kind: AUTO_TOP_UP_KIND, orgId: 'org_1', intendedQuantity: '25' }),
+      metadata: expect.objectContaining({ kind: AUTO_TOP_UP_KIND, orgId: 'org_1', intendedQuantity: '25', claimId: 'claim_1' }),
     }), expect.anything())
     expect(stripe.invoiceItems.create).toHaveBeenCalledWith(expect.objectContaining({
       invoice: 'in_1',
@@ -121,35 +131,43 @@ describe('credit auto top-up invoice', () => {
       currency: 'eur',
       quantity: 25,
     }), expect.anything())
-    expect(stripe.paymentIntents.update).toHaveBeenCalledWith('pi_1', { metadata: expect.objectContaining({ kind: AUTO_TOP_UP_KIND }) })
+    expect(stripe.paymentIntents.update).toHaveBeenCalledWith('pi_1', { metadata: expect.objectContaining({ kind: AUTO_TOP_UP_KIND, claimId: 'claim_1' }) })
     expect(stripe.invoices.pay).toHaveBeenCalledWith('in_1', expect.objectContaining({ payment_method: 'pm_1', off_session: true }))
     expect(stripe.invoices.voidInvoice).not.toHaveBeenCalled()
   })
 
   it('voids the invoice when the card is declined', async () => {
     const stripe = fakeStripe('declined')
-    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toBeNull()
+    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toEqual({ paymentId: null, notCharged: true })
     expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith('in_1')
   })
 
   it('voids the invoice when the payment does not settle', async () => {
     const stripe = fakeStripe('unpaid')
-    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toBeNull()
+    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toEqual({ paymentId: null, notCharged: true })
     expect(stripe.invoices.voidInvoice).toHaveBeenCalledWith('in_1')
   })
 
   it('returns the invoice id when the customer balance pays it at finalize', async () => {
     const stripe = fakeStripe('covered')
-    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toBe('in_1')
+    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toEqual({ paymentId: 'in_1' })
     expect(stripe.invoices.pay).not.toHaveBeenCalled()
     expect(stripe.paymentIntents.update).not.toHaveBeenCalled()
   })
 
   it('deletes the draft when building the invoice fails', async () => {
     const stripe = fakeStripe('item_error')
-    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toBeNull()
+    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toEqual({ paymentId: null, notCharged: true })
     expect(stripe.invoices.del).toHaveBeenCalledWith('in_1')
     expect(stripe.invoices.finalizeInvoice).not.toHaveBeenCalled()
+  })
+
+  // Regression: the request fails after the card was charged. Reporting "not charged"
+  // would release the claim and let the next claim charge again before the credits land.
+  it('keeps the claim when the card may have been charged', async () => {
+    const stripe = fakeStripe('lost')
+    await expect(payAutoTopUpInvoice(context, stripe, input)).resolves.toEqual({ paymentId: null, notCharged: false })
+    expect(stripe.invoices.voidInvoice).not.toHaveBeenCalled()
   })
 })
 
@@ -183,5 +201,17 @@ describe('credit auto top-up invoice webhook', () => {
     expect(text).toContain('public.top_up_usage_credits(')
     expect(values.slice(0, 2)).toEqual([orgId, '25'])
     expect(JSON.parse(values[4] as string)).toMatchObject({ paymentIntentId: 'in_1', quantity: 25 })
+  })
+
+  it('settles the claim that charged a balance-paid top-up', async () => {
+    const orgId = '00000000-0000-4000-8000-000000000001'
+    queryMock.mockResolvedValueOnce({
+      rowCount: 1,
+      rows: [{ grant_id: '00000000-0000-4000-8000-000000000002', transaction_id: 1n, available_credits: '25', total_credits: '25', next_expiration: null }],
+    })
+    const invoice = event({ metadata: { kind: AUTO_TOP_UP_KIND, orgId, intendedQuantity: '25', claimId: 'claim_1' }, amount_paid: 0 })
+    await expect(handleAutoTopUpInvoicePaid(context, invoice, orgId)).resolves.toBe(true)
+    const [, values] = queryMock.mock.calls.at(-1) as [string, unknown[]]
+    expect(JSON.parse(values[4] as string)).toMatchObject({ paymentIntentId: 'in_1', claimId: 'claim_1' })
   })
 })

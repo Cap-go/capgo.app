@@ -855,6 +855,7 @@ export const getOrgBaseMembership = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT org_id, user_id\nFROM public.org_users\nWHERE user_id = :userId::uuid\n  AND org_id = :orgId::uuid\n  AND app_id IS NULL\n  AND channel_id IS NULL\nLIMIT 1\n",
   params: ["userId","orgId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT org_id, user_id\nFROM public.org_users\nWHERE user_id = $1::uuid\n  AND org_id = $2::uuid\n  AND app_id IS NULL\n  AND channel_id IS NULL\nLIMIT 1",
   order: ["userId","orgId"],
   marks: [[61,63],[85,87]],
