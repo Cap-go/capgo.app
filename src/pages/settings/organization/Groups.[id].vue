@@ -19,7 +19,7 @@ import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
-import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
+import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -863,13 +863,21 @@ async function syncAppBindings(
     }
     throw error
   }
+  const generation = loadGeneration
   try {
     await reconcileRoleBindings(target, false)
   }
   catch (reconcileError) {
     console.error('Error refreshing role bindings after save:', reconcileError)
-    if (group.value?.id === target.id && groupId.value === target.id)
+    if (shouldMarkGroupBindingsStale({
+      targetGroupId: target.id,
+      viewedGroupId: group.value?.id,
+      routeGroupId: groupId.value,
+      refreshGeneration: generation,
+      loadGeneration,
+    })) {
       bindingsStale.value = true
+    }
     throw reconcileError
   }
 }

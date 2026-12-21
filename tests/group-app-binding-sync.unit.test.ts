@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
+import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
 
 describe('syncGroupAppBindingChanges', () => {
   it('runs grants before removals', async () => {
@@ -59,6 +59,30 @@ describe('syncGroupAppBindingChanges', () => {
     expect(() => assertRoleBindingWritten([])).toThrow(RoleBindingConflictError)
     expect(() => assertRoleBindingWritten(null)).toThrow(RoleBindingConflictError)
     expect(() => assertRoleBindingWritten([{ id: 'b-1' }])).not.toThrow()
+  })
+})
+
+describe('shouldMarkGroupBindingsStale', () => {
+  const targetGroupId = '11111111-1111-1111-1111-111111111111'
+
+  it('is true when route, viewed group, and load generation still match the refresh', () => {
+    expect(shouldMarkGroupBindingsStale({
+      targetGroupId,
+      viewedGroupId: targetGroupId,
+      routeGroupId: targetGroupId,
+      refreshGeneration: 4,
+      loadGeneration: 4,
+    })).toBe(true)
+  })
+
+  it('is false when a newer page load finished after the refresh started', () => {
+    expect(shouldMarkGroupBindingsStale({
+      targetGroupId,
+      viewedGroupId: targetGroupId,
+      routeGroupId: targetGroupId,
+      refreshGeneration: 3,
+      loadGeneration: 4,
+    })).toBe(false)
   })
 })
 

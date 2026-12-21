@@ -104,6 +104,19 @@ export function hasConcurrentGroupBindingDrift(params: {
   return false
 }
 
+/** True when a failed post-save refresh may still mark the visible group page stale. */
+export function shouldMarkGroupBindingsStale(params: {
+  targetGroupId: string
+  viewedGroupId: string | undefined
+  routeGroupId: string
+  refreshGeneration: number
+  loadGeneration: number
+}): boolean {
+  return params.viewedGroupId === params.targetGroupId
+    && params.routeGroupId === params.targetGroupId
+    && params.refreshGeneration === params.loadGeneration
+}
+
 /**
  * Apply the Groups page app access changes. Grants and role changes run first,
  * removals last: the database refuses a grant whose permissions the operator
