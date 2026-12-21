@@ -284,6 +284,32 @@ describe('forgot_password.vue recovery metadata recording', () => {
     expect(mocks.main.auth?.user_metadata?.signup_auth_method).toBe('password')
     expect(mocks.main.auth?.user_metadata?.password_set_at).toEqual(expect.any(String))
   })
+  it('does not apply the updated user when the session switched to another account', async () => {
+    mocks.route.path = '/forgot_password'
+    mocks.route.hash = '#access_token=recovery-access&refresh_token=recovery-refresh&type=recovery'
+    mocks.route.query = { step: '2' }
+    mocks.router.currentRoute.value.query = { step: '2' }
+
+    const originalAuth = mocks.main.auth
+    mocks.auth.updateUser.mockImplementationOnce(async ({ data }: { password: string, data?: Record<string, unknown> }) => {
+      mocks.auth.getSession.mockResolvedValue({
+        data: { session: { user: { ...originalAuth, id: 'user-2', email: 'account-b@example.com' } } },
+        error: null,
+      })
+      return {
+        data: { user: { ...originalAuth, user_metadata: { ...originalAuth?.user_metadata, ...data } } },
+        error: null,
+      }
+    })
+
+    const container = await mountComponent(ForgotPasswordPage)
+    await fillNewPasswordFields(container, 'StrongPass1!')
+    await submitForm(container, '#forgot-password')
+
+    await vi.waitFor(() => expect(mocks.router.push).toHaveBeenCalledWith('/dashboard'))
+    expect(mocks.main.auth).toBe(originalAuth)
+    expect(mocks.main.auth?.user_metadata?.signup_auth_method).not.toBe('password')
+  })
 })
 
 describe('onboarding/set_password.vue recovery fallback for signed-in users', () => {

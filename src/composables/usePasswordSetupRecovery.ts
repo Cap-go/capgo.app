@@ -9,15 +9,22 @@ import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { buildAuthRedirectUrl } from '~/utils/authRedirect'
 import { isPasswordResetCaptchaError } from '~/utils/passwordSetup'
 
-interface UsePasswordSetupRecoveryOptions {
+interface UsePasswordSetupRecoveryOptions<TRequestScope = undefined> {
   redirectPath: string
   captchaEnabled?: (requiresSetupEmail: boolean) => boolean
   onError: (message: string) => void
-  onSent?: () => void
+  /**
+   * Captures the account scope (for example user id and auth generation) before the
+   * email request is awaited. When the scope changed by the time the request
+   * succeeds, the success path is skipped so it cannot act on another account.
+   */
+  getRequestScope?: () => TRequestScope
+  isSameRequestScope?: (a: TRequestScope, b: TRequestScope) => boolean
+  onSent?: (requestScope: TRequestScope) => void
   clearRequiredOnSent?: boolean
 }
 
-export function usePasswordSetupRecovery(options: UsePasswordSetupRecoveryOptions) {
+export function usePasswordSetupRecovery<TRequestScope = undefined>(options: UsePasswordSetupRecoveryOptions<TRequestScope>) {
   const capgo = useConsole()
   const { t } = useI18n()
 
@@ -53,12 +60,27 @@ export function usePasswordSetupRecovery(options: UsePasswordSetupRecoveryOption
     return resetError.message || t('account-password-error')
   }
 
-  function markSent() {
+  function captureRequestScope(): TRequestScope {
+    return options.getRequestScope ? options.getRequestScope() : undefined as TRequestScope
+  }
+
+  function isRequestScopeCurrent(requestScope: TRequestScope) {
+    if (!options.getRequestScope)
+      return true
+    const current = options.getRequestScope()
+    return options.isSameRequestScope
+      ? options.isSameRequestScope(requestScope, current)
+      : Object.is(requestScope, current)
+  }
+
+  function markSent(requestScope: TRequestScope) {
+    if (!isRequestScopeCurrent(requestScope))
+      return
     if (options.clearRequiredOnSent)
       requiresSetupEmail.value = false
     setupLinkSent.value = true
     toast.success(t('passwordless-setup-link-sent'))
-    options.onSent?.()
+    options.onSent?.(requestScope)
   }
 
   async function sendPasswordSetupEmail(email: string): Promise<boolean> {
@@ -70,6 +92,7 @@ export function usePasswordSetupRecovery(options: UsePasswordSetupRecoveryOption
       return false
 
     const redirectTo = buildAuthRedirectUrl(options.redirectPath)
+    const requestScope = captureRequestScope()
 
     if (useCaptchaFallback()) {
       isSendingSetupLink.value = true
@@ -80,7 +103,7 @@ export function usePasswordSetupRecovery(options: UsePasswordSetupRecoveryOption
           options.onError(t('account-password-error'))
           return false
         }
-        markSent()
+        markSent(requestScope)
         return true
       }
       catch (err) {
@@ -125,7 +148,7 @@ export function usePasswordSetupRecovery(options: UsePasswordSetupRecoveryOption
       return false
     }
 
-    markSent()
+    markSent(requestScope)
     return true
   }
 

@@ -6,6 +6,7 @@ import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
 import SetPasswordPrompt from '../src/components/dashboard/SetPasswordPrompt.vue'
+import { isPasswordSetupPromptDismissed } from '../src/utils/passwordSetup'
 
 const mocks = vi.hoisted(() => ({
   route: { path: '/dashboard' },
@@ -328,6 +329,40 @@ describe('SetPasswordPrompt CAPTCHA verification for setup-email fallback', () =
     expect(reactiveMain.auth?.id).toBe('user-2')
     expect(reactiveMain.auth?.email).toBe('account-b@example.com')
     expect(mocks.toast.success).not.toHaveBeenCalled()
+  })
+
+  it('does not dismiss the prompt for account B when account A setup email completes after an account switch', async () => {
+    vi.stubEnv('VITE_CAPTCHA_KEY', '')
+    let resolveReset!: (value: { data: Record<string, never>, error: null }) => void
+    mocks.resetPasswordForEmail.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveReset = resolve
+    }))
+
+    const container = await mountPrompt()
+    await openAndFillForm(container)
+    await submitForm(container)
+    await vi.waitFor(() => expect(mocks.resetPasswordForEmail).toHaveBeenCalledOnce())
+
+    reactiveMain.auth = {
+      id: 'user-2',
+      aud: 'authenticated',
+      email: 'account-b@example.com',
+      created_at: '2026-01-02T00:00:00Z',
+      app_metadata: { provider: 'email', providers: ['email'] },
+      user_metadata: { signup_auth_method: 'passwordless' },
+    }
+    reactiveMain.user = { id: 'user-2', email: 'account-b@example.com' }
+    reactiveMain.authGeneration += 1
+    await nextTick()
+
+    resolveReset({ data: {}, error: null })
+    await Promise.resolve()
+    await nextTick()
+
+    expect(isPasswordSetupPromptDismissed('user-2')).toBe(false)
+    expect(isPasswordSetupPromptDismissed('user-1')).toBe(false)
+    expect(mocks.toast.success).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-test="open-password-setup-form"]')).not.toBeNull()
   })
 
   it('does not overwrite account B when account switch happens while saving to browser password manager', async () => {

@@ -154,12 +154,20 @@ async function step1(form: { email: string }) {
   isLoading.value = false
 }
 
-function syncRecoveredUser(updatedUser: User | null | undefined, metadata: PasswordSetMetadata) {
+async function syncRecoveredUser(updatedUser: User | null | undefined, metadata: PasswordSetMetadata) {
+  // The session can switch to another account (for example a sign-in in another tab)
+  // while updateUser is in flight. Only fold the result into the store when it still
+  // belongs to the current session user.
+  const { data: sessionData } = await capgo.auth.getSession()
+  const sessionUserId = sessionData?.session?.user?.id
+  if (!sessionUserId)
+    return
   if (updatedUser) {
-    mainStore.auth = updatedUser
+    if (updatedUser.id === sessionUserId)
+      mainStore.auth = updatedUser
     return
   }
-  if (mainStore.auth)
+  if (mainStore.auth?.id === sessionUserId)
     mainStore.auth = applyPasswordSetMetadataToUser(mainStore.auth, metadata) ?? mainStore.auth
 }
 
@@ -242,7 +250,7 @@ async function step2(form: { password: string, password_confirm: string }) {
     formErrors.value = [updateError.message]
     return
   }
-  syncRecoveredUser(updatedData?.user, passwordSetMetadata)
+  await syncRecoveredUser(updatedData?.user, passwordSetMetadata)
   const accountEmail = updatedData?.user?.email ?? mainStore.user?.email ?? mainStore.auth?.email ?? email.value
   await savePasswordToBrowserManager(accountEmail, form.password)
   form.password = ''

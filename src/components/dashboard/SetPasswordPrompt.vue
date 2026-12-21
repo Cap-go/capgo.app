@@ -43,13 +43,23 @@ function dismissPrompt() {
   dismissPasswordSetupPrompt(userId.value)
 }
 
+function dismissPromptForRequest(requestedUserId: string) {
+  // Only dismiss for the account that requested the setup email.
+  if (!requestedUserId || requestedUserId !== userId.value)
+    return
+  dismissed.value = true
+  dismissPasswordSetupPrompt(requestedUserId)
+}
+
 const recovery = usePasswordSetupRecovery({
   redirectPath: '/onboarding/set_password',
   captchaEnabled: () => expanded.value,
   onError: (message) => {
     formErrors.value = [message]
   },
-  onSent: dismissPrompt,
+  getRequestScope: () => ({ userId: userId.value, authGeneration: main.authGeneration }),
+  isSameRequestScope: (a, b) => a.userId === b.userId && a.authGeneration === b.authGeneration,
+  onSent: requestScope => dismissPromptForRequest(requestScope.userId),
 })
 const {
   requiresSetupEmail,
