@@ -109,7 +109,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: Record<string, unknown>) => (params && 'app' in params ? `${key}:${String(params.app)}` : key),
+      t: (key: string, params?: Record<string, unknown>) => key === 'app-onboarding-use-id' ? `Use ${params?.appId}` : (params && 'app' in params ? `${key}:${String(params.app)}` : key),
     }),
   }
 })
@@ -936,10 +936,9 @@ describe('app onboarding API key runtime loading', () => {
       await click(container, '[data-test="app-onboarding-continue"]')
       expect(idInput.getAttribute('aria-invalid')).toBe('true')
       expect(container.querySelector('#app-onboarding-app-id-feedback')?.textContent).toContain('app-onboarding-appid-invalid-format')
-      const recoveryPill = Array.from(container.querySelectorAll('button')).find(btn => btn.textContent?.trim() === 'com.acme.app' && btn !== suggestedPill)
-      expect(recoveryPill).toBeTruthy()
-
-      recoveryPill!.click()
+      const recoveryPill = element<HTMLButtonElement>(container, '[data-test="app-id-recovery"]')
+      expect(recoveryPill.textContent?.trim()).toBe('Use com.acme.app')
+      recoveryPill.click()
       await nextTick()
       expect(idInput.value).toBe('com.acme.app')
       expect(idInput.getAttribute('aria-invalid')).toBe('false')

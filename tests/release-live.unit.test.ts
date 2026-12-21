@@ -191,6 +191,17 @@ describe('release live helpers', () => {
   }
   const rolloutCandidates = { channels: [betaChannel, rolloutProduction, staging], deployments: [beta, prodNew, prodOld] }
 
+  it.concurrent('keys the banner dismissal on a time that survives rollout start and stop', () => {
+    const deployedTarget = { ...rolloutTarget, deployed_at: '2026-09-30T08:00:00.000Z' }
+    const withDeploy = { ...rolloutCandidates, deployments: [deployedTarget, beta, prodNew, prodOld] }
+    // Rollout running: the picked target carries its upload time, the marker the deploy time.
+    expect(releaseLiveTestUtils.releaseMarkerAt(withDeploy, rolloutTarget)).toBe(deployedTarget.deployed_at)
+    // Rollout cancelled: the deploy row is picked and the marker is the same.
+    expect(releaseLiveTestUtils.releaseMarkerAt(withDeploy, deployedTarget)).toBe(deployedTarget.deployed_at)
+    // No deploy row: upload time.
+    expect(releaseLiveTestUtils.releaseMarkerAt(rolloutCandidates, rolloutTarget)).toBe(rolloutTarget.deployed_at)
+  })
+
   it.concurrent('watches the progressive rollout target, not the last full deployment', () => {
     expect(releaseLiveTestUtils.pickRelease(rolloutCandidates, rolloutProduction)).toEqual(rolloutTarget)
     expect(releaseLiveTestUtils.pickRelease(rolloutCandidates, rolloutProduction, '1.2.0')).toEqual(rolloutTarget)
