@@ -36,8 +36,8 @@ const passwordHandler = sourceBetween(
 // The guard must be the first statements of onChoose (only comments before
 // it), so no enclosing branch can let one of the choices skip it.
 assert.match(
-  passwordHandler,
-  /onChoose=\{\(choice\) => \{\s*(?:\/\/[^\n]*\s*)*if \(selectFiredRef\.current\)\s*return\s+selectFiredRef\.current = true\s+if \(choice === 'random'\)/,
+  passwordHandler.split('\n').filter(line => !line.trim().startsWith('//')).join('\n'),
+  /onChoose=\{\(choice\) => \{\s*if \(selectFiredRef\.current\)\s*return\s+selectFiredRef\.current = true\s+if \(choice === 'random'\)/,
   'keystore password method must check and claim the re-fire guard unconditionally, before branching on the choice',
 )
 assert.ok(passwordHandler.indexOf('selectFiredRef.current = true') < passwordHandler.indexOf('generateRandomPassword()'), 'guard must be claimed before a password is generated')
