@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 /**
- * `docs feedback` and the local capgo_submit_doc_feedback tool must not send the saved
- * API key to a host chosen by project config or env (`localApi`, CAPGO_API_HOST).
- * The saved key only goes to Capgo cloud or to a host passed explicitly with --api-host.
- * An explicit --apikey is the caller's choice and goes to the resolved host.
+ * `docs feedback` and the local capgo_submit_doc_feedback tool bind credential selection to
+ * the verified recipient before either /private/config or /private/docs/feedback runs.
+ * The saved Capgo cloud key only goes to Capgo cloud. A non-Capgo host only receives a key
+ * when --api-host and --apikey are paired explicitly.
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -64,30 +64,27 @@ await check('saved key is sent to Capgo cloud passed with --api-host', async () 
   assert.equal(feedback?.capgkey, SAVED_KEY)
 })
 
-await check('saved key is sent to a self-hosted host passed explicitly with --api-host', async () => {
-  await postDocFeedbackApi({ ...base, apiHost: 'https://selfhosted.example' })
+await check('saved key is not sent to a self-hosted host passed with --api-host without --apikey', async () => {
+  const result = await postDocFeedbackApi({ ...base, apiHost: 'https://selfhosted.example' })
+  assert.equal(result.ok, true)
   const feedback = requests.find(r => r.url === 'https://selfhosted.example/private/docs/feedback')
-  assert.equal(feedback?.capgkey, SAVED_KEY)
+  assert.ok(feedback, `feedback request expected: ${JSON.stringify(requests)}`)
+  assert.ok(requests.every(r => r.capgkey === null), `saved key leaked to non-Capgo host: ${JSON.stringify(requests)}`)
 })
 
-await check('an explicit --apikey is sent to the env or project configured host, the saved key is not', async () => {
-  // A host no earlier case used, so the remote config is not cached and the probe really runs.
+await check('an explicit --apikey without --api-host is refused before any request when env or project host is non-Capgo', async () => {
   const selfHostOrigin = 'https://explicit-key-self-host.example'
   process.env.CAPGO_API_HOST = selfHostOrigin
   try {
-    await postDocFeedbackApi({ ...base, apikey: EXPLICIT_KEY })
+    await assert.rejects(
+      () => postDocFeedbackApi({ ...base, apikey: EXPLICIT_KEY }),
+      /Pass --api-host with --apikey when targeting a non-Capgo host/,
+    )
   }
   finally {
     process.env.CAPGO_API_HOST = UNTRUSTED_ORIGIN
   }
-  const config = requests.find(r => r.url.endsWith('/private/config'))
-  assert.ok(config, `config probe expected: ${JSON.stringify(requests)}`)
-  assert.equal(config.url, `${selfHostOrigin}/private/config`)
-  assert.equal(config.capgkey, EXPLICIT_KEY)
-  const feedback = requests.find(r => r.url.endsWith('/private/docs/feedback'))
-  assert.equal(feedback?.url, `${selfHostOrigin}/private/docs/feedback`)
-  assert.equal(feedback?.capgkey, EXPLICIT_KEY)
-  assert.ok(requests.every(r => r.capgkey !== SAVED_KEY), `saved key leaked: ${JSON.stringify(requests)}`)
+  assert.equal(requests.length, 0, `no probe or post should run for unbound explicit key: ${JSON.stringify(requests)}`)
 })
 
 await check('an already cancelled call starts no config lookup and leaves no unhandled rejection', async () => {

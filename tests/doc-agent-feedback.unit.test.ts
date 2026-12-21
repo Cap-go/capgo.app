@@ -716,8 +716,12 @@ describe('POST /private/docs/feedback identity and errors', () => {
     finally {
       pgQuery.mockImplementation(previous)
     }
-    const select = sqlSeen.find(sql => sql.includes('SELECT id, repeat_count'))
+    const lockIndex = sqlSeen.findIndex(sql => sql.includes('pg_advisory_xact_lock'))
+    const selectIndex = sqlSeen.findIndex(sql => sql.includes('SELECT id, repeat_count'))
+    const select = selectIndex >= 0 ? sqlSeen[selectIndex] : undefined
     const update = sqlSeen.find(sql => sql.includes('UPDATE public.agent_doc_feedback'))
+    expect(lockIndex).toBeGreaterThanOrEqual(0)
+    expect(selectIndex).toBeGreaterThan(lockIndex)
     expect(select).toContain('clock_timestamp()')
     expect(update).toContain('GREATEST(last_seen_at, clock_timestamp())')
   })

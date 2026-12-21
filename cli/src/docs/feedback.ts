@@ -3,7 +3,7 @@ import { log } from '@clack/prompts'
 import pack from '../../package.json'
 import { buildCliRequestHeaders } from '../analytics/cli-headers'
 import { docFeedbackOptionsSchema } from '../schemas/docs'
-import { findSavedKeySilent, formatError, getRemoteConfig, isCapgoCloudApiHost, normalizeCapgoApiHost } from '../utils'
+import { findSavedKeySilent, formatError, getLocalConfig, getRemoteConfig, isCapgoCloudApiHost, normalizeCapgoApiHost } from '../utils'
 
 export type DocFeedbackCliOptions = DocFeedbackOptions
 
@@ -78,17 +78,25 @@ export async function postDocFeedbackApi(options: DocFeedbackCliOptions, cancelS
   try {
     // Do not start the config lookup at all for a caller that already cancelled.
     signal.throwIfAborted()
+    // Resolve the target origin before any network call so credential selection is bound to the
+    // verified recipient for both the /private/config probe and the feedback POST.
+    const host = apiHost
+      ? normalizeCapgoApiHost(apiHost)
+      : (await untilAborted(getLocalConfig(true), signal)).hostApi
+    signal.throwIfAborted()
+    const isCloudHost = isCapgoCloudApiHost(host)
+    if (explicitKey && !apiHost && !isCloudHost)
+      throw new Error('Pass --api-host with --apikey when targeting a non-Capgo host.')
+    // Capgo cloud accepts --apikey or the saved key. A non-Capgo host accepts a credential only
+    // when --api-host and --apikey are paired explicitly; otherwise requests stay anonymous so a
+    // saved Capgo cloud key never leaves Capgo cloud and --apikey never leaks to a project host.
+    const apikey = isCloudHost
+      ? (explicitKey ?? findSavedKeySilent())
+      : (apiHost && explicitKey ? explicitKey : undefined)
     // strict: a failed config probe stops the submission, so a CLI below the backend's minimum
     // version floor is never let through by an empty fallback config.
-    const configOptions = { ...(apiHost ? { apiHost } : {}), strict: true as const }
-    const remoteConfig = await untilAborted(getRemoteConfig(true, signal, explicitKey, configOptions), signal)
+    await untilAborted(getRemoteConfig(true, signal, apikey, { apiHost: host, strict: true }), signal)
     signal.throwIfAborted()
-    const host = apiHost ? normalizeCapgoApiHost(apiHost) : remoteConfig.hostApi
-    // An explicit --apikey is the caller's choice for the resolved host. The saved key only goes to
-    // Capgo cloud or a host passed with --api-host, never to a project or env configured host.
-    const apikey = explicitKey
-      ? explicitKey
-      : (apiHost || isCapgoCloudApiHost(host) ? findSavedKeySilent() : undefined)
     const body = { ...payload, cliVersion: payload.cliVersion ?? pack.version }
     const response = await fetch(`${host.replace(/\/+$/, '')}/private/docs/feedback`, {
       method: 'POST',
