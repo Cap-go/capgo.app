@@ -670,11 +670,16 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     mocks.fetch.mockResolvedValueOnce(Response.json({ results: 0, failed: 1 }))
     expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(503)
     expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledTimes(1)
-    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id)
+    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal))
     expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledTimes(1)
-    expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id)
+    expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal))
     expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledTimes(1)
     expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id)
+    const [, , planSignal] = mocks.purgePlanCacheForOrg.mock.calls[0] as unknown as [unknown, string, AbortSignal]
+    const [, , onPremSignal] = mocks.purgeOnPremCacheForOrg.mock.calls[0] as unknown as [unknown, string, AbortSignal]
+    // One shared deadline bounds both Cloudflare purge requests so recovery is never held by stalled purge I/O.
+    expect(onPremSignal).toBe(planSignal)
+    expect(planSignal.aborted).toBe(false)
   })
 
   it('still emits dunning recovery when cache purges fail during inline background execution', async () => {

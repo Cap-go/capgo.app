@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { enqueueUpdatesEdgeCachePurge, hasPurgeTarget, nudgeUpdatesCachePurgeDrain } from '../triggers/updates_cache_purge.ts'
-import { listOrgAppIds } from './cloudflare_cache_purge.ts'
+import { isUpdatesCachePurgeEnabled, listOrgAppIds } from './cloudflare_cache_purge.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 
 /**
@@ -8,10 +8,15 @@ import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
  * in an org. A successful charge changes the org plan, and devices must not keep reading the
  * previous plan, which would send a payment notice to an org that just paid. The stripe_info
  * trigger also queues these purges, but only after the replicas and queues catch up, so the
- * webhook asks for them explicitly. Never throws.
+ * webhook asks for them explicitly. Honors the CAPGO_UPDATES_CACHE_PURGE_ENABLED rollout switch
+ * like the trigger does. Never throws.
  */
 export async function purgeOrgPluginCaches(c: Context, orgId: string) {
   try {
+    if (!await isUpdatesCachePurgeEnabled(c)) {
+      cloudlog({ requestId: c.get('requestId'), message: 'Plugin cache purge for org skipped: updates cache purge disabled', orgId })
+      return false
+    }
     const appIds = await listOrgAppIds(c, orgId)
     if (!appIds?.length)
       return false

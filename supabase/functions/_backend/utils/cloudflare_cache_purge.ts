@@ -4,7 +4,7 @@ import { getEnv } from './utils.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient } from './pg.ts'
 import { getPurgeToken, resolvePurgeZoneIds } from './cloudflare_purge_zones.ts'
-import { listOrgAppIdsForCachePurge } from './queries.generated.ts'
+import { listOrgAppIdsForCachePurge, updatesCachePurgeEnabled } from './queries.generated.ts'
 
 const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4'
 /** Cloudflare purge_cache by tags accepts at most 100 tags per request. */
@@ -125,6 +125,7 @@ async function purgeCacheTagsForOrg(
   orgId: string,
   buildTag: (appId: string) => string,
   logLabel: string,
+  signal?: AbortSignal,
 ) {
   const appIds = await listOrgAppIds(c, orgId)
   if (appIds === null)
@@ -137,15 +138,15 @@ async function purgeCacheTagsForOrg(
 
   const tags = appIds.map(buildTag)
   cloudlog({ requestId: c.get('requestId'), message: `Purging ${logLabel} cache for org apps`, orgId, appCount: appIds.length, tagBatches: Math.ceil(tags.length / CF_PURGE_TAG_BATCH_SIZE) })
-  return purgeByTags(c, tags)
+  return purgeByTags(c, tags, signal)
 }
 
 /**
  * Purge plan-upgrade cache for all apps in an organization.
  * Call this when a subscription payment succeeds.
  */
-export async function purgePlanCacheForOrg(c: Context, orgId: string) {
-  return purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan')
+export async function purgePlanCacheForOrg(c: Context, orgId: string, signal?: AbortSignal) {
+  return purgeCacheTagsForOrg(c, orgId, buildPlanCacheTag, 'plan', signal)
 }
 
 /**
@@ -153,8 +154,8 @@ export async function purgePlanCacheForOrg(c: Context, orgId: string) {
  * Call this when a subscription payment succeeds so cancelled→valid apps
  * are not stuck on cached on_premise_app 429s for the full Retry-After TTL.
  */
-export async function purgeOnPremCacheForOrg(c: Context, orgId: string) {
-  return purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem')
+export async function purgeOnPremCacheForOrg(c: Context, orgId: string, signal?: AbortSignal) {
+  return purgeCacheTagsForOrg(c, orgId, buildOnPremCacheTag, 'on-prem', signal)
 }
 
 export function purgePlanCacheForApps(c: Context, appIds: string[], signal: AbortSignal) {
@@ -163,4 +164,23 @@ export function purgePlanCacheForApps(c: Context, appIds: string[], signal: Abor
 
 export function purgeOnPremCacheForApps(c: Context, appIds: string[], signal: AbortSignal) {
   return purgeByTags(c, appIds.map(buildOnPremCacheTag), signal)
+}
+
+/**
+ * Reads the same CAPGO_UPDATES_CACHE_PURGE_ENABLED rollout switch as the stripe_info trigger,
+ * so webhook-driven plugin cache purges stop when the switch is off. Fails closed.
+ */
+export async function isUpdatesCachePurgeEnabled(c: Context): Promise<boolean> {
+  const pg = await getPgClient(c)
+  try {
+    const row = await updatesCachePurgeEnabled.run(pg, {})
+    return row?.enabled === true
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Failed to read updates cache purge rollout switch', error: serializeError(error) })
+    return false
+  }
+  finally {
+    closeClient(c, pg)
+  }
 }

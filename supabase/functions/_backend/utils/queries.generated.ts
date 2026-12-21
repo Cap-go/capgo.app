@@ -3218,6 +3218,31 @@ export declare namespace updateWebhookDeliveryResult {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const updatesCachePurgeEnabled = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.updates_cache_purge_enabled() AS enabled\n",
+  params: [],
+  cardinality: "one",
+  text: "SELECT public.updates_cache_purge_enabled() AS enabled",
+  order: [],
+  marks: [],
+  inputs: {},
+  columns: [["enabled","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "enabled": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/utils/queries/cloudflare_cache_purge/updates_cache_purge_enabled.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updatesCachePurgeEnabled.Params, updatesCachePurgeEnabled.Row, "one", "postgres", updatesCachePurgeEnabled.QueryError> & QueryColumns<updatesCachePurgeEnabled.Row> & {
+  readonly source: string;
+  readonly "~standard": updatesCachePurgeEnabled.StandardQuery;
+};
+export declare namespace updatesCachePurgeEnabled {
+  type Params = Record<string, never>;
+  type Row = { enabled: boolean | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "enabled"; decode(value: string): boolean }] } }
+}
+
 export const upsertDailyBandwidth = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "INSERT INTO public.daily_bandwidth (\"app_id\", \"date\", \"bandwidth\")\nSELECT r.\"app_id\", r.\"date\", r.\"bandwidth\"\nFROM pg_catalog.jsonb_to_recordset(:rows::jsonb) AS r(\"app_id\" varchar, \"date\" date, \"bandwidth\" bigint)\nON CONFLICT (\"app_id\", \"date\") DO UPDATE SET \"bandwidth\" = EXCLUDED.\"bandwidth\"\n",
   params: ["rows"],

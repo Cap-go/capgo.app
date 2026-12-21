@@ -2,13 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   listOrgAppIds: vi.fn(),
+  isEnabled: vi.fn(),
   enqueue: vi.fn(),
   hasPurgeTarget: vi.fn(),
   nudge: vi.fn(),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn(error => error) }))
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({ listOrgAppIds: mocks.listOrgAppIds }))
+vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({ listOrgAppIds: mocks.listOrgAppIds, isUpdatesCachePurgeEnabled: mocks.isEnabled }))
 vi.mock('../supabase/functions/_backend/triggers/updates_cache_purge.ts', () => ({
   enqueueUpdatesEdgeCachePurge: mocks.enqueue,
   hasPurgeTarget: mocks.hasPurgeTarget,
@@ -23,6 +24,7 @@ describe('purgeOrgPluginCaches', () => {
     vi.resetAllMocks()
     mocks.enqueue.mockResolvedValue(true)
     mocks.hasPurgeTarget.mockReturnValue(true)
+    mocks.isEnabled.mockResolvedValue(true)
   })
 
   it('queues the updates edge cache and plugin state purges for every app of the org, then drains', async () => {
@@ -34,6 +36,17 @@ describe('purgeOrgPluginCaches', () => {
     for (const call of mocks.enqueue.mock.calls)
       expect(call[1]).toEqual(['com.example.a', 'com.example.b'])
     expect(mocks.nudge).toHaveBeenCalledTimes(1)
+  })
+
+  it('honors the updates cache purge rollout switch and queues nothing when it is off', async () => {
+    mocks.isEnabled.mockResolvedValue(false)
+    mocks.listOrgAppIds.mockResolvedValue(['com.example.a'])
+
+    await expect(purgeOrgPluginCaches(c, 'org-1')).resolves.toBe(false)
+
+    expect(mocks.listOrgAppIds).not.toHaveBeenCalled()
+    expect(mocks.enqueue).not.toHaveBeenCalled()
+    expect(mocks.nudge).not.toHaveBeenCalled()
   })
 
   it('does nothing for an org without apps', async () => {

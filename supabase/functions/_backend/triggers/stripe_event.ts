@@ -2774,6 +2774,8 @@ async function handleInvoiceStripeEvent(
   return null
 }
 
+const CHARGE_CACHE_PURGE_TIMEOUT_MS = 10_000
+
 async function handleChargeSucceededStripeEvent(
   c: Context<MiddlewareKeyVariablesStripe>,
   org: Org,
@@ -2782,9 +2784,12 @@ async function handleChargeSucceededStripeEvent(
 ) {
   // The org just paid: do not wait for the stripe_info trigger to reach every cache.
   // allSettled: one failing purge must not settle the task while siblings still run.
+  // Bound the Cloudflare purge requests (and their response bodies): with background functions
+  // disabled this await runs inline and must not hold dunning recovery or the webhook response.
+  const purgeSignal = AbortSignal.timeout(CHARGE_CACHE_PURGE_TIMEOUT_MS)
   await backgroundTask(c, Promise.allSettled([
-    purgePlanCacheForOrg(c, org.id),
-    purgeOnPremCacheForOrg(c, org.id),
+    purgePlanCacheForOrg(c, org.id, purgeSignal),
+    purgeOnPremCacheForOrg(c, org.id, purgeSignal),
     purgeOrgPluginCaches(c, org.id),
   ]).then((results) => {
     for (const result of results) {
