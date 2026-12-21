@@ -5,13 +5,6 @@ import { dirname, join } from 'node:path'
 interface WriteOptions {
   mode?: number
   encoding?: BufferEncoding
-  /**
-   * Retry the final rename briefly when Windows reports the target as busy.
-   * Opt-in: a retried write can land after a delete or a newer write made by
-   * another process in the meantime, so only enable it for files where that is
-   * acceptable (resumable progress, not credentials).
-   */
-  retryRename?: boolean
 }
 
 /**
@@ -51,35 +44,11 @@ export async function appendToSafeFile(filePath: string, content: string, mode: 
   await appendFile(filePath, content, { mode })
 }
 
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
-const RENAME_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 160, 320]
-
-/**
- * Windows refuses to replace a file while another handle has it open (a
- * concurrent read, a second write landing on the same target, antivirus), and
- * reports it as EPERM/EBUSY/EACCES. The condition clears within milliseconds,
- * so retry briefly instead of failing the caller.
- */
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  for (const delay of RENAME_RETRY_DELAYS_MS) {
-    try {
-      await rename(from, to)
-      return
-    }
-    catch (error) {
-      if (!RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException).code ?? ''))
-        throw error
-      await new Promise(resolve => setTimeout(resolve, delay))
-    }
-  }
-  await rename(from, to)
-}
-
-type KeyedQueue = (key: string, operation: () => Promise<void>) => Promise<void>
+type KeyedQueue = <T>(key: string, operation: () => Promise<T>) => Promise<T>
 
 /** Runs operations that share a key one at a time, in call order. */
 function createKeyedQueue(): KeyedQueue {
-  const tails = new Map<string, Promise<void>>()
+  const tails = new Map<string, Promise<unknown>>()
   return (key, operation) => {
     const previous = tails.get(key) ?? Promise.resolve()
     const current = previous.catch(() => {}).then(operation)
@@ -97,18 +66,20 @@ const atomicWriteQueue = createKeyedQueue()
 
 /**
  * Run `operation` after every earlier operation queued here for `filePath` in
- * this process has settled. Use it to order compound steps on one file, such
- * as a save and a wipe. The queue is separate from the one inside
- * `writeFileAtomic`, so `operation` may call `writeFileAtomic` on the same
- * path. Do not call `runInPathOrder` for the same path from inside `operation`.
+ * this process has settled. Use it to keep reads, saves and wipes of one file
+ * from overlapping: Windows refuses to replace a file that another handle has
+ * open, so an overlapping read or write makes the rename fail with EPERM. The
+ * queue is separate from the one inside `writeFileAtomic`, so `operation` may
+ * call `writeFileAtomic` on the same path. Do not call `runInPathOrder` for the
+ * same path from inside `operation`.
  */
 export const runInPathOrder: KeyedQueue = createKeyedQueue()
 
 /**
  * Write content atomically by writing a temp file and renaming.
  *
- * Writes to the same path are serialized in call order, so a retried rename
- * can never let an older write land after a newer one.
+ * Writes to the same path are serialized in call order, so two of them never
+ * rename onto the target at the same time.
  */
 export function writeFileAtomic(filePath: string, content: string, options: WriteOptions = {}): Promise<void> {
   return atomicWriteQueue(filePath, () => writeFileAtomicNow(filePath, content, options))
@@ -121,10 +92,7 @@ async function writeFileAtomicNow(filePath: string, content: string, options: Wr
   const tempPath = join(dirname(filePath), `.capgo-tmp-${randomUUID()}`)
   try {
     await writeFile(tempPath, content, { encoding: options.encoding ?? 'utf-8', mode })
-    if (options.retryRename)
-      await renameWithRetry(tempPath, filePath)
-    else
-      await rename(tempPath, filePath)
+    await rename(tempPath, filePath)
   }
   catch (error) {
     await rm(tempPath, { force: true })

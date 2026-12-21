@@ -34,8 +34,7 @@ try {
   ])
   assert.equal(await loadAndroidProgress(appId, baseDir), null, 'a wipe queued behind a save leaves no progress file')
 
-  // Writes to one path commit in the order writeFileAtomic was called, even
-  // when a rename has to be retried.
+  // Writes to one path commit in the order writeFileAtomic was called.
   const ordered = join(baseDir, 'ordered.json')
   await Promise.all(Array.from({ length: 30 }, (_, n) => writeFileAtomic(ordered, String(n))))
   assert.equal(await readFile(ordered, 'utf8'), '29', 'the last write issued is the one left on disk')

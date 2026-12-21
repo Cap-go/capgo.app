@@ -30,15 +30,19 @@ export async function loadAndroidProgress(
   baseDir?: string,
 ): Promise<AndroidOnboardingProgress | null> {
   const filePath = getProgressPath(appId, baseDir)
-  try {
-    const content = await readFile(filePath, 'utf-8')
-    return JSON.parse(content) as AndroidOnboardingProgress
-  }
-  catch (error: unknown) {
-    if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT')
-      return null
-    throw error
-  }
+  // Queued with saves and wipes: on Windows a save cannot replace the file
+  // while a read still has it open.
+  return runInPathOrder(filePath, async () => {
+    try {
+      const content = await readFile(filePath, 'utf-8')
+      return JSON.parse(content) as AndroidOnboardingProgress
+    }
+    catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT')
+        return null
+      throw error
+    }
+  })
 }
 
 export async function saveAndroidProgress(
@@ -51,7 +55,7 @@ export async function saveAndroidProgress(
   const content = JSON.stringify(progress, null, 2)
   await runInPathOrder(filePath, async () => {
     await ensureSecureDirectory(dir, 0o700)
-    await writeFileAtomic(filePath, content, { mode: 0o600, retryRename: true })
+    await writeFileAtomic(filePath, content, { mode: 0o600 })
   })
 }
 
@@ -60,8 +64,7 @@ export async function deleteAndroidProgress(
   baseDir?: string,
 ): Promise<void> {
   const filePath = getProgressPath(appId, baseDir)
-  // Queued behind pending saves so a save still retrying its rename cannot
-  // recreate the file after the wipe.
+  // Queued behind pending saves so a wipe issued after a save is not undone by it.
   await runInPathOrder(filePath, async () => {
     try {
       await unlink(filePath)
