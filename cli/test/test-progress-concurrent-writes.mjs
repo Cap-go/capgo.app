@@ -20,10 +20,10 @@ try {
       : loadAndroidProgress(appId, baseDir)))
   const failures = results.filter(r => r.status === 'rejected').map(r => String(r.reason))
   assert.deepEqual(failures, [], `concurrent progress writes/reads failed: ${failures.join(' | ')}`)
-  // The file exists before the race: a read that sees nothing would make the
-  // wizard restart from empty progress.
-  const emptyReads = results.filter((r, n) => n % 2 === 1 && r.value?.appId !== appId).length
-  assert.equal(emptyReads, 0, 'every concurrent read sees a complete progress file')
+  // Each read is issued right after a save and must see exactly that save: a
+  // missing or older file would make the wizard resume from stale progress.
+  const staleReads = results.flatMap((r, n) => n % 2 === 1 && r.value?.n !== n - 1 ? [`read ${n} saw ${r.value?.n}`] : [])
+  assert.deepEqual(staleReads, [], 'every read sees the save issued just before it')
   const final = await loadAndroidProgress(appId, baseDir)
   assert.equal(final?.n, 58, 'the last save issued is the one left on disk')
 

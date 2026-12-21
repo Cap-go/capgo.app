@@ -37,5 +37,6 @@ const passwordGuard = passwordHandler.indexOf('selectFiredRef.current = true')
 assert.match(passwordHandler, /if \(selectFiredRef\.current\)\s*return\b/, 'keystore password method must return on @inkjs/ui re-fires')
 assert.ok(passwordGuard !== -1 && passwordGuard < passwordHandler.indexOf('generateRandomPassword()'), 'guard must be claimed before a password is generated')
 assert.ok(passwordHandler.search(/if \(selectFiredRef\.current\)\s*return\b/) < passwordGuard, 're-fire check must come before the guard is claimed')
+assert.ok(passwordGuard < passwordHandler.indexOf("if (choice === 'random')"), 'guard must cover the random choice, not sit inside another branch')
 
 console.log('✅ Android keystore method selection is guarded against duplicate progress writes')
