@@ -28,10 +28,11 @@ interface FunctionRow {
   default_count: number | string | null
 }
 
-let catalogTask: Promise<QueryCatalog> | null = null
+// Workers can abandon pending I/O when its request ends. Only share completed metadata.
+let cachedCatalog: QueryCatalog | null = null
 
 export function clearConsoleQueryCatalogCache() {
-  catalogTask = null
+  cachedCatalog = null
 }
 
 interface CatalogQueryRow {
@@ -61,17 +62,6 @@ export async function readConsoleQueryCatalog(client: PgQueryClient): Promise<Qu
     rpcNames: [...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_REST_RPCS])],
   })
   return catalogFromPayload(row as unknown as CatalogQueryRow)
-}
-
-function loadCatalog(client: PgQueryClient): Promise<QueryCatalog> {
-  // Schema changes show up after the next isolate. A failed read is not cached.
-  if (!catalogTask) {
-    catalogTask = readConsoleQueryCatalog(client).catch((error: unknown) => {
-      catalogTask = null
-      throw error
-    })
-  }
-  return catalogTask
 }
 
 function rowsOf(result: unknown): Array<Record<string, unknown>> {
@@ -202,12 +192,14 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
     // Do not replace this with a client-side timeout, which can leave SQL running.
     // The catalog read must run as the login role, before SET LOCAL ROLE.
     // A warm isolate already has it, so the role switch shares the BEGIN round trip.
-    if (catalogTask) {
-      const compiled = compileConsoleQuery(await catalogTask, request)
+    if (cachedCatalog) {
+      const compiled = compileConsoleQuery(cachedCatalog, request)
       return await withPgTransaction(pool, client => executeCompiled(client, compiled), { appendSql: setupSql })
     }
     return await withPgTransaction(pool, async (client) => {
-      const compiled = compileConsoleQuery(await loadCatalog(client), request)
+      const catalog = cachedCatalog ?? await readConsoleQueryCatalog(client)
+      cachedCatalog ??= catalog
+      const compiled = compileConsoleQuery(catalog, request)
       await client.query(setupSql)
       return executeCompiled(client, compiled)
     })

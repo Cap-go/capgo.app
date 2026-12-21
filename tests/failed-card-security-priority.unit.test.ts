@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import FailedCard from '../src/components/FailedCard.vue'
+import { needs2FASetupFor } from '../src/utils/twoFactorGate'
 
 vi.mock('~/services/nativeCompliance', () => ({ isNativeAppStoreContext: () => false }))
 
@@ -68,5 +69,22 @@ describe('FailedCard security remediation priority', () => {
 
     expect(container.textContent).toContain('Two-factor authentication required')
     expect(container.textContent).not.toContain('Password policy update required')
+  })
+})
+describe('ChangePassword 2FA gate', () => {
+  const blockedOrg = { enforcing_2fa: true, '2fa_has_access': false }
+
+  it('requires 2FA setup while the org reports missing 2FA access', () => {
+    expect(needs2FASetupFor(blockedOrg, false)).toBe(true)
+  })
+
+  it('keeps password verification reachable when the access refresh failed', () => {
+    expect(needs2FASetupFor(blockedOrg, true)).toBe(false)
+  })
+
+  it('does not require setup once access is granted or 2FA is not enforced', () => {
+    expect(needs2FASetupFor({ enforcing_2fa: true, '2fa_has_access': true }, false)).toBe(false)
+    expect(needs2FASetupFor({ enforcing_2fa: false, '2fa_has_access': false }, false)).toBe(false)
+    expect(needs2FASetupFor(null, false)).toBe(false)
   })
 })

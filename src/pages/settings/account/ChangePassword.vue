@@ -18,6 +18,7 @@ import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { safeResetTurnstile } from '~/utils/turnstile'
+import { needs2FASetupFor } from '~/utils/twoFactorGate'
 // tabs handled by settings layout
 
 const isLoading = ref(false)
@@ -41,10 +42,27 @@ function resetCaptcha() {
 }
 displayStore.NavTitle = t('password')
 
-const needs2FASetup = computed(() => {
-  const org = organizationStore.currentOrganization
-  return org?.enforcing_2fa === true && org?.['2fa_has_access'] === false
-})
+const accessRefreshFailed = ref(false)
+const isRefreshingAccess = ref(false)
+const needs2FASetup = computed(() => needs2FASetupFor(organizationStore.currentOrganization, accessRefreshFailed.value))
+
+// 2FA may already be enabled while the stored access flag is stale; let the member retry the refresh
+async function refreshOrgAccess() {
+  if (isRefreshingAccess.value)
+    return
+  isRefreshingAccess.value = true
+  try {
+    await organizationStore.fetchOrganizations()
+    accessRefreshFailed.value = false
+  }
+  catch (error) {
+    console.error('Failed to refresh organization access:', error)
+    accessRefreshFailed.value = true
+  }
+  finally {
+    isRefreshingAccess.value = false
+  }
+}
 
 // Check if user needs to verify password for current org
 const needsPasswordVerification = computed(() => {
@@ -414,6 +432,15 @@ async function submit(form: { current_password: string, password: string, passwo
           @click="router.push('/settings/account?setup2fa=true')"
         >
           {{ t('setup-2fa-now') }}
+        </button>
+        <button
+          type="button"
+          data-test="change-password-2fa-refresh"
+          class="ml-2 d-btn d-btn-ghost d-btn-sm"
+          :disabled="isRefreshingAccess"
+          @click="refreshOrgAccess"
+        >
+          {{ t('refresh') }}
         </button>
       </div>
       <!-- Password Verification Section (shown when user needs to verify) -->
