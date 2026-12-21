@@ -362,6 +362,37 @@ describe('chunk load toast with a broken toast chunk', () => {
 })
 
 describe('chunk error recovery review follow-ups', () => {
+  it('recovers a route chunk error reported while the toast import is in flight once the toast loads', async () => {
+    const { deps, recovery } = setup({ mounted: true })
+    let resolveToast!: () => void
+    const toast = recovery.showToastSafely(() => new Promise<void>((resolve) => {
+      resolveToast = resolve
+    }))
+
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+    expect(deps.assign).not.toHaveBeenCalled()
+
+    resolveToast()
+    await toast
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+  })
+
+  it('drops chunk errors reported while the toast import is in flight when the toast chunk fails', async () => {
+    const { deps, recovery } = setup({ mounted: true })
+    let rejectToast!: (error: Error) => void
+    const toast = recovery.showToastSafely(() => new Promise<void>((_, reject) => {
+      rejectToast = reject
+    }))
+
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+    rejectToast(new Error(CHUNK_ERROR))
+    await toast
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
   it('keeps recovery active after a toast fails with an error that is not a chunk load error', async () => {
     const { deps, recovery } = setup({ mounted: true })
 

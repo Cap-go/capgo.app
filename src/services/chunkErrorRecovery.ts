@@ -53,8 +53,9 @@ export interface ChunkErrorRecovery {
   /** True once after a page was left because its chunk kept failing; clears the flag. */
   consumeFailedToastPending: () => boolean
   /**
-   * Shows a toast that loads vue-sonner. While the import runs, chunk recovery
-   * is ignored so vite:preloadError from the toast chunk cannot re-enter recovery.
+   * Shows a toast that loads vue-sonner. While the import runs, chunk errors are
+   * held back so vite:preloadError from the toast chunk cannot re-enter recovery;
+   * once the import settles they are replayed unless the toast chunk itself failed.
    * After the toast chunk itself fails to load, recovery stays suppressed until
    * resetAfterPageRestore. Any other toast failure leaves recovery untouched.
    */
@@ -71,6 +72,10 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
   let navigationStarted = false
   let toastChunkLoadInFlight = false
   let toastChunkRecoverySuppressed = false
+  // Chunk errors reported while the toast import runs. They cannot be told apart
+  // from the toast chunk yet, so they wait for the import to settle and are
+  // replayed unless they match the toast chunk failure.
+  let deferredChunkErrors: { message: string, targetPath?: string }[] = []
 
   const locationHref = deps.locationHref ?? (() => (typeof window !== 'undefined' ? window.location.href : ''))
 
@@ -146,8 +151,12 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
   }
 
   function handleChunkError(message: string, targetPath?: string) {
-    if (toastChunkLoadInFlight || toastChunkRecoverySuppressed)
+    if (toastChunkRecoverySuppressed)
       return
+    if (toastChunkLoadInFlight) {
+      deferredChunkErrors.push({ message, targetPath })
+      return
+    }
     if (navigationStarted || deps.isDocumentNavigationPending())
       return
 
@@ -197,9 +206,17 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
     toastChunkLoadInFlight = true
     const error = await captureToastError(show, warn)
     toastChunkLoadInFlight = false
+    const deferred = deferredChunkErrors
+    deferredChunkErrors = []
     // Only a broken toast chunk would loop back into recovery; latch on that alone.
-    if (error !== undefined && isToastChunkLoadError(error))
+    if (error !== undefined && isToastChunkLoadError(error)) {
       toastChunkRecoverySuppressed = true
+      return
+    }
+    // The toast import did not fail on its chunk, so errors seen meanwhile came
+    // from somewhere else (a route chunk): give them the recovery they missed.
+    for (const { message, targetPath } of deferred)
+      handleChunkError(message, targetPath)
   }
 
   return {
@@ -217,6 +234,7 @@ export function createChunkErrorRecovery(deps: ChunkErrorRecoveryDeps): ChunkErr
       navigationStarted = false
       toastChunkLoadInFlight = false
       toastChunkRecoverySuppressed = false
+      deferredChunkErrors = []
       // The navigation that recorded it was left behind with the page.
       pendingNavigationTarget = undefined
       pendingNavigationOwner = undefined
