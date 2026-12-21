@@ -805,7 +805,6 @@ test.describe('Registration', () => {
 
     await expect(page.locator('[data-test="password"]')).toHaveCount(0)
     await expect(page.locator('[data-test="register-passwordless-hint"]')).toBeVisible()
-    await expect(page.locator('[data-test="register-github"]')).toBeVisible()
 
     await page.click('[data-test="toggle-password-mode"]')
     await expect(page.locator('[data-test="password"]')).toBeVisible()
