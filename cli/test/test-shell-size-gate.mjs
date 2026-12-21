@@ -65,10 +65,10 @@ function makeStdin() {
   return s
 }
 
-async function renderShellAt(cols, rows) {
+async function renderShellAt(cols, rows, steps = []) {
   const stdout = makeStdout(cols, rows)
   const instance = render(
-    React.createElement(OnboardingShell, { appId: 'com.test.app', suggestedSource: 'capacitor', appSelectionServices, iosDir: 'ios', androidDir: 'android', journeyId: 'bj_test', apikey: 'test-key', loginServices }),
+    React.createElement(OnboardingShell, { appId: 'com.test.app', suggestedSource: 'capacitor', appSelectionServices, iosDir: 'ios', androidDir: 'android', journeyId: 'bj_test', apikey: 'test-key', loginServices, analyticsNotice: true, analyticsOptOut: 'CAPGO_DISABLE_TELEMETRY=true', onStep: step => steps.push(step) }),
     { stdout, stderr: makeStdout(cols, rows), stdin: makeStdin(), debug: true, exitOnCtrlC: false, patchConsole: false },
   )
   const ready = cols < 44 || rows < 11 ? /too small/i : /want to set up|iOS|Android/i
@@ -122,9 +122,14 @@ function check(name, cond) {
 
 // Ample: picker shows.
 {
-  const out = await renderShellAt(100, 50)
+  const steps = []
+  const out = await renderShellAt(100, 50, steps)
   check('picker shows on an ample terminal', /want to set up|iOS|Android/i.test(out))
+  // A quit on the picker must be attributable to it, not to app selection.
+  check('picker reports the platform-select step last', steps.at(-1) === 'platform-select')
   check('no resize prompt on the ample picker path', !/too small/i.test(out))
+  // `bundle upload` has no --no-analytics flag: the notice must show the opt-out it was given.
+  check('analytics notice shows the caller opt-out', /CAPGO_DISABLE_TELEMETRY=true/.test(out) && !/--no-analytics/.test(out))
   const headerRows = out.split('\n').filter(line => /[╔║╚].*[╗║╝]/u.test(line)).slice(0, 5)
   const headerWidths = headerRows.map(stringWidth)
   check('boxed header stays rectangular', headerRows.length === 5 && new Set(headerWidths).size === 1)
