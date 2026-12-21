@@ -8,7 +8,6 @@ on:
   push:
     branches:
       - main
-      - development
 
 permissions: {}
 
@@ -54,12 +53,9 @@ jobs:
           fi
 
           git fetch --force --prune --prune-tags origin '+refs/tags/*:refs/tags/*'
-          if [ "$GITHUB_REF_NAME" = "main" ]; then
-            all_release_tags="$(git tag --contains "$GITHUB_SHA" --list 'capgo-[0-9]*' 'cli-[0-9]*' 'notifications-[0-9]*')"
-            release_tags="$(printf '%s\n' "$all_release_tags" | grep -v -- '-alpha\.' || true)"
-          else
-            release_tags="$(git tag --contains "$GITHUB_SHA" --list 'capgo-*-alpha.*' 'cli-*-alpha.*' 'notifications-*-alpha.*')"
-          fi
+          all_release_tags="$(git tag --contains "$GITHUB_SHA" --list 'capgo-[0-9]*' 'cli-[0-9]*' 'notifications-[0-9]*')"
+          # Old prerelease (alpha) tags can contain this commit; only stable tags count.
+          release_tags="$(printf '%s\n' "$all_release_tags" | grep -v -- '-alpha\.' || true)"
           if [ -n "$release_tags" ]; then
             echo "::error::A release tag already contains $GITHUB_SHA; this workflow must not publish it again."
             printf '%s\n' "$release_tags"
@@ -67,23 +63,15 @@ jobs:
           fi
       - name: Setup bun
         run: bash scripts/setup-bun.sh
-      - name: Resolve release environment
-        id: release_environment
-        run: |
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            echo "scope_mode=--latest-stable" >> "$GITHUB_OUTPUT"
-          else
-            echo "scope_mode=--latest-alpha" >> "$GITHUB_OUTPUT"
-          fi
       - name: Resolve Capgo release scope
         id: capgo
-        run: bun scripts/release-scope.ts capgo "${{ steps.release_environment.outputs.scope_mode }}" "${{ github.sha }}" >> "$GITHUB_OUTPUT"
+        run: bun scripts/release-scope.ts capgo --latest-stable "${{ github.sha }}" >> "$GITHUB_OUTPUT"
       - name: Resolve CLI release scope
         id: cli
-        run: bun scripts/release-scope.ts cli "${{ steps.release_environment.outputs.scope_mode }}" "${{ github.sha }}" >> "$GITHUB_OUTPUT"
+        run: bun scripts/release-scope.ts cli --latest-stable "${{ github.sha }}" >> "$GITHUB_OUTPUT"
       - name: Resolve notifications plugin release scope
         id: notifications
-        run: bun scripts/release-scope.ts notifications "${{ steps.release_environment.outputs.scope_mode }}" "${{ github.sha }}" >> "$GITHUB_OUTPUT"
+        run: bun scripts/release-scope.ts notifications --latest-stable "${{ github.sha }}" >> "$GITHUB_OUTPUT"
       # A same-repo PR run records each scope that passed for its merge commit, keyed by a
       # fingerprint that ignores release-bot files. When the pushed commit has the same
       # fingerprint, that scope already passed on this exact source, so skip re-running it.
@@ -245,12 +233,9 @@ jobs:
           fi
 
           git fetch --force --prune --prune-tags origin '+refs/tags/*:refs/tags/*'
-          if [ "$GITHUB_REF_NAME" = "main" ]; then
-            all_release_tags="$(git tag --contains "$GITHUB_SHA" --list 'capgo-[0-9]*' 'cli-[0-9]*' 'notifications-[0-9]*')"
-            release_tags="$(printf '%s\n' "$all_release_tags" | grep -v -- '-alpha\.' || true)"
-          else
-            release_tags="$(git tag --contains "$GITHUB_SHA" --list 'capgo-*-alpha.*' 'cli-*-alpha.*' 'notifications-*-alpha.*')"
-          fi
+          all_release_tags="$(git tag --contains "$GITHUB_SHA" --list 'capgo-[0-9]*' 'cli-[0-9]*' 'notifications-[0-9]*')"
+          # Old prerelease (alpha) tags can contain this commit; only stable tags count.
+          release_tags="$(printf '%s\n' "$all_release_tags" | grep -v -- '-alpha\.' || true)"
           if [ -n "$release_tags" ]; then
             echo "::error::A release tag already contains $GITHUB_SHA; this workflow must not publish it again."
             printf '%s\n' "$release_tags"
@@ -271,14 +256,7 @@ jobs:
         env:
           CAPGO_TOKEN: ${{ secrets.CAPGO_TOKEN }}
           DEFAULT_RELEASE_AS: ${{ needs.changes.outputs.capgo_release_as }}
-        run: |
-          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            channel="production"
-          else
-            channel="dev"
-          fi
-
-          bun scripts/native-release.ts bump "$channel"
+        run: bun scripts/native-release.ts bump production
       - name: Require the previous Capgo release before a native release
         if: ${{ steps.capgo_version.outputs.native_build == 'true' && steps.capgo_version.outputs.previous_tag != '' }}
         env:
@@ -319,11 +297,7 @@ jobs:
           set -e
 
           if [ "$RUN_CAPGO" = "true" ]; then
-            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-              bunx standard-version --skip.changelog --release-as "$CAPGO_RELEASE_AS" --tag-prefix capgo-
-            else
-              bunx standard-version --skip.changelog --release-as "$CAPGO_RELEASE_AS" --prerelease alpha --tag-prefix capgo-
-            fi
+            bunx standard-version --skip.changelog --release-as "$CAPGO_RELEASE_AS" --tag-prefix capgo-
 
             git add supabase/functions/_backend/utils/version.ts
             if ! git diff --cached --quiet; then
@@ -337,19 +311,11 @@ jobs:
           fi
 
           if [ "$RUN_CLI" = "true" ]; then
-            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-              bunx standard-version --skip.changelog --release-as "$CLI_RELEASE_AS" --tag-prefix cli- --packageFiles cli/package.json --bumpFiles cli/package.json
-            else
-              bunx standard-version --skip.changelog --release-as "$CLI_RELEASE_AS" --prerelease alpha --tag-prefix cli- --packageFiles cli/package.json --bumpFiles cli/package.json
-            fi
+            bunx standard-version --skip.changelog --release-as "$CLI_RELEASE_AS" --tag-prefix cli- --packageFiles cli/package.json --bumpFiles cli/package.json
           fi
 
           if [ "$RUN_NOTIFICATIONS" = "true" ]; then
-            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-              bunx standard-version --skip.changelog --release-as "$NOTIFICATIONS_RELEASE_AS" --tag-prefix notifications- --packageFiles packages/capacitor-notifications/package.json --bumpFiles packages/capacitor-notifications/package.json
-            else
-              bunx standard-version --skip.changelog --release-as "$NOTIFICATIONS_RELEASE_AS" --prerelease alpha --tag-prefix notifications- --packageFiles packages/capacitor-notifications/package.json --bumpFiles packages/capacitor-notifications/package.json
-            fi
+            bunx standard-version --skip.changelog --release-as "$NOTIFICATIONS_RELEASE_AS" --tag-prefix notifications- --packageFiles packages/capacitor-notifications/package.json --bumpFiles packages/capacitor-notifications/package.json
 
             bun scripts/sync-notifications-package-version.ts
             git add packages/capacitor-notifications/src/version.ts
@@ -366,7 +332,7 @@ jobs:
         id: capgo_tag
         if: ${{ needs.changes.outputs.run_capgo == 'true' }}
         run: |
-          tag="$(git tag --list | sort | comm -13 "$RUNNER_TEMP/release-tags-before" - | grep '^capgo-[0-9]' | grep -v -- '-alpha\.' | head -n 1 || true)"
+          tag="$(git tag --list | sort | comm -13 "$RUNNER_TEMP/release-tags-before" - | grep '^capgo-[0-9]' | head -n 1 || true)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Publish release atomically
         id: publish

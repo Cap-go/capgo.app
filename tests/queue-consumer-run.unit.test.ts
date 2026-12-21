@@ -36,7 +36,7 @@ describe('POST /triggers/queue_consumer/run', () => {
     expect(calls).toEqual([{ name: 'cron_email', body: { queueName: 'cron_email', batchSize: 10 } }])
   })
 
-  it('refuses where no queue dispatcher runs (alpha, or an emergency stop)', async () => {
+  it('refuses where no queue dispatcher runs (an emergency stop)', async () => {
     vi.stubEnv('API_SECRET', 'secret')
     const { namespace, calls } = consumerNamespace()
 

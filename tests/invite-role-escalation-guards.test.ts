@@ -66,6 +66,27 @@ describe('org invitation database guards', () => {
     expect((thrown as Error).message).toContain(message)
   }
 
+  async function expectOrgUsersWriteDenied(text: string, params: Array<string | number | null>) {
+    await expectQueryError(text, params, 'permission denied for table org_users')
+  }
+
+  async function setPostgrestV12AuthenticatedClaim(userId: string) {
+    await query(`SELECT set_config($1, $2, true)`, ['request.jwt.claim.role', ''])
+    await query(`SELECT set_config($1, $2, true)`, ['request.jwt.claim.sub', userId])
+    await query(`SELECT set_config($1, $2, true)`, [
+      'request.jwt.claims',
+      JSON.stringify({
+        sub: userId,
+        role: 'authenticated',
+        aud: 'authenticated',
+      }),
+    ])
+    await query('SET LOCAL ROLE authenticated')
+
+    const roleCheck = await query(`SELECT public.current_request_role() AS request_role`)
+    expect(roleCheck.rows[0]?.request_role).toBe('authenticated')
+  }
+
   const createPendingInvite = async (orgId: string, inviteeId: string, roleName: string, grantedBy = USER_ID) => {
     await setServiceRoleClaim(query)
     await insertPendingOrgInvitation(query, {
@@ -474,13 +495,12 @@ describe('org invitation database guards', () => {
       const orgId = await createOrgOwnedByUser(query, USER_ID, 'Invite insert org')
 
       await setAuthenticatedClaim(query, USER_ID)
-      await expectQueryError(
+      await expectOrgUsersWriteDenied(
         `
             INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
             VALUES ($1::uuid, $2::uuid, $3, false)
           `,
         [USER_ID_NONMEMBER, orgId, 'org_member'],
-        'Admins cannot insert active org memberships!',
       )
     })
 
@@ -493,32 +513,26 @@ describe('org invitation database guards', () => {
       })
 
       await setAnonCapgkeyClaim(query, apiKey)
-      await expectQueryError(
+      await expectOrgUsersWriteDenied(
         `
             INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
             VALUES ($1::uuid, $2::uuid, $3, false)
           `,
         [USER_ID_NONMEMBER, orgId, 'org_member'],
-        'Admins cannot insert active org memberships!',
       )
     })
 
-    it('allows org admin to INSERT a pending invite', async () => {
+    it('rejects org admin direct INSERT of a pending invite', async () => {
       const orgId = await createOrgOwnedByUser(query, USER_ID, 'Invite insert org')
 
       await setAuthenticatedClaim(query, USER_ID)
-      const result = await query(
+      await expectOrgUsersWriteDenied(
         `
-          INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
-          VALUES ($1::uuid, $2::uuid, $3, true)
-          RETURNING is_invite, rbac_role_name
-        `,
+            INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+            VALUES ($1::uuid, $2::uuid, $3, true)
+          `,
         [USER_ID_NONMEMBER, orgId, 'org_member'],
       )
-
-      expect(result.rows).toHaveLength(1)
-      expect(result.rows[0]?.is_invite).toBe(true)
-      expect(result.rows[0]?.rbac_role_name).toBe('org_member')
     })
 
     it('allows an invitee to accept a pending invitation', async () => {
@@ -546,25 +560,42 @@ describe('org invitation database guards', () => {
       expect(membership.rows[0]?.rbac_role_name).toBe('org_member')
     })
 
-    it('allows an org admin to clear is_invite on a pending membership', async () => {
+    it('rejects org admin direct UPDATE that clears is_invite on a pending membership', async () => {
       const orgId = await createOrgOwnedByUser(query, USER_ID, 'Invite insert org')
       await createPendingInvite(orgId, USER_ID_NONMEMBER, 'org_member')
 
       await setAuthenticatedClaim(query, USER_ID)
-      const result = await query(
+      await expectOrgUsersWriteDenied(
         `
           UPDATE public.org_users
           SET is_invite = false
           WHERE org_id = $1::uuid
             AND user_id = $2::uuid
-          RETURNING is_invite, rbac_role_name
         `,
         [orgId, USER_ID_NONMEMBER],
       )
+    })
 
-      expect(result.rows).toHaveLength(1)
-      expect(result.rows[0]?.is_invite).toBe(false)
-      expect(result.rows[0]?.rbac_role_name).toBe('org_member')
+    it('rejects direct INSERT when PostgREST v12 session has claims JSON only', async () => {
+      const orgId = await createOrgOwnedByUser(query, USER_ID, 'PostgREST v12 insert org')
+
+      await setPostgrestV12AuthenticatedClaim(USER_ID)
+
+      await expectOrgUsersWriteDenied(
+        `
+            INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+            VALUES ($1::uuid, $2::uuid, $3, false)
+          `,
+        [USER_ID_NONMEMBER, orgId, 'org_member'],
+      )
+
+      await expectOrgUsersWriteDenied(
+        `
+            INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+            VALUES ($1::uuid, $2::uuid, $3, true)
+          `,
+        [USER_ID_NONMEMBER, orgId, 'org_member'],
+      )
     })
   })
 

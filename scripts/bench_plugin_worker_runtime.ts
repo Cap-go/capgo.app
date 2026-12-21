@@ -168,7 +168,7 @@ function classifyPath(path: string): string {
 
 async function buildPluginBundle(outDir: string): Promise<BundleReport> {
   // Wrangler is the only one to write a metafile.
-  const configPath = writeWranglerConfig(outDir, await readRelocatableConfig('plugin', 'alpha'))
+  const configPath = writeWranglerConfig(outDir, await readRelocatableConfig('plugin', 'prod_me'))
   const metaPath = join(outDir, 'metafile.json')
   const stdout = run([
     'bunx',

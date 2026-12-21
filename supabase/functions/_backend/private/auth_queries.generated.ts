@@ -133,6 +133,31 @@ export declare namespace checkDomainSso {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_sso"; decode(value: string): boolean }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
+export const checkOrg2faBlocksAccess = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.get_orgs_v7() AS o\n  WHERE o.gid = :orgId\n    AND o.is_invite IS NOT TRUE\n    AND o.enforcing_2fa IS TRUE\n    AND o.\"2fa_has_access\" IS FALSE\n) AS blocked\n",
+  params: ["orgId"],
+  cardinality: "one",
+  text: "SELECT EXISTS (\n  SELECT 1\n  FROM public.get_orgs_v7() AS o\n  WHERE o.gid = $1\n    AND o.is_invite IS NOT TRUE\n    AND o.enforcing_2fa IS TRUE\n    AND o.\"2fa_has_access\" IS FALSE\n) AS blocked",
+  order: ["orgId"],
+  marks: [[76,78]],
+  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["blocked","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "blocked": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/auth/check_org_2fa_blocks_access.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkOrg2faBlocksAccess.Params, checkOrg2faBlocksAccess.Row, "one", "postgres", checkOrg2faBlocksAccess.QueryError> & QueryColumns<checkOrg2faBlocksAccess.Row> & {
+  readonly source: string;
+  readonly "~standard": checkOrg2faBlocksAccess.StandardQuery;
+};
+export declare namespace checkOrg2faBlocksAccess {
+  type Params = { orgId: string };
+  type Row = { blocked: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "blocked"; decode(value: string): boolean }] } }
+}
+
 export const checkPrincipalCanManageGroupRank = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.principal_can_manage_group_rank(\n  :principalType::text,\n  :principalId::uuid,\n  :groupId::uuid\n) AS allowed\n",
   params: ["principalType","principalId","groupId"],
@@ -966,6 +991,7 @@ export const findOrgUserInviteMembership = /*#__PURE__*/ reylo.definePostgresQue
   sql: "SELECT id, is_invite, rbac_role_name\nFROM public.org_users\nWHERE org_id = :orgId\n  AND user_id = :userId\nLIMIT 1\n",
   params: ["orgId","userId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT id, is_invite, rbac_role_name\nFROM public.org_users\nWHERE org_id = $1\n  AND user_id = $2\nLIMIT 1",
   order: ["orgId","userId"],
   marks: [[74,76],[93,95]],
@@ -991,6 +1017,7 @@ export const findPendingOrgUserInvite = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT org_users.id\nFROM public.org_users\nWHERE org_users.user_id = :userId\n  AND org_users.org_id = :orgId\n  AND org_users.is_invite = true\nLIMIT 1\n",
   params: ["userId","orgId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT org_users.id\nFROM public.org_users\nWHERE org_users.user_id = $1\n  AND org_users.org_id = $2\n  AND org_users.is_invite = true\nLIMIT 1",
   order: ["userId","orgId"],
   marks: [[68,70],[96,98]],
@@ -2014,6 +2041,7 @@ export const listOrgPrelinkCandidates = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT DISTINCT ON (ou.user_id)\n  ou.user_id,\n  au.email,\n  ai.id AS email_identity_id\nFROM public.org_users ou\nINNER JOIN auth_cf.users au\n  ON au.id = ou.user_id\nINNER JOIN auth_cf.identities ai\n  ON ai.user_id = au.id\n AND ai.provider = 'email'\nWHERE ou.org_id = :orgId\n  AND au.email IS NOT NULL\n  AND lower(split_part(au.email, '@', 2)) = :domain\nORDER BY ou.user_id, ai.created_at DESC NULLS LAST, ai.id\n",
   params: ["orgId","domain"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT DISTINCT ON (ou.user_id)\n  ou.user_id,\n  au.email,\n  ai.id AS email_identity_id\nFROM public.org_users ou\nINNER JOIN auth_cf.users au\n  ON au.id = ou.user_id\nINNER JOIN auth_cf.identities ai\n  ON ai.user_id = au.id\n AND ai.provider = 'email'\nWHERE ou.org_id = $1\n  AND au.email IS NOT NULL\n  AND lower(split_part(au.email, '@', 2)) = $2\nORDER BY ou.user_id, ai.created_at DESC NULLS LAST, ai.id",
   order: ["orgId","domain"],
   marks: [[266,268],[340,342]],
@@ -2110,6 +2138,7 @@ export const listOrgUsersByAuthProviders = /*#__PURE__*/ reylo.definePostgresQue
   sql: "SELECT DISTINCT ou.user_id, i.provider\nFROM public.org_users ou\nJOIN auth_cf.identities i ON i.user_id = ou.user_id\nWHERE ou.org_id = :orgId\n  AND i.provider = ANY(:providers::text[])\n",
   params: ["orgId","providers"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT DISTINCT ou.user_id, i.provider\nFROM public.org_users ou\nJOIN auth_cf.identities i ON i.user_id = ou.user_id\nWHERE ou.org_id = $1\n  AND i.provider = ANY($2::text[])",
   order: ["orgId","providers"],
   marks: [[134,136],[160,162]],

@@ -52,10 +52,10 @@ describe('EU snapshot source binding', () => {
     } finally { vi.unstubAllEnvs() }
   })
 
-  it('shares the existing EU read binding in API prod/alpha and leaves preprod primary unbound', async () => {
+  it('shares the existing EU read binding in API prod and leaves preprod primary unbound', async () => {
     const replica = (await hyperdrive('plugin', 'prod_eu')).find(binding => binding.binding === 'HYPERDRIVE_CAPGO_READ_EU')
     expect(replica?.id).toBeTruthy()
-    for (const env of ['prod', 'alpha']) {
+    for (const env of ['prod']) {
       const bindings = await hyperdrive('api', env)
       const source = bindings.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU')
       expect(source?.id).toBe(replica?.id)
@@ -70,9 +70,9 @@ describe('retired regional read replicas', () => {
     const EU = ['HYPERDRIVE_CAPGO_READ_EU']
     // Files preproduction reads its primary, and the API worker reads no replica.
     const expected = {
-      plugin: Object.fromEntries(['prod_eu', 'prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'alpha'].map(env => [env, EU])),
-      files: { prod: EU, preprod: [], alpha: EU },
-      api: { prod: [], preprod: [], alpha: [] },
+      plugin: Object.fromEntries(['prod_eu', 'prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod'].map(env => [env, EU])),
+      files: { prod: EU, preprod: [] },
+      api: { prod: [], preprod: [] },
     }
     for (const worker of ['plugin', 'files', 'api'] as const) {
       for (const [env, reads] of Object.entries(expected[worker])) {

@@ -3841,10 +3841,11 @@ defineExpose({
                         v-for="suggestion in appIdSuggestions"
                         :key="suggestion"
                         type="button"
-                        class="min-h-9 rounded-full border border-slate-300 bg-white px-3 py-1 font-mono text-xs text-slate-700 transition hover:border-primary-500/40 hover:text-primary-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-white/20 dark:bg-slate-950/90 dark:text-slate-200 dark:hover:border-white/30 dark:hover:text-white"
+                        data-test="app-id-recovery"
+                        class="d-btn d-btn-outline min-h-11 h-auto max-w-full py-2"
                         @click="applyAppIdSuggestion(suggestion)"
                       >
-                        {{ suggestion }}
+                        <span class="min-w-0 break-all whitespace-normal">{{ t('app-onboarding-use-id', { appId: suggestion }) }}</span>
                       </button>
                     </div>
                   </div>

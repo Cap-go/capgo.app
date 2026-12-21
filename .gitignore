@@ -54,7 +54,6 @@ cloudflare_workers_deno/.denoflare
 .vars
 src/types/database.types.ts
 supabase/functions/_backend/utils/supabase.types.ts
-.env.alpha
 # AI agent directories
 .sisyphus/
 .claude/

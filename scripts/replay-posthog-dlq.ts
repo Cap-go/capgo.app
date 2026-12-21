@@ -93,7 +93,7 @@ if (import.meta.main) {
     const args = process.argv.slice(2)
     const environment = queueEnvironment(args[0] ?? '')
     if (args.slice(1).some(arg => arg !== '--execute' && !/^--limit=\d+$/.test(arg)))
-      throw new Error('Usage: bun scripts/replay-posthog-dlq.ts <alpha|preprod|prod> [--execute] [--limit=10]')
+      throw new Error('Usage: bun scripts/replay-posthog-dlq.ts <preprod|prod> [--execute] [--limit=10]')
     const limitArg = args.find(arg => arg.startsWith('--limit='))
     const result = await replayPostHogDlq(createQueueApi(), environment, args.includes('--execute'), limitArg ? Number(limitArg.slice(8)) : 10)
     if (result.refused)

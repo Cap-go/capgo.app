@@ -14,7 +14,6 @@ on:
   push:
     branches-ignore:
       - main
-      - development
   merge_group:
     types:
       - checks_requested
@@ -189,7 +188,6 @@ jobs:
               - 'scripts/serve-backend-playwright.ts'
               - 'scripts/serve-stripe-emulator.ts'
               - 'scripts/supabase-worktree-*.ts'
-              - 'scripts/supabase-worktree.ts'
               - 'scripts/start-cloudflare-workers.sh'
               - 'scripts/local-cloudflare-*.ts'
               - 'scripts/local-s3-r2.ts'

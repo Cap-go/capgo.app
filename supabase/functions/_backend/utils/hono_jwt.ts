@@ -1,5 +1,4 @@
 import type { Context } from 'hono'
-import type { Bindings } from './cloudflare.ts'
 import type { AuthInfo, JWTClaims } from './hono.ts'
 import { decode, verifyWithJwks } from 'hono/jwt'
 import { gotrueFetch } from './gotrue_admin.ts'
@@ -62,7 +61,7 @@ const JWKS_TTL_MS = 10 * 60 * 1000
 const ASYMMETRIC_ALGORITHMS = ['ES256', 'RS256'] as const
 type Jwk = JsonWebKey & { kid?: string }
 
-const jwksCache = new Map<string, { keys: Jwk[], fetchedAt: number }>()
+let jwksCache: { keys: Jwk[], fetchedAt: number } | undefined
 
 function authHeaders(c: Context, bearer: string) {
   return { 'apikey': getEnv(c, 'SUPABASE_ANON_KEY'), 'Authorization': `Bearer ${bearer}`, 'X-Supabase-Api-Version': '2024-01-01' }
@@ -71,9 +70,8 @@ function authHeaders(c: Context, bearer: string) {
 // supabase-js fetchJwk: cached keys while fresh, else refetch. null means
 // "verify through /user instead"; a failed fetch throws (token rejected).
 async function signingKeys(c: Context, kid: string, admit?: () => Promise<boolean>): Promise<Jwk[] | null> {
-  const cacheKey = (c.env as Partial<Bindings> | undefined)?.GOTRUE ? 'binding' : getEnv(c, 'SUPABASE_URL')
   const now = Date.now()
-  const cached = jwksCache.get(cacheKey)
+  const cached = jwksCache
   if (cached && cached.fetchedAt + JWKS_TTL_MS > now && cached.keys.some(key => key.kid === kid))
     return cached.keys
 
@@ -85,7 +83,7 @@ async function signingKeys(c: Context, kid: string, admit?: () => Promise<boolea
   const { keys } = await response.json() as { keys?: Jwk[] }
   if (!Array.isArray(keys) || keys.length === 0)
     return null
-  jwksCache.set(cacheKey, { keys, fetchedAt: now })
+  jwksCache = { keys, fetchedAt: now }
   return keys.some(key => key.kid === kid) ? keys : null
 }
 

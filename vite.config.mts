@@ -60,11 +60,6 @@ const faviconThemes: Record<string, FaviconTheme> = {
     maskColor: '#119eff',
     themeColor: '#119eff',
   },
-  alpha: {
-    iconPrefix: '-development',
-    maskColor: '#119eff',
-    themeColor: '#119eff',
-  },
   preprod: {
     iconPrefix: '-preprod',
     maskColor: '#f59e0b',
