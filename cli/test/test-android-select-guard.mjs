@@ -34,7 +34,7 @@ const passwordHandler = sourceBetween(
   "{step === 'keystore-new-store-password'",
 )
 const passwordGuard = passwordHandler.indexOf('selectFiredRef.current = true')
-assert.notEqual(passwordHandler.indexOf('if (selectFiredRef.current)'), -1, 'keystore password method must ignore @inkjs/ui re-fires')
+assert.match(passwordHandler, /if \(selectFiredRef\.current\)\s*return\b/, 'keystore password method must return on @inkjs/ui re-fires')
 assert.ok(passwordGuard !== -1 && passwordGuard < passwordHandler.indexOf('generateRandomPassword()'), 'guard must be claimed before a password is generated')
 
 console.log('✅ Android keystore method selection is guarded against duplicate progress writes')

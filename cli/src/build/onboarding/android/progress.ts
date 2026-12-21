@@ -3,7 +3,7 @@ import type { AndroidOnboardingProgress, AndroidOnboardingStep } from './types.j
 import { readFile, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { ensureSecureDirectory, writeFileAtomic } from '../../../utils/safeWrites.js'
+import { ensureSecureDirectory, runInPathOrder, writeFileAtomic } from '../../../utils/safeWrites.js'
 
 const CREDENTIALS_DIR = '.capgo-credentials'
 const ONBOARDING_DIR = 'onboarding'
@@ -23,6 +23,13 @@ function sanitizeAppId(appId: string): string {
 
 function getProgressPath(appId: string, baseDir?: string): string {
   return join(getOnboardingDir(baseDir), `${ANDROID_PREFIX}${sanitizeAppId(appId)}.json`)
+}
+
+// Saves and wipes of one progress file run in the order they were issued. The
+// key differs from the file path because writeFileAtomic queues on the path
+// itself, inside the save.
+function progressQueueKey(filePath: string): string {
+  return `${filePath}#progress`
 }
 
 export async function loadAndroidProgress(
@@ -47,9 +54,12 @@ export async function saveAndroidProgress(
   baseDir?: string,
 ): Promise<void> {
   const dir = getOnboardingDir(baseDir)
-  await ensureSecureDirectory(dir, 0o700)
   const filePath = getProgressPath(appId, baseDir)
-  await writeFileAtomic(filePath, JSON.stringify(progress, null, 2), { mode: 0o600 })
+  const content = JSON.stringify(progress, null, 2)
+  await runInPathOrder(progressQueueKey(filePath), async () => {
+    await ensureSecureDirectory(dir, 0o700)
+    await writeFileAtomic(filePath, content, { mode: 0o600 })
+  })
 }
 
 export async function deleteAndroidProgress(
@@ -57,15 +67,19 @@ export async function deleteAndroidProgress(
   baseDir?: string,
 ): Promise<void> {
   const filePath = getProgressPath(appId, baseDir)
-  try {
-    await unlink(filePath)
-  }
-  catch (err) {
-    // ENOENT (file already absent) is the happy path — swallow only that.
-    // EACCES / EPERM / EBUSY indicate a real problem the caller should see.
-    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT')
-      throw err
-  }
+  // Queued behind pending saves so a save still retrying its rename cannot
+  // recreate the file after the wipe.
+  await runInPathOrder(progressQueueKey(filePath), async () => {
+    try {
+      await unlink(filePath)
+    }
+    catch (err) {
+      // ENOENT (file already absent) is the happy path — swallow only that.
+      // EACCES / EPERM / EBUSY indicate a real problem the caller should see.
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT')
+        throw err
+    }
+  })
 }
 
 /**

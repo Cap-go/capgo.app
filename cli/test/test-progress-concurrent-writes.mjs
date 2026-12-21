@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const { loadAndroidProgress, saveAndroidProgress } = await import('../src/build/onboarding/android/progress.ts')
+const { deleteAndroidProgress, loadAndroidProgress, saveAndroidProgress } = await import('../src/build/onboarding/android/progress.ts')
 const { writeFileAtomic } = await import('../src/utils/safeWrites.ts')
 
 const baseDir = await mkdtemp(join(tmpdir(), 'capgo-progress-'))
@@ -25,7 +25,14 @@ try {
   const emptyReads = results.filter((r, n) => n % 2 === 1 && r.value?.appId !== appId).length
   assert.equal(emptyReads, 0, 'every concurrent read sees a complete progress file')
   const final = await loadAndroidProgress(appId, baseDir)
-  assert.equal(final?.appId, appId, 'progress file is still valid JSON after the race')
+  assert.equal(final?.n, 58, 'the last save issued is the one left on disk')
+
+  // A wipe issued after a save must win, so a restart never resumes old progress.
+  await Promise.all([
+    saveAndroidProgress(appId, { appId, completedSteps: {}, n: 99 }, baseDir),
+    deleteAndroidProgress(appId, baseDir),
+  ])
+  assert.equal(await loadAndroidProgress(appId, baseDir), null, 'a wipe queued behind a save leaves no progress file')
 
   // Writes to one path commit in the order writeFileAtomic was called, even
   // when a rename has to be retried.

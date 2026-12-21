@@ -68,7 +68,24 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   await rename(from, to)
 }
 
-const writeQueues = new Map<string, Promise<void>>()
+const pathQueues = new Map<string, Promise<void>>()
+
+/**
+ * Run `operation` after every earlier write or queued operation on `filePath`
+ * in this process has settled. Use it for anything that must not be undone by
+ * a write still in flight, such as deleting the file.
+ */
+export function runInPathOrder(filePath: string, operation: () => Promise<void>): Promise<void> {
+  const previous = pathQueues.get(filePath) ?? Promise.resolve()
+  const current = previous.catch(() => {}).then(operation)
+  pathQueues.set(filePath, current)
+  const release = () => {
+    if (pathQueues.get(filePath) === current)
+      pathQueues.delete(filePath)
+  }
+  current.then(release, release)
+  return current
+}
 
 /**
  * Write content atomically by writing a temp file and renaming.
@@ -77,15 +94,7 @@ const writeQueues = new Map<string, Promise<void>>()
  * can never let an older write land after a newer one.
  */
 export function writeFileAtomic(filePath: string, content: string, options: WriteOptions = {}): Promise<void> {
-  const previous = writeQueues.get(filePath) ?? Promise.resolve()
-  const current = previous.catch(() => {}).then(() => writeFileAtomicNow(filePath, content, options))
-  writeQueues.set(filePath, current)
-  const release = () => {
-    if (writeQueues.get(filePath) === current)
-      writeQueues.delete(filePath)
-  }
-  current.then(release, release)
-  return current
+  return runInPathOrder(filePath, () => writeFileAtomicNow(filePath, content, options))
 }
 
 async function writeFileAtomicNow(filePath: string, content: string, options: WriteOptions): Promise<void> {
