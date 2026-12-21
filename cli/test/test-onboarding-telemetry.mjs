@@ -469,18 +469,25 @@ finally {
     new Error('Google API 401 at https://cloudresourcemanager.googleapis.com/v3/projects: UNAUTHENTICATED: Request had invalid credentials for someone@example.com'),
     'gcp-setup-running',
   )
-  assert.deepEqual(gcp, { error_kind: 'unauthorized', failed_step: 'gcp-setup-running', error_code: 'UNAUTHENTICATED', error_status: '401' })
+  assert.deepEqual(gcp, { error_kind: 'unauthorized', retry_step: 'gcp-setup-running', error_code: 'UNAUTHENTICATED', error_status: '401' })
 
   const eperm = describeOnboardingError(
     Object.assign(new Error('EPERM: operation not permitted, rename \'C:\\Users\\someone\\a.tmp\' -> \'C:\\Users\\someone\\a.json\''), { code: 'EPERM' }),
     'keystore-new-password-method',
   )
-  assert.deepEqual(eperm, { error_kind: 'unknown', failed_step: 'keystore-new-password-method', error_code: 'EPERM' })
+  assert.deepEqual(eperm, { error_kind: 'unknown', retry_step: 'keystore-new-password-method', error_code: 'EPERM' })
 
   assert.deepEqual(describeOnboardingError('Google token exchange failed (400): invalid_grant'), { error_kind: 'validation_error', error_status: '400' })
   assert.deepEqual(describeOnboardingError({ status: 403 }, null), { error_kind: 'forbidden', error_status: '403' })
   assert.deepEqual(describeOnboardingError(new Error('Google API request to https://x timed out after 30000ms')), { error_kind: 'timeout' })
   assert.deepEqual(describeOnboardingError('File not found: /Users/someone/secret/release.jks'), { error_kind: 'unknown' })
+  // User-supplied paths must not be read as a status or a code.
+  assert.deepEqual(describeOnboardingError('File not found: /tmp/(401)/release.jks'), { error_kind: 'unknown' })
+  assert.deepEqual(describeOnboardingError('File not found: /tmp/Google API 401 at /release.jks'), { error_kind: 'unknown' })
+  assert.deepEqual(describeOnboardingError('File not found: /home/u/EPERM/key.p8'), { error_kind: 'unknown' })
+  assert.deepEqual(describeOnboardingError('File not found: C:\\keys\\NOT_FOUND\\key.p8'), { error_kind: 'unknown' })
+  assert.deepEqual(describeOnboardingError('Play API 403 at https://x: PERMISSION_DENIED: nope'), { error_kind: 'forbidden', error_code: 'PERMISSION_DENIED', error_status: '403' })
+  assert.deepEqual(describeOnboardingError('Capgo builder config fetch failed (503 from https://x): down'), { error_kind: 'server_error', error_status: '503' })
   for (const tags of [gcp, eperm]) {
     for (const value of Object.values(tags))
       assert.doesNotMatch(value, /someone|example\.com|googleapis|Users/, 'no error text in tags')
@@ -489,7 +496,7 @@ finally {
   const requests = installFetchMock()
   await trackBuilderOnboardingStep({ apikey: 'capgo-key', appId: 'com.example.app', orgId: 'org', journeyId: 'j', platform: 'android', step: 'error', errorCategory: 'unknown', errorDetails: { ...gcp, step: 'spoofed' } })
   const body = findEventBody(requests)
-  assert.equal(body.tags.failed_step, 'gcp-setup-running')
+  assert.equal(body.tags.retry_step, 'gcp-setup-running')
   assert.equal(body.tags.error_status, '401')
   assert.equal(body.tags.step, 'error', 'details cannot override core tags')
   globalThis.fetch = originalFetch

@@ -110,19 +110,27 @@ export function mapAndroidOnboardingError(error: unknown): AndroidOnboardingErro
 
 // Closed lists: only these exact tokens can leave the machine, never the
 // surrounding error text (which holds paths, project ids and account emails).
-const ERROR_CODE_PATTERN = /\b(?:EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EMFILE|ENOTEMPTY|EROFS|EXDEV|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|INVALID_ARGUMENT|ABORTED|DEADLINE_EXCEEDED|UNAVAILABLE|INTERNAL)\b/
-const HTTP_STATUS_PATTERN = /\b(?:API|HTTP) ([45]\d{2})\b|\(([45]\d{2})[ )]/
+// A code glued to a path separator or a word character is part of a user path
+// or a longer identifier, not a code, so it is rejected.
+const ERROR_CODE_PATTERN = /(?<![\w/\\.-])(?:EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EMFILE|ENOTEMPTY|EROFS|EXDEV|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|INVALID_ARGUMENT|ABORTED|DEADLINE_EXCEEDED|UNAVAILABLE|INTERNAL)(?![\w/\\.-])/
+// Only the formats our own API clients produce, anchored at the start of the
+// message (`Google API 401 at …`, `Google token exchange failed (400): …`), so
+// a number inside a user-supplied path is never read as a status.
+const HTTP_STATUS_PATTERN = /^(?:Google|Play) API ([45]\d{2}) at |^[\w ]+ failed \(([45]\d{2})[ )]/
 
 /**
  * Telemetry-safe description of an onboarding failure, as event tags. Every
  * value comes from a closed set (a step name, an enum, a known error code or
  * an HTTP status), so no error text is sent.
+ *
+ * `retryStep` is where the wizard sends the user to try again, which is not
+ * always the step that was running; that one is the event's `duration_step`.
  */
-export function describeOnboardingError(error: unknown, failedStep?: string | null): Record<string, string> {
+export function describeOnboardingError(error: unknown, retryStep?: string | null): Record<string, string> {
   const message = error instanceof Error ? error.message : String(error ?? '')
   const tags: Record<string, string> = {}
-  if (failedStep)
-    tags.failed_step = failedStep
+  if (retryStep)
+    tags.retry_step = retryStep
   const code = `${getCode(error) ?? ''} ${message}`.match(ERROR_CODE_PATTERN)?.[0]
   if (code)
     tags.error_code = code
