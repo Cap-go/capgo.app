@@ -84,7 +84,12 @@ async function deleteApiKeyBestEffort(apikeyId: number, headers: Record<string, 
   catch {
     // Fall back to SQL cleanup below.
   }
-  await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [apikeyId])
+  try {
+    await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [apikeyId])
+  }
+  catch (error) {
+    console.warn(`deleteApiKeyBestEffort: SQL fallback failed for apikey ${apikeyId}`, error)
+  }
 }
 
 async function deleteApiKeysBestEffort(apikeyIds: number[], headers: Record<string, string>) {

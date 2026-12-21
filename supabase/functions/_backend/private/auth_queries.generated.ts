@@ -2261,25 +2261,13 @@ export declare namespace lockOrgUserMembership {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "is_invite"; decode(value: string): boolean }, { readonly name: "rbac_role_name"; decode(value: string): string }] } }
 }
 
-/**
- * Rollback locks the invite row for this user even when cancelled, so a race
- * with cancellation still allows cleaning up a partially created account.
- *
- * ```sql
- * SELECT future_uuid
- * FROM public.tmp_users
- * WHERE invite_magic_string = :magicInviteString
- *   AND future_uuid = :userId
- * FOR UPDATE
- * ```
- */
 export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "-- Rollback locks the invite row for this user even when cancelled, so a race\n-- with cancellation still allows cleaning up a partially created account.\nSELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE",
+  sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE",
   params: ["magicInviteString","userId"],
   cardinality: "many",
-  text: "-- Rollback locks the invite row for this user even when cancelled, so a race\n-- with cancellation still allows cleaning up a partially created account.\nSELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
+  text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
   order: ["magicInviteString","userId"],
-  marks: [[222,224],[245,247]],
+  marks: [[69,71],[92,94]],
   inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["future_uuid","text"]],
   row: (v) => ({ "future_uuid": v[0] }),

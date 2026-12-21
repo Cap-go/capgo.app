@@ -17,6 +17,15 @@ const PRINCIPAL_TYPE_SCHEMA = z.string().min(1).refine(
 const NON_EMPTY_STRING_SCHEMA = z.string().min(1)
 const JSON_CONTENT_TYPE_REGEX = /^application\/(?:[a-z-.]+\+)?json(?:;\s*[a-zA-Z0-9-]+=[^;]+)*$/
 
+function isPositiveSafeInteger(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0
+}
+
+const BUNDLE_ID_SCHEMA = z.union([
+  z.string().regex(/^\d+$/).refine(value => isPositiveSafeInteger(Number(value))),
+  z.number().refine(isPositiveSafeInteger),
+]).nullable().optional()
+
 interface StandardSchema<T> {
   '~standard': {
     validate: (value: unknown) => Promise<StandardSchemaV1.Result<T>> | StandardSchemaV1.Result<T>
@@ -183,7 +192,7 @@ export const createRoleBindingBodySchema = z.object({
   org_id: z.uuid(),
   app_id: z.uuid().nullable().optional(),
   channel_id: z.union([z.uuid(), z.string().regex(/^\d+$/), z.number()]).nullable().optional(),
-  bundle_id: z.union([z.string().regex(/^\d+$/), z.number()]).nullable().optional(),
+  bundle_id: BUNDLE_ID_SCHEMA,
   reason: z.string().nullable().optional(),
   role_name: NON_EMPTY_STRING_SCHEMA,
 })
