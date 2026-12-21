@@ -74,6 +74,16 @@ export function hasConcurrentGroupBindingDrift(params: {
   const snapshotAppIds = new Set(
     snapshotApps.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
   )
+  const refreshedAppIds = new Set(
+    refreshedApps.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
+  )
+
+  for (const snapshotAppId of snapshotAppIds) {
+    if (intendedAppRoleChange(snapshotAppId, snapshotApps, pending))
+      continue
+    if (!refreshedAppIds.has(snapshotAppId))
+      return true
+  }
 
   for (const binding of refreshedApps) {
     if (!binding.app_id)
@@ -111,7 +121,9 @@ export async function syncGroupAppBindingChanges<T extends GroupAppBindingRow>(
       await ops.upsert(appId, roleName)
   }
   for (const binding of existing) {
-    if (!binding.app_id || !(binding.app_id in pending))
+    if (!binding.app_id)
+      continue
+    if (!pendingRoleForApp(binding.app_id, pending))
       await ops.remove(binding)
   }
 }

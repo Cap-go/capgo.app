@@ -18,11 +18,14 @@
 -- the exemptions they already had: the new check sits after them, next to the
 -- existing rank check.
 
+DROP FUNCTION IF EXISTS public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid);
+
 CREATE OR REPLACE FUNCTION public.assert_request_principal_holds_role_permissions(
   p_role_id uuid,
   p_org_id uuid,
   p_app_id uuid,
-  p_channel_rbac_id uuid
+  p_channel_rbac_id uuid,
+  p_bundle_id bigint DEFAULT NULL
 ) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
@@ -35,7 +38,25 @@ BEGIN
   -- A scope that does not belong to the org (or a channel outside its app) is
   -- not resolved here: the row level security policies and the scope
   -- ownership checks reject those rows with their own error.
-  IF p_app_id IS NOT NULL THEN
+  IF p_bundle_id IS NOT NULL THEN
+    IF p_app_id IS NULL OR p_org_id IS NULL THEN
+      RETURN;
+    END IF;
+
+    SELECT apps.app_id
+    INTO v_public_app_id
+    FROM public.apps
+    INNER JOIN public.app_versions
+      ON app_versions.app_id = apps.app_id
+    WHERE apps.id = p_app_id
+      AND apps.owner_org = p_org_id
+      AND app_versions.id = p_bundle_id
+    LIMIT 1;
+
+    IF v_public_app_id IS NULL THEN
+      RETURN;
+    END IF;
+  ELSIF p_app_id IS NOT NULL THEN
     SELECT apps.app_id
     INTO v_public_app_id
     FROM public.apps
@@ -113,13 +134,13 @@ BEGIN
 END;
 $fn$;
 
-ALTER FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid) OWNER TO postgres;
+ALTER FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid, bigint) OWNER TO postgres;
 
 -- Internal helper: only the trigger below calls it.
-REVOKE ALL ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid) FROM anon;
-REVOKE ALL ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid) FROM authenticated;
-GRANT EXECUTE ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid, bigint) FROM anon;
+REVOKE ALL ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid, bigint) FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid, bigint) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.prevent_role_binding_priority_escalation() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -419,7 +440,9 @@ BEGIN
     -- rechecked.
     -- Shortening the lifetime stays allowed without a recheck.
     IF TG_OP = 'INSERT' THEN
-      PERFORM public.assert_request_principal_holds_role_permissions(NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id);
+      PERFORM public.assert_request_principal_holds_role_permissions(
+        NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id, NEW.bundle_id
+      );
     ELSIF NEW.role_id IS DISTINCT FROM OLD.role_id
       OR NEW.scope_type IS DISTINCT FROM OLD.scope_type
       OR NEW.org_id IS DISTINCT FROM OLD.org_id
@@ -444,7 +467,9 @@ BEGIN
         )
       )
     THEN
-      PERFORM public.assert_request_principal_holds_role_permissions(NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id);
+      PERFORM public.assert_request_principal_holds_role_permissions(
+        NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id, NEW.bundle_id
+      );
     END IF;
   END IF;
 
@@ -690,7 +715,9 @@ BEGIN
   INTO v_changes_invite;
 
   IF v_changes_invite AND NOT public.is_internal_request_role(public.current_request_role()) THEN
-    PERFORM public.assert_request_principal_holds_role_permissions(role_id, p_org_id, NULL::uuid, NULL::uuid);
+    PERFORM public.assert_request_principal_holds_role_permissions(
+      role_id, p_org_id, NULL::uuid, NULL::uuid, NULL::bigint
+    );
   END IF;
 
   UPDATE public.tmp_users
@@ -847,11 +874,17 @@ BEGIN
   END IF;
 
   SELECT public.get_apikey_header() INTO api_key_text;
-  IF api_key_text IS NOT NULL THEN
+  IF api_key_text IS NOT NULL AND auth.uid() IS NULL THEN
     SELECT * INTO api_key_row FROM public.find_apikey_by_value(api_key_text) LIMIT 1;
-    -- Same sponsor as the role_bindings trigger: the authenticated user when
-    -- there is one, otherwise the owner of the request API key.
-    v_granted_by := COALESCE(auth.uid(), api_key_row.user_id);
+  END IF;
+
+  IF auth.uid() IS NOT NULL THEN
+    v_granted_by := auth.uid();
+    v_principal_type := public.rbac_principal_user();
+    v_principal_id := auth.uid();
+  ELSIF api_key_text IS NOT NULL THEN
+  -- Same sponsor as the role_bindings trigger: the owner of the request API key.
+    v_granted_by := api_key_row.user_id;
     v_principal_type := public.rbac_principal_apikey();
     v_principal_id := api_key_row.rbac_id;
   ELSE
@@ -892,7 +925,7 @@ BEGIN
   -- only the invite permission and the rank (same traversal and org_member
   -- baseline exemption as assert_request_principal_holds_role_permissions).
   -- Checked under the organization lock, before anything is written.
-  IF api_key_text IS NOT NULL AND EXISTS (
+  IF auth.uid() IS NULL AND api_key_text IS NOT NULL AND EXISTS (
     WITH RECURSIVE target_roles AS (
       SELECT target_role.id AS target_role_id, target_role.scope_type AS target_scope
       FROM public.roles AS target_role
@@ -967,7 +1000,8 @@ BEGIN
     ELSE
       -- Acceptance checks that the recorded sponsor holds every permission of the
       -- invited role, so the invitation is refused up front when it does not.
-      IF NOT public.user_holds_org_role_permissions(invite_user_to_org_rbac.org_id, v_granted_by, role_id) THEN
+      IF v_principal_type <> public.rbac_principal_apikey()
+        AND NOT public.user_holds_org_role_permissions(invite_user_to_org_rbac.org_id, v_granted_by, role_id) THEN
         PERFORM public.pg_log(
           'deny: RBAC_INVITE_SPONSOR_PERMISSION_NOT_HELD',
           pg_catalog.jsonb_build_object(
@@ -1042,6 +1076,13 @@ DECLARE
   v_binding_role text;
 BEGIN
   PERFORM public.lock_rbac_orgs(accept_invitation_to_org.org_id);
+
+  IF auth.uid() IS NOT NULL THEN
+    PERFORM 1
+    FROM public.users
+    WHERE public.users.id = auth.uid()
+    FOR UPDATE;
+  END IF;
 
   SELECT public.org_users.*
   INTO invite
@@ -1188,7 +1229,181 @@ BEGIN
     RAISE EXCEPTION 'MEMBERSHIP_NOT_FINALIZED';
   END IF;
 
+  UPDATE public.users
+  SET created_via_invite = false
+  WHERE public.users.id = invite_user_id;
+
   RETURN 'OK';
 END;
 $$;
+
+-- Serialize acceptance with invite rollbacks that lock the same public.users row.
+CREATE OR REPLACE FUNCTION public.accept_tmp_user_invitation(p_invite_magic_string text, p_user_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    SET row_security TO 'off'
+    AS $$
+DECLARE
+    v_org_id uuid;
+    v_invite public.tmp_users%ROWTYPE;
+    v_role_id uuid;
+    v_rbac_role_name text;
+    v_inviter_id uuid;
+BEGIN
+    SELECT tmp_users.org_id
+    INTO v_org_id
+    FROM public.tmp_users
+    WHERE tmp_users.invite_magic_string = p_invite_magic_string
+        AND tmp_users.cancelled_at IS NULL
+    LIMIT 1;
+
+    IF v_org_id IS NULL THEN
+        RETURN 'NO_INVITE';
+    END IF;
+
+    PERFORM public.lock_rbac_orgs(v_org_id);
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.users
+    WHERE public.users.id = p_user_id
+  ) THEN
+    RETURN 'NO_USER';
+  END IF;
+
+  PERFORM 1
+  FROM public.users
+  WHERE public.users.id = p_user_id
+  FOR UPDATE;
+
+    SELECT tmp_users.*
+    INTO v_invite
+    FROM public.tmp_users
+    WHERE tmp_users.invite_magic_string = p_invite_magic_string
+        AND tmp_users.cancelled_at IS NULL
+    LIMIT 1
+    FOR UPDATE;
+
+    IF v_invite.id IS NULL THEN
+        RETURN 'NO_INVITE';
+    END IF;
+
+    v_rbac_role_name := pg_catalog.btrim(v_invite.rbac_role_name);
+    IF v_rbac_role_name IS NULL OR v_rbac_role_name = '' THEN
+        RETURN 'ROLE_NOT_FOUND';
+    END IF;
+
+    v_inviter_id := v_invite.invited_by_user_id;
+    IF v_inviter_id IS NULL THEN
+        RETURN 'INVITER_NOT_FOUND';
+    END IF;
+
+    PERFORM public.assert_principal_can_grant_org_role(
+        v_invite.org_id,
+        v_inviter_id,
+        v_rbac_role_name,
+        'accept_tmp_user_invitation'
+    );
+
+    SELECT roles.id
+    INTO v_role_id
+    FROM public.roles
+    WHERE roles.name = v_rbac_role_name
+        AND roles.scope_type = public.rbac_scope_org()
+        AND roles.is_assignable = true
+    LIMIT 1;
+
+    IF v_role_id IS NULL THEN
+        RETURN 'ROLE_NOT_FOUND';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM public.org_users
+        WHERE org_users.user_id = p_user_id
+            AND org_users.org_id = v_invite.org_id
+            AND org_users.app_id IS NULL
+            AND org_users.channel_id IS NULL
+            AND org_users.is_invite IS FALSE
+    ) THEN
+        RETURN 'ALREADY_MEMBER';
+    END IF;
+
+    DELETE FROM public.role_bindings
+    WHERE role_bindings.principal_type = public.rbac_principal_user()
+        AND role_bindings.principal_id = p_user_id
+        AND role_bindings.scope_type = public.rbac_scope_org()
+        AND role_bindings.org_id = v_invite.org_id;
+
+    INSERT INTO public.role_bindings (
+        principal_type,
+        principal_id,
+        role_id,
+        scope_type,
+        org_id,
+        granted_by,
+        granted_at,
+        reason,
+        is_direct
+    ) VALUES (
+        public.rbac_principal_user(),
+        p_user_id,
+        v_role_id,
+        public.rbac_scope_org(),
+        v_invite.org_id,
+        v_inviter_id,
+        pg_catalog.now(),
+        'Accepted invitation',
+        true
+    );
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.org_users
+        WHERE org_users.user_id = p_user_id
+            AND org_users.org_id = v_invite.org_id
+            AND org_users.app_id IS NULL
+            AND org_users.channel_id IS NULL
+    ) THEN
+        INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
+        VALUES (p_user_id, v_invite.org_id, v_rbac_role_name, false);
+    ELSE
+        UPDATE public.org_users
+        SET is_invite = false,
+            rbac_role_name = v_rbac_role_name,
+            updated_at = pg_catalog.now()
+        WHERE org_users.user_id = p_user_id
+            AND org_users.org_id = v_invite.org_id
+            AND org_users.app_id IS NULL
+            AND org_users.channel_id IS NULL
+            AND org_users.is_invite IS TRUE;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.org_users
+        WHERE org_users.user_id = p_user_id
+            AND org_users.org_id = v_invite.org_id
+            AND org_users.app_id IS NULL
+            AND org_users.channel_id IS NULL
+            AND org_users.is_invite IS FALSE
+    ) THEN
+        RAISE EXCEPTION 'MEMBERSHIP_NOT_FINALIZED';
+    END IF;
+
+    UPDATE public.users
+    SET created_via_invite = false
+    WHERE public.users.id = p_user_id;
+
+    DELETE FROM public.tmp_users
+    WHERE tmp_users.id = v_invite.id;
+
+    RETURN 'OK';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.accept_tmp_user_invitation(text, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.accept_tmp_user_invitation(text, uuid) FROM anon;
+REVOKE ALL ON FUNCTION public.accept_tmp_user_invitation(text, uuid) FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.accept_tmp_user_invitation(text, uuid) TO service_role;
 

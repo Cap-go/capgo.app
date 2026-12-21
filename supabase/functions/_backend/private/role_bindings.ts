@@ -12,6 +12,7 @@ import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
+import { appVersionById } from '../utils/shared_queries/lookups.ts'
 import { version } from '../utils/version.ts'
 import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
 import {
@@ -59,7 +60,7 @@ import {
 } from './rbac_validation.ts'
 
 type PrincipalType = 'user' | 'group' | 'apikey'
-type ScopeType = 'org' | 'app' | 'channel'
+type ScopeType = 'org' | 'app' | 'channel' | 'bundle'
 
 interface RoleBindingBody {
   principal_type: PrincipalType
@@ -168,13 +169,36 @@ async function validateScopedAppOwnership(
   orgId: string,
   appId?: string | null,
   channelId?: RoleBindingBody['channel_id'],
+  bundleId?: number | null,
 ): Promise<ValidationResult<{
   channelRbacId: string | null
   publicAppId: string | null
   legacyChannelId: number | null
 }>> {
-  if (scopeType !== 'app' && scopeType !== 'channel') {
+  if (scopeType !== 'app' && scopeType !== 'channel' && scopeType !== 'bundle') {
     return { ok: true, data: { channelRbacId: null, publicAppId: null, legacyChannelId: null } }
+  }
+
+  if (scopeType === 'bundle') {
+    if (!appId || bundleId == null) {
+      return { ok: false, status: 400, error: 'app_id and bundle_id required for bundle scope' }
+    }
+    const [appRow] = await appByUuidInOrg(appId, orgId).run(pgSession)
+    if (!appRow) {
+      return { ok: false, status: 404, error: 'App not found in this org' }
+    }
+    const [version] = await appVersionById(appRow.app_id, bundleId).run(pgSession)
+    if (!version || version.owner_org !== orgId) {
+      return { ok: false, status: 404, error: 'Bundle not found in this org' }
+    }
+    return {
+      ok: true,
+      data: {
+        channelRbacId: null,
+        publicAppId: appRow.app_id,
+        legacyChannelId: null,
+      },
+    }
   }
 
   const [appRow] = await appByUuidInOrg(appId!, orgId).run(pgSession)
@@ -1031,7 +1055,14 @@ app.patch(
 
         // The caller must already hold every permission the new role grants, for
         // every principal type, same rule as when the binding is created.
-        const scopeResult = await validateScopedAppOwnership(txPgSession, binding.scope_type as ScopeType, binding.org_id, binding.app_id, binding.channel_id)
+        const scopeResult = await validateScopedAppOwnership(
+          txPgSession,
+          binding.scope_type as ScopeType,
+          binding.org_id,
+          binding.app_id,
+          binding.channel_id,
+          binding.bundle_id,
+        )
         if (!scopeResult.ok) {
           return { ok: false as const, response: c.json({ error: scopeResult.error }, scopeResult.status as ContentfulStatusCode) }
         }

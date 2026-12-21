@@ -290,5 +290,7 @@ describe('user deletion Bento recovery safety', () => {
     expect(response.status).toBe(200)
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
     expect(unsubscribeBentoMock).not.toHaveBeenCalled()
+    expect(pgQueryMock).toHaveBeenCalled()
+    expect(cancelSubscriptionMock).not.toHaveBeenCalled()
   })
 })

@@ -29,7 +29,20 @@ describe('syncGroupAppBindingChanges', () => {
     expect(removed).toEqual([])
   })
 
-  it('skips empty role selections and removes bindings without an app', async () => {
+  it('removes bindings cleared with an empty role selection', async () => {
+    const removed: string[] = []
+    await syncGroupAppBindingChanges(
+      [{ id: 'b-a', app_id: 'app-a' }],
+      { 'app-a': '' },
+      {
+        upsert: async () => { throw new Error('upsert must not run') },
+        remove: async (binding) => { removed.push(binding.id) },
+      },
+    )
+    expect(removed).toEqual(['b-a'])
+  })
+
+  it('does not touch bindings without an app id', async () => {
     const calls: string[] = []
     await syncGroupAppBindingChanges(
       [{ id: 'b-null', app_id: null }],
@@ -39,7 +52,7 @@ describe('syncGroupAppBindingChanges', () => {
         remove: async (binding) => { calls.push(`remove:${binding.id}`) },
       },
     )
-    expect(calls).toEqual(['remove:b-null'])
+    expect(calls).toEqual([])
   })
 
   it('treats a conditional write that matched no row as a conflict', () => {
@@ -95,6 +108,17 @@ describe('hasConcurrentGroupBindingDrift', () => {
       refreshedApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_viewer' }],
       pending: { 'app-a': 'app_developer' },
     })).toBe(false)
+  })
+
+  it('detects when a concurrent operator removed an unchanged app binding', () => {
+    expect(hasConcurrentGroupBindingDrift({
+      snapshotOrgRole: 'org_member',
+      selectedOrgRole: 'org_member',
+      refreshedOrgRole: 'org_member',
+      snapshotApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
+      refreshedApps: [],
+      pending: { 'app-a': 'app_admin' },
+    })).toBe(true)
   })
 
   it('ignores bindings that were already in the snapshot and unchanged on this save', () => {

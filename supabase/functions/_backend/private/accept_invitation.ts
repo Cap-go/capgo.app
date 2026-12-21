@@ -19,6 +19,7 @@ import { getEnv } from '../utils/utils.ts'
 import {
   acceptTmpUserInvitation,
   checkInvitedUserAdopted,
+  clearUserCreatedViaInvite,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
   deleteUserById,
@@ -247,8 +248,10 @@ async function ensureOrgMembership(
     return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation', { error: message })
   }
 
-  if (status === 'OK')
+  if (status === 'OK') {
+    await clearUserCreatedViaInvite.run(pg, { userId })
     return
+  }
 
   if (status === 'NO_INVITE') {
     return quickError(404, 'failed_to_accept_invitation', 'Invitation not found', { error: 'Invitation not found' })

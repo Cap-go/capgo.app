@@ -325,6 +325,18 @@ describe('apikey role binding permission escalation guard', () => {
   })
 
   describe('PATCH /private/role_bindings/:id on an API key binding', () => {
+    async function deleteApiKeyBestEffort(apikeyId: number, headers: Record<string, string>) {
+      try {
+        const response = await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers })
+        if (response.ok)
+          return
+      }
+      catch {
+        // Fall back to SQL cleanup below.
+      }
+      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [apikeyId])
+    }
+
     async function createKeyBinding(name: string, binding: Record<string, unknown>) {
       const response = await createApiKeyWithBindings(orgAdminHeaders, name, [binding])
       expect(response.status).toBe(200)
@@ -375,7 +387,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(unchanged.name).toBe('org_member')
       }
       finally {
-        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
       }
     })
 
@@ -392,7 +404,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(updated.name).toBe('org_admin')
       }
       finally {
-        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
       }
     })
   
@@ -409,7 +421,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(await bindingRoleName(bindingId)).toBe('app_developer')
       }
       finally {
-        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
       }
     })
 
@@ -427,7 +439,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(await bindingRoleName(bindingId)).toBe('channel_developer')
       }
       finally {
-        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
       }
     })
 
@@ -447,7 +459,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(await bindingRoleName(bindingId)).toBe('app_uploader')
       }
       finally {
-        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
       }
     })
 
@@ -468,7 +480,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(await bindingRoleName(bindingId)).toBe('channel_uploader')
       }
       finally {
-        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
       }
     })
 
@@ -486,7 +498,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(await bindingRoleName(bindingId)).toBe('channel_uploader')
       }
       finally {
-        await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers: orgAdminHeaders })
+        await deleteApiKeyBestEffort(apikeyId, orgAdminHeaders)
       }
     })
 
