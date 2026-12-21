@@ -424,8 +424,12 @@ async function cleanupDeletedUserResourcesWithClient(c: Context, pg: PgClient, r
 // slow Bento request cannot consume the queue handler's entire 15-second
 // budget before Stripe cancellation begins.
 async function deleteUser(c: Context, record: Database['public']['Tables']['users']['Row']) {
+  // Invite rollbacks delete short-lived rows that never completed onboarding.
+  const skipBentoInviteRollback = record.created_via_invite === true
   const [bentoCleanupSucceeded, resourceCleanupSucceeded] = await Promise.all([
-    suppressDeletedUserInBentoWithinBudget(c, record),
+    skipBentoInviteRollback
+      ? Promise.resolve(true)
+      : suppressDeletedUserInBentoWithinBudget(c, record),
     cleanupDeletedUserResources(c, record),
   ])
   return finishDeleteUserResponse(c, bentoCleanupSucceeded, resourceCleanupSucceeded)

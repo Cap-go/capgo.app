@@ -1,6 +1,7 @@
 export interface GroupAppBindingRow {
   id: string
   app_id: string | null
+  role_name?: string
 }
 
 export interface GroupAppBindingOps<T extends GroupAppBindingRow = GroupAppBindingRow> {
@@ -25,24 +26,71 @@ export function assertRoleBindingWritten(rows: readonly unknown[] | null | undef
     throw new RoleBindingConflictError()
 }
 
-/** App binding present after refresh that was neither in the save snapshot nor in pending edits (concurrent grant). */
-export function hasUnaccountedConcurrentAppBindings(
+function pendingRoleForApp(appId: string, pending: Readonly<Record<string, string>>): string {
+  return appId in pending ? pending[appId] : ''
+}
+
+function snapshotRoleForApp(
+  appId: string,
   snapshot: readonly GroupAppBindingRow[],
-  refreshed: readonly GroupAppBindingRow[],
+): string {
+  return snapshot.find(binding => binding.app_id === appId)?.role_name ?? ''
+}
+
+function intendedAppRoleChange(
+  appId: string,
+  snapshot: readonly GroupAppBindingRow[],
   pending: Readonly<Record<string, string>>,
 ): boolean {
+  return pendingRoleForApp(appId, pending) !== snapshotRoleForApp(appId, snapshot)
+}
+
+/**
+ * After a partial app sync failure, bindings were reloaded with keepPending so
+ * the form still shows this save's selections. Another operator may have changed
+ * org or app bindings this save did not touch; retrying would overwrite them.
+ */
+export function hasConcurrentGroupBindingDrift(params: {
+  snapshotOrgRole: string
+  selectedOrgRole: string
+  refreshedOrgRole: string
+  snapshotApps: readonly GroupAppBindingRow[]
+  refreshedApps: readonly GroupAppBindingRow[]
+  pending: Readonly<Record<string, string>>
+}): boolean {
+  const {
+    snapshotOrgRole,
+    selectedOrgRole,
+    refreshedOrgRole,
+    snapshotApps,
+    refreshedApps,
+    pending,
+  } = params
+
+  const intendedOrgChange = selectedOrgRole !== snapshotOrgRole
+  if (!intendedOrgChange && refreshedOrgRole !== snapshotOrgRole)
+    return true
+
   const snapshotAppIds = new Set(
-    snapshot.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
+    snapshotApps.map(binding => binding.app_id).filter((appId): appId is string => appId !== null),
   )
-  for (const binding of refreshed) {
+
+  for (const binding of refreshedApps) {
     if (!binding.app_id)
       continue
-    if (binding.app_id in pending)
+    const appId = binding.app_id
+    if (!intendedAppRoleChange(appId, snapshotApps, pending)) {
+      const refreshedRole = binding.role_name ?? ''
+      if (refreshedRole !== snapshotRoleForApp(appId, snapshotApps))
+        return true
+    }
+    if (appId in pending)
       continue
-    if (snapshotAppIds.has(binding.app_id))
+    if (snapshotAppIds.has(appId))
       continue
     return true
   }
+
   return false
 }
 

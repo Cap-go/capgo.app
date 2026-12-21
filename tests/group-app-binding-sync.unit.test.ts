@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertRoleBindingWritten, hasUnaccountedConcurrentAppBindings, RoleBindingConflictError, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
+import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
 
 describe('syncGroupAppBindingChanges', () => {
   it('runs grants before removals', async () => {
@@ -49,20 +49,62 @@ describe('syncGroupAppBindingChanges', () => {
   })
 })
 
-describe('hasUnaccountedConcurrentAppBindings', () => {
+describe('hasConcurrentGroupBindingDrift', () => {
   it('detects a concurrent app grant missing from the save snapshot and pending edits', () => {
-    expect(hasUnaccountedConcurrentAppBindings(
-      [{ id: 'b-a', app_id: 'app-a' }],
-      [{ id: 'b-a', app_id: 'app-a' }, { id: 'b-c', app_id: 'app-c' }],
-      { 'app-a': 'app_admin' },
-    )).toBe(true)
+    expect(hasConcurrentGroupBindingDrift({
+      snapshotOrgRole: 'org_member',
+      selectedOrgRole: 'org_member',
+      refreshedOrgRole: 'org_member',
+      snapshotApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
+      refreshedApps: [
+        { id: 'b-a', app_id: 'app-a', role_name: 'app_admin' },
+        { id: 'b-c', app_id: 'app-c', role_name: 'app_developer' },
+      ],
+      pending: { 'app-a': 'app_admin' },
+    })).toBe(true)
   })
 
-  it('ignores bindings that were already in the snapshot', () => {
-    expect(hasUnaccountedConcurrentAppBindings(
-      [{ id: 'b-a', app_id: 'app-a' }],
-      [{ id: 'b-a', app_id: 'app-a' }],
-      {},
-    )).toBe(false)
+  it('detects a concurrent org role change when this save did not change org role', () => {
+    expect(hasConcurrentGroupBindingDrift({
+      snapshotOrgRole: 'org_member',
+      selectedOrgRole: 'org_member',
+      refreshedOrgRole: 'org_billing_admin',
+      snapshotApps: [],
+      refreshedApps: [],
+      pending: {},
+    })).toBe(true)
+  })
+
+  it('detects a concurrent app role change when this save left that app unchanged', () => {
+    expect(hasConcurrentGroupBindingDrift({
+      snapshotOrgRole: 'org_member',
+      selectedOrgRole: 'org_member',
+      refreshedOrgRole: 'org_member',
+      snapshotApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
+      refreshedApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_developer' }],
+      pending: { 'app-a': 'app_admin' },
+    })).toBe(true)
+  })
+
+  it('ignores org and app roles this save intended to change', () => {
+    expect(hasConcurrentGroupBindingDrift({
+      snapshotOrgRole: 'org_member',
+      selectedOrgRole: 'org_billing_admin',
+      refreshedOrgRole: 'org_super_admin',
+      snapshotApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
+      refreshedApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_viewer' }],
+      pending: { 'app-a': 'app_developer' },
+    })).toBe(false)
+  })
+
+  it('ignores bindings that were already in the snapshot and unchanged on this save', () => {
+    expect(hasConcurrentGroupBindingDrift({
+      snapshotOrgRole: 'org_member',
+      selectedOrgRole: 'org_member',
+      refreshedOrgRole: 'org_member',
+      snapshotApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
+      refreshedApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
+      pending: {},
+    })).toBe(false)
   })
 })

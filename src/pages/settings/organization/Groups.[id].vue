@@ -19,7 +19,7 @@ import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
-import { assertRoleBindingWritten, hasUnaccountedConcurrentAppBindings, RoleBindingConflictError, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
+import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -608,7 +608,7 @@ async function createGroup() {
     }
 
     try {
-      await syncAppBindings(target, existingAppBindings, pendingApps)
+      await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
     }
     catch (bindingError) {
       console.error('Error syncing app bindings:', bindingError)
@@ -680,7 +680,7 @@ async function saveGroup() {
     await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
 
     // Save app bindings (diff)
-    await syncAppBindings(target, existingAppBindings, pendingApps)
+    await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
 
     if (group.value?.id === target.id) {
       group.value.name = name
@@ -818,7 +818,14 @@ async function upsertGroupAppBinding(target: SaveTarget, existing: readonly Role
     await updateRoleBinding(existingBinding, roleId)
 }
 
-async function syncAppBindings(target: SaveTarget, existing: readonly RoleBinding[], pending: Readonly<Record<string, string>>) {
+async function syncAppBindings(
+  target: SaveTarget,
+  snapshotOrgBinding: RoleBinding | undefined,
+  orgRoleAtSave: string,
+  existing: readonly RoleBinding[],
+  pending: Readonly<Record<string, string>>,
+) {
+  const snapshotOrgRole = snapshotOrgBinding?.role_name ?? ''
   try {
     // Grants first, removals last, so a refused grant revokes nothing.
     await syncGroupAppBindingChanges(existing, pending, {
@@ -835,7 +842,14 @@ async function syncAppBindings(target: SaveTarget, existing: readonly RoleBindin
     await reconcileRoleBindings(target, true).catch(reconcileError => console.error('Error refreshing role bindings:', reconcileError))
     if (
       group.value?.id === target.id
-      && hasUnaccountedConcurrentAppBindings(existing, groupAppBindings.value, pending)
+      && hasConcurrentGroupBindingDrift({
+        snapshotOrgRole,
+        selectedOrgRole: orgRoleAtSave,
+        refreshedOrgRole: groupOrgBinding.value?.role_name ?? '',
+        snapshotApps: existing,
+        refreshedApps: groupAppBindings.value,
+        pending,
+      })
     ) {
       await refreshAfterConflict(target)
     }
