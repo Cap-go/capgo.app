@@ -2781,17 +2781,22 @@ async function handleChargeSucceededStripeEvent(
   invoiceCustomerEmail?: string | null,
 ) {
   // The org just paid: do not wait for the stripe_info trigger to reach every cache.
-  await backgroundTask(c, Promise.all([
+  // allSettled: one failing purge must not settle the task while siblings still run.
+  await backgroundTask(c, Promise.allSettled([
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
     purgeOrgPluginCaches(c, org.id),
-  ]).catch((error) => {
-    cloudlogErr({
-      requestId: c.get('requestId'),
-      message: 'Org cache purge failed after charge.succeeded',
-      orgId: org.id,
-      error: serializeError(error),
-    })
+  ]).then((results) => {
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Org cache purge failed after charge.succeeded',
+          orgId: org.id,
+          error: serializeError(result.reason),
+        })
+      }
+    }
   }))
   // Canonical dunning exit. Do not also emit this from subscription.updated:
   // Stripe sends both, and a plan change is not proof of payment recovery.

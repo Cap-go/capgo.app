@@ -704,6 +704,32 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     }))
   })
 
+  it('logs every rejected purge and waits for slower sibling purges to settle', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_purge_settle',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    let pluginPurgeFinished = false
+    mocks.purgePlanCacheForOrg.mockRejectedValueOnce(new Error('plan purge failed'))
+    mocks.purgeOnPremCacheForOrg.mockRejectedValueOnce(new Error('on-prem purge failed'))
+    mocks.purgeOrgPluginCaches.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      pluginPurgeFinished = true
+      return true
+    })
+
+    const env = { ...environment(), CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true' }
+    expect((await deliver(account, chargeEvent('charge.succeeded'), { env })).status).toBe(200)
+    expect(pluginPurgeFinished).toBe(true)
+    const purgeLogs = mocks.log.mock.calls.filter(([entry]) => entry?.message === 'Org cache purge failed after charge.succeeded')
+    expect(purgeLogs).toHaveLength(2)
+  })
+
   it('still propagates Bento failures from dunning recovery when cache purges fail inline', async () => {
     const payment = {
       status: 'succeeded',
