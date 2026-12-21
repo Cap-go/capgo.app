@@ -5,7 +5,7 @@ import type { PgClient } from '../../utils/pg.ts'
 import type { RlsPrincipal } from '../../utils/pg_rls.ts'
 import type { Database } from '../../utils/supabase.types.ts'
 import type { ClientBindingInput } from './scope.ts'
-import { createRoleBindingBatchCache, createRoleBindingForPrincipal, lockRbacOrgs, prefetchRolesForBindings, roleBindingGrantKey } from '../../private/role_bindings.ts'
+import { createRoleBindingBatchCache, createRoleBindingForPrincipal, isApikeyExpiryWidened, lockRbacOrgs, prefetchRolesForBindings, roleBindingGrantKey } from '../../private/role_bindings.ts'
 import { getErrorCode, getErrorStatus } from '../../utils/errors.ts'
 import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
@@ -95,6 +95,7 @@ async function replaceApiKeyBindings(
   bindings: BindingInput[],
   globalPermissions?: string[],
   updateData?: ApiKeyUpdateData,
+  previousExpiresAt?: string | null,
 ) {
   if (auth.authType !== 'jwt' || !auth.userId) {
     throw quickError(403, 'not_authorized', 'Only user sessions can update API key bindings', { requestId: c.get('requestId') })
@@ -125,10 +126,27 @@ async function replaceApiKeyBindings(
       await lockRbacOrgs(txPgSession, affectedOrgIds)
 
       await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
+
+      const updateExpiresAt = updateData?.expires_at !== undefined
+      const expiryWidened = isApikeyExpiryWidened(
+        previousExpiresAt ?? null,
+        updateData?.expires_at,
+        updateExpiresAt,
+      )
+
+      // Bindings the key already holds are not new grants: resending one unchanged
+      // (for example with a shorter expiry) must not need the caller to hold its
+      // permissions again. Extending or clearing key expiry widens access and still
+      // requires containment. Load grants before updating expires_at.
+      // Only non-expiring bindings count: the replacement re-creates a binding without
+      // an expiry, so a time-limited one would be extended and must be rechecked.
+      const heldGrants = await listApikeyRoleBindingGrants.run(tx, { apikeyRbacId: apikey.rbac_id })
+      const unchangedGrantKeys = new Set(heldGrants.map(grant => roleBindingGrantKey(grant.role_name, grant.org_id, grant.app_id || null, grant.channel_id || null)))
+
       if (updateData && Object.keys(updateData).length > 0) {
         const updated = await updateOwnedApikeyFields.run(tx, {
           name: updateData.name ?? null,
-          updateExpiresAt: updateData.expires_at !== undefined,
+          updateExpiresAt,
           expiresAt: updateData.expires_at ? new Date(updateData.expires_at).toISOString() : null,
           apikeyId: apikey.id,
           userId: auth.userId,
@@ -138,14 +156,6 @@ async function replaceApiKeyBindings(
           throw quickError(500, 'failed_to_update_apikey', 'Failed to update API key', { requestId: c.get('requestId'), apikeyId: apikey.id })
         }
       }
-
-      // Bindings the key already holds are not new grants: resending one unchanged
-      // (for example with a shorter expiry) must not need the caller to hold its
-      // permissions again.
-      // Only non-expiring bindings count: the replacement re-creates a binding without
-      // an expiry, so a time-limited one would be extended and must be rechecked.
-      const heldGrants = await listApikeyRoleBindingGrants.run(tx, { apikeyRbacId: apikey.rbac_id })
-      const unchangedGrantKeys = new Set(heldGrants.map(grant => roleBindingGrantKey(grant.role_name, grant.org_id, grant.app_id || null, grant.channel_id || null)))
 
       await deleteApikeyRoleBindings.run(tx, { apikeyRbacId: apikey.rbac_id })
 
@@ -171,7 +181,13 @@ async function replaceApiKeyBindings(
           auth.userId,
           'jwt',
           auth.userId,
-          { skipOrgLock: true, batchCache, callerApikey: getRequestApikeyString(c), unchangedGrantKeys },
+          {
+            skipOrgLock: true,
+            batchCache,
+            callerApikey: getRequestApikeyString(c),
+            unchangedGrantKeys,
+            allowUnchangedGrantContainmentSkip: !expiryWidened,
+          },
         )
 
         if (!result.ok) {
@@ -450,7 +466,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     await replaceApiKeyBindings(c, auth, {
       id: existingApikey.id,
       rbac_id: existingApikey.rbac_id,
-    }, currentBindingOrgIds, bindings, globalPermissions, hasUpdates ? updateData : undefined)
+    }, currentBindingOrgIds, bindings, globalPermissions, hasUpdates ? updateData : undefined, existingApikey.expires_at)
 
     const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, authPrincipal(c, auth), existingApikey.id, auth.userId)
 

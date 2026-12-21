@@ -135,6 +135,9 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
   catch {}
   if (!owned)
     return
+  // DB row is gone before GoTrue cleanup; a concurrent retry may recreate auth
+  // until deleteUser finishes. checkInvitedUserAdopted prevents deleting adopted
+  // public.users rows when the invitation was consumed elsewhere.
   try {
     await gotrueAdmin(c).deleteUser(userId)
   }

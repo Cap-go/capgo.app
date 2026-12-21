@@ -863,7 +863,15 @@ async function syncAppBindings(
     }
     throw error
   }
-  await reconcileRoleBindings(target, false)
+  try {
+    await reconcileRoleBindings(target, false)
+  }
+  catch (reconcileError) {
+    console.error('Error refreshing role bindings after save:', reconcileError)
+    if (group.value?.id === target.id && groupId.value === target.id)
+      bindingsStale.value = true
+    throw reconcileError
+  }
 }
 
 async function reconcileRoleBindings(target: SaveTarget, keepPending: boolean) {

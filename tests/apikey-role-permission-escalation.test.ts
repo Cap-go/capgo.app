@@ -622,6 +622,34 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
     })
   }
 
+  it('org_admin cannot extend key expiry while resending an org_billing_admin binding it does not hold', async () => {
+    const key = await createDirectApiKeyWithBindings({
+      userId: orgAdminUserId,
+      key: randomUUID(),
+      name: `extend-blocked-${TEST_ID}`,
+      orgId: ORG_ID,
+      roleName: 'org_billing_admin',
+      expiresAt: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+    })
+    if (!key || typeof key.id !== 'number')
+      throw new Error('Failed to seed API key')
+    try {
+      const longer = new Date(Date.now() + 30 * 24 * 3600 * 1000)
+      const before = await keyExpiresAt(key.id)
+      const response = await putKey(key.id, {
+        expires_at: longer.toISOString(),
+        bindings: [{ role_name: 'org_billing_admin', scope_type: 'org', org_id: ORG_ID }],
+      })
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toMatchObject({ error: 'binding_failed' })
+      expect(await keyExpiresAt(key.id)).toBe(before)
+      expect(await keyBindingRole(key.id)).toBe('org_billing_admin')
+    }
+    finally {
+      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+    }
+  })
+
   it('org_admin can shorten a key expiry while resending an unchanged org_billing_admin binding', async () => {
     const key = await createDirectApiKeyWithBindings({
       userId: orgAdminUserId,

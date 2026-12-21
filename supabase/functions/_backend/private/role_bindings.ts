@@ -198,7 +198,7 @@ async function validateScopedAppOwnership(
       return { ok: false, status: 404, error: 'App not found in this org' }
     }
     const [version] = await appVersionById(appRow.app_id, bundleId).run(pgSession)
-    if (!version || version.owner_org !== orgId) {
+    if (!version || version.owner_org.toLowerCase() !== orgId.toLowerCase()) {
       return { ok: false, status: 404, error: 'Bundle not found in this org' }
     }
     return {
@@ -509,6 +509,30 @@ export interface CreateBindingOptions {
   // check is skipped for it. The rank check still applies. Used when an API key
   // update replaces the whole binding set.
   unchangedGrantKeys?: ReadonlySet<string>
+  // False when API key expiry is extended or cleared so unchanged bindings are
+  // still checked for permission containment.
+  allowUnchangedGrantContainmentSkip?: boolean
+}
+
+/** True when a PUT widens how long the API key stays valid (extends or clears expires_at). */
+export function isApikeyExpiryWidened(
+  previousExpiresAt: string | null,
+  nextExpiresAt: string | null | undefined,
+  updateExpiresAt: boolean,
+): boolean {
+  if (!updateExpiresAt || nextExpiresAt === undefined)
+    return false
+
+  const previousMs = previousExpiresAt ? new Date(previousExpiresAt).getTime() : null
+  const nextMs = nextExpiresAt ? new Date(nextExpiresAt).getTime() : null
+
+  if (previousMs === null && nextMs === null)
+    return false
+  if (previousMs !== null && nextMs === null)
+    return true
+  if (previousMs === null && nextMs !== null)
+    return false
+  return nextMs! > previousMs!
 }
 
 export function roleBindingGrantKey(roleName: string, orgId: string, appId?: string | null, channelRbacId?: string | null): string {
@@ -631,7 +655,9 @@ export async function createRoleBindingForPrincipal(
   // 5b. Caller must already hold every permission the role grants, whatever the
   // principal (user, group or API key, including the caller's own bindings).
   // API key callers are checked through the key's own bindings.
-  const isUnchangedGrant = options?.unchangedGrantKeys?.has(roleBindingGrantKey(role_name, org_id, app_id, normalizedChannelId)) === true
+  const unchangedGrantAllowed = options?.allowUnchangedGrantContainmentSkip !== false
+  const isUnchangedGrant = unchangedGrantAllowed
+    && options?.unchangedGrantKeys?.has(roleBindingGrantKey(role_name, org_id, app_id, normalizedChannelId)) === true
   if (!isUnchangedGrant) {
     const holdsAllPermissions = await callerHoldsAllRolePermissions(
       pgSession,
@@ -665,6 +691,7 @@ export async function createRoleBindingForPrincipal(
     scopeType: scope_type,
     orgId: org_id,
     appId: app_id || null,
+    bundleId: scope_type === 'bundle' ? (bundle_id ?? null) : null,
     channelId: normalizedChannelId,
     grantedBy,
     reason: reason || null,
