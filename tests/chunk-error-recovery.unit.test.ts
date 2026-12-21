@@ -460,4 +460,52 @@ describe('chunk error recovery review follow-ups', () => {
     expect(storage.values.get(CHUNK_RELOAD_TOAST_KEY)).toBe('true')
     expect(storage.values.has(CHUNK_FAILED_TOAST_KEY)).toBe(false)
   })
+
+  it('replays a deferred targetless chunk error to the navigation target captured when it was queued', async () => {
+    const { deps, recovery } = setup({ mounted: true })
+    const owner = {}
+    recovery.setPendingNavigationTarget('/settings/account', owner)
+    let resolveToast!: () => void
+    const toast = recovery.showToastSafely(() => new Promise<void>((resolve) => {
+      resolveToast = resolve
+    }))
+
+    recovery.handleChunkError(CHUNK_ERROR)
+    recovery.clearPendingNavigationTarget(owner)
+    resolveToast()
+    await toast
+
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+    expect(deps.reload).not.toHaveBeenCalled()
+  })
+
+  it('lets the toast chunk latch expire after the reload cooldown', async () => {
+    let now = 1_000_000
+    const storage = memoryStorage({ [CHUNK_RELOAD_TIMESTAMP_KEY]: String(now - 1_000) })
+    const deps = {
+      storage: () => storage,
+      now: () => now,
+      locationHref: () => 'https://console.capgo.app/dashboard',
+      assign: vi.fn(),
+      reload: vi.fn(),
+      isDocumentNavigationPending: () => false,
+      isAppMounted: () => true,
+      notifyRepeatedFailure: vi.fn(),
+      leaveBrokenPage: vi.fn(),
+      warn: vi.fn(),
+    }
+    const recovery = createChunkErrorRecovery(deps)
+    await recovery.showToastSafely(() => Promise.reject(new Error(CHUNK_ERROR)))
+
+    // Inside the window a re-entrant toast error neither notifies nor starts a second toast import.
+    const loadToast = vi.fn(() => Promise.resolve())
+    recovery.handleChunkError(CHUNK_ERROR)
+    await recovery.showToastSafely(loadToast)
+    expect(deps.notifyRepeatedFailure).not.toHaveBeenCalled()
+    expect(loadToast).not.toHaveBeenCalled()
+
+    now += CHUNK_RELOAD_COOLDOWN_MS
+    recovery.handleChunkError(CHUNK_ERROR, '/settings/account')
+    expect(deps.assign).toHaveBeenCalledWith('/settings/account')
+  })
 })

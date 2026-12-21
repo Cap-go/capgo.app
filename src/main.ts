@@ -39,7 +39,9 @@ const chunkErrorRecovery = createChunkErrorRecovery({
   isDocumentNavigationPending,
   isAppMounted: () => appMounted,
   notifyRepeatedFailure: () => {
-    void showChunkLoadFailedToast()
+    // Toast.vue is async: appMounted can be true before Toaster subscribes, and
+    // vue-sonner does not replay earlier toasts, so wait for it first.
+    void whenToasterMounted().then(() => showChunkLoadFailedToast())
   },
   leaveBrokenPage: () => {
     // Back to the console page the user came from when there is one, otherwise the dashboard.
@@ -50,6 +52,27 @@ const chunkErrorRecovery = createChunkErrorRecovery({
       window.location.replace('/dashboard')
   },
 })
+
+const TOASTER_WAIT_MS = 10_000
+
+function isToasterMounted() {
+  return Boolean(document.querySelector('[data-test="toast"], section[aria-label^="Notifications"]'))
+}
+
+// Resolves once vue-sonner's Toaster is in the DOM (or after TOASTER_WAIT_MS),
+// so a toast emitted afterwards is not lost to a Toaster that has not subscribed.
+function whenToasterMounted(deadline = Date.now() + TOASTER_WAIT_MS): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (isToasterMounted() || Date.now() >= deadline) {
+        resolve()
+        return
+      }
+      setTimeout(check, 100)
+    }
+    check()
+  })
+}
 
 // The automatic reload already ran and the chunk still fails, so the browser
 // most likely holds a broken cached copy. Tell the user how to get out.
@@ -370,14 +393,11 @@ void Promise.all([router.isReady(), moduleSetup]).then(() => {
   // Toast.vue is loaded via defineAsyncComponent; wait until vue-sonner's
   // Toaster element is in the DOM instead of using a fixed 500ms timeout
   // that can fire before Toaster subscribes under slow CPU/network load.
-  const deadline = Date.now() + 10_000
+  const deadline = Date.now() + TOASTER_WAIT_MS
   const flushChunkReloadToast = async () => {
     if (isDocumentNavigationPending())
       return
-    const toasterMounted = Boolean(
-      document.querySelector('[data-test="toast"], section[aria-label^="Notifications"]'),
-    )
-    if (!toasterMounted && Date.now() < deadline) {
+    if (!isToasterMounted() && Date.now() < deadline) {
       setTimeout(() => {
         void flushChunkReloadToast()
       }, 100)
