@@ -433,13 +433,28 @@ describe('doc feedback rate limit', () => {
     expect(put?.timeoutMs).toBeLessThanOrEqual(1000)
   })
 
-  it('defers to Postgres when the rate-limit counter write is not confirmed', async () => {
+  it('defers submission limits to Postgres when the edge counter write is not confirmed', async () => {
     const params = { ip: 'write-fail-test' }
     const start = 8_000_000
     expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/write-fail', params, { max: 30, ttlSeconds: 60 }, start)).toBe(false)
     quotaCacheWriteFails.active = true
     try {
       expect(await bumpDocFeedbackRateLimit(fakeContext(), '/rl/write-fail', params, { max: 30, ttlSeconds: 60 }, start + 1000)).toBe(false)
+    }
+    finally {
+      quotaCacheWriteFails.active = false
+    }
+  })
+
+  it('fails closed when the key-lookup counter write is not confirmed', async () => {
+    const params = { ip: 'key-lookup-write-fail' }
+    const start = 8_100_000
+    const limit = { max: 240, ttlSeconds: 3600 }
+    const path = '/rate-limit/doc-feedback/key-lookup'
+    expect(await bumpDocFeedbackRateLimit(fakeContext(), path, params, limit, start)).toBe(false)
+    quotaCacheWriteFails.active = true
+    try {
+      expect(await bumpDocFeedbackRateLimit(fakeContext(), path, params, limit, start + 1000)).toBe(true)
     }
     finally {
       quotaCacheWriteFails.active = false
@@ -643,6 +658,22 @@ describe('POST /private/docs/feedback identity and errors', () => {
     }
     finally {
       recentRowCount = 0
+    }
+  })
+
+  it('rejects inserts over the Postgres backstop when the edge counter write fails', async () => {
+    recentRowCount = 30
+    quotaCacheWriteFails.active = true
+    try {
+      const quotaBefore = quotaCalls.length
+      const response = await post({ message: 'backstop write-fail note' }, { 'cf-connecting-ip': '198.51.100.7' })
+      expect(response.status).toBe(429)
+      expect(quotaCalls.length).toBe(quotaBefore + 1)
+      expect(inserted.some(params => params[3] === 'backstop write-fail note')).toBe(false)
+    }
+    finally {
+      recentRowCount = 0
+      quotaCacheWriteFails.active = false
     }
   })
 

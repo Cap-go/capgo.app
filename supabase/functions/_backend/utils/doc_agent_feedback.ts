@@ -684,7 +684,9 @@ export async function bumpDocFeedbackRateLimit(
   const resetAt = active?.resetAt ?? now + limit.ttlSeconds * 1000
   const count = (active?.count ?? 0) + 1
   const remainingSeconds = Math.max(1, Math.ceil((resetAt - now) / 1000))
-  await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
+  const stored = await cache.putJson(cacheKey, { count, resetAt } satisfies DocFeedbackRateWindow, remainingSeconds, { timeoutMs: RATE_LIMIT_CACHE_WRITE_TIMEOUT_MS })
+  if (stored === false && path === RATE_LIMIT_KEY_LOOKUP_PATH)
+    return true
   return false
 }
 
