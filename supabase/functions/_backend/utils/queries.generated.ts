@@ -3227,30 +3227,31 @@ export declare namespace updateBuildLogCreatedAt {
 }
 
 export const updateDocFeedbackRepeat = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.agent_doc_feedback\nSET repeat_count = :repeatCount::integer, last_seen_at = GREATEST(last_seen_at, clock_timestamp())\nWHERE id = :id",
+  sql: "UPDATE public.agent_doc_feedback\nSET repeat_count = :repeatCount::integer, last_seen_at = GREATEST(last_seen_at, clock_timestamp())\nWHERE id = :id\nRETURNING id",
   params: ["repeatCount","id"],
-  cardinality: "none",
-  text: "UPDATE public.agent_doc_feedback\nSET repeat_count = $1::integer, last_seen_at = GREATEST(last_seen_at, clock_timestamp())\nWHERE id = $2",
+  cardinality: "maybeOne",
+  text: "UPDATE public.agent_doc_feedback\nSET repeat_count = $1::integer, last_seen_at = GREATEST(last_seen_at, clock_timestamp())\nWHERE id = $2\nRETURNING id",
   order: ["repeatCount","id"],
   marks: [[52,54],[133,135]],
   inputs: {"repeatCount":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false},"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
   source: "supabase/functions/_backend/utils/queries/doc_agent_feedback/update_doc_feedback_repeat.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<updateDocFeedbackRepeat.Params, updateDocFeedbackRepeat.Row, "none", "postgres", updateDocFeedbackRepeat.QueryError> & QueryColumns<updateDocFeedbackRepeat.Row> & {
+}) as Query<updateDocFeedbackRepeat.Params, updateDocFeedbackRepeat.Row, "maybeOne", "postgres", updateDocFeedbackRepeat.QueryError> & QueryColumns<updateDocFeedbackRepeat.Row> & {
   readonly source: string;
   readonly "~standard": updateDocFeedbackRepeat.StandardQuery;
 };
 export declare namespace updateDocFeedbackRepeat {
   type Params = { repeatCount: number; id: string };
-  type Row = never;
+  type Row = { id: string };
   type QueryError = import("reylo").PostgresQueryError<{
     "23502": { column: "created_at" | "first_seen_at" | "id" | "kind" | "last_seen_at" | "message" | "message_hash" | "page_path" | "page_url" | "repeat_count" | "source"; table: "agent_doc_feedback" };
     "23503": { constraint: "agent_doc_feedback_apikey_id_fkey" | "agent_doc_feedback_org_id_fkey"; table: "agent_doc_feedback" | "apikeys" | "orgs" };
     "23505": { constraint: "agent_doc_feedback_pkey"; table: "agent_doc_feedback" };
     "23514": { constraint: "agent_doc_feedback_kind_check" | "agent_doc_feedback_source_check"; table: "agent_doc_feedback" };
   }>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const updateMcpSubscription = /*#__PURE__*/ reylo.definePostgresQuery({

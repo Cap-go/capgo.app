@@ -219,6 +219,8 @@ function quoteSpanContaining(text: string, index: number): { open: number, close
     const ch = text[i]
     if (ch !== '"' && ch !== '\'')
       continue
+    if (!isYamlScalarStart(text, i))
+      continue
     const close = findQuotedEnd(text, i)
     if (close === -1)
       return null
@@ -352,7 +354,7 @@ function isYamlScalarStart(text: string, index: number): boolean {
   if (index === 0)
     return true
   const prev = text[index - 1]
-  return /\s/.test(prev) || ',:[]{}?-'.includes(prev)
+  return /\s/.test(prev) || ',:[]{}?-='.includes(prev)
 }
 
 /**
@@ -493,6 +495,10 @@ function findUnquotedSecretValueEnd(
       let pos = start
       while (pos < text.length && (text[pos] === '\n' || text[pos] === '\r' || text[pos] === ' ' || text[pos] === '\t'))
         pos++
+      if (pos < text.length && (text[pos] === '"' || text[pos] === '\'')) {
+        const quotedEnd = findYamlQuotedScalarEnd(text, pos)
+        return quotedEnd === -1 ? text.length : quotedEnd
+      }
       return pos < text.length ? findYamlFlowPlainScalarEnd(text, pos) : start
     }
     if (!isBlock)
@@ -772,8 +778,9 @@ export async function submitAgentDocFeedback(
       })
       if (row) {
         const repeatCount = Number(row.repeat_count) + 1
-        await updateDocFeedbackRepeat.run(tx, { id: row.id, repeatCount })
-        return { id: row.id, deduplicated: true, repeatCount }
+        const updated = await updateDocFeedbackRepeat.run(tx, { id: row.id, repeatCount })
+        if (updated?.id)
+          return { id: updated.id, deduplicated: true, repeatCount }
       }
       const inserted = await insertDocFeedback.run(tx, {
         pagePath,

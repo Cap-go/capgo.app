@@ -206,6 +206,8 @@ describe('doc agent feedback helpers', () => {
     expect(scrubDocFeedbackText('{\n  password: demo\n  phrase, name: keep-me\n}')).toBe('{\n  password: [redacted], name: keep-me\n}')
     expect(scrubDocFeedbackText('password: Bearer demo\n  phrase')).toBe('password: [redacted]')
     expect(scrubDocFeedbackText('credentials: {"password": ] demo] secret-tail')).toBe('credentials: [redacted]')
+    expect(scrubDocFeedbackText('{password:\n  "abc,def secret"}')).toBe('{password: [redacted]}')
+    expect(scrubDocFeedbackText("note: don't\npassword: demo's secret tail")).toBe("note: don't\npassword: [redacted]")
   })
 
   it.concurrent('redacts a single-quoted YAML secret that contains a doubled apostrophe', () => {
@@ -577,7 +579,7 @@ describe('POST /private/docs/feedback identity and errors', () => {
       return { rows: [{ id: '44444444-4444-4444-8444-444444444444' }] }
     }
     if (sql.includes('UPDATE public.agent_doc_feedback'))
-      return { rows: [], rowCount: 1 }
+      return { rows: [{ id: String(params[1]) }], rowCount: 1 }
     return { rows: [] }
   })
 
