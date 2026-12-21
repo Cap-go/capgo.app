@@ -412,6 +412,8 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
       // above). The shell threads it into the iOS OnboardingApp only.
       guidedHelperUsable,
       analyticsNotice: Boolean(buildReplay),
+      // `--no-analytics` is a `build init` flag; other entrypoints (bundle upload) only have the env opt-out.
+      analyticsOptOut: buildInitEntrypoint ? undefined : 'CAPGO_DISABLE_TELEMETRY=true',
       updateInfo: updateInfo ?? undefined,
       onResolvePlatform: (platform: Platform) => {
         resolvedPlatform = platform
@@ -462,6 +464,10 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
       },
       onAuthenticated: (key, metadata) => {
         authenticatedApiKey = key
+        // The recorder is bound to the key it started with: stop it rather than
+        // send another account's screens under the first account's identity.
+        if (key.trim() !== replayApikey?.trim())
+          void finishBuildReplay()
         flushDeferredCommandInvocation(key)
         if (metadata.method) {
           void trackBuilderOnboardingLogin({
