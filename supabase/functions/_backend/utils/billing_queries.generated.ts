@@ -2501,24 +2501,13 @@ export declare namespace releaseAcceptingSaveOffer {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
-/**
- * The charge is known not to have happened: stop counting the claim.
- *
- * ```sql
- * UPDATE public.credit_auto_top_up_claims
- * SET released_at = pg_catalog.now()
- * WHERE id = :claimId::uuid
- *   AND org_id = :orgId::uuid
- *   AND released_at IS NULL
- * ```
- */
 export const releaseCreditAutoTopUpClaim = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "-- The charge is known not to have happened: stop counting the claim.\nUPDATE public.credit_auto_top_up_claims\nSET released_at = pg_catalog.now()\nWHERE id = :claimId::uuid\n  AND org_id = :orgId::uuid\n  AND released_at IS NULL\n",
+  sql: "UPDATE public.credit_auto_top_up_claims\nSET released_at = pg_catalog.now()\nWHERE id = :claimId::uuid\n  AND org_id = :orgId::uuid\n  AND released_at IS NULL\n",
   params: ["claimId","orgId"],
   cardinality: "none",
-  text: "-- The charge is known not to have happened: stop counting the claim.\nUPDATE public.credit_auto_top_up_claims\nSET released_at = pg_catalog.now()\nWHERE id = $1::uuid\n  AND org_id = $2::uuid\n  AND released_at IS NULL",
+  text: "UPDATE public.credit_auto_top_up_claims\nSET released_at = pg_catalog.now()\nWHERE id = $1::uuid\n  AND org_id = $2::uuid\n  AND released_at IS NULL",
   order: ["claimId","orgId"],
-  marks: [[156,158],[180,182]],
+  marks: [[86,88],[110,112]],
   inputs: {"claimId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
   source: "supabase/functions/_backend/utils/billing_queries/credits/release_credit_auto_top_up_claim.sql",
