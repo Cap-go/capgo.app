@@ -694,7 +694,6 @@ export async function createRoleBindingForPrincipal(
     appId: app_id || null,
     bundleId: scope_type === 'bundle' ? (bundle_id ?? null) : null,
     channelId: normalizedChannelId,
-    bundleId: bundle_id ?? null,
     grantedBy,
     reason: reason || null,
   })

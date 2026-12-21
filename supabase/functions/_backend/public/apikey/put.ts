@@ -18,6 +18,7 @@ import {
   deleteApikeyRoleBindings,
   getOwnedApikeyPublic,
   listApikeyRoleBindingGrants,
+  lockOwnedApikeyForUpdate,
   regenerateHashedApikeyForUser,
   regeneratePlainApikey,
   updateOwnedApikeyFields,
@@ -95,7 +96,6 @@ async function replaceApiKeyBindings(
   bindings: BindingInput[],
   globalPermissions?: string[],
   updateData?: ApiKeyUpdateData,
-  previousExpiresAt?: string | null,
 ) {
   if (auth.authType !== 'jwt' || !auth.userId) {
     throw quickError(403, 'not_authorized', 'Only user sessions can update API key bindings', { requestId: c.get('requestId') })
@@ -127,9 +127,14 @@ async function replaceApiKeyBindings(
 
       await assertCanUpdateUserRolesInOrgs(c, affectedOrgIds, { pgSession: txPgSession, userId: auth.userId })
 
+      const lockedApikey = await lockOwnedApikeyForUpdate.run(tx, { apikeyId: apikey.id, userId: auth.userId })
+      if (!lockedApikey) {
+        throw quickError(404, 'api_key_not_found_or_access_denied', 'API key not found or access denied', { requestId: c.get('requestId'), apikeyId: apikey.id })
+      }
+
       const updateExpiresAt = updateData?.expires_at !== undefined
       const expiryWidened = isApikeyExpiryWidened(
-        previousExpiresAt ?? null,
+        lockedApikey.expires_at,
         updateData?.expires_at,
         updateExpiresAt,
       )
@@ -466,7 +471,7 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
     await replaceApiKeyBindings(c, auth, {
       id: existingApikey.id,
       rbac_id: existingApikey.rbac_id,
-    }, currentBindingOrgIds, bindings, globalPermissions, hasUpdates ? updateData : undefined, existingApikey.expires_at)
+    }, currentBindingOrgIds, bindings, globalPermissions, hasUpdates ? updateData : undefined)
 
     const { data: updatedData, error: fetchUpdatedError } = await selectPublicApiKey(c, authPrincipal(c, auth), existingApikey.id, auth.userId)
 

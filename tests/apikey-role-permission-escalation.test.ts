@@ -75,6 +75,23 @@ async function createApiKeyWithBindings(
   })
 }
 
+async function deleteApiKeyBestEffort(apikeyId: number, headers: Record<string, string>) {
+  try {
+    const response = await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers })
+    if (response.ok)
+      return
+  }
+  catch {
+    // Fall back to SQL cleanup below.
+  }
+  await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [apikeyId])
+}
+
+async function deleteApiKeysBestEffort(apikeyIds: number[], headers: Record<string, string>) {
+  for (const apikeyId of apikeyIds)
+    await deleteApiKeyBestEffort(apikeyId, headers)
+}
+
 beforeAll(async () => {
   const supabase = getSupabaseClient()
 
@@ -318,25 +335,10 @@ describe('apikey role binding permission escalation guard', () => {
     const body = await response.json() as { id: number }
     expect(body.id).toBeGreaterThan(0)
 
-    await fetch(`${BASE_URL}/apikey/${body.id}`, {
-      method: 'DELETE',
-      headers: orgAdminHeaders,
-    })
+    await deleteApiKeyBestEffort(body.id, orgAdminHeaders)
   })
 
   describe('PATCH /private/role_bindings/:id on an API key binding', () => {
-    async function deleteApiKeyBestEffort(apikeyId: number, headers: Record<string, string>) {
-      try {
-        const response = await fetch(`${BASE_URL}/apikey/${apikeyId}`, { method: 'DELETE', headers })
-        if (response.ok)
-          return
-      }
-      catch {
-        // Fall back to SQL cleanup below.
-      }
-      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [apikeyId])
-    }
-
     async function createKeyBinding(name: string, binding: Record<string, unknown>) {
       const response = await createApiKeyWithBindings(orgAdminHeaders, name, [binding])
       expect(response.status).toBe(200)
@@ -560,7 +562,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(await bindingRoleName(row.binding_id)).toBe('org_member')
       }
       finally {
-        await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+        await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
       }
     })
 
@@ -590,7 +592,7 @@ describe('apikey role binding permission escalation guard', () => {
         expect(pending).toHaveLength(0)
       }
       finally {
-        await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+        await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
       }
     })
 })
@@ -646,7 +648,7 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
       expect(await keyBindingRole(key.id)).toBe('org_billing_admin')
     }
     finally {
-      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+      await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
     }
   })
 
@@ -672,7 +674,7 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
       expect(Math.abs((await keyExpiresAt(key.id))! - shorter.getTime())).toBeLessThan(1000)
     }
     finally {
-      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+      await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
     }
   })
 
@@ -716,7 +718,7 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
       expect(await keyBindingRole(key.id)).toBe('org_billing_admin')
     }
     finally {
-      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+      await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
     }
   })
 
@@ -747,7 +749,7 @@ describe('API key PUT replaces bindings without re-granting unchanged access', (
       expect(await keyExpiresAt(key.id)).toBe(before)
     }
     finally {
-      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [key.id])
+      await deleteApiKeyBestEffort(key.id, orgAdminHeaders)
     }
   })
 })
@@ -828,7 +830,7 @@ describe('direct PostgREST writes on role_bindings', () => {
       expect(error?.message).toContain(CONTAINMENT_DENIED)
     }
     finally {
-      await executeSQL('DELETE FROM public.apikeys WHERE id = $1', [target.id])
+      await deleteApiKeyBestEffort(target.id, orgAdminHeaders)
     }
   })
 
@@ -853,7 +855,7 @@ describe('direct PostgREST writes on role_bindings', () => {
       expect(error?.message).toContain(CONTAINMENT_DENIED)
     }
     finally {
-      await executeSQL('DELETE FROM public.apikeys WHERE id = ANY($1::bigint[])', [[caller.id, target.id]])
+      await deleteApiKeysBestEffort([caller.id, target.id], orgAdminHeaders)
     }
   })
 })

@@ -1637,13 +1637,13 @@ export declare namespace insertOrgUserMembershipOnConflictNothing {
 }
 
 export const insertRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, channel_id, granted_by, reason, is_direct)\nVALUES (:principalType, :principalId, :roleId, :scopeType, :orgId, :appId::nullable(uuid), :bundleId::nullable(bigint), :channelId::nullable(uuid), :grantedBy, :reason::nullable(text), true)\nRETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id\n",
+  sql: "INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, channel_id, granted_by, reason, is_direct)\nVALUES (:principalType, :principalId, :roleId, :scopeType, :orgId, :appId::nullable(uuid), :bundleId::nullable(bigint), :channelId::nullable(uuid), :grantedBy, :reason::nullable(text), true)\nRETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id",
   params: ["principalType","principalId","roleId","scopeType","orgId","appId","bundleId","channelId","grantedBy","reason"],
   cardinality: "maybeOne",
   text: "INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, channel_id, granted_by, reason, is_direct)\nVALUES ($1, $2, $3, $4, $5, $6::uuid, $7::bigint, $8::uuid, $9, $10::text, true)\nRETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id",
   order: ["principalType","principalId","roleId","scopeType","orgId","appId","bundleId","channelId","grantedBy","reason"],
-  marks: [[164,166],[168,170],[172,174],[176,178],[180,182],[184,186],[188,190],[198,200],[208,210],[212,214]],
-  inputs: {"principalType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"principalId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"scopeType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"bundleId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"bigint","nullable":true},"channelId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"reason":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
+  marks: [[163,165],[167,169],[171,173],[175,177],[179,181],[183,185],[193,195],[205,207],[215,217],[219,222]],
+  inputs: {"principalType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"principalId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"scopeType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"bundleId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"channelId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"reason":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
   columns: [["id","text"],["principal_type","text"],["principal_id","text"],["role_id","text"],["scope_type","text"],["org_id","text"],["app_id","text"],["bundle_id","float"],["channel_id","text"],["granted_by","text"],["granted_at","timestamptz"],["expires_at","timestamptz"],["reason","text"],["is_direct","bool"],["parent_binding_id","text"]],
   readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "principal_type": v[1], "principal_id": v[2], "role_id": v[3], "scope_type": v[4], "org_id": v[5], "app_id": v[6], "bundle_id": v[7], "channel_id": v[8], "granted_by": v[9], "granted_at": v[10], "expires_at": v[11], "reason": v[12], "is_direct": v[13], "parent_binding_id": v[14] }),
@@ -1654,7 +1654,7 @@ export const insertRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": insertRoleBinding.StandardQuery;
 };
 export declare namespace insertRoleBinding {
-  type Params = { principalType: string; principalId: string; roleId: string; scopeType: string; orgId?: string | null; appId?: string | null; bundleId?: bigint | number | null; channelId?: string | null; grantedBy: string; reason?: string | null };
+  type Params = { principalType: string; principalId: string; roleId: string; scopeType: string; orgId?: string | null; appId?: string | null; bundleId?: number | bigint | string | null; channelId?: string | null; grantedBy: string; reason?: string | null };
   type Row = { id: string; principal_type: string; principal_id: string; role_id: string; scope_type: string; org_id: string | null; app_id: string | null; bundle_id: number | null; channel_id: string | null; granted_by: string; granted_at: string; expires_at: string | null; reason: string | null; is_direct: boolean; parent_binding_id: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "principal_type"; decode(value: string): string }, { readonly name: "principal_id"; decode(value: string): string }, { readonly name: "role_id"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "bundle_id"; decode(value: string): number }, { readonly name: "channel_id"; decode(value: string): string }, { readonly name: "granted_by"; decode(value: string): string }, { readonly name: "granted_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "is_direct"; decode(value: string): boolean }, { readonly name: "parent_binding_id"; decode(value: string): string }] } }
@@ -2261,13 +2261,25 @@ export declare namespace lockOrgUserMembership {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "is_invite"; decode(value: string): boolean }, { readonly name: "rbac_role_name"; decode(value: string): string }] } }
 }
 
+/**
+ * Rollback locks the invite row for this user even when cancelled, so a race
+ * with cancellation still allows cleaning up a partially created account.
+ *
+ * ```sql
+ * SELECT future_uuid
+ * FROM public.tmp_users
+ * WHERE invite_magic_string = :magicInviteString
+ *   AND future_uuid = :userId
+ * FOR UPDATE
+ * ```
+ */
 export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE\n",
+  sql: "-- Rollback locks the invite row for this user even when cancelled, so a race\n-- with cancellation still allows cleaning up a partially created account.\nSELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE",
   params: ["magicInviteString","userId"],
   cardinality: "many",
-  text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
+  text: "-- Rollback locks the invite row for this user even when cancelled, so a race\n-- with cancellation still allows cleaning up a partially created account.\nSELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
   order: ["magicInviteString","userId"],
-  marks: [[69,71],[92,94]],
+  marks: [[222,224],[245,247]],
   inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["future_uuid","text"]],
   row: (v) => ({ "future_uuid": v[0] }),

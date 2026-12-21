@@ -1958,6 +1958,34 @@ export declare namespace lockChannelForBundleSet {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }] } }
 }
 
+export const lockOwnedApikeyForUpdate = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT expires_at\nFROM public.apikeys\nWHERE apikeys.id = :apikeyId::bigint AND apikeys.user_id = :userId::uuid\nFOR UPDATE",
+  params: ["apikeyId","userId"],
+  cardinality: "maybeOne",
+  text: "SELECT expires_at\nFROM public.apikeys\nWHERE apikeys.id = $1::bigint AND apikeys.user_id = $2::uuid\nFOR UPDATE",
+  order: ["apikeyId","userId"],
+  marks: [[57,59],[90,92]],
+  inputs: {"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["expires_at","timestamptz"]],
+  readers: { timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "expires_at": v[0] }),
+  outer: {"lock":true},
+  source: "supabase/functions/_backend/public/app_queries/apikey/lock_owned_apikey_for_update.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockOwnedApikeyForUpdate.Params, lockOwnedApikeyForUpdate.Row, "maybeOne", "postgres", lockOwnedApikeyForUpdate.QueryError> & QueryColumns<lockOwnedApikeyForUpdate.Row> & {
+  readonly source: string;
+  readonly "~standard": lockOwnedApikeyForUpdate.StandardQuery;
+};
+export declare namespace lockOwnedApikeyForUpdate {
+  type Params = { apikeyId: number | bigint | string; userId: string };
+  type Row = {
+    /** When this API key expires. NULL means never expires. */
+    expires_at: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "expires_at"; decode(value: string): string }] } }
+}
+
 export const lockPreviewChannelByName = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, app_id, owner_org, rbac_id, version, rollout_version\nFROM public.channels\nWHERE app_id = :appId\n  AND name = :channel\nFOR UPDATE\n",
   params: ["appId","channel"],
