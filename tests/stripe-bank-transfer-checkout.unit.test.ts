@@ -103,6 +103,7 @@ interface FakeInvoice {
   id: string
   status: 'draft' | 'open' | 'paid' | 'void' | 'uncollectible'
   amount_due: number
+  amount_paid?: number
   currency: string
   hosted_invoice_url: string | null
   collection_method: string
@@ -641,6 +642,65 @@ describe('card checkout after a bank-transfer subscription', () => {
     expect(bankSubscription!.status).toBe('active')
     expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
     expect(fake.sessions).toHaveLength(0)
+  })
+
+  it('finalizes and voids a replaced draft before card checkout', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const latestId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(latestId)!, id: 'in_synthetic_replaced_draft', status: 'draft' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(fake.client.invoices.finalizeInvoice).toHaveBeenLastCalledWith(replaced.id, { auto_advance: false }, expect.anything())
+    expect(fake.invoices.get(replaced.id)?.status).toBe('void')
+    expect(bankSubscription!.status).toBe('canceled')
+    expect(fake.sessions).toHaveLength(1)
+  })
+
+  it('keeps the plan and refuses card checkout when credit settles the replaced draft', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const latestId = bankSubscription!.latest_invoice!
+    const replaced = { ...fake.invoices.get(latestId)!, id: 'in_synthetic_replaced_draft', status: 'draft' as const }
+    fake.invoices.set(replaced.id, replaced)
+    bankSubscription!.metadata.capgo_bank_transfer_replaces = replaced.id
+    fake.client.invoices.finalizeInvoice.mockImplementationOnce(async (id: string) => {
+      const invoice = fake.invoices.get(id)!
+      invoice.status = 'paid'
+      return { ...invoice }
+    })
+
+    await expect(createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' }))
+      .rejects.toMatchObject({ cause: { error: 'bank_transfer_already_paid' } })
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.sessions).toHaveLength(0)
+  })
+
+  it('does not treat a marked invoice paid by the transfer itself as credit settled', async () => {
+    const fake = createFakeStripe('eur')
+    useFakeStripe(fake)
+    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
+    const [bankSubscription] = fake.subscriptions
+    const invoice = fake.invoices.get(bankSubscription!.latest_invoice!)!
+    bankSubscription!.metadata.capgo_bank_transfer_credit_settled = invoice.id
+    invoice.status = 'paid'
+    invoice.amount_paid = invoice.amount_due
+
+    await createCheckout(createContext(), CUSTOMER_ID, 'year', PLAN_ID, '/app/success', '/app/cancel', { currency: 'eur' })
+
+    expect(bankSubscription!.status).toBe('active')
+    expect(fake.client.subscriptions.cancel).not.toHaveBeenCalled()
+    expect(fake.sessions).toHaveLength(1)
   })
 
   it('finalizes nothing when the intent cannot be saved, and the retry still cleans up', async () => {

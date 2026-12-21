@@ -18,7 +18,7 @@ import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '~/composa
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
-import { confirmBankTransfer } from '~/services/bankTransferConfirm'
+import { bankTransferBillingCurrency, bankTransferStillAllowed, confirmBankTransfer } from '~/services/bankTransferConfirm'
 import { findBillableFallbackOrg as findBillableFallbackOrgFromCandidates } from '~/services/billableFallbackOrg'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
@@ -610,7 +610,7 @@ function showBankTransfer(plan: Plan) {
 
 // Same currency list as the server: Stripe only offers bank transfers in a few currencies.
 function bankTransferCurrencyUnavailable(plan: Plan) {
-  return pricesReady.value && !isBankTransferCurrency(planAmounts(plan).currency)
+  return pricesReady.value && !isBankTransferCurrency(bankTransferBillingCurrency(lockedCurrency.value, planAmounts(plan).currency))
 }
 
 function isBankTransferDisabled(plan: Plan) {
@@ -674,7 +674,7 @@ async function openBankTransfer(plan: Plan, index: number) {
         cancelText: t('button-cancel'),
       })
       // The organization can also change while the dialog is open.
-      if (!confirmed || currentOrganization.value?.gid !== orgId || isBankTransferDisabled(plan))
+      if (!bankTransferStillAllowed({ confirmed, startOrgId: orgId, currentOrgId: currentOrganization.value?.gid, offered: showBankTransfer(plan), disabled: isBankTransferDisabled(plan) }))
         return
 
       const session = await startPlanCheckout(plan, true, 'bank_transfer')

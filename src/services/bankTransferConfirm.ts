@@ -33,3 +33,14 @@ export async function confirmBankTransfer(dialogStore: ReturnType<typeof useDial
   await dialogStore.onDialogDismiss()
   return confirmed
 }
+
+// The currency the bank transfer would bill in: a locked currency wins over the USD fallback
+// shown when the plan has no price in the locked currency.
+export function bankTransferBillingCurrency(lockedCurrency: string | null | undefined, displayedCurrency: string) {
+  return lockedCurrency || displayedCurrency
+}
+
+// After the confirmation dialog closes, the organization, the plan options or the prices may have changed.
+export function bankTransferStillAllowed(input: { confirmed: boolean, startOrgId: string, currentOrgId: string | null | undefined, offered: boolean, disabled: boolean }) {
+  return input.confirmed && input.currentOrgId === input.startOrgId && input.offered && !input.disabled
+}

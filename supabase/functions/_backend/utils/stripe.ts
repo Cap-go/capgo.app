@@ -1890,7 +1890,9 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     if (!invoice)
       continue
     // A first attempt that cleanup settled from the customer's credit stays refused on a retry.
-    if (invoice.status === 'paid' && subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === invoice.id) {
+    // The marker only records cleanup intent, so the invoice must also show nothing was collected:
+    // an invoice paid by the bank transfer itself is a normal paid plan and stays untouched.
+    if (invoice.status === 'paid' && subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === invoice.id && paidFromCredit(invoice)) {
       await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
       settledByCredit = true
       continue
@@ -1923,7 +1925,11 @@ async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId
     else if (invoice.status !== 'void') {
       continue
     }
-    await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
+    if (await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)) {
+      // Credit paid the replaced draft while it was finalized: that plan is paid, keep it.
+      settledByCredit = true
+      continue
+    }
     await assertHeld()
     await cancelOpenSubscription(stripe, subscription)
   }
@@ -1938,13 +1944,26 @@ function bankTransferAlreadyPaidError() {
   return simpleError('bank_transfer_already_paid', 'Your bank transfer plan is already paid from your account credit. Check Billing before paying by card.')
 }
 
-// A plan change that failed half way can leave the invoice it replaced open and payable.
-async function voidReplacedBankTransferInvoice(stripe: Stripe, subscription: Stripe.Subscription, assertHeld: () => Promise<void>) {
+// Credit settlement collects no money: Stripe applies the balance and records nothing as paid.
+function paidFromCredit(invoice: Stripe.Invoice) {
+  return (invoice.amount_paid ?? 0) === 0
+}
+
+// A plan change that failed half way can leave the invoice it replaced open and payable, or still
+// a draft that would finalize later. Returns true when finalizing that draft settled it from credit.
+async function voidReplacedBankTransferInvoice(stripe: Stripe, subscription: Stripe.Subscription, assertHeld: () => Promise<void>): Promise<boolean> {
   const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
   if (!replacedId)
-    return
+    return false
   try {
-    const replaced = await stripe.invoices.retrieve(replacedId, {}, billingRequestOptions)
+    let replaced = await stripe.invoices.retrieve(replacedId, {}, billingRequestOptions)
+    // A subscription draft cannot be deleted: finalize it without sending, then void it.
+    if (replaced.status === 'draft') {
+      await assertHeld()
+      replaced = await stripe.invoices.finalizeInvoice(replaced.id, { auto_advance: false }, billingRequestOptions)
+      if (replaced.status === 'paid')
+        return true
+    }
     if (replaced.status === 'open' || replaced.status === 'uncollectible') {
       await assertHeld()
       await discardUnpaidInvoice(stripe, replaced)
@@ -1954,6 +1973,7 @@ async function voidReplacedBankTransferInvoice(stripe: Stripe, subscription: Str
     if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== 'resource_missing')
       throw error
   }
+  return false
 }
 
 // Only the invoice this checkout replaced is voided. Its id stays on the subscription

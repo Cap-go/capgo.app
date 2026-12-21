@@ -7,7 +7,7 @@ import { createApp, defineComponent, h, nextTick } from 'vue'
 import { createI18n, useI18n } from 'vue-i18n'
 import en from '../messages/en.json'
 import DialogV2 from '../src/components/DialogV2.vue'
-import { BANK_TRANSFER_CONFIRM_BUTTON_ID, confirmBankTransfer } from '../src/services/bankTransferConfirm'
+import { BANK_TRANSFER_CONFIRM_BUTTON_ID, bankTransferBillingCurrency, bankTransferStillAllowed, confirmBankTransfer } from '../src/services/bankTransferConfirm'
 import { useDialogV2Store } from '../src/stores/dialogv2'
 import { BANK_TRANSFER_DAYS_UNTIL_DUE } from '../supabase/functions/shared/bank-transfer'
 
@@ -122,5 +122,22 @@ describe('pay by bank transfer confirm step', () => {
 
     await expect(second).resolves.toBe(true)
     await expect(first).resolves.toBe(false)
+  })
+})
+
+describe('bank transfer eligibility helpers', () => {
+  it('checks the locked currency, not the USD fallback, for bank-transfer support', () => {
+    expect(bankTransferBillingCurrency('brl', 'usd')).toBe('brl')
+    expect(bankTransferBillingCurrency(null, 'eur')).toBe('eur')
+    expect(bankTransferBillingCurrency(undefined, 'usd')).toBe('usd')
+  })
+
+  it('rechecks that bank transfer is still offered after the dialog closes', () => {
+    const base = { confirmed: true, startOrgId: 'org_a', currentOrgId: 'org_a', offered: true, disabled: false }
+    expect(bankTransferStillAllowed(base)).toBe(true)
+    expect(bankTransferStillAllowed({ ...base, confirmed: false })).toBe(false)
+    expect(bankTransferStillAllowed({ ...base, currentOrgId: 'org_b' })).toBe(false)
+    expect(bankTransferStillAllowed({ ...base, offered: false })).toBe(false)
+    expect(bankTransferStillAllowed({ ...base, disabled: true })).toBe(false)
   })
 })
