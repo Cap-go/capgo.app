@@ -1000,7 +1000,7 @@ BEGIN
     ELSE
       -- Acceptance checks that the recorded sponsor holds every permission of the
       -- invited role, so the invitation is refused up front when it does not.
-      IF v_principal_type = public.rbac_principal_user()
+      IF v_granted_by IS NOT NULL
         AND NOT public.user_holds_org_role_permissions(invite_user_to_org_rbac.org_id, v_granted_by, role_id) THEN
         PERFORM public.pg_log(
           'deny: RBAC_INVITE_SPONSOR_PERMISSION_NOT_HELD',

@@ -111,13 +111,18 @@ SET channel_rbac_id = (
 INSERT INTO public.roles (name, scope_type, description, priority_rank, is_assignable)
 VALUES
     ('test_containment_app_transfer', public.rbac_scope_app(), 'pgTAP only', 0, true),
-    ('test_containment_channel_transfer', public.rbac_scope_channel(), 'pgTAP only', 0, true);
+    ('test_containment_channel_transfer', public.rbac_scope_channel(), 'pgTAP only', 0, true),
+    ('test_containment_bundle_escalation', public.rbac_scope_bundle(), 'pgTAP only', 0, true);
 
 INSERT INTO public.role_permissions (role_id, permission_id)
 SELECT roles.id, permissions.id
 FROM public.roles
 JOIN public.permissions ON permissions.key = public.rbac_perm_app_transfer()
-WHERE roles.name IN ('test_containment_app_transfer', 'test_containment_channel_transfer');
+WHERE roles.name IN (
+    'test_containment_app_transfer',
+    'test_containment_channel_transfer',
+    'test_containment_bundle_escalation'
+);
 
 -- The anon role cannot read public.roles, so the API key cases use these ids.
 UPDATE containment_ctx
@@ -549,12 +554,27 @@ SELECT
         'the shortened org_billing_admin binding stores the new expiry'
     );
 
+-- Bundle scoped bindings require a non-expired org-scope membership on the target user.
+UPDATE public.role_bindings
+SET
+    role_id = (
+        SELECT roles.id
+        FROM public.roles
+        WHERE roles.name = public.rbac_role_org_member()
+            AND roles.scope_type = public.rbac_scope_org()
+    ),
+    expires_at = NULL
+WHERE principal_type = public.rbac_principal_user()
+    AND principal_id = (SELECT member_id FROM containment_ctx)
+    AND org_id = (SELECT org_id FROM containment_ctx)
+    AND scope_type = public.rbac_scope_org();
+
 -- Pointing a bundle binding at another bundle is rechecked like a role or scope change.
-INSERT INTO public.app_versions (id, app_id, name, owner_org, storage_provider, deleted)
-SELECT 12399001, ctx.public_app_id, 'containment-bundle-a', ctx.org_id, 'r2', false
+INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id, storage_provider, deleted)
+SELECT 12399001, ctx.public_app_id, 'containment-bundle-a', ctx.org_id, ctx.super_admin_id, 'r2', false
 FROM containment_ctx AS ctx
 UNION ALL
-SELECT 12399002, ctx.public_app_id, 'containment-bundle-b', ctx.org_id, 'r2', false
+SELECT 12399002, ctx.public_app_id, 'containment-bundle-b', ctx.org_id, ctx.super_admin_id, 'r2', false
 FROM containment_ctx AS ctx;
 
 SELECT tests.clear_authentication();
@@ -563,7 +583,7 @@ RESET ROLE;
 INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, granted_by, reason, is_direct)
 SELECT public.rbac_principal_user(), ctx.member_id, roles.id, public.rbac_scope_bundle(), ctx.org_id, ctx.app_uuid, 12399001, ctx.super_admin_id, 'containment test', true
 FROM containment_ctx AS ctx
-JOIN public.roles ON roles.name = public.rbac_role_bundle_reader() AND roles.scope_type = public.rbac_scope_bundle();
+JOIN public.roles ON roles.name = 'test_containment_bundle_escalation' AND roles.scope_type = public.rbac_scope_bundle();
 
 SELECT tests.authenticate_as('test_user');
 
