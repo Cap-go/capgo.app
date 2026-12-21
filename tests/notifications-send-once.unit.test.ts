@@ -236,7 +236,7 @@ describe.sequential('sendNotifOrg', () => {
     )
 
     expect(sent).toBe(false)
-    expect(isOrgPlanStillValidMock).toHaveBeenCalled()
+    expect(isOrgPlanStillValidMock).toHaveBeenCalledWith(expect.anything(), writeClient.client, ORG_ID, 'org-123:billing')
     expect(writeClient.insertMock).toHaveBeenCalledTimes(1)
     expect(writeClient.deleteMock).toHaveBeenCalledTimes(1)
     expect(writeClient.deleteWhereMock).toHaveBeenCalledTimes(1)
@@ -268,7 +268,7 @@ describe.sequential('sendNotifOrg', () => {
     )
 
     expect(sent).toBe(false)
-    expect(isOrgPlanStillValidMock).toHaveBeenCalled()
+    expect(isOrgPlanStillValidMock).toHaveBeenCalledWith(expect.anything(), writeClient.client, ORG_ID, 'org-123:billing')
     expect(writeClient.updateMock).toHaveBeenCalledTimes(2)
     expect(writeClient.updateSetMock).toHaveBeenNthCalledWith(2, [previousLastSendAt.toISOString(), 3])
     expect(writeClient.deleteMock).not.toHaveBeenCalled()

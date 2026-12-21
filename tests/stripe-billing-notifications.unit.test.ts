@@ -523,7 +523,17 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
   it('purges the plugin caches of the org after a subscription charge succeeds', async () => {
     expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
     expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledTimes(1)
-    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal), 10_000)
+  })
+
+  it('logs incomplete org cache purges when a purge resolves to false', async () => {
+    mocks.purgePlanCacheForOrg.mockResolvedValueOnce(false as any)
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Org cache purge incomplete after charge.succeeded',
+      orgId: org.id,
+      purge: 'plan',
+    }))
   })
 
   it('does not purge the plugin caches after a credit purchase', async () => {
@@ -674,7 +684,7 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledTimes(1)
     expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal))
     expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledTimes(1)
-    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal), 10_000)
     const [, , planSignal] = mocks.purgePlanCacheForOrg.mock.calls[0] as unknown as [unknown, string, AbortSignal]
     const [, , onPremSignal] = mocks.purgeOnPremCacheForOrg.mock.calls[0] as unknown as [unknown, string, AbortSignal]
     // One shared deadline bounds both Cloudflare purge requests so recovery is never held by stalled purge I/O.

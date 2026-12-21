@@ -83,7 +83,7 @@ function parseRetryAfterSeconds(response: Response) {
  * in-worker retries: failures are reported so the caller can requeue them at
  * their Retry-After.
  */
-export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise<PurgeResult> {
+export async function purgeUpdatesCacheTags(c: Context, tags: string[], signal?: AbortSignal): Promise<PurgeResult> {
   const token = getPurgeToken(c)
   const localPurgeUrl = getEnv(c, 'UPDATES_CACHE_LOCAL_PURGE_URL')
   const result: PurgeResult = { configured: Boolean(token || localPurgeUrl), calls: 0, failed: 0, retryAfterSeconds: 0 }
@@ -104,7 +104,13 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
     targets.push({ url: localPurgeUrl, headers: { apisecret: getEnv(c, 'API_SECRET') }, cloudflare: false })
 
   for (const target of targets) {
+    if (signal?.aborted)
+      break
     for (const tagChunk of chunk(tags, PURGE_TAGS_PER_CALL)) {
+      if (signal?.aborted) {
+        result.failed++
+        break
+      }
       // A rate-limited zone stays limited for this batch: more calls only use
       // up the purge quota. The whole batch is requeued at its Retry-After.
       if (target.cloudflare && rateLimitedTargets.has(target.url)) {
@@ -113,11 +119,13 @@ export async function purgeUpdatesCacheTags(c: Context, tags: string[]): Promise
       }
       result.calls++
       try {
+        const timeoutSignal = AbortSignal.timeout(PURGE_TIMEOUT_MS)
+        const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
         const response = await fetch(target.url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...target.headers },
           body: JSON.stringify({ tags: tagChunk }),
-          signal: AbortSignal.timeout(PURGE_TIMEOUT_MS),
+          signal: requestSignal,
         })
         // Cloudflare can answer 200 without a success flag or with
         // { success: false }: only an explicit success counts as purged. The
@@ -161,12 +169,28 @@ export function hasPurgeTarget(c: Context) {
  * Claims, purges and acknowledges batches until the queue is empty, another
  * caller is draining, or the time budget is spent.
  */
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted)
+    return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export async function drainUpdatesCachePurge(
   c: Context,
   rpc: PurgeRpc,
-  options: { budgetMs?: number, sleep?: (ms: number) => Promise<unknown> } = {},
+  options: { budgetMs?: number, signal?: AbortSignal, sleep?: (ms: number) => Promise<unknown> } = {},
 ) {
-  const sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+  const sleep = options.sleep ?? (ms => sleepWithSignal(ms, options.signal))
   const deadline = Date.now() + (options.budgetMs ?? DRAIN_BUDGET_MS)
   let purgedApps = 0
   const purgedAppIds: string[] = []
@@ -177,7 +201,7 @@ export async function drainUpdatesCachePurge(
   }
   let claimed = false
   let throttledBeforeClaim = 0
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !options.signal?.aborted) {
     const { data, error } = await rpc('claim_updates_cache_purge', { p_limit: CLAIM_LIMIT })
     if (error) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'updates cache purge claim failed', error: serializeError(error) })
@@ -190,7 +214,10 @@ export async function drainUpdatesCachePurge(
       // caller is draining and follows has_more; the cron tick covers the rest.
       if (!claimed && throttledBeforeClaim++ > 0)
         break
-      await sleep(Math.min((claim.wait_ms ?? 1000) + 50, MAX_THROTTLE_WAIT_MS))
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0 || options.signal?.aborted)
+        break
+      await sleep(Math.min((claim.wait_ms ?? 1000) + 50, MAX_THROTTLE_WAIT_MS, remainingMs))
       continue
     }
     if (claim.status !== 'ok' || !claim.apps?.length)
@@ -198,7 +225,7 @@ export async function drainUpdatesCachePurge(
     claimed = true
 
     const apps = claim.apps
-    const result = await purgeUpdatesCacheTags(c, apps.map(app => updatesCacheTagForScope(app.app_id, app.scope)))
+    const result = await purgeUpdatesCacheTags(c, apps.map(app => updatesCacheTagForScope(app.app_id, app.scope)), options.signal)
     const ok = result.configured && result.failed === 0
     // Success deletes the leased rows (and schedules re-purges); failure
     // releases them at the Retry-After. A crash before this leaves the lease
@@ -229,7 +256,7 @@ export async function drainUpdatesCachePurge(
   return { purgedApps, purgedAppIds }
 }
 
-/** Records a pending app-scope purge and wakes the shared drain (service_role SQL). */
+/** Records pending purges for one or more apps in the given scope and wakes the shared drain (service_role SQL). */
 export async function enqueueUpdatesEdgeCachePurge(c: Context, appIds: string | string[], scope: 'app' | 'versions' | 'plugin_state' | 'plugin_state_snippet' | 'files' = 'app') {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
@@ -253,7 +280,7 @@ export async function enqueueUpdatesEdgeCachePurge(c: Context, appIds: string | 
 }
 
 /** Drains on one service connection; RPC failures come back as `error` like supabase-js did. */
-export async function nudgeUpdatesCachePurgeDrain(c: Context) {
+export async function nudgeUpdatesCachePurgeDrain(c: Context, options?: { budgetMs?: number, signal?: AbortSignal }) {
   let pg: Awaited<ReturnType<typeof getPgClient>> | null = null
   try {
     pg = await getPgClient(c)
@@ -278,7 +305,7 @@ export async function nudgeUpdatesCachePurgeDrain(c: Context) {
       catch (error) {
         return { data: null, error }
       }
-    })
+    }, options)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'updates cache purge claim failed', error: serializeError(error) })

@@ -70,4 +70,25 @@ describe('purgeOrgPluginCaches', () => {
     mocks.enqueue.mockRejectedValue(new Error('db down'))
     await expect(purgeOrgPluginCaches(c, 'org-1')).resolves.toBe(false)
   })
+
+  it('passes cancellation signal and drain budget through to nudgeUpdatesCachePurgeDrain', async () => {
+    mocks.listOrgAppIds.mockResolvedValue(['com.example.a'])
+    const controller = new AbortController()
+
+    await expect(purgeOrgPluginCaches(c, 'org-1', controller.signal, 10_000)).resolves.toBe(true)
+
+    expect(mocks.nudge).toHaveBeenCalledWith(c, { budgetMs: 10_000, signal: controller.signal })
+  })
+
+  it('settles to false immediately when the abort signal fires during a slow step', async () => {
+    const controller = new AbortController()
+    mocks.isEnabled.mockImplementation(() => new Promise(() => {}))
+
+    const pending = purgeOrgPluginCaches(c, 'org-1', controller.signal, 10_000)
+    controller.abort()
+
+    await expect(pending).resolves.toBe(false)
+    expect(mocks.enqueue).not.toHaveBeenCalled()
+    expect(mocks.nudge).not.toHaveBeenCalled()
+  })
 })

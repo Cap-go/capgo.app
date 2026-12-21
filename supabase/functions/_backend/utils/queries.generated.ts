@@ -3222,6 +3222,7 @@ export const updatesCachePurgeEnabled = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT public.updates_cache_purge_enabled() AS enabled\n",
   params: [],
   cardinality: "one",
+  readOnly: true,
   text: "SELECT public.updates_cache_purge_enabled() AS enabled",
   order: [],
   marks: [],

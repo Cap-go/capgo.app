@@ -2787,18 +2787,30 @@ async function handleChargeSucceededStripeEvent(
   // Bound the Cloudflare purge requests (and their response bodies): with background functions
   // disabled this await runs inline and must not hold dunning recovery or the webhook response.
   const purgeSignal = AbortSignal.timeout(CHARGE_CACHE_PURGE_TIMEOUT_MS)
-  await backgroundTask(c, Promise.allSettled([
-    purgePlanCacheForOrg(c, org.id, purgeSignal),
-    purgeOnPremCacheForOrg(c, org.id, purgeSignal),
-    purgeOrgPluginCaches(c, org.id),
-  ]).then((results) => {
-    for (const result of results) {
+  const purgeTasks = [
+    { name: 'plan', promise: purgePlanCacheForOrg(c, org.id, purgeSignal) },
+    { name: 'on-prem', promise: purgeOnPremCacheForOrg(c, org.id, purgeSignal) },
+    { name: 'plugin', promise: purgeOrgPluginCaches(c, org.id, purgeSignal, CHARGE_CACHE_PURGE_TIMEOUT_MS) },
+  ] as const
+  await backgroundTask(c, Promise.allSettled(purgeTasks.map(task => task.promise)).then((results) => {
+    for (const [index, result] of results.entries()) {
+      const purge = purgeTasks[index]?.name
       if (result.status === 'rejected') {
         cloudlogErr({
           requestId: c.get('requestId'),
           message: 'Org cache purge failed after charge.succeeded',
           orgId: org.id,
+          purge,
           error: serializeError(result.reason),
+        })
+      }
+      else if (result.value === false) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Org cache purge incomplete after charge.succeeded',
+          orgId: org.id,
+          purge,
+          aborted: purgeSignal.aborted,
         })
       }
     }

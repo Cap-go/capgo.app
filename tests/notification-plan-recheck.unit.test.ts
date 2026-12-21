@@ -20,7 +20,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   logPgError: mocks.logPgError,
 }))
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({ trackBentoEvent: mocks.trackBentoEvent }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
+vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/notification_plan_check.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/notification_plan_check.ts')>(),
   isOrgPlanStillValid: mocks.isOrgPlanStillValid,
