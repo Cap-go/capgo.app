@@ -524,20 +524,12 @@ async function ensureFrontendStack(
 }
 
 async function prepareScreenshotData(supabaseUrl: string, supabaseAnon: string) {
-  // The local auth service can still be warming up right after the stack starts: retry.
-  let lastError: string | undefined
-  for (let attempt = 0; attempt < 8; attempt++) {
-    try {
-      await signInWithPassword(supabaseUrl, supabaseAnon, 'test@capgo.app', 'testtest')
-      return
-    }
-    catch (error) {
-      lastError = error instanceof Error ? error.message : String(error)
-    }
-    if (attempt < 7)
-      await sleep(2_000 * (attempt + 1))
+  try {
+    await signInWithPassword(supabaseUrl, supabaseAnon, 'test@capgo.app', 'testtest')
   }
-  throw new Error(`Unable to sign in for visual diff setup: ${lastError ?? 'unknown error'}`)
+  catch (error) {
+    throw new Error(`Unable to sign in for visual diff setup: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 async function login(page: Page, credentials?: { email: string, password: string }) {
