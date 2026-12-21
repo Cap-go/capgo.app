@@ -3,7 +3,7 @@ import type { AndroidOnboardingProgress, AndroidOnboardingStep } from './types.j
 import { readFile, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { ensureSecureDirectory, writeFileAtomic } from '../../../utils/safeWrites.js'
+import { ensureSecureDirectory, runInPathOrder, writeFileAtomic } from '../../../utils/safeWrites.js'
 
 const CREDENTIALS_DIR = '.capgo-credentials'
 const ONBOARDING_DIR = 'onboarding'
@@ -30,15 +30,19 @@ export async function loadAndroidProgress(
   baseDir?: string,
 ): Promise<AndroidOnboardingProgress | null> {
   const filePath = getProgressPath(appId, baseDir)
-  try {
-    const content = await readFile(filePath, 'utf-8')
-    return JSON.parse(content) as AndroidOnboardingProgress
-  }
-  catch (error: unknown) {
-    if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT')
-      return null
-    throw error
-  }
+  // Queued with saves and wipes: on Windows a save cannot replace the file
+  // while a read still has it open.
+  return runInPathOrder(filePath, async () => {
+    try {
+      const content = await readFile(filePath, 'utf-8')
+      return JSON.parse(content) as AndroidOnboardingProgress
+    }
+    catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT')
+        return null
+      throw error
+    }
+  })
 }
 
 export async function saveAndroidProgress(
@@ -47,9 +51,12 @@ export async function saveAndroidProgress(
   baseDir?: string,
 ): Promise<void> {
   const dir = getOnboardingDir(baseDir)
-  await ensureSecureDirectory(dir, 0o700)
   const filePath = getProgressPath(appId, baseDir)
-  await writeFileAtomic(filePath, JSON.stringify(progress, null, 2), { mode: 0o600 })
+  const content = JSON.stringify(progress, null, 2)
+  await runInPathOrder(filePath, async () => {
+    await ensureSecureDirectory(dir, 0o700)
+    await writeFileAtomic(filePath, content, { mode: 0o600 })
+  })
 }
 
 export async function deleteAndroidProgress(
@@ -57,15 +64,18 @@ export async function deleteAndroidProgress(
   baseDir?: string,
 ): Promise<void> {
   const filePath = getProgressPath(appId, baseDir)
-  try {
-    await unlink(filePath)
-  }
-  catch (err) {
-    // ENOENT (file already absent) is the happy path — swallow only that.
-    // EACCES / EPERM / EBUSY indicate a real problem the caller should see.
-    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT')
-      throw err
-  }
+  // Queued behind pending saves so a wipe issued after a save is not undone by it.
+  await runInPathOrder(filePath, async () => {
+    try {
+      await unlink(filePath)
+    }
+    catch (err) {
+      // ENOENT (file already absent) is the happy path — swallow only that.
+      // EACCES / EPERM / EBUSY indicate a real problem the caller should see.
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT')
+        throw err
+    }
+  })
 }
 
 /**

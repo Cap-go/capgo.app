@@ -2922,6 +2922,11 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
         <KeystoreNewPasswordMethodStep
           dense={false}
           onChoose={(choice) => {
+            // @inkjs/ui re-fire guard — see selectFiredRef JSDoc. A re-fire here
+            // would generate a second password and race a second progress write.
+            if (selectFiredRef.current)
+              return
+            selectFiredRef.current = true
             if (choice === 'random') {
               const pw = generateRandomPassword()
               setKeystoreStorePassword(pw)
