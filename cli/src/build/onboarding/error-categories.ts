@@ -1,5 +1,6 @@
 import type { AndroidOnboardingErrorCategory } from './android/types.js'
 import type { OnboardingErrorCategory, OnboardingStep } from './types.js'
+import { categorizeCliError, categorizeHttpStatus } from '../../analytics/error-category.js'
 import { MissingScopesError } from './android/oauth-google.js'
 import { CertificateLimitError } from './apple-api.js'
 
@@ -105,6 +106,36 @@ export function mapAndroidOnboardingError(error: unknown): AndroidOnboardingErro
     return 'play_account_id_invalid'
 
   return 'unknown'
+}
+
+// Closed lists: only these exact tokens can leave the machine, never the
+// surrounding error text (which holds paths, project ids and account emails).
+const ERROR_CODE_PATTERN = /\b(?:EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EMFILE|ENOTEMPTY|EROFS|EXDEV|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|INVALID_ARGUMENT|ABORTED|DEADLINE_EXCEEDED|UNAVAILABLE|INTERNAL)\b/
+const HTTP_STATUS_PATTERN = /\b(?:API|HTTP) ([45]\d{2})\b|\(([45]\d{2})[ )]/
+
+/**
+ * Telemetry-safe description of an onboarding failure, as event tags. Every
+ * value comes from a closed set (a step name, an enum, a known error code or
+ * an HTTP status), so no error text is sent.
+ */
+export function describeOnboardingError(error: unknown, failedStep?: string | null): Record<string, string> {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  const tags: Record<string, string> = {}
+  if (failedStep)
+    tags.failed_step = failedStep
+  const code = `${getCode(error) ?? ''} ${message}`.match(ERROR_CODE_PATTERN)?.[0]
+  if (code)
+    tags.error_code = code
+  const status = getStatus(error)
+  const statusFromMessage = message.match(HTTP_STATUS_PATTERN)
+  const httpStatus = status !== undefined && status >= 400 && status <= 599
+    ? String(status)
+    : statusFromMessage?.[1] ?? statusFromMessage?.[2]
+  if (httpStatus)
+    tags.error_status = httpStatus
+  // A known status is more reliable than the message keywords categorizeCliError falls back to.
+  tags.error_kind = httpStatus ? categorizeHttpStatus(Number(httpStatus)) : categorizeCliError(error)
+  return tags
 }
 
 /**

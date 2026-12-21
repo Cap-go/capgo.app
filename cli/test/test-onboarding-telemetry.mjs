@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { trackBuilderOnboardingAction, trackBuilderOnboardingAppSelection, trackBuilderOnboardingCancelled, trackBuilderOnboardingLogin, trackBuilderOnboardingStep } from '../src/build/onboarding/telemetry.ts'
+import { describeOnboardingError } from '../src/build/onboarding/error-categories.ts'
 import { saveImportDistributionAnswer, trackImportDistributionShown } from '../src/build/onboarding/ui/import-distribution-analytics.ts'
 
 
@@ -460,4 +461,37 @@ try {
 }
 finally {
   globalThis.fetch = originalFetch
+}
+
+// describeOnboardingError: only closed-set values, never the error text.
+{
+  const gcp = describeOnboardingError(
+    new Error('Google API 401 at https://cloudresourcemanager.googleapis.com/v3/projects: UNAUTHENTICATED: Request had invalid credentials for someone@example.com'),
+    'gcp-setup-running',
+  )
+  assert.deepEqual(gcp, { error_kind: 'unauthorized', failed_step: 'gcp-setup-running', error_code: 'UNAUTHENTICATED', error_status: '401' })
+
+  const eperm = describeOnboardingError(
+    Object.assign(new Error('EPERM: operation not permitted, rename \'C:\\Users\\someone\\a.tmp\' -> \'C:\\Users\\someone\\a.json\''), { code: 'EPERM' }),
+    'keystore-new-password-method',
+  )
+  assert.deepEqual(eperm, { error_kind: 'unknown', failed_step: 'keystore-new-password-method', error_code: 'EPERM' })
+
+  assert.deepEqual(describeOnboardingError('Google token exchange failed (400): invalid_grant'), { error_kind: 'validation_error', error_status: '400' })
+  assert.deepEqual(describeOnboardingError({ status: 403 }, null), { error_kind: 'forbidden', error_status: '403' })
+  assert.deepEqual(describeOnboardingError(new Error('Google API request to https://x timed out after 30000ms')), { error_kind: 'timeout' })
+  assert.deepEqual(describeOnboardingError('File not found: /Users/someone/secret/release.jks'), { error_kind: 'unknown' })
+  for (const tags of [gcp, eperm]) {
+    for (const value of Object.values(tags))
+      assert.doesNotMatch(value, /someone|example\.com|googleapis|Users/, 'no error text in tags')
+  }
+
+  const requests = installFetchMock()
+  await trackBuilderOnboardingStep({ apikey: 'capgo-key', appId: 'com.example.app', orgId: 'org', journeyId: 'j', platform: 'android', step: 'error', errorCategory: 'unknown', errorDetails: { ...gcp, step: 'spoofed' } })
+  const body = findEventBody(requests)
+  assert.equal(body.tags.failed_step, 'gcp-setup-running')
+  assert.equal(body.tags.error_status, '401')
+  assert.equal(body.tags.step, 'error', 'details cannot override core tags')
+  globalThis.fetch = originalFetch
+  console.log('✅ onboarding error details are closed-set tags')
 }

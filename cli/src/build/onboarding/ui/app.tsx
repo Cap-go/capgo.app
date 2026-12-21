@@ -60,7 +60,7 @@ import { createCiSecretEntries, detectCiSecretTargets, getCiSecretRepoLabelAsync
 import { createP12, generateCsr } from '../csr.js'
 import { diffLines } from '../diff-utils.js'
 import { defaultExportPath, exportCredentialsToEnv } from '../env-export.js'
-import { mapIosOnboardingError } from '../error-categories.js'
+import { describeOnboardingError, mapIosOnboardingError } from '../error-categories.js'
 import { canUseFilePicker, openFilePicker, openMobileprovisionPicker } from '../file-picker.js'
 import { parseMobileprovisionBufferDetailed } from '../../mobileprovision-parser.js'
 import { exportP12FromKeychain, filterProfilesForApp, isMacOS, listSigningIdentities, scanProvisioningProfiles } from '../macos-signing.js'
@@ -492,6 +492,7 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
     durationMs?: number
     durationStep?: OnboardingStep
     errorCategory?: OnboardingErrorCategory
+    errorDetails?: Record<string, string>
   }>>([])
   const pendingActionTelemetryRef = useRef<Array<{
     step: OnboardingStep
@@ -759,6 +760,9 @@ const OnboardingApp: FC<AppProps> = ({ appId, iosBundleIdInitial, initialProgres
       durationMs,
       durationStep,
       errorCategory: step === 'error' ? errorCategoryRef.current : undefined,
+      // Built from the displayed message, so it also covers the transitions to
+      // 'error' that do not go through handleError.
+      errorDetails: step === 'error' ? describeOnboardingError(error, retryStep) : undefined,
     }
 
     stepTimingRef.current = { step, startedAt: now }
