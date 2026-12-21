@@ -33,10 +33,13 @@ const passwordHandler = sourceBetween(
   "{step === 'keystore-new-password-method'",
   "{step === 'keystore-new-store-password'",
 )
-const passwordGuard = passwordHandler.indexOf('selectFiredRef.current = true')
-assert.match(passwordHandler, /if \(selectFiredRef\.current\)\s*return\b/, 'keystore password method must return on @inkjs/ui re-fires')
-assert.ok(passwordGuard !== -1 && passwordGuard < passwordHandler.indexOf('generateRandomPassword()'), 'guard must be claimed before a password is generated')
-assert.ok(passwordHandler.search(/if \(selectFiredRef\.current\)\s*return\b/) < passwordGuard, 're-fire check must come before the guard is claimed')
-assert.ok(passwordGuard < passwordHandler.indexOf("if (choice === 'random')"), 'guard must cover the random choice, not sit inside another branch')
+// The guard must be the first statements of onChoose (only comments before
+// it), so no enclosing branch can let one of the choices skip it.
+assert.match(
+  passwordHandler,
+  /onChoose=\{\(choice\) => \{\s*(?:\/\/[^\n]*\s*)*if \(selectFiredRef\.current\)\s*return\s+selectFiredRef\.current = true\s+if \(choice === 'random'\)/,
+  'keystore password method must check and claim the re-fire guard unconditionally, before branching on the choice',
+)
+assert.ok(passwordHandler.indexOf('selectFiredRef.current = true') < passwordHandler.indexOf('generateRandomPassword()'), 'guard must be claimed before a password is generated')
 
 console.log('✅ Android keystore method selection is guarded against duplicate progress writes')
