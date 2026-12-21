@@ -9,7 +9,7 @@ type ValidationIssues = readonly ValidationIssue[]
 // Use string + refine (not z.enum) so missing fields emit invalid_type and
 // stay distinguishable from invalid values in error hooks.
 const ROLE_SCOPE_TYPE_SCHEMA = z.string().min(1).refine(
-  (value): value is 'org' | 'app' | 'channel' => value === 'org' || value === 'app' || value === 'channel',
+  (value): value is 'org' | 'app' | 'channel' | 'bundle' => value === 'org' || value === 'app' || value === 'channel' || value === 'bundle',
 )
 const PRINCIPAL_TYPE_SCHEMA = z.string().min(1).refine(
   (value): value is 'user' | 'group' | 'apikey' => value === 'user' || value === 'group' || value === 'apikey',
@@ -183,6 +183,7 @@ export const createRoleBindingBodySchema = z.object({
   org_id: z.uuid(),
   app_id: z.uuid().nullable().optional(),
   channel_id: z.union([z.uuid(), z.string().regex(/^\d+$/), z.number()]).nullable().optional(),
+  bundle_id: z.union([z.string().regex(/^\d+$/), z.number()]).nullable().optional(),
   reason: z.string().nullable().optional(),
   role_name: NON_EMPTY_STRING_SCHEMA,
 })
@@ -260,6 +261,7 @@ export const createRoleBindingBodyHook = createErrorHook((issues) => {
     ['org_id', 'Invalid org_id'],
     ['app_id', 'Invalid app_id'],
     ['channel_id', 'Invalid channel_id'],
+    ['bundle_id', 'Invalid bundle_id'],
     ['reason', 'Invalid reason'],
   ] as const) {
     if (hasIssueForField(issues, field)) {

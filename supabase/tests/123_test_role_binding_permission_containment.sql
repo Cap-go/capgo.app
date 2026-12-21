@@ -601,6 +601,24 @@ SELECT
         'org_admin cannot retarget a bundle binding to another bundle'
     );
 
+-- Super-admin reactivation recheck runs against an expired org_billing_admin binding.
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+UPDATE public.role_bindings
+SET
+    role_id = (
+        SELECT roles.id
+        FROM public.roles
+        WHERE roles.name = public.rbac_role_org_billing_admin()
+            AND roles.scope_type = public.rbac_scope_org()
+    ),
+    expires_at = now() - interval '2 days'
+WHERE principal_type = public.rbac_principal_user()
+    AND principal_id = (SELECT member_id FROM containment_ctx)
+    AND org_id = (SELECT org_id FROM containment_ctx)
+    AND scope_type = public.rbac_scope_org();
+
 SELECT tests.authenticate_as('test_admin');
 
 SELECT

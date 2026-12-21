@@ -70,6 +70,7 @@ interface RoleBindingBody {
   org_id: string
   app_id?: string | null
   channel_id?: string | number | null
+  bundle_id?: number | null
   reason?: string
 }
 
@@ -404,7 +405,7 @@ async function canManageRoleBindingScope(
     return true
   }
 
-  if ((binding.scope_type !== 'app' && binding.scope_type !== 'channel') || !binding.app_id) {
+  if ((binding.scope_type !== 'app' && binding.scope_type !== 'channel' && binding.scope_type !== 'bundle') || !binding.app_id) {
     return false
   }
 
@@ -693,6 +694,7 @@ export async function createRoleBindingForPrincipal(
     appId: app_id || null,
     bundleId: scope_type === 'bundle' ? (bundle_id ?? null) : null,
     channelId: normalizedChannelId,
+    bundleId: bundle_id ?? null,
     grantedBy,
     reason: reason || null,
   })
@@ -948,8 +950,15 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
     org_id,
     app_id,
     channel_id,
+    bundle_id: bodyBundleId,
     reason,
   } = bodyResult.data
+
+  const bundle_id = bodyBundleId == null
+    ? null
+  : typeof bodyBundleId === 'number'
+    ? bodyBundleId
+    : Number(bodyBundleId)
 
   let pgClient
   try {
@@ -963,7 +972,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         scope_type,
         org_id,
         app_id: app_id || null,
-      } as Pick<RoleBindingRecord, 'scope_type' | 'org_id' | 'app_id'>))) {
+      }))) {
         return { ok: false as const, status: 403, error: 'Forbidden - Admin rights required' }
       }
 
@@ -975,6 +984,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         org_id,
         app_id,
         channel_id,
+        bundle_id: Number.isFinite(bundle_id) ? bundle_id : null,
         reason: reason ?? undefined,
       }, userId, 'jwt', userId, { callerApikey: getRequestApikeyString(c) })
     })
@@ -995,6 +1005,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
       scope_type,
       app_id,
       channel_id: binding.channel_id,
+      bundle_id: binding.bundle_id,
       granted_by: userId,
     })
 
@@ -1011,6 +1022,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         scope_type,
         app_id,
         channel_id,
+        bundle_id,
       })
       return c.json({ error: 'User already has a role in this family at this scope' }, 409)
     }
