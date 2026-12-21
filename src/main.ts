@@ -266,9 +266,18 @@ const router = createRouter({
 // them as chunk errors and trigger the same reload instead of leaving the user
 // on a dead route.
 router.onError((error, to) => {
-  const message = getErrorMessage(error) ?? String(error)
-  if (isStaleAssetErrorMessage(message) || isComponentResolutionErrorMessage(message))
-    handleChunkError(message, to?.fullPath)
+  try {
+    const message = getErrorMessage(error) ?? String(error)
+    if (isStaleAssetErrorMessage(message) || isComponentResolutionErrorMessage(message))
+      handleChunkError(message, to?.fullPath)
+  }
+  finally {
+    // afterEach does not run when the navigation fails (e.g. its lazy route
+    // chunk cannot load), so forget its target here. Owner check keeps a newer
+    // navigation's target.
+    if (to)
+      chunkErrorRecovery.clearPendingNavigationTarget(to)
+  }
 })
 
 // A cancelled navigation can settle after a newer one recorded its target, even

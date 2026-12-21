@@ -212,6 +212,32 @@ describe('chunk error recovery across navigations and page restores', () => {
     expect(deps.reload).toHaveBeenCalledTimes(1)
   })
 
+  it('forgets the target of a failed navigation so a later untargeted chunk error reloads in place', () => {
+    const { deps, recovery } = setup()
+    const failed = {}
+    recovery.setPendingNavigationTarget('/settings/organization', failed)
+
+    // router.onError clears the failed navigation's target (afterEach does not run).
+    recovery.clearPendingNavigationTarget(failed)
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).not.toHaveBeenCalled()
+    expect(deps.reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a newer navigation target when an older failed navigation is cleared', () => {
+    const { deps, recovery } = setup()
+    const failed = {}
+    const newer = {}
+    recovery.setPendingNavigationTarget('/settings/organization', failed)
+    recovery.setPendingNavigationTarget('/apps', newer)
+
+    recovery.clearPendingNavigationTarget(failed)
+    recovery.handleChunkError(CHUNK_ERROR)
+
+    expect(deps.assign).toHaveBeenCalledWith('/apps')
+  })
+
   it('recovers again after the page is restored from the back/forward cache', () => {
     let now = 6_000_000
     const storage = memoryStorage()
