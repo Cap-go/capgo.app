@@ -529,7 +529,15 @@ class InitReplayRecorder implements InitReplayController {
     activeReplayFinish = () => this.finish()
     activeReplaySessionId = this.sessionId
   }
-  async finish() {
+  private finishing: Promise<void> | undefined
+  // Memoized: a second caller (e.g. the CLI error handler) must wait for the
+  // flush the first one started, not return before it completes.
+  finish(): Promise<void> {
+    this.finishing ??= this.runFinish()
+    return this.finishing
+  }
+
+  private async runFinish() {
     if (this.disposed)
       return
 

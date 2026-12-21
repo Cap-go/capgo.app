@@ -371,12 +371,12 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
     sessionPrefix: 'build-onboarding',
     apiHost: options.apiHost,
   })
-  let buildReplayFinished = false
-  const finishBuildReplay = async (): Promise<void> => {
-    if (buildReplayFinished)
-      return
-    buildReplayFinished = true
-    await buildReplay?.finish()
+  // Memoized so every caller awaits the same flush, including one started
+  // early by an account switch.
+  let buildReplayFinish: Promise<void> | undefined
+  const finishBuildReplay = (): Promise<void> => {
+    buildReplayFinish ??= buildReplay?.finish() ?? Promise.resolve()
+    return buildReplayFinish
   }
   const journeyStartedAt = Date.now()
   // The most recent step the wizard reported. Lets the quit event below record
@@ -431,7 +431,10 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
           || !selectedAppId
           || !apikey
           || (platform !== 'ios' && platform !== 'android')
+          // Screens before the wizard are never the first setup step.
           || step === 'app-selection'
+          || step === 'platform-select'
+          || step === 'appflow-migration-gate'
         )
           return
 
@@ -480,6 +483,9 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
           })
         }
       },
+      // Stop before the login gate can show another account's email: the
+      // recorder is still bound to the first key.
+      onSwitchAccount: () => void finishBuildReplay(),
       onAppSelected: (chosenId: string) => {
         if (appId !== chosenId)
           appendInternalLog(`build init: selected Capgo app ${chosenId} instead of ${appId}`)

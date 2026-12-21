@@ -138,6 +138,8 @@ export interface OnboardingShellProps {
   onBeforeExit?: OnboardingBeforeExit
   /** Called after the login gate has verified a key. */
   onAuthenticated?: (key: string, metadata: BuilderLoginMetadata) => void
+  /** Called when the user asks to switch account, before any other account's details are shown. */
+  onSwitchAccount?: () => void
   onAppSelected?: (appId: string) => void
   onAppSelectionEvent?: (event: AppSelectionEvent) => void
 }
@@ -148,7 +150,7 @@ const AnalyticsNotice: FC<{ optOut?: string }> = ({ optOut = '--no-analytics' })
   </Box>
 )
 
-const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, appSelectionServices, iosBundleIdInitial, appflowPackageName, iosDir, androidDir, guidedHelperUsable, apikey, loginServices, apiHost, journeyId, initialPlatform, resolveChecklistPlatform, updateInfo, analyticsNotice, analyticsOptOut, onResolvePlatform, onStep, onResult, onBeforeExit, onAuthenticated, onAppSelected, onAppSelectionEvent }) => {
+const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, appSelectionServices, iosBundleIdInitial, appflowPackageName, iosDir, androidDir, guidedHelperUsable, apikey, loginServices, apiHost, journeyId, initialPlatform, resolveChecklistPlatform, updateInfo, analyticsNotice, analyticsOptOut, onResolvePlatform, onStep, onResult, onBeforeExit, onAuthenticated, onSwitchAccount, onAppSelected, onAppSelectionEvent }) => {
   const { exit } = useApp()
   const { cols, rows } = useTerminalSize()
   const [ready, setReady] = useState<ReadyApp | null>(null)
@@ -160,6 +162,9 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
   // throws for non-ENOENT errors, so without a rejection handler `choose` would
   // leave an unhandled promise rejection and the picker stuck with no feedback.
   const [loadError, setLoadError] = useState<string | null>(null)
+  // True once a platform's progress starts loading: the picker is still on
+  // screen for those few ms, but it is no longer the step the user is on.
+  const [choosing, setChoosing] = useState(false)
   // Whether the self-update prompt (first screen, when updateInfo is set) has
   // been dismissed with "skip". On "update" we exit Ink instead (see below).
   const [updateAnswered, setUpdateAnswered] = useState(false)
@@ -179,6 +184,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
     if (!selectedAppId)
       return
     onResolvePlatform?.(platform)
+    setChoosing(true)
     void loadReady(platform, selectedAppId)
       .then(setReady)
       .catch((err: unknown) => {
@@ -232,13 +238,13 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
   // the first wizard step. Report them so a quit there is not booked against
   // `app-selection`. A pre-resolved platform skips both screens.
   useEffect(() => {
-    if (!authenticatedKey || !selectedAppId || switchingKey || ready || loadError)
+    if (!authenticatedKey || !selectedAppId || switchingKey || ready || loadError || choosing)
       return
     if (migrationGate)
       onStep?.('appflow-migration-gate')
-    else if (!initialPlatform && !checklistPlatform)
+    else if (!checklistPlatform)
       onStep?.('platform-select')
-  }, [authenticatedKey, selectedAppId, switchingKey, ready, loadError, migrationGate, initialPlatform, checklistPlatform, onStep])
+  }, [authenticatedKey, selectedAppId, switchingKey, ready, loadError, choosing, migrationGate, checklistPlatform, onStep])
 
   // Progress load failed (corrupt/unreadable saved state) — show why and exit,
   // rather than hanging on a frozen picker. The exit is scheduled in the .catch.
@@ -350,7 +356,10 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
           setSelectedAppId(chosenId)
           onAppSelected?.(chosenId)
         }}
-        onSwitchKey={() => setSwitchingKey(true)}
+        onSwitchKey={() => {
+          onSwitchAccount?.()
+          setSwitchingKey(true)
+        }}
         onCancel={() => {
           onResult?.({ outcome: 'cancelled' })
           setTimeout(exitAfterBeforeExit, 50)
@@ -388,7 +397,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
   return (
     <Box flexDirection="column" minHeight={rows} padding={1}>
       <Header />
-      {!initialPlatform && <PlatformPicker layout={pickPlatformLayout(cols, rows)} onSelect={onPick} footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined} />}
+      {!checklistPlatform && <PlatformPicker layout={pickPlatformLayout(cols, rows)} onSelect={onPick} footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined} />}
     </Box>
   )
 }
