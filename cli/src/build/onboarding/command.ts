@@ -34,6 +34,13 @@ export interface OnboardingBuilderOptions extends NoticeOutputOptions {
   analytics?: boolean
   /** Exact app selected by a caller handing off an assigned Builder checklist. */
   appId?: string
+  /**
+   * Record this journey (terminal replay + `start_setup`) even though the
+   * wizard was reached as a sub-step. Set by `bundle upload`'s Builder CTA so
+   * its drop-offs are observable. Unlike `appId` it does not turn the run into
+   * a `build init` entrypoint (no closing setup notice, no Builder app label).
+   */
+  journeyAnalytics?: boolean
   apikey?: string
   platform?: string
   // Capgo API gateway override (--api-host), threaded to the wizard so its
@@ -348,7 +355,7 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
   // A verified Builder-only init handoff uses the same progress events, while
   // leaving self-update disabled so it cannot re-execute the wrapping init.
   const buildInitEntrypoint = options.enableSelfUpdate === true || options.appId !== undefined
-  const analyticsEnabled = buildInitEntrypoint && options.analytics !== false
+  const analyticsEnabled = (buildInitEntrypoint || options.journeyAnalytics === true) && options.analytics !== false
   const candidateApiKey = resolveBuilderCandidateKey(options.apikey)
   const loginServices = createBuilderLoginServices({ apiHost: options.apiHost })
   const appSelectionServices = createBuilderAppSelectionServices({ apiHost: options.apiHost })
@@ -364,12 +371,12 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
     sessionPrefix: 'build-onboarding',
     apiHost: options.apiHost,
   })
-  let buildReplayFinished = false
-  const finishBuildReplay = async (): Promise<void> => {
-    if (buildReplayFinished)
-      return
-    buildReplayFinished = true
-    await buildReplay?.finish()
+  // Memoized so every caller awaits the same flush, including one started
+  // early by an account switch.
+  let buildReplayFinish: Promise<void> | undefined
+  const finishBuildReplay = (): Promise<void> => {
+    buildReplayFinish ??= buildReplay?.finish() ?? Promise.resolve()
+    return buildReplayFinish
   }
   const journeyStartedAt = Date.now()
   // The most recent step the wizard reported. Lets the quit event below record
@@ -392,7 +399,17 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
       iosDir,
       androidDir,
       apikey: candidateApiKey,
-      loginServices,
+      loginServices: {
+        ...loginServices,
+        // Every login path fetches the account email through here before
+        // showing it. The recorder is bound to the key it started with, so
+        // stop it before another account's email can reach the screen.
+        getAccountEmail: async (key: string) => {
+          if (key.trim() !== replayApikey?.trim())
+            await finishBuildReplay()
+          return loginServices.getAccountEmail(key)
+        },
+      },
       apiHost: options.apiHost,
       journeyId,
       initialPlatform,
@@ -405,6 +422,8 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
       // above). The shell threads it into the iOS OnboardingApp only.
       guidedHelperUsable,
       analyticsNotice: Boolean(buildReplay),
+      // `--no-analytics` is a `build init` flag; other entrypoints (bundle upload) only have the env opt-out.
+      analyticsOptOut: buildInitEntrypoint ? undefined : 'CAPGO_DISABLE_TELEMETRY=true',
       updateInfo: updateInfo ?? undefined,
       onResolvePlatform: (platform: Platform) => {
         resolvedPlatform = platform
@@ -422,7 +441,10 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
           || !selectedAppId
           || !apikey
           || (platform !== 'ios' && platform !== 'android')
+          // Screens before the wizard are never the first setup step.
           || step === 'app-selection'
+          || step === 'platform-select'
+          || step === 'appflow-migration-gate'
         )
           return
 
@@ -455,6 +477,10 @@ export async function onboardingBuilderCommand(options: OnboardingBuilderOptions
       },
       onAuthenticated: (key, metadata) => {
         authenticatedApiKey = key
+        // The recorder is bound to the key it started with: stop it rather than
+        // send another account's screens under the first account's identity.
+        if (key.trim() !== replayApikey?.trim())
+          void finishBuildReplay()
         flushDeferredCommandInvocation(key)
         if (metadata.method) {
           void trackBuilderOnboardingLogin({

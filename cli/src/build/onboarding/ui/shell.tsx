@@ -122,6 +122,8 @@ export interface OnboardingShellProps {
   updateInfo?: { currentVersion: string, latestVersion: string }
   /** Shows the terminal replay/analytics opt-out notice on the first shell screen. */
   analyticsNotice?: boolean
+  /** How to opt out, as shown in the notice. `--no-analytics` only exists on `build init`. */
+  analyticsOptOut?: string
   /** Called once a platform is chosen so the caller can print the completion breadcrumb. */
   onResolvePlatform?: (platform: Platform) => void
   /** Called by the mounted app on every step transition, so the caller can record
@@ -140,13 +142,13 @@ export interface OnboardingShellProps {
   onAppSelectionEvent?: (event: AppSelectionEvent) => void
 }
 
-const AnalyticsNotice: FC = () => (
+const AnalyticsNotice: FC<{ optOut?: string }> = ({ optOut = '--no-analytics' }) => (
   <Box width="100%" marginTop={1}>
-    <Text dimColor>Analytics: this onboarding records usage and terminal replay to improve Capgo. Opt out with --no-analytics.</Text>
+    <Text dimColor>Analytics: this onboarding records usage and terminal replay to improve Capgo. Opt out with {optOut}.</Text>
   </Box>
 )
 
-const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, appSelectionServices, iosBundleIdInitial, appflowPackageName, iosDir, androidDir, guidedHelperUsable, apikey, loginServices, apiHost, journeyId, initialPlatform, resolveChecklistPlatform, updateInfo, analyticsNotice, onResolvePlatform, onStep, onResult, onBeforeExit, onAuthenticated, onAppSelected, onAppSelectionEvent }) => {
+const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, appSelectionServices, iosBundleIdInitial, appflowPackageName, iosDir, androidDir, guidedHelperUsable, apikey, loginServices, apiHost, journeyId, initialPlatform, resolveChecklistPlatform, updateInfo, analyticsNotice, analyticsOptOut, onResolvePlatform, onStep, onResult, onBeforeExit, onAuthenticated, onAppSelected, onAppSelectionEvent }) => {
   const { exit } = useApp()
   const { cols, rows } = useTerminalSize()
   const [ready, setReady] = useState<ReadyApp | null>(null)
@@ -158,6 +160,9 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
   // throws for non-ENOENT errors, so without a rejection handler `choose` would
   // leave an unhandled promise rejection and the picker stuck with no feedback.
   const [loadError, setLoadError] = useState<string | null>(null)
+  // True once a platform's progress starts loading: the picker is still on
+  // screen for those few ms, but it is no longer the step the user is on.
+  const [choosing, setChoosing] = useState(false)
   // Whether the self-update prompt (first screen, when updateInfo is set) has
   // been dismissed with "skip". On "update" we exit Ink instead (see below).
   const [updateAnswered, setUpdateAnswered] = useState(false)
@@ -177,6 +182,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
     if (!selectedAppId)
       return
     onResolvePlatform?.(platform)
+    setChoosing(true)
     void loadReady(platform, selectedAppId)
       .then(setReady)
       .catch((err: unknown) => {
@@ -225,6 +231,18 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
     if (authenticatedKey && !selectedAppId && !switchingKey)
       onStep?.('app-selection')
   }, [authenticatedKey, selectedAppId, switchingKey, onStep])
+
+  // The platform picker and the Appflow question sit between app selection and
+  // the first wizard step. Report them so a quit there is not booked against
+  // `app-selection`. A pre-resolved platform skips both screens.
+  useEffect(() => {
+    if (!authenticatedKey || !selectedAppId || switchingKey || ready || loadError || choosing)
+      return
+    if (migrationGate)
+      onStep?.('appflow-migration-gate')
+    else if (!checklistPlatform)
+      onStep?.('platform-select')
+  }, [authenticatedKey, selectedAppId, switchingKey, ready, loadError, choosing, migrationGate, checklistPlatform, onStep])
 
   // Progress load failed (corrupt/unreadable saved state) — show why and exit,
   // rather than hanging on a frozen picker. The exit is scheduled in the .catch.
@@ -288,7 +306,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
               setUpdateAnswered(true)
             }
           }}
-          footer={analyticsNotice ? <AnalyticsNotice /> : undefined}
+          footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined}
         />
       </Box>
     )
@@ -301,7 +319,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
         services={loginServices}
         cols={cols}
         rows={rows}
-        footer={analyticsNotice ? <AnalyticsNotice /> : undefined}
+        footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined}
         onAuthenticated={(key, metadata) => {
           setAuthenticatedKey(key)
           setSwitchingKey(false)
@@ -329,7 +347,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
         services={appSelectionServices}
         cols={cols}
         rows={rows}
-        footer={analyticsNotice ? <AnalyticsNotice /> : undefined}
+        footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined}
         onSelected={async (chosenId) => {
           const platform = await resolveChecklistPlatform?.(authenticatedKey, chosenId)
           setChecklistPlatform(platform === 'ios' || platform === 'android' ? platform : initialPlatform)
@@ -365,7 +383,7 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
             { value: 'yes', emoji: '🔄', name: `Yes, migrate`, hint: `Import ${label} from Appflow` },
           ]}
           onSelect={value => answerMigrationGate(value === 'yes')}
-          footer={analyticsNotice ? <AnalyticsNotice /> : undefined}
+          footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined}
         />
       </Box>
     )
@@ -374,7 +392,9 @@ const OnboardingShell: FC<OnboardingShellProps> = ({ appId, suggestedSource, app
   return (
     <Box flexDirection="column" minHeight={rows} padding={1}>
       <Header />
-      {!initialPlatform && <PlatformPicker layout={pickPlatformLayout(cols, rows)} onSelect={onPick} footer={analyticsNotice ? <AnalyticsNotice /> : undefined} />}
+      {!checklistPlatform
+        ? <PlatformPicker layout={pickPlatformLayout(cols, rows)} onSelect={onPick} footer={analyticsNotice ? <AnalyticsNotice optOut={analyticsOptOut} /> : undefined} />
+        : analyticsNotice && <AnalyticsNotice optOut={analyticsOptOut} />}
     </Box>
   )
 }
