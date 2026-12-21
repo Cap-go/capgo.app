@@ -25,13 +25,6 @@ function getProgressPath(appId: string, baseDir?: string): string {
   return join(getOnboardingDir(baseDir), `${ANDROID_PREFIX}${sanitizeAppId(appId)}.json`)
 }
 
-// Saves and wipes of one progress file run in the order they were issued. The
-// key differs from the file path because writeFileAtomic queues on the path
-// itself, inside the save.
-function progressQueueKey(filePath: string): string {
-  return `${filePath}#progress`
-}
-
 export async function loadAndroidProgress(
   appId: string,
   baseDir?: string,
@@ -56,7 +49,7 @@ export async function saveAndroidProgress(
   const dir = getOnboardingDir(baseDir)
   const filePath = getProgressPath(appId, baseDir)
   const content = JSON.stringify(progress, null, 2)
-  await runInPathOrder(progressQueueKey(filePath), async () => {
+  await runInPathOrder(filePath, async () => {
     await ensureSecureDirectory(dir, 0o700)
     await writeFileAtomic(filePath, content, { mode: 0o600 })
   })
@@ -69,7 +62,7 @@ export async function deleteAndroidProgress(
   const filePath = getProgressPath(appId, baseDir)
   // Queued behind pending saves so a save still retrying its rename cannot
   // recreate the file after the wipe.
-  await runInPathOrder(progressQueueKey(filePath), async () => {
+  await runInPathOrder(filePath, async () => {
     try {
       await unlink(filePath)
     }

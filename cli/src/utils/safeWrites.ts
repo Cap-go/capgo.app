@@ -68,24 +68,34 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   await rename(from, to)
 }
 
-const pathQueues = new Map<string, Promise<void>>()
+type KeyedQueue = (key: string, operation: () => Promise<void>) => Promise<void>
+
+/** Runs operations that share a key one at a time, in call order. */
+function createKeyedQueue(): KeyedQueue {
+  const tails = new Map<string, Promise<void>>()
+  return (key, operation) => {
+    const previous = tails.get(key) ?? Promise.resolve()
+    const current = previous.catch(() => {}).then(operation)
+    tails.set(key, current)
+    const release = () => {
+      if (tails.get(key) === current)
+        tails.delete(key)
+    }
+    current.then(release, release)
+    return current
+  }
+}
+
+const atomicWriteQueue = createKeyedQueue()
 
 /**
- * Run `operation` after every earlier write or queued operation on `filePath`
- * in this process has settled. Use it for anything that must not be undone by
- * a write still in flight, such as deleting the file.
+ * Run `operation` after every earlier operation queued here for `filePath` in
+ * this process has settled. Use it to order compound steps on one file, such
+ * as a save and a wipe. The queue is separate from the one inside
+ * `writeFileAtomic`, so `operation` may call `writeFileAtomic` on the same
+ * path. Do not call `runInPathOrder` for the same path from inside `operation`.
  */
-export function runInPathOrder(filePath: string, operation: () => Promise<void>): Promise<void> {
-  const previous = pathQueues.get(filePath) ?? Promise.resolve()
-  const current = previous.catch(() => {}).then(operation)
-  pathQueues.set(filePath, current)
-  const release = () => {
-    if (pathQueues.get(filePath) === current)
-      pathQueues.delete(filePath)
-  }
-  current.then(release, release)
-  return current
-}
+export const runInPathOrder: KeyedQueue = createKeyedQueue()
 
 /**
  * Write content atomically by writing a temp file and renaming.
@@ -94,7 +104,7 @@ export function runInPathOrder(filePath: string, operation: () => Promise<void>)
  * can never let an older write land after a newer one.
  */
 export function writeFileAtomic(filePath: string, content: string, options: WriteOptions = {}): Promise<void> {
-  return runInPathOrder(filePath, () => writeFileAtomicNow(filePath, content, options))
+  return atomicWriteQueue(filePath, () => writeFileAtomicNow(filePath, content, options))
 }
 
 async function writeFileAtomicNow(filePath: string, content: string, options: WriteOptions): Promise<void> {

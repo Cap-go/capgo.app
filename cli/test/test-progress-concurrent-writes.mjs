@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const { deleteAndroidProgress, loadAndroidProgress, saveAndroidProgress } = await import('../src/build/onboarding/android/progress.ts')
-const { writeFileAtomic } = await import('../src/utils/safeWrites.ts')
+const { runInPathOrder, writeFileAtomic } = await import('../src/utils/safeWrites.ts')
 
 const baseDir = await mkdtemp(join(tmpdir(), 'capgo-progress-'))
 const appId = 'com.example.app'
@@ -39,6 +39,10 @@ try {
   const ordered = join(baseDir, 'ordered.json')
   await Promise.all(Array.from({ length: 30 }, (_, n) => writeFileAtomic(ordered, String(n))))
   assert.equal(await readFile(ordered, 'utf8'), '29', 'the last write issued is the one left on disk')
+
+  // An ordered step may write the same path without waiting on itself.
+  await runInPathOrder(ordered, () => writeFileAtomic(ordered, 'nested'))
+  assert.equal(await readFile(ordered, 'utf8'), 'nested', 'writeFileAtomic inside runInPathOrder on the same path completes')
 }
 finally {
   await rm(baseDir, { recursive: true, force: true })
