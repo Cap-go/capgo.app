@@ -45,7 +45,7 @@ services:
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgresql://supabase_auth_admin:postgres@db:5432/postgres
       GOTRUE_SITE_URL: http://127.0.0.1:3000
-      GOTRUE_URI_ALLOW_LIST: https://127.0.0.1:3000
+      GOTRUE_URI_ALLOW_LIST: https://127.0.0.1:3000,http://localhost:5173/login,http://localhost:5173/login?to=**
       GOTRUE_DISABLE_SIGNUP: "false"
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated

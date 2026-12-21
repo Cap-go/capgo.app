@@ -74,6 +74,8 @@ const recovery = usePasswordSetupRecovery({
   onError: (message) => {
     formErrors.value = [message]
   },
+  getRequestScope: () => ({ userId: main.auth?.id ?? '', authGeneration: main.authGeneration }),
+  isSameRequestScope: (a, b) => a.userId === b.userId && a.authGeneration === b.authGeneration,
 })
 const {
   requiresSetupEmail,
@@ -175,6 +177,9 @@ async function signInUser() {
 async function submit(form: { password: string }) {
   if (isLoading.value)
     return
+  const submittedUserId = main.auth?.id ?? ''
+  const submittedAuthGeneration = main.authGeneration
+  const submittedEmail = userEmail.value
   isLoading.value = true
   try {
     const passwordSetMetadata = buildPasswordSetMetadata()
@@ -182,22 +187,34 @@ async function submit(form: { password: string }) {
       password: form.password,
       data: passwordSetMetadata,
     })
+    if (main.authGeneration !== submittedAuthGeneration || (submittedUserId && main.auth?.id !== submittedUserId))
+      return
     if (updateError) {
       if (requiresRecoveryForPasswordSetup(updateError)) {
         requiresSetupEmail.value = true
-        await sendPasswordSetupEmail(userEmail.value)
+        await sendPasswordSetupEmail(submittedEmail)
         return
       }
       formErrors.value = [updateError.message || t('account-password-error')]
       return
     }
 
-    await savePasswordToBrowserManager(userEmail.value, form.password)
+    await savePasswordToBrowserManager(submittedEmail, form.password)
 
-    if (data?.user)
-      main.auth = data.user
-    else if (main.auth)
+    if (main.authGeneration !== submittedAuthGeneration || (submittedUserId && main.auth?.id !== submittedUserId))
+      return
+    const { data: sessionData } = await capgo.auth.getSession()
+    const currentSessionUserId = sessionData?.session?.user?.id ?? ''
+    if (submittedUserId && currentSessionUserId && currentSessionUserId !== submittedUserId)
+      return
+
+    if (data?.user) {
+      if (!currentSessionUserId || data.user.id === currentSessionUserId)
+        main.auth = data.user
+    }
+    else if (main.auth && (!currentSessionUserId || main.auth.id === currentSessionUserId)) {
       main.auth = applyPasswordSetMetadataToUser(main.auth, passwordSetMetadata) ?? main.auth
+    }
 
     // Best-effort: password already changed; do not block the redirect if revoking other sessions fails.
     const { error: signOutError } = await capgo.auth.signOut({ scope: 'others' })
@@ -239,7 +256,15 @@ async function onSubmit() {
 }
 
 watch(
-  () => [route.path, route.hash, route.query?.code, route.query?.error],
+  () => [
+    route.path,
+    route.hash,
+    route.query?.code,
+    route.query?.access_token,
+    route.query?.refresh_token,
+    route.query?.error,
+    route.query?.error_description,
+  ],
   async () => {
     if (route && route.path === '/onboarding/set_password')
       await signInUser()

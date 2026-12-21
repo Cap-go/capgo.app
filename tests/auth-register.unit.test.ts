@@ -467,5 +467,25 @@ describe('pOST /auth/register unit', () => {
       expect(response.status).toBe(409)
       expect(await response.json()).toMatchObject({ error: 'email_exists' })
     })
+
+    it('rejects contradictory passwordless flag and password combinations with 400 invalid_request', async () => {
+      const withPassword = await postRegister({
+        email: 'contradict-1@example.com',
+        passwordless: true,
+        password: 'StrongPassword1!',
+        captcha_token: 'captcha-token',
+      })
+      expect(withPassword.status).toBe(400)
+      expect(await withPassword.json()).toMatchObject({ error: 'invalid_request' })
+
+      const withoutPassword = await postRegister({
+        email: 'contradict-2@example.com',
+        passwordless: false,
+        captcha_token: 'captcha-token',
+      })
+      expect(withoutPassword.status).toBe(400)
+      expect(await withoutPassword.json()).toMatchObject({ error: 'invalid_request' })
+      expect(signUpMock).not.toHaveBeenCalled()
+    })
   })
 })

@@ -35,7 +35,7 @@ const passwordConfirm = ref('')
 const submitted = ref(false)
 const formErrors = ref<string[]>([])
 
-const userEmail = computed(() => main.user?.email ?? main.auth?.email ?? '')
+const userEmail = computed(() => main.auth?.email ?? (main.user?.id === main.auth?.id ? main.user?.email : undefined) ?? '')
 const userId = computed(() => main.auth?.id ?? main.user?.id ?? '')
 
 function dismissPrompt() {
@@ -155,10 +155,22 @@ async function saveNewPassword(submittedUserId: string, submittedAuthGeneration:
   if (!isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
     return
 
-  if (data?.user)
-    main.auth = data.user
-  else if (main.auth)
+  const sessionResult = typeof capgo.auth.getSession === 'function'
+    ? await capgo.auth.getSession()
+    : null
+  const currentSessionUserId = sessionResult?.data?.session?.user?.id
+  if (currentSessionUserId && currentSessionUserId !== submittedUserId)
+    return
+  if (!isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
+    return
+
+  if (data?.user) {
+    if (data.user.id === submittedUserId)
+      main.auth = data.user
+  }
+  else if (main.auth) {
     main.auth = applyPasswordSetMetadataToUser(main.auth, passwordSetMetadata) ?? main.auth
+  }
 
   toast.success(t('changed-password-suc'))
   password.value = ''

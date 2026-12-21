@@ -55,6 +55,15 @@ describe('passwordSetup helpers', () => {
     // GitHub OAuth via identities without email identity
     expect(needsPasswordSetup(makeUser({ identities: [{ provider: 'github' }] }))).toBe(true)
 
+    // GitHub primary provider with linked email provider or email identity is not GitHub-only
+    expect(needsPasswordSetup(makeUser({
+      app_metadata: { provider: 'github', providers: ['github', 'email'] },
+    }))).toBe(false)
+    expect(needsPasswordSetup(makeUser({
+      app_metadata: { provider: 'github', providers: ['github'] },
+      identities: [{ provider: 'github' }, { provider: 'email' }],
+    }))).toBe(false)
+
     // Once password_set_at is recorded, never prompt again
     expect(needsPasswordSetup(makeUser({
       app_metadata: { provider: 'github', providers: ['github'] },
@@ -102,6 +111,17 @@ describe('passwordSetup helpers', () => {
     vi.stubGlobal('PasswordCredential', ThrowingCredential)
     vi.stubGlobal('navigator', { credentials: { store: vi.fn() } })
     expect(await savePasswordToBrowserManager('dev@example.com', 'StrongPass123!')).toBe(false)
+
+    class RejectingCredential {
+      constructor(_data: { id: string, password: string }) {}
+    }
+    const rejectingStore = vi.fn(async () => {
+      throw new Error('blocked')
+    })
+    vi.stubGlobal('PasswordCredential', RejectingCredential)
+    vi.stubGlobal('navigator', { credentials: { store: rejectingStore } })
+    expect(await savePasswordToBrowserManager('dev@example.com', 'StrongPass123!')).toBe(false)
+    expect(rejectingStore).toHaveBeenCalledTimes(1)
     expect(PASSWORD_RULES_ATTR).toContain('minlength: 6')
   })
 

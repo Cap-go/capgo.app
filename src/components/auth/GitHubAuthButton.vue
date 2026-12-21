@@ -24,7 +24,7 @@ const { t } = useI18n()
     class="gap-2"
     @click="$emit('click')"
   >
-    <IconGitHub class="h-5 w-5 shrink-0" />
+    <IconGitHub class="h-5 w-5 shrink-0" aria-hidden="true" />
     <span>{{ t('continue-with-github') }}</span>
   </button>
 </template>

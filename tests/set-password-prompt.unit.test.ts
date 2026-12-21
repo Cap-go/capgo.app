@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     } as Record<string, any> | null,
     authGeneration: 0,
   },
+  getSession: vi.fn(),
   updateUser: vi.fn(),
   resetPasswordForEmail: vi.fn(),
   captchaFallback: vi.fn(async (_email: string, _purpose: string, _redirectTo?: string) => ({ data: { status: 'ok' }, error: null })),
@@ -38,6 +39,7 @@ vi.mock('~/stores/main', () => ({ useMainStore: () => reactiveMain }))
 vi.mock('~/services/console', () => ({
   useConsole: () => ({
     auth: {
+      getSession: mocks.getSession,
       updateUser: mocks.updateUser,
       resetPasswordForEmail: mocks.resetPasswordForEmail,
     },
@@ -413,5 +415,96 @@ describe('SetPasswordPrompt CAPTCHA verification for setup-email fallback', () =
 
     expect(reactiveMain.auth?.id).toBe('user-2')
     expect(mocks.toast.success).not.toHaveBeenCalled()
+  })
+
+  it('derives email from main.auth instead of stale previous main.user profile', async () => {
+    reactiveMain.user = { id: 'stale-user', email: 'stale-profile@example.com' }
+    reactiveMain.auth = {
+      id: 'user-2',
+      aud: 'authenticated',
+      email: 'current-auth@example.com',
+      created_at: '2026-01-02T00:00:00Z',
+      app_metadata: { provider: 'github', providers: ['github'] },
+      user_metadata: {},
+    }
+    mocks.getSession.mockResolvedValue({ data: { session: { user: { id: 'user-2' } } }, error: null })
+
+    const container = await mountPrompt()
+    await openAndFillForm(container)
+    const usernameInput = container.querySelector<HTMLInputElement>('input[name="username"]')!
+    expect(usernameInput.value).toBe('current-auth@example.com')
+  })
+
+  it('does not apply save result when auth client session switched to another user in another tab', async () => {
+    const updatedUserA = {
+      id: 'user-1',
+      aud: 'authenticated',
+      email: 'passwordless-test@example.com',
+      created_at: '2026-01-01T00:00:00Z',
+      app_metadata: { provider: 'email', providers: ['email'] },
+      user_metadata: { signup_auth_method: 'password', password_set_at: '2026-12-10T21:00:00Z' },
+    }
+    mocks.updateUser.mockResolvedValueOnce({ data: { user: updatedUserA }, error: null })
+    mocks.getSession.mockResolvedValueOnce({ data: { session: { user: { id: 'user-other-tab' } } }, error: null })
+
+    const container = await mountPrompt()
+    await openAndFillForm(container)
+    await submitForm(container)
+    await Promise.resolve()
+    await nextTick()
+
+    expect(reactiveMain.auth?.user_metadata?.password_set_at).toBeUndefined()
+    expect(mocks.toast.success).not.toHaveBeenCalled()
+  })
+
+  it('does not reset account B Turnstile or show account A error when account A email request settles after switch', async () => {
+    vi.stubEnv('VITE_CAPTCHA_KEY', 'turnstile-site-key')
+    let resolveEmail!: (value: { data: null, error: { code: string, message: string } }) => void
+    mocks.updateUser.mockResolvedValueOnce({
+      data: { user: null },
+      error: { code: 'current_password_required', message: 'Current password required' },
+    })
+    mocks.resetPasswordForEmail.mockReturnValueOnce(new Promise((resolve) => {
+      resolveEmail = resolve
+    }))
+
+    const container = await mountPrompt()
+    await openAndFillForm(container)
+    const captchaInput = container.querySelector<HTMLInputElement>('[data-test="captcha"]')!
+    captchaInput.value = 'token-a'
+    captchaInput.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    await submitForm(container)
+    await vi.waitFor(() => expect(mocks.resetPasswordForEmail).toHaveBeenCalledOnce())
+    mocks.resetCaptcha.mockClear()
+
+    // Switch to account B while account A's request is in flight.
+    reactiveMain.auth = {
+      id: 'user-2',
+      aud: 'authenticated',
+      email: 'account-b@example.com',
+      created_at: '2026-01-02T00:00:00Z',
+      app_metadata: { provider: 'github', providers: ['github'] },
+      user_metadata: {},
+    }
+    reactiveMain.user = { id: 'user-2', email: 'account-b@example.com' }
+    reactiveMain.authGeneration += 1
+    await nextTick()
+
+    // Account B opens form and solves CAPTCHA.
+    await openAndFillForm(container)
+    const captchaInputB = container.querySelector<HTMLInputElement>('[data-test="captcha"]')!
+    captchaInputB.value = 'token-b'
+    captchaInputB.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    // Account A's request settles with an error.
+    resolveEmail({ data: null, error: { code: 'captcha_failed', message: 'captcha failed' } })
+    await Promise.resolve()
+    await nextTick()
+
+    expect(mocks.resetCaptcha).not.toHaveBeenCalled()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 })

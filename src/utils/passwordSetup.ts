@@ -77,22 +77,25 @@ export function needsPasswordSetup(authUser: User | null | undefined): boolean {
     return false
   if (authUser.user_metadata?.signup_auth_method === 'passwordless')
     return true
-  if (authUser.app_metadata?.provider === 'github')
-    return true
-
+  const primaryProvider = typeof authUser.app_metadata?.provider === 'string'
+    ? authUser.app_metadata.provider
+    : undefined
   const providers = Array.isArray(authUser.app_metadata?.providers)
     ? authUser.app_metadata.providers
     : []
-  if (providers.includes('github') && !providers.includes('email'))
-    return true
-
   const identities = Array.isArray(authUser.identities)
     ? authUser.identities
     : []
-  if (identities.some(identity => identity?.provider === 'github') && !identities.some(identity => identity?.provider === 'email'))
-    return true
 
-  return false
+  const hasEmailProvider = primaryProvider === 'email'
+    || providers.includes('email')
+    || identities.some(identity => identity?.provider === 'email')
+  if (hasEmailProvider)
+    return false
+
+  return primaryProvider === 'github'
+    || providers.includes('github')
+    || identities.some(identity => identity?.provider === 'github')
 }
 
 export function isPasswordSetupPromptDismissed(userId: string | null | undefined): boolean {

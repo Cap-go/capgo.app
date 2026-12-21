@@ -43,6 +43,8 @@ const recovery = usePasswordSetupRecovery({
   redirectPath: '/forgot_password?step=2',
   clearRequiredOnSent: true,
   onError: reportPasswordUpdateError,
+  getRequestScope: () => ({ userId: mainStore.auth?.id ?? mainStore.user?.id ?? '', authGeneration: mainStore.authGeneration }),
+  isSameRequestScope: (a, b) => a.userId === b.userId && a.authGeneration === b.authGeneration,
 })
 const {
   turnstileToken,
@@ -389,24 +391,37 @@ async function handlePasswordUpdateError(updateError: { code?: string, message?:
   reportPasswordUpdateError(updateError.message || t('account-password-error'))
 }
 
+function isCurrentAuthSession(submittedUserId: string, submittedAuthGeneration: number) {
+  return Boolean(submittedUserId)
+    && mainStore.authGeneration === submittedAuthGeneration
+    && (mainStore.auth?.id ?? mainStore.user?.id ?? '') === submittedUserId
+}
+
 async function submit(form: { current_password: string, password: string, password_confirm: string }) {
   if (isLoading.value)
     return
+  const submittedUserId = mainStore.auth?.id ?? mainStore.user?.id ?? ''
+  const submittedAuthGeneration = mainStore.authGeneration
+  const submittedEmail = mainStore.auth?.email ?? mainStore.user?.email ?? ''
   isLoading.value = true
 
   try {
     const mfaOk = await ensureMfaIfNeeded()
-    if (!mfaOk)
+    if (!mfaOk || !isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
       return
 
     // Auth may require current_password and/or a fresh session (reauthentication).
     let { data: updatedData, error: updateError } = await updatePasswordWithCurrent(form.password, form.current_password)
+    if (!isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
+      return
 
     if (!isPasswordlessAccount.value && (updateError?.code === 'reauthentication_needed' || updateError?.code === 'reauthentication_not_valid')) {
       const refreshed = await refreshSessionWithCurrentPassword(form.current_password)
-      if (!refreshed)
+      if (!refreshed || !isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
         return
       const retry = await updatePasswordWithCurrent(form.password, form.current_password)
+      if (!isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
+        return
       updatedData = retry.data
       updateError = retry.error
     }
@@ -416,9 +431,14 @@ async function submit(form: { current_password: string, password: string, passwo
       return
     }
 
-    const email = mainStore.user?.email ?? mainStore.auth?.email ?? ''
-    await savePasswordToBrowserManager(email, form.password)
-    if (updatedData?.user)
+    await savePasswordToBrowserManager(submittedEmail, form.password)
+    if (!isCurrentAuthSession(submittedUserId, submittedAuthGeneration))
+      return
+    const { data: sessionData } = await capgo.auth.getSession()
+    const currentSessionUserId = sessionData?.session?.user?.id
+    if (currentSessionUserId && currentSessionUserId !== submittedUserId)
+      return
+    if (updatedData?.user && updatedData.user.id === submittedUserId)
       mainStore.auth = updatedData.user
 
     resetCaptcha()

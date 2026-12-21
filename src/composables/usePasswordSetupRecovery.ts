@@ -100,7 +100,8 @@ export function usePasswordSetupRecovery<TRequestScope = undefined>(options: Use
       try {
         const { error: fallbackError } = await requestConsoleCaptchaFallbackEmail(email, 'recover', redirectTo)
         if (fallbackError) {
-          options.onError(t('account-password-error'))
+          if (isRequestScopeCurrent(requestScope))
+            options.onError(t('account-password-error'))
           return false
         }
         markSent(requestScope)
@@ -108,7 +109,8 @@ export function usePasswordSetupRecovery<TRequestScope = undefined>(options: Use
       }
       catch (err) {
         console.error('Failed to send password setup email via CAPTCHA fallback', err)
-        options.onError(t('account-password-error'))
+        if (isRequestScopeCurrent(requestScope))
+          options.onError(t('account-password-error'))
         return false
       }
       finally {
@@ -134,17 +136,19 @@ export function usePasswordSetupRecovery<TRequestScope = undefined>(options: Use
     }
     catch (err) {
       console.error('Failed to send password setup email', err)
-      options.onError(t('account-password-error'))
+      if (isRequestScopeCurrent(requestScope))
+        options.onError(t('account-password-error'))
       return false
     }
     finally {
-      if (captchaKey.value)
+      if (captchaKey.value && isRequestScopeCurrent(requestScope))
         resetCaptchaWidget()
       isSendingSetupLink.value = false
     }
 
     if (resetError) {
-      options.onError(formatResetEmailError(resetError))
+      if (isRequestScopeCurrent(requestScope))
+        options.onError(formatResetEmailError(resetError))
       return false
     }
 

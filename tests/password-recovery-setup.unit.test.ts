@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
       app_metadata: { provider: 'email', providers: ['email'] },
       user_metadata: { signup_auth_method: 'passwordless' },
     } as Record<string, any> | null,
+    authGeneration: 0,
   },
   organization: {
     currentOrganization: {

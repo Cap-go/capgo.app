@@ -1,5 +1,6 @@
 import type { UserModule } from '~/types'
 import { getConsoleApiHost, getSpoofedAdminJwt, useConsole } from '~/services/console'
+import { isSsoUser } from '~/services/ssoProvisioning'
 
 interface SsoEnforcementResponse {
   allowed: boolean
@@ -64,16 +65,11 @@ interface SsoCheck {
 let pendingCheck: SsoCheck | undefined
 const PENDING_CHECK_MAX_AGE = 30_000
 
-function isSsoProvider(provider: unknown): boolean {
-  return typeof provider === 'string' && (provider === 'sso' || provider.startsWith('sso:'))
-}
-
 async function currentSession() {
   const { data: { session } } = await useConsole().auth.getSession()
   if (!session)
     return null
-  const provider = session.user.app_metadata?.provider
-  if (isSsoProvider(provider))
+  if (isSsoUser(session.user))
     return null
   return session.user.id ? session : null
 }

@@ -154,7 +154,10 @@ app.post('/', async (c) => {
     return simpleErrorWithStatus(c, 422, 'captcha_failed', 'Captcha verification failed')
   }
 
-  const isPasswordless = body.password === undefined
+  const isPasswordless = body.passwordless ?? (body.password === undefined)
+  if (isPasswordless !== (body.password === undefined)) {
+    return simpleErrorWithStatus(c, 400, 'invalid_request', 'Invalid registration request')
+  }
   const effectivePassword = isPasswordless ? generatePasswordlessInternalPassword() : body.password!
 
   if (!isPasswordless) {

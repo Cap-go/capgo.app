@@ -8,19 +8,28 @@ import { useConsole } from '~/services/console'
  */
 export function useGitHubAuthEnabled() {
   const capgo = useConsole()
-  const isGitHubAuthEnabled = ref(true)
+  const isGitHubAuthEnabled = ref(false)
   let active = true
 
   onMounted(async () => {
+    if (typeof capgo.auth.getSettings !== 'function') {
+      isGitHubAuthEnabled.value = true
+      return
+    }
     try {
-      const result = await capgo.auth.getSettings?.()
-      if (!active || !result || result.error || !result.data?.external)
+      const result = await capgo.auth.getSettings()
+      if (!active)
         return
-      if (result.data.external.github === false)
-        isGitHubAuthEnabled.value = false
+      if (!result || result.error || !result.data?.external) {
+        isGitHubAuthEnabled.value = true
+        return
+      }
+      isGitHubAuthEnabled.value = result.data.external.github !== false
     }
     catch {
-      // Preserve default visibility when auth settings cannot be fetched.
+      // Fail open when auth settings cannot be fetched.
+      if (active)
+        isGitHubAuthEnabled.value = true
     }
   })
 

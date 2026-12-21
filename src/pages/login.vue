@@ -58,6 +58,7 @@ const hasQuerySession = ref(false)
 const router = useRouter()
 const { t } = useI18n()
 const captchaLoginRetried = ref(false)
+const captchaMagicLinkRetried = ref(false)
 const magicLinkSending = ref(false)
 const magicLinkSent = ref(false)
 
@@ -253,10 +254,10 @@ async function requestMagicLinkOtp(email: string, emailRedirectTo: string) {
   })
 
   const initial = await sendOnce()
-  if (initial.error?.code !== 'captcha_failed' || captchaLoginRetried.value)
+  if (initial.error?.code !== 'captcha_failed' || captchaMagicLinkRetried.value)
     return initial
 
-  captchaLoginRetried.value = true
+  captchaMagicLinkRetried.value = true
   resetCaptchaWidget()
   try {
     await waitForTurnstileToken(() => turnstileToken.value)
@@ -284,6 +285,7 @@ async function sendMagicLink() {
   }
 
   formErrors.value = []
+  captchaMagicLinkRetried.value = false
   magicLinkSending.value = true
   magicLinkSent.value = false
   try {
@@ -317,7 +319,7 @@ async function sendMagicLink() {
       return
     }
 
-    captchaLoginRetried.value = false
+    captchaMagicLinkRetried.value = false
     magicLinkSent.value = true
     toast.success(t('login-magic-link-sent'))
   }

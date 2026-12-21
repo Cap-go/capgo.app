@@ -67,6 +67,21 @@ afterEach(() => {
 })
 
 describe('GitHub OAuth button availability', () => {
+  it('keeps the GitHub button hidden while /settings is pending and shows it once enabled', async () => {
+    let resolveSettings!: (value: { data: { external: { email: boolean, github: boolean } }, error: null }) => void
+    mocks.auth.getSettings.mockReturnValueOnce(new Promise((resolve) => {
+      resolveSettings = resolve
+    }))
+
+    const container = await mountRegister()
+    expect(container.querySelector('[data-test="register-github"]')).toBeNull()
+
+    resolveSettings({ data: { external: { email: true, github: true } }, error: null })
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-test="register-github"]')).not.toBeNull()
+    })
+  })
+
   it('hides the GitHub button when GoTrue /settings reports external.github = false', async () => {
     mocks.auth.getSettings.mockResolvedValueOnce({
       data: { external: { email: true, github: false } },
