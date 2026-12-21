@@ -10,6 +10,7 @@ import IconShield from '~/icons/shield-check.svg?component'
 import IconX from '~/icons/x.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
+import { FunctionsHttpError } from '~/services/consoleClient'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
 import { openSupport } from '~/services/support'
 import { safeResetTurnstile } from '~/utils/turnstile'
@@ -122,7 +123,14 @@ onMounted(async () => {
   }
 })
 
-// Submit function
+async function invitationPasswordError(error: Error): Promise<string | null> {
+  if (!(error instanceof FunctionsHttpError) || error.context.status !== 400)
+    return null
+
+  const body = await error.context.clone().json().catch(() => null) as { error?: unknown, message?: unknown } | null
+  return body?.error === 'invalid_password' && typeof body.message === 'string' ? body.message : null
+}
+
 async function submitForm() {
   if (isLoading.value || !isPasswordValid.value)
     return
@@ -153,6 +161,11 @@ async function submitForm() {
 
     if (error) {
       resetInviteCaptcha()
+      const passwordError = await invitationPasswordError(error)
+      if (passwordError) {
+        isError.value = passwordError
+        return
+      }
       throw new Error(error.message || 'Failed to accept invitation')
     }
 

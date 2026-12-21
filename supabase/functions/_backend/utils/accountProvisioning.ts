@@ -51,6 +51,8 @@ export function isAuthRateLimitError(error: unknown) {
     || String(err?.message ?? '').toLowerCase().includes('rate limit')
 }
 
+export const LEAKED_PASSWORD_MESSAGE = 'This password appeared in a data breach. Choose a different one.'
+
 // GoTrue rejects passwords found in breach lists (HaveIBeenPwned) with weak_password even when they pass our own policy.
 export function isWeakPasswordError(error: unknown) {
   const err = error as { code?: string, message?: string }
