@@ -290,10 +290,15 @@ assert.equal(applyRawCommandAnalyticsOptOut(['node', 'capgo', 'bundle', 'upload'
     rows = 30
     stdout.emit('resize')
     stdout.write('after finish resize\r\n')
-    await replay.finish()
+    const finishing = replay.finish()
+    // Written after the stop was requested (e.g. the next account's screen):
+    // must never reach the final frame.
+    stdout.write('after stop requested\r\n')
+    await finishing
 
     const lastInput = captured.at(-1)?.properties.$snapshot_data.find(event => event.type === 3 && event.data.source === 5)
     assert.ok(lastInput, 'finish after resize produces a terminal input snapshot')
+    assert.doesNotMatch(JSON.stringify(captured), /after stop requested/, 'output written after finish() starts is not recorded')
     assert.match(lastInput.data.text, /after finish resize/, 'finish applies queued resize before the forced snapshot')
     assert.doesNotMatch(lastInput.data.text, /before finish resize/, 'forced snapshot does not keep pre-resize rows')
   }

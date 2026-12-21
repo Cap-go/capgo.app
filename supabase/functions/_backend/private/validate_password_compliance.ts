@@ -18,6 +18,7 @@ import { buildRateLimitInfo } from '../utils/rateLimitInfo.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
+  checkOrg2faBlocksAccess,
   checkRbacPermissionNoPasswordPolicy,
   getPasswordPolicyHash,
   upsertUserPasswordCompliance,
@@ -33,6 +34,8 @@ interface ValidatePasswordCompliance {
 
 interface OrgReadAccessResult {
   allowed: boolean
+  /** The user is a member, but the org enforces 2FA and the user has not enabled it. */
+  requires2fa?: boolean
   error?: string
 }
 
@@ -126,7 +129,24 @@ export async function checkOrgReadAccess(
     return { allowed: false, error: message }
   }
 
-  return { allowed: data === true }
+  if (data === true)
+    return { allowed: true }
+
+  // org.read also fails for members who lack 2FA in an org that enforces it.
+  // get_orgs_v7 only lists the caller's own orgs, so this tells nothing to
+  // non-members, and lets the console ask for 2FA instead of "not a member".
+  try {
+    const { blocked } = await checkOrg2faBlocksAccess.run(client, { orgId })
+    if (blocked === true)
+      return { allowed: false, requires2fa: true }
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    cloudlog({ requestId, context: 'validate_password_compliance - 2fa access lookup failed', error: message })
+    return { allowed: false, error: message }
+  }
+
+  return { allowed: false }
 }
 
 export const app = new Hono<MiddlewareKeyVariables>()
@@ -203,6 +223,10 @@ app.post('/', async (c) => {
       : { allowed: false, error: 'Invalid JWT' }
     if (orgAccess.error) {
       return quickError(500, 'org_membership_lookup_failed', 'Failed to verify organization membership', { error: orgAccess.error })
+    }
+
+    if (!orgAccess.allowed && orgAccess.requires2fa) {
+      return quickError(403, '2fa_required', 'Enable two-factor authentication on your account before updating your password for this organization')
     }
 
     if (!orgAccess.allowed) {

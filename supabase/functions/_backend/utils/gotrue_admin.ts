@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { Bindings } from './cloudflare.ts'
 import { cloudlogErr } from './logging.ts'
-import { getEnv, trimTrailingSlashes } from './utils.ts'
+import { getEnv } from './utils.ts'
 
 // GoTrue admin API over plain fetch, replacing supabase-js `auth.admin.*`.
 // Same requests, headers, result shapes and error fields as supabase-js, so
@@ -76,20 +76,15 @@ function weakPasswordReasons(value: unknown): string[] | undefined {
 }
 
 // `path` is relative to the GoTrue root, e.g. `admin/users` or `.well-known/jwks.json`.
-// Every deployed environment must reach our GoTrue through the GOTRUE binding;
-// without it the call fails instead of asking hosted Supabase Auth. Only the
-// local stack (ENV_NAME `*-local`, `supabase start`) serves GoTrue at
-// `${SUPABASE_URL}/auth/v1`.
+// Every environment reaches our GoTrue through the GOTRUE binding, the local stack
+// included (scripts/local-gotrue-worker.ts); without it the call fails.
 export function gotrueFetch(c: Context, path: string, init?: RequestInit): Promise<Response> {
   const goTrue = (c.env as Partial<Bindings> | undefined)?.GOTRUE
   if (goTrue)
     return goTrue.fetch(`https://gotrue/${path}`, init)
   const envName = getEnv(c, 'ENV_NAME')
-  if (!envName.endsWith('-local')) {
-    cloudlogErr({ requestId: c.get?.('requestId'), message: 'GOTRUE binding missing', envName, path })
-    return Promise.reject(new Error(`GOTRUE binding missing on ${envName || 'an environment without ENV_NAME'}`))
-  }
-  return fetch(`${trimTrailingSlashes(getEnv(c, 'SUPABASE_URL'))}/auth/v1/${path}`, init)
+  cloudlogErr({ requestId: c.get?.('requestId'), message: 'GOTRUE binding missing', envName, path })
+  return Promise.reject(new Error(`GOTRUE binding missing on ${envName || 'an environment without ENV_NAME'}`))
 }
 
 // Shared by the admin helper (service key) and gotrue_auth.ts (anon key).

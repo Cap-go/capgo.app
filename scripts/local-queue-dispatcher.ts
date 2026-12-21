@@ -3,8 +3,8 @@
 // public.http_dispatch_outbox and the QueueDispatcher Durable Object in the
 // local API worker sends them, like prod. Nothing else drains the outbox.
 //
-// Every tick this points db_url at the host Supabase URL (the outbox URLs are
-// built from it, and `supabase db reset` re-seeds the Docker-only kong URL),
+// Every tick this points db_url at the host stack URL (the outbox URLs are
+// built from it, and the seed writes a Docker-only URL),
 // then fires the API worker's minute cron, which (re)starts the dispatcher's
 // own 1 s alarm.
 //

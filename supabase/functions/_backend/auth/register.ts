@@ -4,7 +4,7 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { normalizeOpenAIClickReference } from '../../shared/openai-click-reference.ts'
-import { checkRegistrationEmail, deleteUserProfile, getCaptchaSecret, isAuthRateLimitError, isCaptchaFailedError, isLeakedPasswordError, isWeakPasswordError, provisionUserProfile } from '../utils/accountProvisioning.ts'
+import { checkRegistrationEmail, deleteUserProfile, getCaptchaSecret, isAuthRateLimitError, isCaptchaFailedError, isLeakedPasswordError, isWeakPasswordError, LEAKED_PASSWORD_MESSAGE, provisionUserProfile } from '../utils/accountProvisioning.ts'
 import { trackDatafastSignup } from '../utils/datafast.ts'
 import { isDirectOfferMetadata, persistDirectOffer } from '../utils/direct_offer.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
@@ -51,7 +51,6 @@ const registerSchema = z.object({
 
 const ACCOUNT_DELETED_MESSAGE = 'Account is in error, please contact support at support@capgo.app'
 const EMAIL_EXISTS_MESSAGE = 'User already registered'
-const LEAKED_PASSWORD_MESSAGE = 'This password appeared in a data breach. Choose a different one.'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 

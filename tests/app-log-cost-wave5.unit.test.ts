@@ -769,13 +769,12 @@ describe('single-device 5-minute sliding unsampled debug lease', () => {
     expect(cachePut).not.toHaveBeenCalled()
   })
 
-  it('isolates prod, preprod, and alpha debug lease cache keys while sharing keys across API and plugin workers of one environment', async () => {
+  it('isolates prod and preprod debug lease cache keys while sharing keys across API and plugin workers of one environment', async () => {
     expect(resolveAppLogDebugCacheEnv(undefined)).toBe('default')
     expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_api-prod' })).toBe('prod')
     expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_plugin-eu-prod' })).toBe('prod')
     expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_api-preprod' })).toBe('preprod')
     expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_plugin-eu-preprod' })).toBe('preprod')
-    expect(resolveAppLogDebugCacheEnv({ ENV_NAME: 'capgo_plugin-alpha' })).toBe('alpha')
     expect(appLogDebugCacheUrl({ ENV_NAME: 'capgo_api-prod' })).toBe(appLogDebugCacheUrl({ ENV_NAME: 'capgo_plugin-eu-prod' }))
     expect(appLogDebugCacheUrl({ ENV_NAME: 'capgo_plugin-eu-prod' })).not.toBe(appLogDebugCacheUrl({ ENV_NAME: 'capgo_plugin-eu-preprod' }))
 

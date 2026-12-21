@@ -145,7 +145,7 @@ describe('release scope matching', () => {
       'log -1 --format=%s head': 'feat(cli): support another Capacitor version',
       'log -1 --format=%b head': '',
     })
-    expect(resolvePendingReleaseScope('notifications', 'head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('notifications', 'head', run)).toEqual({
       base: 'notifications-9.1.0',
       shouldRelease: true,
       releaseAs: 'patch',
@@ -181,7 +181,7 @@ describe('release scope matching', () => {
     expect(() => parse(workflow)).not.toThrow()
     expect(workflow).toContain('npm install -g npm@^11.15.0')
     expect(workflow).toContain('npm stage publish --tag latest --provenance --access public --ignore-scripts')
-    expect(workflow).toContain('npm stage publish --tag next --provenance --access public --ignore-scripts')
+    expect(workflow).not.toContain('--tag next')
     expect(workflow).toContain('NODE_AUTH_TOKEN: $' + '{{ secrets.NPM_TOKEN }}')
     expect(workflow).toContain('GH_TOKEN: $' + '{{ secrets.NPM_STAGE_DISPATCH_TOKEN }}')
     expect(workflow).toContain('repos/Cap-go/automations/dispatches')
@@ -200,7 +200,7 @@ describe('release scope matching', () => {
       'log -1 --format=%b auto-sync-head': '',
     })
 
-    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', run)).toEqual({
       base: 'capgo-12.0.0',
       shouldRelease: false,
       releaseAs: 'patch',
@@ -219,7 +219,7 @@ describe('release scope matching', () => {
       'log -1 --format=%b auto-sync-head': '',
     })
 
-    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'auto-sync-head', run)).toEqual({
       base: 'capgo-12.0.0',
       shouldRelease: true,
       releaseAs: 'minor',
@@ -236,7 +236,7 @@ describe('release scope matching', () => {
       'log -1 --format=%b capgo-change': '',
     })
 
-    expect(resolvePendingReleaseScope('capgo', 'head-cli-only', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'head-cli-only', run)).toEqual({
       base: 'capgo-12.0.0',
       shouldRelease: true,
       releaseAs: 'minor',
@@ -250,7 +250,7 @@ describe('release scope matching', () => {
       'rev-list --reverse cli-8.50.2..head': '',
     }, calls)
 
-    expect(resolvePendingReleaseScope('cli', 'head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('cli', 'head', run)).toEqual({
       base: 'cli-8.50.2',
       shouldRelease: false,
       releaseAs: 'patch',
@@ -267,34 +267,12 @@ describe('release scope matching', () => {
     ])
   })
 
-  it.concurrent('uses the latest alpha component tag as the development baseline', () => {
-    const calls: string[][] = []
-    const run = gitStub({
-      'describe --tags --match notifications-*-alpha.* --abbrev=0 head': 'notifications-0.2.0-alpha.3',
-      'rev-list --reverse notifications-0.2.0-alpha.3..head': '',
-    }, calls)
-
-    expect(resolvePendingReleaseScope('notifications', 'head', true, run)).toEqual({
-      base: 'notifications-0.2.0-alpha.3',
-      shouldRelease: false,
-      releaseAs: 'patch',
-    })
-    expect(calls).toContainEqual([
-      'describe',
-      '--tags',
-      '--match',
-      'notifications-*-alpha.*',
-      '--abbrev=0',
-      'head',
-    ])
-  })
-
   it.concurrent('rethrows unexpected git describe failures', () => {
     const run = () => {
       throw new Error('fatal: unable to access network')
     }
 
-    expect(() => resolvePendingReleaseScope('capgo', 'head', false, run)).toThrow(
+    expect(() => resolvePendingReleaseScope('capgo', 'head', run)).toThrow(
       'fatal: unable to access network',
     )
   })
@@ -320,7 +298,7 @@ describe('release scope matching', () => {
       throw new Error(`Unexpected git call: ${key}`)
     }
 
-    expect(resolvePendingReleaseScope('capgo', 'divergent-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'divergent-head', run)).toEqual({
       base: null,
       shouldRelease: true,
       releaseAs: 'patch',
@@ -349,7 +327,7 @@ describe('release scope matching', () => {
       throw new Error(`Unexpected git call: ${key}`)
     }
 
-    expect(resolvePendingReleaseScope('capgo', 'first-head', false, run)).toEqual({
+    expect(resolvePendingReleaseScope('capgo', 'first-head', run)).toEqual({
       base: null,
       shouldRelease: true,
       releaseAs: 'patch',

@@ -2,8 +2,6 @@ export const MANIFEST_SIZE_RECEIPT_HEADER = 'X-Capgo-Manifest-Size-Receipt'
 export const MANIFEST_RECEIPT_CLOCK_SKEW_MS = 5000
 
 export function getManifestReceiptBucket(envName?: string): string {
-  if (envName?.endsWith('-alpha'))
-    return 'capgo-alpha'
   if (envName?.endsWith('-local'))
     return 'capgo-local'
   return 'capgo'

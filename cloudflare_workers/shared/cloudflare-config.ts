@@ -44,7 +44,7 @@ const DATASETS = {
 type Dataset = keyof typeof DATASETS
 
 /** Analytics Engine bindings; `suffix` selects the datasets of a non-production environment. */
-export function datasets<K extends Dataset>(names: readonly K[], suffix: '' | '_preprod' | '_alpha' = '') {
+export function datasets<K extends Dataset>(names: readonly K[], suffix: '' | '_preprod' = '') {
   return Object.fromEntries(
     names.map(name => [name, bindings.analyticsEngineDataset({ name: `${DATASETS[name]}${suffix}` })]),
   ) as Record<K, ReturnType<typeof bindings.analyticsEngineDataset>>
@@ -78,12 +78,6 @@ const PLUGIN_STORES = {
     notificationQueue: 'f14b6c6872c14415abee26a09112ab80',
     state: 'fc66f786a80e49b2a401527785e3b01b',
     pointers: 'capgo-plugin-state-pointers-preprod',
-  },
-  alpha: {
-    channelSelf: '16a85350d8a246ff857a645c8f51d6ae',
-    notificationQueue: 'd4442a6f6da448dda2fdcce3b7db8d5a',
-    state: 'ab48229b68cb4203818933c612d1477b',
-    pointers: 'capgo-plugin-state-pointers-alpha',
   },
   local: {
     channelSelf: 'local-channel-self-store',

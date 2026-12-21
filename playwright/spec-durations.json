@@ -19,6 +19,7 @@
   "dependency-diff-same-version-checksum.spec.ts": 3,
   "devices-empty-state.spec.ts": 20,
   "email-verification.spec.ts": 3,
+  "invitation.spec.ts": 2,
   "observe-tabs.spec.ts": 20,
   "onboarding-builder-setup.spec.ts": 5,
   "onboarding-checklist-view.spec.ts": 23,

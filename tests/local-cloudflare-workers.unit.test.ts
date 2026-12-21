@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
-import { prepareLocalWorkerConfig } from '../scripts/local-cloudflare-workers.ts'
+import { LOCAL_GOTRUE_WORKER } from '../scripts/lib/local-gotrue.ts'
+import { localGoTrueVars, prepareLocalWorkerConfig } from '../scripts/local-cloudflare-workers.ts'
 import router from '../scripts/local-cloudflare-router.ts'
 import { LOCAL_URL_HEADER, LOCAL_WORKER_HEADER } from '../scripts/local-cloudflare-proxy-headers.ts'
 
@@ -25,6 +26,15 @@ describe('single-owner local Workers launcher', () => {
       main: join(ROOT, 'cloudflare_workers', kind, 'index.ts'),
       compatibility_date: '2026-09-30',
     })
+  })
+
+  it.each(['api', 'files'] as const)('binds GOTRUE in the local %s Worker to the local GoTrue Worker', async (kind) => {
+    expect((await readWorkerConfig(kind, 'local')).services).toContainEqual(expect.objectContaining({ binding: 'GOTRUE', service: LOCAL_GOTRUE_WORKER }))
+  })
+
+  it('points the local GoTrue Worker at the local stack\'s gateway', () => {
+    expect(localGoTrueVars({ SUPABASE_URL: 'http://127.0.0.1:54329//', SUPABASE_SERVICE_ROLE_KEY: 'service' })).toBe('GOTRUE_LOCAL_URL=http://127.0.0.1:54329/auth/v1\n')
+    expect(() => localGoTrueVars({})).toThrow('no SUPABASE_URL')
   })
 
   it.each(['api', 'plugin', 'files'])('preserves %s requests and removes private proxy headers', async (kind) => {
@@ -68,7 +78,7 @@ describe('single-owner local Workers launcher', () => {
       mkdirSync(persist)
       mkdirSync(bin)
       const runtimeEnv = join(folder, 'runtime.env')
-      writeFileSync(runtimeEnv, 'SUPABASE_DB_URL=postgres://synthetic.invalid/test\nLOCAL_READ_REPLICA_SUPABASE_DB_URL=postgres://replica.invalid/test\nSYNTHETIC_SECRET=never-print-this\nPLUGIN_STATE_KV=on\n', { mode: 0o600 })
+      writeFileSync(runtimeEnv, 'SUPABASE_URL=http://127.0.0.1:54329/\nSUPABASE_SERVICE_ROLE_KEY=synthetic-service-key\nSUPABASE_DB_URL=postgres://synthetic.invalid/test\nLOCAL_READ_REPLICA_SUPABASE_DB_URL=postgres://replica.invalid/test\nSYNTHETIC_SECRET=never-print-this\nPLUGIN_STATE_KV=on\n', { mode: 0o600 })
       const stub = join(folder, 'inspect.ts')
       writeFileSync(stub, `
         import {readFileSync,statSync} from 'node:fs'
@@ -80,7 +90,7 @@ describe('single-owner local Workers launcher', () => {
           const config=JSON.parse(readFileSync(path,'utf8'))
           const secretPath=join(dirname(path),'.dev.vars')
           const secrets=parse(readFileSync(secretPath,'utf8'))
-          return {name:config.name,primary:secrets.SUPABASE_DB_URL==='postgres://synthetic.invalid/test',replica:secrets.LOCAL_READ_REPLICA_SUPABASE_DB_URL==='postgres://replica.invalid/test',kv:secrets.PLUGIN_STATE_KV,apiOnly:secrets.UPDATES_CACHE_LOCAL_PURGE_URL!==undefined,mode:statSync(secretPath).mode&0o777,secretInVars:JSON.stringify(config).includes('never-print-this')}
+          return {name:config.name,primary:secrets.SUPABASE_DB_URL==='postgres://synthetic.invalid/test',replica:secrets.LOCAL_READ_REPLICA_SUPABASE_DB_URL==='postgres://replica.invalid/test',kv:secrets.PLUGIN_STATE_KV,apiOnly:secrets.UPDATES_CACHE_LOCAL_PURGE_URL!==undefined,mode:statSync(secretPath).mode&0o777,secretInVars:JSON.stringify(config).includes('never-print-this'),gotrueUrl:secrets.GOTRUE_LOCAL_URL,serviceKey:secrets.SUPABASE_SERVICE_ROLE_KEY!==undefined,synthetic:secrets.SYNTHETIC_SECRET!==undefined}
         })
         console.log(JSON.stringify({configCount:configs.length,workers}))
         process.exit(42)
@@ -95,8 +105,10 @@ describe('single-owner local Workers launcher', () => {
       expect(result.status).not.toBe(0)
       expect(result.stderr).toContain('Local Workers runtime exited with code 42')
       const output = JSON.parse(result.stdout.trim())
-      expect(output.configCount).toBe(4)
-      expect(output.workers).toEqual(['api', 'plugin', 'files'].map(kind => ({ name: `capgo_${kind}-local`, primary: true, replica: true, kv: 'on', apiOnly: kind === 'api', mode: 0o600, secretInVars: false })))
+      expect(output.configCount).toBe(5)
+      expect(output.workers.slice(0, 3)).toEqual(['api', 'plugin', 'files'].map(kind => ({ name: `capgo_${kind}-local`, primary: true, replica: true, kv: 'on', apiOnly: kind === 'api', mode: 0o600, secretInVars: false, serviceKey: true, synthetic: true })))
+      // The local GoTrue Worker gets only where GoTrue is: no database URL, no key.
+      expect(output.workers[3]).toEqual({ name: LOCAL_GOTRUE_WORKER, primary: false, replica: false, apiOnly: false, mode: 0o600, secretInVars: false, gotrueUrl: 'http://127.0.0.1:54329/auth/v1', serviceKey: false, synthetic: false })
       expect(result.stdout + result.stderr).not.toContain('never-print-this')
       expect(readdirSync(persist)).toEqual([])
     }

@@ -77,8 +77,6 @@ function getConfiguredConnectSources(dev: boolean, servingPolicyUrl?: string): s
 const PREVIEW_CONNECT_SOURCES = [
   'https://*.preview.capgo.app',
   'https://*.preview.preprod.capgo.app',
-  'https://*.preview.dev.capgo.app',
-  'https://*.preview.development.capgo.app',
 ]
 
 export function buildConsoleContentSecurityPolicy(options: ConsoleCspOptions = {}): string {

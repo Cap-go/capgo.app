@@ -416,20 +416,31 @@ export function createLocalStackHttp(url: string, key: string, options: LocalSta
 }
 
 /**
+ * A `GOTRUE` binding for backend code run in-process under Node (`app.request`): what the
+ * local GoTrue Worker does for the local Workers, it sends `https://gotrue/<path>` to the
+ * local stack's GoTrue. `key`, when given, replaces the caller's credentials.
+ */
+export function localGotrueBinding(base: string, key?: string) {
+  return {
+    fetch: (url: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers)
+      if (key) {
+        headers.set('apikey', key)
+        headers.set('Authorization', `Bearer ${key}`)
+      }
+      return fetch(url.replace(/^https:\/\/gotrue\//, `${base}/auth/v1/`), { ...init, headers })
+    },
+  }
+}
+
+/**
  * `gotrueAdmin()` from the backend with this client's URL and key. Under Node,
  * the backend's getEnv reads process.env, not the context, so the request goes
  * through the context's GOTRUE binding and the binding sets the key, as
  * supabase-js does with the client's key.
  */
 function localGotrueAdmin(base: string, key: string): GotrueAdmin {
-  const GOTRUE = {
-    fetch: (url: string, init: RequestInit = {}) => {
-      const headers = new Headers(init.headers)
-      headers.set('apikey', key)
-      headers.set('Authorization', `Bearer ${key}`)
-      return fetch(url.replace(/^https:\/\/gotrue\//, `${base}/auth/v1/`), { ...init, headers })
-    },
-  }
+  const GOTRUE = localGotrueBinding(base, key)
   return gotrueAdmin({ env: { GOTRUE } } as unknown as Context)
 }
 

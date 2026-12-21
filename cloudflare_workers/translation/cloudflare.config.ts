@@ -2,7 +2,7 @@ import type { WorkerConfig } from 'cf/config'
 import { bindings, triggers } from 'cf/config'
 import { COMPATIBILITY_DATE, defineModes, route } from '../shared/cloudflare-config.ts'
 
-function translation(environment: 'prod' | 'preprod' | 'alpha' | 'local') {
+function translation(environment: 'prod' | 'preprod' | 'local') {
   const queue = `capgo-api-${environment}-translation-messages`
   return {
     name: `capgo_translation_console-${environment}`,
@@ -26,7 +26,6 @@ function translation(environment: 'prod' | 'preprod' | 'alpha' | 'local') {
 
 const prod = translation('prod')
 const preprod = translation('preprod')
-const alpha = translation('alpha')
 
 export const modes = {
   prod: {
@@ -45,15 +44,6 @@ export const modes = {
       ...route('capgo.app', 'api.preprod.capgo.app/translation*'),
       ...route('usecapgo.com', 'api.preprod.usecapgo.com/translation*'),
       ...preprod.triggers,
-    ],
-  },
-  alpha: {
-    ...alpha,
-    observability: { enabled: true, issues: { enabled: true } },
-    triggers: [
-      ...route('capgo.app', 'api.dev.capgo.app/translation*'),
-      ...route('usecapgo.com', 'api.dev.usecapgo.com/translation*'),
-      ...alpha.triggers,
     ],
   },
   local: translation('local'),

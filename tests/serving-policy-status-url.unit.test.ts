@@ -6,7 +6,6 @@ describe('serving policy status environment', () => {
   it.each([
     ['prod', 'https://plugin.eu.capgo.app/serving_policy/'],
     ['preprod', 'https://plugin.preprod.capgo.app/serving_policy/'],
-    ['development', 'https://plugin.dev.capgo.app/serving_policy/'],
     ['local', 'http://localhost:8788/serving_policy/'],
   ] as const)('uses the configured %s gateway', (environment, expected) => {
     expect(servingPolicyStatusBaseUrl(configs.plugin_region_targets[environment])).toBe(expected)
