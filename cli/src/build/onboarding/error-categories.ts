@@ -110,13 +110,16 @@ export function mapAndroidOnboardingError(error: unknown): AndroidOnboardingErro
 
 // Closed lists: only these exact tokens can leave the machine, never the
 // surrounding error text (which holds paths, project ids and account emails).
-// A code glued to a path separator or a word character is part of a user path
-// or a longer identifier, not a code, so it is rejected.
-const ERROR_CODE_PATTERN = /(?<![\w/\\.-])(?:EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EMFILE|ENOTEMPTY|EROFS|EXDEV|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|INVALID_ARGUMENT|ABORTED|DEADLINE_EXCEEDED|UNAVAILABLE|INTERNAL)(?![\w/\\.-])/
+// A code only counts where an error puts one: alone, at the start of the
+// message (`EPERM: operation not permitted`), or as its own `: CODE:` segment
+// (`…: UNAUTHENTICATED: Request had invalid credentials`). A token that merely
+// appears inside a user-supplied path does not match.
+const ERROR_CODE_PATTERN = /(?:^|: )(EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EMFILE|ENOTEMPTY|EROFS|EXDEV|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|RESOURCE_EXHAUSTED|FAILED_PRECONDITION|INVALID_ARGUMENT|ABORTED|DEADLINE_EXCEEDED|UNAVAILABLE|INTERNAL)(?=:|$)/
 // Only the formats our own API clients produce, anchored at the start of the
-// message (`Google API 401 at …`, `Google token exchange failed (400): …`), so
-// a number inside a user-supplied path is never read as a status.
-const HTTP_STATUS_PATTERN = /^(?:Google|Play) API ([45]\d{2}) at |^[\w ]+ failed \(([45]\d{2})[ )]/
+// message (`Google API 401 at …`, `Google token exchange failed (400): …`,
+// `Apple API error (403): …`, `Apple API error: HTTP 403 …`), so a number
+// inside a user-supplied path is never read as a status.
+const HTTP_STATUS_PATTERN = /^(?:Google|Play) API ([45]\d{2}) at |^[\w ]+ (?:failed|error) \(([45]\d{2})[ )]|^Apple API error: HTTP ([45]\d{2}) /
 
 /**
  * Telemetry-safe description of an onboarding failure, as event tags. Every
@@ -131,14 +134,14 @@ export function describeOnboardingError(error: unknown, retryStep?: string | nul
   const tags: Record<string, string> = {}
   if (retryStep)
     tags.retry_step = retryStep
-  const code = `${getCode(error) ?? ''} ${message}`.match(ERROR_CODE_PATTERN)?.[0]
+  const code = (getCode(error)?.match(ERROR_CODE_PATTERN) ?? message.match(ERROR_CODE_PATTERN))?.[1]
   if (code)
     tags.error_code = code
   const status = getStatus(error)
   const statusFromMessage = message.match(HTTP_STATUS_PATTERN)
   const httpStatus = status !== undefined && status >= 400 && status <= 599
     ? String(status)
-    : statusFromMessage?.[1] ?? statusFromMessage?.[2]
+    : statusFromMessage?.slice(1).find(Boolean)
   if (httpStatus)
     tags.error_status = httpStatus
   // A known status is more reliable than the message keywords categorizeCliError falls back to.

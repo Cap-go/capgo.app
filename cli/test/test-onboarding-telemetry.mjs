@@ -486,6 +486,11 @@ finally {
   assert.deepEqual(describeOnboardingError('File not found: /tmp/Google API 401 at /release.jks'), { error_kind: 'unknown' })
   assert.deepEqual(describeOnboardingError('File not found: /home/u/EPERM/key.p8'), { error_kind: 'unknown' })
   assert.deepEqual(describeOnboardingError('File not found: C:\\keys\\NOT_FOUND\\key.p8'), { error_kind: 'unknown' })
+  assert.deepEqual(describeOnboardingError('File not found: /tmp/ EPERM /key.p8'), { error_kind: 'unknown' })
+  assert.deepEqual(describeOnboardingError('Failed to save progress: EBUSY: resource busy or locked'), { error_kind: 'unknown', error_code: 'EBUSY' })
+  assert.deepEqual(describeOnboardingError({ code: 'ENOSPC', message: 'disk full' }), { error_kind: 'unknown', error_code: 'ENOSPC' })
+  assert.deepEqual(describeOnboardingError('Apple API error (403): Forbidden — Access denied (FORBIDDEN_ERROR)'), { error_kind: 'forbidden', error_status: '403' })
+  assert.deepEqual(describeOnboardingError('Apple API error: HTTP 401 Unauthorized'), { error_kind: 'unauthorized', error_status: '401' })
   assert.deepEqual(describeOnboardingError('Play API 403 at https://x: PERMISSION_DENIED: nope'), { error_kind: 'forbidden', error_code: 'PERMISSION_DENIED', error_status: '403' })
   assert.deepEqual(describeOnboardingError('Capgo builder config fetch failed (503 from https://x): down'), { error_kind: 'server_error', error_status: '503' })
   for (const tags of [gcp, eperm]) {
