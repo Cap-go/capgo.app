@@ -677,6 +677,52 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id)
   })
 
+  it('still emits dunning recovery when cache purges fail during inline background execution', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_purge_fail',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    mocks.purgePlanCacheForOrg.mockRejectedValueOnce(new Error('hyperdrive connection failed'))
+    mocks.purgeOnPremCacheForOrg.mockRejectedValueOnce(new Error('hyperdrive connection failed'))
+
+    const env = { ...environment(), CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true' }
+    expect((await deliver(account, chargeEvent('charge.succeeded'), { env })).status).toBe(200)
+    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledTimes(1)
+    expect(mocks.fetch).toHaveBeenCalled()
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.every(event => event.type === 'org:charge_succeeded')).toBe(true)
+    expect(sentEvents.map(event => event.email)).toContain('former-email@example.com')
+    expect(payment.dunning_emails).toEqual([])
+    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Org cache purge failed after charge.succeeded',
+      orgId: org.id,
+    }))
+  })
+
+  it('still propagates Bento failures from dunning recovery when cache purges fail inline', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_purge_fail_bento',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    mocks.purgePlanCacheForOrg.mockRejectedValueOnce(new Error('hyperdrive connection failed'))
+    mocks.fetch.mockResolvedValueOnce(Response.json({ results: 0, failed: 1 }))
+
+    const env = { ...environment(), CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true' }
+    expect((await deliver(account, chargeEvent('charge.succeeded'), { env })).status).toBe(503)
+    expect(mocks.fetch).toHaveBeenCalled()
+    expect(payment.dunning_emails).toEqual(['former-email@example.com'])
+  })
+
   it('exits dunning on invoice.paid when a past-due invoice is settled without a card charge', async () => {
     const payment = {
       status: 'failed',

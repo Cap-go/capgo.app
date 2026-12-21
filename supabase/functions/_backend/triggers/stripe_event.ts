@@ -19,7 +19,7 @@ import { handleAutoTopUpInvoicePaid, handleAutoTopUpPaymentIntent } from '../uti
 import { getFallbackCreditProductId } from '../utils/credits.ts'
 import { BRES, quickError, simpleError } from '../utils/hono.ts'
 import { middlewareStripeWebhook } from '../utils/hono_middleware_stripe.ts'
-import { cloudlog, cloudlogErr } from '../utils/logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { getOpenAIFirstPaymentAt, trackOpenAIFirstPayment } from '../utils/openai_ads_first_payment.ts'
 import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications.ts'
 import { purgeOrgPluginCaches } from '../utils/org_plugin_cache_purge.ts'
@@ -2785,7 +2785,14 @@ async function handleChargeSucceededStripeEvent(
     purgePlanCacheForOrg(c, org.id),
     purgeOnPremCacheForOrg(c, org.id),
     purgeOrgPluginCaches(c, org.id),
-  ]))
+  ]).catch((error) => {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'Org cache purge failed after charge.succeeded',
+      orgId: org.id,
+      error: serializeError(error),
+    })
+  }))
   // Canonical dunning exit. Do not also emit this from subscription.updated:
   // Stripe sends both, and a plan change is not proof of payment recovery.
   await emitDunningRecovery(c, org, stripeData.data.customer_id, invoiceCustomerEmail)
