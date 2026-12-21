@@ -51,7 +51,7 @@ export async function saveAndroidProgress(
   const content = JSON.stringify(progress, null, 2)
   await runInPathOrder(filePath, async () => {
     await ensureSecureDirectory(dir, 0o700)
-    await writeFileAtomic(filePath, content, { mode: 0o600 })
+    await writeFileAtomic(filePath, content, { mode: 0o600, retryRename: true })
   })
 }
 

@@ -5,6 +5,13 @@ import { dirname, join } from 'node:path'
 interface WriteOptions {
   mode?: number
   encoding?: BufferEncoding
+  /**
+   * Retry the final rename briefly when Windows reports the target as busy.
+   * Opt-in: a retried write can land after a delete or a newer write made by
+   * another process in the meantime, so only enable it for files where that is
+   * acceptable (resumable progress, not credentials).
+   */
+  retryRename?: boolean
 }
 
 /**
@@ -114,7 +121,10 @@ async function writeFileAtomicNow(filePath: string, content: string, options: Wr
   const tempPath = join(dirname(filePath), `.capgo-tmp-${randomUUID()}`)
   try {
     await writeFile(tempPath, content, { encoding: options.encoding ?? 'utf-8', mode })
-    await renameWithRetry(tempPath, filePath)
+    if (options.retryRename)
+      await renameWithRetry(tempPath, filePath)
+    else
+      await rename(tempPath, filePath)
   }
   catch (error) {
     await rm(tempPath, { force: true })
