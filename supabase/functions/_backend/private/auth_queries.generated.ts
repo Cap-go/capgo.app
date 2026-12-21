@@ -158,28 +158,6 @@ export declare namespace checkInvitedUserAdopted {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "adopted"; decode(value: string): boolean }] } }
 }
 
-export const clearUserCreatedViaInvite = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.users\nSET created_via_invite = false\nWHERE public.users.id = :userId::uuid\n  AND public.users.created_via_invite IS TRUE\n",
-  params: ["userId"],
-  cardinality: "none",
-  text: "UPDATE public.users\nSET created_via_invite = false\nWHERE public.users.id = $1::uuid\n  AND public.users.created_via_invite IS TRUE",
-  order: ["userId"],
-  marks: [[84,86]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
-  source: "supabase/functions/_backend/private/auth_queries/invitations/clear_user_created_via_invite.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<clearUserCreatedViaInvite.Params, clearUserCreatedViaInvite.Row, "none", "postgres", clearUserCreatedViaInvite.QueryError> & QueryColumns<clearUserCreatedViaInvite.Row> & {
-  readonly source: string;
-  readonly "~standard": clearUserCreatedViaInvite.StandardQuery;
-};
-export declare namespace clearUserCreatedViaInvite {
-  type Params = { userId: string };
-  type Row = never;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
-}
-
 export const checkOrg2faBlocksAccess = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.get_orgs_v7() AS o\n  WHERE o.gid = :orgId\n    AND o.is_invite IS NOT TRUE\n    AND o.enforcing_2fa IS TRUE\n    AND o.\"2fa_has_access\" IS FALSE\n) AS blocked\n",
   params: ["orgId"],
@@ -2284,10 +2262,10 @@ export declare namespace lockOrgUserMembership {
 }
 
 export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE\n",
+  sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\n  AND cancelled_at IS NULL\nFOR UPDATE\n",
   params: ["magicInviteString","userId"],
   cardinality: "many",
-  text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
+  text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\n  AND cancelled_at IS NULL\nFOR UPDATE",
   order: ["magicInviteString","userId"],
   marks: [[69,71],[92,94]],
   inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},

@@ -87,8 +87,14 @@ function buildPgClient(options: {
       callCount += 1
       return { rows: [{ accept_tmp_user_invitation: status }] }
     }
+    if (query.includes('lock_rbac_orgs'))
+      return { rows: [{ lock_rbac_orgs: null }], rowCount: 1 }
     if (query.includes('AS adopted'))
       return { rows: [{ adopted: options.adoptedElsewhere ?? false }] }
+    if (query.includes('FROM public.users') && query.includes('FOR UPDATE') && !query.includes('tmp_users'))
+      return { rows: [{ id: FUTURE_USER_ID }], rowCount: 1 }
+    if (query.includes('DELETE FROM'))
+      return { rows: [], rowCount: 1 }
     if (query.includes('FROM public.tmp_users'))
       return { rows: query.includes('FOR UPDATE') && options.invitationConsumed ? [] : [invitation] }
     if (query.includes('FROM public.orgs'))

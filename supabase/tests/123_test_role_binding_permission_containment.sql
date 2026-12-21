@@ -195,7 +195,7 @@ SELECT
 -- 3) Clients cannot call the helper directly.
 SELECT
     ok(
-        NOT has_function_privilege('authenticated', 'public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid)', 'EXECUTE'),
+        NOT has_function_privilege('authenticated', 'public.assert_request_principal_holds_role_permissions(uuid, uuid, uuid, uuid, bigint)', 'EXECUTE'),
         'authenticated cannot execute the containment helper'
     );
 
@@ -549,20 +549,36 @@ SELECT
         'the shortened org_billing_admin binding stores the new expiry'
     );
 
--- Pointing a binding at another bundle is rechecked like a role or scope change.
+-- Pointing a bundle binding at another bundle is rechecked like a role or scope change.
+INSERT INTO public.app_versions (id, app_id, name, owner_org, storage_provider, deleted)
+SELECT 12399001, ctx.public_app_id, 'containment-bundle-a', ctx.org_id, 'r2', false
+FROM containment_ctx AS ctx
+UNION ALL
+SELECT 12399002, ctx.public_app_id, 'containment-bundle-b', ctx.org_id, 'r2', false
+FROM containment_ctx AS ctx;
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, granted_by, reason, is_direct)
+SELECT public.rbac_principal_user(), ctx.member_id, roles.id, public.rbac_scope_bundle(), ctx.org_id, ctx.app_uuid, 12399001, ctx.super_admin_id, 'containment test', true
+FROM containment_ctx AS ctx
+JOIN public.roles ON roles.name = public.rbac_role_bundle_reader() AND roles.scope_type = public.rbac_scope_bundle();
+
 SELECT tests.authenticate_as('test_user');
 
 SELECT
     throws_ok(
         $$UPDATE public.role_bindings
-          SET bundle_id = 1
+          SET bundle_id = 12399002
           WHERE principal_type = public.rbac_principal_user()
             AND principal_id = (SELECT member_id FROM containment_ctx)
             AND org_id = (SELECT org_id FROM containment_ctx)
-            AND scope_type = public.rbac_scope_org()$$,
+            AND scope_type = public.rbac_scope_bundle()
+            AND bundle_id = 12399001$$,
         '42501',
         'Cannot assign a role whose permissions exceed your own',
-        'org_admin cannot change bundle_id on an org_billing_admin binding'
+        'org_admin cannot retarget a bundle binding to another bundle'
     );
 
 SELECT tests.authenticate_as('test_admin');

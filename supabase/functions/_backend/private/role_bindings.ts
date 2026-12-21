@@ -153,12 +153,20 @@ function getLegacyChannelRowId(channelId: string | number): number | null {
   return Number.isSafeInteger(parsedChannelId) && parsedChannelId > 0 ? parsedChannelId : null
 }
 
-function validateScope(scopeType: RoleBindingBody['scope_type'], appId?: string | null, channelId?: RoleBindingBody['channel_id']): ValidationResult<null> {
+function validateScope(
+  scopeType: RoleBindingBody['scope_type'],
+  appId?: string | null,
+  channelId?: RoleBindingBody['channel_id'],
+  bundleId?: number | null,
+): ValidationResult<null> {
   if (scopeType === 'app' && !appId) {
     return { ok: false, status: 400, error: 'app_id required for app scope' }
   }
   if (scopeType === 'channel' && (!appId || !isSupportedChannelId(channelId))) {
     return { ok: false, status: 400, error: 'app_id and channel_id required for channel scope' }
+  }
+  if (scopeType === 'bundle' && (!appId || bundleId == null)) {
+    return { ok: false, status: 400, error: 'app_id and bundle_id required for bundle scope' }
   }
   return { ok: true, data: null }
 }
@@ -179,11 +187,13 @@ async function validateScopedAppOwnership(
     return { ok: true, data: { channelRbacId: null, publicAppId: null, legacyChannelId: null } }
   }
 
+  const normalizedAppUuid = appId?.toLowerCase() ?? null
+
   if (scopeType === 'bundle') {
-    if (!appId || bundleId == null) {
+    if (!normalizedAppUuid || bundleId == null) {
       return { ok: false, status: 400, error: 'app_id and bundle_id required for bundle scope' }
     }
-    const [appRow] = await appByUuidInOrg(appId, orgId).run(pgSession)
+    const [appRow] = await appByUuidInOrg(normalizedAppUuid, orgId).run(pgSession)
     if (!appRow) {
       return { ok: false, status: 404, error: 'App not found in this org' }
     }
@@ -201,7 +211,7 @@ async function validateScopedAppOwnership(
     }
   }
 
-  const [appRow] = await appByUuidInOrg(appId!, orgId).run(pgSession)
+  const [appRow] = await appByUuidInOrg(normalizedAppUuid!, orgId).run(pgSession)
   const app = appRow ? { id: appRow.id, publicAppId: appRow.app_id } : null
 
   if (!app) {
@@ -467,6 +477,7 @@ export interface CreateBindingParams {
   org_id: string
   app_id?: string | null
   channel_id?: string | number | null
+  bundle_id?: number | null
   reason?: string
 }
 
@@ -562,6 +573,7 @@ export async function createRoleBindingForPrincipal(
     org_id,
     app_id,
     channel_id,
+    bundle_id,
     reason,
   } = params
 
@@ -603,13 +615,13 @@ export async function createRoleBindingForPrincipal(
   }
 
   // 4. Scope field validation (app_id / channel_id required when scope demands it)
-  const scopeValidation = validateScope(scope_type, app_id, channel_id)
+  const scopeValidation = validateScope(scope_type, app_id, channel_id, bundle_id)
   if (!scopeValidation.ok) {
     return { ok: false, status: scopeValidation.status, error: scopeValidation.error }
   }
 
   // 5. App/channel ownership check; also normalises channel_id -> rbac_id
-  const scopedAppValidation = await validateScopedAppOwnership(pgSession, scope_type, org_id, app_id, channel_id)
+  const scopedAppValidation = await validateScopedAppOwnership(pgSession, scope_type, org_id, app_id, channel_id, bundle_id)
   if (!scopedAppValidation.ok) {
     return { ok: false, status: scopedAppValidation.status, error: scopedAppValidation.error }
   }

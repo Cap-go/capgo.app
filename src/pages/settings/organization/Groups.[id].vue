@@ -839,12 +839,14 @@ async function syncAppBindings(
       throw error
     // Grants that already succeeded must be in the cache, or the next Save would
     // insert them again. The operator's pending selections stay as they are.
+    const generation = loadGeneration
+    const stillCurrent = () => group.value?.id === target.id && groupId.value === target.id && generation === loadGeneration
     let reloadAfterFailure = true
     await reconcileRoleBindings(target, true).catch((reconcileError) => {
       reloadAfterFailure = false
       console.error('Error refreshing role bindings:', reconcileError)
     })
-    if (!reloadAfterFailure && group.value?.id === target.id)
+    if (!reloadAfterFailure && stillCurrent())
       bindingsStale.value = true
     if (
       group.value?.id === target.id

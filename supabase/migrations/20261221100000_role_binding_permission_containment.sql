@@ -1000,7 +1000,7 @@ BEGIN
     ELSE
       -- Acceptance checks that the recorded sponsor holds every permission of the
       -- invited role, so the invitation is refused up front when it does not.
-      IF v_principal_type <> public.rbac_principal_apikey()
+      IF v_principal_type = public.rbac_principal_user()
         AND NOT public.user_holds_org_role_permissions(invite_user_to_org_rbac.org_id, v_granted_by, role_id) THEN
         PERFORM public.pg_log(
           'deny: RBAC_INVITE_SPONSOR_PERMISSION_NOT_HELD',
@@ -1229,10 +1229,6 @@ BEGIN
     RAISE EXCEPTION 'MEMBERSHIP_NOT_FINALIZED';
   END IF;
 
-  UPDATE public.users
-  SET created_via_invite = false
-  WHERE public.users.id = invite_user_id;
-
   RETURN 'OK';
 END;
 $$;
@@ -1390,10 +1386,6 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'MEMBERSHIP_NOT_FINALIZED';
     END IF;
-
-    UPDATE public.users
-    SET created_via_invite = false
-    WHERE public.users.id = p_user_id;
 
     DELETE FROM public.tmp_users
     WHERE tmp_users.id = v_invite.id;

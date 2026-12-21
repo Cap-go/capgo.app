@@ -11,6 +11,7 @@ import { cloudlog } from '../utils/logging.ts'
 import { captureOrganizationInvitationPosthogEvent, sanitizeOrganizationInvitationFailureReason } from '../utils/organization_invitation_posthog.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { getRequestCountry } from '../utils/request_country.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { findUserByEmail, userById } from '../utils/shared_queries/lookups.ts'
@@ -19,7 +20,6 @@ import { getEnv } from '../utils/utils.ts'
 import {
   acceptTmpUserInvitation,
   checkInvitedUserAdopted,
-  clearUserCreatedViaInvite,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
   deleteUserById,
@@ -92,6 +92,18 @@ function isMissingCreatedViaInviteColumnError(err: unknown): boolean {
 type UserRow = insertInvitedUser.Row
 type InvitationRow = findTmpUserByMagicString.Row
 
+async function lockRbacOrgsForInvitation(pg: PgClient, orgIds: string[]) {
+  const sortedOrgIds = [...new Set(orgIds.filter(Boolean))].sort((left, right) => left.localeCompare(right))
+  for (let index = 0; index < sortedOrgIds.length; index += 2) {
+    const firstOrgId = sortedOrgIds[index]!
+    const secondOrgId = sortedOrgIds[index + 1]
+    if (secondOrgId)
+      await lockRbacOrgsPair.run(pg, { firstOrgId, secondOrgId })
+    else
+      await lockRbacOrg.run(pg, { orgId: firstOrgId })
+  }
+}
+
 async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, invitation: InvitationRow) {
   // Best-effort rollback so users can retry the invite flow if something fails mid-way.
   // This request only owns the account while the invitation is still pending. The row is
@@ -101,17 +113,14 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
   let owned = false
   try {
     owned = await withPgTransaction(pg, async (tx) => {
+      await lockRbacOrgsForInvitation(tx, [invitation.org_id])
+      await lockInvitedUserForRollback.run(tx, { userId })
       const pending = await lockPendingInvitationForUser.run(tx, {
         magicInviteString: invitation.invite_magic_string,
         userId,
       })
       if (pending.length === 0)
         return false
-      // Invitations are per organization, so another organization can adopt the
-      // same account while this one is still pending. Locking the user row waits
-      // for such an acceptance, and any membership or binding left means the
-      // account is no longer only this request's to remove.
-      await lockInvitedUserForRollback.run(tx, { userId })
       // A separate statement after the lock is held, so its snapshot includes an
       // acceptance that committed while this transaction waited for the lock.
       const { adopted } = await checkInvitedUserAdopted.run(tx, { userId })
@@ -248,10 +257,8 @@ async function ensureOrgMembership(
     return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation', { error: message })
   }
 
-  if (status === 'OK') {
-    await clearUserCreatedViaInvite.run(pg, { userId })
+  if (status === 'OK')
     return
-  }
 
   if (status === 'NO_INVITE') {
     return quickError(404, 'failed_to_accept_invitation', 'Invitation not found', { error: 'Invitation not found' })
