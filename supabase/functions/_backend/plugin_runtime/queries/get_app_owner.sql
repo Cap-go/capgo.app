@@ -27,7 +27,7 @@ SELECT
   (
     COALESCE((to_jsonb(orgs) ->> 'has_usage_credits')::boolean, false)
     OR orgs.customer_id IS NULL
-    OR (
+    OR COALESCE((
       si.customer_id IS NOT NULL
       AND (
         (si.trial_at::date > CURRENT_DATE)
@@ -35,7 +35,7 @@ SELECT
       )
       AND (NOT :checkMau::boolean OR si.mau_exceeded = false)
       AND (NOT :checkStorage::boolean OR si.storage_exceeded = false)
-    )
+    ), false)
   ) AS plan_valid,
   NULL::text AS plan_trial_at
 FROM public.apps

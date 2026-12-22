@@ -1,3 +1,6 @@
+-- plugin_state_sync.ts discards any manifest where files.length !== expected,
+-- so partially pruned versions are never stored with entries in KV. For every
+-- complete manifest, cardinality(file_ids) * 128 + 4096 is a strict lower bound.
 WITH vf_meta AS MATERIALIZED (
   SELECT
     pg_catalog.cardinality(vf.file_ids) AS expected,

@@ -3,6 +3,7 @@ import { readConsoleQueryCatalog } from '../supabase/functions/_backend/private/
 import { compileConsoleQuery } from '../supabase/functions/_backend/private/console_query_sql.ts'
 import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
 import { readAppOnboardingSignals } from '../supabase/functions/_backend/utils/billing_queries.generated.ts'
+import { getAppOwnerWithTrial } from '../supabase/functions/_backend/plugin_runtime/queries.generated.ts'
 import { getPostgresClient } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())
@@ -47,6 +48,40 @@ describe('review regression DB checks', () => {
       expect(rows).toHaveLength(1)
       expect(new Date(rows[0].first_bundle_at as unknown as string).toISOString()).toBe(expected)
       expect(new Date(rows[0].last_bundle_at as unknown as string).toISOString()).toBe(expected)
+    }
+    finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+  })
+
+  it('returns boolean false (not null) for plan_valid when stripe_info fields are NULL and trial expired', async () => {
+    const client = await (await getPostgresClient()).connect()
+    try {
+      await client.query('BEGIN')
+      const customerId = 'cus_null_stripe_test'
+      const appId = 'com.test.null.stripe'
+      const orgId = '00000000-0000-4000-8000-000000009988'
+      const userId = (await client.query<{ id: string }>('SELECT id FROM public.users LIMIT 1')).rows[0].id
+      await client.query(`
+        INSERT INTO public.stripe_info (customer_id, status, product_id, trial_at, mau_exceeded, storage_exceeded)
+        VALUES ($1, NULL, 'prod_LQIregjtNduh4q', now() - interval '2 days', NULL, NULL)
+      `, [customerId])
+      await client.query(`
+        INSERT INTO public.orgs (id, created_by, name, management_email, customer_id, has_usage_credits)
+        VALUES ($1::uuid, $2::uuid, 'Null Stripe Org', 'null-stripe@example.com', $3, false)
+      `, [orgId, userId, customerId])
+      await client.query(`
+        INSERT INTO public.apps (app_id, owner_org, user_id, name, icon_url)
+        VALUES ($1, $2::uuid, $3::uuid, 'Null Stripe App', '')
+      `, [appId, orgId, userId])
+
+      const row = await getAppOwnerWithTrial.run(getPgExecutor(client), {
+        appId,
+        checkMau: true,
+        checkStorage: true,
+      })
+      expect(row?.plan_valid).toBe(false)
     }
     finally {
       await client.query('ROLLBACK')

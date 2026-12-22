@@ -38,21 +38,41 @@ LEFT JOIN LATERAL (
 ) d ON true
 LEFT JOIN LATERAL (
   SELECT
-    (
-      SELECT created_at FROM public.app_versions
-      WHERE app_id = batch.app_id AND deleted = false
-        AND created_at IS NOT NULL
-        AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
-      ORDER BY created_at ASC
-      LIMIT 1
+    LEAST(
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted = false
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at ASC
+        LIMIT 1
+      ),
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted IS NULL
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at ASC
+        LIMIT 1
+      )
     ) AS first_bundle_at,
-    (
-      SELECT created_at FROM public.app_versions
-      WHERE app_id = batch.app_id AND deleted = false
-        AND created_at IS NOT NULL
-        AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
-      ORDER BY created_at DESC
-      LIMIT 1
+    GREATEST(
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted = false
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at DESC
+        LIMIT 1
+      ),
+      (
+        SELECT created_at FROM public.app_versions
+        WHERE app_id = batch.app_id AND deleted IS NULL
+          AND created_at IS NOT NULL
+          AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
+        ORDER BY created_at DESC
+        LIMIT 1
+      )
     ) AS last_bundle_at
 ) v ON true
 LEFT JOIN LATERAL (

@@ -68,6 +68,7 @@ const CONSOLE_CATALOG_CACHE_TTL_SECONDS = 60
 const CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS = 200
 const CONSOLE_CATALOG_REFRESH_COOLDOWN_MS = 10_000
 const CATALOG_SCHEMA_MISMATCH_CODES = new Set(['42703', '42P01', 'PGRST200', 'PGRST201', 'PGRST202'])
+const DRIVER_SCHEMA_MISMATCH_CODES = new Set(['42703', '42P01', '42883'])
 
 function catalogFingerprint(): string {
   const input = `${CONSOLE_CATALOG_TABLE_NAMES.join(',')}|${CONSOLE_CATALOG_RPC_NAMES.join(',')}`
@@ -107,7 +108,10 @@ function catalogCacheHelper(c: Context): { helper: CacheHelper, request: Request
 }
 
 function isCatalogSchemaMismatchError(error: unknown): boolean {
-  return error instanceof ConsoleQueryError && CATALOG_SCHEMA_MISMATCH_CODES.has(error.code)
+  if (error instanceof ConsoleQueryError && CATALOG_SCHEMA_MISMATCH_CODES.has(error.code))
+    return true
+  const sqlError = readSqlError(error)
+  return sqlError !== null && DRIVER_SCHEMA_MISMATCH_CODES.has(sqlError.code)
 }
 
 function canRefreshCachedCatalog(): boolean {
@@ -278,27 +282,34 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
       }
     }
     let loadedRow: CatalogQueryRow | null = null
-    const result = await withPgTransaction(pool, async (client) => {
-      if (cachedCatalog && !forceRefreshCatalog) {
-        const compiled = compileConsoleQuery(cachedCatalog, request)
+    let result: ConsoleQueryResult
+    try {
+      result = await withPgTransaction(pool, async (client) => {
+        if (cachedCatalog && !forceRefreshCatalog) {
+          const compiled = compileConsoleQuery(cachedCatalog, request)
+          await client.query(setupSql)
+          return executeCompiled(client, compiled)
+        }
+        loadedRow = await readConsoleQueryCatalogRow(client)
+        lastCatalogRefreshAt = Date.now()
+        const catalog = catalogFromPayload(loadedRow)
+        cachedCatalog = catalog
+        const compiled = compileConsoleQuery(catalog, request)
         await client.query(setupSql)
         return executeCompiled(client, compiled)
+      })
+    }
+    finally {
+      // Persist refreshed catalog metadata even when the triggering request fails
+      // compilation against a removed column, so other isolates stop reading stale cache.
+      if (cacheTarget && loadedRow && isCatalogQueryRow(loadedRow)) {
+        await backgroundTask(
+          c,
+          cacheTarget.helper.putJson(cacheTarget.request, loadedRow, CONSOLE_CATALOG_CACHE_TTL_SECONDS, {
+            timeoutMs: CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS,
+          }),
+        )
       }
-      loadedRow = await readConsoleQueryCatalogRow(client)
-      lastCatalogRefreshAt = Date.now()
-      const catalog = catalogFromPayload(loadedRow)
-      cachedCatalog = catalog
-      const compiled = compileConsoleQuery(catalog, request)
-      await client.query(setupSql)
-      return executeCompiled(client, compiled)
-    })
-    if (cacheTarget && loadedRow && isCatalogQueryRow(loadedRow)) {
-      await backgroundTask(
-        c,
-        cacheTarget.helper.putJson(cacheTarget.request, loadedRow, CONSOLE_CATALOG_CACHE_TTL_SECONDS, {
-          timeoutMs: CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS,
-        }),
-      )
     }
     return result
   }

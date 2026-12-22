@@ -325,4 +325,63 @@ describe('console catalog caching and caller isolation', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('refreshes a stale cached catalog when Postgres raises driver 42703 for a removed column', async () => {
+    const store = new Map<string, Response>()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => {
+          store.set(req.url, res.clone())
+        },
+      }),
+    })
+    const ctx = {
+      get: () => undefined,
+      req: { url: 'https://api.capgo.app/private/console/query', header: () => undefined },
+    } as unknown as Context
+    const removedColRequest: ConsoleQueryRequest = {
+      kind: 'table', name: 'orgs', args: [], operations: [{ method: 'select', args: ['id, removed_col'] }],
+    }
+    const nowSpy = vi.spyOn(Date, 'now')
+    try {
+      nowSpy.mockReturnValue(1000)
+      mocks.catalog.mockResolvedValueOnce({
+        rows: [{
+          columns: [
+            { table_name: 'orgs', column_name: 'id', udt: 'uuid' },
+            { table_name: 'orgs', column_name: 'removed_col', udt: 'text' },
+          ],
+          foreign_keys: [],
+          functions: [],
+        }],
+      })
+      await runConsoleQuery(ctx, request, session)
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+
+      nowSpy.mockReturnValue(15_000)
+      const pgErr = Object.assign(new Error('column orgs.removed_col does not exist'), {
+        name: 'DatabaseError',
+        code: '42703',
+        severity: 'ERROR',
+      })
+      mocks.execute.mockRejectedValueOnce(pgErr)
+      mocks.catalog.mockResolvedValueOnce({
+        rows: [{
+          columns: [{ table_name: 'orgs', column_name: 'id', udt: 'uuid' }],
+          foreign_keys: [],
+          functions: [],
+        }],
+      })
+      const result = await runConsoleQuery(ctx, removedColRequest, session)
+      expect(result.error?.code).toBe('42703')
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+      const [key] = [...store.keys()]
+      expect(await store.get(key)?.text()).not.toContain('removed_col')
+    }
+    finally {
+      nowSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })
