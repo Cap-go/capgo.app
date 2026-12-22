@@ -2102,6 +2102,33 @@ export declare namespace listChannelDeviceOverridesForCounts {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "device_id"; decode(value: string): string }, { readonly name: "channel_id"; decode(value: string): bigint }, { readonly name: "channels"; decode(value: string): { name: string } }] } }
 }
 
+export const listCompatibilityEventOrgs = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, org_id\nFROM public.compatibility_events\nWHERE id = ANY(:eventIds::bigint[])\n",
+  params: ["eventIds"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT id, org_id\nFROM public.compatibility_events\nWHERE id = ANY($1::bigint[])",
+  order: ["eventIds"],
+  marks: [[66,68]],
+  inputs: {"eventIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false}},
+  columns: [["id","int8"],["org_id","text"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "org_id": v[1] }),
+  key: ["id"],
+  outer: {},
+  source: "supabase/functions/_backend/utils/queries/billing_gate/list_compatibility_event_orgs.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listCompatibilityEventOrgs.Params, listCompatibilityEventOrgs.Row, "many", "postgres", listCompatibilityEventOrgs.QueryError> & QueryColumns<listCompatibilityEventOrgs.Row> & {
+  readonly source: string;
+  readonly "~standard": listCompatibilityEventOrgs.StandardQuery;
+};
+export declare namespace listCompatibilityEventOrgs {
+  type Params = { eventIds: (number | bigint | string)[] };
+  type Row = { id: bigint; org_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "org_id"; decode(value: string): string }] } }
+}
+
 export const listDeletedAppsAtDate = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :createdBefore::timestamptz AS created_before\n)\nSELECT d.app_id\nFROM public.deleted_apps d\nCROSS JOIN input\nWHERE (\n  d.created_at < input.created_before\n  OR d.created_at = d.deleted_at\n)\n  AND d.deleted_at >= input.created_before\nORDER BY d.app_id\nLIMIT :rowLimit OFFSET :rowOffset\n",
   params: ["createdBefore","rowLimit","rowOffset"],

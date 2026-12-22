@@ -8,9 +8,10 @@ import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hon
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
-import { requireOrgsBillingActive } from '../../utils/org_billing_gate.ts'
+import { requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import { isStripeConfigured } from '../../utils/utils.ts'
 import {
   insertApikey,
   listAppsByUuids,
@@ -184,9 +185,25 @@ app.post('/', middlewareAuth(), async (c) => {
   validateApiKeyGlobalPermissionsForBindings(globalPermissions, resolvedBindings, c.get('requestId'))
 
   const allOrgIds = [...new Set(resolvedBindings.map(binding => binding.org_id))]
-  // Paywall (no-op without Stripe). The gate only answers 402 to callers who can read the org,
-  // so it reveals nothing before the binding permission check below.
-  await requireOrgsBillingActive(c, allOrgIds, auth.userId)
+  // Paywall (no-op without Stripe). Check app-scoped targets too so app-only admins
+  // (app.manage_apikeys without org.manage_apikeys) cannot issue keys in unpaid orgs,
+  // while unauthorized callers still see no billing oracle before forbidden_binding.
+  if (isStripeConfigured(c)) {
+    const appUuids = [...new Set(resolvedBindings
+      .filter(binding => binding.scope_type !== 'org' && !!binding.app_id && UUID_REGEX.test(binding.app_id))
+      .map(binding => binding.app_id as string))]
+    if (appUuids.length > 0) {
+      const apps = await withServicePg(c, pg => listAppsByUuids.run(pg, { appUuids }))
+      const appIdByUuidAndOrg = new Map(apps.map(app => [`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id]))
+      const targetAppIds = [...new Set(resolvedBindings
+        .filter(binding => binding.scope_type !== 'org' && !!binding.app_id && UUID_REGEX.test(binding.app_id))
+        .map(binding => appIdByUuidAndOrg.get(`${(binding.app_id as string).toLowerCase()}|${binding.org_id.toLowerCase()}`))
+        .filter((appId): appId is string => !!appId))]
+      for (const appId of targetAppIds)
+        await requireOrgBillingActive(c, { appId })
+    }
+    await requireOrgsBillingActive(c, allOrgIds, auth.userId)
+  }
 
   let apikeyData: ApiKeyRow | null = null
 

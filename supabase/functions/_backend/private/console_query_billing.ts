@@ -1,19 +1,17 @@
 import type { Context } from 'hono'
-import type { JWTClaims, MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
+import type { JWTClaims } from '../utils/hono.ts'
+import type { OrgBillingRow, OrgBillingTarget } from '../utils/org_billing_gate.ts'
 import type { ConsoleQueryRequest, ConsoleQueryResult } from './console_query_sql.ts'
 import { parseFilterValue, splitTop } from './console_query_sql.ts'
 import {
-  billingTargetFromVersionId,
-  checkOrgBillingActive,
   evaluateOrgBillingAccess,
   isOrgBillingRequiredError,
   listUserOrgBillingRows,
   orgBillingErrorDetails,
-  requireUserHasActiveBillingOrg,
   throwOrgBillingRequired,
   withServicePg,
 } from '../utils/org_billing_gate.ts'
+import { listCompatibilityEventOrgs } from '../utils/queries.generated.ts'
 import { where } from '../utils/reylo_clauses.ts'
 import { groupsRef, roleBindingsRef } from '../utils/shared_queries/identity.generated.ts'
 import { buildRequestsRef } from '../utils/shared_queries/ops.generated.ts'
@@ -53,7 +51,7 @@ const GATED_TABLES: Record<string, { app?: string, org?: string, versionId?: str
   channel_devices: { app: 'app_id', org: 'owner_org', idColumns: ['id', 'channel_id'] },
   channel_permission_overrides: { idColumns: ['channel_id'] },
   channels: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
-  compatibility_events: { app: 'app_id', org: 'org_id' },
+  compatibility_events: { app: 'app_id', org: 'org_id', idColumns: ['id'] },
   deploy_history: { app: 'app_id', org: 'owner_org' },
   group_members: { idColumns: ['group_id'] },
   groups: { org: 'org_id', idColumns: ['id'] },
@@ -81,9 +79,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const BIGINT_RE = /^\d{1,18}$/
 
 /** Operational RPCs and the named arguments carrying their scope. */
-const GATED_RPCS: Record<string, { app?: string[], org?: string[] }> = {
-  acknowledge_compatibility_event: {},
-  acknowledge_compatibility_events: {},
+const GATED_RPCS: Record<string, { app?: string[], org?: string[], compatibilityEventIds?: string[] }> = {
+  acknowledge_compatibility_event: { compatibilityEventIds: ['event_id'] },
+  acknowledge_compatibility_events: { compatibilityEventIds: ['event_ids'] },
   check_org_members_2fa_enabled: { org: ['org_id'] },
   check_org_members_password_policy: { org: ['org_id'] },
   count_non_compliant_bundles: { org: ['org_id'] },
@@ -315,6 +313,7 @@ export interface ConsoleQueryBillingPlan {
   gated: boolean
   targets: OrgBillingTarget[]
   versionIds: string[]
+  compatibilityEventIds?: string[]
   idFilters?: RecordIdFilter[]
   writeIdFilters?: RecordIdFilter[]
   hasPositiveScopeConstraint?: boolean
@@ -572,15 +571,24 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     const scope = GATED_RPCS[request.name]
     if (!scope)
       return none
+    const rawOrgValues = rpcArgValues(request, scope.org)
     const rawTargets = [
       ...rpcArgValues(request, scope.app).map(appId => ({ appId })),
-      ...rpcArgValues(request, scope.org).map(orgId => ({ orgId })),
+      ...rawOrgValues.map(orgId => ({ orgId })),
     ]
     const deduped = dedupeTargetsWithOverflow(rawTargets)
+    const rawEventIds = [...new Set(rpcArgValues(request, scope.compatibilityEventIds))]
+    const compatibilityEventIds = rawEventIds.slice(0, MAX_TARGETS)
     const plan: ConsoleQueryBillingPlan = { gated: true, targets: deduped.targets, versionIds: [] }
-    if (deduped.targets.length > 0)
+    if (compatibilityEventIds.length > 0)
+      plan.compatibilityEventIds = compatibilityEventIds
+    if (
+      (deduped.targets.length > 0 && rawOrgValues.every(v => UUID_RE.test(v)))
+      || (compatibilityEventIds.length > 0 && rawEventIds.every(v => BIGINT_RE.test(v)))
+    ) {
       plan.hasPositiveScopeConstraint = true
-    if (deduped.overflow)
+    }
+    if (deduped.overflow || rawEventIds.length > MAX_TARGETS)
       plan.targetsOverflow = true
     return plan
   }
@@ -611,23 +619,25 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
       return none
     }
   }
-  const whereOrgValues = scope.org ? whereColumnValues(request, scope.org) : []
-  const whereTargets = [
-    ...(scope.app ? whereColumnValues(request, scope.app).map(appId => ({ appId })) : []),
-    ...whereOrgValues.map(orgId => ({ orgId })),
-  ]
+  const hasInsertOrUpsert = request.operations.some(operation => operation.method === 'insert' || operation.method === 'upsert')
+  const whereOrgValues = !hasInsertOrUpsert && scope.org ? whereColumnValues(request, scope.org) : []
+  const whereTargets = hasInsertOrUpsert
+    ? []
+    : [
+        ...(scope.app ? whereColumnValues(request, scope.app).map(appId => ({ appId })) : []),
+        ...whereOrgValues.map(orgId => ({ orgId })),
+      ]
   const writeTargets = [
     ...(scope.app ? writeColumnValues(request, scope.app).map(appId => ({ appId })) : []),
     ...(scope.org ? writeColumnValues(request, scope.org).map(orgId => ({ orgId })) : []),
   ]
   const deduped = dedupeTargetsWithOverflow([...whereTargets, ...writeTargets])
-  const whereVersionIds = scope.versionId ? [...new Set(whereColumnValues(request, scope.versionId))] : []
+  const whereVersionIds = !hasInsertOrUpsert && scope.versionId ? [...new Set(whereColumnValues(request, scope.versionId))] : []
   const writeVersionIds = scope.versionId ? [...new Set(writeColumnValues(request, scope.versionId))] : []
   const uniqueVersionIds = [...new Set([...whereVersionIds, ...writeVersionIds])]
   const versionIds = uniqueVersionIds.slice(0, MAX_TARGETS)
   let targetsOverflow = deduped.overflow || uniqueVersionIds.length > MAX_TARGETS
 
-  const hasInsertOrUpsert = request.operations.some(operation => operation.method === 'insert' || operation.method === 'upsert')
   const idFilters: RecordIdFilter[] = []
   const writeIdFilters: RecordIdFilter[] = []
   for (const column of scope.idColumns ?? []) {
@@ -688,95 +698,114 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
   return plan
 }
 
-async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: RecordIdFilter[]): Promise<{ targets: OrgBillingTarget[], overflow: boolean, allMatched: boolean }> {
-  return withServicePg(c, async (pg) => {
-    const resolved: OrgBillingTarget[] = []
-    let allMatched = idFilters.length > 0
-    for (const { column, values } of idFilters) {
-      const bigints = values.filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
-      const uuids = values.filter(v => UUID_RE.test(v))
+type ServicePgClient = Parameters<Parameters<typeof withServicePg>[1]>[0]
 
-      if (((tableName === 'channels' && column === 'id') || (tableName === 'audit_logs' && column === 'record_id')) && bigints.length === values.length && bigints.length > 0) {
-        const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ appId: row.app_id })
-      }
-      else if ((tableName === 'app_versions' || tableName === 'app_versions_meta') && column === 'id' && bigints.length === values.length && bigints.length > 0) {
-        const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ appId: row.app_id })
-      }
-      else if (tableName === 'apps' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
-        const rows = await appsRef.extend(where`${appsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ appId: row.app_id })
-      }
-      else if (tableName === 'channel_devices' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
-        const rows = await channelDevicesRef.extend(where`${channelDevicesRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ appId: row.app_id })
-      }
-      else if ((tableName === 'channel_devices' || tableName === 'channel_permission_overrides') && column === 'channel_id' && bigints.length === values.length && bigints.length > 0) {
-        const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ appId: row.app_id })
-      }
-      else if (tableName === 'build_requests' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
-        const rows = await buildRequestsRef.extend(where`${buildRequestsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ appId: row.app_id })
-      }
-      else if (tableName === 'groups' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
-        const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ orgId: row.org_id })
-      }
-      else if (tableName === 'group_members' && column === 'group_id' && uuids.length === values.length && uuids.length > 0) {
-        const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.push({ orgId: row.org_id })
-      }
-      else if (tableName === 'role_bindings' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
-        const rows = await roleBindingsRef.extend(where`${roleBindingsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.filter(row => Boolean(row.org_id) && Boolean(row.id)).map(row => row.id!.toLowerCase()))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows) {
-          if (row.org_id)
-            resolved.push({ orgId: row.org_id })
-        }
-      }
-      else {
+function parseVersionIdBigInt(raw: string): bigint | null {
+  const trimmed = raw.trim()
+  if (!trimmed)
+    return null
+  if (/^\d{1,18}$/.test(trimmed)) {
+    const value = BigInt(trimmed)
+    return value > 0n ? value : null
+  }
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? BigInt(parsed) : null
+}
+
+async function resolveRecordIdOrgsWithPg(pg: ServicePgClient, tableName: string, idFilters: RecordIdFilter[]): Promise<{ orgIds: string[], allMatched: boolean }> {
+  const resolved = new Set<string>()
+  let allMatched = idFilters.length > 0
+  for (const { column, values } of idFilters) {
+    const bigints = values.filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
+    const uuids = values.filter(v => UUID_RE.test(v))
+
+    if (((tableName === 'channels' && column === 'id') || (tableName === 'audit_logs' && column === 'record_id')) && bigints.length === values.length && bigints.length > 0) {
+      const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
+      const matched = new Set(rows.map(row => String(row.id)))
+      if (bigints.some(id => !matched.has(id.toString())))
         allMatched = false
+      for (const row of rows)
+        resolved.add(row.owner_org.toLowerCase())
+    }
+    else if ((tableName === 'app_versions' || tableName === 'app_versions_meta') && column === 'id' && bigints.length === values.length && bigints.length > 0) {
+      const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${bigints})`).run(pg)
+      const matched = new Set(rows.map(row => String(row.id)))
+      if (bigints.some(id => !matched.has(id.toString())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.owner_org.toLowerCase())
+    }
+    else if (tableName === 'compatibility_events' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
+      const rows = await listCompatibilityEventOrgs.run(pg, { eventIds: bigints })
+      const matched = new Set(rows.map(row => String(row.id)))
+      if (bigints.some(id => !matched.has(id.toString())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.org_id.toLowerCase())
+    }
+    else if (tableName === 'apps' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
+      const rows = await appsRef.extend(where`${appsRef.$id} = ANY(${uuids})`).run(pg)
+      const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+      if (uuids.some(id => !matched.has(id.toLowerCase())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.owner_org.toLowerCase())
+    }
+    else if (tableName === 'channel_devices' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
+      const rows = await channelDevicesRef.extend(where`${channelDevicesRef.$id} = ANY(${bigints})`).run(pg)
+      const matched = new Set(rows.map(row => String(row.id)))
+      if (bigints.some(id => !matched.has(id.toString())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.owner_org.toLowerCase())
+    }
+    else if ((tableName === 'channel_devices' || tableName === 'channel_permission_overrides') && column === 'channel_id' && bigints.length === values.length && bigints.length > 0) {
+      const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
+      const matched = new Set(rows.map(row => String(row.id)))
+      if (bigints.some(id => !matched.has(id.toString())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.owner_org.toLowerCase())
+    }
+    else if (tableName === 'build_requests' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
+      const rows = await buildRequestsRef.extend(where`${buildRequestsRef.$id} = ANY(${uuids})`).run(pg)
+      const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+      if (uuids.some(id => !matched.has(id.toLowerCase())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.owner_org.toLowerCase())
+    }
+    else if (tableName === 'groups' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
+      const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
+      const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+      if (uuids.some(id => !matched.has(id.toLowerCase())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.org_id.toLowerCase())
+    }
+    else if (tableName === 'group_members' && column === 'group_id' && uuids.length === values.length && uuids.length > 0) {
+      const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
+      const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+      if (uuids.some(id => !matched.has(id.toLowerCase())))
+        allMatched = false
+      for (const row of rows)
+        resolved.add(row.org_id.toLowerCase())
+    }
+    else if (tableName === 'role_bindings' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
+      const rows = await roleBindingsRef.extend(where`${roleBindingsRef.$id} = ANY(${uuids})`).run(pg)
+      const matched = new Set(rows.filter(row => Boolean(row.org_id) && Boolean(row.id)).map(row => row.id!.toLowerCase()))
+      if (uuids.some(id => !matched.has(id.toLowerCase())))
+        allMatched = false
+      for (const row of rows) {
+        if (row.org_id)
+          resolved.add(row.org_id.toLowerCase())
       }
     }
-    const deduped = dedupeTargetsWithOverflow(resolved)
-    return { ...deduped, allMatched }
-  })
+    else {
+      allMatched = false
+    }
+  }
+  return { orgIds: [...resolved], allMatched }
 }
 
 export interface ConsoleQueryCaller {
@@ -797,9 +826,10 @@ export function consoleBillingRequiredResult(message: string, moreInfo: Record<s
 
 /**
  * The 402 result for a gated console query of an org without good standing, else `null`.
+ * Evaluates resolved target orgs strictly against the caller's own membership/binding org set
+ * so strangers' paid/unpaid orgs and apps never leak via a billing existence oracle.
  * Top-level filters in `console_query_sql.ts` are combined with AND, so `.neq()`, `.not()`, and `.or()`
- * alongside a verified positive scope constraint only narrow results. For mixed-org callers,
- * ID-only queries are resolved to owning orgs/apps, and unscoped or overflowed queries fail closed.
+ * alongside a verified positive scope constraint only narrow results.
  */
 export async function consoleQueryBillingDenial(c: Context, request: ConsoleQueryRequest, caller: ConsoleQueryCaller): Promise<ConsoleQueryResult | null> {
   if (!isStripeConfigured(c))
@@ -808,77 +838,102 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
   if (!plan.gated)
     return null
 
-  // The gate checks read access with the caller's identity before revealing billing state.
-  const ctx = c as Context<MiddlewareKeyVariables>
-  if (!ctx.get('auth'))
-    ctx.set('auth', { userId: caller.userId, authType: 'jwt', jwt: caller.jwt, apikey: null, claims: caller.claims })
-
   try {
-    const targets = [...plan.targets]
-    for (const versionId of plan.versionIds) {
-      const target = await billingTargetFromVersionId(c, versionId)
-      if (target)
-        targets.push(target)
-    }
-    let writeOverflow = false
-    let writeAllMatched = false
-    let writeTargetCount = 0
-    if (plan.writeIdFilters && plan.writeIdFilters.length > 0 && request.kind === 'table') {
-      const resolvedWrites = await resolveRecordIdTargets(c, request.name, plan.writeIdFilters)
-      if (resolvedWrites.overflow)
-        writeOverflow = true
-      writeAllMatched = resolvedWrites.allMatched
-      writeTargetCount = resolvedWrites.targets.length
-      targets.push(...resolvedWrites.targets)
-    }
-    const merged = dedupeTargetsWithOverflow(targets)
-    const overflow = Boolean(plan.targetsOverflow) || writeOverflow || merged.overflow
-    let verifiedActiveCount = 0
-    let hasSkippedUnauthorized = false
-    for (const target of merged.targets) {
-      const outcome = await checkOrgBillingActive(c, target)
-      if (outcome === 'active')
-        verifiedActiveCount++
-      else if (outcome === 'skipped_unauthorized')
-        hasSkippedUnauthorized = true
-    }
-
-    if (!overflow && !plan.hasCrossTenantNestedEmbed && !hasSkippedUnauthorized && verifiedActiveCount > 0 && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeTargetCount > 0)))
-      return null
-
-    if (plan.readOnlyGlobalCatalog && !plan.hasCrossTenantNestedEmbed) {
-      await requireUserHasActiveBillingOrg(c, caller.userId)
-      return null
-    }
-
     const userRows = await listUserOrgBillingRows(c, caller.userId)
     if (userRows.length === 0)
       return null
 
     const now = new Date()
-    const denied = userRows
-      .filter(row => !evaluateOrgBillingAccess(row, { now }).allowed)
-      .sort((a, b) => a.org_id.localeCompare(b.org_id))
+    const allowedOrgIds = new Set<string>()
+    const denied: OrgBillingRow[] = []
+    for (const row of userRows) {
+      if (evaluateOrgBillingAccess(row, { now }).allowed)
+        allowedOrgIds.add(row.org_id.toLowerCase())
+      else
+        denied.push(row)
+    }
     if (denied.length === 0)
       return null
 
-    const activeCount = userRows.length - denied.length
-    if (activeCount === 0)
+    denied.sort((a, b) => a.org_id.localeCompare(b.org_id))
+    if (allowedOrgIds.size === 0)
       await throwOrgBillingRequired(c, denied[0])
 
-    if (!overflow && !plan.hasCrossTenantNestedEmbed && !hasSkippedUnauthorized && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
-      const resolved = await resolveRecordIdTargets(c, request.name, plan.idFilters)
-      if (!resolved.overflow && resolved.targets.length > 0) {
-        let idVerifiedActiveCount = 0
-        let idCheckSkipped = false
-        for (const target of resolved.targets) {
-          const outcome = await checkOrgBillingActive(c, target)
-          if (outcome === 'active')
-            idVerifiedActiveCount++
-          else if (outcome === 'skipped_unauthorized')
-            idCheckSkipped = true
+    if (plan.readOnlyGlobalCatalog && !plan.hasCrossTenantNestedEmbed)
+      return null
+
+    const deniedById = new Map(denied.map(row => [row.org_id.toLowerCase(), row]))
+    const evaluateResolvedOrgs = async (orgIds: readonly string[]): Promise<number> => {
+      let verifiedCount = 0
+      for (const orgId of orgIds) {
+        const normalized = orgId.toLowerCase()
+        const deniedRow = deniedById.get(normalized)
+        if (deniedRow)
+          await throwOrgBillingRequired(c, deniedRow)
+        if (allowedOrgIds.has(normalized))
+          verifiedCount++
+      }
+      return verifiedCount
+    }
+
+    const directOrgIds: string[] = []
+    const appIdsToResolve: string[] = []
+    for (const target of plan.targets) {
+      if ('orgId' in target) {
+        if (UUID_RE.test(target.orgId))
+          directOrgIds.push(target.orgId.toLowerCase())
+      }
+      else {
+        appIdsToResolve.push(target.appId)
+      }
+    }
+    const versionBigInts = plan.versionIds.flatMap((raw) => {
+      const parsed = parseVersionIdBigInt(raw)
+      return parsed !== null ? [parsed] : []
+    })
+    const eventBigInts = (plan.compatibilityEventIds ?? []).filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
+    const hasWriteIdFilters = Boolean(plan.writeIdFilters && plan.writeIdFilters.length > 0 && request.kind === 'table')
+
+    const resolvedFromDb: string[] = []
+    let writeAllMatched = false
+    let writeOrgCount = 0
+    if (appIdsToResolve.length > 0 || versionBigInts.length > 0 || eventBigInts.length > 0 || hasWriteIdFilters) {
+      await withServicePg(c, async (pg) => {
+        if (appIdsToResolve.length > 0) {
+          const rows = await appsRef.extend(where`${appsRef.$app_id} = ANY(${appIdsToResolve})`).run(pg)
+          for (const row of rows)
+            resolvedFromDb.push(row.owner_org.toLowerCase())
         }
-        if (idVerifiedActiveCount > 0 && !idCheckSkipped)
+        if (versionBigInts.length > 0) {
+          const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${versionBigInts})`).run(pg)
+          for (const row of rows)
+            resolvedFromDb.push(row.owner_org.toLowerCase())
+        }
+        if (eventBigInts.length > 0) {
+          const rows = await listCompatibilityEventOrgs.run(pg, { eventIds: eventBigInts })
+          for (const row of rows)
+            resolvedFromDb.push(row.org_id.toLowerCase())
+        }
+        if (hasWriteIdFilters) {
+          const resolvedWrites = await resolveRecordIdOrgsWithPg(pg, request.name, plan.writeIdFilters!)
+          writeAllMatched = resolvedWrites.allMatched
+          writeOrgCount = resolvedWrites.orgIds.length
+          resolvedFromDb.push(...resolvedWrites.orgIds)
+        }
+      })
+    }
+
+    const uniqueOrgIds = [...new Set([...directOrgIds, ...resolvedFromDb])]
+    const verifiedActiveCount = await evaluateResolvedOrgs(uniqueOrgIds)
+    if (!plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && verifiedActiveCount > 0 && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeOrgCount > 0)))
+      return null
+
+    if (!plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
+      const resolved = await withServicePg(c, pg => resolveRecordIdOrgsWithPg(pg, request.name, plan.idFilters!))
+      const requiresAllMatched = request.name === 'audit_logs' || request.name === 'role_bindings'
+      if (resolved.orgIds.length > 0 && (!requiresAllMatched || resolved.allMatched)) {
+        const idVerifiedActiveCount = await evaluateResolvedOrgs(resolved.orgIds)
+        if (idVerifiedActiveCount > 0)
           return null
       }
     }

@@ -6,18 +6,19 @@ import { CONSOLE_RPCS, CONSOLE_TABLES } from '../supabase/functions/_backend/uti
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const PAID_ORG_ID = '00000000-0000-4000-8000-000000000002'
+const STRANGER_ORG_ID = '00000000-0000-4000-8000-000000000003'
 const USER_ID = '00000000-0000-4000-8000-000000000010'
 const APP_ID = 'com.example.app'
+const UNPAID_APP_ID = 'com.example.unpaid'
+const STRANGER_APP_ID = 'com.stranger.paid'
 
 const state = vi.hoisted(() => ({
   stripe: true,
-  denied: false,
-  requireOrg: vi.fn(),
-  requireUser: vi.fn(),
-  versionTarget: vi.fn(),
   userRows: [] as object[],
   throwOrg: vi.fn(),
   pgRows: new Map<string, object[]>(),
+  pgQueries: [] as string[],
 }))
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
@@ -26,15 +27,24 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal =>
 }))
 vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
   ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
-  checkOrgBillingActive: state.requireOrg,
-  requireUserHasActiveBillingOrg: state.requireUser,
-  billingTargetFromVersionId: state.versionTarget,
   listUserOrgBillingRows: vi.fn(async () => state.userRows),
   throwOrgBillingRequired: state.throwOrg,
-  withServicePg: vi.fn(async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(mockPgClient(async (sql: string) => {
+  withServicePg: vi.fn(async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(mockPgClient(async (sql: string, params?: readonly unknown[]) => {
+    state.pgQueries.push(sql)
     for (const [needle, rows] of state.pgRows.entries()) {
-      if (sql.includes(needle))
-        return { rows: rows as Record<string, unknown>[] }
+      if (!sql.includes(needle))
+        continue
+      const typed = rows as Record<string, unknown>[]
+      const firstParam = Array.isArray(params?.[0]) ? params[0] : null
+      if (!firstParam)
+        return { rows: typed }
+      if (/"?app_id"?\s*=\s*ANY\(/.test(sql))
+        return { rows: typed.filter(row => firstParam.includes(row.app_id)) }
+      if (/"?id"?\s*=\s*ANY\(/.test(sql)) {
+        const wanted = new Set(firstParam.map(v => String(v).toLowerCase()))
+        return { rows: typed.filter(row => wanted.has(String(row.id).toLowerCase())) }
+      }
+      return { rows: typed }
     }
     return { rows: [] }
   }))),
@@ -57,28 +67,30 @@ function context() {
 
 const caller = { userId: USER_ID, jwt: 'token', claims: { sub: USER_ID, role: 'authenticated' } }
 
-function paymentRequired() {
+function paidRow(orgId = PAID_ORG_ID) {
+  return { org_id: orgId, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null }
+}
+
+function unpaidRow(orgId = ORG_ID) {
+  return { org_id: orgId, stripe_status: 'canceled', has_usage_credits: false, trial_at: null }
+}
+
+function paymentRequiredFor(orgId: string) {
   return new HTTPException(402, {
     message: 'This organization\'s subscription is canceled. Choose a plan to keep using Capgo.',
-    cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID, billing_state: 'canceled', requires_card_for_trial: false } },
+    cause: { error: 'payment_required', moreInfo: { org_id: orgId, billing_state: 'canceled', requires_card_for_trial: false } },
   })
 }
 
-const PAID_ORG_ID = '00000000-0000-4000-8000-000000000002'
-
 beforeEach(() => {
   state.stripe = true
-  state.requireOrg.mockReset()
-  state.requireUser.mockReset()
-  state.versionTarget.mockReset()
   state.throwOrg.mockReset()
   state.userRows = []
   state.pgRows.clear()
-  state.requireOrg.mockResolvedValue('active')
-  state.requireUser.mockResolvedValue(undefined)
-  state.versionTarget.mockResolvedValue(null)
-  state.throwOrg.mockImplementation(async () => {
-    throw paymentRequired()
+  state.pgQueries = []
+  state.pgRows.set('FROM public.apps', [{ id: '00000000-0000-4000-8000-0000000000aa', app_id: APP_ID, owner_org: PAID_ORG_ID }])
+  state.throwOrg.mockImplementation(async (_c: unknown, row: { org_id: string }) => {
+    throw paymentRequiredFor(row.org_id)
   })
 })
 
@@ -122,15 +134,27 @@ describe('classifyConsoleQueryBilling', () => {
     }
   })
 
-  it('reads the scope from eq, in, match, filter and written rows', () => {
+  it('reads the scope from eq, in, match, filter and written rows, excluding WHERE filters on insert/upsert', () => {
     expect(classifyConsoleQueryBilling(table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]])).targets).toEqual([{ appId: APP_ID }])
     expect(classifyConsoleQueryBilling(table('channels', [['select', '*'], ['in', 'app_id', [APP_ID, 'com.example.other']]])).targets).toEqual([{ appId: APP_ID }, { appId: 'com.example.other' }])
     expect(classifyConsoleQueryBilling(table('app_versions', [['select', '*'], ['match', { owner_org: ORG_ID }]])).targets).toEqual([{ orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(table('channels', [['select', '*'], ['filter', 'app_id', 'in', `(${APP_ID})`]])).targets).toEqual([{ appId: APP_ID }])
     expect(classifyConsoleQueryBilling(table('apps', [['insert', [{ app_id: APP_ID, owner_org: ORG_ID }]]])).targets).toEqual([{ appId: APP_ID }, { orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(table('version_manifest', [['select', '*'], ['eq', 'app_version_id', 42]])).versionIds).toEqual(['42'])
-    // role_bindings.app_id holds the app uuid: only the org column scopes it.
     expect(classifyConsoleQueryBilling(table('role_bindings', [['select', '*'], ['eq', 'app_id', ORG_ID]])).targets).toEqual([])
+
+    const upsertPlan = classifyConsoleQueryBilling(table('channels', [
+      ['upsert', { rbac_id: '00000000-0000-4000-8000-000000000099', name: 'x' }, { onConflict: 'rbac_id' }],
+      ['eq', 'app_id', APP_ID],
+    ]))
+    expect(upsertPlan.targets).toEqual([])
+    expect(upsertPlan.hasPositiveScopeConstraint).toBeUndefined()
+
+    const insertManifestPlan = classifyConsoleQueryBilling(table('version_manifest', [
+      ['insert', { file_name: 'index.html' }],
+      ['eq', 'app_version_id', 42],
+    ]))
+    expect(insertManifestPlan.versionIds).toEqual([])
   })
 
   it('gates embeds of operational relations on open tables while keeping billing/org embeds open', () => {
@@ -154,7 +178,13 @@ describe('classifyConsoleQueryBilling', () => {
     expect(classifyConsoleQueryBilling(rpc('get_update_daily_counts', { p_app_ids: [APP_ID], p_start: '2026-01-01', p_end: '2026-01-31' })).targets).toEqual([{ appId: APP_ID }])
     expect(classifyConsoleQueryBilling(rpc('invite_user_to_org_rbac', { org_id: ORG_ID, email: 'teammate@example.com', role_name: 'org_member' })).targets).toEqual([{ orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(rpc('transfer_app', { p_app_id: APP_ID, p_new_org_id: ORG_ID })).targets).toEqual([{ appId: APP_ID }, { orgId: ORG_ID }])
-    expect(classifyConsoleQueryBilling(rpc('acknowledge_compatibility_event', { event_id: 1, note: '' }))).toEqual({ gated: true, targets: [], versionIds: [] })
+    expect(classifyConsoleQueryBilling(rpc('acknowledge_compatibility_event', { event_id: 1, note: '' }))).toEqual({
+      gated: true,
+      targets: [],
+      versionIds: [],
+      compatibilityEventIds: ['1'],
+      hasPositiveScopeConstraint: true,
+    })
   })
 
   it.each([
@@ -197,22 +227,21 @@ describe('classifyConsoleQueryBilling', () => {
 describe('consoleQueryBillingDenial', () => {
   it('is a no-op without Stripe', async () => {
     state.stripe = false
-    state.requireOrg.mockRejectedValue(paymentRequired())
+    state.userRows = [unpaidRow()]
     await expect(consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]]), caller)).resolves.toBeNull()
-    expect(state.requireOrg).not.toHaveBeenCalled()
+    expect(state.throwOrg).not.toHaveBeenCalled()
   })
 
   it('never checks billing for open queries', async () => {
+    state.userRows = [unpaidRow()]
     await expect(consoleQueryBillingDenial(context(), rpc('get_orgs_v7'), caller)).resolves.toBeNull()
     await expect(consoleQueryBillingDenial(context(), table('apps', [['delete'], ['eq', 'app_id', APP_ID]]), caller)).resolves.toBeNull()
-    expect(state.requireOrg).not.toHaveBeenCalled()
-    expect(state.requireUser).not.toHaveBeenCalled()
+    expect(state.throwOrg).not.toHaveBeenCalled()
   })
 
   it('returns a PostgREST-shaped 402 for an unpaid org', async () => {
-    state.requireOrg.mockRejectedValue(paymentRequired())
-    const ctx = context()
-    const result = await consoleQueryBillingDenial(ctx, table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]]), caller)
+    state.userRows = [unpaidRow()]
+    const result = await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]]), caller)
     expect(result).toEqual({
       data: null,
       error: {
@@ -223,63 +252,78 @@ describe('consoleQueryBillingDenial', () => {
       count: null,
       status: 402,
     })
-    expect(state.requireOrg).toHaveBeenCalledWith(ctx, { appId: APP_ID })
-    // The gate checks read access as the console user.
-    expect(ctx.get('auth' as never)).toMatchObject({ userId: USER_ID, authType: 'jwt' })
+    expect(state.pgQueries).toHaveLength(0)
   })
 
-  it('lets a paid org run its query', async () => {
+  it('lets a fully paid caller run gated queries without extra target lookups', async () => {
+    state.userRows = [paidRow()]
     await expect(consoleQueryBillingDenial(context(), rpc('get_app_stats_refresh_state', { p_app_id: APP_ID }), caller)).resolves.toBeNull()
-    expect(state.requireOrg).toHaveBeenCalledTimes(1)
+    expect(state.pgQueries).toHaveLength(0)
   })
 
   it('blocks unscoped operational queries when all caller orgs are unpaid', async () => {
-    state.userRows = [{ org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null }]
+    state.userRows = [unpaidRow()]
     const result = await consoleQueryBillingDenial(context(), table('group_members', [['select', '*']]), caller)
     expect(result?.status).toBe(402)
     expect(state.throwOrg).toHaveBeenCalledTimes(1)
   })
 
-  it('allows narrowing neq/not/or filters when a positive scope constraint is pinned, and fails closed on unscoped, FK-hint embed, SET-only, roles-embed, and overflow queries for mixed-org callers', async () => {
-    state.userRows = [
-      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
-      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
-    ]
-    // Unfiltered / widening without a positive scope constraint fails closed for a mixed-org caller.
+  it('prevents cross-tenant existence and billing oracles against strangers\' paid or unpaid targets', async () => {
+    state.pgRows.set('FROM public.apps', [
+      { id: '00000000-0000-4000-8000-0000000000aa', app_id: APP_ID, owner_org: PAID_ORG_ID },
+      { id: '00000000-0000-4000-8000-0000000000bb', app_id: STRANGER_APP_ID, owner_org: STRANGER_ORG_ID },
+    ])
+    state.pgRows.set('FROM public.channels', [{ id: 99n, owner_org: STRANGER_ORG_ID, app_id: STRANGER_APP_ID }])
+
+    for (const rows of [[unpaidRow()], [paidRow(), unpaidRow()]]) {
+      state.userRows = rows
+      const orgRes = await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'owner_org', STRANGER_ORG_ID]]), caller)
+      const appRes = await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', STRANGER_APP_ID]]), caller)
+      const chRes = await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'id', 99]]), caller)
+      const missingRes = await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', 'com.missing.app']]), caller)
+      for (const res of [orgRes, appRes, chRes, missingRes]) {
+        expect(res?.status).toBe(402)
+        expect(JSON.parse(res!.error!.details!)).toMatchObject({ org_id: ORG_ID })
+      }
+    }
+
+    // Paid-only stranger querying another org gets null (no billing oracle).
+    state.userRows = [paidRow()]
+    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'owner_org', ORG_ID]]), caller)).toBeNull()
+  })
+
+  it('enforces all mixed-org scope, embed, upsert onConflict, and overflow guards', async () => {
+    state.userRows = [paidRow(), unpaidRow()]
+    state.pgRows.set('FROM public.apps', [
+      { id: '00000000-0000-4000-8000-0000000000aa', app_id: APP_ID, owner_org: PAID_ORG_ID },
+      { id: '00000000-0000-4000-8000-0000000000cc', app_id: UNPAID_APP_ID, owner_org: ORG_ID },
+    ])
+
+    // Unfiltered / widening without a positive scope constraint fails closed.
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*']]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['or', `app_id.eq.${APP_ID},app_id.eq.other.app`]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['neq', 'app_id', 'other.app']]), caller))?.status).toBe(402)
 
-    // Positive scope constraint + neq/or combined with AND only narrows within the verified paid app (e.g. BundleTable.vue).
+    // Positive scope constraint + neq/or combined with AND only narrows within the verified paid app.
     expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['neq', 'storage_provider', 'revert_to_builtin']]), caller)).toBeNull()
     expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['or', 'status.eq.a,status.eq.b']]), caller)).toBeNull()
 
-    // Quoted or whitespace-padded filter(..., 'in', ...) values (including parens inside quotes and unbalanced parens) match console_query_sql.ts.
+    // App-only unpaid org caller querying owner_org returns 402.
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'owner_org', ORG_ID]]), caller))?.status).toBe(402)
+
+    // Quoted/whitespace/unbalanced filter(..., 'in', ...) parity.
     expect(classifyConsoleQueryBilling(table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', `("${ORG_ID}")`]])).targets).toEqual([{ orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', ` ( ${ORG_ID} ) `]])).targets).toEqual([{ orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(table('audit_logs', [['select', '*'], ['filter', 'org_id', ' in ', `("${ORG_ID}")`]])).targets).toEqual([{ orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(table('app_versions', [['select', '*'], ['filter', 'app_id', 'in', '("(","com.example.unpaid")']])).targets).toEqual([
       { appId: '(' },
-      { appId: 'com.example.unpaid' },
+      { appId: UNPAID_APP_ID },
     ])
     expect(classifyConsoleQueryBilling(table('app_versions', [['select', '*'], ['filter', 'app_id', 'in', '(),(,com.example.unpaid)']])).targets).toEqual([
       { appId: '),(' },
-      { appId: 'com.example.unpaid' },
+      { appId: UNPAID_APP_ID },
     ])
-    state.requireOrg.mockImplementation(async (_c, target: { orgId?: string, appId?: string }) => {
-      if (target.appId === 'com.example.unpaid')
-        throw paymentRequired()
-      return 'active'
-    })
     expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['filter', 'app_id', 'in', '(),(,com.example.unpaid)']]), caller))?.status).toBe(402)
-    state.userRows = [{ org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null }]
-    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['filter', 'app_id', 'in', '(),(,com.example.unpaid)']]), caller))?.status).toBe(402)
-    state.userRows = [
-      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
-      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
-    ]
-    state.requireOrg.mockResolvedValue('active')
-    // Malformed org_id filter must not grant hasPositiveScopeConstraint.
     expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', 'not-a-uuid']]), caller))?.status).toBe(402)
 
     // SET-only IDs on group_members or version_manifest do not stand in for WHERE scope on updates.
@@ -289,12 +333,15 @@ describe('consoleQueryBillingDenial', () => {
     expect((await consoleQueryBillingDenial(context(), table('group_members', [['update', { group_id: PAID_GROUP_ID }], ['eq', 'user_id', USER_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['update', { app_version_id: 42 }]]), caller))?.status).toBe(402)
 
-    // Pure insert/upsert scoped by fully resolved, billing-checked parent IDs succeeds for mixed-org callers (e.g. channel_permission_overrides).
+    // Pure insert/upsert scoped by resolved parent IDs with scoped onConflict succeeds on paid orgs.
     state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: PAID_ORG_ID, app_id: APP_ID }])
     expect(await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', { channel_id: 7, permission_key: 'channel.read', is_allowed: true }, { onConflict: 'principal_type,principal_id,channel_id,permission_key' }]]), caller)).toBeNull()
     expect(await consoleQueryBillingDenial(context(), table('group_members', [['insert', { group_id: PAID_GROUP_ID, user_id: USER_ID }]]), caller)).toBeNull()
     expect(await consoleQueryBillingDenial(context(), table('group_members', [['upsert', { group_id: PAID_GROUP_ID, user_id: USER_ID }, { onConflict: 'group_id,user_id', ignoreDuplicates: true }]]), caller)).toBeNull()
-    // Upsert with onConflict omitting the scoped column (or missing onConflict) fails closed for mixed-org callers.
+    // New app insert under paid org succeeds even though app_id does not exist yet.
+    expect(await consoleQueryBillingDenial(context(), table('apps', [['insert', { app_id: 'com.new.app', owner_org: PAID_ORG_ID }]]), caller)).toBeNull()
+
+    // Upsert with onConflict omitting scoped column or paired with ignored WHERE filter fails closed.
     expect((await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', { id: PAID_GROUP_ID, channel_id: 7, permission_key: 'channel.read', is_allowed: true }, { onConflict: 'id' }]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', { id: PAID_GROUP_ID, channel_id: 7, permission_key: 'channel.read', is_allowed: true }, { onConflict: 'id' }], ['eq', 'channel_id', 7]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', { channel_id: 7, permission_key: 'channel.read', is_allowed: true }]]), caller))?.status).toBe(402)
@@ -302,147 +349,102 @@ describe('consoleQueryBillingDenial', () => {
     expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['upsert', { id: PAID_GROUP_ID, org_id: PAID_ORG_ID }, { onConflict: 'id' }]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['upsert', { id: PAID_GROUP_ID, org_id: PAID_ORG_ID }, { onConflict: 'id' }], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channels', [['upsert', { rbac_id: PAID_GROUP_ID, name: 'x', app_id: APP_ID, owner_org: PAID_ORG_ID }, { onConflict: 'rbac_id' }], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
-    // Missing parent ID fails closed for mixed-org callers.
     expect((await consoleQueryBillingDenial(context(), table('group_members', [['insert', { group_id: MISSING_GROUP_ID, user_id: USER_ID }]]), caller))?.status).toBe(402)
+
     // Unpaid parent ID on upsert returns 402.
-    state.requireOrg.mockImplementationOnce(async () => {
-      throw paymentRequired()
-    })
+    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
     expect((await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', { channel_id: 7, permission_key: 'channel.read', is_allowed: true }, { onConflict: 'principal_type,principal_id,channel_id,permission_key' }]]), caller))?.status).toBe(402)
 
-    // Merged targets overflow (plan.targets + resolvedWrites.targets > 50) fails closed for mixed-org callers.
-    const thirtyApps = Array.from({ length: 30 }, (_, idx) => `com.example.p${idx + 1}`)
-    const thirtyChannelIds = Array.from({ length: 30 }, (_, idx) => idx + 100)
-    state.pgRows.set('FROM public.channels', thirtyChannelIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: `com.example.c${id}` })))
-    expect((await consoleQueryBillingDenial(context(), table('channel_devices', [['upsert', thirtyChannelIds.map((id, idx) => ({ channel_id: id, app_id: thirtyApps[idx] })), { onConflict: 'app_id,device_id' }]]), caller))?.status).toBe(402)
-    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: APP_ID }])
-
-    // Same-scope nested operational embeds stay allowed for mixed-org callers on a paid app (e.g. getChannelOverride), and still return 402 on an unpaid app.
+    // Same-scope nested operational embeds stay allowed for paid apps and fail on unpaid apps.
     const channelOverrideSelect = 'device_id, app_id, channel_id ( name, id, version:app_versions!channels_version_fkey( name, id ) ), created_at, updated_at'
     expect(await consoleQueryBillingDenial(context(), table('channel_devices', [['select', channelOverrideSelect], ['eq', 'app_id', APP_ID], ['eq', 'device_id', 'device-1']]), caller)).toBeNull()
-    state.requireOrg.mockImplementationOnce(async () => {
-      throw paymentRequired()
-    })
-    expect((await consoleQueryBillingDenial(context(), table('channel_devices', [['select', channelOverrideSelect], ['eq', 'app_id', 'com.example.unpaid'], ['eq', 'device_id', 'device-1']]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channel_devices', [['select', channelOverrideSelect], ['eq', 'app_id', UNPAID_APP_ID], ['eq', 'device_id', 'device-1']]), caller))?.status).toBe(402)
 
-    // Cross-tenant nested embeds hopping users/roles/permissions/stripe_info fail closed for mixed-org callers and pass for fully-paid callers.
+    // Cross-tenant nested embeds and FK constraint hints fail closed for mixed-org callers.
     expect((await consoleQueryBillingDenial(context(), table('org_users', [['select', 'org_id, users(org_users(orgs(channels(*))))'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', 'id, roles(role_bindings(*))'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channel_devices', [['select', 'id, channel_id(id, channel_permission_overrides(permissions(channel_permission_overrides(*))))'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('apps', [['select', 'id, owner_org(id, stripe_info(orgs(channels(*))))'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
-    state.userRows = [{ org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null }]
-    expect(await consoleQueryBillingDenial(context(), table('org_users', [['select', 'org_id, users(org_users(orgs(channels(*))))'], ['eq', 'org_id', PAID_ORG_ID]]), caller)).toBeNull()
-    state.userRows = [
-      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
-      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
-    ]
-
-    // Explicit FK constraint hint bypassing OPEN_EMBED_RELATIONS fails closed.
     expect((await consoleQueryBillingDenial(context(), table('orgs', [['select', 'id, x:orgs!channels_app_id_fkey(*)']]), caller))?.status).toBe(402)
-
-    // update() SET-clause values do not count as WHERE scope.
     expect((await consoleQueryBillingDenial(context(), table('apps', [['update', { owner_org: PAID_ORG_ID }]]), caller))?.status).toBe(402)
-
-    // roles with embedded operational relations is not treated as a global read-only catalog.
     expect((await consoleQueryBillingDenial(context(), table('roles', [['select', 'id, role_bindings(*)']]), caller))?.status).toBe(402)
-
-    // Plain read-only global role catalog remains allowed if the caller has an active org.
     expect(await consoleQueryBillingDenial(context(), table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]), caller)).toBeNull()
-    expect(state.requireUser).toHaveBeenCalledWith(expect.anything(), USER_ID)
 
-    // Overflow (>50 targets) fails closed for mixed-org callers and passes for fully-paid callers.
+    // 30 apps + 30 channel_ids are all resolved directly to org_ids without post-merge truncation.
+    const thirtyApps = Array.from({ length: 30 }, (_, idx) => `com.example.p${idx + 1}`)
+    const thirtyChannelIds = Array.from({ length: 30 }, (_, idx) => idx + 100)
+    state.pgRows.set('FROM public.channels', thirtyChannelIds.map((id, idx) => ({ id: BigInt(id), owner_org: idx === 29 ? ORG_ID : PAID_ORG_ID, app_id: `com.example.c${id}` })))
+    expect((await consoleQueryBillingDenial(context(), table('channel_devices', [['upsert', thirtyChannelIds.map((id, idx) => ({ channel_id: id, app_id: thirtyApps[idx] })), { onConflict: 'app_id,device_id' }]]), caller))?.status).toBe(402)
+    state.pgRows.set('FROM public.channels', thirtyChannelIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: `com.example.c${id}` })))
+    expect(await consoleQueryBillingDenial(context(), table('channel_devices', [['upsert', thirtyChannelIds.map((id, idx) => ({ channel_id: id, app_id: thirtyApps[idx] })), { onConflict: 'app_id,device_id' }]]), caller)).toBeNull()
+    // Overflow (>50 targets in a single list or writeIdFilters) fails closed for mixed-org callers and passes for fully paid callers.
+    const fiftyOneChannelIds = Array.from({ length: 51 }, (_, idx) => idx + 100)
+    state.pgRows.set('FROM public.channels', fiftyOneChannelIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: `com.example.c${id}` })))
+    expect((await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', fiftyOneChannelIds.map(id => ({ channel_id: id, permission_key: 'channel.read', is_allowed: true })), { onConflict: 'principal_type,principal_id,channel_id,permission_key' }]]), caller))?.status).toBe(402)
     const manyApps = Array.from({ length: 51 }, (_, idx) => `com.example.app${idx + 1}`)
-    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'app_id', [...manyApps, 'com.example.unpaid']]]), caller))?.status).toBe(402)
-    state.userRows = [{ org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null }]
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'app_id', [...manyApps, UNPAID_APP_ID]]]), caller))?.status).toBe(402)
+    state.userRows = [paidRow()]
     expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'app_id', [...manyApps, 'com.example.app52']]]), caller)).toBeNull()
+    expect(await consoleQueryBillingDenial(context(), table('org_users', [['select', 'org_id, users(org_users(orgs(channels(*))))'], ['eq', 'org_id', PAID_ORG_ID]]), caller)).toBeNull()
 
-    // Restore mixed-org user and verify ID-only update resolves owning app and returns 402.
-    state.userRows = [
-      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
-      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
-    ]
-    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: APP_ID }])
-    state.requireOrg.mockImplementation(async (_c, target: { orgId?: string, appId?: string }) => {
-      if (target.appId === APP_ID || target.orgId === ORG_ID)
-        throw paymentRequired()
-      return 'active'
-    })
-    const denied = await consoleQueryBillingDenial(context(), table('channels', [['update', { public: false }], ['eq', 'id', 7]]), caller)
-    expect(denied?.status).toBe(402)
-    expect(state.requireOrg).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
+    // ID-only update on an unpaid channel returns 402.
+    state.userRows = [paidRow(), unpaidRow()]
+    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['update', { public: false }], ['eq', 'id', 7]]), caller))?.status).toBe(402)
   })
 
-  it('distinguishes skipped_unauthorized and not_found outcomes from verified active scope', async () => {
-    // Unpaid single-org caller with app-only role (org check skipped) -> fails closed to 402.
-    state.requireOrg.mockResolvedValue('skipped_unauthorized')
-    state.userRows = [{ org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null }]
-    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'owner_org', ORG_ID]]), caller))?.status).toBe(402)
-
-    // Mixed-org caller with skipped_unauthorized on org check -> fails closed to 402.
-    state.userRows = [
-      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
-      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
-    ]
-    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'owner_org', ORG_ID]]), caller))?.status).toBe(402)
-
-    // Mixed-org caller with skipped_unauthorized on idFilters resolution -> fails closed to 402.
-    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: APP_ID }])
-    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'id', 7]]), caller))?.status).toBe(402)
-
-    // Paid-only stranger gets null (no billing oracle for another org).
-    state.userRows = [{ org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null }]
-    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'owner_org', ORG_ID]]), caller)).toBeNull()
-
-    // Target returning only not_found fails closed for unpaid/mixed-org callers.
-    state.requireOrg.mockResolvedValue('not_found')
-    state.userRows = [
-      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
-      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
-    ]
-    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', 'com.missing.app']]), caller))?.status).toBe(402)
-
-    // Creating a new app under a paid org returns not_found for app_id and active for owner_org -> allowed.
-    state.requireOrg.mockImplementation(async (_c, target: { orgId?: string, appId?: string }) => {
-      if ('orgId' in target && target.orgId === PAID_ORG_ID)
-        return 'active'
-      return 'not_found'
-    })
-    expect(await consoleQueryBillingDenial(context(), table('apps', [['insert', { app_id: 'com.new.app', owner_org: PAID_ORG_ID }]]), caller)).toBeNull()
-  })
-
-  it('resolves app_versions_meta IDs and read-only channel audit_logs record_id for mixed-org callers', async () => {
-    state.userRows = [
-      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
-      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
-    ]
+  it('resolves app_versions_meta, compatibility events, and enforces allMatched on audit_logs and role_bindings', async () => {
+    state.userRows = [paidRow(), unpaidRow()]
     state.pgRows.set('FROM public.app_versions', [{ id: 11n, owner_org: PAID_ORG_ID, app_id: APP_ID }])
-    state.requireOrg.mockResolvedValue('active')
     expect(await consoleQueryBillingDenial(context(), table('app_versions_meta', [['select', '*'], ['in', 'id', [11]]]), caller)).toBeNull()
     expect(await consoleQueryBillingDenial(context(), table('app_versions_meta', [['select', '*'], ['eq', 'id', 11]]), caller)).toBeNull()
-    state.requireOrg.mockImplementationOnce(async () => {
-      throw paymentRequired()
-    })
+    state.pgRows.set('FROM public.app_versions', [{ id: 11n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
     expect((await consoleQueryBillingDenial(context(), table('app_versions_meta', [['select', '*'], ['in', 'id', [11]]]), caller))?.status).toBe(402)
 
+    // Channel audit_logs requires allMatched so deleted unpaid channels cannot slip past a live paid channel.
     state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: PAID_ORG_ID, app_id: APP_ID }])
     expect(await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['eq', 'record_id', '7']]), caller)).toBeNull()
-    state.requireOrg.mockImplementationOnce(async () => {
-      throw paymentRequired()
-    })
-    expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['eq', 'record_id', '7']]), caller))?.status).toBe(402)
-    // Non-channel audit_logs record_id does not resolve via channels and fails closed.
+    expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['in', 'record_id', ['7', '999']]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'orgs'], ['eq', 'record_id', '7']]), caller))?.status).toBe(402)
+
+    // role_bindings requires allMatched so org_id IS NULL rows cannot slip past a paid binding.
+    const PAID_RB_ID = '00000000-0000-4000-8000-0000000000d1'
+    const NULL_ORG_RB_ID = '00000000-0000-4000-8000-0000000000d2'
+    state.pgRows.set('FROM public.role_bindings', [
+      { id: PAID_RB_ID, org_id: PAID_ORG_ID },
+      { id: NULL_ORG_RB_ID, org_id: null },
+    ])
+    expect(await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['eq', 'id', PAID_RB_ID]]), caller)).toBeNull()
+    expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['in', 'id', [PAID_RB_ID, NULL_ORG_RB_ID]]]), caller))?.status).toBe(402)
+
+    // compatibility_events RPC and table scoping (paid ok, unpaid/mixed/stranger 402).
+    state.pgRows.set('FROM public.compatibility_events', [{ id: 101n, org_id: PAID_ORG_ID }])
+    expect(await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_event', { event_id: 101, note: '' }), caller)).toBeNull()
+    expect(await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: [101], note: '' }), caller)).toBeNull()
+    expect(await consoleQueryBillingDenial(context(), table('compatibility_events', [['select', '*'], ['eq', 'id', 101]]), caller)).toBeNull()
+
+    state.pgRows.set('FROM public.compatibility_events', [
+      { id: 101n, org_id: PAID_ORG_ID },
+      { id: 102n, org_id: ORG_ID },
+    ])
+    expect((await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: [101, 102], note: '' }), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('compatibility_events', [['select', '*'], ['in', 'id', [101, 102]]]), caller))?.status).toBe(402)
+
+    state.pgRows.set('FROM public.compatibility_events', [{ id: 103n, org_id: STRANGER_ORG_ID }])
+    const strangerRes = await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_event', { event_id: 103, note: '' }), caller)
+    expect(strangerRes?.status).toBe(402)
+    expect(JSON.parse(strangerRes!.error!.details!)).toMatchObject({ org_id: ORG_ID })
   })
 
   it('resolves manifest rows to their app', async () => {
-    state.versionTarget.mockResolvedValue({ appId: APP_ID })
-    await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', 42]]), caller)
-    expect(state.versionTarget).toHaveBeenCalledWith(expect.anything(), '42')
-    expect(state.requireOrg).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
+    state.userRows = [paidRow(), unpaidRow()]
+    state.pgRows.set('FROM public.app_versions', [{ id: 42n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
+    expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', 42]]), caller))?.status).toBe(402)
   })
 
   it('rethrows errors that are not a paywall denial', async () => {
-    state.requireOrg.mockRejectedValue(new Error('database unavailable'))
+    state.userRows = [unpaidRow()]
+    state.throwOrg.mockRejectedValue(new Error('database unavailable'))
     await expect(consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]]), caller)).rejects.toThrow('database unavailable')
   })
 })

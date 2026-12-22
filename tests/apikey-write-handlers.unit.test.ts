@@ -19,8 +19,11 @@ const {
   replaceApiKeyGlobalPermissionsMock,
   requireApiKeyManagementAuthMock,
   requireJwtMfaForPrivilegedActionMock,
+  requireOrgBillingActiveMock,
+  requireOrgsBillingActiveMock,
   sanitizeClientBindingsMock,
   selectOwnedApiKeyByIdentifierMock,
+  stripeConfiguredMock,
 } = vi.hoisted(() => ({
   assertApiKeyManagerCanAssignBindingsMock: vi.fn(),
   assertCanKeepOrgCreateMock: vi.fn(),
@@ -38,8 +41,11 @@ const {
   replaceApiKeyGlobalPermissionsMock: vi.fn(),
   requireApiKeyManagementAuthMock: vi.fn(),
   requireJwtMfaForPrivilegedActionMock: vi.fn(),
+  requireOrgBillingActiveMock: vi.fn(),
+  requireOrgsBillingActiveMock: vi.fn(),
   sanitizeClientBindingsMock: vi.fn(),
   selectOwnedApiKeyByIdentifierMock: vi.fn(),
+  stripeConfiguredMock: vi.fn(() => false),
 }))
 
 const ORG_ID = '00000000-0000-4000-8000-000000000111'
@@ -114,6 +120,17 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   validateExpirationDate: vi.fn(),
 }))
 
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()),
+  isStripeConfigured: stripeConfiguredMock,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', () => ({
+  requireOrgBillingActive: requireOrgBillingActiveMock,
+  requireOrgsBillingActive: requireOrgsBillingActiveMock,
+  withServicePg: async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(getPgClientMock()),
+}))
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.resetModules()
@@ -127,6 +144,9 @@ beforeEach(() => {
   closeClientMock.mockResolvedValue(undefined)
   getPgClientMock.mockReturnValue({ id: 'pg-client' })
   lockRbacOrgsMock.mockResolvedValue(undefined)
+  stripeConfiguredMock.mockReturnValue(false)
+  requireOrgBillingActiveMock.mockResolvedValue(undefined)
+  requireOrgsBillingActiveMock.mockResolvedValue(undefined)
 })
 
 describe('api key create postgres round trips', () => {
@@ -301,6 +321,47 @@ describe('api key create postgres round trips', () => {
     expect(response.status).toBe(200)
     expect(capturedParams).toHaveLength(1)
     expect(capturedParams[0]).toContain('2030-01-01T00:00:00.000Z')
+  })
+
+  it('checks app-scoped billing on POST /apikey for app-only admins and keeps unauthorized callers at 403', async () => {
+    const APP_UUID = '00000000-0000-4000-8000-000000000444'
+    const APP_ID = 'com.example.unpaid'
+    stripeConfiguredMock.mockReturnValue(true)
+    const appsHandler = async (sql: string) => {
+      if (sql.includes('FROM public.apps'))
+        return { rows: [{ id: APP_UUID, owner_org: ORG_ID, app_id: APP_ID }] }
+      return { rows: [] }
+    }
+    getPgClientMock.mockReturnValue(mockPgClient(appsHandler))
+    getPgExecutorMock.mockReturnValue(mockPgExecutor(appsHandler))
+    requireOrgBillingActiveMock.mockRejectedValueOnce(new HTTPException(402, {
+      message: 'Payment required',
+      cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID } },
+    }))
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+    const denied = await app.request(new Request('http://local/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'app-key',
+        bindings: [{ role_name: 'app_viewer', scope_type: 'app', org_id: ORG_ID, app_id: APP_UUID }],
+      }),
+    }))
+    expect(denied.status).toBe(402)
+    expect(requireOrgBillingActiveMock).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
+
+    requireOrgBillingActiveMock.mockResolvedValue(undefined)
+    requireOrgsBillingActiveMock.mockResolvedValue(undefined)
+    checkPermissionPgMock.mockResolvedValue(false)
+    const forbidden = await app.request(new Request('http://local/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'app-key',
+        bindings: [{ role_name: 'app_viewer', scope_type: 'app', org_id: ORG_ID, app_id: APP_UUID }],
+      }),
+    }))
+    expect(forbidden.status).toBe(403)
   })
 })
 
@@ -507,5 +568,39 @@ describe('api key update authorization recheck', () => {
     expect(response.status).toBe(200)
     expect(capturedParams).toHaveLength(1)
     expect(capturedParams[0]).toContain('2030-01-01T00:00:00.000Z')
+  })
+
+  it('passes callerAuthorized for current binding orgs on PUT /apikey and keeps added orgs oracle-free', async () => {
+    const ADDED_ORG_ID = '00000000-0000-4000-8000-000000000555'
+    stripeConfiguredMock.mockReturnValue(true)
+    requireOrgsBillingActiveMock.mockRejectedValueOnce(new HTTPException(402, {
+      message: 'Payment required',
+      cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID } },
+    }))
+    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const denied = await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 41, name: 'Renamed' }),
+    }))
+    expect(denied.status).toBe(402)
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID], USER_ID, { callerAuthorized: true })
+
+    requireOrgsBillingActiveMock.mockReset()
+    requireOrgsBillingActiveMock.mockResolvedValue(undefined)
+    checkPermissionMock.mockResolvedValue(false)
+    await app.request(new Request('http://local/', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 41,
+        bindings: [
+          { role_name: 'org_admin', scope_type: 'org', org_id: ORG_ID },
+          { role_name: 'org_admin', scope_type: 'org', org_id: ADDED_ORG_ID },
+        ],
+      }),
+    }))
+    expect(requireOrgsBillingActiveMock).toHaveBeenNthCalledWith(1, expect.anything(), [ORG_ID], USER_ID, { callerAuthorized: true })
+    expect(requireOrgsBillingActiveMock).toHaveBeenNthCalledWith(2, expect.anything(), [ADDED_ORG_ID], USER_ID)
   })
 })

@@ -453,8 +453,14 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   // Validate expiration against org policies (only if expiration or scopes are changing)
   const currentBindingOrgIds = await getApiKeyBindingOrgIds(c, existingApikey.rbac_id)
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, currentBindingOrgIds, 'cannot_update_apikey', { requestId })
-  // Paywall (no-op without Stripe), after the key ownership and org management checks.
-  await requireOrgsBillingActive(c, hasBindingUpdates ? [...currentBindingOrgIds, ...bindings.map(binding => binding.org_id)] : currentBindingOrgIds, auth.userId)
+  // Paywall (no-op without Stripe), after key ownership and management checks.
+  await requireOrgsBillingActive(c, currentBindingOrgIds, auth.userId, { callerAuthorized: true })
+  if (hasBindingUpdates) {
+    const currentOrgSet = new Set(currentBindingOrgIds)
+    const addedOrgIds = [...new Set(bindings.map(binding => binding.org_id).filter(orgId => !currentOrgSet.has(orgId)))]
+    if (addedOrgIds.length > 0)
+      await requireOrgsBillingActive(c, addedOrgIds, auth.userId)
+  }
   if (regenerate) {
     await assertApiKeyManagerCanRotateTarget(c, auth, existingApikey.rbac_id)
   }
