@@ -2008,21 +2008,29 @@ export async function runAndroidEffect(
       }
       deps.onStatus?.(saCreated ? `✔ Service account created — ${sa.email}` : `✔ Service account exists — ${sa.email}`)
 
-      // Step D: create a fresh JSON key for the SA.
+      // Step D: create a JSON key for the SA, unless an earlier attempt already
+      // saved one for this same account and failed later (at the Play invite,
+      // say). Creating another would leave the first key valid but unused.
       // Persist after this step so the key is safe even if later steps fail.
-      deps.onStatus?.('Creating service-account JSON key...')
-      const key = await deps.createServiceAccountKey({
-        accessToken: await deps.getAccessToken(),
-        projectId,
-        serviceAccountEmail: sa.email,
-      })
-      currentProgress = {
-        ...currentProgress,
-        _serviceAccountKeyBase64: key.privateKeyDataBase64,
-        completedSteps: { ...currentProgress.completedSteps, serviceAccountProvisioned: saProv },
+      const savedSa = currentProgress.completedSteps.serviceAccountProvisioned
+      if (currentProgress._serviceAccountKeyBase64 && savedSa?.email === sa.email && savedSa.projectId === projectId) {
+        deps.onStatus?.('✔ Reusing the service-account key saved by the previous attempt')
       }
-      await deps.saveAndroidProgress(currentProgress.appId, currentProgress)
-      deps.onStatus?.('✔ Key created')
+      else {
+        deps.onStatus?.('Creating service-account JSON key...')
+        const key = await deps.createServiceAccountKey({
+          accessToken: await deps.getAccessToken(),
+          projectId,
+          serviceAccountEmail: sa.email,
+        })
+        currentProgress = {
+          ...currentProgress,
+          _serviceAccountKeyBase64: key.privateKeyDataBase64,
+          completedSteps: { ...currentProgress.completedSteps, serviceAccountProvisioned: saProv },
+        }
+        await deps.saveAndroidProgress(currentProgress.appId, currentProgress)
+        deps.onStatus?.('✔ Key created')
+      }
 
       // Step E: invite the SA into the Play Developer account.
       const playAccountChoice = currentProgress.completedSteps.playAccountChosen
@@ -2031,12 +2039,14 @@ export async function runAndroidEffect(
       }
       const androidPackageChoice = currentProgress.completedSteps.androidPackageChosen
       deps.onStatus?.(`Inviting ${sa.email} to Play Console...`)
+      // Outside the try: a token failure must not be read as an invite result.
+      const inviteToken = await deps.getAccessToken()
       try {
         if (!androidPackageChoice) {
           throw new Error('No Android package selected for the Play invite')
         }
         await deps.inviteServiceAccount({
-          accessToken: await deps.getAccessToken(),
+          accessToken: inviteToken,
           developerId: playAccountChoice.developerId,
           serviceAccountEmail: sa.email,
           developerAccountPermissions: CAPGO_SA_DEVELOPER_PERMISSIONS,
