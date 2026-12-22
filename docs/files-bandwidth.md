@@ -16,7 +16,7 @@ there, in batches, with no per-request work at all:
 ```
 cron_tasks 'zone_bandwidth' (hourly, minute 7)
   -> public.enqueue_zone_bandwidth_jobs()
-  -> pgmq queue cron_bandwidth_zone: {date, apps: [{app_id, owner_org}] (<= 40)}
+  -> pgmq queue cron_bandwidth_zone: {date, apps: [{app_id, owner_org}] (<= 40 distinct apps)}
   -> cron_tasks 'zone_bandwidth_queue' -> queue_consumer
   -> triggers/cron_bandwidth_zone (API worker)
      GraphQL httpRequestsAdaptiveGroups alias batches (10 pairs/request) per zone
@@ -80,18 +80,26 @@ The bytes of an app and day are the sum over zones and owner orgs of
 - Hourly, `enqueue_zone_bandwidth_jobs()` queues today (UTC) and, during hours
   0-2 UTC, yesterday too, so each day gets a final pass after it ends. A day
   that still has messages in the queue is skipped.
-- Candidates of a day: every pair of `apps` and `deleted_apps` whose app has a
-  `daily_mau` or `daily_bandwidth` row that day or the day before.
-- One message is at most 40 apps (`APPS_PER_REQUEST`), split into GraphQL
-  alias batches of 10 owner pairs (`GRAPHQL_ALIASES_PER_REQUEST`) per zone
-  (up to 4 requests for a 40-pair job), inside the 15-second queue dispatch
-  timeout. The first job of an isolate also reads each zone's retention
-  settings.
-- Messages become visible 10 per minute (`send_batch` delays) and the queue
-  task reads 10 per run: with one configured zone (`capgo.app`), full 40-app
-  jobs issue up to 40 GraphQL requests a minute (200 queries per 5 minutes,
-  inside the 300 queries per 5 minutes GraphQL rate limit), also during a
-  backfill.
+- Candidates of a day: every `(owner_org, app_id)` pair across `apps`,
+  `deleted_apps`, and `transfer_history` whose app has a `daily_mau` or
+  `daily_bandwidth` row that day or the day before.
+- One message holds at most 40 distinct apps (`APPS_PER_REQUEST`) along with
+  every `(owner_org, app_id)` pair for those apps (current, deleted, and
+  former owners after transfers), so a job can contain more than 40 owner
+  pairs. The trigger splits those pairs into GraphQL alias batches of 10 pairs
+  (`GRAPHQL_ALIASES_PER_REQUEST`) per zone (`ceil(pairs / 10)` requests — 4
+  for a 40-pair job), inside the 15-second queue dispatch timeout. The first
+  job of a cold isolate also queries each zone's retention settings.
+- `enqueue_zone_bandwidth_jobs()` staggers message visibility at 10 per minute
+  (`send_batch` delays), while `cron_tasks` `'zone_bandwidth_queue'` runs
+  every minute with `batch_size = 2` (`wake_cron_bandwidth_zone_queue()`
+  dispatches one consumer call, and `queue_consumer.ts` caps
+  `cron_bandwidth_zone` at 2 messages per run with concurrency 1). With one
+  configured zone (`capgo.app`), 2 messages a minute issue 8 GraphQL data
+  queries a minute (40 per 5 minutes) for standard 40-pair jobs — plus extra
+  batches when apps have multiple owner pairs, cold-isolate settings queries,
+  retries, or additional configured zones — staying well inside Cloudflare's
+  300 queries per 5 minutes GraphQL rate limit, also during a backfill.
 - A depleted GraphQL budget, an HTTP error or a GraphQL error throws: the
   queue retries the message (at most 5 reads, like every queue).
 - Charts read `daily_bandwidth` through `get_app_metrics` and
@@ -135,8 +143,9 @@ roll `capgo_api-prod` back to a pre-retirement revision that still queries
 `usecapgo.com` (or lacks `FILES_BANDWIDTH_NEVER_LOWER_THROUGH`); roll forward or
 restore zone access first, and requeue any archived dates via
 `enqueue_zone_bandwidth_jobs`. Running a backfill again is safe either way. At
-10 messages a minute, 90 days of a few thousand apps take several hours to
-drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
+2 messages a minute (120 messages an hour, up to 4,800 distinct apps an hour),
+90 days of 2,000–4,000 active apps take roughly 1.5–3 days to drain;
+`pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy
 
