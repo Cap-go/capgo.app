@@ -221,6 +221,7 @@ describe('cancellation webhook writes', () => {
       reason?: string
       metadata?: Record<string, string>
       storedEnd?: string | null
+      periodEndInPast?: boolean
     } = {},
   ) {
     const event = makeSubscriptionEvent(options.type ?? 'customer.subscription.deleted', {
@@ -232,7 +233,9 @@ describe('cancellation webhook writes', () => {
     event.id = 'evt_test_1'
     const item = event.data.object.items.data[0]
     item.current_period_start = Math.floor(Date.now() / 1000)
-    item.current_period_end = item.current_period_start + 365 * 86400
+    item.current_period_end = options.periodEndInPast
+      ? item.current_period_start - 86400
+      : item.current_period_start + 365 * 86400
     const customer = {
       last_stripe_event_at: null,
       past_due_at: null,
@@ -297,6 +300,20 @@ describe('cancellation webhook writes', () => {
     expect(update.status).toBe(expected)
     expect(mocks.retrieveInvoice).toHaveBeenCalledTimes(1)
     expect(mocks.retrieveInvoice.mock.calls[0][0]).toBe('in_test_1')
+  })
+
+  it('skips invoice lookup when an ordinary subscription cycle has already ended', async () => {
+    mocks.retrieveInvoice.mockRejectedValueOnce(new Error('invoice unavailable'))
+    try {
+      const { update } = await cancel('in_test_1', { periodEndInPast: true })
+      expect(update.status).toBe('deleted')
+      expect(update).not.toHaveProperty('subscription_anchor_start')
+      expect(update).not.toHaveProperty('subscription_anchor_end')
+      expect(mocks.retrieveInvoice).not.toHaveBeenCalled()
+    }
+    finally {
+      mocks.retrieveInvoice.mockReset()
+    }
   })
 
   it('propagates invoice lookup errors for webhook retry', async () => {

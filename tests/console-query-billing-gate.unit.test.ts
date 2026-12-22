@@ -368,6 +368,16 @@ describe('consoleQueryBillingDenial', () => {
     expect((await consoleQueryBillingDenial(context(), table('orgs', [['select', 'id, x:orgs!channels_app_id_fkey(*)']]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('apps', [['update', { owner_org: PAID_ORG_ID }]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('roles', [['select', 'id, role_bindings(*)']]), caller))?.status).toBe(402)
+    // Unlisted depth-0 edges (parent_binding_id, channel child tables) and nesting under terminal edges fail closed.
+    expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', 'parent_binding_id(orgs(channels(*)))'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', 'parent_binding_id(*)'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', 'parent:role_bindings!role_bindings_parent_binding_id_fkey(*)'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, channel_devices(*)'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, channel_permission_overrides(*)'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, deploy_history(*)'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, version:app_versions!channels_version_fkey(id, orgs(channels(*)))'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
+    // Allowed terminal channel version/rollout embeds stay open for paid apps.
+    expect(await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, version:app_versions!channels_version_fkey(name), rollout:app_versions!channels_rollout_version_fkey(name)'], ['eq', 'app_id', APP_ID]]), caller)).toBeNull()
     expect(classifyConsoleQueryBilling(table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]))).toEqual({ gated: false, targets: [], versionIds: [] })
     expect(await consoleQueryBillingDenial(context(), table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]), caller)).toBeNull()
     // Plain read-only global roles catalog stays open even when all caller orgs are unpaid.

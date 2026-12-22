@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
-  findChannel: vi.fn(),
+  fetchCliChannels: vi.fn(),
   checkPreflight: vi.fn(),
   checkPermission: vi.fn(),
+  hasCliPermission: vi.fn(async () => false),
   delChannel: vi.fn(),
+  deleteAppVersion: vi.fn(),
+  setBundlesDeleted: vi.fn(async () => []),
 }))
 
 vi.mock('../cli/src/api/app', () => ({
@@ -12,19 +15,18 @@ vi.mock('../cli/src/api/app', () => ({
   checkAppExistsAndHasPermissionOrgErr: state.checkPermission,
 }))
 
-vi.mock('../cli/src/api/channels', () => ({
+vi.mock('../cli/src/api/channels', async importOriginal => ({
+  ...(await importOriginal<typeof import('../cli/src/api/channels')>()),
   delChannel: state.delChannel,
-  findChannel: state.findChannel,
-  findVersionsLinkedToChannel: vi.fn(async () => ({ stable: null, rollout: null })),
-  isVersionLinkedToOtherChannel: vi.fn(async () => false),
 }))
 
 vi.mock('../cli/src/api/cli-data', () => ({
-  setBundlesDeleted: vi.fn(),
+  fetchCliChannels: state.fetchCliChannels,
+  setBundlesDeleted: state.setBundlesDeleted,
 }))
 
 vi.mock('../cli/src/api/versions', () => ({
-  deleteAppVersion: vi.fn(),
+  deleteAppVersion: state.deleteAppVersion,
 }))
 
 vi.mock('../cli/src/utils', async importOriginal => ({
@@ -34,7 +36,7 @@ vi.mock('../cli/src/utils', async importOriginal => ({
   getAppId: (appId: string) => appId,
   getConfig: vi.fn(async () => ({})),
   getOrganizationId: vi.fn(async () => '00000000-0000-4000-8000-000000000001'),
-  hasCliPermission: vi.fn(async () => false),
+  hasCliPermission: state.hasCliPermission,
   invokeCapgoCliApi: vi.fn(),
   sendEvent: vi.fn(),
 }))
@@ -44,12 +46,14 @@ const { deleteChannelInternal } = await import('../cli/src/channel/delete.ts')
 beforeEach(() => {
   vi.clearAllMocks()
   state.checkPreflight.mockResolvedValue({ orgId: '00000000-0000-4000-8000-000000000001' })
+  state.hasCliPermission.mockResolvedValue(false)
+  state.setBundlesDeleted.mockResolvedValue([])
 })
 
 describe('deleteChannelInternal', () => {
   it('rethrows lookup errors (such as HTTP 402) even when successIfNotFound is true', async () => {
     const billingError = Object.assign(new Error('Payment required'), { status: 402 })
-    state.findChannel.mockResolvedValue({ data: null, error: billingError })
+    state.fetchCliChannels.mockRejectedValue(billingError)
 
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
@@ -59,12 +63,51 @@ describe('deleteChannelInternal', () => {
   })
 
   it('returns true when lookup succeeds with no channel and successIfNotFound is true', async () => {
-    state.findChannel.mockResolvedValue({ data: null, error: null })
+    state.fetchCliChannels.mockResolvedValue([])
 
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
       successIfNotFound: true,
     }, true)).resolves.toBe(true)
+    expect(state.delChannel).not.toHaveBeenCalled()
+  })
+
+  it('restores soft-deleted bundles and aborts when isVersionLinkedToOtherChannel fails with HTTP 402', async () => {
+    const billingError = Object.assign(new Error('Payment required'), { status: 402 })
+    state.hasCliPermission.mockResolvedValue(true)
+    const channelRow = {
+      name: 'preview',
+      version_info: { id: 101, name: '1.0.0' },
+      rollout_version_info: { id: 102, name: '1.1.0' },
+    }
+    state.fetchCliChannels
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockRejectedValueOnce(billingError)
+
+    await expect(deleteChannelInternal('preview', 'com.example.app', {
+      apikey: 'test-key',
+      deleteBundle: true,
+    }, true)).rejects.toBe(billingError)
+    expect(state.deleteAppVersion).toHaveBeenCalledTimes(1)
+    expect(state.deleteAppVersion).toHaveBeenCalledWith(expect.anything(), 'com.example.app', '1.0.0', expect.anything())
+    expect(state.setBundlesDeleted).toHaveBeenCalledWith(expect.anything(), 'com.example.app', ['1.0.0'], false)
+    expect(state.delChannel).not.toHaveBeenCalled()
+  })
+
+  it('aborts without deleting the channel when findVersionsLinkedToChannel fails with HTTP 402', async () => {
+    const billingError = Object.assign(new Error('Payment required'), { status: 402 })
+    state.hasCliPermission.mockResolvedValue(true)
+    state.fetchCliChannels
+      .mockResolvedValueOnce([{ name: 'preview', version_info: { id: 101, name: '1.0.0' }, rollout_version_info: null }])
+      .mockRejectedValueOnce(billingError)
+
+    await expect(deleteChannelInternal('preview', 'com.example.app', {
+      apikey: 'test-key',
+      deleteBundle: true,
+    }, true)).rejects.toBe(billingError)
+    expect(state.deleteAppVersion).not.toHaveBeenCalled()
     expect(state.delChannel).not.toHaveBeenCalled()
   })
 })

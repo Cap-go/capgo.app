@@ -124,191 +124,31 @@ export interface RecordIdFilter {
 /** Relations allowed when reading API key scope labels (`ApiKeys.vue`, `cliLogin.ts`) for listing/revocation. */
 const APIKEY_BINDING_LABEL_EMBEDS = new Set(['roles', 'apps', 'orgs', 'owner_org'])
 
-/** Same-org / same-app FK edges (`parentTable -> edgeKey -> childTable`) allowed for nested embeds. */
-const SAME_TENANT_EMBED_TARGETS: Record<string, Record<string, string>> = {
-  orgs: {
-    'apps': 'apps',
-    'channels': 'channels',
-    'app_versions': 'app_versions',
-    'app_versions_meta': 'app_versions_meta',
-    'channel_devices': 'channel_devices',
-    'build_requests': 'build_requests',
-    '!build_requests_owner_org_fkey': 'build_requests',
-    'build_logs': 'build_logs',
-    '!build_logs_org_id_fkey': 'build_logs',
-    'compatibility_events': 'compatibility_events',
-    '!compatibility_events_org_id_fkey': 'compatibility_events',
-    'groups': 'groups',
-    '!groups_org_id_fkey': 'groups',
-    'role_bindings': 'role_bindings',
-    '!role_bindings_org_id_fkey': 'role_bindings',
-    'org_users': 'org_users',
-    '!org_users_org_id_fkey': 'org_users',
-  },
+/**
+ * Minimal same-tenant embed edges (`parentTable -> edgeKey -> nextTable | null`).
+ * `null` permits that edge as a terminal embed (no nested embeds underneath it).
+ * Unlisted edges (such as `role_bindings.parent_binding_id` or channel child tables
+ * without composite tenant FKs) fail closed for mixed-org callers at every depth.
+ */
+const SAME_TENANT_EMBED_TARGETS: Record<string, Record<string, string | null>> = {
   apps: {
-    'owner_org': 'orgs',
-    'orgs': 'orgs',
-    '!owner_org_id_fkey': 'orgs',
-    'channels': 'channels',
-    '!channels_app_id_fkey': 'channels',
-    'app_versions': 'app_versions',
-    '!app_versions_app_id_fkey': 'app_versions',
-    'app_versions_meta': 'app_versions_meta',
-    '!app_versions_meta_app_id_fkey': 'app_versions_meta',
-    'channel_devices': 'channel_devices',
-    '!channel_devices_app_id_fkey': 'channel_devices',
-    'build_requests': 'build_requests',
-    '!build_requests_app_id_fkey': 'build_requests',
-    'build_logs': 'build_logs',
-    '!build_logs_app_id_fkey': 'build_logs',
-    'compatibility_events': 'compatibility_events',
-    '!compatibility_events_app_id_fkey': 'compatibility_events',
-    'deploy_history': 'deploy_history',
-    '!deploy_history_app_id_fkey': 'deploy_history',
-    'role_bindings': 'role_bindings',
-    '!role_bindings_app_id_fkey': 'role_bindings',
-    'org_users': 'org_users',
-    '!org_users_app_id_fkey': 'org_users',
+    'channels': null,
+    '!channels_app_id_fkey': null,
+  },
+  orgs: {
+    'audit_logs': null,
+    '!audit_logs_org_id_fkey': null,
   },
   channels: {
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!channels_app_id_fkey': 'apps',
-    'owner_org': 'orgs',
-    'orgs': 'orgs',
-    '!owner_org_id_fkey': 'orgs',
-    'version': 'app_versions',
-    'rollout_version': 'app_versions',
-    '!channels_version_fkey': 'app_versions',
-    '!channels_rollout_version_fkey': 'app_versions',
-    'channel_devices': 'channel_devices',
-    '!channel_devices_channel_id_fkey': 'channel_devices',
-    'channel_permission_overrides': 'channel_permission_overrides',
-    '!channel_permission_overrides_channel_id_fkey': 'channel_permission_overrides',
-    'deploy_history': 'deploy_history',
-    '!deploy_history_channel_id_fkey': 'deploy_history',
-    'role_bindings': 'role_bindings',
-    '!role_bindings_channel_id_fkey': 'role_bindings',
-    'org_users': 'org_users',
-    '!org_users_channel_id_fkey': 'org_users',
+    'version': null,
+    'rollout_version': null,
+    '!channels_version_fkey': null,
+    '!channels_rollout_version_fkey': null,
   },
   channel_devices: {
     'channel_id': 'channels',
     'channels': 'channels',
     '!channel_devices_channel_id_fkey': 'channels',
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!channel_devices_app_id_fkey': 'apps',
-    'owner_org': 'orgs',
-    'orgs': 'orgs',
-    '!owner_org_id_fkey': 'orgs',
-  },
-  channel_permission_overrides: {
-    'channel_id': 'channels',
-    'channels': 'channels',
-    '!channel_permission_overrides_channel_id_fkey': 'channels',
-  },
-  app_versions: {
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!app_versions_app_id_fkey': 'apps',
-    'owner_org': 'orgs',
-    'orgs': 'orgs',
-    '!owner_org_id_fkey': 'orgs',
-    'app_versions_meta': 'app_versions_meta',
-    '!app_versions_meta_id_fkey': 'app_versions_meta',
-    '!channels_version_fkey': 'channels',
-    '!channels_rollout_version_fkey': 'channels',
-    'deploy_history': 'deploy_history',
-    '!deploy_history_version_id_fkey': 'deploy_history',
-    'role_bindings': 'role_bindings',
-    '!role_bindings_bundle_id_fkey': 'role_bindings',
-  },
-  app_versions_meta: {
-    'id': 'app_versions',
-    'app_versions': 'app_versions',
-    '!app_versions_meta_id_fkey': 'app_versions',
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!app_versions_meta_app_id_fkey': 'apps',
-    'owner_org': 'orgs',
-    'orgs': 'orgs',
-    '!owner_org_id_fkey': 'orgs',
-  },
-  deploy_history: {
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!deploy_history_app_id_fkey': 'apps',
-    'channel_id': 'channels',
-    'channels': 'channels',
-    '!deploy_history_channel_id_fkey': 'channels',
-    'version_id': 'app_versions',
-    'app_versions': 'app_versions',
-    '!deploy_history_version_id_fkey': 'app_versions',
-  },
-  build_requests: {
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!build_requests_app_id_fkey': 'apps',
-    'owner_org': 'orgs',
-    'orgs': 'orgs',
-    '!build_requests_owner_org_fkey': 'orgs',
-  },
-  build_logs: {
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!build_logs_app_id_fkey': 'apps',
-    'org_id': 'orgs',
-    'orgs': 'orgs',
-    '!build_logs_org_id_fkey': 'orgs',
-  },
-  compatibility_events: {
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!compatibility_events_app_id_fkey': 'apps',
-    'org_id': 'orgs',
-    'orgs': 'orgs',
-    '!compatibility_events_org_id_fkey': 'orgs',
-  },
-  groups: {
-    'org_id': 'orgs',
-    'orgs': 'orgs',
-    '!groups_org_id_fkey': 'orgs',
-    'group_members': 'group_members',
-    '!group_members_group_id_fkey': 'group_members',
-  },
-  group_members: {
-    'group_id': 'groups',
-    'groups': 'groups',
-    '!group_members_group_id_fkey': 'groups',
-  },
-  role_bindings: {
-    'org_id': 'orgs',
-    'orgs': 'orgs',
-    '!role_bindings_org_id_fkey': 'orgs',
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!role_bindings_app_id_fkey': 'apps',
-    'channel_id': 'channels',
-    'channels': 'channels',
-    '!role_bindings_channel_id_fkey': 'channels',
-    'bundle_id': 'app_versions',
-    'app_versions': 'app_versions',
-    '!role_bindings_bundle_id_fkey': 'app_versions',
-    'parent_binding_id': 'role_bindings',
-    'role_bindings': 'role_bindings',
-    '!role_bindings_parent_binding_id_fkey': 'role_bindings',
-  },
-  org_users: {
-    'org_id': 'orgs',
-    'orgs': 'orgs',
-    '!org_users_org_id_fkey': 'orgs',
-    'app_id': 'apps',
-    'apps': 'apps',
-    '!org_users_app_id_fkey': 'apps',
-    'channel_id': 'channels',
-    'channels': 'channels',
-    '!org_users_channel_id_fkey': 'channels',
   },
 }
 
@@ -364,7 +204,6 @@ function collectEmbedRelations(
   selectExpr: string,
   currentTable: string | null,
   out: string[],
-  depth: number,
   state: { hasCrossTenantNestedEmbed: boolean },
 ) {
   for (const part of splitTop(selectExpr, ',')) {
@@ -379,16 +218,20 @@ function collectEmbedRelations(
     let nextTable: string | null = null
     if (head) {
       out.push(head)
-      nextTable = currentTable ? (SAME_TENANT_EMBED_TARGETS[currentTable]?.[head] ?? null) : null
-      const isSafeAtDepth = depth === 0 || (currentTable !== null && (nextTable !== null || LEAF_ONLY_NESTED_EMBEDS.has(head)))
+      const tableEdges = currentTable && Object.hasOwn(SAME_TENANT_EMBED_TARGETS, currentTable)
+        ? SAME_TENANT_EMBED_TARGETS[currentTable]
+        : undefined
+      const hasAllowedEdge = Boolean(tableEdges && Object.hasOwn(tableEdges, head))
+      nextTable = hasAllowedEdge ? tableEdges![head] : null
+      const isSafeAtDepth = currentTable !== null && (hasAllowedEdge || LEAF_ONLY_NESTED_EMBEDS.has(head))
       if (!isSafeAtDepth)
         state.hasCrossTenantNestedEmbed = true
     }
-    else if (depth >= 1) {
+    else {
       state.hasCrossTenantNestedEmbed = true
     }
     if (close > open)
-      collectEmbedRelations(trimmed.slice(open + 1, close), nextTable, out, depth + 1, state)
+      collectEmbedRelations(trimmed.slice(open + 1, close), nextTable, out, state)
   }
 }
 
@@ -397,7 +240,7 @@ function inspectSelectEmbeds(request: ConsoleQueryRequest): { relations: string[
   const state = { hasCrossTenantNestedEmbed: false }
   for (const operation of request.operations) {
     if (operation.method === 'select' && typeof operation.args[0] === 'string')
-      collectEmbedRelations(operation.args[0], request.name, relations, 0, state)
+      collectEmbedRelations(operation.args[0], request.name, relations, state)
   }
   return { relations, hasCrossTenantNestedEmbed: state.hasCrossTenantNestedEmbed }
 }
