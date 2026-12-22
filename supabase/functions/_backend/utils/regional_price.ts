@@ -10,6 +10,8 @@ import { findPlanByProductId, getPlanPriceId, getRegionalPlanPriceId, getRequest
 
 // Regional discount prices carry their tier in Stripe metadata (capgo_tier); full prices have none or p100.
 const PRICE_TIER_METADATA_KEY = 'capgo_tier'
+/** Set after the one-time initial regional validation completes for this subscription. */
+export const REGIONAL_PRICE_VALIDATED_METADATA_KEY = 'capgo_regional_validated'
 
 export interface CustomerBilling {
   // Currency Stripe already bills the customer in; null means any currency is allowed.
@@ -70,8 +72,20 @@ export function getPriceTier(price: Pick<Stripe.Price, 'metadata'>): PriceTier {
   return isPriceTier(tier) ? tier : FULL_PRICE_TIER
 }
 
-function findRegionalItem(subscription: Stripe.Subscription) {
+export function findRegionalItem(subscription: Stripe.Subscription) {
   return subscription.items.data.find(({ price }) => price.recurring?.usage_type === 'licensed' && getPriceTier(price) !== FULL_PRICE_TIER)
+}
+
+export function hasRegionalPriceBeenValidated(subscription: Pick<Stripe.Subscription, 'metadata'>): boolean {
+  const flag = subscription.metadata?.[REGIONAL_PRICE_VALIDATED_METADATA_KEY]
+  return flag === '1' || flag === 'true'
+}
+
+async function markRegionalPriceValidated(stripe: Stripe, subscriptionId: string, extra: Stripe.SubscriptionUpdateParams = {}) {
+  await stripe.subscriptions.update(subscriptionId, {
+    ...extra,
+    metadata: { [REGIONAL_PRICE_VALIDATED_METADATA_KEY]: '1' },
+  })
 }
 
 // Enforces regional pricing on newly created subscriptions only. Existing subscriptions are grandfathered
@@ -102,8 +116,10 @@ export async function enforceRegionalPrice(c: Context, stripe: Stripe, billingAc
   // Billed in another market's currency (an org pinned to USD, a buyer who picked USD): the full price.
   const soldPrice = await stripe.prices.retrieve(item.price.id, { expand: ['currency_options'] })
   const requiredTier = priceTierForCurrency(countries, subscription.currency, Object.keys(soldPrice.currency_options ?? {}))
-  if (!isCheaperTier(soldTier, requiredTier))
+  if (!isCheaperTier(soldTier, requiredTier)) {
+    await markRegionalPriceValidated(stripe, subscription.id)
     return false
+  }
 
   const productId = typeof item.price.product === 'string' ? item.price.product : item.price.product.id
   const { data: plan } = await findPlanByProductId(c, productId)
@@ -111,13 +127,30 @@ export async function enforceRegionalPrice(c: Context, stripe: Stripe, billingAc
     throw new Error(`No plan for regional price product ${productId}`)
   const interval = item.price.recurring?.interval === 'year' ? 'year' : 'month'
   const priceId = getRegionalPlanPriceId(plan.regional_price_ids, requiredTier, billingAccount, interval) ?? getPlanPriceId(plan, billingAccount, interval)
-  if (!priceId || priceId === item.price.id)
+  if (!priceId || priceId === item.price.id) {
+    await markRegionalPriceValidated(stripe, subscription.id)
     return false
-  await stripe.subscriptions.update(subscription.id, {
+  }
+  await markRegionalPriceValidated(stripe, subscription.id, {
     items: [{ id: item.id, price: priceId }],
     proration_behavior: 'always_invoice',
   })
   cloudlog({ requestId: c.get('requestId'), message: 'Regional price corrected to the buyer country', subscriptionId: subscription.id, soldTier, requiredTier, countries, priceId })
   return true
+}
+
+/** Marks established paid subscriptions so deferred webhook replays cannot re-run validation. */
+export async function maybeMarkGrandfatheredRegionalPrice(
+  stripe: Stripe,
+  subscription: Stripe.Subscription,
+  currentStripeInfo: Pick<{ status: string | null, subscription_id: string | null }, 'status' | 'subscription_id'> | null | undefined,
+) {
+  if (hasRegionalPriceBeenValidated(subscription))
+    return
+  if (!findRegionalItem(subscription))
+    return
+  if (currentStripeInfo?.subscription_id !== subscription.id || currentStripeInfo.status !== 'succeeded')
+    return
+  await markRegionalPriceValidated(stripe, subscription.id)
 }
 

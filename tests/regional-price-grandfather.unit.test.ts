@@ -144,7 +144,7 @@ function makeRegionalSub(overrides: Record<string, unknown> = {}) {
     latest_invoice: 'in_sa_1',
     current_period_start: 1_765_000_000,
     current_period_end: 1_767_592_000,
-    metadata: {},
+    metadata: { capgo_regional_validated: '1' },
     items: {
       data: [{
         id: 'si_sa_1',
@@ -326,7 +326,7 @@ describe('regional price grandfathering on Stripe webhooks', () => {
   })
 
   it('still enforces regional pricing on customer.subscription.created for a new subscription', async () => {
-    const newSub = makeRegionalSub({ id: 'sub_new_created' })
+    const newSub = makeRegionalSub({ id: 'sub_new_created', metadata: {} })
     mocks.subscriptionsRetrieve.mockResolvedValue(newSub)
     mocks.setStripeInfoRow({
       id: 1,
@@ -357,11 +357,12 @@ describe('regional price grandfathering on Stripe webhooks', () => {
     expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_new_created', {
       items: [{ id: 'si_sa_1', price: 'price_solo_m' }],
       proration_behavior: 'always_invoice',
+      metadata: { capgo_regional_validated: '1' },
     })
   })
 
   it('still validates once when a new incomplete Checkout subscription activates', async () => {
-    const newSub = makeRegionalSub({ id: 'sub_new_incomplete', status: 'active' })
+    const newSub = makeRegionalSub({ id: 'sub_new_incomplete', status: 'active', metadata: {} })
     mocks.subscriptionsRetrieve.mockResolvedValue(newSub)
     mocks.setStripeInfoRow({
       id: 1,
@@ -393,6 +394,7 @@ describe('regional price grandfathering on Stripe webhooks', () => {
     expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_new_incomplete', {
       items: [{ id: 'si_sa_1', price: 'price_solo_m' }],
       proration_behavior: 'always_invoice',
+      metadata: { capgo_regional_validated: '1' },
     })
   })
 
@@ -421,7 +423,154 @@ describe('regional price grandfathering on Stripe webhooks', () => {
     expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_trial_released', {
       items: [{ id: 'si_sa_1', price: 'price_solo_m' }],
       proration_behavior: 'always_invoice',
+      metadata: { capgo_regional_validated: '1' },
     })
+  })
+
+  it('validates a returning customer new subscription even when stripe_info still has historical paid_at', async () => {
+    const newSub = makeRegionalSub({ id: 'sub_returning_new', status: 'active', metadata: {} })
+    mocks.subscriptionsRetrieve.mockResolvedValue(newSub)
+    mocks.setStripeInfoRow({
+      id: 1,
+      customer_id: 'cus_sa_1',
+      subscription_id: 'sub_returning_new',
+      status: 'created',
+      paid_at: '2025-06-01T00:00:00Z',
+      billing_account: 'ee',
+      plan_id: 'prod_solo',
+      last_stripe_event_at: null,
+      price_id: 'price_solo_m_p50',
+      created_at: '2025-12-20T00:00:00Z',
+      updated_at: '2025-12-20T00:00:00Z',
+    })
+
+    const res = await postWebhook({
+      id: 'evt_sub_returning_incomplete_activate',
+      object: 'event',
+      created: 1_765_700_000,
+      type: 'customer.subscription.updated',
+      data: {
+        object: newSub,
+        previous_attributes: { status: 'incomplete' },
+      },
+    })
+
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledTimes(1)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_returning_new', {
+      items: [{ id: 'si_sa_1', price: 'price_solo_m' }],
+      proration_behavior: 'always_invoice',
+      metadata: { capgo_regional_validated: '1' },
+    })
+  })
+
+  it('validates once when invoice.paid marked the subscription succeeded before activation', async () => {
+    const newSub = makeRegionalSub({ id: 'sub_invoice_first', status: 'active', metadata: {} })
+    mocks.subscriptionsRetrieve.mockResolvedValue(newSub)
+    mocks.setStripeInfoRow({
+      id: 1,
+      customer_id: 'cus_sa_1',
+      subscription_id: 'sub_invoice_first',
+      status: 'succeeded',
+      paid_at: '2025-06-01T00:00:00Z',
+      billing_account: 'ee',
+      plan_id: 'prod_solo',
+      last_stripe_event_at: null,
+      price_id: 'price_solo_m_p50',
+      created_at: '2025-12-20T00:00:00Z',
+      updated_at: '2025-12-20T00:00:00Z',
+    })
+
+    const res = await postWebhook({
+      id: 'evt_sub_invoice_first_activate',
+      object: 'event',
+      created: 1_765_700_000,
+      type: 'customer.subscription.updated',
+      data: {
+        object: newSub,
+        previous_attributes: { status: 'incomplete' },
+      },
+    })
+
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not re-price when a trial schedule-release webhook is replayed after validation', async () => {
+    const trialSub = makeRegionalSub({
+      id: 'sub_trial_paid_replay',
+      schedule: null,
+      metadata: { capgo_trial_plan: 'true', capgo_regional_validated: '1' },
+    })
+    mocks.isTrialPlanSubscription.mockReturnValue(true)
+    mocks.subscriptionsRetrieve.mockResolvedValue(trialSub)
+    mocks.setStripeInfoRow({
+      id: 1,
+      customer_id: 'cus_sa_1',
+      subscription_id: 'sub_trial_paid_replay',
+      status: 'succeeded',
+      paid_at: '2025-11-01T00:00:00Z',
+      billing_account: 'ee',
+      plan_id: 'prod_solo',
+      last_stripe_event_at: null,
+      price_id: 'price_solo_m_p50',
+      created_at: '2025-11-01T00:00:00Z',
+      updated_at: '2025-12-01T00:00:00Z',
+    })
+
+    const res = await postWebhook({
+      id: 'evt_sub_trial_schedule_replay',
+      object: 'event',
+      created: 1_765_800_000,
+      type: 'customer.subscription.updated',
+      data: {
+        object: trialSub,
+        previous_attributes: { schedule: 'sub_sched_trial_old' },
+      },
+    })
+
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(mocks.subscriptionsUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('shouldEnforceRegionalPriceForEvent', () => {
+  it('does not treat org-level paid_at as proof of validation on a different subscription generation', async () => {
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const sub = makeRegionalSub({ id: 'sub_fresh', metadata: {} })
+    const enforce = stripeEventTestUtils.shouldEnforceRegionalPriceForEvent(
+      {
+        type: 'customer.subscription.updated',
+        data: {
+          object: sub,
+          previous_attributes: { status: 'incomplete' },
+        },
+      } as unknown as Stripe.Event,
+      {
+        subscription_id: 'sub_fresh',
+        status: 'succeeded',
+      },
+    )
+    expect(enforce).toBe(true)
+  })
+
+  it('skips enforcement when initial regional validation metadata is already set', async () => {
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    const sub = makeRegionalSub({ metadata: { capgo_regional_validated: '1' } })
+    const enforce = stripeEventTestUtils.shouldEnforceRegionalPriceForEvent(
+      {
+        type: 'customer.subscription.updated',
+        data: {
+          object: sub,
+          previous_attributes: { schedule: 'sub_sched_1' },
+        },
+      } as unknown as Stripe.Event,
+      {
+        subscription_id: sub.id as string,
+        status: 'succeeded',
+      },
+    )
+    expect(enforce).toBe(false)
   })
 })
 

@@ -28,7 +28,7 @@ import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_e
 import { tierPricePercent } from '../utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
-import { enforceRegionalPrice } from '../utils/regional_price.ts'
+import { enforceRegionalPrice, hasRegionalPriceBeenValidated, maybeMarkGrandfatheredRegionalPrice } from '../utils/regional_price.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { orgsRef, plansFull, stripeInfoFull } from '../utils/shared_queries/billing.generated.ts'
@@ -3219,23 +3219,26 @@ async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, 
 
 function shouldEnforceRegionalPriceForEvent(
   stripeEvent: Stripe.Event,
-  currentStripeInfo: Pick<StripeInfoRow, 'status' | 'subscription_id' | 'paid_at'> | null | undefined,
+  currentStripeInfo: Pick<StripeInfoRow, 'status' | 'subscription_id'> | null | undefined,
 ): stripeEvent is Stripe.CustomerSubscriptionCreatedEvent | Stripe.CustomerSubscriptionUpdatedEvent {
   if (stripeEvent.type !== 'customer.subscription.created' && stripeEvent.type !== 'customer.subscription.updated')
     return false
   const subscription = stripeEvent.data.object
-  const alreadyPaidThisSub = currentStripeInfo?.subscription_id === subscription.id
-    && (currentStripeInfo.status === 'succeeded' || Boolean(currentStripeInfo.paid_at))
-  if (stripeEvent.type === 'customer.subscription.created')
-    return !alreadyPaidThisSub
-  const previous = stripeEvent.data.previous_attributes
-  // Deferred one-time check when a trial-plan schedule releases a newly converted subscription.
-  if (Boolean(previous?.schedule) && !subscription.schedule && isTrialPlanSubscription(subscription))
-    return true
-  if (alreadyPaidThisSub)
+  if (hasRegionalPriceBeenValidated(subscription))
     return false
-  // Deferred one-time check when an incomplete Checkout subscription completes its first payment.
-  return previous?.status === 'incomplete' || previous?.status === 'incomplete_expired'
+  const establishedPaidOnThisSub = currentStripeInfo?.subscription_id === subscription.id
+    && currentStripeInfo.status === 'succeeded'
+  if (stripeEvent.type === 'customer.subscription.created')
+    return true
+  const previous = stripeEvent.data.previous_attributes
+  const isDeferredScheduleRelease = Boolean(previous?.schedule) && !subscription.schedule && isTrialPlanSubscription(subscription)
+  const isDeferredIncomplete = previous?.status === 'incomplete' || previous?.status === 'incomplete_expired'
+  // Deferred one-time check when a trial-plan schedule releases or Checkout completes its first payment.
+  if (isDeferredScheduleRelease || isDeferredIncomplete)
+    return true
+  if (establishedPaidOnThisSub)
+    return false
+  return false
 }
 
 async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
@@ -3320,8 +3323,15 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
   // Enforce regional pricing once on newly created subscriptions, including deferred activations
   // (incomplete Checkout subscriptions and schedule-managed trial plans). Existing paid subscriptions
   // are grandfathered at their sold tier and must never be re-priced by update webhooks.
-  if (shouldEnforceRegionalPriceForEvent(stripeEvent, customer)) {
-    await enforceRegionalPrice(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeEvent.data.object)
+  const stripe = getStripe(c, getWebhookBillingAccount(c))
+  if (stripeEvent.type === 'customer.subscription.created' || stripeEvent.type === 'customer.subscription.updated') {
+    const subscription = stripeEvent.data.object
+    if (shouldEnforceRegionalPriceForEvent(stripeEvent, customer)) {
+      await enforceRegionalPrice(c, stripe, getWebhookBillingAccount(c), subscription)
+    }
+    else {
+      await maybeMarkGrandfatheredRegionalPrice(stripe, subscription, customer)
+    }
   }
 
   const subscriptionResponse = await handleSubscriptionStripeEvent(c, stripeEvent, stripeData, org, customer)
