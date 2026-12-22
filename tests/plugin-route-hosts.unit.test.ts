@@ -16,8 +16,8 @@ describe('plugin route hosts', () => {
 
   it('selects only zones the plugin worker is routed on', () => {
     expect(isPluginZone('capgo.app')).toBe(true)
-    // The files worker is routed on usecapgo.com and caches serving policies there.
-    expect(isPluginZone('usecapgo.com')).toBe(true)
+    // No plugin or files route on usecapgo.com any more: never purged.
+    expect(isPluginZone('usecapgo.com')).toBe(false)
     expect(isPluginZone('Capgo.App')).toBe(true)
     expect(isPluginZone('capgo.io')).toBe(false)
     expect(isPluginZone('example.com')).toBe(false)

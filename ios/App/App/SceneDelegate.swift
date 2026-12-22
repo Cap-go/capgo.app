@@ -56,7 +56,18 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 ])
             }
             if !isPreview {
-                passthrough.insert(context)
+                let strippedUrl = stripUntrustedNativeConfirmedPreview(from: context.url)
+                if strippedUrl == context.url {
+                    passthrough.insert(context)
+                    continue
+                }
+
+                let options = openURLOptions(from: context.options)
+                _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: strippedUrl, options: options)
+                NotificationCenter.default.post(name: .capacitorSceneOpenURL, object: scene, userInfo: [
+                    "url": strippedUrl,
+                    "options": options,
+                ])
             }
         }
 
@@ -71,6 +82,13 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             SceneDelegateProxy.shared.scene(scene, continue: userActivity)
         }) {
             return
+        }
+
+        if var url = userActivity.webpageURL {
+            let strippedUrl = stripUntrustedNativeConfirmedPreview(from: url)
+            if strippedUrl != url {
+                userActivity.webpageURL = strippedUrl
+            }
         }
 
         SceneDelegateProxy.shared.scene(scene, continue: userActivity)
@@ -162,28 +180,182 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func withNativeConfirmedPreview(_ url: URL) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
+        let canonicalUrl = canonicalizePreviewURL(url)
+        guard var components = URLComponents(url: canonicalUrl, resolvingAgainstBaseURL: false) else {
+            return canonicalUrl
         }
 
         var queryItems = (components.queryItems ?? []).filter { $0.name != nativeConfirmedPreviewParam }
         queryItems.append(URLQueryItem(name: nativeConfirmedPreviewParam, value: "1"))
         components.queryItems = queryItems
-        return components.url ?? url
+        return components.url ?? canonicalUrl
     }
 
     private func isPreviewDeepLink(_ url: URL) -> Bool {
-        let path = previewPath(from: url)
+        guard let path = previewPath(from: url) else {
+            return false
+        }
+
         return path == previewBundlePath || path == previewChannelPath
     }
 
-    private func previewPath(from url: URL) -> String {
+    private func previewPath(from url: URL) -> String? {
         if url.scheme == "capgo" {
-            let path = "/\(url.host ?? "")\(url.path)"
-            return path.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
+            if let authorityPath = rawCapgoAuthorityPath(from: url.absoluteString) {
+                let host = (authorityPath.host.contains(":") || authorityPath.host.contains("@"))
+                    ? (url.host ?? authorityPath.host)
+                    : authorityPath.host
+                let hostPath = host.isEmpty
+                    ? (authorityPath.path.isEmpty ? "/" : authorityPath.path)
+                    : "/\(host)\(authorityPath.path)"
+                return normalizePreviewPath(hostPath)
+            }
+
+            var rest = String(url.absoluteString.dropFirst((url.scheme?.count ?? 0) + 1))
+            if let end = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                rest = String(rest[..<end])
+            }
+            let path = "/\(url.host ?? "")\(rest)"
+            return normalizePreviewPath(path)
         }
 
-        return url.path
+        let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? url.path
+        let rawPath = rawHttpPathname(from: url.absoluteString) ?? encodedPath
+        return normalizePreviewPath(rawPath)
+    }
+
+    private func rawHttpPathname(from value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let match = trimmed.range(of: #"^[a-z][a-z\d+.-]*://[^/?#]*"#, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+
+        let rest = String(trimmed[match.upperBound...])
+        let end = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? rest.endIndex
+        return String(rest[..<end])
+    }
+
+    private func canonicalizePreviewURL(_ url: URL) -> URL {
+        guard let normalized = previewPath(from: url) else {
+            return url
+        }
+
+        var pathSuffix: String?
+        if normalized == previewBundlePath {
+            pathSuffix = "/bundle"
+        } else if normalized == previewChannelPath {
+            pathSuffix = "/channel"
+        }
+
+        guard let pathSuffix else {
+            return url
+        }
+
+        if url.scheme == "capgo" {
+            var components = URLComponents()
+            components.scheme = "capgo"
+            components.host = "preview"
+            components.path = pathSuffix
+            components.percentEncodedQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery
+            return components.url ?? url
+        }
+
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        components.path = normalized
+        return components.url ?? url
+    }
+
+    private struct CapgoAuthorityPath {
+        let host: String
+        let path: String
+    }
+
+    private func rawCapgoAuthorityPath(from value: String) -> CapgoAuthorityPath? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+
+        let authorityStart: String.Index?
+        if lower.hasPrefix("capgo://") {
+            authorityStart = trimmed.index(trimmed.startIndex, offsetBy: 8)
+        } else if lower.hasPrefix("capgo:/") {
+            authorityStart = trimmed.index(trimmed.startIndex, offsetBy: 7)
+        } else {
+            return nil
+        }
+
+        guard let authorityStart else {
+            return nil
+        }
+
+        let remainder = trimmed[authorityStart...]
+        let end = remainder.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? remainder.endIndex
+        let authorityPath = String(remainder[..<end])
+        guard let slashIndex = authorityPath.firstIndex(of: "/") else {
+            return CapgoAuthorityPath(host: authorityPath, path: "")
+        }
+
+        return CapgoAuthorityPath(
+            host: String(authorityPath[..<slashIndex]),
+            path: String(authorityPath[slashIndex...])
+        )
+    }
+
+    private func stripUntrustedNativeConfirmedPreview(from url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+
+        let hadMarker = (components.queryItems ?? []).contains { $0.name == nativeConfirmedPreviewParam }
+        if !hadMarker {
+            return url
+        }
+
+        components.queryItems = (components.queryItems ?? []).filter { $0.name != nativeConfirmedPreviewParam }
+        if components.queryItems?.isEmpty == true {
+            components.queryItems = nil
+        }
+        return components.url ?? url
+    }
+
+    private func normalizePreviewPath(_ rawPath: String) -> String? {
+        var collapsed = rawPath
+            .replacingOccurrences(of: "[/\\\\]+", with: "/", options: .regularExpression)
+            .replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
+        if collapsed.isEmpty {
+            return "/"
+        }
+
+        let trailingSlash = collapsed.count > 1 && collapsed.hasSuffix("/")
+        let segments = collapsed.split(separator: "/", omittingEmptySubsequences: true)
+        var resolved: [String] = []
+
+        for segment in segments {
+            let decoded = String(segment).removingPercentEncoding ?? String(segment)
+            let expanded = decoded.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+            for part in expanded where !part.isEmpty {
+                if part == "." {
+                    continue
+                }
+
+                if part == ".." {
+                    if resolved.isEmpty {
+                        return nil
+                    }
+                    resolved.removeLast()
+                    continue
+                }
+
+                resolved.append(part)
+            }
+        }
+
+        var normalized = "/" + resolved.joined(separator: "/")
+        if trailingSlash && normalized.count > 1 {
+            normalized += "/"
+        }
+        return normalized
     }
 
     private func previewConfirmationMessage(for url: URL) -> String {

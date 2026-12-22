@@ -27,5 +27,4 @@ export const PLUGIN_ROUTE_ZONE_NAMES: readonly string[] = [
 /** Zones the files worker is routed on: they hold cached serving policies (cloudflare_workers/files/cloudflare.config.ts). */
 export const FILES_ROUTE_ZONE_NAMES: readonly string[] = [
   'capgo.app',
-  'usecapgo.com',
 ]

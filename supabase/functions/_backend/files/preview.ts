@@ -60,7 +60,7 @@ export interface PreviewDownloadPayload {
 
 // Check if request is from a preview subdomain (*.preview[.env].capgo.app)
 export function isPreviewSubdomain(hostname: string): boolean {
-  return /^[^.]+\.preview(?:\.[^.]+)?\.(?:capgo\.app|usecapgo\.com)$/.test(hostname)
+  return /^[^.]+\.preview(?:\.[^.]+)?\.capgo\.app$/.test(hostname)
 }
 
 // Cache helpers for app preview authorization

@@ -20,7 +20,7 @@ const { DAILY_BANDWIDTH_RAISE_SQL, DAILY_BANDWIDTH_UPSERT_SQL } = await import('
 const { DEFAULT_HEADER_BYTES, resetZoneBandwidthCaches } = await import('../supabase/functions/_backend/utils/zoneBandwidth.ts')
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
-const ZONE_B = 'df17bdd2be16ca09f5232058ce5790ce'
+const ZONE_B = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
 const ORG_B = '9d3c3b1a-1111-4222-8333-444455556666'
 const DATE = '2026-11-02'
@@ -154,6 +154,32 @@ describe('cron_bandwidth_zone', () => {
       { app_id: 'com.a.app', date: oldDate, bandwidth: 0 },
       { app_id: 'com.b.app', date: oldDate, bandwidth: 3_500 - DEFAULT_HEADER_BYTES },
     ])
+  })
+
+  it('never lowers a stored day on or before FILES_BANDWIDTH_NEVER_LOWER_THROUGH and overwrites after it', async () => {
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', ZONE)
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', DATE)
+    expect((await post(job)).status).toBe(200)
+    expect(mocks.query.mock.calls[0]![0]).toBe(DAILY_BANDWIDTH_RAISE_SQL.replace(':rows', '$1').trim())
+
+    mocks.query.mockClear()
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', '2026-11-03')
+    expect((await post(job)).status).toBe(200)
+    expect(mocks.query.mock.calls[0]![0]).toBe(DAILY_BANDWIDTH_RAISE_SQL.replace(':rows', '$1').trim())
+
+    mocks.query.mockClear()
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', '2026-11-01')
+    expect((await post(job)).status).toBe(200)
+    expect(mocks.query.mock.calls[0]![0]).toBe(DAILY_BANDWIDTH_UPSERT_SQL.replace(':rows', '$1').trim())
+  })
+
+  it('fails before querying GraphQL or Postgres when FILES_BANDWIDTH_NEVER_LOWER_THROUGH is invalid', async () => {
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', ZONE)
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', '2026-02-30')
+    const response = await post(job)
+    expect(response.status).toBeGreaterThanOrEqual(400)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mocks.query).not.toHaveBeenCalled()
   })
 
   it('validates the job', () => {

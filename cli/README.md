@@ -242,6 +242,8 @@ Capgo continues to load the root config while writing only the selected source. 
   - [Device](#observe-device)
   - [Versions](#observe-versions)
   - [Routes](#observe-routes)
+- 🔹 [Docs](#docs)
+  - [Feedback](#docs-feedback)
 - 🔹 [Generate-docs](#generate-docs)
 - 🔹 [Mcp](#mcp)
 - 🔹 [Simulator](#simulator)
@@ -3030,6 +3032,33 @@ npx @capgo/cli@latest observe routes --json
 | **--json** | <code>boolean</code> | Output as JSON |
 | **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
 | **--files-host** | <code>string</code> | Custom Capgo files API URL when it differs from --api-host (env: CAPGO_FILES_HOST) |
+
+
+## <a id="docs"></a> 🔹 **Docs**
+
+Documentation utilities
+
+### <a id="docs-feedback"></a> 🔹 **Feedback**
+
+```bash
+npx @capgo/cli@latest docs feedback
+```
+
+Send doc feedback to Capgo (questions, frustrations, bugs, suggestions) while implementing against the docs.
+
+**Options:**
+
+| Param          | Type          | Description          |
+| -------------- | ------------- | -------------------- |
+| **--page** | <code>string</code> | capgo.app docs page URL or /docs/... path |
+| **--message** | <code>string</code> | Technical note for the docs team (no secrets or customer data) |
+| **--kind** | <code>string</code> | question | frustration | bug | suggestion |
+| **--context** | <code>string</code> | What you were trying to do, or which SDK/CLI surface was unclear |
+| **--org-id** | <code>string</code> | Organization id when the feedback is org-specific |
+| **--sdk-version** | <code>string</code> | Relevant Capacitor or plugin version |
+| **-a** | <code>string</code> | API key to link to your account |
+| **--api-host** | <code>string</code> | Custom Capgo API URL for self-hosting or testing, e.g. https://api.example.com or http://127.0.0.1:8787 (env: CAPGO_API_HOST) |
+| **--json** | <code>boolean</code> | Print the API response as JSON |
 
 
 ## <a id="mcp"></a> 🔹 **Mcp**

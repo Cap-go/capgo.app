@@ -236,8 +236,9 @@ subrequest, and no receipt is signed per request.
   is an accepted risk (it needs Cache API writes failing repeatedly in one
   data center right after a publication). Recovery: the worker logs
   `manual_purge_required` with the `app_id`; purge that app's main cache tag
-  (`capgo-updates-<app_id>`) by tag on every serving zone (`capgo.app` and
-  `usecapgo.com`), for example through `updates_cache_purge`'s app scope. A request
+  (`capgo-updates-<app_id>`) by tag on every active serving zone (`capgo.app`,
+  `capgo.com.cn`, and any configured custom-domain zones), for example through
+  `updates_cache_purge`'s app scope. A request
   served from the copy between its put and the re-read sees the policy that
   was current when it was read from R2: the same staleness as any request
   already in flight when a publication lands, which this design accepts
@@ -345,15 +346,15 @@ no deployment, provider mutation or automatic production activation.
    purges, so before activation verify on the deployed stack that one app-tag
    purge (`capgo-updates-<app>`) evicts the cached policy copies
    (`/.serving-policy-v1`) and the snippet policy entries on every host:
-   - files hosts in the `usecapgo.com` zone: `api.usecapgo.com`,
-     `api.preprod.usecapgo.com`, `api.dev.usecapgo.com`;
    - the `capgo.app` plugin, files and API hosts of prod, preprod and dev
      (`plugin*.capgo.app`, `api*.capgo.app`, and every regional plugin host);
+   - active `capgo.com.cn` hosts (`api.capgo.com.cn`, `updater.capgo.com.cn`);
    - any other snippet or custom-domain zone in service.
      Also check that a `CF_CACHE_PURGE_ZONE_IDS` override, if set, lists every one
      of those zones (it replaces the derived zone list), and that the purge
      token (`CF_CACHE_PURGE_TOKEN`, else `CF_ANALYTICS_TOKEN`) has Cache
-     Purge access to the `usecapgo.com` zone as well as `capgo.app`.
+     Purge access to every active serving zone (`capgo.app`, `capgo.com.cn`, and
+     any other snippet or custom-domain zone in service).
      `activate_serving_policy_publication` refuses activation unless the
      verification JSON acknowledges `"purge_zones": true`.
 3. Set CAPGO_SERVING_REGIONS_READER_EPOCH in private.settings to a new immutable
