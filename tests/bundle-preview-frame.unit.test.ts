@@ -180,3 +180,86 @@ describe('BundlePreviewFrame on Capacitor native', () => {
     expect(startButton?.disabled).toBe(false)
   })
 })
+
+describe('BundlePreviewFrame browser device picker', () => {
+  let store: Record<string, string>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    store = {}
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store[key] ?? null,
+      setItem: (key: string, value: string) => {
+        store[key] = value
+      },
+    })
+    runtimeConfig.isNativePlatform = false
+    runtimeConfig.appUrl = 'https://console.capgo.app'
+    setLocationOrigin('https://console.capgo.app')
+  })
+
+  afterEach(() => {
+    while (apps.length)
+      apps.pop()?.unmount()
+    document.body.innerHTML = ''
+    vi.unstubAllGlobals()
+  })
+
+  const iframeSize = (el: HTMLElement) => {
+    const iframe = el.querySelector<HTMLIFrameElement>('iframe')
+    return [iframe?.style.width, iframe?.style.height]
+  }
+  const deviceButton = (el: HTMLElement, label: string) =>
+    [...el.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)
+
+  it('lists phone and tablet groups', async () => {
+    const el = await mountFrame({ appId: 'com.example.app', versionId: 12345 })
+
+    expect(el.textContent).toContain('Phone')
+    expect(el.textContent).toContain('Tablet')
+    for (const label of ['iPhone', 'Pixel', 'iPad', 'iPad Pro 11"', 'iPad Pro 13"', 'Android tablet'])
+      expect(deviceButton(el, label), label).toBeTruthy()
+  })
+
+  it('rotates the frame by swapping the iframe width and height', async () => {
+    const el = await mountFrame({ appId: 'com.example.app', versionId: 12345 })
+    expect(iframeSize(el)).toEqual(['375px', '812px'])
+
+    el.querySelector<HTMLButtonElement>('[data-test="rotate-device"]')?.click()
+    await nextTick()
+    expect(iframeSize(el)).toEqual(['812px', '375px'])
+
+    el.querySelector<HTMLButtonElement>('[data-test="rotate-device"]')?.click()
+    await nextTick()
+    expect(iframeSize(el)).toEqual(['375px', '812px'])
+  })
+
+  it('renders tablet frames and rotates them', async () => {
+    const el = await mountFrame({ appId: 'com.example.app', versionId: 12345 })
+
+    deviceButton(el, 'iPad Pro 13"')?.click()
+    await nextTick()
+    expect(iframeSize(el)).toEqual(['1032px', '1376px'])
+
+    el.querySelector<HTMLButtonElement>('[data-test="rotate-device"]')?.click()
+    await nextTick()
+    expect(iframeSize(el)).toEqual(['1376px', '1032px'])
+  })
+
+  it('saves the selection per app and restores it on the next mount', async () => {
+    const first = await mountFrame({ appId: 'com.example.one', versionId: 1 })
+    deviceButton(first, 'iPad')?.click()
+    await nextTick()
+    first.querySelector<HTMLButtonElement>('[data-test="rotate-device"]')?.click()
+    await nextTick()
+    apps.pop()?.unmount()
+
+    expect(JSON.parse(store['capgo-bundle-preview-device:com.example.one'])).toEqual({ device: 'ipad', orientation: 'landscape' })
+
+    const restored = await mountFrame({ appId: 'com.example.one', versionId: 1 })
+    expect(iframeSize(restored)).toEqual(['1180px', '820px'])
+
+    const other = await mountFrame({ appId: 'com.example.two', versionId: 2 })
+    expect(iframeSize(other)).toEqual(['375px', '812px'])
+  })
+})
