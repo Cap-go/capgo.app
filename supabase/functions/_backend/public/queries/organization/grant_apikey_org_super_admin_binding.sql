@@ -6,6 +6,7 @@ INSERT INTO public.role_bindings (
   org_id,
   granted_by,
   granted_at,
+  expires_at,
   reason,
   is_direct
 )
@@ -17,6 +18,7 @@ VALUES (
   :orgId::uuid,
   :grantedBy::uuid,
   pg_catalog.now(),
+  :expiresAt::nullable(timestamptz),
   'Auto-granted to API key on org creation',
   true
 )

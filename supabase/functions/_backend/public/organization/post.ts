@@ -218,6 +218,7 @@ async function insertOrgForApiKey(
       managementEmail: org.management_email,
       website: org.website ?? null,
       onboarding: org.onboarding,
+      createdViaApikeyRbacId: apikeyRbacId,
     })
 
     await grantApikeyOrgSuperAdminBinding.run(dbClient, {
@@ -225,6 +226,7 @@ async function insertOrgForApiKey(
       roleId: orgSuperAdminRoleId,
       orgId: org.id,
       grantedBy: auth.userId,
+      expiresAt: auth.apikey?.expires_at ?? null,
     })
 
     await dbClient.query('COMMIT')
@@ -311,6 +313,7 @@ export async function post(
             managementEmail: management_email,
             website: orgWebsite ?? null,
             onboarding: orgOnboarding,
+            createdViaApikeyRbacId: null,
           }))
         }
         catch (errorOrg) {

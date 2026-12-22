@@ -5,7 +5,8 @@ INSERT INTO public.orgs (
   management_email,
   website,
   onboarding,
-  default_channels_enabled
+  default_channels_enabled,
+  created_via_apikey_rbac_id
 )
 VALUES (
   :id::uuid,
@@ -14,5 +15,6 @@ VALUES (
   :managementEmail::varchar,
   :website::nullable(varchar),
   :onboarding::jsonb,
-  true
+  true,
+  :createdViaApikeyRbacId::nullable(uuid)
 )
