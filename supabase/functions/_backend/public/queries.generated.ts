@@ -1487,7 +1487,7 @@ export const insertOrganization = /*#__PURE__*/ reylo.definePostgresQuery({
   cardinality: "none",
   text: "INSERT INTO public.orgs (\n  id,\n  name,\n  created_by,\n  management_email,\n  website,\n  onboarding,\n  default_channels_enabled,\n  created_via_apikey_rbac_id\n)\nVALUES (\n  $1::uuid,\n  $2::varchar,\n  $3::uuid,\n  $4::varchar,\n  $5::varchar,\n  $6::jsonb,\n  true,\n  $7::uuid\n)",
   order: ["id","name","createdBy","managementEmail","website","onboarding","createdViaApikeyRbacId"],
-  marks: [[167,169],[179,181],[194,196],[206,208],[221,223],[236,238],[249,251]],
+  marks: [[169,171],[181,183],[196,198],[208,210],[223,225],[238,240],[259,261]],
   inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"createdBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"managementEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"website":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"createdViaApikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
