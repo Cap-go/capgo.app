@@ -1,0 +1,48 @@
+import { describe, expect, it, vi } from 'vitest'
+import { isOrgPlanStillValid } from '../supabase/functions/_backend/utils/notification_plan_check.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+  cloudlog: vi.fn(),
+  cloudlogErr: vi.fn(),
+  serializeError: vi.fn(error => error),
+}))
+
+// Replays the plan lookup with the given rows, or throws to simulate a database failure.
+function fakeDb(result: () => Promise<Record<string, unknown>[]>) {
+  const query = vi.fn(async (sql: string) => {
+    expect(sql).toContain('AS plan_valid')
+    return { rows: await result() }
+  })
+  return { db: mockPgClient(query) as any, query }
+}
+
+const c = { get: () => 'req-1' } as any
+
+describe('isOrgPlanStillValid', () => {
+  it('is true when the app owner plan is valid', async () => {
+    const { db, query } = fakeDb(async () => [{ owner_org: 'org-1', plan_valid: true }])
+    await expect(isOrgPlanStillValid(c, db, 'org-1', 'com.test.app')).resolves.toBe(true)
+    expect(query).toHaveBeenCalledTimes(1)
+  })
+
+  it('is false when the app now belongs to another org', async () => {
+    const { db } = fakeDb(async () => [{ owner_org: 'org-2', plan_valid: true }])
+    await expect(isOrgPlanStillValid(c, db, 'org-1', 'com.test.app')).resolves.toBe(false)
+  })
+
+  it('is false when the plan is not valid', async () => {
+    const { db } = fakeDb(async () => [{ owner_org: 'org-1', plan_valid: false }])
+    await expect(isOrgPlanStillValid(c, db, 'org-1', 'com.test.app')).resolves.toBe(false)
+  })
+
+  it('is false when the app no longer exists', async () => {
+    const { db } = fakeDb(async () => [])
+    await expect(isOrgPlanStillValid(c, db, 'org-1', 'com.test.app')).resolves.toBe(false)
+  })
+
+  it('is false when the lookup fails so the notice is still delivered', async () => {
+    const { db } = fakeDb(async () => { throw new Error('db down') })
+    await expect(isOrgPlanStillValid(c, db, 'org-1', 'com.test.app')).resolves.toBe(false)
+  })
+})

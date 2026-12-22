@@ -19,9 +19,10 @@ import { handleAutoTopUpInvoicePaid, handleAutoTopUpPaymentIntent } from '../uti
 import { getFallbackCreditProductId } from '../utils/credits.ts'
 import { BRES, quickError, simpleError } from '../utils/hono.ts'
 import { middlewareStripeWebhook } from '../utils/hono_middleware_stripe.ts'
-import { cloudlog, cloudlogErr } from '../utils/logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { getOpenAIFirstPaymentAt, trackOpenAIFirstPayment } from '../utils/openai_ads_first_payment.ts'
 import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications.ts'
+import { purgeOrgPluginCaches } from '../utils/org_plugin_cache_purge.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_expiry_dunning.ts'
@@ -2773,12 +2774,47 @@ async function handleInvoiceStripeEvent(
   return null
 }
 
+const CHARGE_CACHE_PURGE_TIMEOUT_MS = 10_000
+
 async function handleChargeSucceededStripeEvent(
   c: Context<MiddlewareKeyVariablesStripe>,
   org: Org,
   stripeData: StripeData,
   invoiceCustomerEmail?: string | null,
 ) {
+  // The org just paid: do not wait for the stripe_info trigger to reach every cache.
+  // allSettled: one failing purge must not settle the task while siblings still run.
+  // Bound the Cloudflare purge requests (and their response bodies): with background functions
+  // disabled this await runs inline and must not hold dunning recovery or the webhook response.
+  const purgeSignal = AbortSignal.timeout(CHARGE_CACHE_PURGE_TIMEOUT_MS)
+  const purgeTasks = [
+    { name: 'plan', promise: purgePlanCacheForOrg(c, org.id, purgeSignal) },
+    { name: 'on-prem', promise: purgeOnPremCacheForOrg(c, org.id, purgeSignal) },
+    { name: 'plugin', promise: purgeOrgPluginCaches(c, org.id, purgeSignal, CHARGE_CACHE_PURGE_TIMEOUT_MS) },
+  ] as const
+  await backgroundTask(c, Promise.allSettled(purgeTasks.map(task => task.promise)).then((results) => {
+    for (const [index, result] of results.entries()) {
+      const purge = purgeTasks[index]?.name
+      if (result.status === 'rejected') {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Org cache purge failed after charge.succeeded',
+          orgId: org.id,
+          purge,
+          error: serializeError(result.reason),
+        })
+      }
+      else if (result.value === false) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Org cache purge incomplete after charge.succeeded',
+          orgId: org.id,
+          purge,
+          aborted: purgeSignal.aborted,
+        })
+      }
+    }
+  }))
   // Canonical dunning exit. Do not also emit this from subscription.updated:
   // Stripe sends both, and a plan change is not proof of payment recovery.
   await emitDunningRecovery(c, org, stripeData.data.customer_id, invoiceCustomerEmail)
