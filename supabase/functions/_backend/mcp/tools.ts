@@ -63,7 +63,7 @@ export interface McpToolContext {
   hono?: Context
   apikeyRow?: Database['public']['Tables']['apikeys']['Row']
   /** Optional test hook to supply a billing notice without querying Postgres. */
-  getBillingNotice?: (input: { toolName: string, args: Record<string, unknown>, result: McpToolResult }) => Promise<string | null> | string | null
+  getBillingNotice?: (input: { toolName: string, args: Record<string, unknown>, result: McpToolResult, signal?: AbortSignal }) => Promise<string | null> | string | null
 }
 
 export type McpTextContent = { type: 'text', text: string }

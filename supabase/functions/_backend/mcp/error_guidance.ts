@@ -6,7 +6,11 @@
 
 export const SUPPORT_EMAIL = 'support@capgo.app'
 export const CONSOLE_URL = 'https://console.capgo.app'
-const ALLOWED_CONSOLE_ORIGINS = new Set(['https://console.capgo.app', 'https://console.capgo.com.cn'])
+const ALLOWED_CONSOLE_ORIGINS = new Set([
+  'https://console.capgo.app',
+  'https://console.capgo.com.cn',
+  'https://console.preprod.capgo.app',
+])
 
 export function buildConsolePlansUrl(orgId?: string): string {
   const normalized = orgId?.trim()
@@ -22,18 +26,22 @@ export function buildConsoleTrialBillingUrl(orgId?: string): string {
     : `${CONSOLE_URL}/settings/organization/billing?trial_card=1`
 }
 
-function normalizeConsoleUrl(candidate: string | undefined, fallback: string): string {
-  if (!candidate)
-    return fallback
+export function sanitizeConsoleUrl(candidate: unknown): string | undefined {
+  if (typeof candidate !== 'string' || !candidate)
+    return undefined
   try {
     const url = new URL(candidate)
     if (ALLOWED_CONSOLE_ORIGINS.has(url.origin) && !url.username && !url.password)
       return url.href
   }
   catch {
-    // Untrusted or malformed links fall back to the canonical Capgo console URL.
+    // Untrusted or malformed links are dropped.
   }
-  return fallback
+  return undefined
+}
+
+function normalizeConsoleUrl(candidate: string | undefined, fallback: string): string {
+  return sanitizeConsoleUrl(candidate) ?? fallback
 }
 
 export type ErrorKind

@@ -5,7 +5,7 @@ import { withoutModelArgument } from './analytics.ts'
 import { aliasSnakeCaseArguments } from './argument_aliases.ts'
 import { withBillingNudge } from './billing_nudges.ts'
 import { handleEventsList, handleEventsSubscribe, handleEventsUnsubscribe } from './events_rpc.ts'
-import { GUIDANCE_KEY, guidanceForError } from './error_guidance.ts'
+import { GUIDANCE_KEY, guidanceForError, sanitizeConsoleUrl } from './error_guidance.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSIONS, MCP_SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS } from './metadata.ts'
 import { isModernRequest, record, validateModernRequest } from './modern_protocol.ts'
 import { getSkill, listSkillResources, listSkills, PUBLIC_CATALOG_CACHE, readSkillResource, SKILLS_EXTENSION } from './skills.ts'
@@ -138,6 +138,15 @@ export function withErrorGuidance(result: McpToolResult, tool: string): McpToolR
     // Guidance first, so it survives when a huge error body is cut at the result size limit. Drop any
     // empty how_to_fix the API sent, so it cannot overwrite the generated one.
     const { [GUIDANCE_KEY]: _empty, ...rest } = record
+    for (const urlKey of ['plans_url', 'billing_url', 'plansUrl', 'billingUrl'] as const) {
+      if (urlKey in rest && rest[urlKey] !== undefined) {
+        const safeUrl = sanitizeConsoleUrl(rest[urlKey])
+        if (safeUrl)
+          rest[urlKey] = safeUrl
+        else
+          delete rest[urlKey]
+      }
+    }
     return textResult({ [GUIDANCE_KEY]: guidance, ...rest }, true)
   }
   const guidance = guidanceForError({ message: text, tool })

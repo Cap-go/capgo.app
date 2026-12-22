@@ -106,7 +106,7 @@ function sanitizeOrgName(name: string | null | undefined): string | null {
     const code = ch.charCodeAt(0)
     out += (code <= 0x1F || code === 0x7F) ? ' ' : (ch === '"' ? '\'' : ch)
   }
-  const cleaned = out.replaceAll(/\s+/g, ' ').trim().slice(0, 80)
+  const cleaned = Array.from(out.replaceAll(/\s+/g, ' ').trim()).slice(0, 80).join('')
   return cleaned || null
 }
 
@@ -253,23 +253,26 @@ export function formatMcpBillingNotice(
 }
 
 async function withTimeout<T>(
-  work: Promise<T>,
+  work: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   hooks: { onTimeout?: () => void, onLateError?: (error: unknown) => void } = {},
 ): Promise<T | null> {
+  const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let timedOut = false
+  const promise = Promise.resolve().then(() => work(controller.signal))
   // Always handle rejections from the background promise so a timeout never causes an unhandled rejection.
-  work.catch((error: unknown) => {
+  promise.catch((error: unknown) => {
     if (timedOut)
       hooks.onLateError?.(error)
   })
   try {
     return await Promise.race([
-      work,
+      promise,
       new Promise<null>((resolve) => {
         timer = setTimeout(() => {
           timedOut = true
+          controller.abort()
           hooks.onTimeout?.()
           resolve(null)
         }, timeoutMs)
@@ -287,8 +290,9 @@ async function lookupBillingNotice(
   args: Record<string, unknown>,
   result: McpToolResult,
   ctx: McpToolContext,
+  signal: AbortSignal,
 ): Promise<string | null> {
-  if (!ctx.hono || !isStripeConfigured(ctx.hono))
+  if (signal.aborted || !ctx.hono || !isStripeConfigured(ctx.hono))
     return null
 
   const { orgIds: directOrgIds, appIds, orgNames } = extractBillingTargets(toolName, args, result.structuredContent)
@@ -302,9 +306,13 @@ async function lookupBillingNotice(
 
   const orgIds = [...directOrgIds]
   if (orgIds.length === 0 && appIds.length > 0) {
+    if (signal.aborted)
+      return null
     const resolved = await withRlsContext(c, principal, async (client) => {
       const found: string[] = []
       for (const appId of appIds.slice(0, MAX_BILLING_ORGS)) {
+        if (signal.aborted)
+          return found
         const [app] = await appByAppId(appId).run(client)
         if (app?.owner_org && !found.includes(app.owner_org)) {
           found.push(app.owner_org)
@@ -314,10 +322,12 @@ async function lookupBillingNotice(
       }
       return found
     })
+    if (signal.aborted)
+      return null
     orgIds.push(...resolved)
   }
 
-  if (orgIds.length === 0)
+  if (signal.aborted || orgIds.length === 0)
     return null
 
   // Match private/onboarding_progress.ts: never expose billing state without org.read_billing.
@@ -326,6 +336,8 @@ async function lookupBillingNotice(
     c,
     candidates.map(orgId => ({ permission: 'org.read_billing', scope: { orgId } })),
   )
+  if (signal.aborted)
+    return null
   const allowedOrgIds = candidates.filter((_orgId, index) => permissions[index] === true)
   if (allowedOrgIds.length === 0)
     return null
@@ -334,15 +346,21 @@ async function lookupBillingNotice(
   const rows = await withRlsContext(c, principal, async (client) => {
     const found: Array<{ orgId: string, data: NonNullable<getOnboardingBillingSummary.Row> }> = []
     for (const orgId of allowedOrgIds) {
+      if (signal.aborted)
+        return found
       const data = await getOnboardingBillingSummary.run(client, { orgId })
       if (data?.stripe_info)
         found.push({ orgId, data })
     }
     return found
   })
+  if (signal.aborted)
+    return null
 
   const notices: string[] = []
   for (const { orgId, data } of rows) {
+    if (signal.aborted)
+      return null
     const stripeInfo = data.stripe_info!
     const isPaying = stripeInfo.status === 'succeeded'
     const hasCredits = data.has_usage_credits ?? false
@@ -350,6 +368,8 @@ async function lookupBillingNotice(
       continue
     const row = { ...stripeInfo, created_at: data.created_at, created_by: data.created_by }
     const requiresCardForTrial = await resolveCardTrialEligibility(c, row)
+    if (signal.aborted)
+      return null
     const notice = formatMcpBillingNotice({
       orgId,
       orgName: orgNames[orgId] ?? null,
@@ -390,9 +410,9 @@ export async function withBillingNudge(
   let notice: string | null = null
   try {
     notice = await withTimeout(
-      ctx.getBillingNotice
-        ? Promise.resolve().then(() => ctx.getBillingNotice!({ toolName, args, result }))
-        : lookupBillingNotice(toolName, args, result, ctx),
+      signal => ctx.getBillingNotice
+        ? Promise.resolve(ctx.getBillingNotice({ toolName, args, result, signal }))
+        : lookupBillingNotice(toolName, args, result, ctx, signal),
       timeoutMs,
       {
         onTimeout: () => {
