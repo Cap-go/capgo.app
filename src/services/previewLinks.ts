@@ -153,28 +153,80 @@ function decodePreviewPathSegment(segment: string) {
   }
 }
 
+function expandPreviewPathParts(decodedSegment: string) {
+  return decodedSegment.split(/[/\\]+/).filter(Boolean)
+}
+
+export function previewRawPathHasSensitiveEncoding(rawPath: string) {
+  if (!rawPath)
+    return false
+
+  if (/\\/.test(rawPath))
+    return true
+
+  if (/%2f/i.test(rawPath) || /%2e/i.test(rawPath))
+    return true
+
+  if (/(?:^|\/)\.(?:\/|$)/.test(rawPath))
+    return true
+
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(rawPath))
+    return true
+
+  return false
+}
+
 export function normalizePreviewPath(rawPath: string) {
-  const collapsed = rawPath.replace(/\/+/g, '/')
+  const collapsed = rawPath.replace(/[/\\]+/g, '/').replace(/\/+/g, '/')
   const trailingSlash = collapsed.length > 1 && collapsed.endsWith('/') ? '/' : ''
   const segments = collapsed.split('/').filter(Boolean)
   const resolved: string[] = []
 
   for (const segment of segments) {
     const decoded = decodePreviewPathSegment(segment)
-    if (decoded === '.')
-      continue
+    for (const part of expandPreviewPathParts(decoded)) {
+      if (part === '.')
+        continue
 
-    if (decoded === '..') {
-      if (resolved.length === 0)
-        return null
-      resolved.pop()
-      continue
+      if (part === '..') {
+        if (resolved.length === 0)
+          return null
+        resolved.pop()
+        continue
+      }
+
+      resolved.push(part)
     }
-
-    resolved.push(decoded)
   }
 
   return `/${resolved.join('/')}${trailingSlash}`
+}
+
+export function isCanonicalPreviewPath(normalizedPath: string | null) {
+  return normalizedPath === CHANNEL_PREVIEW_PATH || normalizedPath === BUNDLE_PREVIEW_PATH
+}
+
+function rawCapgoAuthorityPathString(rawValue: string) {
+  const authorityPath = rawCapgoAuthorityPath(rawValue)
+  if (!authorityPath)
+    return null
+
+  return authorityPath.host
+    ? `/${authorityPath.host}${authorityPath.path}`
+    : (authorityPath.path || '/')
+}
+
+export function previewLinkRawPathHasSensitiveEncoding(rawValue: string) {
+  const url = parseUrl(rawValue)
+  if (!url)
+    return false
+
+  if (url.protocol === 'capgo:') {
+    const rawPath = rawCapgoAuthorityPathString(rawValue)
+    return rawPath ? previewRawPathHasSensitiveEncoding(rawPath) : false
+  }
+
+  return previewRawPathHasSensitiveEncoding(url.pathname)
 }
 
 function getPreviewPath(url: URL, rawValue?: string) {
@@ -304,7 +356,7 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
     return null
 
   const previewPath = getPreviewPath(url, value)
-  if (!previewPath || (previewPath !== CHANNEL_PREVIEW_PATH && previewPath !== BUNDLE_PREVIEW_PATH))
+  if (!isCanonicalPreviewPath(previewPath))
     return null
 
   const payloadUrl = getHttpUrlParam(url, 'url', 'payloadUrl')

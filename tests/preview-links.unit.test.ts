@@ -6,6 +6,7 @@ import {
   buildDeferredPreviewInstallReferrerUrl,
   canonicalizePreviewLink,
   normalizePreviewPath,
+  previewRawPathHasSensitiveEncoding,
   normalizeScannedPreviewValue,
   rawUrlClaimsNativeConfirmedPreview,
   stripNativeConfirmedPreviewParam,
@@ -365,12 +366,30 @@ const PREVIEW_PATH_NORMALIZATION_FIXTURES: Array<{ input: string, output: string
   { input: '/preview/x/../bundle', output: '/preview/bundle' },
   { input: '/preview/./channel', output: '/preview/channel' },
   { input: '/preview/%2e%2e/bundle', output: '/bundle' },
+  { input: '/preview/%2Fchannel', output: '/preview/channel' },
+  { input: '/preview/%2fchannel', output: '/preview/channel' },
   { input: '/../../preview/bundle', output: null },
 ]
 
 describe('preview path normalization', () => {
   it.concurrent.each(PREVIEW_PATH_NORMALIZATION_FIXTURES)('normalizes $input', ({ input, output }) => {
     expect(normalizePreviewPath(input)).toBe(output)
+  })
+
+  it.concurrent('flags sensitive raw preview path encodings', () => {
+    expect(previewRawPathHasSensitiveEncoding('/preview/%2Fchannel')).toBe(true)
+    expect(previewRawPathHasSensitiveEncoding('/preview/x/../bundle')).toBe(true)
+    expect(previewRawPathHasSensitiveEncoding('/preview\\bundle')).toBe(true)
+    expect(previewRawPathHasSensitiveEncoding('/preview/bundle')).toBe(false)
+  })
+
+  it.concurrent('parses capgo links with encoded path separators like native', () => {
+    expect(parsePreviewDeepLink('capgo://preview/%2Fchannel?appId=com.example.app&channel=beta')).toEqual({
+      type: 'channel',
+      appId: 'com.example.app',
+      channelName: 'beta',
+      payloadUrl: undefined,
+    })
   })
 
   it.concurrent('parses capgo traversal links without trusting URL dot-segment normalization', () => {

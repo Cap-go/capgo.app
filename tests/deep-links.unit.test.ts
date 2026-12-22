@@ -1,20 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const launchUrl = vi.hoisted(() => ({ url: '' }))
+const platform = vi.hoisted(() => ({ name: 'ios' as 'ios' | 'android' }))
+const installReferrerResult = vi.hoisted(() => ({
+  value: null as null | { platform: string, referrer: string },
+}))
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => true,
-    getPlatform: () => 'ios',
+    getPlatform: () => platform.name,
   },
 }))
 vi.mock('@capacitor/app', () => ({
   App: {
     addListener: vi.fn(async () => ({ remove: async () => {} })),
-    getLaunchUrl: vi.fn(async () => ({ url: launchUrl.url })),
+    getLaunchUrl: vi.fn(async () => (launchUrl.url ? { url: launchUrl.url } : undefined)),
   },
 }))
-vi.mock('@capgo/capacitor-install-referrer', () => ({ InstallReferrer: { getReferrerDetails: vi.fn() } }))
+vi.mock('@capgo/capacitor-install-referrer', () => ({
+  InstallReferrer: {
+    getReferrer: vi.fn(async () => installReferrerResult.value),
+  },
+}))
 
 function createStorage() {
   const data = new Map<string, string>()
@@ -38,6 +46,9 @@ const CHANNEL_PREVIEW_URL = 'capgo://preview/channel?appId=com.example.app&chann
 describe('installDeepLinkHandler launch URL', () => {
   beforeEach(() => {
     vi.resetModules()
+    platform.name = 'ios'
+    installReferrerResult.value = null
+    launchUrl.url = ''
     vi.stubGlobal('sessionStorage', createStorage())
     vi.stubGlobal('localStorage', createStorage())
   })
@@ -74,6 +85,22 @@ describe('installDeepLinkHandler launch URL', () => {
     await vi.waitFor(() => expect(peekNativePreviewConfirmed('capgo://preview/channel?appId=com.example.app&channel=pr-1&channelId=7')).toBe(true))
   })
 
+  it('does not treat traversal-shaped preview links with a forged flag as natively confirmed', async () => {
+    const forgedTraversal = 'capgo://preview/x/../bundle?appId=com.example.app&versionId=3&nativeConfirmedPreview=1'
+    const { installDeepLinkHandler, push, router } = await setup(forgedTraversal)
+    const { resetNativePreviewConfirmationForTests, takeNativePreviewConfirmed } = await import('../src/services/previewConfirmation.ts')
+    resetNativePreviewConfirmationForTests()
+
+    await installDeepLinkHandler(router)
+
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
+    expect(push.mock.calls[0]?.[0]).toEqual({
+      path: '/scan',
+      query: { preview: 'capgo://preview/x/../bundle?appId=com.example.app&versionId=3' },
+    })
+    expect(takeNativePreviewConfirmed('capgo://preview/x/../bundle?appId=com.example.app&versionId=3')).toBe(false)
+  })
+
   it('strips nativeConfirmedPreview from console web deep links', async () => {
     const { installDeepLinkHandler, push, router } = await setup('https://console.capgo.app/scan?preview=capgo%3A%2F%2Fpreview%2Fbundle%3FappId%3Dcom.example.app%26versionId%3D1&nativeConfirmedPreview=1')
 
@@ -81,5 +108,35 @@ describe('installDeepLinkHandler launch URL', () => {
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
     expect(push.mock.calls[0]?.[0]).toBe('/scan?preview=capgo%3A%2F%2Fpreview%2Fbundle%3FappId%3Dcom.example.app%26versionId%3D1')
+  })
+})
+
+describe('installDeepLinkHandler install referrer', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    platform.name = 'android'
+    launchUrl.url = ''
+    installReferrerResult.value = {
+      platform: 'android',
+      referrer: new URLSearchParams({
+        capgo_preview: 'https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7',
+      }).toString(),
+    }
+    vi.stubGlobal('sessionStorage', createStorage())
+    vi.stubGlobal('localStorage', createStorage())
+  })
+
+  it('routes install referrer preview links without native confirmation', async () => {
+    const { installDeepLinkHandler, push, router } = await setup('')
+    const { peekNativePreviewConfirmed } = await import('../src/services/previewConfirmation.ts')
+
+    await installDeepLinkHandler(router)
+
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
+    expect(push.mock.calls[0]?.[0]).toEqual({
+      path: '/scan',
+      query: { preview: 'https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7' },
+    })
+    expect(peekNativePreviewConfirmed('https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7')).toBe(false)
   })
 })

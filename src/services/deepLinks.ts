@@ -3,7 +3,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { InstallReferrer } from '@capgo/capacitor-install-referrer'
 import { markNativePreviewConfirmed } from '~/services/previewConfirmation'
-import { parsePreviewDeepLink, previewLinkFromInstallReferrer, rawUrlClaimsNativeConfirmedPreview, stripNativeConfirmedPreviewParam } from '~/services/previewLinks'
+import { parsePreviewDeepLink, previewLinkFromInstallReferrer, previewLinkRawPathHasSensitiveEncoding, rawUrlClaimsNativeConfirmedPreview, stripNativeConfirmedPreviewParam } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 
 const CONSUMED_DEFERRED_PREVIEW_STORAGE_KEY = 'capgo.consumed_deferred_preview'
@@ -50,8 +50,14 @@ function handleDeepLink(router: Router, rawUrl: string) {
     ? stripNativeConfirmedPreviewParam(rawUrl)
     : null
   if (previewUrl) {
-    if (Capacitor.isNativePlatform() && rawUrlClaimsNativeConfirmedPreview(rawUrl))
+    // Native strips this query flag from every link it did not confirm itself.
+    if (
+      Capacitor.isNativePlatform()
+      && rawUrlClaimsNativeConfirmedPreview(rawUrl)
+      && !previewLinkRawPathHasSensitiveEncoding(rawUrl)
+    ) {
       markNativePreviewConfirmed(previewUrl)
+    }
 
     void routePreviewLink(router, previewUrl)
     return true

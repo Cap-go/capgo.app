@@ -56,7 +56,18 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 ])
             }
             if !isPreview {
-                passthrough.insert(context)
+                let strippedUrl = stripUntrustedNativeConfirmedPreview(from: context.url)
+                if strippedUrl == context.url {
+                    passthrough.insert(context)
+                    continue
+                }
+
+                let options = openURLOptions(from: context.options)
+                _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: strippedUrl, options: options)
+                NotificationCenter.default.post(name: .capacitorSceneOpenURL, object: scene, userInfo: [
+                    "url": strippedUrl,
+                    "options": options,
+                ])
             }
         }
 
@@ -71,6 +82,13 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             SceneDelegateProxy.shared.scene(scene, continue: userActivity)
         }) {
             return
+        }
+
+        if var url = userActivity.webpageURL {
+            let strippedUrl = stripUntrustedNativeConfirmedPreview(from: url)
+            if strippedUrl != url {
+                userActivity.webpageURL = strippedUrl
+            }
         }
 
         SceneDelegateProxy.shared.scene(scene, continue: userActivity)
@@ -182,6 +200,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func previewPath(from url: URL) -> String? {
         if url.scheme == "capgo" {
+            if let authorityPath = rawCapgoAuthorityPath(from: url.absoluteString) {
+                let host = authorityPath.host.contains(":") ? (url.host ?? authorityPath.host) : authorityPath.host
+                let hostPath = host.isEmpty
+                    ? (authorityPath.path.isEmpty ? "/" : authorityPath.path)
+                    : "/\(host)\(authorityPath.path)"
+                return normalizePreviewPath(hostPath)
+            }
+
             let path = "/\(url.host ?? "")\(url.path)"
             return normalizePreviewPath(path)
         }
@@ -189,8 +215,62 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         return normalizePreviewPath(url.path)
     }
 
+    private struct CapgoAuthorityPath {
+        let host: String
+        let path: String
+    }
+
+    private func rawCapgoAuthorityPath(from value: String) -> CapgoAuthorityPath? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+
+        let authorityStart: String.Index?
+        if lower.hasPrefix("capgo://") {
+            authorityStart = trimmed.index(trimmed.startIndex, offsetBy: 8)
+        } else if lower.hasPrefix("capgo:/") {
+            authorityStart = trimmed.index(trimmed.startIndex, offsetBy: 7)
+        } else {
+            return nil
+        }
+
+        guard let authorityStart else {
+            return nil
+        }
+
+        let remainder = trimmed[authorityStart...]
+        let end = remainder.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? remainder.endIndex
+        let authorityPath = String(remainder[..<end])
+        guard let slashIndex = authorityPath.firstIndex(of: "/") else {
+            return CapgoAuthorityPath(host: authorityPath, path: "")
+        }
+
+        return CapgoAuthorityPath(
+            host: String(authorityPath[..<slashIndex]),
+            path: String(authorityPath[slashIndex...])
+        )
+    }
+
+    private func stripUntrustedNativeConfirmedPreview(from url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+
+        let hadMarker = (components.queryItems ?? []).contains { $0.name == nativeConfirmedPreviewParam }
+        if !hadMarker {
+            return url
+        }
+
+        components.queryItems = (components.queryItems ?? []).filter { $0.name != nativeConfirmedPreviewParam }
+        if components.queryItems?.isEmpty == true {
+            components.queryItems = nil
+        }
+        return components.url ?? url
+    }
+
     private func normalizePreviewPath(_ rawPath: String) -> String? {
-        var collapsed = rawPath.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
+        var collapsed = rawPath
+            .replacingOccurrences(of: "[/\\\\]+", with: "/", options: .regularExpression)
+            .replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
         if collapsed.isEmpty {
             return "/"
         }
@@ -200,20 +280,23 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         var resolved: [String] = []
 
         for segment in segments {
-            let decoded = String(segment)
-            if decoded == "." {
-                continue
-            }
-
-            if decoded == ".." {
-                if resolved.isEmpty {
-                    return nil
+            let decoded = segment.removingPercentEncoding ?? String(segment)
+            let expanded = decoded.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+            for part in expanded where !part.isEmpty {
+                if part == "." {
+                    continue
                 }
-                resolved.removeLast()
-                continue
-            }
 
-            resolved.append(decoded)
+                if part == ".." {
+                    if resolved.isEmpty {
+                        return nil
+                    }
+                    resolved.removeLast()
+                    continue
+                }
+
+                resolved.append(part)
+            }
         }
 
         var normalized = "/" + resolved.joined(separator: "/")

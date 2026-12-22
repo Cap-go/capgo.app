@@ -25,6 +25,8 @@ public class MainActivity extends BridgeActivity {
         if (isPreviewDeepLinkIntent(launchIntent)) {
             pendingPreviewIntent = new Intent(launchIntent);
             setIntent(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER));
+        } else {
+            setIntent(stripUntrustedNativeConfirmedPreview(launchIntent));
         }
 
         super.onCreate(savedInstanceState);
@@ -46,7 +48,7 @@ public class MainActivity extends BridgeActivity {
             return;
         }
 
-        super.onNewIntent(intent);
+        super.onNewIntent(stripUntrustedNativeConfirmedPreview(intent));
     }
 
     @Override
@@ -163,13 +165,98 @@ public class MainActivity extends BridgeActivity {
     }
 
     private String previewPath(Uri uri) {
+        if (uri == null) {
+            return null;
+        }
+
         if ("capgo".equals(uri.getScheme())) {
-            String host = uri.getHost() == null ? "" : uri.getHost();
-            String path = uri.getPath() == null ? "" : uri.getPath();
-            return normalizePreviewPath("/" + host + path);
+            CapgoAuthorityPath authorityPath = rawCapgoAuthorityPath(uri.toString());
+            if (authorityPath == null) {
+                String host = uri.getHost() == null ? "" : uri.getHost();
+                String path = uri.getPath() == null ? "" : uri.getPath();
+                return normalizePreviewPath("/" + host + path);
+            }
+
+            String host = authorityPath.host.contains(":") && uri.getHost() != null
+                ? uri.getHost()
+                : authorityPath.host;
+            String hostPath = host.isEmpty()
+                ? (authorityPath.path.isEmpty() ? "/" : authorityPath.path)
+                : "/" + host + authorityPath.path;
+            return normalizePreviewPath(hostPath);
         }
 
         return normalizePreviewPath(uri.getPath() == null ? "" : uri.getPath());
+    }
+
+    private Intent stripUntrustedNativeConfirmedPreview(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return intent;
+        }
+
+        Uri data = intent.getData();
+        if (data == null || data.getQueryParameter(NATIVE_CONFIRMED_PREVIEW_PARAM) == null) {
+            return intent;
+        }
+
+        Uri.Builder builder = data.buildUpon().clearQuery();
+        for (String name : data.getQueryParameterNames()) {
+            if (NATIVE_CONFIRMED_PREVIEW_PARAM.equals(name)) {
+                continue;
+            }
+            for (String value : data.getQueryParameters(name)) {
+                builder.appendQueryParameter(name, value);
+            }
+        }
+
+        Intent strippedIntent = new Intent(intent);
+        strippedIntent.setData(builder.build());
+        return strippedIntent;
+    }
+
+    private static final class CapgoAuthorityPath {
+        private final String host;
+        private final String path;
+
+        private CapgoAuthorityPath(String host, String path) {
+            this.host = host;
+            this.path = path;
+        }
+    }
+
+    private CapgoAuthorityPath rawCapgoAuthorityPath(String value) {
+        if (value == null) {
+            return null;
+        }
+
+        String trimmed = value.trim();
+        java.util.regex.Matcher standardMatch = java.util.regex.Pattern
+            .compile("^capgo://([^/?#]*)([^?#]*)", java.util.regex.Pattern.CASE_INSENSITIVE)
+            .matcher(trimmed);
+        if (standardMatch.find()) {
+            return new CapgoAuthorityPath(
+                standardMatch.group(1) == null ? "" : standardMatch.group(1),
+                standardMatch.group(2) == null ? "" : standardMatch.group(2)
+            );
+        }
+
+        java.util.regex.Matcher slashMatch = java.util.regex.Pattern
+            .compile("^capgo:/([^?#]+)", java.util.regex.Pattern.CASE_INSENSITIVE)
+            .matcher(trimmed);
+        if (!slashMatch.find()) {
+            return null;
+        }
+
+        String authorityPath = slashMatch.group(1) == null ? "" : slashMatch.group(1);
+        int slashIndex = authorityPath.indexOf('/');
+        if (slashIndex == -1) {
+            return new CapgoAuthorityPath(authorityPath, "");
+        }
+
+        return new CapgoAuthorityPath(
+            authorityPath.substring(0, slashIndex),
+            authorityPath.substring(slashIndex)
+        );
     }
 
     private String normalizePreviewPath(String rawPath) {
@@ -177,7 +264,7 @@ public class MainActivity extends BridgeActivity {
             return "/";
         }
 
-        String collapsed = rawPath.replaceAll("/+", "/");
+        String collapsed = rawPath.replaceAll("[/\\\\]+", "/").replaceAll("/+", "/");
         boolean trailingSlash = collapsed.length() > 1 && collapsed.endsWith("/");
         String[] parts = collapsed.split("/");
         java.util.ArrayList<String> resolved = new java.util.ArrayList<>();
@@ -188,19 +275,26 @@ public class MainActivity extends BridgeActivity {
             }
 
             String decoded = decodePreviewPathSegment(part);
-            if (".".equals(decoded)) {
-                continue;
-            }
-
-            if ("..".equals(decoded)) {
-                if (resolved.isEmpty()) {
-                    return null;
+            String[] expanded = decoded.split("[/\\\\]+");
+            for (String segment : expanded) {
+                if (segment.isEmpty()) {
+                    continue;
                 }
-                resolved.remove(resolved.size() - 1);
-                continue;
-            }
 
-            resolved.add(decoded);
+                if (".".equals(segment)) {
+                    continue;
+                }
+
+                if ("..".equals(segment)) {
+                    if (resolved.isEmpty()) {
+                        return null;
+                    }
+                    resolved.remove(resolved.size() - 1);
+                    continue;
+                }
+
+                resolved.add(segment);
+            }
         }
 
         StringBuilder normalized = new StringBuilder("/");
