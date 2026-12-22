@@ -10,7 +10,7 @@ import type { ChannelDeviceOverrideIds, DeviceRes, DeviceWithoutCreatedAt, Nativ
 import { getRuntimeKey } from 'hono/adapter'
 import { isAppLogDebugDevice, markAppLogDebugDevice, resolveSingleDebugDeviceId } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import { readChannelDevicePopulationCF, readChannelDevicePopulationSB } from './channel_impact_population.ts'
-import { CloudflareAnalyticsHttpError, countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
+import { CloudflareAnalyticsHttpError, countDevicesCF, countInstallSourcesCF, countUpdatesFromLogsCF, countUpdatesFromLogsExternalCF, getAppsFromCF, readBandwidthUsageCF, readDevicesCF, ReadDevicesIncompleteScanError, readDeviceUsageCF, readDeviceVersionCountsCF, readNativeActiveDevicesSummaryCF, readNativeDailyPlatformActiveCF, readNativeVersionUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, trackDevicesCF } from './cloudflare.ts'
 import { isDemoApp } from './demo.ts'
 import { normalizeDeviceCountryCode } from './deviceComparison.ts'
 import { applyDeviceDataCollectionToDevice, applyDeviceDataCollectionToLogDimensions, DEFAULT_DEVICE_DATA_COLLECTION } from './deviceDataCollection.ts'
@@ -601,7 +601,7 @@ export function countInstallSources(c: Context, app_id: string) {
   return countInstallSourcesSB(c, app_id)
 }
 
-export async function readDevices(c: Context, params: ReadDevicesParams, customIdMode: boolean): Promise<ReadDevicesResponse> {
+export async function readDevices(c: Context, params: ReadDevicesParams, customIdMode: boolean, options?: { requireCompletePage?: boolean }): Promise<ReadDevicesResponse> {
   let results: DeviceRes[]
   // Use Analytics Engine DEVICE_INFO when available in Cloudflare Workers.
   // In local Cloudflare testing these bindings are often absent, so fall back
@@ -613,6 +613,16 @@ export async function readDevices(c: Context, params: ReadDevicesParams, customI
       results = await readDevicesSB(c, params, customIdMode)
   }
   catch (error) {
+    // Exports discard cursors, and a raw scan cursor cannot encode an unfinished offset.
+    if (!options?.requireCompletePage && !params.offset && error instanceof ReadDevicesIncompleteScanError) {
+      const limit = params.limit ?? DEFAULT_LIMIT
+      const data = error.devices.slice(0, limit)
+      return {
+        data,
+        nextCursor: error.scanCursor,
+        hasMore: true,
+      }
+    }
     const retryAfterSeconds = error instanceof CloudflareAnalyticsHttpError && error.status === 429
       ? Math.max(1, error.retryAfterSeconds ?? 1)
       : undefined

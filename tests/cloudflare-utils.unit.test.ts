@@ -1,9 +1,10 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as analyticsEngineSqlString from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, ReadDevicesIncompleteScanError, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
 import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
@@ -197,21 +198,213 @@ describe('buildReadDevicesCFQuery', () => {
     expect(query.indexOf(`hex(default_channel) = '626574612773'`)).toBeGreaterThan(groupByIndex)
   })
 
-  it.concurrent('filters devices by os_version gte after grouping', () => {
-    const query = buildReadDevicesCFQuery({
+  it('compares latest versions before offset and lookahead without unsupported Analytics Engine SQL', async () => {
+    const queries: string[] = []
+    const row = (device_id: string, version_name: string, os_version: string) => ({
+      device_id, version_name, os_version, updated_at: '2026-04-04 03:05:59', custom_id: '',
+    })
+    const rows = [
+      row('a', '1.10.0', '14'),
+      row('b', '1.2.3', '13'),
+      row('c', '1.2.3', 'Android 14'),
+      row('d', '1.2', '15'),
+      row('e', '1.1.9', '14.1'),
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      if (sql.startsWith('SELECT version_name, os_version, COUNT()')) {
+        const data = rows.map(({ version_name, os_version }) => ({ version_name, os_version, total: '2' }))
+        return Response.json({ meta: [{ name: 'version_name', type: 'String' }, { name: 'os_version', type: 'String' }, { name: 'total', type: 'UInt64' }], data })
+      }
+      const firstPage = sql.startsWith('SELECT *') && !sql.includes("device_id > 'a499'")
+      const data = firstPage ? Array.from({ length: 500 }, (_, i) => row(`a${i}`, '2', '15')) : rows
+      return Response.json({ meta: Object.keys(rows[0]!).map(name => ({ name, type: 'String' })), data })
+    }))
+    const ctx = createContextMock() as unknown as Context
+    const osVersionCompare = { op: 'gte', value: '14' } as const
+    const versionNameCompare = { op: 'lte', value: '1.2.3' } as const
+    const devices = await readDevicesCF(ctx, {
       app_id: 'com.example.app',
-      platform: 'android',
-      os_version_compare: { op: 'gte', value: '14' },
-      version_name_compare: { op: 'lte', value: '1.2.3' },
+      os_version_compare: osVersionCompare,
+      version_name_compare: versionNameCompare,
+      offset: 1,
       limit: 1,
     }, false)
+    expect(devices.map(device => device.device_id)).toEqual(['d', 'e'])
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, undefined, { osVersionCompare, versionNameCompare })).toBe(6)
+    expect(queries[2]).toContain('GROUP BY version_name, os_version')
+    expect(queries).toHaveLength(3)
+    expect(queries[1]).toContain("device_id > 'a499'")
+    for (const sql of queries) {
+      expect(sql).toContain('argMax(blob4, timestamp) AS os_version')
+      expect(sql).toContain('argMax(blob2, timestamp) AS version_name')
+      expect(sql).not.toMatch(/splitByChar|toUInt32OrZero|OFFSET|WHERE\s+ORDER BY/i)
+    }
+  })
 
-    const groupByIndex = query.indexOf('GROUP BY blob1')
-    expect(query).toContain('argMax(blob4, timestamp) AS os_version')
-    expect(query.indexOf('>= 14')).toBeGreaterThan(groupByIndex)
-    expect(query.indexOf('splitByChar(\'.\', os_version)')).toBeGreaterThan(groupByIndex)
-    expect(query.indexOf('splitByChar(\'.\', version_name)')).toBeGreaterThan(groupByIndex)
-    expect(query).not.toContain('concat(')
+  it.each([true, false])('skips 20,000 rejected devices before a sparse match (present=%s)', async (present) => {
+    const queries: string[] = []
+    const row = (index: number, version_name: string, os_version: string) => ({
+      device_id: String(index).padStart(5, '0'), version_name, os_version, updated_at: '2026-04-04 03:05:59',
+    })
+    const fleet = Array.from({ length: 20_000 }, (_, i) => i % 2 ? row(i, '2', '13') : row(i, "1'", '15'))
+    if (present)
+      fleet.push(row(20_000, '2', '15'))
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      const cursor = sql.match(/device_id > '([0-9]+)'/)?.[1] ?? ''
+      const data = fleet.filter(device => device.device_id > cursor
+        && (!sql.includes("NOT (hex(version_name) = '3127')") || device.version_name === '2')
+        && (!sql.includes("NOT (os_version = '13')") || device.os_version === '15')).slice(0, 500)
+      return Response.json({ meta: Object.keys(fleet[0]!).map(name => ({ name, type: 'String' })), data })
+    }))
+    const devices = await readDevicesCF(createContextMock() as unknown as Context, {
+      app_id: 'com.example.app',
+      version_name_compare: { op: 'gte', value: '2' },
+      os_version_compare: { op: 'gte', value: '14' },
+      limit: 10,
+    }, false)
+    expect(devices.map(device => device.device_id)).toEqual(present ? ['20000'] : [])
+    expect(queries).toHaveLength(2)
+    expect(queries[1]).toContain("device_id > '00499'")
+    expect(queries[1]!.indexOf('NOT (hex(version_name)')).toBeGreaterThan(queries[1]!.indexOf('GROUP BY blob1'))
+  })
+
+  it('resumes version-filtered device list when candidate scan budget is exhausted', async () => {
+    pgMocks.runtimeKey = 'workerd'
+    const deviceMeta = [
+      { name: 'device_id', type: 'String' },
+      { name: 'version_name', type: 'String' },
+      { name: 'plugin_version', type: 'String' },
+      { name: 'os_version', type: 'String' },
+      { name: 'custom_id', type: 'String' },
+      { name: 'version_build', type: 'String' },
+      { name: 'default_channel', type: 'String' },
+      { name: 'key_id', type: 'String' },
+      { name: 'install_source', type: 'String' },
+      { name: 'platform', type: 'Float64' },
+      { name: 'is_prod', type: 'Float64' },
+      { name: 'is_emulator', type: 'Float64' },
+      { name: 'updated_at', type: 'String' },
+    ]
+    const row = (device_id: string, version_name: string) => ({
+      device_id,
+      version_name,
+      os_version: '18',
+      updated_at: '2026-04-04 03:05:59',
+      custom_id: '',
+      plugin_version: '9.0.0',
+      version_build: '1',
+      default_channel: 'default',
+      key_id: '',
+      install_source: 'app_store',
+      platform: '1',
+      is_prod: '1',
+      is_emulator: '0',
+    })
+    const scanResumeCursor = '2026-04-04 03:05:59|last-scanned'
+    const originalCollect = analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage
+    let collectCalls = 0
+    const collectSpy = vi.spyOn(analyticsEngineSqlString, 'collectExactAnalyticsEngineSearchPage').mockImplementation(async (options) => {
+      collectCalls++
+      if (collectCalls === 1)
+        throw new AnalyticsEngineSearchBudgetExceededError(scanResumeCursor, [])
+      return originalCollect(options)
+    })
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      if (sql.startsWith('SELECT version_name, os_version, COUNT()'))
+        return Response.json({ meta: deviceMeta.slice(0, 3), data: [] })
+      const data = sql.includes('last-scanned')
+        ? [row('beyond-boundary', '1.2.0')]
+        : Array.from({ length: 500 }, (_, i) => row(`nomatch-${i}`, '9.0.0'))
+      return Response.json({ meta: deviceMeta, data })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = {
+      ...createContextMock(),
+      env: { ...createContextMock().env, DEVICE_INFO: {} },
+    } as unknown as Context
+    const versionNameCompare = { op: 'lte', value: '1.2.3' } as const
+
+    const firstPage = await readDevices(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: versionNameCompare,
+      limit: 10,
+    }, false)
+    expect(firstPage.data).toEqual([])
+    expect(firstPage.hasMore).toBe(true)
+    expect(firstPage.nextCursor).toBe(scanResumeCursor)
+    collectCalls = 0
+    await expect(readDevices(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: versionNameCompare,
+      limit: 10,
+    }, false, { requireCompletePage: true })).rejects.toThrow()
+
+    const secondPage = await readDevices(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: versionNameCompare,
+      limit: 10,
+      cursor: scanResumeCursor,
+    }, false)
+    expect(secondPage.data.map(device => device.device_id)).toEqual(['beyond-boundary'])
+    expect(secondPage.hasMore).toBe(false)
+
+    collectSpy.mockRestore()
+  })
+
+  it('maps scan budget overflow to ReadDevicesIncompleteScanError in readDevicesCF', async () => {
+    const scanResumeCursor = '2026-04-04 03:05:59|d499'
+    vi.spyOn(analyticsEngineSqlString, 'collectExactAnalyticsEngineSearchPage').mockImplementation(async () => {
+      throw new AnalyticsEngineSearchBudgetExceededError(scanResumeCursor, [])
+    })
+    const ctx = {
+      ...createContextMock(),
+      env: { ...createContextMock().env, DEVICE_INFO: {} },
+    } as unknown as Context
+    await expect(readDevicesCF(ctx, {
+      app_id: 'com.example.app',
+      version_name_compare: { op: 'lte', value: '1.0.0' },
+      limit: 10,
+    }, false)).rejects.toBeInstanceOf(ReadDevicesIncompleteScanError)
+    vi.mocked(analyticsEngineSqlString.collectExactAnalyticsEngineSearchPage).mockRestore()
+  })
+
+  it('narrows a saturated version scan by remaining groups without trusting truncated groups', async () => {
+    const row = (index: number, version_name: string) => ({
+      device_id: String(index).padStart(5, '0'), version_name, os_version: '15', updated_at: '2026-04-04 03:05:59',
+    })
+    const fleet = Array.from({ length: 20_128 }, (_, i) => row(i, i < 128 ? `1.${i}` : '1.128'))
+    fleet.push(row(20_128, '2'))
+    for (const truncated of [false, true]) {
+      const queries: string[] = []
+      vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+        const sql = String(init?.body)
+        queries.push(sql)
+        const cursor = sql.match(/device_id > '([0-9]+)'/)?.[1] ?? ''
+        if (sql.includes('GROUP BY version_name, os_version')) {
+          const data = truncated ? Array.from({ length: 5000 }, (_, i) => row(i, `1.${i}`)) : [row(128, '1.128'), row(20_128, '2')]
+          return Response.json({ meta: [{ name: 'version_name', type: 'String' }, { name: 'os_version', type: 'String' }], data })
+        }
+        const narrowed = sql.includes("version_name = '2'") || (sql.includes('NOT (version_name IN') && sql.includes("'1.128'"))
+        const data = fleet.filter(device => device.device_id > cursor && (!narrowed || device.version_name === '2')).slice(0, 500)
+        return Response.json({ meta: Object.keys(fleet[0]!).map(name => ({ name, type: 'String' })), data })
+      }))
+      const devices = await readDevicesCF(createContextMock() as unknown as Context, {
+        app_id: 'com.example.app',
+        version_name_compare: { op: 'gte', value: '2' },
+        limit: 10,
+      }, false)
+      expect(devices.map(device => device.device_id)).toEqual(['20128'])
+      expect(queries).toHaveLength(3)
+      expect(queries[1]).toContain("device_id > '00499'")
+      expect(queries[1]).toContain('GROUP BY version_name, os_version')
+      expect(queries[2]).toContain(truncated ? 'NOT (version_name IN' : "version_name = '2'")
+    }
   })
 
   it.concurrent('filters devices by multiple version names after grouping', () => {
@@ -308,6 +501,31 @@ describe('buildReadDevicesCFQuery', () => {
 })
 
 describe('countDevicesCF', () => {
+  it('falls back to exact device counts for a full page of version groups and combines search with versions', async () => {
+    const queries: string[] = []
+    const rows = [
+      { device_id: 'a', version_name: '1.2', os_version: '14', custom_id: "a'" },
+      { device_id: 'b', version_name: '1.10', os_version: '14', custom_id: "b'" },
+      { device_id: 'c', version_name: '1.11', os_version: '14', custom_id: 'other' },
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const sql = String(init?.body)
+      queries.push(sql)
+      const data = sql.includes('GROUP BY version_name, os_version')
+        ? Array.from({ length: MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE }, (_, i) => ({ version_name: String(i), os_version: '14', total: 1 }))
+        : rows
+      return Response.json({ meta: Object.keys(data[0]!).map(name => ({ name, type: 'String' })), data })
+    }))
+    const ctx = createContextMock() as unknown as Context
+    const options = { versionNameCompare: { op: 'gt', value: '1.9' } } as const
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, undefined, options)).toBe(2)
+    expect(await countDevicesCF(ctx, 'com.example.app', false, [], undefined, "'", options)).toBe(1)
+    expect(queries).toHaveLength(3)
+    expect(queries[1]).toContain('ORDER BY device_id ASC')
+    expect(queries[2]).not.toContain('GROUP BY version_name, os_version')
+  })
+
+
   it('does not read install source blob on default device counts', async () => {
     let query = ''
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -1300,6 +1518,21 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
     expect(stats.map(row => row.device_id)).toEqual(['d2'])
   })
 
+  it.each([
+    { cursors: [undefined], reason: 'missing' },
+    { cursors: ['a', 'a'], reason: 'repeated' },
+    { cursors: ['a', 'b', 'a'], reason: 'cyclic' },
+  ])('rejects full candidate pages with a $reason cursor for both lists and counts', async ({ cursors }) => {
+    const options = {
+      candidatePageSize: 1,
+      getFields: () => [],
+      getCursor: (_row: string, page: number) => cursors[page],
+      fetchPage: async () => ['match'],
+    }
+    await expect(collectExactAnalyticsEngineSearchPage({ ...options, limit: cursors.length })).rejects.toThrow('cursor did not advance')
+    await expect(countExactAnalyticsEngineSearchMatches(options)).rejects.toThrow('cursor did not advance')
+  })
+
   it.concurrent('paginates across multiple candidate pages for large offsets, overflow false positives, and exact counts', async () => {
     const dataset = [
       { id: 'd1', custom: 'bpbpbp' },
@@ -1356,7 +1589,11 @@ describe('Analytics Engine SQL single-quote and backslash safety', () => {
         const startIndex = cursor ? dataset.findIndex(item => item.id === cursor) + 1 : 0
         return dataset.slice(startIndex, startIndex + 2)
       },
-    })).rejects.toBeInstanceOf(AnalyticsEngineSearchBudgetExceededError)
+    })).rejects.toMatchObject({
+      name: 'AnalyticsEngineSearchBudgetExceededError',
+      nextCursor: 'd4',
+      partialResults: [{ id: 'd3', custom: 'bpbpbp\'' }],
+    })
 
     await expect(countExactAnalyticsEngineSearchMatches<{ id: string, custom: string }>({
       search: '\'',
