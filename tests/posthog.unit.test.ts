@@ -1,3 +1,4 @@
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
@@ -416,6 +417,35 @@ describe('posthog helper', () => {
     const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)
     expect(body.properties.$exception_fingerprint).toContain(':DrizzleQueryError:notification_app_settings:pg:42P01:')
     expect(body.properties.pg_error_code).toBe('42P01')
+  })
+
+  it('includes quickError Analytics Engine originalCause on http_exception PostHog events', async () => {
+    const { capturePosthogException } = await import('../supabase/functions/_backend/utils/posthog.ts')
+    const { CloudflareAnalyticsHttpError } = await import('../supabase/functions/_backend/utils/cloudflare.ts')
+    envState.posthogApiHost = 'https://eu.i.posthog.com/i/v0/e'
+
+    const upstream = new CloudflareAnalyticsHttpError(503, 'upstream unavailable')
+    await capturePosthogException(createContext(), {
+      error: new HTTPException(503, {
+        message: 'Cannot load devices',
+        cause: {
+          error: 'cannot_load_devices',
+          message: 'Cannot load devices',
+          moreInfo: { app_id: 'com.example.app' },
+          originalCause: upstream,
+        },
+      }),
+      functionName: 'api',
+      kind: 'http_exception',
+      status: 503,
+    })
+
+    const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)
+    expect(body.properties.upstream_cause).toEqual(expect.objectContaining({
+      name: 'CloudflareAnalyticsHttpError',
+      status: 503,
+      message: expect.stringContaining('503'),
+    }))
   })
 
   it('includes the postgres cause message on pgSession exception events', async () => {
