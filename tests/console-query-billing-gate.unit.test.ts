@@ -95,6 +95,18 @@ describe('classifyConsoleQueryBilling', () => {
     expect(classifyConsoleQueryBilling(table(name, operations)).gated).toBe(true)
   })
 
+  it('keeps read-only apikey role_bindings scope-label queries open while gating user/group reads, mutations, and operational embeds', () => {
+    expect(classifyConsoleQueryBilling(table('role_bindings', [
+      ['select', 'id, principal_type, principal_id, scope_type, org_id, app_id, role_id, roles(name), apps(id, app_id, name)'],
+      ['eq', 'principal_type', 'apikey'],
+      ['in', 'principal_id', [USER_ID]],
+    ]))).toEqual({ gated: false, targets: [], versionIds: [] })
+    expect(classifyConsoleQueryBilling(table('role_bindings', [['select', '*'], ['eq', 'principal_type', 'user']])).gated).toBe(true)
+    expect(classifyConsoleQueryBilling(table('role_bindings', [['select', 'id, roles(role_bindings(*))'], ['eq', 'principal_type', 'apikey']])).gated).toBe(true)
+    expect(classifyConsoleQueryBilling(table('role_bindings', [['select', 'id, apps(channels(*))'], ['eq', 'principal_type', 'apikey']])).gated).toBe(true)
+    expect(classifyConsoleQueryBilling(table('role_bindings', [['delete'], ['eq', 'principal_type', 'apikey']])).gated).toBe(true)
+  })
+
   it.each(['orgs', 'users', 'user_security', 'usage_credit_ledger', 'org_users'])('keeps %s open', (name) => {
     expect(classifyConsoleQueryBilling(table(name, [['select', '*']]))).toEqual({ gated: false, targets: [], versionIds: [] })
     expect(classifyConsoleQueryBilling(table(name, [['delete'], ['eq', 'id', 1]])).gated).toBe(false)
@@ -238,9 +250,31 @@ describe('consoleQueryBillingDenial', () => {
     expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['or', `app_id.eq.${APP_ID},app_id.eq.other.app`]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['neq', 'app_id', 'other.app']]), caller))?.status).toBe(402)
 
-    // Positive scope constraint + ANDed neq/or only narrows within the verified paid app (e.g. BundleTable.vue).
+    // Positive scope constraint + neq/or combined with AND only narrows within the verified paid app (e.g. BundleTable.vue).
     expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['neq', 'storage_provider', 'revert_to_builtin']]), caller)).toBeNull()
     expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['or', 'status.eq.a,status.eq.b']]), caller)).toBeNull()
+
+    // Quoted or whitespace-padded filter(..., 'in', ...) values are unquoted to match console_query_sql.ts.
+    expect(classifyConsoleQueryBilling(table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', `("${ORG_ID}")`]])).targets).toEqual([{ orgId: ORG_ID }])
+    expect(classifyConsoleQueryBilling(table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', ` ( ${ORG_ID} ) `]])).targets).toEqual([{ orgId: ORG_ID }])
+    // Malformed org_id filter must not grant hasPositiveScopeConstraint.
+    expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', 'not-a-uuid']]), caller))?.status).toBe(402)
+
+    // SET-only IDs on group_members or version_manifest do not stand in for WHERE scope.
+    const PAID_GROUP_ID = '00000000-0000-4000-8000-000000000099'
+    state.pgRows.set('FROM public.groups', [{ id: PAID_GROUP_ID, org_id: PAID_ORG_ID }])
+    expect((await consoleQueryBillingDenial(context(), table('group_members', [['update', { group_id: PAID_GROUP_ID }], ['eq', 'user_id', USER_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['update', { app_version_id: 42 }]]), caller))?.status).toBe(402)
+
+    // Cross-tenant nested embeds hopping users/roles fail closed for mixed-org callers and pass for fully-paid callers.
+    expect((await consoleQueryBillingDenial(context(), table('org_users', [['select', 'org_id, users(org_users(orgs(channels(*))))'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', 'id, roles(role_bindings(*))'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
+    state.userRows = [{ org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null }]
+    expect(await consoleQueryBillingDenial(context(), table('org_users', [['select', 'org_id, users(org_users(orgs(channels(*))))'], ['eq', 'org_id', PAID_ORG_ID]]), caller)).toBeNull()
+    state.userRows = [
+      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
+      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
+    ]
 
     // Explicit FK constraint hint bypassing OPEN_EMBED_RELATIONS fails closed.
     expect((await consoleQueryBillingDenial(context(), table('orgs', [['select', 'id, x:orgs!channels_app_id_fkey(*)']]), caller))?.status).toBe(402)

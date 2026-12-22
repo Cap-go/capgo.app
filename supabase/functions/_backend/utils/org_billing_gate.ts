@@ -8,7 +8,7 @@ import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient, releasePgClient } from './pg.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
 import type { Permission } from './rbac.ts'
-import { getAppOrgBillingGate, getAppVersionAppId, getOrgBillingGate, listOrgsBillingGate, listUserOrgBillingGate } from './queries.generated.ts'
+import { getAppOrgBillingGate, getAppVersionAppId, getOrgBillingGate, listCallerAppChannelIds, listOrgsBillingGate, listUserOrgBillingGate } from './queries.generated.ts'
 import { checkPermissionsBatch } from './rbac.ts'
 import { getEnv, isStripeConfigured } from './utils.ts'
 
@@ -211,6 +211,18 @@ async function readTargetRow(c: Context, target: OrgBillingTarget): Promise<OrgB
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ORG_BILLING_BATCH_SIZE = 500
 
+const CHANNEL_ACCESS_PERMISSIONS: readonly Permission[] = [
+  'channel.read',
+  'channel.update_settings',
+  'channel.delete',
+  'channel.read_history',
+  'channel.promote_bundle',
+  'channel.rollback_bundle',
+  'channel.manage_forced_devices',
+  'channel.read_forced_devices',
+  'channel.read_audit',
+]
+
 const APP_ACCESS_PERMISSIONS: readonly Permission[] = [
   'app.read',
   'app.update_settings',
@@ -227,15 +239,7 @@ const APP_ACCESS_PERMISSIONS: readonly Permission[] = [
   'app.update_user_roles',
   'app.manage_apikeys',
   'bundle.delete',
-  'channel.read',
-  'channel.update_settings',
-  'channel.delete',
-  'channel.read_history',
-  'channel.promote_bundle',
-  'channel.rollback_bundle',
-  'channel.manage_forced_devices',
-  'channel.read_forced_devices',
-  'channel.read_audit',
+  ...CHANNEL_ACCESS_PERMISSIONS,
 ]
 
 const ORG_ACCESS_PERMISSIONS: readonly Permission[] = [
@@ -249,6 +253,8 @@ const ORG_ACCESS_PERMISSIONS: readonly Permission[] = [
   'org.read_audit',
 ]
 
+const CHANNEL_CHECK_BATCH_SIZE = 20
+
 function validTarget(target: OrgBillingTarget): boolean {
   if ('orgId' in target)
     return typeof target.orgId === 'string' && UUID.test(target.orgId)
@@ -256,17 +262,52 @@ function validTarget(target: OrgBillingTarget): boolean {
 }
 
 /**
- * True when the caller holds any operational permission on the org (or app). The gate only
- * reveals billing state to them; everyone else gets the route's own 401/403/404.
+ * True when the caller holds any operational permission on the org (or app, including
+ * channel-scoped bindings). The gate only reveals billing state to them; everyone else gets
+ * the route's own 401/403/404.
  */
 async function callerCanReadTarget(c: Context, target: OrgBillingTarget, row: OrgBillingRow): Promise<boolean> {
   const ctx = c as Context<MiddlewareKeyVariables>
-  if (!ctx.get('auth')?.userId)
+  const auth = ctx.get('auth')
+  if (!auth?.userId)
     return false
   const perms = 'appId' in target ? APP_ACCESS_PERMISSIONS : ORG_ACCESS_PERMISSIONS
   const scope = 'appId' in target ? { appId: target.appId, orgId: row.org_id } : { orgId: row.org_id }
   const results = await checkPermissionsBatch(ctx, perms.map(permission => ({ permission, scope })))
-  return results.some(Boolean)
+  if (results.some(Boolean))
+    return true
+
+  if (!('appId' in target))
+    return false
+
+  const principalType = auth.authType === 'apikey' ? 'apikey' : auth.authType === 'jwt' ? 'user' : null
+  const principalId = auth.authType === 'apikey' ? auth.apikey?.rbac_id : auth.authType === 'jwt' ? auth.userId : null
+  if (!principalType || typeof principalId !== 'string' || !UUID.test(principalId))
+    return false
+
+  const nowMs = Date.now()
+  const rows = await withServicePg(c, pg => listCallerAppChannelIds.run(pg, {
+    appId: target.appId,
+    principalType,
+    principalId,
+  }))
+  const channelIds = [...new Set(
+    rows
+      .filter(binding => !binding.expires_at || new Date(binding.expires_at).getTime() > nowMs)
+      .map(binding => Number(binding.channel_id))
+      .filter(id => Number.isSafeInteger(id) && id > 0),
+  )]
+  for (let i = 0; i < channelIds.length; i += CHANNEL_CHECK_BATCH_SIZE) {
+    const chunk = channelIds.slice(i, i + CHANNEL_CHECK_BATCH_SIZE)
+    const checks = chunk.flatMap(channelId => CHANNEL_ACCESS_PERMISSIONS.map(permission => ({
+      permission,
+      scope: { appId: target.appId, orgId: row.org_id, channelId },
+    })))
+    const channelResults = await checkPermissionsBatch(ctx, checks)
+    if (channelResults.some(Boolean))
+      return true
+  }
+  return false
 }
 
 /**
@@ -400,23 +441,10 @@ export function orgBillingErrorDetails(error: HTTPException): { error: string, m
 
 type GateRequestContext = Context<MiddlewareKeyVariables>
 
-const NON_JSON_BODY_PREFIXES = [
-  'multipart/',
-  'application/x-www-form-urlencoded',
-  'application/octet-stream',
-  'application/zip',
-  'image/',
-  'video/',
-  'audio/',
-]
-
-/** Reads the JSON body without consuming it, so the handler can still parse it. */
+/** Reads the JSON object body without consuming it or trusting `Content-Type`. */
 export async function peekJsonBody(c: Context): Promise<Record<string, unknown> | null> {
   const method = c.req.method.toUpperCase()
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')
-    return null
-  const contentType = (c.req.header('content-type') ?? '').toLowerCase()
-  if (contentType && NON_JSON_BODY_PREFIXES.some(prefix => contentType.includes(prefix)))
     return null
   try {
     const raw = c.req.raw

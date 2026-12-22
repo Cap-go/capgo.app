@@ -17,6 +17,9 @@ const state = vi.hoisted(() => ({
   stripe: true,
   canRead: true,
   allowedPerms: null as Set<string> | null,
+  allowedChannelPerms: null as Set<string> | null,
+  allowedChannelIds: new Set<number>(),
+  channelBindings: [] as Array<{ channel_id: number, expires_at: string | null }>,
   rows: new Map<string, object | null>(),
   userRows: [] as object[],
   queries: [] as string[],
@@ -33,8 +36,16 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal 
   cloudlogErr: vi.fn(),
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
-  checkPermission: vi.fn(async (_c: unknown, permission: string) => state.allowedPerms ? state.allowedPerms.has(permission) : state.canRead),
-  checkPermissionsBatch: vi.fn(async (_c: unknown, checks: Array<{ permission: string }>) => checks.map(ch => state.allowedPerms ? state.allowedPerms.has(ch.permission) : state.canRead)),
+  checkPermission: vi.fn(async (_c: unknown, permission: string, scope?: { channelId?: number }) => {
+    if (scope?.channelId !== undefined)
+      return state.allowedChannelIds.has(scope.channelId) && (state.allowedChannelPerms ? state.allowedChannelPerms.has(permission) : state.canRead)
+    return state.allowedPerms ? state.allowedPerms.has(permission) : state.canRead
+  }),
+  checkPermissionsBatch: vi.fn(async (_c: unknown, checks: Array<{ permission: string, scope?: { channelId?: number } }>) => checks.map((ch) => {
+    if (ch.scope?.channelId !== undefined)
+      return state.allowedChannelIds.has(ch.scope.channelId) && (state.allowedChannelPerms ? state.allowedChannelPerms.has(ch.permission) : false)
+    return state.allowedPerms ? state.allowedPerms.has(ch.permission) : state.canRead
+  })),
 }))
 vi.mock('../supabase/functions/_backend/utils/direct_offer.ts', () => ({
   resolveCardTrialEligibility: state.cardTrial,
@@ -49,6 +60,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
       const row = state.rows.get(`version:${String(values?.[0])}`)
       return { rows: row ? [row as Record<string, unknown>] : [] }
     }
+    if (text.includes('FROM public.apps AS a') && text.includes('INNER JOIN public.channels AS c'))
+      return { rows: state.channelBindings as Record<string, unknown>[] }
     if (text.includes('FROM public.apps AS a')) {
       const row = state.rows.get(`app:${String(values?.[0])}`)
       return { rows: row ? [row as Record<string, unknown>] : [] }
@@ -143,6 +156,9 @@ beforeEach(() => {
   state.stripe = true
   state.canRead = true
   state.allowedPerms = null
+  state.allowedChannelPerms = null
+  state.allowedChannelIds = new Set()
+  state.channelBindings = []
   state.rows.clear()
   state.userRows = []
   state.queries = []
@@ -344,23 +360,24 @@ describe('route gating', () => {
     await expect(errorOf(gate.requireOrgBillingActive(context(), { appId: longAppId }))).resolves.toMatchObject({ status: 402 })
   })
 
-  it('peeks JSON bodies with non-JSON Content-Type such as text/plain and skips multipart uploads', async () => {
-    const textPlainReq = {
-      req: {
-        method: 'POST',
-        param: () => undefined,
-        query: () => ({}),
-        header: () => 'text/plain',
-        raw: new Request('https://api.capgo.app/notifications/send', {
-          method: 'POST',
-          headers: { 'content-type': 'text/plain' },
-          body: JSON.stringify({ appId: APP_ID }),
-        }),
-      },
-    } as unknown as Context
-    expect(await gate.billingTargetsFromRequest(textPlainReq, { appKeys: ['appId', 'app_id'] })).toEqual([{ appId: APP_ID }])
+  it('peeks JSON bodies regardless of Content-Type and bails out on binary/multipart non-JSON streams', async () => {
+    const dualScopeApp = new Hono<any>()
+    dualScopeApp.use('*', async (c, next) => {
+      c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null })
+      await next()
+    })
+    dualScopeApp.post('/channel', gate.orgBillingGate(), c => c.json({ ok: true }))
 
-    const multipartReq = {
+    for (const contentType of ['text/plain', 'application/octet-stream', 'multipart/form-data; boundary=fake']) {
+      const res = await dualScopeApp.request('/channel', {
+        method: 'POST',
+        headers: { 'content-type': contentType },
+        body: JSON.stringify({ app_id: APP_ID }),
+      })
+      expect(res.status, `Expected 402 for Content-Type ${contentType}`).toBe(402)
+    }
+
+    const realMultipart = {
       req: {
         method: 'POST',
         param: () => undefined,
@@ -369,11 +386,44 @@ describe('route gating', () => {
         raw: new Request('https://api.capgo.app/bundle', {
           method: 'POST',
           headers: { 'content-type': 'multipart/form-data; boundary=abc' },
-          body: JSON.stringify({ app_id: APP_ID }),
+          body: '--abc\r\nContent-Disposition: form-data; name="file"\r\n\r\nhello\r\n--abc--',
         }),
       },
     } as unknown as Context
-    expect(await gate.peekJsonBody(multipartReq)).toBeNull()
+    expect(await gate.peekJsonBody(realMultipart)).toBeNull()
+
+    const pngReq = {
+      req: {
+        method: 'POST',
+        param: () => undefined,
+        query: () => ({}),
+        header: () => 'image/png',
+        raw: new Request('https://api.capgo.app/icon', {
+          method: 'POST',
+          headers: { 'content-type': 'image/png' },
+          body: new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        }),
+      },
+    } as unknown as Context
+    expect(await gate.peekJsonBody(pngReq)).toBeNull()
+  })
+
+  it('blocks channel-scoped principals on unpaid apps and lets unauthorized or expired bindings fall through', async () => {
+    const futureExpiry = new Date(Date.now() + 86_400_000).toISOString()
+    const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
+    state.canRead = false
+    state.allowedPerms = new Set()
+    state.allowedChannelPerms = new Set(['channel.manage_forced_devices'])
+    state.channelBindings = [{ channel_id: 42, expires_at: futureExpiry }]
+    state.allowedChannelIds = new Set([42])
+    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(402)
+
+    state.channelBindings = [{ channel_id: 42, expires_at: pastExpiry }]
+    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+
+    state.channelBindings = [{ channel_id: 42, expires_at: futureExpiry }]
+    state.allowedChannelIds = new Set()
+    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
   })
 
   it('resolves non-decimal numeric app_version_id spellings accepted by z.coerce.number', async () => {
@@ -459,21 +509,19 @@ describe('route gating', () => {
     expect(appTargets).toEqual([{ appId: APP_ID }, { appId: 'does.not.exist' }])
   })
 
-  it('checks org_id on dual-scope requests even when app_id does not exist yet', async () => {
-    const targets = await gate.billingTargetsFromRequest({
-      req: {
-        method: 'POST',
-        param: () => undefined,
-        query: () => ({}),
-        header: () => 'application/json',
-        raw: new Request('https://api.capgo.app/private/cli/storage/icon', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ app_id: 'com.example.new-app', org_id: ORG_ID }),
-        }),
-      },
-    } as unknown as Context)
-    expect(targets).toEqual([{ appId: 'com.example.new-app' }, { orgId: ORG_ID }])
+  it('denies dual-scope CLI requests with 402 when org_id is unpaid even if app_id does not exist yet', async () => {
+    const dualScopeRouter = new Hono<any>()
+    dualScopeRouter.use('*', async (c, next) => {
+      c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null })
+      await next()
+    })
+    dualScopeRouter.post('/private/cli/storage/icon', gate.orgBillingGate(), c => c.json({ ok: true }))
+    const res = await dualScopeRouter.request('/private/cli/storage/icon', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ app_id: 'com.example.new-app', org_id: ORG_ID }),
+    })
+    expect(res.status).toBe(402)
   })
 
   it('classifies expiry-job-canceled zero-length direct-offer trials as trial_card_required', () => {

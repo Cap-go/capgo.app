@@ -2051,6 +2051,31 @@ export declare namespace listAppsCreatedBefore {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }] } }
 }
 
+export const listCallerAppChannelIds = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT c.id AS channel_id, rb.expires_at\nFROM public.apps AS a\nINNER JOIN public.channels AS c ON c.app_id = a.app_id AND c.owner_org = a.owner_org\nINNER JOIN public.role_bindings AS rb\n  ON rb.scope_type = public.rbac_scope_channel()\n  AND rb.org_id = a.owner_org\n  AND rb.app_id = a.id\n  AND rb.channel_id = c.rbac_id\nWHERE a.app_id = :appId\n  AND (\n    (:principalType = 'apikey' AND rb.principal_type = public.rbac_principal_apikey() AND rb.principal_id = :principalId::uuid)\n    OR (:principalType = 'user' AND rb.principal_type = public.rbac_principal_user() AND rb.principal_id = :principalId::uuid)\n    OR (:principalType = 'user' AND rb.principal_type = public.rbac_principal_group() AND EXISTS (\n      SELECT 1\n      FROM public.group_members AS gm\n      INNER JOIN public.groups AS g ON g.id = gm.group_id\n      WHERE gm.user_id = :principalId::uuid\n        AND gm.group_id = rb.principal_id\n        AND g.org_id = a.owner_org\n    ))\n  )\nORDER BY c.id ASC\n",
+  params: ["appId","principalType","principalId"],
+  cardinality: "many",
+  text: "SELECT c.id AS channel_id, rb.expires_at\nFROM public.apps AS a\nINNER JOIN public.channels AS c ON c.app_id = a.app_id AND c.owner_org = a.owner_org\nINNER JOIN public.role_bindings AS rb\n  ON rb.scope_type = public.rbac_scope_channel()\n  AND rb.org_id = a.owner_org\n  AND rb.app_id = a.id\n  AND rb.channel_id = c.rbac_id\nWHERE a.app_id = $1\n  AND (\n    ($2 = 'apikey' AND rb.principal_type = public.rbac_principal_apikey() AND rb.principal_id = $3::uuid)\n    OR ($2 = 'user' AND rb.principal_type = public.rbac_principal_user() AND rb.principal_id = $3::uuid)\n    OR ($2 = 'user' AND rb.principal_type = public.rbac_principal_group() AND EXISTS (\n      SELECT 1\n      FROM public.group_members AS gm\n      INNER JOIN public.groups AS g ON g.id = gm.group_id\n      WHERE gm.user_id = $3::uuid\n        AND gm.group_id = rb.principal_id\n        AND g.org_id = a.owner_org\n    ))\n  )\nORDER BY c.id ASC",
+  order: ["appId","principalType","principalId"],
+  marks: [[337,339],[353,355],[444,446],[462,464],[549,551],[567,569],[782,784]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"principalType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"principalId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["channel_id","int8"],["expires_at","timestamptz"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "channel_id": v[0], "expires_at": v[1] }),
+  outer: {"order":true},
+  source: "supabase/functions/_backend/utils/queries/billing_gate/list_caller_app_channel_ids.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listCallerAppChannelIds.Params, listCallerAppChannelIds.Row, "many", "postgres", listCallerAppChannelIds.QueryError> & QueryColumns<listCallerAppChannelIds.Row> & {
+  readonly source: string;
+  readonly "~standard": listCallerAppChannelIds.StandardQuery;
+};
+export declare namespace listCallerAppChannelIds {
+  type Params = { appId: string; principalType: string; principalId: string };
+  type Row = { channel_id: bigint; expires_at: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "channel_id"; decode(value: string): bigint }, { readonly name: "expires_at"; decode(value: string): string }] } }
+}
+
 export const listChannelDeviceOverridesForCounts = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT cd.device_id, cd.channel_id,\n  (SELECT json_build_object('name', ch.name) FROM public.channels ch WHERE ch.id = cd.channel_id) AS channels\nFROM public.channel_devices cd\nWHERE cd.app_id = :appId\nORDER BY cd.updated_at DESC\nLIMIT :scanLimit\n",
   params: ["appId","scanLimit"],
