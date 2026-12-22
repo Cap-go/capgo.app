@@ -60,10 +60,21 @@ export const MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES = 256
  * so a failed existence proof shows its cause in logs. Never includes keys, URLs or messages.
  */
 export function describeStorageFailure(error: unknown): string {
-  if (!error || typeof error !== 'object')
+  if (error === null)
+    return 'null'
+  if (typeof error !== 'object')
     return typeof error
-  const err = error as { name?: unknown, code?: unknown, $metadata?: { httpStatusCode?: unknown } }
-  const parts = [err.name, err.code, err.$metadata?.httpStatusCode]
+  const err = error as {
+    name?: unknown
+    code?: unknown
+    statusCode?: unknown
+    message?: unknown
+    cause?: { code?: unknown }
+    $metadata?: { httpStatusCode?: unknown }
+  }
+  // statObject only carries the HTTP status in its message; keep just the 3 digit status.
+  const messageStatus = typeof err.message === 'string' ? /\b(?:returned|status) (\d{3})\b/.exec(err.message)?.[1] : undefined
+  const parts = [err.name, err.code ?? err.cause?.code, err.statusCode ?? err.$metadata?.httpStatusCode ?? messageStatus]
     .filter(part => typeof part === 'string' || typeof part === 'number')
     .map(part => String(part).slice(0, 64))
   return parts.length > 0 ? parts.join(':') : 'unknown'
