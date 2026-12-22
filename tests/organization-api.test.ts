@@ -600,12 +600,14 @@ describe('x-limited-key-id subkeys enforce organization scope on middlewareKey r
 describe('aPI key organization creation', () => {
   it.concurrent('allows a key with org.create to create an organization and auto-binds that key', async () => {
     const createKeyValue = randomUUID()
+    const keyExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
     const createKey = await createDirectApiKeyWithBindings({
       userId: USER_ID,
       key: createKeyValue,
       name: `Organization create key ${randomUUID()}`,
       orgId: ORG_ID,
       roleName: 'org_admin',
+      expiresAt: keyExpiresAt,
     })
     if (!createKey?.key || !createKey.rbac_id || typeof createKey.id !== 'number') {
       throw new Error('Failed to seed organization create API key')
@@ -671,6 +673,8 @@ describe('aPI key organization creation', () => {
       )
       const keyExpiryMs = keyExpiryRow?.expires_at ? new Date(String(keyExpiryRow.expires_at)).getTime() : null
       const bindingExpiryMs = bootstrapExpiryRow?.expires_at ? new Date(String(bootstrapExpiryRow.expires_at)).getTime() : null
+      expect(keyExpiryMs).not.toBeNull()
+      expect(bindingExpiryMs).not.toBeNull()
       expect(bindingExpiryMs).toBe(keyExpiryMs)
 
       const getResponse = await fetch(`${BASE_URL}/organization?orgId=${createdOrgId}`, {
@@ -709,31 +713,31 @@ describe('aPI key organization creation', () => {
 
   it.concurrent('rejects org.create when only a self-created org remains after origin rights are removed', async () => {
     const createKeyValue = randomUUID()
-    const createKey = await createDirectApiKeyWithBindings({
-      userId: USER_ID,
-      key: createKeyValue,
-      name: `Organization create self-org key ${randomUUID()}`,
-      orgId: ORG_ID,
-      roleName: 'org_admin',
-    })
-    if (!createKey?.key || !createKey.rbac_id || typeof createKey.id !== 'number') {
-      throw new Error('Failed to seed self-org organization create API key')
-    }
-
-    await executeSQL(
-      `INSERT INTO public.apikey_global_permissions (
-         apikey_rbac_id,
-         permission_key,
-         granted_by,
-         reason
-       )
-       VALUES ($1::uuid, public.rbac_perm_org_create(), $2::uuid, 'Test org.create grant')
-       ON CONFLICT DO NOTHING`,
-      [createKey.rbac_id, USER_ID],
-    )
-
     let createdOrgId: string | undefined
+  let createKey: Awaited<ReturnType<typeof createDirectApiKeyWithBindings>> | undefined
     try {
+      createKey = await createDirectApiKeyWithBindings({
+        userId: USER_ID,
+        key: createKeyValue,
+        name: `Organization create self-org key ${randomUUID()}`,
+        orgId: ORG_ID,
+        roleName: 'org_admin',
+      })
+      if (!createKey?.key || !createKey.rbac_id || typeof createKey.id !== 'number') {
+        throw new Error('Failed to seed self-org organization create API key')
+      }
+
+      await executeSQL(
+        `INSERT INTO public.apikey_global_permissions (
+           apikey_rbac_id,
+           permission_key,
+           granted_by,
+           reason
+         )
+         VALUES ($1::uuid, public.rbac_perm_org_create(), $2::uuid, 'Test org.create grant')
+         ON CONFLICT DO NOTHING`,
+        [createKey.rbac_id, USER_ID],
+      )
       const firstResponse = await fetch(`${BASE_URL}/organization`, {
         headers: {
           'Content-Type': 'application/json',
@@ -776,7 +780,9 @@ describe('aPI key organization creation', () => {
         await getSupabaseClient().from('orgs').delete().eq('id', createdOrgId)
         await getSupabaseClient().from('stripe_info').delete().eq('customer_id', `pending_${createdOrgId}`)
       }
-      await getSupabaseClient().from('apikeys').delete().eq('id', createKey.id)
+      if (createKey && typeof createKey.id === 'number') {
+        await getSupabaseClient().from('apikeys').delete().eq('id', createKey.id)
+      }
     }
   })
 
