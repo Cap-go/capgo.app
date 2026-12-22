@@ -380,6 +380,14 @@ async function getStatsAppOwnerOrgOrThrow(
   return ownerOrg
 }
 
+async function checkOrganizationStatsAccess(c: Context, auth: AuthInfo, orgId: string, db: StatsDb) {
+  // API key / MCP callers require an active paid plan; console JWT sessions (already checked
+  // for `org.read` + RLS) keep org usage reads open so Settings -> Plans can size `bestPlan`
+  // when a trial expires or a subscription becomes unpaid.
+  if (auth.authType !== 'jwt')
+    await checkOrganizationAccess(c, orgId, db)
+}
+
 function normalizeAppMetricRow(row: getAppMetricsForApp.Row): AppMetricRow {
   return {
     app_id: row.app_id ?? '',
@@ -450,6 +458,7 @@ export const statisticsTestUtils = {
   storageBytesFromByteHours,
   getApiKeyAppsNormalStats,
   getNormalStats,
+  checkOrganizationStatsAccess,
   checkOrganizationsAccess,
   executeStatsQueryWithRetry,
   fetchAppMetricsRows,
@@ -1346,11 +1355,7 @@ app.get('/org/:org_id', async (c) => {
   const principal = getStatsPrincipal(c, auth)
 
   const { data: finalStats, error } = await withStatsDb(c, principal, async (db) => {
-    // Check organization payment status before returning stats.
-    if (auth.authType !== 'jwt')
-      await checkOrganizationAccess(c, orgId, db)
-    else
-      await requireOrgBillingActive(c, { orgId }, { code: 'subscription_required', callerAuthorized: true })
+    await checkOrganizationStatsAccess(c, auth, orgId, db)
 
     return getNormalStats(c, null, orgId, body.from, body.to, db, c.get('auth')?.authType === 'jwt', body.breakdown ?? false, body.noAccumulate ?? false)
   })

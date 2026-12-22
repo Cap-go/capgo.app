@@ -124,4 +124,21 @@ describe('statistics console session paywall', () => {
     const jwtAuth = { userId: 'user', authType: 'jwt', apikey: null, jwt: 'token' } as any
     await expect(statisticsTestUtils.getStatsAppOwnerOrgOrThrow(c, jwtAuth, 'com.example.app', db)).rejects.toMatchObject({ status: 402 })
   })
+
+  it('keeps org usage reads open for console JWT sessions while gating API keys', async () => {
+    billingGate.requireOrgBillingActive.mockClear()
+    const { db, calls } = fakeDb({ [ORG_1]: false })
+    const jwtAuth = { userId: 'user', authType: 'jwt', apikey: null, jwt: 'token' } as any
+    const apikeyAuth = { userId: 'user', authType: 'apikey', apikey: { id: 1 }, jwt: null } as any
+
+    await expect(statisticsTestUtils.checkOrganizationStatsAccess(c, jwtAuth, ORG_1, db)).resolves.toBeUndefined()
+    expect(billingGate.requireOrgBillingActive).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
+
+    expect(await errorOf(statisticsTestUtils.checkOrganizationStatsAccess(c, apikeyAuth, ORG_1, db))).toMatchObject({
+      status: 402,
+      code: 'subscription_required',
+      moreInfo: { orgId: ORG_1, isPayingAndGoodPlan: false },
+    })
+  })
 })
