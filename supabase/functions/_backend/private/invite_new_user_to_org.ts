@@ -19,6 +19,7 @@ import {
   updateTmpUserInvitation,
 } from './auth_queries.generated.ts'
 import { orgById, userCountByEmail } from './identity_queries.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 // Define the schema for the invite user request
 const inviteUserSchema = z.object({
@@ -162,7 +163,8 @@ async function validateInvite(c: Context, rawBody: any) {
   return { org, body, authorization, rbacRoleName }
 }
 
-app.post('/', middlewareAuth, async (c) => {
+// Paywall (no-op without Stripe).
+app.post('/', middlewareAuth, orgBillingGate({ fields: { orgKeys: ['org_id', 'orgId'], appKeys: [] } }), async (c) => {
   const rawBody = await parseBody<any>(c)
   cloudlog({ requestId: c.get('requestId'), context: 'invite_new_user_to_org raw body', rawBody })
 

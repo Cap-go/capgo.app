@@ -33,6 +33,7 @@ import { readStats, readStatsInsights } from '../utils/stats.ts'
 
 import { readReleaseLive } from './release_live.ts'
 import { defaultInsightActions } from './stats.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 const observeBodySchema = z.object({
   appId: appIdSchema.optional(),
@@ -277,9 +278,12 @@ async function respondSampleView(
 // sub-app with createHono: that would double middleware.
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } })
+
 app.use('*', useCors)
 
-app.post('/', middlewareAuth(), async (c) => {
+app.post('/', middlewareAuth(), billingGate, async (c) => {
   const bodyRaw = await parseBody<Record<string, unknown>>(c)
   const parsed = safeParseSchema(observeBodySchema, bodyRaw)
   if (!parsed.success)

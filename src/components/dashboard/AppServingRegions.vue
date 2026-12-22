@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { z } from 'zod'
 import { getRuntimeConfig } from '~/services/runtimeConfig'
+import { parseServingRegionsStatus } from '~/utils/servingRegionsStatus'
 import { compareServingRegions, parseServingPolicy, SERVING_REGIONS } from '../../../supabase/functions/_backend/plugin_runtime/utils/servingRegions'
 
 const props = defineProps<{ disabled: boolean, appId: string, savedRegions: string[], savedMode: string }>()
@@ -13,14 +13,6 @@ const options = SERVING_REGIONS
 const verification = ref<'checking' | 'active' | 'pending' | 'unavailable'>('checking')
 const available = ref(false)
 const retryDelays = [2000, 5000, 10000, 20000, 30000]
-const statusResponse = z.discriminatedUnion('active', [
-  z.object({ app_id: z.string(), active: z.literal(false) }),
-  z.object({
-    app_id: z.string(),
-    active: z.literal(true),
-    policy: z.object({ regions: z.array(z.string()), mode: z.enum(['route', 'block']) }),
-  }),
-])
 const policyKey = (values: string[], value: string) => JSON.stringify([[...values].sort(compareServingRegions), value])
 const unsaved = computed(() => policyKey(regions.value, mode.value) !== policyKey(props.savedRegions, props.savedMode))
 const empty = computed(() => regions.value.length === 0)
@@ -48,7 +40,7 @@ async function checkSavedSettings(generation: number, attempt = 0) {
       fetch(url, { cache: 'no-store', signal: controller.signal }).then(async (response) => {
         if (!response.ok)
           throw new Error('Unavailable')
-        return statusResponse.parse(await response.json())
+        return parseServingRegionsStatus(await response.json())
       }),
       new Promise<never>((_, reject) => {
         cancel = () => {

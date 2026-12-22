@@ -77,6 +77,11 @@ describe('invoice email preferences', () => {
   it('allows opt out and empty default recipients', () => {
     expect(invoiceEmailPreferencesSchema.parse({ enabled: false, recipients: [] })).toEqual({ enabled: false, recipients: [] })
   })
+  it('rejects unknown keys, overly long emails, and more than 5 entries even with duplicates', () => {
+    expect(invoiceEmailPreferencesSchema.safeParse({ enabled: true, recipients: [], extra: true }).success).toBe(false)
+    expect(invoiceEmailPreferencesSchema.safeParse({ enabled: true, recipients: [`${'a'.repeat(245)}@example.com`] }).success).toBe(false)
+    expect(invoiceEmailPreferencesSchema.safeParse({ enabled: true, recipients: Array.from({ length: 6 }, () => 'dup@example.com') }).success).toBe(false)
+  })
 })
 describe('paid invoice dispatch', () => {
   it.each(['invoice.paid', 'invoice.payment_succeeded'])('accepts %s for subscriptions and one-off credits', (type) => {

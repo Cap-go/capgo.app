@@ -38,8 +38,7 @@ const PREVIEW_ENV_HOST_RE = /^console\.(dev|development|preprod|staging)\.capgo\
 
 function isPublicCapgoPreviewHost(hostname: string) {
   const normalizedHostname = hostname.toLowerCase()
-  return normalizedHostname === 'web.capgo.app'
-    || normalizedHostname === 'console.capgo.app'
+  return normalizedHostname === 'console.capgo.app'
     || PREVIEW_ENV_HOST_RE.test(normalizedHostname)
 }
 

@@ -62,6 +62,8 @@ export interface McpToolContext {
   /** Hosted MCP request context for in-process public API handlers (no HTTP relay). */
   hono?: Context
   apikeyRow?: Database['public']['Tables']['apikeys']['Row']
+  /** Optional test hook to supply a billing notice without querying Postgres. */
+  getBillingNotice?: (input: { toolName: string, args: Record<string, unknown>, result: McpToolResult, signal?: AbortSignal }) => Promise<string | null> | string | null
 }
 
 export type McpTextContent = { type: 'text', text: string }
@@ -1914,6 +1916,10 @@ const mcpEventTools: McpTool[] = [
       catch (error) {
         const code = (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') ? error.code : undefined
         const message = error instanceof Error ? error.message : String(error)
+        if (code === 'payment_required') {
+          const moreInfo = (error as { moreInfo?: Record<string, unknown> }).moreInfo ?? {}
+          return textResult({ error: 'payment_required', status: 402, message, ...moreInfo }, true)
+        }
         if (code === 'secret_setup_required') {
           return textResult({
             error: 'secret_setup_required',

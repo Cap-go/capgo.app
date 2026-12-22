@@ -7,6 +7,7 @@ import { cloudlog } from '../utils/logging.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getDownloadBundle, listDownloadManifest } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataDownload {
   app_id: string
@@ -18,9 +19,12 @@ interface DataDownload {
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe); `active`: paying orgs over their plan can still download.
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<DataDownload>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post download link body', body })
   const authorization = c.get('authorization')

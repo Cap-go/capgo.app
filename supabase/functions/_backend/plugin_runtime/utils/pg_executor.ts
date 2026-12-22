@@ -1,12 +1,15 @@
-import type { Client, PgQueryOptions, PoolClient, QueryResult, QueryResultRow } from './pg_driver.ts'
-import { isQueryFailure, Pool, recordQueryFailure } from './pg_driver.ts'
+import type { Client, PgQueryOptions, QueryResult, QueryResultRow } from './pg_client.ts'
+import type { Pool, PoolClient } from './pg_driver.ts'
+import { DRIZZLE_CONNECTION, DRIZZLE_POOL, isQueryFailure, recordQueryFailure } from './pg_client.ts'
 import type { SQL } from './pg_sql.ts'
 import { compileSql } from './pg_sql.ts'
 import { getPgAccessMode, inheritPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } from './pg_transaction_mode.ts'
 
 export { isQueryFailure }
 
-const DRIZZLE_CONNECTION = Symbol.for('@drizzle/postgres:Connection')
+function isPoolHandle(client: Handle): client is Pool {
+  return DRIZZLE_POOL in client
+}
 
 interface Logger {
   logQuery: (text: string, params: unknown[]) => void
@@ -61,7 +64,7 @@ export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
 
   return {
     [DRIZZLE_CONNECTION]: true,
-    isPooled: client instanceof Pool ? true : (client as { isPooled?: boolean }).isPooled ?? false,
+    isPooled: isPoolHandle(client) ? true : (client as { isPooled?: boolean }).isPooled ?? false,
     $client: client,
     query,
     async execute<R extends QueryResultRow = QueryResultRow>(statement: SQL) {
@@ -70,7 +73,7 @@ export function pgExecutor(client: Handle, logger?: Logger): PgExecutor {
     },
     async transaction<R>(run: (tx: PgTransaction) => Promise<R>, options?: TransactionOptions): Promise<R> {
       const begin = transactionStart(client, options)
-      const pooled = client instanceof Pool ? await client.connect() : undefined
+      const pooled = isPoolHandle(client) ? await client.connect() : undefined
       const connection = pooled ?? client as Client | PoolClient
       let failure: Error | undefined
       const onError = (error: Error) => { failure = error }

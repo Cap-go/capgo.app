@@ -12,12 +12,17 @@ import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { normalizePgUuid, requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
+import { where } from '../../utils/reylo_clauses.ts'
+import { roleBindingsRef } from '../../utils/shared_queries/identity.generated.ts'
 import { validateExpirationAgainstOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
+import { isStripeConfigured } from '../../utils/utils.ts'
 import {
   deleteApikeyRoleBindings,
   getOwnedApikeyPublic,
   listApikeyRoleBindingGrants,
+  listAppsByUuids,
   lockOwnedApikeyForUpdate,
   regenerateHashedApikeyForUser,
   regeneratePlainApikey,
@@ -452,6 +457,50 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   // Validate expiration against org policies (only if expiration or scopes are changing)
   const currentBindingOrgIds = await getApiKeyBindingOrgIds(c, existingApikey.rbac_id)
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, currentBindingOrgIds, 'cannot_update_apikey', { requestId })
+  // Paywall (no-op without Stripe). Never pass callerAuthorized for JWT callers here: they have
+  // only proved API-key ownership, not current org/app access. Check live app-scoped bindings
+  // alongside org targets so active app-only admins hit 402 without leaking billing state to
+  // former members.
+  if (isStripeConfigured(c)) {
+    const requestedAppPairs = hasBindingUpdates
+      ? bindings.flatMap((binding) => {
+          if (binding.scope_type === 'org')
+            return []
+          const appUuid = normalizePgUuid(binding.app_id)
+          const orgId = normalizePgUuid(binding.org_id)
+          return appUuid && orgId ? [{ appUuid, orgId }] : []
+        })
+      : []
+    const targetAppIds = await withServicePg(c, async (pg) => {
+      const bindingsRows = await roleBindingsRef.extend(
+        where`${roleBindingsRef.$principal_type} = ${'apikey'}`,
+        where`${roleBindingsRef.$principal_id} = ${existingApikey.rbac_id}`,
+      ).run(pg)
+      const nowMs = Date.now()
+      const existingAppPairs = bindingsRows.flatMap((row) => {
+        if (row.expires_at && new Date(row.expires_at).getTime() <= nowMs)
+          return []
+        const appUuid = normalizePgUuid(row.app_id)
+        const orgId = normalizePgUuid(row.org_id)
+        return appUuid && orgId ? [{ appUuid, orgId }] : []
+      })
+      const appPairs = [...existingAppPairs, ...requestedAppPairs]
+      const appUuids = [...new Set(appPairs.map(pair => pair.appUuid))]
+      if (appUuids.length === 0)
+        return []
+      const apps = await listAppsByUuids.run(pg, { appUuids })
+      const appIdByUuidAndOrg = new Map(apps.map(app => [`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id]))
+      return [...new Set(appPairs
+        .map(pair => appIdByUuidAndOrg.get(`${pair.appUuid}|${pair.orgId}`))
+        .filter((appId): appId is string => !!appId))]
+    })
+    for (const appId of targetAppIds)
+      await requireOrgBillingActive(c, { appId })
+    const targetOrgIds = [...new Set((hasBindingUpdates
+      ? [...currentBindingOrgIds, ...bindings.map(binding => binding.org_id)]
+      : currentBindingOrgIds).map(id => normalizePgUuid(id) ?? id.trim()).filter(Boolean))]
+    await requireOrgsBillingActive(c, targetOrgIds, auth.userId)
+  }
   if (regenerate) {
     await assertApiKeyManagerCanRotateTarget(c, auth, existingApikey.rbac_id)
   }

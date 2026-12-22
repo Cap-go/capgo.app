@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { resolveManifestUploadResponse } from '../cli/src/bundle/manifest-upload.ts'
 import { verifyManifestSizeReceipts } from '../supabase/functions/_backend/utils/manifest_size_receipt.ts'
 import { createManifestUploadResponse, validateManifestUploadRequest } from '../supabase/functions/_backend/utils/manifest_upload.ts'
-import { createManifestReuseReceipts, createR2ManifestObjectReader, findExistingManifestObjects, MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES } from '../supabase/functions/_backend/utils/manifest_upload_reuse.ts'
+import { createManifestReuseReceipts, createR2ManifestObjectReader, describeStorageFailure, findExistingManifestObjects, MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES } from '../supabase/functions/_backend/utils/manifest_upload_reuse.ts'
 
 const CAPABILITY_SECRET = '0123456789abcdef0123456789abcdef'
 const RECEIPT_SECRET = 'receipt-secret-receipt-secret-32b'
@@ -88,11 +88,17 @@ describe('server-side manifest existence check', () => {
     expect(result.found.has(wanted[0]!)).toBe(false)
     expect(result.found.size).toBe(2)
     expect(result.failures).toBe(1)
+    expect(result.firstFailure).toMatch(/^head:/)
 
     const large = paths(MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES + 1)
     const failingList = fakeReader(new Map(large.map(path => [path, storedObject(5)])), { failList: true })
     const listed = await findExistingManifestObjects(failingList.reader, PREFIX, large)
     expect(listed.failures).toBe(1)
+    expect(listed.firstFailure).toMatch(/^list:/)
+    expect(describeStorageFailure(new Error('Storage HEAD returned 503'))).toBe('Error:503')
+    expect(describeStorageFailure(Object.assign(new Error('x'), { statusCode: 403 }))).toBe('Error:403')
+    expect(describeStorageFailure(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))).toBe('TypeError:ECONNREFUSED')
+    expect(describeStorageFailure(null)).toBe('null')
     expect(listed.found.size).toBe(large.length)
   })
 

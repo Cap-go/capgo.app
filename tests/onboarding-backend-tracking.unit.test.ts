@@ -42,8 +42,8 @@ beforeEach(() => {
   })
   vi.stubGlobal('window', {
     location: {
-      href: 'https://web.capgo.app/onboarding?access_token=secret#refresh_token=secret',
-      origin: 'https://web.capgo.app',
+      href: 'https://console.capgo.app/onboarding?access_token=secret#refresh_token=secret',
+      origin: 'https://console.capgo.app',
       pathname: '/onboarding',
     },
   })
@@ -69,7 +69,7 @@ describe('onboarding backend tracking', () => {
       channel: 'onboarding',
       event: 'onboarding_step_viewed',
       nonPersonTags: {
-        $current_url: 'https://web.capgo.app/onboarding',
+        $current_url: 'https://console.capgo.app/onboarding',
         $device_id: 'device-id',
         $pathname: '/onboarding',
         $referrer: 'https://capgo.app/',

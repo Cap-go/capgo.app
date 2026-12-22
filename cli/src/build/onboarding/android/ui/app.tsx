@@ -42,7 +42,7 @@ import { isAiAnalysisTooTall, resolveAiResultRoute } from '../../ai-fit.js'
 const MAX_AI_RETRIES = 2
 import { createCiSecretEntries, detectCiSecretTargets, getCiSecretRepoLabelAsync, getCiSecretTargetLabel, listExistingCiSecretKeysAsync, uploadCiSecretsAsync } from '../../ci-secrets.js'
 import type { CiSecretEntry, CiSecretSetupAdvice, CiSecretTarget } from '../../ci-secrets.js'
-import { mapAndroidOnboardingError, mapSaValidationKindToCategory } from '../../error-categories.js'
+import { describeOnboardingError, mapAndroidOnboardingError, mapSaValidationKindToCategory } from '../../error-categories.js'
 import { defaultExportPath, exportCredentialsToEnv } from '../../env-export.js'
 import { canUseFilePicker, openKeystorePicker, openServiceAccountJsonPicker } from '../../file-picker.js'
 import type { BuilderOnboardingAction } from '../../telemetry.js'
@@ -133,6 +133,7 @@ import {
 import { generateKeystore, generateRandomPassword, listKeystoreAliases, tryUnlockPrivateKey } from '../keystore.js'
 import {
   fetchUserInfo,
+  isAccessTokenUsable,
   refreshAccessToken,
   revokeToken,
   runOAuthFlow,
@@ -310,6 +311,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
     durationMs?: number
     durationStep?: AndroidOnboardingStep
     errorCategory?: AndroidOnboardingErrorCategory
+    errorDetails?: Record<string, string>
   }>>([])
   const pendingActionTelemetryRef = useRef<Array<{
     step: AndroidOnboardingStep
@@ -424,6 +426,9 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
       durationMs,
       durationStep,
       errorCategory: carriesErrorCategory ? errorCategoryRef.current : undefined,
+      // Built from the displayed message, so it also covers the transitions to
+      // 'error' that do not go through handleError.
+      errorDetails: step === 'error' ? describeOnboardingError(error, retryStep) : undefined,
     }
 
     stepTimingRef.current = { step, startedAt: now }
@@ -558,6 +563,9 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
     initialProgress?.completedSteps.googleSignInComplete || null,
   )
   const [accessToken, setAccessToken] = useState<string>('')
+  // Latest access token with its expiry (epoch ms). A ref, so a callback
+  // captured before a refresh still sees the refreshed token.
+  const freshAccessTokenRef = useRef<{ token: string, expiresAt: number } | null>(null)
   const [refreshTokenState, setRefreshTokenState] = useState<string>(initialProgress?._oauthRefreshToken || '')
   const [oauthClientId, setOauthClientId] = useState<string>('')
   const [oauthStatusMessages, setOauthStatusMessages] = useState<string[]>([])
@@ -1082,6 +1090,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
     setSaValidationResult(null)
     // Phase 2b — Google sign-in / OAuth
     setGoogleSignIn(null)
+    freshAccessTokenRef.current = null
     setAccessToken('')
     setRefreshTokenState('')
     setOauthClientId('')
@@ -1294,7 +1303,14 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
    * Called lazily before any GCP / Play API call that needs auth.
    */
   const ensureAccessToken = useCallback(async (): Promise<string> => {
-    if (accessToken)
+    // The cached token only lives about an hour. A session that spends longer
+    // than that in the Play Console steps would otherwise send an expired token
+    // to Google and fail provisioning with a 401.
+    const cached = freshAccessTokenRef.current
+    if (cached && isAccessTokenUsable(cached.expiresAt))
+      return cached.token
+    // Without a refresh token there is nothing better to send than what we have.
+    if (accessToken && !refreshTokenState)
       return accessToken
     if (!refreshTokenState)
       throw new Error('Not signed in — re-run onboarding to re-authenticate.')
@@ -1304,6 +1320,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
       clientSecret: cfg.clientSecret,
       scopes: OAUTH_SCOPES_FOR_ONBOARDING,
     }, refreshTokenState)
+    freshAccessTokenRef.current = { token: refreshed.accessToken, expiresAt: refreshed.expiresAt }
     setAccessToken(refreshed.accessToken)
     if (!oauthClientId)
       setOauthClientId(cfg.clientId)
@@ -2033,8 +2050,10 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
           setDetectedAliases(t.detectedAliases)
         if (t?.playVerifyOutcome !== undefined)
           setVerifyOutcome(t.playVerifyOutcome)
-        if (t?.accessToken !== undefined)
+        if (t?.accessToken !== undefined) {
+          freshAccessTokenRef.current = t.accessTokenExpiresAt ? { token: t.accessToken, expiresAt: t.accessTokenExpiresAt } : null
           setAccessToken(t.accessToken)
+        }
         // Package-select pre-load finished: stash the Play apps used to annotate
         // the picker (absent when degraded) and reveal it (the spinner gate was
         // hiding the manual-entry fallback while the network check ran).

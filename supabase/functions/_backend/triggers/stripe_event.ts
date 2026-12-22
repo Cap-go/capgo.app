@@ -34,7 +34,7 @@ import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { orgsRef, plansFull, stripeInfoFull } from '../utils/shared_queries/billing.generated.ts'
 import { signupAttributionTagsForOrg } from '../utils/signup_attribution.ts'
-import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bankTransferPaymentState, bankTransferPlanAlreadyStored, bankTransferSubscriptionStillCurrent, canceledBankTransferKeepsStoredPlan, ensureCustomerMetadata, findInvoiceForCharge, getBillingAccountForCustomer, getCreditCheckoutDetails, getExtraMau, getLatestOpenSubscriptionInvoice, getStripe, getSubscriptionInvoicePaymentIntent, invoiceBillLines, isStripeConfiguredForAccount, isSubscriptionCharge, isSubscriptionInvoice, normalizeBillingAccount, paidInvoiceExtraMau, paidThroughWrite, parsePriceIds, planProductIdOrFilter, resolvePlanCreditProductId, settledPaidThrough, storedPlanConflictsWithPaidInvoice, subscriptionInvoicePaymentStateFromInvoice, subscriptionItemPriceQuantities, syncStripeCustomerCountry, toOpenSubscriptionInvoiceSummary } from '../utils/stripe.ts'
+import { bankTransferAfterPaymentAction, bankTransferInvoiceSettlesUpgrade, bankTransferPaymentState, bankTransferPlanAlreadyStored, bankTransferSubscriptionStillCurrent, canceledBankTransferKeepsStoredPlan, ensureCustomerMetadata, findInvoiceForCharge, getBillingAccountForCustomer, getCreditCheckoutDetails, getExtraMau, getLatestOpenSubscriptionInvoice, getStripe, getSubscriptionInvoicePaymentIntent, invoiceBillLines, isStripeConfiguredForAccount, isSubscriptionCharge, isSubscriptionInvoice, latestSubscriptionInvoice, normalizeBillingAccount, paidInvoiceExtraMau, paidThroughWrite, parsePriceIds, planProductIdOrFilter, resolvePlanCreditProductId, settledPaidThrough, storedPlanConflictsWithPaidInvoice, subscriptionInvoicePaymentStateFromInvoice, subscriptionItemPriceQuantities, syncStripeCustomerCountry, toOpenSubscriptionInvoiceSummary } from '../utils/stripe.ts'
 import { getPriceAmount, getRegionalPriceTier, queryPlanByProductId } from '../utils/stripe_billing.ts'
 import { payInvoiceWithBackupCard } from '../utils/stripe_in_app.ts'
 import { syncBillingProfile } from '../utils/stripe_billing_profile_sync.ts'
@@ -3007,40 +3007,41 @@ async function handleCanceledSubscriptionStripeEvent(
     return null
   }
 
-  // Paid access runs to period end, but a never-paid trial plan grants none.
-  // Neither does a subscription Stripe gave up on (unpaid, incomplete_expired) or
-  // one that never had a confirmed payment (ACH debit that failed or never settled).
-  const gracePeriodEligible = isCancellationGraceEligible(stripeEvent, customer)
-  const neverPaidTrialPlan = gracePeriodEligible
-    && (stripeEvent.type === 'customer.subscription.deleted' || stripeEvent.type === 'customer.subscription.updated')
-    && await isTrialPlanFirstInvoiceUnpaid(getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object)
-  let paidThrough = stripeData.data.subscription_anchor_end
   if (stripeEvent.type === 'customer.subscription.deleted' || stripeEvent.type === 'customer.subscription.updated') {
     const subscription = stripeEvent.data.object
+    const gracePeriodEligible = isCancellationGraceEligible(stripeEvent, customer)
     const previouslyPaid = customer.status === 'succeeded' && customer.subscription_id === subscription.id
-    if (isSelfServeBankTransfer(subscription.metadata) && previouslyPaid) {
-      const latest = subscription.latest_invoice
-      const invoice = latest && typeof latest !== 'string'
-        ? latest
-        : typeof latest === 'string'
-          ? await getStripe(c, getWebhookBillingAccount(c)).invoices.retrieve(latest)
-          : null
-      if (canceledBankTransferKeepsStoredPlan(true, true, invoice?.status === 'paid')) {
-        stripeData.data.product_id = customer.product_id
-        stripeData.data.price_id = customer.price_id ?? undefined
-        stripeData.data.extra_mau = customer.extra_mau ?? 0
-        if (customer.subscription_anchor_start)
-          stripeData.data.subscription_anchor_start = customer.subscription_anchor_start
-        if (customer.subscription_anchor_end) {
-          paidThrough = customer.subscription_anchor_end
-          stripeData.data.subscription_anchor_end = customer.subscription_anchor_end
-        }
-      }
+    const bankTransfer = isSelfServeBankTransfer(subscription.metadata)
+    const anchorInFuture = Boolean(
+      stripeData.data.subscription_anchor_end
+      && new Date(stripeData.data.subscription_anchor_end) > new Date(),
+    )
+    const stripe = (gracePeriodEligible && anchorInFuture) || (bankTransfer && previouslyPaid)
+      ? getStripe(c, getWebhookBillingAccount(c))
+      : null
+    const invoice = stripe ? await latestSubscriptionInvoice(stripe, subscription) : null
+    const invoicePaid = invoice?.status === 'paid'
+    const keepStoredPlan = canceledBankTransferKeepsStoredPlan(bankTransfer, previouslyPaid, invoicePaid)
+    if (keepStoredPlan) {
+      stripeData.data.product_id = customer.product_id
+      stripeData.data.price_id = customer.price_id ?? undefined
+      stripeData.data.extra_mau = customer.extra_mau ?? 0
     }
-  }
-  if (gracePeriodEligible && !neverPaidTrialPlan && paidThrough && new Date(paidThrough) > new Date()) {
-    stripeData.data.status = 'succeeded'
-    stripeData.data.subscription_anchor_end = paidThrough
+
+    // Only the stored bank-transfer plan can retain access without a paid invoice.
+    // Reuse the resolved invoice for trial plans so an ID never causes a second read.
+    const neverPaidTrialPlan = stripe && isTrialPlanSubscription(subscription)
+      && await isTrialPlanFirstInvoiceUnpaid(stripe, { ...subscription, latest_invoice: invoice })
+    const paidThrough = keepStoredPlan ? customer.subscription_anchor_end : stripeData.data.subscription_anchor_end
+    const hasPaidPeriod = (invoicePaid || keepStoredPlan) && !neverPaidTrialPlan
+    if (gracePeriodEligible && hasPaidPeriod && paidThrough && new Date(paidThrough) > new Date())
+      stripeData.data.status = 'succeeded'
+
+    // Only a paid live cycle can replace the stored anchors.
+    if (keepStoredPlan || stripeData.data.status !== 'succeeded') {
+      delete stripeData.data.subscription_anchor_start
+      delete stripeData.data.subscription_anchor_end
+    }
   }
   const updateData = toStripeInfoUpdate(stripeData.data)
   const revenuePlans = await getRevenuePlans(c)
@@ -3405,6 +3406,7 @@ export const stripeEventTestUtils = {
   resolveActiveSubscriptionStatus,
   decideInvoicePayment,
   isCancellationGraceEligible,
+  handleCanceledSubscriptionStripeEvent,
   getPlanChangeTrackingEventName,
   getChurnReason,
   getSubscriptionMrr,

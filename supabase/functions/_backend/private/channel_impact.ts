@@ -16,6 +16,7 @@ import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { readChannelDevicePopulation } from '../utils/stats.ts'
 import { getChannelImpactConfig } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 // "Who gets what if I change this channel?" for the console confirm dialogs
 // (set a bundle, start a progressive rollout, roll back, revert to the store
@@ -245,9 +246,12 @@ export function buildChannelImpactResponse(
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const parsed = safeParseSchema(bodySchema, await parseBody<unknown>(c))
   if (!parsed.success)
     throw simpleError('invalid_body', 'Invalid body')

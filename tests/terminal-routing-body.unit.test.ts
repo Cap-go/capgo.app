@@ -1,11 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { wrapMcpStreamableNamespace } from '../cloudflare_workers/terminal/lib/agent_routing.ts'
 import { readSessionJsonBody, TERMINAL_SESSION_BODY_MAX_BYTES } from '../cloudflare_workers/terminal/lib/http.ts'
 import { MAXIMUM_MESSAGE_SIZE_BYTES, precheckTerminalMcpGet, readBodyTextWithinLimit, validateTerminalMcpPostBody } from '../cloudflare_workers/terminal/lib/mcp_serve.ts'
-
-vi.mock('@cloudflare/sandbox', () => ({
-  Files: class {},
-}))
 
 describe('wrapMcpStreamableNamespace', () => {
   it('calls native namespace methods with the real namespace as receiver', async () => {

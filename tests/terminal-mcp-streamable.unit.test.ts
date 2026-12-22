@@ -17,9 +17,6 @@ beforeAll(() => {
   }
 })
 
-vi.mock('@cloudflare/sandbox', () => ({
-  Files: class {},
-}))
 import { buildSessionKey } from '../cloudflare_workers/terminal/lib/security.ts'
 
 const noopExecutionContext = {

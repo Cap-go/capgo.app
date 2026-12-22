@@ -1,5 +1,6 @@
 import { BRES, getBodyOrQuery, honoFactory, simpleError } from '../../utils/hono.ts'
 import { middlewareKey } from '../../utils/hono_middleware.ts'
+import { orgBillingGate } from '../../utils/org_billing_gate.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { apikeyPrincipal, withRlsContext } from '../../utils/pg_rls.ts'
 import { isValidAppId } from '../../utils/utils.ts'
@@ -15,7 +16,8 @@ interface UpdateMetadataBody {
   comment?: string
 }
 
-app.post('/', middlewareKey(), async (c) => {
+// Paywall (no-op without Stripe).
+app.post('/', middlewareKey(), orgBillingGate(), async (c) => {
   const body = await getBodyOrQuery<UpdateMetadataBody>(c)
   const apikey = c.get('apikey')!
 

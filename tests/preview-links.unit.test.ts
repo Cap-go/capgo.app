@@ -41,7 +41,7 @@ describe('channel preview deep links', () => {
       appId: 'com.example.other-user-app',
       channelId: 42,
       channelName: 'preview',
-      origin: 'https://web.capgo.app',
+      origin: 'https://console.capgo.app',
     })
 
     const previewLink = parseChannelPreviewDeepLink(previewUrl)
@@ -81,7 +81,7 @@ describe('channel preview deep links', () => {
   })
 
   it.concurrent('only parses web preview routes from trusted Capgo or local hosts', () => {
-    expect(parseChannelPreviewDeepLink('https://web.capgo.app/preview/channel?appId=com.example.other-user-app&channel=preview&channelId=42')).toEqual({
+    expect(parseChannelPreviewDeepLink('https://console.capgo.app/preview/channel?appId=com.example.other-user-app&channel=preview&channelId=42')).toEqual({
       type: 'channel',
       appId: 'com.example.other-user-app',
       channelId: 42,
@@ -96,7 +96,7 @@ describe('channel preview deep links', () => {
       payloadUrl: undefined,
     })
     expect(parseChannelPreviewDeepLink('https://evil.example/preview/channel?appId=com.example.other-user-app&channel=preview&channelId=42')).toBeNull()
-    expect(parseChannelPreviewDeepLink('http://web.capgo.app/preview/channel?appId=com.example.other-user-app&channel=preview&channelId=42')).toBeNull()
+    expect(parseChannelPreviewDeepLink('http://console.capgo.app/preview/channel?appId=com.example.other-user-app&channel=preview&channelId=42')).toBeNull()
   })
 
   it.concurrent('generates compact channel preview deep links for QR codes', () => {

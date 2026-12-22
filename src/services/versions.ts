@@ -1,9 +1,9 @@
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
 import { CapacitorUpdater } from '@capgo/capacitor-updater'
-import dayjs from 'dayjs'
 import { toast } from 'vue-sonner'
 import { i18n } from '~/modules/i18n'
+import { addHours } from '~/utils/dateMath'
 import { downloadUrl } from './console'
 import { hideLoader, showLoader } from './loader'
 
@@ -97,8 +97,7 @@ export async function openVersion(app: Pick<Database['public']['Tables']['app_ve
     const current = await CapacitorUpdater.current()
     // Make the old bundle auto revert to it after 1 hour
     await CapacitorUpdater.next({ id: current.bundle.id })
-    // iso date in one hour with dayjs
-    const expires = dayjs().add(1, 'hour').toISOString()
+    const expires = addHours(new Date(), 1).toISOString()
     await CapacitorUpdater.setMultiDelay({ delayConditions: [{ kind: 'date', value: expires }] })
     // set the new bundle
     await CapacitorUpdater.set(newBundle)

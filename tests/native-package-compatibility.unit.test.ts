@@ -26,3 +26,23 @@ describe('native fingerprint compatibility', () => {
     )[0].compatible).toBe(compatible)
   })
 })
+
+describe('version range compatibility', () => {
+  it.concurrent.each([
+    { label: 'exact match', local: '1.2.3', remote: '1.2.3', compatible: true },
+    { label: 'exact mismatch', local: '1.2.4', remote: '1.2.3', compatible: false },
+    { label: 'compatible range (local range)', local: '^1.2.0', remote: '1.2.5', compatible: true },
+    { label: 'compatible range (remote range)', local: '1.2.5', remote: '^1.2.0', compatible: true },
+    { label: 'disjoint ranges', local: '^2.0.0', remote: '^1.2.0', compatible: false },
+    { label: 'invalid semver', local: 'not-a-semver', remote: '1.0.0', compatible: false },
+  ])('gives the same answer in the CLI, API and console: $label', ({ local, remote, compatible }) => {
+    const entry = { name: 'a', localVersion: local, remoteVersion: remote }
+
+    expect(getCompatibilityDetails(entry).compatible).toBe(compatible)
+    expect(isCompatible(entry)).toBe(compatible)
+    expect(compareNativePackages(
+      [{ name: 'a', version: local }],
+      [{ name: 'a', version: remote }],
+    )[0].compatible).toBe(compatible)
+  })
+})

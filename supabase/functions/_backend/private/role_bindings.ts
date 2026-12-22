@@ -3,7 +3,6 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
 import type { RoleBindingRow } from './identity_queries.ts'
-import { sValidator } from '@hono/standard-validator'
 import { getErrorCode } from '../utils/errors.ts'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
@@ -13,6 +12,8 @@ import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
+import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
+import { orgBillingGate, peekJsonBody, withServicePg } from '../utils/org_billing_gate.ts'
 import { version } from '../utils/version.ts'
 import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
 import {
@@ -57,6 +58,7 @@ import {
   updateRoleBindingBodyHook,
   updateRoleBindingBodySchema,
   validateJsonBody,
+  validateParam,
 } from './rbac_validation.ts'
 
 type PrincipalType = 'user' | 'group' | 'apikey'
@@ -128,6 +130,58 @@ function createRequireAuthAndGuardLimitedKeys(requireMfa: boolean) {
     await next()
   }
 }
+
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The app and/or org a role binding route acts on: `:app_id` (as public app id), `:binding_id` (app if scoped), `:org_id`, or body `app_id`/`org_id`. */
+async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<OrgBillingTarget[]> {
+  const orgId = c.req.param('org_id')
+  if (orgId)
+    return [{ orgId }]
+  const rawAppUuid = c.req.param('app_id')
+  const rawBindingId = c.req.param('binding_id')
+  const appUuid = rawAppUuid && CANONICAL_UUID.test(rawAppUuid) ? rawAppUuid : null
+  const bindingId = rawBindingId && CANONICAL_UUID.test(rawBindingId) ? rawBindingId : null
+  let bodyAppUuid: string | null = null
+  let bodyOrgId: string | null = null
+  if (!rawAppUuid && !rawBindingId) {
+    const body = await peekJsonBody(c)
+    if (typeof body?.app_id === 'string' && CANONICAL_UUID.test(body.app_id))
+      bodyAppUuid = body.app_id
+    if (typeof body?.org_id === 'string' && CANONICAL_UUID.test(body.org_id))
+      bodyOrgId = body.org_id
+    if (!bodyAppUuid)
+      return bodyOrgId ? [{ orgId: bodyOrgId }] : []
+  }
+  const lookupId = appUuid ?? bindingId ?? bodyAppUuid
+  if (!lookupId)
+    return bodyOrgId ? [{ orgId: bodyOrgId }] : []
+  return withServicePg(c, async (pgClient) => {
+    const pgSession = getPgExecutor(pgClient)
+    if (appUuid) {
+      const appRow = await loadRoleBindingApp(pgSession, appUuid)
+      return appRow ? [{ appId: appRow.publicAppId }] : []
+    }
+    if (bindingId) {
+      const [binding] = await roleBindingById(bindingId).run(pgSession)
+      if (binding?.app_id) {
+        const appRow = await loadRoleBindingApp(pgSession, binding.app_id)
+        if (appRow)
+          return [{ appId: appRow.publicAppId }]
+      }
+      return binding?.org_id ? [{ orgId: binding.org_id }] : []
+    }
+    const targets: OrgBillingTarget[] = []
+    const appRow = await loadRoleBindingApp(pgSession, bodyAppUuid!)
+    if (appRow)
+      targets.push({ appId: appRow.publicAppId })
+    if (bodyOrgId)
+      targets.push({ orgId: bodyOrgId })
+    return targets
+  })
+}
+
+const roleBindingsBillingGate = orgBillingGate({ resolve: roleBindingBillingTarget })
 
 const requireAuthAndGuardLimitedKeys = createRequireAuthAndGuardLimitedKeys(false)
 const requireAuthMfaAndGuardLimitedKeys = createRequireAuthAndGuardLimitedKeys(true)
@@ -792,7 +846,7 @@ async function loadRoleBindingApp(
 }
 
 // GET /private/role_bindings/app/:app_id/channel - List direct channel role bindings for an app
-app.get('/app/:app_id/channel', requireAuthAndGuardLimitedKeys, sValidator('param', appIdParamSchema, invalidAppIdHook), async (c) => {
+app.get('/app/:app_id/channel', requireAuthAndGuardLimitedKeys, validateParam(appIdParamSchema, invalidAppIdHook), roleBindingsBillingGate, async (c) => {
   const { app_id: appId } = c.req.valid('param')
 
   let pgClient
@@ -841,7 +895,7 @@ app.get('/app/:app_id/channel', requireAuthAndGuardLimitedKeys, sValidator('para
 })
 
 // GET /private/role_bindings/app/:app_id/principals - List users/groups assignable for app/channel access
-app.get('/app/:app_id/principals', requireAuthAndGuardLimitedKeys, sValidator('param', appIdParamSchema, invalidAppIdHook), async (c) => {
+app.get('/app/:app_id/principals', requireAuthAndGuardLimitedKeys, validateParam(appIdParamSchema, invalidAppIdHook), roleBindingsBillingGate, async (c) => {
   const { app_id: appId } = c.req.valid('param')
 
   let pgClient
@@ -891,7 +945,7 @@ app.get('/app/:app_id/principals', requireAuthAndGuardLimitedKeys, sValidator('p
 })
 
 // GET /private/role_bindings/:org_id - List role bindings for an org
-app.get('/:org_id', requireAuthAndGuardLimitedKeys, sValidator('param', orgIdParamSchema, invalidOrgIdHook), async (c) => {
+app.get('/:org_id', requireAuthAndGuardLimitedKeys, validateParam(orgIdParamSchema, invalidOrgIdHook), roleBindingsBillingGate, async (c) => {
   const { org_id: orgId } = c.req.valid('param')
 
   let pgClient
@@ -932,7 +986,7 @@ app.get('/:org_id', requireAuthAndGuardLimitedKeys, sValidator('param', orgIdPar
 })
 
 // POST /private/role_bindings - Assign a role
-app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
+app.post('/', requireAuthMfaAndGuardLimitedKeys, roleBindingsBillingGate, async (c) => {
   const auth = c.get('auth')!
   const userId = auth.userId
 
@@ -1051,7 +1105,8 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
 app.patch(
   '/:binding_id',
   requireAuthMfaAndGuardLimitedKeys,
-  sValidator('param', bindingIdParamSchema, invalidBindingIdHook),
+  validateParam(bindingIdParamSchema, invalidBindingIdHook),
+  roleBindingsBillingGate,
   async (c) => {
     const { binding_id: bindingId } = c.req.valid('param')
     const auth = c.get('auth')!
@@ -1175,7 +1230,7 @@ app.patch(
 )
 
 // DELETE /private/role_bindings/:binding_id - Remove a role
-app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, sValidator('param', bindingIdParamSchema, invalidBindingIdHook), async (c) => {
+app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bindingIdParamSchema, invalidBindingIdHook), roleBindingsBillingGate, async (c) => {
   const { binding_id: bindingId } = c.req.valid('param')
 
   const auth = c.get('auth')!

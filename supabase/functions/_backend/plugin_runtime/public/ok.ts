@@ -1,8 +1,10 @@
+import { Hono } from 'hono/tiny'
 import { resolveCapgoApiVersion } from '../utils/api_version.ts'
-import { BRES, honoFactory, parseBody } from '../utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../utils/hono.ts'
+import { BRES, parseBody } from '../utils/hono.ts'
 import { cloudlog } from '../utils/logging.ts'
 
-export const app = honoFactory.createApp()
+export const app = new Hono<MiddlewareKeyVariables>()
 
 app.post('/', async (c) => {
   const body = await parseBody<any>(c)

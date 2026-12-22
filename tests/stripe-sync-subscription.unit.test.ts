@@ -13,7 +13,12 @@ const billingMocks = vi.hoisted(() => ({
 
 const dbMocks = vi.hoisted(() => ({
   updateCalls: [] as Record<string, unknown>[],
-  currentStripeInfo: { status: 'succeeded', past_due_at: null as string | null },
+  currentStripeInfo: {
+    status: 'succeeded',
+    past_due_at: null as string | null,
+    subscription_id: null as string | null,
+    subscription_anchor_end: null as string | null,
+  },
 }))
 
 const mockedEnv: Record<string, string> = {
@@ -60,14 +65,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text, values) => {
     if (text.includes('FROM public.stripe_info\n) reylo_query')) {
-      return {
-        rows: [{
-          status: dbMocks.currentStripeInfo.status,
-          past_due_at: dbMocks.currentStripeInfo.past_due_at,
-          subscription_id: null,
-          subscription_anchor_end: null,
-        }],
-      }
+      return { rows: [dbMocks.currentStripeInfo] }
     }
     if (text.startsWith('UPDATE public.stripe_info')) {
       const update: Record<string, unknown> = { customer_id: values?.[0] }
@@ -108,6 +106,19 @@ function activeSubscription(id = 'sub_live') {
   }
 }
 
+function canceledSubscription(invoiceStatus: string | null, reason = 'cancellation_requested') {
+  const subscription = activeSubscription('sub_test_1')
+  const item = subscription.items.data[0]
+  item.current_period_start = Math.floor(Date.now() / 1000)
+  item.current_period_end = item.current_period_start + 365 * 86400
+  return {
+    ...subscription,
+    status: 'canceled',
+    cancellation_details: { reason },
+    latest_invoice: invoiceStatus ? { id: 'in_test_1', status: invoiceStatus } : null,
+  }
+}
+
 function createContext() {
   return { get: (key: string) => key === 'requestId' ? 'stripe-sync-subscription-test' : undefined } as any
 }
@@ -129,7 +140,7 @@ describe('stripe subscription sync', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     dbMocks.updateCalls = []
-    dbMocks.currentStripeInfo = { status: 'succeeded', past_due_at: null }
+    dbMocks.currentStripeInfo = { status: 'succeeded', past_due_at: null, subscription_id: null, subscription_anchor_end: null }
     stripeApi.retrieve.mockReset()
     stripeApi.list.mockReset()
     stripeApi.list.mockResolvedValue({ data: [] })
@@ -218,6 +229,85 @@ describe('stripe subscription sync', () => {
     await syncSubscriptionData(createContext(), 'cus_canceled', 'sub_canceled')
 
     expect(dbMocks.updateCalls.at(-1)?.status).toBe('canceled')
+  })
+
+  it.each([
+    ['payment_failed', 'paid'],
+    ['payment_disputed', 'paid'],
+    ['cancellation_requested', 'open'],
+    ['cancellation_requested', 'draft'],
+    ['cancellation_requested', 'void'],
+    ['cancellation_requested', 'uncollectible'],
+    ['cancellation_requested', null],
+  ] as const)('denies grace and preserves anchors for %s with invoice %s', async (reason, invoiceStatus) => {
+    stripeApi.retrieve.mockResolvedValue(canceledSubscription(invoiceStatus, reason))
+    const { syncSubscriptionData } = await loadStripeModule()
+
+    await syncSubscriptionData(createContext(), 'cus_test_1', 'sub_test_1')
+
+    expect(dbMocks.updateCalls).toHaveLength(1)
+    expect(dbMocks.updateCalls[0].status).toBe('canceled')
+    expect(dbMocks.updateCalls[0]).not.toHaveProperty('subscription_anchor_start')
+    expect(dbMocks.updateCalls[0]).not.toHaveProperty('subscription_anchor_end')
+  })
+
+  it('keeps grace through a paid cycle after a requested cancellation', async () => {
+    const subscription = canceledSubscription('paid')
+    stripeApi.retrieve.mockResolvedValue(subscription)
+    const { syncSubscriptionData } = await loadStripeModule()
+
+    await syncSubscriptionData(createContext(), 'cus_test_1', subscription.id)
+
+    const item = subscription.items.data[0]
+    expect(dbMocks.updateCalls[0]).toMatchObject({
+      status: 'succeeded',
+      subscription_anchor_start: new Date(item.current_period_start * 1000).toISOString(),
+      subscription_anchor_end: new Date(item.current_period_end * 1000).toISOString(),
+    })
+  })
+
+  it.each([
+    ['2999-01-01T00:00:00.000Z', 'succeeded'],
+    ['2000-01-01T00:00:00.000Z', 'canceled'],
+    [null, 'canceled'],
+  ])('limits an unpaid bank-transfer upgrade to the stored end %s', async (end, status) => {
+    dbMocks.currentStripeInfo.subscription_id = 'sub_test_1'
+    dbMocks.currentStripeInfo.subscription_anchor_end = end
+    stripeApi.retrieve.mockResolvedValue({ ...canceledSubscription('open'), metadata: { capgo_bank_transfer: '1' } })
+    const { syncSubscriptionData } = await loadStripeModule()
+
+    await syncSubscriptionData(createContext(), 'cus_test_1', 'sub_test_1')
+
+    expect(dbMocks.updateCalls[0].status).toBe(status)
+    for (const field of ['subscription_anchor_start', 'subscription_anchor_end', 'product_id', 'extra_mau'])
+      expect(dbMocks.updateCalls[0]).not.toHaveProperty(field)
+  })
+
+  it('requires an unexpired paid canceled cycle and excludes never-paid trials', async () => {
+    const { isCanceledSubscriptionSyncGraceEligible } = await loadStripeModule()
+    const now = new Date('2026-01-01T00:00:00Z')
+    const paid = {
+      status: 'canceled',
+      cancellationReason: null,
+      latestInvoiceStatus: 'paid',
+      trialPlanFirstInvoiceUnpaid: false,
+      cycleEnd: '2026-01-02T00:00:00Z',
+    } as const
+    expect(isCanceledSubscriptionSyncGraceEligible(paid, now)).toBe(true)
+    expect(isCanceledSubscriptionSyncGraceEligible({ ...paid, status: 'active' }, now)).toBe(false)
+    expect(isCanceledSubscriptionSyncGraceEligible({ ...paid, trialPlanFirstInvoiceUnpaid: true }, now)).toBe(false)
+    for (const cycleEnd of [null, 'invalid', now.toISOString(), '2025-12-31T00:00:00Z'])
+      expect(isCanceledSubscriptionSyncGraceEligible({ ...paid, cycleEnd }, now)).toBe(false)
+  })
+
+  it('prefers a live replacement over the canceled subscription', async () => {
+    stripeApi.retrieve.mockResolvedValueOnce(canceledSubscription('void')).mockResolvedValueOnce(activeSubscription('sub_test_2'))
+    stripeApi.list.mockResolvedValueOnce({ data: [activeSubscription('sub_test_2')] })
+    const { syncSubscriptionData } = await loadStripeModule()
+
+    await syncSubscriptionData(createContext(), 'cus_test_1', 'sub_test_1')
+
+    expect(dbMocks.updateCalls[0]).toMatchObject({ status: 'succeeded', subscription_id: 'sub_test_2' })
   })
 
   it('still writes canceled when Stripe returns resource_missing', async () => {

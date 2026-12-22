@@ -16,8 +16,10 @@ import { getBodyOrQuery, honoFactory, quickError, simpleError } from '../../util
 import { middlewareAuth as middlewareSession } from '../../utils/hono_jwt.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
+import { orgBillingGate, withServicePg } from '../../utils/org_billing_gate.ts'
 import { apikeyPrincipal } from '../../utils/pg_rls.ts'
 import { aiAnalyzeDeprecated } from './ai_analyze.ts'
+import { buildRequestsByJob } from './build_request_lookups.ts'
 import { aiAnalyzeStreamBuild } from './ai_analyze_stream.ts'
 import { cancelBuild } from './cancel.ts'
 import { reportBuilderCapacity } from './capacity.ts'
@@ -48,6 +50,24 @@ import { getBuildVariants } from './variants.ts'
 
 export const app = honoFactory.createApp()
 
+// Paywall (no-op without Stripe). Signed-token pages, `/capacity`, `/variants`, support logs and
+// the routes that stop billable work or remove stored secrets (cancel, simulator/terminal stop,
+// credential and code-sync deletion) stay open for unpaid orgs.
+const appGate = orgBillingGate()
+const appIdGate = orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } })
+// Routes that only carry the builder job id: the job's app decides.
+const jobGate = orgBillingGate({
+  resolve: async (c) => {
+    const jobId = c.req.param('jobId')
+    if (!jobId)
+      return null
+    return withServicePg(c, async (pg) => {
+      const rows = await buildRequestsByJob(jobId).run(pg)
+      return rows.length === 1 ? { appId: rows[0].app_id } : null
+    })
+  },
+})
+
 // POST /build/capacity - Builder pool-size report, acknowledged only (history lives in the admin dashboard). Auth: BUILDER_API_KEY.
 app.post('/capacity', async (c) => {
   return reportBuilderCapacity(c)
@@ -56,13 +76,13 @@ app.post('/capacity', async (c) => {
 const uploadWriteMiddleware = middlewareKey(['all', 'write'])
 
 // POST /build/simulator - Start a simulator. It uses one builder slot and build minutes, and stops after a few minutes without input.
-app.post('/simulator', middlewareKey(['all', 'write']), async (c) => {
+app.post('/simulator', middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<SimulatorBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return startSimulator(c, body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.get('/simulator/:id', middlewareKey(['all', 'read']), async (c) => {
+app.get('/simulator/:id', middlewareKey(['all', 'read']), appGate, async (c) => {
   const body = await getBodyOrQuery<SimulatorBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return readSimulator(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
@@ -74,7 +94,7 @@ app.post('/simulator/:id/stop', middlewareKey(['all', 'write']), async (c) => {
   return stopSimulator(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/simulator/:id/command', middlewareKey(['all', 'write']), async (c) => {
+app.post('/simulator/:id/command', middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<SimulatorBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return commandSimulator(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
@@ -87,25 +107,25 @@ const terminalBodyLimit = bodyLimit({
 })
 
 // POST /build/terminal - Start a cloud terminal (sandboxed Linux workspace) for an app. Billed per minute, ends after 10 idle minutes or 60 minutes.
-app.post('/terminal', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal', terminalBodyLimit, middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return startTerminal(c, body, apikey.user_id, Number(apikey.id), apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/command', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/command', terminalBodyLimit, middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return runTerminalTool(c, 'run_command', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/read', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/read', terminalBodyLimit, middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return runTerminalTool(c, 'read_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/write', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/write', terminalBodyLimit, middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<TerminalBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return runTerminalTool(c, 'write_file', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
@@ -117,13 +137,13 @@ app.post('/terminal/:id/stop', terminalBodyLimit, middlewareKey(['all', 'write']
   return stopTerminal(c, c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/git/push', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/git/push', terminalBodyLimit, middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<{ app_id?: string, message?: string }>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return terminalGitSync(c, 'push', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
 })
 
-app.post('/terminal/:id/git/pull', terminalBodyLimit, middlewareKey(['all', 'write']), async (c) => {
+app.post('/terminal/:id/git/pull', terminalBodyLimit, middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<{ app_id?: string }>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return terminalGitSync(c, 'pull', c.req.param('id'), body, apikey.user_id, apikeyPrincipal(c, apikey.key))
@@ -131,9 +151,9 @@ app.post('/terminal/:id/git/pull', terminalBodyLimit, middlewareKey(['all', 'wri
 
 // Code sync (GitHub repository of the cloud terminal). The token is saved only from the
 // signed-in console, never through an API key (so never through an agent). See code_sync.ts.
-app.get('/code-sync', middlewareAuth(), async c => getCodeSync(c, c.req.query('app_id')))
+app.get('/code-sync', middlewareAuth(), appGate, async c => getCodeSync(c, c.req.query('app_id')))
 
-app.put('/code-sync/session', middlewareSession, async (c) => {
+app.put('/code-sync/session', middlewareSession, appGate, async (c) => {
   const auth = c.get('auth')
   if (auth?.authType !== 'jwt' || !auth.userId)
     throw simpleError('invalid_jwt', 'Invalid JWT')
@@ -150,15 +170,15 @@ app.delete('/code-sync', middlewareAuth(), async (c) => {
 })
 
 // iOS without a Mac: iPhone registration from the phone and signing from the App Store Connect key.
-app.post('/ios/devices/link', middlewareKey(['all', 'write']), async (c) => {
+app.post('/ios/devices/link', middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<{ app_id?: string }>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return createIosRegistrationLink(c, apikey, body.app_id)
 })
 
-app.get('/ios/devices', middlewareKey(['all', 'write', 'read']), async c => listIosDevices(c, c.req.query('app_id')))
+app.get('/ios/devices', middlewareKey(['all', 'write', 'read']), appGate, async c => listIosDevices(c, c.req.query('app_id')))
 
-app.delete('/ios/devices', middlewareKey(['all', 'write']), async (c) => {
+app.delete('/ios/devices', middlewareKey(['all', 'write']), appGate, async (c) => {
   let body: { app_id?: string, udid?: string } = {}
   try {
     body = await getBodyOrQuery<{ app_id?: string, udid?: string }>(c)
@@ -169,15 +189,15 @@ app.delete('/ios/devices', middlewareKey(['all', 'write']), async (c) => {
   return deleteIosDevice(c, body.app_id ?? c.req.query('app_id'), body.udid ?? c.req.query('udid'))
 })
 
-app.get('/ios/apps', middlewareKey(['all', 'write', 'read']), async c => listRemoteIosAppsRoute(c, c.req.query('app_id')))
+app.get('/ios/apps', middlewareKey(['all', 'write', 'read']), appGate, async c => listRemoteIosAppsRoute(c, c.req.query('app_id')))
 
-app.post('/ios/signing', middlewareKey(['all', 'write']), async (c) => {
+app.post('/ios/signing', middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<Record<string, unknown>>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return setupIosSigningRoute(c, actorFromApikey(c, apikey), body)
 })
 
-app.post('/android/signing', middlewareKey(['all', 'write']), async (c) => {
+app.post('/android/signing', middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<Record<string, unknown>>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return setupAndroidSigningRoute(c, actorFromApikey(c, apikey), body)
@@ -191,7 +211,7 @@ app.post('/ios/register/:token/callback', async c => iosRegistrationCallback(c, 
 app.get('/ios/register/:token/done', async c => iosRegistrationDone(c, c.req.param('token')))
 
 // Install page of a finished build; auth is the signed link (lives as long as the saved app).
-app.post('/install/link', middlewareKey(['all', 'write', 'read']), async (c) => {
+app.post('/install/link', middlewareKey(['all', 'write', 'read']), appGate, async (c) => {
   const body = await getBodyOrQuery<{ app_id?: string, job_id?: string }>(c)
   return createInstallLink(c, body)
 })
@@ -201,7 +221,7 @@ app.get('/install/:token/manifest.plist', async c => installManifest(c, c.req.pa
 app.get('/install/:token/file', async c => installFile(c, c.req.param('token')))
 
 // POST /build/request - Request a new native build
-app.post('/request', middlewareKey(['all', 'write']), async (c) => {
+app.post('/request', middlewareKey(['all', 'write']), appGate, async (c) => {
   const body = await getBodyOrQuery<RequestBuildBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   const response = await requestBuild(c, body, apikey)
@@ -212,7 +232,7 @@ app.post('/request', middlewareKey(['all', 'write']), async (c) => {
 })
 
 // POST /build/start/:jobId - Start a build after uploading bundle
-app.post('/start/:jobId', middlewareKey(['all', 'write']), async (c) => {
+app.post('/start/:jobId', middlewareKey(['all', 'write']), appGate, async (c) => {
   const jobId = c.req.param('jobId')
   const body = await getBodyOrQuery<{ app_id: string }>(c)
   if (!body.app_id) {
@@ -223,7 +243,7 @@ app.post('/start/:jobId', middlewareKey(['all', 'write']), async (c) => {
 })
 
 // GET /build/status - Get build status and record billing
-app.get('/status', middlewareKey(['all', 'read']), async (c) => {
+app.get('/status', middlewareKey(['all', 'read']), appGate, async (c) => {
   const params = await getBodyOrQuery<BuildStatusParams>(c)
   if (!params.app_id || !params.job_id) {
     throw simpleError('missing_parameter', 'app_id and job_id are required')
@@ -233,7 +253,7 @@ app.get('/status', middlewareKey(['all', 'read']), async (c) => {
 })
 
 // GET /build/logs/:jobId - Stream build logs (SSE, requires app_id query param)
-app.get('/logs/:jobId', middlewareKey(['all', 'read']), async (c) => {
+app.get('/logs/:jobId', middlewareKey(['all', 'read']), appGate, async (c) => {
   const jobId = c.req.param('jobId')
   const appId = c.req.query('app_id')
   if (!appId) {
@@ -247,7 +267,7 @@ app.get('/logs/:jobId', middlewareKey(['all', 'read']), async (c) => {
 app.get('/variants', middlewareAuth(), c => getBuildVariants(c, c.req.query('platform')))
 
 // GET /build/logs_token/:jobId - Read-only live log stream token (console JWT or API key, app.read_logs)
-app.get('/logs_token/:jobId', middlewareAuth(), c => getBuildLogsToken(c, c.req.param('jobId')))
+app.get('/logs_token/:jobId', middlewareAuth(), jobGate, c => getBuildLogsToken(c, c.req.param('jobId')))
 
 // POST /build/cancel/:jobId - Cancel a running build
 app.post('/cancel/:jobId', middlewareKey(['all', 'write']), async (c) => {
@@ -261,7 +281,7 @@ app.post('/cancel/:jobId', middlewareKey(['all', 'write']), async (c) => {
 })
 
 // POST /build/upload_url/:jobId - Signed single-PUT URL for the project archive (TUS-free clients, hosted MCP)
-app.post('/upload_url/:jobId', middlewareKey(['all', 'write']), async (c) => {
+app.post('/upload_url/:jobId', middlewareKey(['all', 'write']), appGate, async (c) => {
   const jobId = c.req.param('jobId')
   const body = await getBodyOrQuery<{ app_id: string }>(c)
   if (!body.app_id) {
@@ -273,12 +293,12 @@ app.post('/upload_url/:jobId', middlewareKey(['all', 'write']), async (c) => {
 
 // Stored native build credentials (encrypted per app/platform). See credentials.ts.
 // GET /build/credentials?app_id= - Non-secret summary per platform (app.build_native)
-app.get('/credentials', middlewareKey(['all', 'write', 'read']), async (c) => {
+app.get('/credentials', middlewareKey(['all', 'write', 'read']), appGate, async (c) => {
   return getBuildCredentialsStatus(c)
 })
 
 // Console session routes: the same handlers, authorized by the signed-in user.
-app.get('/credentials/session', middlewareSession, async (c) => {
+app.get('/credentials/session', middlewareSession, appGate, async (c) => {
   if (!c.get('auth'))
     throw simpleError('invalid_jwt', 'Invalid JWT')
   return getBuildCredentialsStatus(c)
@@ -292,7 +312,7 @@ app.delete('/credentials/session', middlewareSession, async (c) => {
   return deleteBuildCredentials(c)
 })
 
-app.put('/credentials/session', middlewareSession, async (c) => {
+app.put('/credentials/session', middlewareSession, appGate, async (c) => {
   const auth = c.get('auth')
   if (!auth)
     throw simpleError('invalid_jwt', 'Invalid JWT')
@@ -301,7 +321,7 @@ app.put('/credentials/session', middlewareSession, async (c) => {
 })
 
 // PUT /build/credentials - Validate, encrypt and save credentials (app.update_settings)
-app.put('/credentials', middlewareKey(['all', 'write']), async (c) => {
+app.put('/credentials', middlewareKey(['all', 'write']), appGate, async (c) => {
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return putBuildCredentials(c, apikey)
 })
@@ -313,7 +333,7 @@ app.delete('/credentials', middlewareKey(['all', 'write']), async (c) => {
 })
 
 // POST /build/credentials/upload-url - 10 minute signed upload capability (app.update_settings)
-app.post('/credentials/upload-url', middlewareKey(['all', 'write']), async (c) => {
+app.post('/credentials/upload-url', middlewareKey(['all', 'write']), appGate, async (c) => {
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return createBuildCredentialsUploadUrl(c, apikey)
 })
@@ -331,7 +351,7 @@ app.post('/ai_analyze', middlewareKey(['all', 'write']), async (c) => {
 })
 
 // POST /build/ai_analyze_stream - Analyze a failed build's logs with AI (SSE streaming)
-app.post('/ai_analyze_stream', middlewareKey(['all', 'write']), async (c) => {
+app.post('/ai_analyze_stream', middlewareKey(['all', 'write']), appIdGate, async (c) => {
   const body = await getBodyOrQuery<{ jobId: string, appId: string, logs: string }>(c)
   if (!body.jobId || !body.appId || typeof body.logs !== 'string') {
     throw new Error('jobId, appId, and logs are required in request body')
@@ -367,7 +387,7 @@ function tusOptionsResponse() {
 
 // TUS proxy endpoints - POST/HEAD/PATCH proxied to builder with API key injection
 // POST /build/upload/:jobId - Create TUS upload (proxied to builder)
-app.post('/upload/:jobId', middlewareKey(['all', 'write']), async (c) => {
+app.post('/upload/:jobId', middlewareKey(['all', 'write']), jobGate, async (c) => {
   const jobId = c.req.param('jobId')
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return tusProxy(c, jobId, apikey)
@@ -413,7 +433,7 @@ app.get(
 )
 
 // PATCH /build/upload/:jobId/* - Upload TUS chunk (proxied to builder)
-app.patch('/upload/:jobId/*', middlewareKey(['all', 'write']), async (c) => {
+app.patch('/upload/:jobId/*', middlewareKey(['all', 'write']), jobGate, async (c) => {
   const jobId = c.req.param('jobId')
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return tusProxy(c, jobId, apikey)

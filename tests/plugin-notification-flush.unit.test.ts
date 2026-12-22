@@ -1,4 +1,4 @@
-import { parseCronExpression } from 'cron-schedule'
+import { parseCronExpression } from '../supabase/functions/_backend/utils/cron.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { queuePluginOrgMembersNotification as queueRuntimePluginOrgMembersNotification, queuePluginOrgNotification as queueRuntimePluginOrgNotification } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
 import { flushQueuedPluginNotifications, PLUGIN_NOTIFICATION_KV_CONCURRENCY, PLUGIN_NOTIFICATION_TRIGGER_TIMEOUT_MS } from '../supabase/functions/_backend/utils/plugin_notification_flush.ts'

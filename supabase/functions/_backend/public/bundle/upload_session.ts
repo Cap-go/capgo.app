@@ -26,6 +26,7 @@ import { MAX_MANIFEST_ENTRIES } from '../../utils/manifest_limits.ts'
 import { persistVersionManifestEntries } from '../../utils/manifest_persist.ts'
 import { ManifestUploadRequestError, resolveManifestUploadPaths, validateManifestUploadRequest } from '../../utils/manifest_upload.ts'
 import { checkPermission } from '../../utils/rbac.ts'
+import { requireOrgBillingActive } from '../../utils/org_billing_gate.ts'
 import type { StoredObjectInfo } from '../../utils/s3.ts'
 import { s3, StorageObjectChangedError } from '../../utils/s3.ts'
 import { bundleStorage, getDirectR2Bucket } from '../../utils/bundle_storage.ts'
@@ -1534,6 +1535,7 @@ async function resumeChannelAssignments(c: UploadContext, claims: UploadSessionC
 
 export async function completeBundleUpload(c: UploadContext, rawBody: unknown, apikey: ApikeyRow): Promise<Response> {
   const claims = await readClaims(c, rawBody, apikey)
+  await requireOrgBillingActive(c, { appId: claims.app_id }, { mode: 'good_plan', callerAuthorized: true })
   const version = await loadSessionVersion(c, claims)
   const resumed = await resumeChannelAssignments(c, claims, apikey, version)
   if (resumed) {

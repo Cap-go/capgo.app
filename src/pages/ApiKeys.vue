@@ -2,7 +2,6 @@
 import type { TableColumn } from '~/components/comp_def'
 import type { Database } from '~/types/database.types'
 import { useDark, useNow } from '@vueuse/core'
-import dayjs from 'dayjs'
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
@@ -45,6 +44,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { getRbacRoleI18nKey, useOrganizationStore } from '~/stores/organization'
+import { addDays } from '~/utils/dateMath'
 import { rules, validateField } from '~/utils/formValidation'
 import { buildLoginCliCommand } from '~/utils/onboardingSetupMode'
 
@@ -187,7 +187,7 @@ const availableApps = ref<{ id: string, app_id: string, name: string | null, own
 
 // Computed properties for expiration date limits
 const minExpirationDate = computed(() => {
-  return dayjs().add(1, 'day').toDate()
+  return addDays(new Date(), 1)
 })
 
 // Cache for organization and app names
@@ -1183,7 +1183,7 @@ async function createApiKey() {
   // Get expiration date if set
   let expiresAt: string | null = null
   if (setExpirationCheckbox.value && expirationDate.value) {
-    expiresAt = dayjs(expirationDate.value).toISOString()
+    expiresAt = new Date(expirationDate.value).toISOString()
   }
 
   try {
@@ -1450,7 +1450,7 @@ async function updateApiKey() {
 
   let expiresAt: string | null = null
   if (setExpirationCheckbox.value && expirationDate.value)
-    expiresAt = dayjs(expirationDate.value).toISOString()
+    expiresAt = new Date(expirationDate.value).toISOString()
 
   const { data, error } = await invokeCapgoApi('apikey', {
     method: 'PUT',

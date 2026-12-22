@@ -36,7 +36,7 @@ The channel **beta-testers** has "Allow device self-set" disabled. This means de
 
 If you want devices to be able to self-assign to this channel:
 
-1. Go to your [Capgo Dashboard](https://web.capgo.app)
+1. Go to your [Capgo Dashboard](https://console.capgo.app)
 2. Navigate to **Channels** → **beta-testers**
 3. Enable **"Allow device self-set"**
 
@@ -49,4 +49,4 @@ If this is intentional (e.g., for controlled beta access), no action is needed.
 ---
 
 **Capgo** - Live updates for Capacitor apps
-[Dashboard](https://web.capgo.app) · [Documentation](https://capgo.app/docs) · [Support](mailto:support@capgo.app)
+[Dashboard](https://console.capgo.app) · [Documentation](https://capgo.app/docs) · [Support](mailto:support@capgo.app)

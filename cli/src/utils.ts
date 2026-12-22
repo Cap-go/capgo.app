@@ -18,7 +18,6 @@ import { log as clackLog, confirm as confirmC, isCancel, select, spinner as spin
 import { canParse, format, lessThan, parse, parseRange, rangeIntersects } from '@std/semver'
 import { isCI } from 'ci-info'
 // Native fetch is available in Node.js >= 18
-import prettyjson from 'prettyjson'
 import * as tus from 'tus-js-client'
 import { runPackageRunner, waitForCommandResult } from './init/command-execution'
 import { buildCliRequestHeaders, validateCliRequestHeaderValue } from './analytics/cli-headers'
@@ -191,8 +190,57 @@ export function formatError(error: any): string {
   if (asError.error && typeof asError.error === 'object' && typeof asError.error.message === 'string' && asError.error.message.length > 0)
     return asError.error.message
 
-  // Fall back to prettyjson for other errors
-  return `\n${prettyjson.render(error)}`
+  // Format arbitrary non-Error values without pulling in prettyjson
+  return `\n${formatPlainObject(error)}`
+}
+
+function formatPlainObject(value: unknown, indent = 0, seen = new WeakSet<object>()): string {
+  const pad = ' '.repeat(indent)
+  if (value === null || value === undefined || typeof value !== 'object')
+    return String(value)
+  if (value instanceof Date)
+    return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString()
+  if (seen.has(value))
+    return '[Circular]'
+  seen.add(value)
+  try {
+    const childIndent = indent + 2
+    const childPad = ' '.repeat(childIndent)
+    if (Array.isArray(value)) {
+      if (value.length === 0)
+        return '[]'
+      return value.map((item) => {
+        const formatted = formatPlainObject(item, childIndent, seen)
+        const firstLine = formatted.startsWith(childPad) ? formatted.slice(childIndent) : formatted
+        return `${pad}- ${firstLine}`
+      }).join('\n')
+    }
+    const entries: Array<[string, unknown]> = value instanceof Error
+      ? [
+          ['name', value.name],
+          ['message', value.message],
+          ...('cause' in value && value.cause !== undefined ? [['cause', value.cause] as [string, unknown]] : []),
+          ...('errors' in value && Array.isArray(value.errors) ? [['errors', value.errors] as [string, unknown]] : []),
+          ...Object.entries(value).filter(([key]) => key !== 'name' && key !== 'message' && key !== 'cause' && key !== 'errors'),
+        ]
+      : Object.entries(value as Record<string, unknown>)
+    if (entries.length === 0)
+      return '{}'
+    return entries
+      .map(([key, entryValue]) => {
+        if (entryValue !== null && typeof entryValue === 'object') {
+          const nested = formatPlainObject(entryValue, childIndent, seen)
+          return !nested.includes('\n') && (nested === '[]' || nested === '{}' || nested === '[Circular]' || entryValue instanceof Date)
+            ? `${pad}${key}: ${nested}`
+            : `${pad}${key}:\n${nested}`
+        }
+        return `${pad}${key}: ${String(entryValue)}`
+      })
+      .join('\n')
+  }
+  finally {
+    seen.delete(value)
+  }
 }
 
 const MAX_VERBOSE_ERROR_NODES = 12

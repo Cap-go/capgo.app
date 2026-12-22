@@ -4,6 +4,7 @@ import type { NativeNotificationEvent, NativeNotificationPermission, NativeNotif
 import type { Permission } from '../../utils/rbac.ts'
 import { BRES, createHono, parseBody, quickError, simpleError, simpleRateLimit, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
+import { orgBillingGate } from '../../utils/org_billing_gate.ts'
 import {
   createNotificationEventProof,
   createNotificationIdentityProof,
@@ -749,7 +750,11 @@ app.post('/sync', async (c) => {
   })
 })
 
-app.post('/recipients/proof', middlewareAuth(), async (c) => {
+// Paywall (no-op without Stripe) on the authenticated management routes only. The public device
+// routes above (`/register`, `/events`, `/sync`) are plugin traffic and stay ungated.
+const appGate = orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } })
+
+app.post('/recipients/proof', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<RecipientProofBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   const externalId = assertString(body.externalId, 'externalId', 512)
@@ -757,7 +762,7 @@ app.post('/recipients/proof', middlewareAuth(), async (c) => {
   return c.json({ identityProof: await createNotificationIdentityProof(c, appId, externalId) })
 })
 
-app.post('/recipients/lookup', middlewareAuth(), async (c) => {
+app.post('/recipients/lookup', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<{ appId: string, externalId?: string, recipientKey?: string, limit?: number }>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
@@ -768,18 +773,18 @@ app.post('/recipients/lookup', middlewareAuth(), async (c) => {
   return c.json({ recipientKey, devices: devices.map(publicDevice), count: devices.length })
 })
 
-app.get('/settings', middlewareAuth(), async (c) => {
+app.get('/settings', middlewareAuth(), appGate, async (c) => {
   const appId = assertString(c.req.query('app_id'), 'app_id', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
   return c.json(await getNotificationSettings(c, appId))
 })
 
-app.put('/settings', middlewareAuth(), async (c) => {
+app.put('/settings', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<SettingsBody>(c)
   return c.json(await upsertNotificationSettings(c, body))
 })
 
-app.post('/badge', middlewareAuth(), async (c) => {
+app.post('/badge', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<BadgeBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
@@ -807,7 +812,7 @@ app.post('/badge', middlewareAuth(), async (c) => {
   return c.json({ ...BRES, campaignId, queued, queuedBuckets: plan.buckets.length, targeted: null, badgeRevision })
 })
 
-app.post('/update-check', middlewareAuth(), async (c) => {
+app.post('/update-check', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<UpdateCheckBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
@@ -860,7 +865,7 @@ app.post('/update-check', middlewareAuth(), async (c) => {
   return c.json({ ...BRES, campaignId, queued, queuedBuckets: plan.buckets.length, targeted: null })
 })
 
-app.post('/send', middlewareAuth(), async (c) => {
+app.post('/send', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<SendBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
@@ -896,7 +901,7 @@ app.post('/send', middlewareAuth(), async (c) => {
   return c.json({ ...BRES, campaignId, queued, queuedBuckets: plan.buckets.length, targeted: null })
 })
 
-app.get('/campaigns', middlewareAuth(), async (c) => {
+app.get('/campaigns', middlewareAuth(), appGate, async (c) => {
   const appId = assertString(c.req.query('app_id'), 'app_id', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
@@ -911,12 +916,12 @@ app.get('/campaigns', middlewareAuth(), async (c) => {
   }
 })
 
-app.post('/campaigns', middlewareAuth(), async (c) => {
+app.post('/campaigns', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<CampaignBody>(c)
   return c.json(await createCampaignRecord(c, body))
 })
 
-app.get('/stats', middlewareAuth(), async (c) => {
+app.get('/stats', middlewareAuth(), appGate, async (c) => {
   const appId = assertString(c.req.query('app_id'), 'app_id', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
   const days = Number(c.req.query('days') ?? 30)
@@ -925,7 +930,7 @@ app.get('/stats', middlewareAuth(), async (c) => {
   return c.json({ data })
 })
 
-app.get('/providers', middlewareAuth(), async (c) => {
+app.get('/providers', middlewareAuth(), appGate, async (c) => {
   const appId = assertString(c.req.query('app_id'), 'app_id', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)
   let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
@@ -940,7 +945,7 @@ app.get('/providers', middlewareAuth(), async (c) => {
   }
 })
 
-app.put('/providers', middlewareAuth(), async (c) => {
+app.put('/providers', middlewareAuth(), appGate, async (c) => {
   const body = await parseBody<ProviderBody>(c)
   const appId = assertString(body.appId, 'appId', 128)
   await assertAppPermission(c, NOTIFICATION_MANAGE_PERMISSION, appId)

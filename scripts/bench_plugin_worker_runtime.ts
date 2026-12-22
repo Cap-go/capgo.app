@@ -93,7 +93,6 @@ const HEAVY_IMPORTS = [
   'stripe',
   'drizzle-orm/postgres/client',
   'dayjs',
-  'cron-schedule',
   'hono',
 ]
 

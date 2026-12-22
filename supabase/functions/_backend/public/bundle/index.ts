@@ -7,6 +7,7 @@ import { recommendRelease } from './recommend.ts'
 import { recordCicdDeploy } from '../../utils/cicdDetection.ts'
 import { getBodyOrQuery, honoFactory, quickError } from '../../utils/hono.ts'
 import { middlewareKey } from '../../utils/hono_middleware.ts'
+import { orgBillingGate } from '../../utils/org_billing_gate.ts'
 import { aiBumpLevel } from './ai_bump_level.ts'
 import { cleanupBundles } from './cleanup.ts'
 import { createBundle } from './create.ts'
@@ -20,29 +21,32 @@ import { abortBundleUpload, completeBundleUpload, prepareBundleUpload } from './
 export const app = honoFactory.createApp()
 // Bundle writes authenticate through the primary connection so a just-created key is visible.
 const writeBundleMiddleware = middlewareKey({ usePostgres: true, readOnly: false })
+// Paywall (no-op without Stripe), `active` mode: paying orgs over their plan can still list,
+// delete and clean up bundles. New storage is limited by the upload routes and plan checks.
+const appGate = orgBillingGate()
 
 // Add the route for updating bundle metadata
 app.route('/metadata', updateMetadataApp)
 
-app.get('/', middlewareKey(), async (c) => {
+app.get('/', middlewareKey(), appGate, async (c) => {
   const body = await getBodyOrQuery<GetLatest>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return get(c, body, apikey)
 })
 
-app.delete('/', writeBundleMiddleware, async (c) => {
+app.delete('/', writeBundleMiddleware, appGate, async (c) => {
   const body = await getBodyOrQuery<GetLatest>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return deleteBundle(c, body, apikey)
 })
 
-app.put('/', writeBundleMiddleware, async (c) => {
+app.put('/', writeBundleMiddleware, appGate, async (c) => {
   const body = await getBodyOrQuery<any>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return setChannel(c, body, apikey)
 })
 
-app.post('/', writeBundleMiddleware, async (c) => {
+app.post('/', writeBundleMiddleware, appGate, async (c) => {
   const body = await getBodyOrQuery<any>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   const response = await createBundle(c, body, apikey)
@@ -51,7 +55,7 @@ app.post('/', writeBundleMiddleware, async (c) => {
   return response
 })
 
-app.post('/upsert', writeBundleMiddleware, async (c) => {
+app.post('/upsert', writeBundleMiddleware, appGate, async (c) => {
   const body = await getBodyOrQuery<UpsertBundleBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   const response = await upsertBundle(c, body, apikey)
@@ -63,14 +67,14 @@ app.post('/upsert', writeBundleMiddleware, async (c) => {
 })
 
 // Server-side `bundle cleanup`: picks and soft-deletes old bundles in one request.
-app.post('/cleanup', writeBundleMiddleware, async (c) => {
+app.post('/cleanup', writeBundleMiddleware, appGate, async (c) => {
   const body = await getBodyOrQuery<unknown>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return cleanupBundles(c, body, apikey)
 })
 
 // Presigned upload sessions (hosted MCP): prepare -> PUT zip -> complete, server-side CLI parity.
-app.post('/upload/prepare', writeBundleMiddleware, async (c) => {
+app.post('/upload/prepare', writeBundleMiddleware, appGate, async (c) => {
   const body = await getBodyOrQuery<unknown>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return prepareBundleUpload(c, body, apikey)
@@ -88,13 +92,13 @@ app.post('/upload/abort', writeBundleMiddleware, async (c) => {
   return abortBundleUpload(c, body, apikey)
 })
 
-app.post('/ai_bump_level', writeBundleMiddleware, async (c) => {
+app.post('/ai_bump_level', writeBundleMiddleware, orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } }), async (c) => {
   const body = await getBodyOrQuery<AiBumpLevelBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return aiBumpLevel(c, body, apikey)
 })
 
-app.post('/recommend', bodyLimit({ maxSize: 64 * 1024, onError: () => quickError(413, 'request_too_large', 'Release context exceeds 64 KiB') }), writeBundleMiddleware, async (c) => {
+app.post('/recommend', bodyLimit({ maxSize: 64 * 1024, onError: () => quickError(413, 'request_too_large', 'Release context exceeds 64 KiB') }), writeBundleMiddleware, orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } }), async (c) => {
   const body = await c.req.json().catch(() => null)
   const apikey = c.get('apikey')
   if (!apikey)

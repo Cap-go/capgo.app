@@ -4,6 +4,7 @@ import type { Database } from './supabase.types.ts'
 import type { AuditLogData, WebhookDeliveryPayload } from './webhook.ts'
 import { z } from 'zod'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
+import { isOrgBillingRequiredError, orgBillingErrorDetails, requireOrgBillingActive } from './org_billing_gate.ts'
 import { closeClient, getPgClient, withPgTransaction } from './pg.ts'
 import {
   checkApikeyHasAppScopedBinding,
@@ -232,6 +233,23 @@ export async function assertMcpEventsAuth(
 
   if (appId && !(await checkPermission(c, 'app.read', { orgId, appId })))
     throw Object.assign(new Error('Cannot read filtered app'), { code: 'forbidden' })
+}
+
+/**
+ * Paywall for new and renewed subscriptions (no-op without Stripe). Runs after
+ * `assertMcpEventsAuth`, so only callers allowed to manage the org learn its billing state.
+ * Unsubscribe and list stay open so an unpaid org can clean up.
+ */
+export async function assertMcpEventsBilling(c: Context, orgId: string): Promise<void> {
+  try {
+    await requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })
+  }
+  catch (error) {
+    if (!isOrgBillingRequiredError(error))
+      throw error
+    const { error: errorCode, message, moreInfo } = orgBillingErrorDetails(error)
+    throw Object.assign(new Error(message), { code: 'payment_required', errorCode, moreInfo })
+  }
 }
 
 export function isMcpSubscriptionCurrentlyActive(
@@ -475,6 +493,7 @@ export async function upsertMcpEventSubscription(
 
   const args = argsParsed.data
   await assertMcpEventsAuth(c, args.org_id, auth.userId, auth.rbacId, args.app_id)
+  await assertMcpEventsBilling(c, args.org_id)
   validateProvidedSubscriptionSecret(input.delivery.secret, auth)
 
   const urlError = await getWebhookPublicUrlValidationError(c, input.delivery.url)

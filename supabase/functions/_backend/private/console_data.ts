@@ -10,6 +10,7 @@ import { getClaimsFromJWT, middlewareAuth } from '../utils/hono_jwt.ts'
 import { canAccessImagePath } from '../utils/image_access.ts'
 import { createImageToken, downloadImage, imageExists, removeImages, uploadImage, verifyImageToken } from '../utils/image_storage.ts'
 import { cloudlogErr } from '../utils/logging.ts'
+import { consoleQueryBillingDenial } from './console_query_billing.ts'
 import { runConsoleQuery } from './console_query_run.ts'
 import { getStorageAllowedOrigins, normalizeImagePath } from '../utils/storage.ts'
 import { defaultUserCountry } from '../utils/user_country.ts'
@@ -76,6 +77,10 @@ app.post('/query', async (c) => {
     if (!claims?.sub || claims.role !== 'authenticated') {
       return c.json({ data: null, error: { message: 'Invalid JWT', code: 'PGRST301', details: null }, count: null, status: 401 })
     }
+    // Paywall (no-op without Stripe). Answers in the PostgREST body like the errors above.
+    const billingDenial = await consoleQueryBillingDenial(c, request, { userId: claims.sub, jwt: authorization.slice(7), claims })
+    if (billingDenial)
+      return c.json(billingDenial)
     return c.json(await runConsoleQuery(c, defaultUserCountry(c, request), { role: 'authenticated', claims }))
   }
   return c.json(await runConsoleQuery(c, request, { role: 'anon' }))
