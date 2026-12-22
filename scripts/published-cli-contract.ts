@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { compare, valid as isValidSemver } from 'semver'
+import { compare, tryParse } from '@std/semver'
 
 export const PUBLISHED_CLI_TAG_PREFIX = 'cli-'
 export const PUBLISHED_CLI_TAG_PATTERN = /^cli-[0-9]/
@@ -76,8 +76,10 @@ export function comparePublishedCliTags(left: string, right: string): number {
   const leftVersion = left.slice(PUBLISHED_CLI_TAG_PREFIX.length)
   const rightVersion = right.slice(PUBLISHED_CLI_TAG_PREFIX.length)
 
-  if (isValidSemver(leftVersion) && isValidSemver(rightVersion))
-    return compare(leftVersion, rightVersion)
+  const leftParsed = tryParse(leftVersion)
+  const rightParsed = tryParse(rightVersion)
+  if (leftParsed && rightParsed)
+    return compare(leftParsed, rightParsed)
 
   const parse = (tag: string) => tag.replace(PUBLISHED_CLI_TAG_PREFIX, '').split(/[.-]/).map(part => Number.parseInt(part, 10) || 0)
   const leftParts = parse(left)

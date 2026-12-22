@@ -7,9 +7,11 @@ import { getCachedAppOwner } from '../supabase/functions/_backend/plugin_runtime
 /** SQL text each query reached the driver with (pg is mocked below). */
 const sentQueries = vi.hoisted(() => [] as string[])
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', () => {
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')>()
   class FakePool {
     on() {}
+    async connect() {}
     async query(config: string | { text: string }) {
       sentQueries.push(typeof config === 'string' ? config : config.text)
       return { rows: [], fields: [], rowCount: 0, command: 'SELECT' }
@@ -17,7 +19,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', () =
 
     async end() {}
   }
-  return { Pool: FakePool, Client: FakePool, default: { Pool: FakePool, Client: FakePool } }
+  return { ...actual, Client: FakePool }
 })
 
 function makeContext() {

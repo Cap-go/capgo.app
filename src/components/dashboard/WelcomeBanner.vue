@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import { useMainStore } from '~/stores/main'
 
 const main = useMainStore()
 const { t } = useI18n()
-const greetingKey = dayjs().hour() < 12 ? 'good-morning' : 'good-afternoon'
+const greetingKey = new Date().getHours() < 12 ? 'good-morning' : 'good-afternoon'
 </script>
 
 <template>

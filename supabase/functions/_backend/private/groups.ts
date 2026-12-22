@@ -1,6 +1,5 @@
 import type { AuthInfo } from '../utils/hono.ts'
 import type { groupsRef } from '../utils/shared_queries/identity.generated.ts'
-import { sValidator } from '@hono/standard-validator'
 import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
@@ -33,6 +32,7 @@ import {
   updateGroupBodyHook,
   updateGroupBodySchema,
   validateJsonBody,
+  validateParam,
 } from './rbac_validation.ts'
 import { lockRbacOrgs } from './role_bindings.ts'
 
@@ -151,7 +151,7 @@ function isLastEffectiveSuperAdminError(error: unknown): boolean {
 }
 
 // GET /private/groups/:org_id - List groups for an org
-app.get('/:org_id', sValidator('param', orgIdParamSchema, invalidOrgIdHook), async (c) => {
+app.get('/:org_id', validateParam(orgIdParamSchema, invalidOrgIdHook), async (c) => {
   const { org_id: orgId } = c.req.valid('param')
   const userId = c.get('auth')?.userId
 
@@ -192,7 +192,7 @@ app.get('/:org_id', sValidator('param', orgIdParamSchema, invalidOrgIdHook), asy
 // POST /private/groups/:org_id - Create a group
 app.post(
   '/:org_id',
-  sValidator('param', orgIdParamSchema, invalidOrgIdHook),
+  validateParam(orgIdParamSchema, invalidOrgIdHook),
   async (c) => {
     const { org_id: orgId } = c.req.valid('param')
     const userId = c.get('auth')?.userId
@@ -247,7 +247,7 @@ app.post(
 // PUT /private/groups/:group_id - Update a group
 app.put(
   '/:group_id',
-  sValidator('param', groupIdParamSchema, invalidGroupIdHook),
+  validateParam(groupIdParamSchema, invalidGroupIdHook),
   async (c) => {
     const { group_id: groupId } = c.req.valid('param')
     const auth = c.get('auth')
@@ -316,7 +316,7 @@ app.put(
 )
 
 // DELETE /private/groups/:group_id - Delete a group
-app.delete('/:group_id', sValidator('param', groupIdParamSchema, invalidGroupIdHook), async (c) => {
+app.delete('/:group_id', validateParam(groupIdParamSchema, invalidGroupIdHook), async (c) => {
   const { group_id: groupId } = c.req.valid('param')
   const auth = c.get('auth')
   const userId = auth?.userId
@@ -377,7 +377,7 @@ app.delete('/:group_id', sValidator('param', groupIdParamSchema, invalidGroupIdH
 })
 
 // GET /private/groups/:group_id/members - Group members
-app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGroupIdHook), async (c) => {
+app.get('/:group_id/members', validateParam(groupIdParamSchema, invalidGroupIdHook), async (c) => {
   const { group_id: groupId } = c.req.valid('param')
   const auth = c.get('auth')
   const userId = auth?.userId
@@ -434,7 +434,7 @@ app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGro
 // POST /private/groups/:group_id/members - Add a member
 app.post(
   '/:group_id/members',
-  sValidator('param', groupIdParamSchema, invalidGroupIdHook),
+  validateParam(groupIdParamSchema, invalidGroupIdHook),
   async (c) => {
     const { group_id: groupId } = c.req.valid('param')
     const auth = c.get('auth')
@@ -507,7 +507,7 @@ app.post(
 )
 
 // DELETE /private/groups/:group_id/members/:user_id - Remove a member
-app.delete('/:group_id/members/:user_id', sValidator('param', groupMemberParamSchema, invalidGroupMemberParamHook), async (c) => {
+app.delete('/:group_id/members/:user_id', validateParam(groupMemberParamSchema, invalidGroupMemberParamHook), async (c) => {
   const { group_id: groupId, user_id: targetUserId } = c.req.valid('param')
   const auth = c.get('auth')
   const userId = auth?.userId

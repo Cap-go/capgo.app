@@ -1,7 +1,7 @@
 import type { AuthError, ConsoleClient } from '~/services/consoleClient'
 import type { Database } from '~/types/database.types'
-import dayjs from 'dayjs'
 import { invokeCapgoApi } from '~/services/capgoApi'
+import { addHours } from '~/utils/dateMath'
 
 const EMAIL_OTP_VALIDITY_WINDOW_HOURS = 1
 const EMAIL_OTP_RATE_LIMIT_SECONDS_PATTERN = /after\s+(\d+)\s+seconds?/i
@@ -62,7 +62,7 @@ export function isRecentEmailOtpVerification(verifiedAt?: string | null) {
   if (!verifiedAt)
     return false
 
-  return dayjs(verifiedAt).isAfter(dayjs().subtract(EMAIL_OTP_VALIDITY_WINDOW_HOURS, 'hour'))
+  return new Date(verifiedAt).getTime() > addHours(new Date(), -EMAIL_OTP_VALIDITY_WINDOW_HOURS).getTime()
 }
 
 export async function getRecentEmailOtpVerification(

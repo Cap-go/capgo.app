@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { getPgExecutor } from './pg.ts'
-import { parseCronExpression } from 'cron-schedule'
+import { parseCronExpression } from './cron.ts'
 import {
   deleteNotificationClaim as deleteNotificationClaimQuery,
   getNotification as getNotificationQuery,

@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createTestHarness, type TestHarness } from 'wrangler'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { readRelocatableConfig, writeWranglerConfig } from '../scripts/lib/cloudflare-config.ts'
 import { buildSessionKey } from '../cloudflare_workers/terminal/lib/security.ts'
 
@@ -20,10 +20,6 @@ const noopExecutionContext = {
 } as unknown as ExecutionContext
 
 const ROOT = resolve(import.meta.dirname, '..')
-
-vi.mock('@cloudflare/sandbox', () => ({
-  Files: class {},
-}))
 
 
 function mcpHeaders(sessionId?: string): HeadersInit {

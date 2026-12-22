@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { Database } from '~/types/database.types'
 import { Capacitor } from '@capacitor/core'
-import dayjs from 'dayjs'
 import { computed, onMounted, ref, unref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -23,6 +22,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { isSuperAdminRole, useOrganizationStore } from '~/stores/organization'
+import { addMinutes } from '~/utils/dateMath'
 import { rules, validateField } from '~/utils/formValidation'
 import { allowsBlankAccountFirstName, allowsBlankAccountLastName } from '~/utils/onboardingProfile'
 import { safeResetTurnstile } from '~/utils/turnstile'
@@ -369,7 +369,7 @@ async function performAccountDeletion(password: string) {
     if (user.email.endsWith('review@capgo.app') && Capacitor.isNativePlatform()) {
       const { error: banErr } = await capgo
         .from('users')
-        .update({ ban_time: dayjs().add(5, 'minutes').toDate().toISOString() })
+        .update({ ban_time: addMinutes(new Date(), 5).toISOString() })
         .eq('id', user.id)
 
       if (banErr) {

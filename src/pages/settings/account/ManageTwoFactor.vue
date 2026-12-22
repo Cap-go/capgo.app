@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import dayjs from 'dayjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -21,6 +20,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { addHours } from '~/utils/dateMath'
 import { safeResetTurnstile } from '~/utils/turnstile'
 
 const { t } = useI18n()
@@ -369,8 +369,8 @@ async function loadOtpVerificationStatus() {
   if (error || !data?.email_otp_verified_at)
     return false
 
-  const verifiedUntil = dayjs(data.email_otp_verified_at).add(1, 'hour')
-  return dayjs().isBefore(verifiedUntil)
+  const verifiedUntil = addHours(data.email_otp_verified_at, 1)
+  return Date.now() < verifiedUntil.getTime()
 }
 
 async function loadMfaStatus() {

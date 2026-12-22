@@ -75,7 +75,7 @@ export default defineConfig(({ mode }) => ({
     // points at a stale Vue 3.5.40, so store updates never reach components.
     server: {
       deps: {
-        inline: ['pinia', 'vue-i18n', 'vue-router', 'vue-sonner', '@vueuse/core', '@vueuse/shared', '@vue/devtools-api', 'agents', '@cloudflare/sandbox'],
+        inline: ['pinia', 'vue-i18n', 'vue-router', 'vue-sonner', '@vueuse/core', '@vueuse/shared', '@vue/devtools-api', 'agents'],
       },
     },
   },

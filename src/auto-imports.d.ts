@@ -224,6 +224,7 @@ declare global {
   const useDeviceUpdateFormat: typeof import('./composables/useDeviceUpdateFormat').useDeviceUpdateFormat
   const useDevicesList: typeof import('@vueuse/core').useDevicesList
   const useDialogV2Store: typeof import('./stores/dialogv2').useDialogV2Store
+  const useDismissedAlertsStore: typeof import('./stores/dismissedAlerts').useDismissedAlertsStore
   const useDisplayMedia: typeof import('@vueuse/core').useDisplayMedia
   const useDisplayStore: typeof import('./stores/display').useDisplayStore
   const useDocumentVisibility: typeof import('@vueuse/core').useDocumentVisibility
@@ -658,6 +659,7 @@ declare module 'vue' {
     readonly useDeviceUpdateFormat: UnwrapRef<typeof import('./composables/useDeviceUpdateFormat')['useDeviceUpdateFormat']>
     readonly useDevicesList: UnwrapRef<typeof import('@vueuse/core')['useDevicesList']>
     readonly useDialogV2Store: UnwrapRef<typeof import('./stores/dialogv2')['useDialogV2Store']>
+    readonly useDismissedAlertsStore: UnwrapRef<typeof import('./stores/dismissedAlerts')['useDismissedAlertsStore']>
     readonly useDisplayMedia: UnwrapRef<typeof import('@vueuse/core')['useDisplayMedia']>
     readonly useDisplayStore: UnwrapRef<typeof import('./stores/display')['useDisplayStore']>
     readonly useDocumentVisibility: UnwrapRef<typeof import('@vueuse/core')['useDocumentVisibility']>
@@ -685,7 +687,6 @@ declare module 'vue' {
     readonly useGamepad: UnwrapRef<typeof import('@vueuse/core')['useGamepad']>
     readonly useGeolocation: UnwrapRef<typeof import('@vueuse/core')['useGeolocation']>
     readonly useGitHubProfileDialog: UnwrapRef<typeof import('./composables/useGitHubProfileDialog')['useGitHubProfileDialog']>
-    readonly useHead: UnwrapRef<typeof import('@vueuse/head')['useHead']>
     readonly useId: UnwrapRef<typeof import('vue')['useId']>
     readonly useIdle: UnwrapRef<typeof import('@vueuse/core')['useIdle']>
     readonly useImage: UnwrapRef<typeof import('@vueuse/core')['useImage']>
@@ -756,7 +757,6 @@ declare module 'vue' {
     readonly useScriptTag: UnwrapRef<typeof import('@vueuse/core')['useScriptTag']>
     readonly useScroll: UnwrapRef<typeof import('@vueuse/core')['useScroll']>
     readonly useScrollLock: UnwrapRef<typeof import('@vueuse/core')['useScrollLock']>
-    readonly useSeoMeta: UnwrapRef<typeof import('@vueuse/head')['useSeoMeta']>
     readonly useSessionStorage: UnwrapRef<typeof import('@vueuse/core')['useSessionStorage']>
     readonly useSettingsNav: UnwrapRef<typeof import('./composables/useSettingsNav')['useSettingsNav']>
     readonly useSettingsPermissionsStore: UnwrapRef<typeof import('./stores/settingsPermissions')['useSettingsPermissionsStore']>
