@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   userRows: [] as object[],
   queries: [] as string[],
   cardTrial: vi.fn(async () => false),
+  dbEmail: null as string | null,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
@@ -49,6 +50,10 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
 }))
 vi.mock('../supabase/functions/_backend/utils/direct_offer.ts', () => ({
   resolveCardTrialEligibility: state.cardTrial,
+}))
+vi.mock('../supabase/functions/_backend/utils/shared_queries/lookups.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/shared_queries/lookups.ts')>()),
+  getUserEmailById: vi.fn(async () => state.dbEmail),
 }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
   ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()),
@@ -164,6 +169,7 @@ beforeEach(() => {
   state.queries = []
   state.cardTrial.mockReset()
   state.cardTrial.mockResolvedValue(false)
+  state.dbEmail = 'customer@example.com'
 })
 
 describe('evaluateOrgBillingAccess', () => {
@@ -327,7 +333,6 @@ describe('route gating', () => {
   })
 
   it.each([
-    ['GET', `/${APP_ID}`, undefined],
     ['PUT', `/${APP_ID}`, { name: 'Renamed' }],
     ['POST', '/', { owner_org: ORG_ID, app_id: APP_ID, name: 'App' }],
     ['POST', `/${APP_ID}/onboarding/builder`, undefined],
@@ -351,7 +356,7 @@ describe('route gating', () => {
 
   it('blocks callers holding only a narrow permission such as app.upload_bundle without app.read', async () => {
     state.allowedPerms = new Set(['app.upload_bundle'])
-    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(402)
+    expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(402)
   })
 
   it('blocks >512-character app_id values instead of skipping the paywall', async () => {
@@ -416,14 +421,14 @@ describe('route gating', () => {
     state.allowedChannelPerms = new Set(['channel.manage_forced_devices'])
     state.channelBindings = [{ channel_id: 42, expires_at: futureExpiry }]
     state.allowedChannelIds = new Set([42])
-    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(402)
+    expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(402)
 
     state.channelBindings = [{ channel_id: 42, expires_at: pastExpiry }]
-    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+    expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(200)
 
     state.channelBindings = [{ channel_id: 42, expires_at: futureExpiry }]
     state.allowedChannelIds = new Set()
-    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+    expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(200)
   })
 
   it('resolves non-decimal numeric app_version_id spellings accepted by z.coerce.number', async () => {
@@ -451,8 +456,9 @@ describe('route gating', () => {
 
   it.each([
     ['GET', '/'],
+    ['GET', `/${APP_ID}`],
     ['DELETE', `/${APP_ID}`],
-  ])('keeps %s /app%s open so unpaid orgs can list and delete apps', async (method, path) => {
+  ])('keeps %s /app%s open so unpaid orgs can list, inspect, and delete apps', async (method, path) => {
     expect((await call(appRouter, method, path)).status).toBe(200)
   })
 
@@ -475,17 +481,25 @@ describe('route gating', () => {
     expect((await call(organizationRouter, method, path, body)).status).toBe(200)
   })
 
+  it('allows self-leave on DELETE /organization/members when JWT email is stale but DB email matches', async () => {
+    state.dbEmail = 'updated@example.com'
+    expect((await call(organizationRouter, 'DELETE', '/members', { orgId: ORG_ID, email: 'Updated@Example.com' })).status).toBe(200)
+    expect((await call(organizationRouter, 'DELETE', '/members', { orgId: ORG_ID, email: 'customer@example.com' })).status).toBe(402)
+    state.dbEmail = 'other@example.com'
+    expect((await call(organizationRouter, 'DELETE', '/members', { orgId: ORG_ID, email: 'Updated@Example.com' })).status).toBe(402)
+  })
+
   it('lets a paid org through and gates nothing without Stripe', async () => {
     state.rows.set(`app:${APP_ID}`, billingRow())
-    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+    expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(200)
     state.rows.set(`app:${APP_ID}`, canceledRow)
     state.stripe = false
-    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+    expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(200)
   })
 
   it('falls through to the route for callers without read access', async () => {
     state.canRead = false
-    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+    expect((await call(appRouter, 'PUT', `/${APP_ID}`, { name: 'Renamed' })).status).toBe(200)
   })
 
   it('blocks POST /app even when the new app_id does not exist yet or query passes a bogus app_id', async () => {

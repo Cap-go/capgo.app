@@ -23,10 +23,8 @@ async function isSelfMemberRemoval(c: Context<MiddlewareKeyVariables>): Promise<
   const auth = c.get('auth')
   const body = await peekJsonBody(c)
   const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : (c.req.query('email') ?? '').trim().toLowerCase()
-  if (!auth?.userId || !email)
+  if (!auth?.userId || auth.authType !== 'jwt' || !email)
     return false
-  if (auth.claims?.email)
-    return auth.claims.email.toLowerCase() === email
   const pg = await getPgClient(c)
   try {
     return (await getUserEmailById(pg, auth.userId))?.toLowerCase() === email

@@ -1,9 +1,4 @@
 WITH member_orgs AS (
-  SELECT ou.org_id, NULL::timestamptz AS membership_expires_at
-  FROM public.org_users AS ou
-  WHERE ou.user_id = :userId::uuid
-    AND NOT ou.is_invite
-  UNION ALL
   SELECT rb.org_id, rb.expires_at AS membership_expires_at
   FROM public.role_bindings AS rb
   WHERE rb.principal_type = public.rbac_principal_user()

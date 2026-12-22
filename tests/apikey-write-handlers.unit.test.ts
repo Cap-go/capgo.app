@@ -570,10 +570,27 @@ describe('api key update authorization recheck', () => {
     expect(capturedParams[0]).toContain('2030-01-01T00:00:00.000Z')
   })
 
-  it('passes callerAuthorized for current binding orgs on PUT /apikey and keeps added orgs oracle-free', async () => {
+  it('checks live app and org billing on PUT /apikey without callerAuthorized and asserts 403 for unauthorized callers', async () => {
     const ADDED_ORG_ID = '00000000-0000-4000-8000-000000000555'
+    const APP_UUID = '00000000-0000-4000-8000-000000000444'
+    const APP_ID = 'com.example.unpaid'
+    const ADDED_APP_UUID = '00000000-0000-4000-8000-000000000888'
+    const ADDED_APP_ID = 'com.example.added-app'
     stripeConfiguredMock.mockReturnValue(true)
-    requireOrgsBillingActiveMock.mockRejectedValueOnce(new HTTPException(402, {
+    getPgClientMock.mockReturnValue(mockPgClient(async (sql) => {
+      if (sql.includes('FROM public.role_bindings'))
+        return { rows: [{ id: '00000000-0000-4000-8000-000000000666', principal_type: 'apikey', principal_id: APIKEY_RBAC_ID, role_id: '00000000-0000-4000-8000-000000000777', scope_type: 'app', org_id: ORG_ID, app_id: APP_UUID, bundle_id: null, channel_id: null, granted_by: USER_ID, granted_at: '2026-01-01T00:00:00.000Z', expires_at: null, reason: null, is_direct: true, parent_binding_id: null }] }
+      if (sql.includes('FROM public.apps')) {
+        return {
+          rows: [
+            { id: APP_UUID, owner_org: ORG_ID, app_id: APP_ID },
+            { id: ADDED_APP_UUID, owner_org: ADDED_ORG_ID, app_id: ADDED_APP_ID },
+          ],
+        }
+      }
+      return { rows: [] }
+    }))
+    requireOrgBillingActiveMock.mockRejectedValueOnce(new HTTPException(402, {
       message: 'Payment required',
       cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID } },
     }))
@@ -584,12 +601,15 @@ describe('api key update authorization recheck', () => {
       body: JSON.stringify({ id: 41, name: 'Renamed' }),
     }))
     expect(denied.status).toBe(402)
-    expect(requireOrgsBillingActiveMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID], USER_ID, { callerAuthorized: true })
+    expect(requireOrgBillingActiveMock).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
+    expect(requireOrgsBillingActiveMock).not.toHaveBeenCalled()
 
+    requireOrgBillingActiveMock.mockReset()
+    requireOrgBillingActiveMock.mockResolvedValue(undefined)
     requireOrgsBillingActiveMock.mockReset()
     requireOrgsBillingActiveMock.mockResolvedValue(undefined)
     checkPermissionMock.mockResolvedValue(false)
-    await app.request(new Request('http://local/', {
+    const forbidden = await app.request(new Request('http://local/', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -597,10 +617,13 @@ describe('api key update authorization recheck', () => {
         bindings: [
           { role_name: 'org_admin', scope_type: 'org', org_id: ORG_ID },
           { role_name: 'org_admin', scope_type: 'org', org_id: ADDED_ORG_ID },
+          { role_name: 'app_admin', scope_type: 'app', org_id: ADDED_ORG_ID, app_id: ADDED_APP_UUID },
         ],
       }),
     }))
-    expect(requireOrgsBillingActiveMock).toHaveBeenNthCalledWith(1, expect.anything(), [ORG_ID], USER_ID, { callerAuthorized: true })
-    expect(requireOrgsBillingActiveMock).toHaveBeenNthCalledWith(2, expect.anything(), [ADDED_ORG_ID], USER_ID)
+    expect(forbidden.status).toBe(403)
+    expect(requireOrgBillingActiveMock).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
+    expect(requireOrgBillingActiveMock).toHaveBeenCalledWith(expect.anything(), { appId: ADDED_APP_ID })
+    expect(requireOrgsBillingActiveMock).toHaveBeenCalledWith(expect.anything(), [ORG_ID, ADDED_ORG_ID], USER_ID)
   })
 })

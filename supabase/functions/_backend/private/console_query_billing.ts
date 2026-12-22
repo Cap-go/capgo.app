@@ -320,7 +320,6 @@ export interface ConsoleQueryBillingPlan {
   insertParentIdScoped?: boolean
   hasCrossTenantNestedEmbed?: boolean
   targetsOverflow?: boolean
-  readOnlyGlobalCatalog?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -606,6 +605,8 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     if (principalTypes.length > 0 && principalTypes.every(v => v === 'apikey'))
       return none
   }
+  if (request.name === 'roles' && !hasMutation && !embedsGatedRelation && !hasCrossTenantNestedEmbed)
+    return none
   let scope: { app?: string, org?: string, versionId?: string, idColumns?: string[] } | undefined = GATED_TABLES[request.name]
   if (!scope) {
     const writeScope = WRITE_GATED_TABLES[request.name]
@@ -668,7 +669,6 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
         idFilters.push({ column: 'record_id', values: recordIds })
     }
   }
-  const readOnlyGlobalCatalog = request.name === 'roles' && !hasMutation && !embedsGatedRelation
   const allWhereOrgTargetsValid = whereOrgValues.every(v => UUID_RE.test(v))
   const allWhereVersionIdsValid = whereVersionIds.every(isValidVersionIdValue)
   const hasPositiveScopeConstraint = (hasInsertOrUpsert
@@ -693,8 +693,6 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     plan.hasCrossTenantNestedEmbed = true
   if (targetsOverflow)
     plan.targetsOverflow = true
-  if (readOnlyGlobalCatalog)
-    plan.readOnlyGlobalCatalog = true
   return plan
 }
 
@@ -859,9 +857,6 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     if (allowedOrgIds.size === 0)
       await throwOrgBillingRequired(c, denied[0])
 
-    if (plan.readOnlyGlobalCatalog && !plan.hasCrossTenantNestedEmbed)
-      return null
-
     const deniedById = new Map(denied.map(row => [row.org_id.toLowerCase(), row]))
     const evaluateResolvedOrgs = async (orgIds: readonly string[]): Promise<number> => {
       let verifiedCount = 0
@@ -896,7 +891,7 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
 
     const resolvedFromDb: string[] = []
     let writeAllMatched = false
-    let writeOrgCount = 0
+    let writeOrgIds: string[] = []
     if (appIdsToResolve.length > 0 || versionBigInts.length > 0 || eventBigInts.length > 0 || hasWriteIdFilters) {
       await withServicePg(c, async (pg) => {
         if (appIdsToResolve.length > 0) {
@@ -917,7 +912,7 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
         if (hasWriteIdFilters) {
           const resolvedWrites = await resolveRecordIdOrgsWithPg(pg, request.name, plan.writeIdFilters!)
           writeAllMatched = resolvedWrites.allMatched
-          writeOrgCount = resolvedWrites.orgIds.length
+          writeOrgIds = resolvedWrites.orgIds
           resolvedFromDb.push(...resolvedWrites.orgIds)
         }
       })
@@ -925,15 +920,17 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
 
     const uniqueOrgIds = [...new Set([...directOrgIds, ...resolvedFromDb])]
     const verifiedActiveCount = await evaluateResolvedOrgs(uniqueOrgIds)
-    if (!plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && verifiedActiveCount > 0 && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeOrgCount > 0)))
+    const writeAllInAllowedOrgs = writeOrgIds.length > 0 && writeOrgIds.every(orgId => allowedOrgIds.has(orgId))
+    if (!plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && verifiedActiveCount > 0 && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeAllInAllowedOrgs)))
       return null
 
     if (!plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
       const resolved = await withServicePg(c, pg => resolveRecordIdOrgsWithPg(pg, request.name, plan.idFilters!))
       const requiresAllMatched = request.name === 'audit_logs' || request.name === 'role_bindings'
-      if (resolved.orgIds.length > 0 && (!requiresAllMatched || resolved.allMatched)) {
+      if (resolved.orgIds.length > 0) {
         const idVerifiedActiveCount = await evaluateResolvedOrgs(resolved.orgIds)
-        if (idVerifiedActiveCount > 0)
+        const allInAllowedOrgs = resolved.orgIds.every(orgId => allowedOrgIds.has(orgId))
+        if (idVerifiedActiveCount > 0 && (!requiresAllMatched || (resolved.allMatched && allInAllowedOrgs)))
           return null
       }
     }

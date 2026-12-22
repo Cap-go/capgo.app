@@ -368,7 +368,12 @@ describe('consoleQueryBillingDenial', () => {
     expect((await consoleQueryBillingDenial(context(), table('orgs', [['select', 'id, x:orgs!channels_app_id_fkey(*)']]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('apps', [['update', { owner_org: PAID_ORG_ID }]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('roles', [['select', 'id, role_bindings(*)']]), caller))?.status).toBe(402)
+    expect(classifyConsoleQueryBilling(table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]))).toEqual({ gated: false, targets: [], versionIds: [] })
     expect(await consoleQueryBillingDenial(context(), table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]), caller)).toBeNull()
+    // Plain read-only global roles catalog stays open even when all caller orgs are unpaid.
+    state.userRows = [unpaidRow()]
+    expect(await consoleQueryBillingDenial(context(), table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]), caller)).toBeNull()
+    state.userRows = [paidRow(), unpaidRow()]
 
     // 30 apps + 30 channel_ids are all resolved directly to org_ids without post-merge truncation.
     const thirtyApps = Array.from({ length: 30 }, (_, idx) => `com.example.p${idx + 1}`)
@@ -401,21 +406,52 @@ describe('consoleQueryBillingDenial', () => {
     state.pgRows.set('FROM public.app_versions', [{ id: 11n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
     expect((await consoleQueryBillingDenial(context(), table('app_versions_meta', [['select', '*'], ['in', 'id', [11]]]), caller))?.status).toBe(402)
 
-    // Channel audit_logs requires allMatched so deleted unpaid channels cannot slip past a live paid channel.
-    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: PAID_ORG_ID, app_id: APP_ID }])
+    // Channel audit_logs requires allMatched AND every resolved org in allowedOrgIds (no existence oracle).
+    state.pgRows.set('FROM public.channels', [
+      { id: 7n, owner_org: PAID_ORG_ID, app_id: APP_ID },
+      { id: 99n, owner_org: STRANGER_ORG_ID, app_id: STRANGER_APP_ID },
+    ])
     expect(await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['eq', 'record_id', '7']]), caller)).toBeNull()
-    expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['in', 'record_id', ['7', '999']]]), caller))?.status).toBe(402)
+    const deletedChannelAuditRes = await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['in', 'record_id', ['7', '999']]]), caller)
+    const strangerChannelAuditRes = await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['in', 'record_id', ['7', '99']]]), caller)
+    expect(deletedChannelAuditRes?.status).toBe(402)
+    expect(strangerChannelAuditRes?.status).toBe(402)
+    expect(JSON.parse(deletedChannelAuditRes!.error!.details!)).toMatchObject({ org_id: ORG_ID })
+    expect(JSON.parse(strangerChannelAuditRes!.error!.details!)).toMatchObject({ org_id: ORG_ID })
     expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'orgs'], ['eq', 'record_id', '7']]), caller))?.status).toBe(402)
 
-    // role_bindings requires allMatched so org_id IS NULL rows cannot slip past a paid binding.
+    // Paired insertParentIdScoped write with own paid channel + stranger/missing channel returns identical 402.
+    const missingParentWrite = await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', [
+      { channel_id: 7, permission_key: 'channel.read', is_allowed: true },
+      { channel_id: 999, permission_key: 'channel.read', is_allowed: true },
+    ], { onConflict: 'principal_type,principal_id,channel_id,permission_key' }]]), caller)
+    const strangerParentWrite = await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', [
+      { channel_id: 7, permission_key: 'channel.read', is_allowed: true },
+      { channel_id: 99, permission_key: 'channel.read', is_allowed: true },
+    ], { onConflict: 'principal_type,principal_id,channel_id,permission_key' }]]), caller)
+    expect(missingParentWrite?.status).toBe(402)
+    expect(strangerParentWrite?.status).toBe(402)
+    expect(JSON.parse(missingParentWrite!.error!.details!)).toMatchObject({ org_id: ORG_ID })
+    expect(JSON.parse(strangerParentWrite!.error!.details!)).toMatchObject({ org_id: ORG_ID })
+
+    // role_bindings requires allMatched AND every resolved org in allowedOrgIds.
     const PAID_RB_ID = '00000000-0000-4000-8000-0000000000d1'
     const NULL_ORG_RB_ID = '00000000-0000-4000-8000-0000000000d2'
+    const STRANGER_RB_ID = '00000000-0000-4000-8000-0000000000d3'
+    const MISSING_RB_ID = '00000000-0000-4000-8000-0000000000d4'
     state.pgRows.set('FROM public.role_bindings', [
       { id: PAID_RB_ID, org_id: PAID_ORG_ID },
       { id: NULL_ORG_RB_ID, org_id: null },
+      { id: STRANGER_RB_ID, org_id: STRANGER_ORG_ID },
     ])
     expect(await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['eq', 'id', PAID_RB_ID]]), caller)).toBeNull()
     expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['in', 'id', [PAID_RB_ID, NULL_ORG_RB_ID]]]), caller))?.status).toBe(402)
+    const missingRbRes = await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['in', 'id', [PAID_RB_ID, MISSING_RB_ID]]]), caller)
+    const strangerRbRes = await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['in', 'id', [PAID_RB_ID, STRANGER_RB_ID]]]), caller)
+    expect(missingRbRes?.status).toBe(402)
+    expect(strangerRbRes?.status).toBe(402)
+    expect(JSON.parse(missingRbRes!.error!.details!)).toMatchObject({ org_id: ORG_ID })
+    expect(JSON.parse(strangerRbRes!.error!.details!)).toMatchObject({ org_id: ORG_ID })
 
     // compatibility_events RPC and table scoping (paid ok, unpaid/mixed/stranger 402).
     state.pgRows.set('FROM public.compatibility_events', [{ id: 101n, org_id: PAID_ORG_ID }])

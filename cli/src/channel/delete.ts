@@ -37,7 +37,12 @@ export async function deleteChannelInternal(channelId: string, appId: string, op
   }
 
   const { data: channel, error: channelError } = await findChannel(client, appId, channelId)
-  if (channelError || !channel) {
+  if (channelError) {
+    if (!silent)
+      log.error(`Cannot look up channel ${channelId}: ${formatError(channelError)}`)
+    throw channelError
+  }
+  if (!channel) {
     if (!silent)
       log.error(`Channel ${channelId} not found`)
 

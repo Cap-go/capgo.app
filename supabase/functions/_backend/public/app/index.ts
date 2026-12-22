@@ -19,8 +19,8 @@ import { fetchStoreMetadata } from './store_metadata.ts'
 
 export const app = honoFactory.createApp()
 
-// Paywall (no-op without Stripe). `GET /` and `DELETE /:id` stay open so unpaid orgs can list
-// and delete their apps.
+// Paywall (no-op without Stripe). `GET /`, `GET /:id` and `DELETE /:id` stay open so unpaid orgs
+// and already-published CLI versions can list, inspect, and delete their apps.
 const appIdGate = orgBillingGate({ fields: { appParam: 'id' } })
 const ownerOrgGate = orgBillingGate({ fields: { orgKeys: ['owner_org'], appKeys: [] } })
 const userGate = orgBillingGate({ resolve: () => null, userFallback: true })
@@ -43,7 +43,7 @@ app.get('/', middlewareKey(), async (c) => {
   return getAll(c, keyToUse, page, limit, orgId)
 })
 
-app.get('/:id', middlewareKey(), appIdGate, async (c) => {
+app.get('/:id', middlewareKey(), async (c) => {
   const id = c.req.param('id')
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   const subkey = c.get('subkey') as Database['public']['Tables']['apikeys']['Row'] | undefined
