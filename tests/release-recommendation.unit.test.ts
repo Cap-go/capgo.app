@@ -6,7 +6,15 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission
 vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requirePaidPlan: mocks.paid }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => mockPgClient(mocks.query), closeClient: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ apikeyPrincipal: vi.fn(), withRlsContext: mocks.metadata }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: () => '', isValidAppId: (s: string) => s.includes('.') }))
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+  const validAppId = (s: string) => s.includes('.')
+  return {
+    ...actual,
+    getEnv: () => '',
+    isValidAppId: validAppId,
+  }
+})
 const { recommendRelease, parseRecommendation } = await import('../supabase/functions/_backend/public/bundle/recommend.ts')
 const input = { appId: 'com.example.release', context: { source: 'local', commits: 'fix: typo', changes: 'index.ts', tags: '1.2.3', truncated: false } }
 const result = { nextVersion: '1.2.4', level: 'patch', reason: 'Corrects a typo', changelog: '' }

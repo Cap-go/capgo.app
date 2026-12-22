@@ -1,3 +1,5 @@
+import { writeAnalyticsDataPoint } from './analyticsEngineWrite.ts'
+
 // Measured 2026-11-18 (app_log ~120.5M/day), 2026-12-04/05 (~28.9M/day after
 // Wave 1, ~12.0M/day after Wave 2), 2026-12-07/09 (~9-12M/day after Wave 4).
 // Foreground, background, noNew, getChannel, and uninstall (already tracked
@@ -50,11 +52,11 @@ export function writeVersionUsageDataPoint(
     return Promise.resolve()
   const channelName = typeof channel === 'string' ? channel : channel?.name
   const channelId = typeof channel === 'object' && channel?.id ? String(channel.id) : ''
-  dataset.writeDataPoint({
+  writeAnalyticsDataPoint(dataset, {
     blobs: [appId, versionName, action, channelName ?? '', channelId],
     ...(sampleRate > 0 ? { doubles: [sampleRate] } : {}),
     indexes: [appId],
-  })
+  }, { source: 'VERSION_USAGE' })
   return Promise.resolve()
 }
 

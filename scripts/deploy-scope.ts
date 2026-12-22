@@ -43,6 +43,7 @@ const apiPluginRuntimeFiles = [
   'queries.generated.ts',
   'utils/alert_webhook.ts',
   'utils/analyticsEngineSqlString.ts',
+  'utils/analyticsEngineWrite.ts',
   'utils/analyticsWriteDedup.ts',
   'utils/appLogDebugLease.ts',
   'utils/appLogSampling.ts',
@@ -133,6 +134,7 @@ export const deployMatchers: Record<DeployTarget, RegExp[]> = {
   files: [
     ...workerDependencyMatchers,
     ...backendUtilityMatchers,
+    /^supabase\/functions\/_backend\/plugin_runtime\/utils\/analyticsEngineWrite\.ts$/,
     /^cloudflare_workers\/files\//,
     /^supabase\/functions\/_backend\/files\//,
     /^supabase\/functions\/_backend\/private\/(download_link|upload_link)\.ts$/,

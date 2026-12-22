@@ -56,9 +56,13 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
-  isValidAppId: isValidAppIdMock,
-}))
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+  return {
+    ...actual,
+    isValidAppId: isValidAppIdMock,
+  }
+})
 
 function createContext() {
   return {
