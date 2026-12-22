@@ -2,6 +2,7 @@ import { Hono } from 'hono/tiny'
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { BANK_TRANSFER_METADATA_KEY } from '../supabase/functions/_backend/utils/transfer_invoice.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => {
@@ -22,6 +23,9 @@ const mocks = vi.hoisted(() => {
   const syncStripeCustomerCountry = vi.fn(async () => 'SA')
   const cancelTrialPlanScheduleForSubscription = vi.fn(async () => undefined)
   const reconcileOrphanTrial = vi.fn(async () => false)
+  const isTrialPlanSubscription = vi.fn(() => false)
+  const settleTrialPlanFirstInvoice = vi.fn(async () => 'first_paid')
+  let stripeInfoRow: Record<string, unknown> = {}
   return {
     pgQuery,
     closeClient,
@@ -40,6 +44,12 @@ const mocks = vi.hoisted(() => {
     syncStripeCustomerCountry,
     cancelTrialPlanScheduleForSubscription,
     reconcileOrphanTrial,
+    isTrialPlanSubscription,
+    settleTrialPlanFirstInvoice,
+    getStripeInfoRow: () => stripeInfoRow,
+    setStripeInfoRow: (row: Record<string, unknown>) => {
+      stripeInfoRow = row
+    },
   }
 })
 
@@ -91,7 +101,8 @@ vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', async impor
   ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_trial_plan.ts')>(),
   cancelTrialPlanScheduleForSubscription: mocks.cancelTrialPlanScheduleForSubscription,
   reconcileOrphanTrial: mocks.reconcileOrphanTrial,
-  isTrialPlanSubscription: vi.fn(() => false),
+  isTrialPlanSubscription: mocks.isTrialPlanSubscription,
+  settleTrialPlanFirstInvoice: mocks.settleTrialPlanFirstInvoice,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal => ({
@@ -122,37 +133,43 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal =
 
 const EE_WEBHOOK_SECRET = 'whsec_test_regional_grandfather_secret'
 
-const SA_REGIONAL_SUB = {
-  id: 'sub_sa_existing',
-  object: 'subscription',
-  status: 'active',
-  currency: 'usd',
-  customer: 'cus_sa_1',
-  default_payment_method: 'pm_sa_1',
-  latest_invoice: 'in_sa_1',
-  current_period_start: 1_765_000_000,
-  current_period_end: 1_767_592_000,
-  items: {
-    data: [{
-      id: 'si_sa_1',
-      quantity: 1,
-      current_period_start: 1_765_000_000,
-      current_period_end: 1_767_592_000,
-      plan: {
-        id: 'price_solo_m_p50',
-        product: 'prod_solo',
-        interval: 'month',
-        usage_type: 'licensed',
-      },
-      price: {
-        id: 'price_solo_m_p50',
-        product: 'prod_solo',
-        recurring: { interval: 'month', usage_type: 'licensed' },
-        metadata: { capgo_tier: 'p50' },
-      },
-    }],
-  },
+function makeRegionalSub(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'sub_sa_existing',
+    object: 'subscription',
+    status: 'active',
+    currency: 'usd',
+    customer: 'cus_sa_1',
+    default_payment_method: 'pm_sa_1',
+    latest_invoice: 'in_sa_1',
+    current_period_start: 1_765_000_000,
+    current_period_end: 1_767_592_000,
+    metadata: {},
+    items: {
+      data: [{
+        id: 'si_sa_1',
+        quantity: 1,
+        current_period_start: 1_765_000_000,
+        current_period_end: 1_767_592_000,
+        plan: {
+          id: 'price_solo_m_p50',
+          product: 'prod_solo',
+          interval: 'month',
+          usage_type: 'licensed',
+        },
+        price: {
+          id: 'price_solo_m_p50',
+          product: 'prod_solo',
+          recurring: { interval: 'month', usage_type: 'licensed' },
+          metadata: { capgo_tier: 'p50' },
+        },
+      }],
+    },
+    ...overrides,
+  }
 }
+
+const SA_REGIONAL_SUB = makeRegionalSub()
 
 const SOLO_PLAN = {
   stripe_id: 'prod_solo',
@@ -191,6 +208,8 @@ describe('regional price grandfathering on Stripe webhooks', () => {
     vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_ee_dummy')
     vi.stubEnv('STRIPE_WEBHOOK_SECRET', EE_WEBHOOK_SECRET)
 
+    mocks.isTrialPlanSubscription.mockReturnValue(false)
+    mocks.settleTrialPlanFirstInvoice.mockResolvedValue('first_paid')
     mocks.findPlanByProductId.mockResolvedValue({ data: SOLO_PLAN, error: null })
     mocks.subscriptionsRetrieve.mockResolvedValue(SA_REGIONAL_SUB)
     mocks.subscriptionsList.mockResolvedValue({ data: [SA_REGIONAL_SUB] })
@@ -216,6 +235,20 @@ describe('regional price grandfathering on Stripe webhooks', () => {
       billing_reason: 'subscription_cycle',
     })
 
+    mocks.setStripeInfoRow({
+      id: 1,
+      customer_id: 'cus_sa_1',
+      subscription_id: 'sub_sa_existing',
+      status: 'succeeded',
+      paid_at: '2025-11-01T00:00:00Z',
+      billing_account: 'ee',
+      plan_id: 'prod_solo',
+      last_stripe_event_at: null,
+      price_id: 'price_solo_m_p50',
+      created_at: '2025-11-01T00:00:00Z',
+      updated_at: '2025-12-01T00:00:00Z',
+    })
+
     const wrappedPg = mockPgClient(async (sql) => {
       const normalized = sql.toLowerCase()
       if (normalized.includes('orgs')) {
@@ -233,18 +266,7 @@ describe('regional price grandfathering on Stripe webhooks', () => {
       }
       if (normalized.includes('stripe_info')) {
         return {
-          rows: [{
-            id: 1,
-            customer_id: 'cus_sa_1',
-            subscription_id: 'sub_sa_existing',
-            status: 'succeeded',
-            billing_account: 'ee',
-            plan_id: 'prod_solo',
-            last_stripe_event_at: null,
-            price_id: 'price_solo_m_p50',
-            created_at: '2025-11-01T00:00:00Z',
-            updated_at: '2025-12-01T00:00:00Z',
-          }],
+          rows: [mocks.getStripeInfoRow()],
         }
       }
       return { rows: [] }
@@ -260,8 +282,9 @@ describe('regional price grandfathering on Stripe webhooks', () => {
   it.each([
     ['status transition (past_due -> active)', { status: 'past_due' }],
     ['default_payment_method change', { default_payment_method: 'pm_old' }],
-    ['schedule release', { schedule: 'sub_sched_1' }],
-  ])('does not re-price an existing regional subscription in a removed country on customer.subscription.updated (%s)', async (_label, previousAttributes) => {
+    ['non-trial schedule release', { schedule: 'sub_sched_1' }],
+    ['replayed incomplete -> active on already-paid sub', { status: 'incomplete' }],
+  ])('does not re-price an existing paid regional subscription in a removed country on customer.subscription.updated (%s)', async (_label, previousAttributes) => {
     const res = await postWebhook({
       id: 'evt_sub_updated_sa',
       object: 'event',
@@ -303,20 +326,267 @@ describe('regional price grandfathering on Stripe webhooks', () => {
   })
 
   it('still enforces regional pricing on customer.subscription.created for a new subscription', async () => {
+    const newSub = makeRegionalSub({ id: 'sub_new_created' })
+    mocks.subscriptionsRetrieve.mockResolvedValue(newSub)
+    mocks.setStripeInfoRow({
+      id: 1,
+      customer_id: 'cus_sa_1',
+      subscription_id: null,
+      status: 'created',
+      paid_at: null,
+      billing_account: 'ee',
+      plan_id: null,
+      last_stripe_event_at: null,
+      price_id: null,
+      created_at: '2025-12-20T00:00:00Z',
+      updated_at: '2025-12-20T00:00:00Z',
+    })
+
     const res = await postWebhook({
       id: 'evt_sub_created_new',
       object: 'event',
       created: 1_765_700_000,
       type: 'customer.subscription.created',
       data: {
-        object: SA_REGIONAL_SUB,
+        object: newSub,
       },
     })
 
-    expect(mocks.subscriptionsUpdate, `HTTP ${res.status}: ${await res.clone().text()}`).toHaveBeenCalledTimes(1)
-    expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_sa_existing', {
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledTimes(1)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_new_created', {
       items: [{ id: 'si_sa_1', price: 'price_solo_m' }],
       proration_behavior: 'always_invoice',
     })
+  })
+
+  it('still validates once when a new incomplete Checkout subscription activates', async () => {
+    const newSub = makeRegionalSub({ id: 'sub_new_incomplete', status: 'active' })
+    mocks.subscriptionsRetrieve.mockResolvedValue(newSub)
+    mocks.setStripeInfoRow({
+      id: 1,
+      customer_id: 'cus_sa_1',
+      subscription_id: 'sub_new_incomplete',
+      status: 'created',
+      paid_at: null,
+      billing_account: 'ee',
+      plan_id: 'prod_solo',
+      last_stripe_event_at: null,
+      price_id: 'price_solo_m_p50',
+      created_at: '2025-12-20T00:00:00Z',
+      updated_at: '2025-12-20T00:00:00Z',
+    })
+
+    const res = await postWebhook({
+      id: 'evt_sub_incomplete_activated',
+      object: 'event',
+      created: 1_765_700_000,
+      type: 'customer.subscription.updated',
+      data: {
+        object: newSub,
+        previous_attributes: { status: 'incomplete' },
+      },
+    })
+
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledTimes(1)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_new_incomplete', {
+      items: [{ id: 'si_sa_1', price: 'price_solo_m' }],
+      proration_behavior: 'always_invoice',
+    })
+  })
+
+  it('still validates once when a trial-plan schedule releases a newly converted subscription', async () => {
+    const trialSub = makeRegionalSub({
+      id: 'sub_trial_released',
+      schedule: null,
+      metadata: { capgo_trial_plan: 'true' },
+    })
+    mocks.isTrialPlanSubscription.mockReturnValue(true)
+    mocks.subscriptionsRetrieve.mockResolvedValue(trialSub)
+
+    const res = await postWebhook({
+      id: 'evt_sub_trial_schedule_released',
+      object: 'event',
+      created: 1_765_700_000,
+      type: 'customer.subscription.updated',
+      data: {
+        object: trialSub,
+        previous_attributes: { schedule: 'sub_sched_trial_1' },
+      },
+    })
+
+    expect(res.status, await res.clone().text()).toBe(200)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledTimes(1)
+    expect(mocks.subscriptionsUpdate).toHaveBeenCalledWith('sub_trial_released', {
+      items: [{ id: 'si_sa_1', price: 'price_solo_m' }],
+      proration_behavior: 'always_invoice',
+    })
+  })
+})
+
+describe('void latest_invoice recovery in getSubscriptionPaymentState', () => {
+  const mockContext = {
+    get: (key: string) => {
+      if (key === 'webhookBillingAccount')
+        return 'ee'
+      return 'req-void-test'
+    },
+  } as any
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('recovers to paid when an already-paid active card subscription has a void non-first latest_invoice matching the live sub', async () => {
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    mocks.invoicesRetrieve.mockResolvedValue({
+      id: 'in_void_bad',
+      status: 'void',
+      billing_reason: 'subscription_update',
+    })
+    mocks.subscriptionsRetrieve.mockResolvedValue({
+      id: 'sub_card_1',
+      status: 'active',
+      latest_invoice: 'in_void_bad',
+    })
+
+    const state = await stripeEventTestUtils.getSubscriptionPaymentState(
+      mockContext,
+      {
+        type: 'customer.subscription.updated',
+        data: {
+          object: {
+            id: 'sub_card_1',
+            status: 'active',
+            latest_invoice: 'in_void_bad',
+            metadata: {},
+          },
+        },
+      } as any,
+      { data: { status: 'updated', subscription_id: 'sub_card_1', customer_id: 'cus_1' } } as any,
+      { status: 'failed', subscription_id: 'sub_card_1', paid_at: '2025-11-01T00:00:00Z' } as any,
+      null,
+    )
+
+    expect(state).toBe('paid')
+    expect(stripeEventTestUtils.resolveActiveSubscriptionStatus(
+      'updated',
+      { status: 'failed', subscription_id: 'sub_card_1' },
+      'sub_card_1',
+      state,
+    )).toBe('succeeded')
+  })
+
+  it('does not recover when a void invoice was replaced by a newer live latest_invoice', async () => {
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    mocks.invoicesRetrieve.mockResolvedValue({
+      id: 'in_void_replaced',
+      status: 'void',
+      billing_reason: 'subscription_update',
+    })
+    mocks.subscriptionsRetrieve.mockResolvedValue({
+      id: 'sub_card_1',
+      status: 'active',
+      latest_invoice: 'in_newer_open',
+    })
+
+    const state = await stripeEventTestUtils.getSubscriptionPaymentState(
+      mockContext,
+      {
+        type: 'customer.subscription.updated',
+        data: {
+          object: {
+            id: 'sub_card_1',
+            status: 'active',
+            latest_invoice: 'in_void_replaced',
+            metadata: {},
+          },
+        },
+      } as any,
+      { data: { status: 'updated', subscription_id: 'sub_card_1', customer_id: 'cus_1' } } as any,
+      { status: 'failed', subscription_id: 'sub_card_1', paid_at: '2025-11-01T00:00:00Z' } as any,
+      null,
+    )
+
+    expect(state).toBe('unpaid')
+  })
+
+  it('does not recover a never-paid subscription whose void invoice has billing_reason subscription_update', async () => {
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    mocks.invoicesRetrieve.mockResolvedValue({
+      id: 'in_void_never_paid',
+      status: 'void',
+      billing_reason: 'subscription_update',
+    })
+
+    const state = await stripeEventTestUtils.getSubscriptionPaymentState(
+      mockContext,
+      {
+        type: 'customer.subscription.updated',
+        data: {
+          object: {
+            id: 'sub_new_1',
+            status: 'active',
+            latest_invoice: 'in_void_never_paid',
+            metadata: {},
+          },
+        },
+      } as any,
+      { data: { status: 'updated', subscription_id: 'sub_new_1', customer_id: 'cus_1' } } as any,
+      { status: 'created', subscription_id: 'sub_new_1', paid_at: null } as any,
+      null,
+    )
+
+    expect(state).toBe('unpaid')
+    expect(mocks.subscriptionsRetrieve).not.toHaveBeenCalled()
+  })
+
+  it('keeps void bank-transfer first invoice (subscription_update) as first_invoice_unpaid and pending upgrade as bank_transfer_due', async () => {
+    const { stripeEventTestUtils } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+    mocks.invoicesRetrieve.mockResolvedValue({
+      id: 'in_bt_void',
+      status: 'void',
+      billing_reason: 'subscription_update',
+    })
+
+    const firstUnpaid = await stripeEventTestUtils.getSubscriptionPaymentState(
+      mockContext,
+      {
+        type: 'customer.subscription.updated',
+        data: {
+          object: {
+            id: 'sub_bt_1',
+            status: 'active',
+            latest_invoice: 'in_bt_void',
+            metadata: { [BANK_TRANSFER_METADATA_KEY]: '1' },
+          },
+        },
+      } as any,
+      { data: { status: 'updated', subscription_id: 'sub_bt_1', customer_id: 'cus_bt' } } as any,
+      { status: 'created', subscription_id: 'sub_bt_1', paid_at: null } as any,
+      null,
+    )
+    expect(firstUnpaid).toBe('first_invoice_unpaid')
+
+    const pendingUpgrade = await stripeEventTestUtils.getSubscriptionPaymentState(
+      mockContext,
+      {
+        type: 'customer.subscription.updated',
+        data: {
+          object: {
+            id: 'sub_bt_1',
+            status: 'active',
+            latest_invoice: 'in_bt_void',
+            metadata: { [BANK_TRANSFER_METADATA_KEY]: '1' },
+          },
+        },
+      } as any,
+      { data: { status: 'updated', subscription_id: 'sub_bt_1', customer_id: 'cus_bt' } } as any,
+      { status: 'succeeded', subscription_id: 'sub_bt_1', paid_at: '2025-11-01T00:00:00Z' } as any,
+      null,
+    )
+    expect(pendingUpgrade).toBe('bank_transfer_due')
+    expect(mocks.subscriptionsRetrieve).not.toHaveBeenCalled()
   })
 })

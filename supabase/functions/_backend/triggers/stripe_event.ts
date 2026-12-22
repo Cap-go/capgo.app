@@ -3091,7 +3091,22 @@ async function getSubscriptionPaymentState(
   const paymentIntent = invoice.status === 'open' && invoice.id
     ? await getSubscriptionInvoicePaymentIntent(stripe, invoice.id)
     : null
-  const state = subscriptionInvoicePaymentStateFromInvoice(invoice, paymentIntent?.status ?? null)
+  let allowVoidRecovery = false
+  if (
+    invoice.status === 'void'
+    && invoice.billing_reason !== 'subscription_create'
+    && !selfServeBankTransfer
+    && (Boolean(customer.paid_at) || isPaidSubscriptionUpdate(customer, stripeData.data.subscription_id))
+  ) {
+    // Only recover from a void invoice when it is still the live subscription's latest_invoice
+    // (not a stale/replaced invoice from an earlier webhook) and the live subscription is active.
+    const liveSubscription = await stripe.subscriptions.retrieve(subscription.id)
+    const liveLatestInvoiceId = typeof liveSubscription.latest_invoice === 'string'
+      ? liveSubscription.latest_invoice
+      : liveSubscription.latest_invoice?.id
+    allowVoidRecovery = liveSubscription.status === 'active' && liveLatestInvoiceId === invoice.id
+  }
+  const state = subscriptionInvoicePaymentStateFromInvoice(invoice, paymentIntent?.status ?? null, { allowVoidRecovery })
   return bankTransferPaymentState(
     selfServeBankTransfer,
     state,
@@ -3202,6 +3217,27 @@ async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, 
   return null
 }
 
+function shouldEnforceRegionalPriceForEvent(
+  stripeEvent: Stripe.Event,
+  currentStripeInfo: Pick<StripeInfoRow, 'status' | 'subscription_id' | 'paid_at'> | null | undefined,
+): stripeEvent is Stripe.CustomerSubscriptionCreatedEvent | Stripe.CustomerSubscriptionUpdatedEvent {
+  if (stripeEvent.type !== 'customer.subscription.created' && stripeEvent.type !== 'customer.subscription.updated')
+    return false
+  const subscription = stripeEvent.data.object
+  const alreadyPaidThisSub = currentStripeInfo?.subscription_id === subscription.id
+    && (currentStripeInfo.status === 'succeeded' || Boolean(currentStripeInfo.paid_at))
+  if (stripeEvent.type === 'customer.subscription.created')
+    return !alreadyPaidThisSub
+  const previous = stripeEvent.data.previous_attributes
+  // Deferred one-time check when a trial-plan schedule releases a newly converted subscription.
+  if (Boolean(previous?.schedule) && !subscription.schedule && isTrialPlanSubscription(subscription))
+    return true
+  if (alreadyPaidThisSub)
+    return false
+  // Deferred one-time check when an incomplete Checkout subscription completes its first payment.
+  return previous?.status === 'incomplete' || previous?.status === 'incomplete_expired'
+}
+
 async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
   const stripeData = c.get('stripeData')!
   const stripeEvent = c.get('stripeEvent')!
@@ -3281,9 +3317,10 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
     await cancelTrialPlanScheduleForSubscription(c, getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object)
   }
 
-  // Only enforce regional pricing on newly created subscriptions.
-  // Existing subscriptions are grandfathered at their sold tier and must not be re-priced by update webhooks.
-  if (stripeEvent.type === 'customer.subscription.created') {
+  // Enforce regional pricing once on newly created subscriptions, including deferred activations
+  // (incomplete Checkout subscriptions and schedule-managed trial plans). Existing paid subscriptions
+  // are grandfathered at their sold tier and must never be re-priced by update webhooks.
+  if (shouldEnforceRegionalPriceForEvent(stripeEvent, customer)) {
     await enforceRegionalPrice(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeEvent.data.object)
   }
 
@@ -3296,6 +3333,8 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
 
 export const stripeEventTestUtils = {
   handleOrphanTrialEvent,
+  shouldEnforceRegionalPriceForEvent,
+  getSubscriptionPaymentState,
   BENTO_CHARGE_SUCCEEDED_EVENT,
   BENTO_FAILED_PAYMENT_EVENT,
   BENTO_PAYMENT_ACTION_REQUIRED_EVENT,
