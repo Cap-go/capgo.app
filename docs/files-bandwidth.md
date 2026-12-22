@@ -88,8 +88,12 @@ The bytes of an app and day are the sum over zones and owner orgs of
   former owners after transfers), so a job can contain more than 40 owner
   pairs. The trigger splits those pairs into GraphQL alias batches of 10 pairs
   (`GRAPHQL_ALIASES_PER_REQUEST`) per zone (`ceil(pairs / 10)` requests — 4
-  for a 40-pair job), inside the 15-second queue dispatch timeout. The first
-  job of a cold isolate also queries each zone's retention settings.
+  for a 40-pair job), capped at 6 concurrent requests (`ZONE_GRAPHQL_MAX_OPEN`,
+  4.5 s per-request timeout). A standard 40-pair job on one zone fits within
+  the 15-second queue dispatch timeout (even on a cold isolate, which adds one
+  retention-settings query per zone first); jobs with unusually large
+  owner-pair fan-out can queue across multiple waves and hit the 15-second
+  dispatch timeout (triggering the normal queue retry, up to 5 reads).
 - `enqueue_zone_bandwidth_jobs()` staggers message visibility at 10 per minute
   (`send_batch` delays), while `cron_tasks` `'zone_bandwidth_queue'` runs
   every minute with `batch_size = 2` (`wake_cron_bandwidth_zone_queue()`
@@ -100,8 +104,9 @@ The bytes of an app and day are the sum over zones and owner orgs of
   batches when apps have multiple owner pairs, cold-isolate settings queries,
   retries, or additional configured zones — staying well inside Cloudflare's
   300 queries per 5 minutes GraphQL rate limit, also during a backfill.
-- A depleted GraphQL budget, an HTTP error or a GraphQL error throws: the
-  queue retries the message (at most 5 reads, like every queue).
+- A depleted GraphQL budget, an HTTP/GraphQL error, or a dispatch timeout
+  fails the attempt: the queue retries the message (at most 5 reads, like
+  every queue).
 - Charts read `daily_bandwidth` through `get_app_metrics` and
   `get_total_metrics`, whose caches expire after 5 minutes: nothing to
   invalidate.
