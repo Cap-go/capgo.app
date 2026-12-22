@@ -74,6 +74,9 @@ function buildPgClient(options: {
   acceptError?: Error
   acceptStatuses?: string[]
   existingUserId?: string
+  invitationConsumed?: boolean
+  invitationCancelledAtRollback?: boolean
+  adoptedElsewhere?: boolean
 } = {}) {
   const acceptStatuses = options.acceptStatuses ?? ['OK']
   let callCount = 0
@@ -85,8 +88,28 @@ function buildPgClient(options: {
       callCount += 1
       return { rows: [{ accept_tmp_user_invitation: status }] }
     }
-    if (query.includes('FROM public.tmp_users'))
+    if (query.includes('lock_rbac_orgs'))
+      return { rows: [{ lock_rbac_orgs: null }], rowCount: 1 }
+    if (query.includes('AS adopted'))
+      return { rows: [{ adopted: options.adoptedElsewhere ?? false }] }
+    if (query.includes('FROM public.users') && query.includes('FOR UPDATE') && !query.includes('tmp_users'))
+      return { rows: [{ id: FUTURE_USER_ID }], rowCount: 1 }
+    if (query.includes('DELETE FROM'))
+      return { rows: [], rowCount: 1 }
+    if (query.includes('FROM public.tmp_users')) {
+      const isPendingLock = query.includes('future_uuid') && query.includes('FOR UPDATE')
+      if (isPendingLock && options.invitationConsumed)
+        return { rows: [] }
+      if (isPendingLock && options.invitationCancelledAtRollback) {
+        return {
+          rows: [{
+            ...invitation,
+            cancelled_at: '2026-01-01T00:00:00.000Z',
+          }],
+        }
+      }
       return { rows: [invitation] }
+    }
     if (query.includes('FROM public.orgs'))
       return { rows: [{ id: ORG_ID, password_policy_config: null }] }
     if (query.includes('INSERT INTO public.users')) {
@@ -309,6 +332,51 @@ describe('magic-link invitation acceptance telemetry', () => {
 
     expect(response.status).toBe(403)
     expect(deleteUserMock).toHaveBeenCalledWith(FUTURE_USER_ID)
+  })
+
+  it('rolls back a newly created user when the invitation was cancelled before rollback', async () => {
+    const pg = buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'], invitationCancelledAtRollback: true })
+    getPgClientMock.mockResolvedValue(pg)
+    createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(403)
+    expect(deleteUserMock).toHaveBeenCalledWith(FUTURE_USER_ID)
+    const statements = pg.querySpy.mock.calls.map(([query]) => query)
+    expect(statements.some(query => query.includes('FROM public.tmp_users') && query.includes('FOR UPDATE'))).toBe(true)
+    expect(statements.some(query => query.includes('DELETE FROM'))).toBe(true)
+  })
+
+  it('keeps an account whose invitation was consumed by a retry when the first request is rejected', async () => {
+    const pg = buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'], invitationConsumed: true })
+    getPgClientMock.mockResolvedValue(pg)
+    createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(403)
+    expect(deleteUserMock).not.toHaveBeenCalled()
+    const statements = pg.querySpy.mock.calls.map(([query]) => query)
+    expect(statements.some(query => query.includes('FOR UPDATE'))).toBe(true)
+    expect(statements.some(query => query.includes('DELETE FROM'))).toBe(false)
+  })
+
+  it('keeps an account adopted by another organization when this invitation is still pending', async () => {
+    const pg = buildPgClient({ acceptStatuses: ['INVITER_NOT_FOUND'], adoptedElsewhere: true })
+    getPgClientMock.mockResolvedValue(pg)
+    createUserMock.mockResolvedValue({ data: { user: { id: FUTURE_USER_ID } }, error: null })
+
+    const response = await acceptRequest()
+
+    expect(response.status).toBe(403)
+    expect(deleteUserMock).not.toHaveBeenCalled()
+    const statements = pg.querySpy.mock.calls.map(([query]) => query)
+    const lockIndex = statements.findIndex(query => /FROM public\.users\s+WHERE id = \$1\s+FOR UPDATE/.test(query))
+    const adoptedIndex = statements.findIndex(query => query.includes('AS adopted'))
+    expect(lockIndex).toBeGreaterThanOrEqual(0)
+    expect(adoptedIndex).toBeGreaterThan(lockIndex)
+    expect(statements.some(query => query.includes('DELETE FROM'))).toBe(false)
   })
 
   it('emits failed and never accepted when existing-account authentication fails', async () => {

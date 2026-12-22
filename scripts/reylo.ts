@@ -653,7 +653,7 @@ function normalizeType(text: string): string {
 }
 
 const QUERY_EXPORT = /^export const ([A-Za-z_$][\w$]*) = (?:\/\*#__PURE__\*\/ )?reylo\.define(\w+)Query\(/gm
-const SQL_ECHO_DOC = /\/\*\*\n \* ```sql\n(?: \*(?: [^\n]*)?\n)*? \*\/\n$/
+const SQL_ECHO_DOC = /\/\*\*\n(?: \*[^\n]*\n)*? \* ```sql\n(?: \*(?: [^\n]*)?\n)*? \*\/\n$/
 const NAMESPACE_MEMBERS = ['Params', 'Row', 'QueryError'] as const
 
 /**

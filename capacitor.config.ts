@@ -29,6 +29,8 @@ const config: CapacitorConfig = {
       shakeMenu: true,
       shakeMenuGesture: 'threeFingerPinch',
       allowPreview: true,
+      // Customer preview bundles use their app semver; v9 builtinMinimum (default true) would block versions below native or `version`.
+      builtinMinimum: false,
       autoUpdate: 'atInstall',
       autoSplashscreen: true,
       version: pkg.version,

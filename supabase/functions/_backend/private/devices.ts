@@ -1,12 +1,12 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
-import type { Order, ReadDevicesParams } from '../utils/types.ts'
+import type { Order, ReadDevicesParams, ReadDevicesResponse } from '../utils/types.ts'
 import type { VersionCompareFilter, VersionCompareOp } from '../utils/versionCompare.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { normalizeAnalyticsEngineCursorTime } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { sanitizeFilename, toCsv } from '../utils/csv.ts'
-import { parseBody, simpleError, useCors } from '../utils/hono.ts'
+import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { appIdSchema, cursorSchema, deviceIdListSchema, devicesPageOffsetSchema, hasInvalidQueryLimitInput, MAX_DEVICE_ID_FILTER, hasUnsafeDevicesQueryText, queryLimitSchema, safeQueryTextSchema } from '../utils/privateAnalyticsValidation.ts'
@@ -14,6 +14,7 @@ import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { countDevices, countInstallSources, readDevices } from '../utils/stats.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
+import { DEFAULT_LIMIT } from '../utils/types.ts'
 import { Constants } from '../utils/supabase.types.ts'
 import { parseVersionCompareFilter, VERSION_COMPARE_OPS } from '../utils/versionCompare.ts'
 import { listOverrideDeviceIds } from './queries.generated.ts'
@@ -205,6 +206,38 @@ async function resolveOverrideDeviceIds(c: Context<MiddlewareKeyVariables>, body
   return data.map(row => row.device_id)
 }
 
+/** Console pages are numbered; scan continuation cursors must not become the next page cursor. */
+const MAX_CONSOLE_SCAN_CONTINUATIONS = 2
+
+async function readConsoleDevicesPage(
+  c: Context,
+  params: ReadDevicesParams,
+  customIdMode: boolean,
+): Promise<ReadDevicesResponse> {
+  const pageLimit = params.limit ?? DEFAULT_LIMIT
+  let merged = await readDevices(c, params, customIdMode)
+  // Each read can already scan 40 candidate pages. Never return an unfinished
+  // scan as a successful numbered page, even if the provider stops advancing.
+  const seen = new Set([params.cursor])
+  while (merged.hasMore && merged.data.length < pageLimit) {
+    if (!merged.nextCursor || seen.has(merged.nextCursor) || seen.size > MAX_CONSOLE_SCAN_CONTINUATIONS)
+      throw quickError(503, 'cannot_load_devices', 'Cannot load devices')
+    seen.add(merged.nextCursor)
+    const rest = await readDevices(c, {
+      ...params,
+      cursor: merged.nextCursor,
+      offset: undefined,
+      limit: pageLimit - merged.data.length,
+    }, customIdMode)
+    merged = {
+      data: [...merged.data, ...rest.data],
+      nextCursor: rest.nextCursor,
+      hasMore: rest.hasMore,
+    }
+  }
+  return merged
+}
+
 function toReadDevicesParams(body: z.infer<typeof devicesBodySchema>, limit?: number): { params: ReadDevicesParams, customIdMode: boolean } {
   const devicesIds = body.devicesId ?? body.deviceIds ?? []
   const { versionNameFilter, versionNameCompare, osVersionCompare } = resolveVersionCompares(body)
@@ -266,7 +299,7 @@ app.post('/', middlewareAuth(), async (c) => {
     })
   }
   const { params, customIdMode } = toReadDevicesParams(body, body.limit)
-  return c.json(await readDevices(c, params, customIdMode))
+  return c.json(await readConsoleDevicesPage(c, params, customIdMode))
 })
 
 app.post('/export', middlewareAuth(), async (c) => {
@@ -280,7 +313,7 @@ app.post('/export', middlewareAuth(), async (c) => {
   // An override filter that matches nothing exports nothing rather than every device.
   const rows = overrideIds?.length === 0
     ? []
-    : (await readDevices(c, { ...params, cursor: undefined, offset: undefined }, customIdMode)).data
+    : (await readDevices(c, { ...params, cursor: undefined, offset: undefined }, customIdMode, { requireCompletePage: true })).data
 
   if (format === 'json') {
     return c.json({

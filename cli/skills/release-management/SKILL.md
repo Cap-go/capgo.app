@@ -92,7 +92,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
   - `--self-assign`
   - `--qr-preview`
   - `--send-update-notification`
-  - S3 options: `--s3-region`, `--s3-apikey`, `--s3-apisecret`, `--s3-endpoint`, `--s3-bucket-name`, `--s3-port`, `--no-s3-ssl`
+  - S3 options: `--s3-region`, `--s3-apikey`, `--s3-apisecret`, `--s3-endpoint`, `--s3-bucket-name`, `--s3-port`, `--no-s3-ssl` (ZIP only: cannot be combined with `--delta`, `--delta-only`, `--partial` or `--partial-only`)
   - Signing options: `--key-v2`, `--key-data-v2`, `--bundle-url`, `--no-key`, `--display-iv-session`
   - Deprecated options still supported: `--multipart`, `--partial`, `--partial-only`, `--encrypt-partial`
 

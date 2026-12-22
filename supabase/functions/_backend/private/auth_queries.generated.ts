@@ -133,6 +133,31 @@ export declare namespace checkDomainSso {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "has_sso"; decode(value: string): boolean }, { readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
 }
 
+export const checkInvitedUserAdopted = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.users\n  WHERE users.id = :userId\n    AND (\n      EXISTS (\n        SELECT 1\n        FROM public.org_users\n        WHERE org_users.user_id = users.id\n      )\n      OR EXISTS (\n        SELECT 1\n        FROM public.role_bindings\n        WHERE role_bindings.principal_type = 'user'\n          AND role_bindings.principal_id = users.id\n      )\n    )\n) AS adopted\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "SELECT EXISTS (\n  SELECT 1\n  FROM public.users\n  WHERE users.id = $1\n    AND (\n      EXISTS (\n        SELECT 1\n        FROM public.org_users\n        WHERE org_users.user_id = users.id\n      )\n      OR EXISTS (\n        SELECT 1\n        FROM public.role_bindings\n        WHERE role_bindings.principal_type = 'user'\n          AND role_bindings.principal_id = users.id\n      )\n    )\n) AS adopted",
+  order: ["userId"],
+  marks: [[66,68]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["adopted","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "adopted": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/check_invited_user_adopted.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkInvitedUserAdopted.Params, checkInvitedUserAdopted.Row, "one", "postgres", checkInvitedUserAdopted.QueryError> & QueryColumns<checkInvitedUserAdopted.Row> & {
+  readonly source: string;
+  readonly "~standard": checkInvitedUserAdopted.StandardQuery;
+};
+export declare namespace checkInvitedUserAdopted {
+  type Params = { userId: string };
+  type Row = { adopted: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "adopted"; decode(value: string): boolean }] } }
+}
+
 export const checkOrg2faBlocksAccess = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.get_orgs_v7() AS o\n  WHERE o.gid = :orgId\n    AND o.is_invite IS NOT TRUE\n    AND o.enforcing_2fa IS TRUE\n    AND o.\"2fa_has_access\" IS FALSE\n) AS blocked\n",
   params: ["orgId"],
@@ -1612,13 +1637,13 @@ export declare namespace insertOrgUserMembershipOnConflictNothing {
 }
 
 export const insertRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, reason, is_direct)\nVALUES (:principalType, :principalId, :roleId, :scopeType, :orgId, :appId::nullable(uuid), :channelId::nullable(uuid), :grantedBy, :reason::nullable(text), true)\nRETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id\n",
-  params: ["principalType","principalId","roleId","scopeType","orgId","appId","channelId","grantedBy","reason"],
+  sql: "INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, channel_id, granted_by, reason, is_direct)\nVALUES (:principalType, :principalId, :roleId, :scopeType, :orgId, :appId::nullable(uuid), :bundleId::nullable(bigint), :channelId::nullable(uuid), :grantedBy, :reason::nullable(text), true)\nRETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id",
+  params: ["principalType","principalId","roleId","scopeType","orgId","appId","bundleId","channelId","grantedBy","reason"],
   cardinality: "maybeOne",
-  text: "INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, reason, is_direct)\nVALUES ($1, $2, $3, $4, $5, $6::uuid, $7::uuid, $8, $9::text, true)\nRETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id",
-  order: ["principalType","principalId","roleId","scopeType","orgId","appId","channelId","grantedBy","reason"],
-  marks: [[152,154],[156,158],[160,162],[164,166],[168,170],[172,174],[182,184],[192,194],[196,198]],
-  inputs: {"principalType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"principalId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"scopeType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"channelId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"reason":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
+  text: "INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, channel_id, granted_by, reason, is_direct)\nVALUES ($1, $2, $3, $4, $5, $6::uuid, $7::bigint, $8::uuid, $9, $10::text, true)\nRETURNING id, principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id::float8 AS bundle_id, channel_id, granted_by, granted_at, expires_at, reason, is_direct, parent_binding_id",
+  order: ["principalType","principalId","roleId","scopeType","orgId","appId","bundleId","channelId","grantedBy","reason"],
+  marks: [[163,165],[167,169],[171,173],[175,177],[179,181],[183,185],[193,195],[205,207],[215,217],[219,222]],
+  inputs: {"principalType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"principalId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"scopeType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"bundleId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"channelId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"reason":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
   columns: [["id","text"],["principal_type","text"],["principal_id","text"],["role_id","text"],["scope_type","text"],["org_id","text"],["app_id","text"],["bundle_id","float"],["channel_id","text"],["granted_by","text"],["granted_at","timestamptz"],["expires_at","timestamptz"],["reason","text"],["is_direct","bool"],["parent_binding_id","text"]],
   readers: { bool: reylo.readBool, float: reylo.readNumber, timestamptz: reylo.readTimestamptz },
   row: (v) => ({ "id": v[0], "principal_type": v[1], "principal_id": v[2], "role_id": v[3], "scope_type": v[4], "org_id": v[5], "app_id": v[6], "bundle_id": v[7], "channel_id": v[8], "granted_by": v[9], "granted_at": v[10], "expires_at": v[11], "reason": v[12], "is_direct": v[13], "parent_binding_id": v[14] }),
@@ -1629,7 +1654,7 @@ export const insertRoleBinding = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": insertRoleBinding.StandardQuery;
 };
 export declare namespace insertRoleBinding {
-  type Params = { principalType: string; principalId: string; roleId: string; scopeType: string; orgId?: string | null; appId?: string | null; channelId?: string | null; grantedBy: string; reason?: string | null };
+  type Params = { principalType: string; principalId: string; roleId: string; scopeType: string; orgId?: string | null; appId?: string | null; bundleId?: number | bigint | string | null; channelId?: string | null; grantedBy: string; reason?: string | null };
   type Row = { id: string; principal_type: string; principal_id: string; role_id: string; scope_type: string; org_id: string | null; app_id: string | null; bundle_id: number | null; channel_id: string | null; granted_by: string; granted_at: string; expires_at: string | null; reason: string | null; is_direct: boolean; parent_binding_id: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "principal_type"; decode(value: string): string }, { readonly name: "principal_id"; decode(value: string): string }, { readonly name: "role_id"; decode(value: string): string }, { readonly name: "scope_type"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "bundle_id"; decode(value: string): number }, { readonly name: "channel_id"; decode(value: string): string }, { readonly name: "granted_by"; decode(value: string): string }, { readonly name: "granted_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "is_direct"; decode(value: string): boolean }, { readonly name: "parent_binding_id"; decode(value: string): string }] } }
@@ -2186,6 +2211,30 @@ export declare namespace listSharedSsoProviderLinks {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "provider_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_name"; decode(value: string): string }, { readonly name: "has_role_mapping"; decode(value: string): boolean }, { readonly name: "created_at"; decode(value: string): string }] } }
 }
 
+export const lockInvitedUserForRollback = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.users\nWHERE id = :userId\nFOR UPDATE\n",
+  params: ["userId"],
+  cardinality: "maybeOne",
+  text: "SELECT id\nFROM public.users\nWHERE id = $1\nFOR UPDATE",
+  order: ["userId"],
+  marks: [[39,41]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  outer: {"lock":true},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/lock_invited_user_for_rollback.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockInvitedUserForRollback.Params, lockInvitedUserForRollback.Row, "maybeOne", "postgres", lockInvitedUserForRollback.QueryError> & QueryColumns<lockInvitedUserForRollback.Row> & {
+  readonly source: string;
+  readonly "~standard": lockInvitedUserForRollback.StandardQuery;
+};
+export declare namespace lockInvitedUserForRollback {
+  type Params = { userId: string };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
 export const lockOrgUserMembership = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, is_invite, rbac_role_name\nFROM public.org_users\nWHERE user_id = :userId\n  AND org_id = :orgId\nFOR UPDATE\n",
   params: ["userId","orgId"],
@@ -2210,6 +2259,30 @@ export declare namespace lockOrgUserMembership {
   type Row = { id: bigint; is_invite: boolean; rbac_role_name: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "is_invite"; decode(value: string): boolean }, { readonly name: "rbac_role_name"; decode(value: string): string }] } }
+}
+
+export const lockPendingInvitationForUser = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = :magicInviteString\n  AND future_uuid = :userId\nFOR UPDATE",
+  params: ["magicInviteString","userId"],
+  cardinality: "many",
+  text: "SELECT future_uuid\nFROM public.tmp_users\nWHERE invite_magic_string = $1\n  AND future_uuid = $2\nFOR UPDATE",
+  order: ["magicInviteString","userId"],
+  marks: [[69,71],[92,94]],
+  inputs: {"magicInviteString":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["future_uuid","text"]],
+  row: (v) => ({ "future_uuid": v[0] }),
+  outer: {"lock":true},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/lock_pending_invitation_for_user.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockPendingInvitationForUser.Params, lockPendingInvitationForUser.Row, "many", "postgres", lockPendingInvitationForUser.QueryError> & QueryColumns<lockPendingInvitationForUser.Row> & {
+  readonly source: string;
+  readonly "~standard": lockPendingInvitationForUser.StandardQuery;
+};
+export declare namespace lockPendingInvitationForUser {
+  type Params = { magicInviteString: string; userId: string };
+  type Row = { future_uuid: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "future_uuid"; decode(value: string): string }] } }
 }
 
 export const lockSsoProviderCheckUpdatedAt = /*#__PURE__*/ reylo.definePostgresQuery({
