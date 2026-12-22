@@ -19,7 +19,7 @@ import { test } from './test.ts'
 export const app = honoFactory.createApp()
 
 // Paywall (no-op without Stripe): every webhook route is scoped by `orgId`.
-const orgGate = orgBillingGate({ fields: { orgKeys: ['orgId', 'org_id'] } })
+const orgGate = orgBillingGate({ fields: { orgKeys: ['orgId', 'org_id'], appKeys: [] } })
 
 async function apiKeyHasAppScopedBinding(
   c: Context<MiddlewareKeyVariables>,

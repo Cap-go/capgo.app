@@ -366,7 +366,7 @@ export function bankTransferSyncAction(
 // Cancellation grace applies only to a plan that was already paid, and only until the period ends.
 export function bankTransferSyncDbStatus(
   action: BankTransferSyncAction,
-  subscription: { status: string },
+  subscription: { status: string, cancellationReason?: string | null },
   liveStatus: 'succeeded' | 'failed' | 'created' | 'canceled',
   paidThrough: string | null,
 ) {
@@ -381,6 +381,8 @@ export function bankTransferSyncDbStatus(
   }
   if (subscription.status !== 'canceled')
     return 'succeeded'
+  if (subscription.cancellationReason === 'payment_failed' || subscription.cancellationReason === 'payment_disputed')
+    return 'canceled'
   // The live cycle can already be the next unpaid year. Grace stops at the period that was paid.
   const cycleStillOpen = !!paidThrough && new Date(paidThrough) > new Date()
   return cycleStillOpen ? 'succeeded' : 'canceled'

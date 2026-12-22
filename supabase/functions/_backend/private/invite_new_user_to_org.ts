@@ -164,7 +164,7 @@ async function validateInvite(c: Context, rawBody: any) {
 }
 
 // Paywall (no-op without Stripe).
-app.post('/', middlewareAuth, orgBillingGate(), async (c) => {
+app.post('/', middlewareAuth, orgBillingGate({ fields: { orgKeys: ['org_id', 'orgId'], appKeys: [] } }), async (c) => {
   const rawBody = await parseBody<any>(c)
   cloudlog({ requestId: c.get('requestId'), context: 'invite_new_user_to_org raw body', rawBody })
 

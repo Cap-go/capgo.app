@@ -71,8 +71,14 @@ const DEFAULT_CONSOLE_URL = 'https://console.capgo.app'
 function trialIsActive(row: Pick<OrgBillingRow, 'trial_at'>, now: Date): boolean {
   if (!row.trial_at)
     return false
-  const trialEnd = new Date(row.trial_at).getTime()
-  return !Number.isNaN(trialEnd) && trialEnd > now.getTime()
+  const trialEndMs = new Date(row.trial_at).getTime()
+  if (Number.isNaN(trialEndMs))
+    return false
+  // Match SQL gate parity (stripe_info.trial_at::date > CURRENT_DATE): expires at start of UTC end date.
+  const trialEnd = new Date(trialEndMs)
+  const trialUtcMidnight = Date.UTC(trialEnd.getUTCFullYear(), trialEnd.getUTCMonth(), trialEnd.getUTCDate())
+  const nowUtcMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  return trialUtcMidnight > nowUtcMidnight
 }
 
 /**
@@ -101,12 +107,12 @@ function classifyBillingState(row: OrgBillingRow, active: boolean, requiresCardF
   // Only reached in good_plan mode: the org pays or trials but its usage outgrew the plan.
   if (active)
     return 'plan_over_limit'
+  if (requiresCardForTrial)
+    return 'trial_card_required'
   if (row.stripe_status === 'canceled' || row.stripe_status === 'deleted')
     return 'canceled'
   if (row.stripe_status === 'failed')
     return 'payment_failed'
-  if (requiresCardForTrial)
-    return 'trial_card_required'
   if (row.trial_at && !row.paid_at)
     return 'trial_expired'
   return 'unpaid'
@@ -178,7 +184,7 @@ export async function throwOrgBillingRequired(c: Context, row: OrgBillingRow, op
  * Service-role read outside a transaction, so Hyperdrive can cache it (a transaction would not be).
  * Billing state may be up to the cache age old; the console paywall reads the same columns.
  */
-async function withServicePg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
+export async function withServicePg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
   const pg = await getPgClient(c)
   try {
     return await run(pg)
@@ -360,41 +366,75 @@ function firstString(...values: unknown[]): string | null {
   return null
 }
 
+function allStrings(values: unknown[]): string[] {
+  const out: string[] = []
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim())
+      out.push(value.trim())
+  }
+  return out
+}
+
+function dedupeBillingTargets(targets: OrgBillingTarget[]): OrgBillingTarget[] {
+  const seen = new Set<string>()
+  const unique: OrgBillingTarget[] = []
+  for (const target of targets) {
+    const key = 'orgId' in target ? `org:${target.orgId.toLowerCase()}` : `app:${target.appId}`
+    if (seen.has(key))
+      continue
+    seen.add(key)
+    unique.push(target)
+  }
+  return unique
+}
+
 export interface RequestTargetFields {
   /** Route param holding an app id (e.g. `id` in `/app/:id`). */
   appParam?: string
   /** Route param holding an org id. */
   orgParam?: string
-  /** Query/body keys holding an app id, first match wins. Default `['app_id']`. */
+  /** Query/body keys holding an app id. Default `['app_id']` unless only org fields are specified. */
   appKeys?: string[]
-  /** Query/body keys holding an org id, first match wins. Default `['org_id', 'orgId']`. */
+  /** Query/body keys holding an org id. Default `['org_id', 'orgId']` unless only app fields are specified. */
   orgKeys?: string[]
 }
 
-/** Resolves the billing target from route params, query string or JSON body. App wins over org. */
-export async function billingTargetFromRequest(c: Context, fields: RequestTargetFields = {}): Promise<OrgBillingTarget | null> {
-  const appKeys = fields.appKeys ?? ['app_id']
-  const orgKeys = fields.orgKeys ?? ['org_id', 'orgId']
-  const fromParams = firstString(fields.appParam ? c.req.param(fields.appParam) : undefined)
-  if (fromParams)
-    return { appId: fromParams }
-  const orgParam = firstString(fields.orgParam ? c.req.param(fields.orgParam) : undefined)
-  if (orgParam)
-    return { orgId: orgParam }
+/**
+ * Resolves all distinct billing targets across route params, JSON body, and query string.
+ * Checking every distinct candidate prevents shadowing a real body identifier with a bogus query parameter.
+ */
+export async function billingTargetsFromRequest(c: Context, fields: RequestTargetFields = {}): Promise<OrgBillingTarget[]> {
+  const hasAppConfig = fields.appKeys !== undefined || fields.appParam !== undefined
+  const hasOrgConfig = fields.orgKeys !== undefined || fields.orgParam !== undefined
+  const appKeys = fields.appKeys ?? (hasOrgConfig && !hasAppConfig ? [] : ['app_id'])
+  const orgKeys = fields.orgKeys ?? (hasAppConfig && !hasOrgConfig ? [] : ['org_id', 'orgId'])
+
+  const targets: OrgBillingTarget[] = []
+  const paramApp = fields.appParam ? firstString(c.req.param(fields.appParam)) : null
+  if (paramApp)
+    targets.push({ appId: paramApp })
+  const paramOrg = fields.orgParam ? firstString(c.req.param(fields.orgParam)) : null
+  if (paramOrg)
+    targets.push({ orgId: paramOrg })
+
   const query = c.req.query()
   const body = await peekJsonBody(c)
-  const appId = firstString(...appKeys.map(key => query[key]), ...appKeys.map(key => body?.[key]))
-  if (appId)
-    return { appId }
-  const orgId = firstString(...orgKeys.map(key => query[key]), ...orgKeys.map(key => body?.[key]))
-  if (orgId)
-    return { orgId }
-  return null
+  for (const appId of allStrings([...appKeys.map(key => body?.[key]), ...appKeys.map(key => query[key])]))
+    targets.push({ appId })
+  for (const orgId of allStrings([...orgKeys.map(key => body?.[key]), ...orgKeys.map(key => query[key])]))
+    targets.push({ orgId })
+  return dedupeBillingTargets(targets)
+}
+
+/** Resolves the first billing target from route params, JSON body or query string. */
+export async function billingTargetFromRequest(c: Context, fields: RequestTargetFields = {}): Promise<OrgBillingTarget | null> {
+  const targets = await billingTargetsFromRequest(c, fields)
+  return targets[0] ?? null
 }
 
 export interface OrgBillingMiddlewareOptions extends OrgBillingGateOptions {
-  /** Custom resolver. Defaults to `billingTargetFromRequest(c, fields)`. */
-  resolve?: (c: GateRequestContext) => Promise<OrgBillingTarget | null> | OrgBillingTarget | null
+  /** Custom resolver. Defaults to `billingTargetsFromRequest(c, fields)`. */
+  resolve?: (c: GateRequestContext) => Promise<OrgBillingTarget | OrgBillingTarget[] | null> | OrgBillingTarget | OrgBillingTarget[] | null
   fields?: RequestTargetFields
   /** Without an org or app in the request, require at least one active org for the caller. */
   userFallback?: boolean
@@ -412,9 +452,11 @@ export function orgBillingGate(options: OrgBillingMiddlewareOptions = {}): Middl
       await next()
       return
     }
-    const target = options.resolve ? await options.resolve(c) : await billingTargetFromRequest(c, options.fields)
-    if (target) {
-      await requireOrgBillingActive(c, target, options)
+    const resolved = options.resolve ? await options.resolve(c) : await billingTargetsFromRequest(c, options.fields)
+    const targets = Array.isArray(resolved) ? resolved : (resolved ? [resolved] : [])
+    if (targets.length > 0) {
+      for (const target of targets)
+        await requireOrgBillingActive(c, target, options)
     }
     else if (options.userFallback) {
       const userId = c.get('auth')?.userId

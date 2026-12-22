@@ -71,7 +71,7 @@ async function validateRequest(c: AppContext, rawBody: unknown) {
 }
 
 // Paywall (no-op without Stripe).
-app.post('/', middlewareAuth, orgBillingGate(), async (c) => {
+app.post('/', middlewareAuth, orgBillingGate({ fields: { orgKeys: ['org_id', 'orgId'], appKeys: [] } }), async (c) => {
   const requestId = c.get('requestId')
   const rawBody = await parseBody<unknown>(c)
   const validation = await validateRequest(c, rawBody)

@@ -16,8 +16,7 @@ import { getBodyOrQuery, honoFactory, quickError, simpleError } from '../../util
 import { middlewareAuth as middlewareSession } from '../../utils/hono_jwt.ts'
 import { middlewareAuth, middlewareKey } from '../../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../../utils/jwt_mfa_assurance.ts'
-import { orgBillingGate } from '../../utils/org_billing_gate.ts'
-import { closeClient, getPgClient } from '../../utils/pg.ts'
+import { orgBillingGate, withServicePg } from '../../utils/org_billing_gate.ts'
 import { apikeyPrincipal } from '../../utils/pg_rls.ts'
 import { aiAnalyzeDeprecated } from './ai_analyze.ts'
 import { buildRequestsByJob } from './build_request_lookups.ts'
@@ -62,14 +61,10 @@ const jobGate = orgBillingGate({
     const jobId = c.req.param('jobId')
     if (!jobId)
       return null
-    const pg = await getPgClient(c)
-    try {
+    return withServicePg(c, async (pg) => {
       const rows = await buildRequestsByJob(jobId).run(pg)
       return rows.length === 1 ? { appId: rows[0].app_id } : null
-    }
-    finally {
-      closeClient(c, pg)
-    }
+    })
   },
 })
 
@@ -438,7 +433,7 @@ app.get(
 )
 
 // PATCH /build/upload/:jobId/* - Upload TUS chunk (proxied to builder)
-app.patch('/upload/:jobId/*', middlewareKey(['all', 'write']), async (c) => {
+app.patch('/upload/:jobId/*', middlewareKey(['all', 'write']), jobGate, async (c) => {
   const jobId = c.req.param('jobId')
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return tusProxy(c, jobId, apikey)

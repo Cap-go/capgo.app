@@ -353,6 +353,61 @@ describe('route gating', () => {
     expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
   })
 
+  it('blocks POST /app even when the new app_id does not exist yet or query passes a bogus app_id', async () => {
+    expect((await call(appRouter, 'POST', '/?app_id=does.not.exist', { owner_org: ORG_ID, app_id: 'com.example.brand-new', name: 'New App' })).status).toBe(402)
+  })
+
+  it('blocks multi-target smuggling when query passes a bogus app_id and body holds an unpaid app_id', async () => {
+    const appTargets = await gate.billingTargetsFromRequest({
+      req: {
+        method: 'POST',
+        param: () => undefined,
+        query: () => ({ app_id: 'does.not.exist' }),
+        header: () => 'application/json',
+        raw: new Request('https://api.capgo.app/channel?app_id=does.not.exist', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ app_id: APP_ID }),
+        }),
+      },
+    } as unknown as Context)
+    expect(appTargets).toEqual([{ appId: APP_ID }, { appId: 'does.not.exist' }])
+  })
+
+  it('checks org_id on dual-scope requests even when app_id does not exist yet', async () => {
+    const targets = await gate.billingTargetsFromRequest({
+      req: {
+        method: 'POST',
+        param: () => undefined,
+        query: () => ({}),
+        header: () => 'application/json',
+        raw: new Request('https://api.capgo.app/private/cli/storage/icon', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ app_id: 'com.example.new-app', org_id: ORG_ID }),
+        }),
+      },
+    } as unknown as Context)
+    expect(targets).toEqual([{ appId: 'com.example.new-app' }, { orgId: ORG_ID }])
+  })
+
+  it('classifies expiry-job-canceled zero-length direct-offer trials as trial_card_required', () => {
+    expect(gate.evaluateOrgBillingAccess(billingRow({
+      stripe_status: 'canceled',
+      paid_at: null,
+      trial_at: PAST,
+      canceled_at: PAST,
+    }), { now: NOW, requiresCardForTrial: true })).toMatchObject({ allowed: false, billingState: 'trial_card_required' })
+  })
+
+  it('matches SQL UTC calendar-day trial expiry boundary (same-day trial is expired)', () => {
+    expect(gate.evaluateOrgBillingAccess(billingRow({
+      stripe_status: 'created',
+      paid_at: null,
+      trial_at: '2026-06-15T23:59:59.000Z',
+    }), { now: new Date('2026-06-15T00:00:01.000Z') })).toMatchObject({ allowed: false, trialActive: false, billingState: 'trial_expired' })
+  })
+
   it('keeps API key listing and revocation free of the paywall', () => {
     const source = (file: string) => readFileSync(new URL(`../supabase/functions/_backend/public/apikey/${file}`, import.meta.url), 'utf8')
     expect(source('get.ts')).not.toContain('org_billing_gate')

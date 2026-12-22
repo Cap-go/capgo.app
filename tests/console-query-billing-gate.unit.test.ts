@@ -3,6 +3,7 @@ import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CONSOLE_RPCS, CONSOLE_TABLES } from '../supabase/functions/_backend/utils/console_query_allowlist.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
 const USER_ID = '00000000-0000-4000-8000-000000000010'
@@ -14,6 +15,9 @@ const state = vi.hoisted(() => ({
   requireOrg: vi.fn(),
   requireUser: vi.fn(),
   versionTarget: vi.fn(),
+  userRows: [] as object[],
+  throwOrg: vi.fn(),
+  pgRows: new Map<string, object[]>(),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
@@ -25,6 +29,15 @@ vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async import
   requireOrgBillingActive: state.requireOrg,
   requireUserHasActiveBillingOrg: state.requireUser,
   billingTargetFromVersionId: state.versionTarget,
+  listUserOrgBillingRows: vi.fn(async () => state.userRows),
+  throwOrgBillingRequired: state.throwOrg,
+  withServicePg: vi.fn(async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(mockPgClient(async (sql: string) => {
+    for (const [needle, rows] of state.pgRows.entries()) {
+      if (sql.includes(needle))
+        return { rows: rows as Record<string, unknown>[] }
+    }
+    return { rows: [] }
+  }))),
 }))
 
 const { classifyConsoleQueryBilling, consoleQueryBillingDenial, CONSOLE_BILLING_ERROR_CODE } = await import('../supabase/functions/_backend/private/console_query_billing.ts')
@@ -51,14 +64,22 @@ function paymentRequired() {
   })
 }
 
+const PAID_ORG_ID = '00000000-0000-4000-8000-000000000002'
+
 beforeEach(() => {
   state.stripe = true
   state.requireOrg.mockReset()
   state.requireUser.mockReset()
   state.versionTarget.mockReset()
+  state.throwOrg.mockReset()
+  state.userRows = []
+  state.pgRows.clear()
   state.requireOrg.mockResolvedValue(undefined)
   state.requireUser.mockResolvedValue(undefined)
   state.versionTarget.mockResolvedValue(null)
+  state.throwOrg.mockImplementation(async () => {
+    throw paymentRequired()
+  })
 })
 
 describe('classifyConsoleQueryBilling', () => {
@@ -98,6 +119,17 @@ describe('classifyConsoleQueryBilling', () => {
     expect(classifyConsoleQueryBilling(table('version_manifest', [['select', '*'], ['eq', 'app_version_id', 42]])).versionIds).toEqual(['42'])
     // role_bindings.app_id holds the app uuid: only the org column scopes it.
     expect(classifyConsoleQueryBilling(table('role_bindings', [['select', '*'], ['eq', 'app_id', ORG_ID]])).targets).toEqual([])
+  })
+
+  it('gates embeds of operational relations on open tables while keeping billing/org embeds open', () => {
+    expect(classifyConsoleQueryBilling(table('apps', [['select', '*, owner_org(name, id)']])).gated).toBe(false)
+    expect(classifyConsoleQueryBilling(table('orgs', [['select', 'created_at, stripe_info(paid_at, status)']])).gated).toBe(false)
+    const appChannels = classifyConsoleQueryBilling(table('apps', [['select', 'app_id, channels(name)'], ['eq', 'app_id', APP_ID]]))
+    expect(appChannels.gated).toBe(true)
+    expect(appChannels.targets).toEqual([{ appId: APP_ID }])
+    const orgAudit = classifyConsoleQueryBilling(table('orgs', [['select', 'id, nested:audit_logs!audit_logs_org_id_fkey(id)'], ['eq', 'id', ORG_ID]]))
+    expect(orgAudit.gated).toBe(true)
+    expect(orgAudit.targets).toEqual([{ orgId: ORG_ID }])
   })
 
   it('gates operational RPCs and reads their scope arguments', () => {
@@ -184,11 +216,36 @@ describe('consoleQueryBillingDenial', () => {
     expect(state.requireOrg).toHaveBeenCalledTimes(1)
   })
 
-  it('falls back to the caller\'s orgs for an unscoped operational query', async () => {
-    state.requireUser.mockRejectedValue(paymentRequired())
+  it('blocks unscoped operational queries when all caller orgs are unpaid', async () => {
+    state.userRows = [{ org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null }]
     const result = await consoleQueryBillingDenial(context(), table('group_members', [['select', '*']]), caller)
     expect(result?.status).toBe(402)
+    expect(state.throwOrg).toHaveBeenCalledTimes(1)
+  })
+
+  it('resolves ID-only queries and fails closed on unscoped or widening queries for mixed-org callers', async () => {
+    state.userRows = [
+      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
+      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
+    ]
+    // Unfiltered / widening query fails closed for a mixed-org caller.
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*']]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', APP_ID], ['or', 'name.eq.prod']]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['neq', 'app_id', 'other.app']]), caller))?.status).toBe(402)
+
+    // Global read-only role catalog remains allowed if the caller has an active org.
+    expect(await consoleQueryBillingDenial(context(), table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]), caller)).toBeNull()
     expect(state.requireUser).toHaveBeenCalledWith(expect.anything(), USER_ID)
+
+    // ID-only update on an unpaid org's channel resolves its owning org and returns 402.
+    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: APP_ID }])
+    state.requireOrg.mockImplementation(async (_c, target: { orgId?: string, appId?: string }) => {
+      if (target.orgId === ORG_ID)
+        throw paymentRequired()
+    })
+    const denied = await consoleQueryBillingDenial(context(), table('channels', [['update', { public: false }], ['eq', 'id', 7]]), caller)
+    expect(denied?.status).toBe(402)
+    expect(state.requireOrg).toHaveBeenCalledWith(expect.anything(), { orgId: ORG_ID })
   })
 
   it('resolves manifest rows to their app', async () => {

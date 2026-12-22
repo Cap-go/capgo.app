@@ -13,7 +13,7 @@ import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
-import { orgBillingGate, peekJsonBody } from '../utils/org_billing_gate.ts'
+import { orgBillingGate, peekJsonBody, withServicePg } from '../utils/org_billing_gate.ts'
 import { version } from '../utils/version.ts'
 import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
 import {
@@ -147,8 +147,7 @@ async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Pro
   const lookupId = appUuid ?? bindingId!
   if (!UUID_PATTERN.test(lookupId))
     return null
-  const pgClient = await getPgClient(c)
-  try {
+  return withServicePg(c, async (pgClient) => {
     const pgSession = getPgExecutor(pgClient)
     if (appUuid) {
       const appRow = await loadRoleBindingApp(pgSession, appUuid)
@@ -156,10 +155,7 @@ async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Pro
     }
     const [binding] = await roleBindingById(lookupId).run(pgSession)
     return binding?.org_id ? { orgId: binding.org_id } : null
-  }
-  finally {
-    closeClient(c, pgClient)
-  }
+  })
 }
 
 const roleBindingsBillingGate = orgBillingGate({ resolve: roleBindingBillingTarget })

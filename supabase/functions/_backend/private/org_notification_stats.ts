@@ -19,7 +19,7 @@ interface OrgNotificationStatsBody {
 export const app = createHono('private/org_notification_stats', version)
 
 // Paywall (no-op without Stripe).
-const billingGate = orgBillingGate()
+const billingGate = orgBillingGate({ fields: { orgKeys: ['org_id', 'orgId'], appKeys: [] } })
 app.use('*', useCors)
 
 async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0], orgId: string) {

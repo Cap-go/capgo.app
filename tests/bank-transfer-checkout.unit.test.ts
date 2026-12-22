@@ -112,6 +112,8 @@ describe('yearly bank transfer', () => {
     expect(bankTransferSyncAction(canceledUnpaid, { status: 'succeeded', subscriptionId: 'sub_1' })).toBe('keep_stored_plan')
     expect(bankTransferSyncDbStatus('wait_for_payment', { status: 'canceled' }, 'succeeded', '2999-01-01T00:00:00.000Z')).toBe('canceled')
     expect(bankTransferSyncDbStatus('keep_stored_plan', { status: 'canceled' }, 'canceled', '2999-01-01T00:00:00.000Z')).toBe('succeeded')
+    expect(bankTransferSyncDbStatus('keep_stored_plan', { status: 'canceled', cancellationReason: 'payment_failed' }, 'canceled', '2999-01-01T00:00:00.000Z')).toBe('canceled')
+    expect(bankTransferSyncDbStatus('keep_stored_plan', { status: 'canceled', cancellationReason: 'payment_disputed' }, 'canceled', '2999-01-01T00:00:00.000Z')).toBe('canceled')
     expect(bankTransferSyncDbStatus('keep_stored_plan', { status: 'canceled' }, 'succeeded', '2000-01-01T00:00:00.000Z')).toBe('canceled')
   })
 

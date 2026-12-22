@@ -80,13 +80,13 @@ app.post('/upload/prepare', writeBundleMiddleware, appGate, async (c) => {
   return prepareBundleUpload(c, body, apikey)
 })
 
-app.post('/upload/complete', writeBundleMiddleware, appGate, async (c) => {
+app.post('/upload/complete', writeBundleMiddleware, async (c) => {
   const body = await getBodyOrQuery<unknown>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return completeBundleUpload(c, body, apikey)
 })
 
-app.post('/upload/abort', writeBundleMiddleware, appGate, async (c) => {
+app.post('/upload/abort', writeBundleMiddleware, async (c) => {
   const body = await getBodyOrQuery<unknown>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return abortBundleUpload(c, body, apikey)

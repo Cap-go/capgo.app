@@ -5,7 +5,7 @@ import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { orgBillingGate } from '../utils/org_billing_gate.ts'
+import { orgBillingGate, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
@@ -54,14 +54,10 @@ const groupsBillingGate = orgBillingGate({
     const groupId = c.req.param('group_id')
     if (!groupId || !UUID_PATTERN.test(groupId))
       return null
-    const pgClient = await getPgClient(c)
-    try {
+    return withServicePg(c, async (pgClient) => {
       const [group] = await groupById(groupId).run(getPgExecutor(pgClient))
       return group?.org_id ? { orgId: group.org_id } : null
-    }
-    finally {
-      closeClient(c, pgClient)
-    }
+    })
   },
 })
 

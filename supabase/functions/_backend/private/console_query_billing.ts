@@ -2,7 +2,21 @@ import type { Context } from 'hono'
 import type { JWTClaims, MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
 import type { ConsoleQueryRequest, ConsoleQueryResult } from './console_query_sql.ts'
-import { billingTargetFromVersionId, isOrgBillingRequiredError, orgBillingErrorDetails, requireOrgBillingActive, requireUserHasActiveBillingOrg } from '../utils/org_billing_gate.ts'
+import {
+  billingTargetFromVersionId,
+  evaluateOrgBillingAccess,
+  isOrgBillingRequiredError,
+  listUserOrgBillingRows,
+  orgBillingErrorDetails,
+  requireOrgBillingActive,
+  requireUserHasActiveBillingOrg,
+  throwOrgBillingRequired,
+  withServicePg,
+} from '../utils/org_billing_gate.ts'
+import { where } from '../utils/reylo_clauses.ts'
+import { groupMembersRef, groupsRef, roleBindingsRef } from '../utils/shared_queries/identity.generated.ts'
+import { buildRequestsRef } from '../utils/shared_queries/ops.generated.ts'
+import { appsRef, appVersionsRef, channelDevicesRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { isStripeConfigured } from '../utils/utils.ts'
 
 /**
@@ -15,33 +29,56 @@ import { isStripeConfigured } from '../utils/utils.ts'
 /** Error code the console sees on a blocked query (PostgREST-shaped body, `status: 402`). */
 export const CONSOLE_BILLING_ERROR_CODE = 'CAPGO402'
 
+/** Relations that remain open when embedded from an open/write-gated table. */
+const OPEN_EMBED_RELATIONS = new Set([
+  'apikeys',
+  'apps',
+  'org_users',
+  'orgs',
+  'owner_org',
+  'stripe_info',
+  'usage_credit_ledger',
+  'user_security',
+  'users',
+])
+
 /** Tables whose every operation needs an org in good standing, with the columns naming the scope. */
-const GATED_TABLES: Record<string, { app?: string, org?: string, versionId?: string }> = {
-  app_versions: { app: 'app_id', org: 'owner_org' },
+const GATED_TABLES: Record<string, { app?: string, org?: string, versionId?: string, idColumns?: string[] }> = {
+  app_versions: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
   app_versions_meta: { app: 'app_id', org: 'owner_org' },
   audit_logs: { org: 'org_id' },
   build_logs: { app: 'app_id', org: 'org_id' },
-  build_requests: { app: 'app_id', org: 'owner_org' },
-  channel_devices: { app: 'app_id', org: 'owner_org' },
-  channel_permission_overrides: {},
-  channels: { app: 'app_id', org: 'owner_org' },
+  build_requests: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
+  channel_devices: { app: 'app_id', org: 'owner_org', idColumns: ['id', 'channel_id'] },
+  channel_permission_overrides: { idColumns: ['channel_id'] },
+  channels: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
   compatibility_events: { app: 'app_id', org: 'org_id' },
   deploy_history: { app: 'app_id', org: 'owner_org' },
-  group_members: {},
-  groups: { org: 'org_id' },
+  group_members: { idColumns: ['group_id'] },
+  groups: { org: 'org_id', idColumns: ['id'] },
   // role_bindings.app_id is the app uuid, so only the org column scopes it.
-  role_bindings: { org: 'org_id' },
+  role_bindings: { org: 'org_id', idColumns: ['id'] },
   roles: {},
   version_manifest: { versionId: 'app_version_id' },
 }
 
-/** Tables open for reads and deletes (listing and cleanup) whose writes need good standing. */
-const WRITE_GATED_TABLES: Record<string, { app?: string, org?: string }> = {
+/** Tables open for reads and deletes (listing and cleanup) whose writes (or gated embeds) need good standing. */
+const WRITE_GATED_TABLES: Record<string, { app?: string, org?: string, idColumns?: string[] }> = {
   apikeys: {},
-  apps: { app: 'app_id', org: 'owner_org' },
+  apps: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
+}
+
+/** Scope columns for otherwise-open tables when a query embeds a gated relation (e.g. `orgs.select('*, audit_logs(*)')`). */
+const OPEN_TABLE_SCOPES: Record<string, { app?: string, org?: string, idColumns?: string[] }> = {
+  orgs: { org: 'id' },
+  org_users: { org: 'org_id' },
 }
 
 const WRITE_METHODS = new Set(['insert', 'update', 'upsert'])
+const MUTATION_METHODS = new Set(['insert', 'update', 'upsert', 'delete'])
+const WIDENING_METHODS = new Set(['or', 'neq', 'not'])
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const BIGINT_RE = /^\d{1,18}$/
 
 /** Operational RPCs and the named arguments carrying their scope. */
 const GATED_RPCS: Record<string, { app?: string[], org?: string[] }> = {
@@ -75,10 +112,18 @@ const GATED_RPCS: Record<string, { app?: string[], org?: string[] }> = {
 /** At most this many distinct orgs/apps are checked for one query. */
 const MAX_TARGETS = 10
 
+export interface RecordIdFilter {
+  column: string
+  values: string[]
+}
+
 export interface ConsoleQueryBillingPlan {
   gated: boolean
   targets: OrgBillingTarget[]
   versionIds: string[]
+  idFilters?: RecordIdFilter[]
+  hasWideningFilter?: boolean
+  readOnlyGlobalCatalog?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -90,6 +135,55 @@ function scalarValues(value: unknown): string[] {
   return values
     .filter((item): item is string | number => (typeof item === 'string' && item.trim().length > 0) || typeof item === 'number')
     .map(item => String(item).trim())
+}
+
+function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (ch === '(')
+      depth++
+    else if (ch === ')')
+      depth = Math.max(0, depth - 1)
+    else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(input.slice(start))
+  return parts
+}
+
+function parseEmbedRelationName(head: string): string {
+  const withoutAlias = head.includes(':') ? head.slice(head.indexOf(':') + 1) : head
+  return withoutAlias.split('!')[0].trim().toLowerCase()
+}
+
+function collectEmbedRelations(selectExpr: string, out: string[]) {
+  for (const part of splitTopLevelCommas(selectExpr)) {
+    const trimmed = part.trim()
+    const open = trimmed.indexOf('(')
+    if (open === -1)
+      continue
+    const close = trimmed.lastIndexOf(')')
+    const head = parseEmbedRelationName(trimmed.slice(0, open))
+    if (head)
+      out.push(head)
+    if (close > open)
+      collectEmbedRelations(trimmed.slice(open + 1, close), out)
+  }
+}
+
+/** Extracts all embedded PostgREST relation names (including nested embeds) from every `select` operation. */
+export function extractSelectEmbedRelations(request: ConsoleQueryRequest): string[] {
+  const relations: string[] = []
+  for (const operation of request.operations) {
+    if (operation.method === 'select' && typeof operation.args[0] === 'string')
+      collectEmbedRelations(operation.args[0], relations)
+  }
+  return relations
 }
 
 /** Values the query pins `column` to: `eq`, `in`, `match`, `filter(col, 'eq'|'in', …)` and written rows. */
@@ -130,6 +224,18 @@ function columnValues(request: ConsoleQueryRequest, column: string): string[] {
   return found
 }
 
+function hasWideningFilterOp(request: ConsoleQueryRequest): boolean {
+  return request.operations.some((operation) => {
+    if (WIDENING_METHODS.has(operation.method))
+      return true
+    if (operation.method === 'filter' && typeof operation.args[1] === 'string') {
+      const op = operation.args[1].toLowerCase()
+      return op === 'neq' || op === 'not' || op.startsWith('not.')
+    }
+    return false
+  })
+}
+
 function rpcArgValues(request: ConsoleQueryRequest, names: string[] | undefined): string[] {
   const args = request.args[0]
   if (!names || !isRecord(args))
@@ -164,19 +270,111 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     return { gated: true, targets: dedupeTargets(targets), versionIds: [] }
   }
 
-  let scope: { app?: string, org?: string, versionId?: string } | undefined = GATED_TABLES[request.name]
+  let scope: { app?: string, org?: string, versionId?: string, idColumns?: string[] } | undefined = GATED_TABLES[request.name]
   if (!scope) {
+    const embedsGatedRelation = extractSelectEmbedRelations(request).some(rel => !OPEN_EMBED_RELATIONS.has(rel))
     const writeScope = WRITE_GATED_TABLES[request.name]
-    if (!writeScope || !request.operations.some(operation => WRITE_METHODS.has(operation.method)))
+    if (writeScope && (embedsGatedRelation || request.operations.some(operation => WRITE_METHODS.has(operation.method)))) {
+      scope = writeScope
+    }
+    else if (embedsGatedRelation) {
+      scope = OPEN_TABLE_SCOPES[request.name] ?? {}
+    }
+    else {
       return none
-    scope = writeScope
+    }
   }
   const targets = [
     ...(scope.app ? columnValues(request, scope.app).map(appId => ({ appId })) : []),
     ...(scope.org ? columnValues(request, scope.org).map(orgId => ({ orgId })) : []),
   ]
   const versionIds = scope.versionId ? [...new Set(columnValues(request, scope.versionId))].slice(0, MAX_TARGETS) : []
-  return { gated: true, targets: dedupeTargets(targets), versionIds }
+  const idFilters: RecordIdFilter[] = []
+  for (const column of scope.idColumns ?? []) {
+    const values = [...new Set(columnValues(request, column))].slice(0, MAX_TARGETS)
+    if (values.length > 0)
+      idFilters.push({ column, values })
+  }
+  const hasWideningFilter = hasWideningFilterOp(request)
+  const readOnlyGlobalCatalog = request.name === 'roles'
+    && !request.operations.some(operation => MUTATION_METHODS.has(operation.method))
+
+  const plan: ConsoleQueryBillingPlan = { gated: true, targets: dedupeTargets(targets), versionIds }
+  if (idFilters.length > 0)
+    plan.idFilters = idFilters
+  if (hasWideningFilter)
+    plan.hasWideningFilter = true
+  if (readOnlyGlobalCatalog)
+    plan.readOnlyGlobalCatalog = true
+  return plan
+}
+
+async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: RecordIdFilter[]): Promise<OrgBillingTarget[]> {
+  return withServicePg(c, async (pg) => {
+    const resolved: OrgBillingTarget[] = []
+    for (const { column, values } of idFilters) {
+      const bigints = values.filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
+      const uuids = values.filter(v => UUID_RE.test(v))
+
+      if (tableName === 'channels' && column === 'id' && bigints.length > 0) {
+        const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+      }
+      else if (tableName === 'app_versions' && column === 'id' && bigints.length > 0) {
+        const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${bigints})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+      }
+      else if (tableName === 'apps' && column === 'id' && uuids.length > 0) {
+        const rows = await appsRef.extend(where`${appsRef.$id} = ANY(${uuids})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+      }
+      else if (tableName === 'channel_devices' && column === 'id' && bigints.length > 0) {
+        const rows = await channelDevicesRef.extend(where`${channelDevicesRef.$id} = ANY(${bigints})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+      }
+      else if ((tableName === 'channel_devices' || tableName === 'channel_permission_overrides') && column === 'channel_id' && bigints.length > 0) {
+        const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+      }
+      else if (tableName === 'build_requests' && column === 'id' && uuids.length > 0) {
+        const rows = await buildRequestsRef.extend(where`${buildRequestsRef.$id} = ANY(${uuids})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+      }
+      else if (tableName === 'groups' && column === 'id' && uuids.length > 0) {
+        const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.org_id })
+      }
+      else if (tableName === 'group_members' && column === 'group_id' && uuids.length > 0) {
+        const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
+        for (const row of rows)
+          resolved.push({ orgId: row.org_id })
+      }
+      else if (tableName === 'group_members' && column === 'user_id' && uuids.length > 0) {
+        const members = await groupMembersRef.extend(where`${groupMembersRef.$user_id} = ANY(${uuids})`).run(pg)
+        const groupIds = [...new Set(members.map(m => m.group_id))].slice(0, MAX_TARGETS)
+        if (groupIds.length > 0) {
+          const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${groupIds})`).run(pg)
+          for (const row of rows)
+            resolved.push({ orgId: row.org_id })
+        }
+      }
+      else if (tableName === 'role_bindings' && column === 'id' && uuids.length > 0) {
+        const rows = await roleBindingsRef.extend(where`${roleBindingsRef.$id} = ANY(${uuids})`).run(pg)
+        for (const row of rows) {
+          if (row.org_id)
+            resolved.push({ orgId: row.org_id })
+        }
+      }
+    }
+    return dedupeTargets(resolved)
+  })
 }
 
 export interface ConsoleQueryCaller {
@@ -197,7 +395,8 @@ export function consoleBillingRequiredResult(message: string, moreInfo: Record<s
 
 /**
  * The 402 result for a gated console query of an org without good standing, else `null`.
- * Without an org or app in the query, the caller needs at least one org in good standing.
+ * For mixed-org callers (at least one active org and one unpaid org), ID-only queries are resolved
+ * to owning orgs/apps, and unscoped or widening queries (`or`, `neq`, `not`) fail closed.
  */
 export async function consoleQueryBillingDenial(c: Context, request: ConsoleQueryRequest, caller: ConsoleQueryCaller): Promise<ConsoleQueryResult | null> {
   if (!isStripeConfigured(c))
@@ -218,12 +417,42 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
       if (target)
         targets.push(target)
     }
-    if (targets.length === 0) {
+    for (const target of dedupeTargets(targets))
+      await requireOrgBillingActive(c, target)
+
+    if (targets.length > 0 && !plan.hasWideningFilter)
+      return null
+
+    if (plan.readOnlyGlobalCatalog && !plan.hasWideningFilter) {
       await requireUserHasActiveBillingOrg(c, caller.userId)
       return null
     }
-    for (const target of dedupeTargets(targets))
-      await requireOrgBillingActive(c, target)
+
+    const userRows = await listUserOrgBillingRows(c, caller.userId)
+    if (userRows.length === 0)
+      return null
+
+    const now = new Date()
+    const denied = userRows
+      .filter(row => !evaluateOrgBillingAccess(row, { now }).allowed)
+      .sort((a, b) => a.org_id.localeCompare(b.org_id))
+    if (denied.length === 0)
+      return null
+
+    const activeCount = userRows.length - denied.length
+    if (activeCount === 0)
+      await throwOrgBillingRequired(c, denied[0])
+
+    if (!plan.hasWideningFilter && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
+      const resolved = await resolveRecordIdTargets(c, request.name, plan.idFilters)
+      if (resolved.length > 0) {
+        for (const target of resolved)
+          await requireOrgBillingActive(c, target)
+        return null
+      }
+    }
+
+    await throwOrgBillingRequired(c, denied[0])
     return null
   }
   catch (error) {

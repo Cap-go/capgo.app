@@ -22,7 +22,7 @@ export const app = honoFactory.createApp()
 // Paywall (no-op without Stripe). `GET /` and `DELETE /:id` stay open so unpaid orgs can list
 // and delete their apps.
 const appIdGate = orgBillingGate({ fields: { appParam: 'id' } })
-const ownerOrgGate = orgBillingGate({ fields: { orgKeys: ['owner_org'] } })
+const ownerOrgGate = orgBillingGate({ fields: { orgKeys: ['owner_org'], appKeys: [] } })
 const userGate = orgBillingGate({ resolve: () => null, userFallback: true })
 
 // Enable CORS for all routes (browser requests need OPTIONS preflight for all app endpoints)

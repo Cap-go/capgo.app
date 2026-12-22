@@ -37,8 +37,8 @@ async function isSelfMemberRemoval(c: Context<MiddlewareKeyVariables>): Promise<
 }
 
 // Paywall (no-op without Stripe). `GET /`, `POST /`, `DELETE /` and leaving an org stay open.
-const orgGate = orgBillingGate({ fields: { orgKeys: ['orgId', 'org_id'] } })
-const removeMemberGate = orgBillingGate({ fields: { orgKeys: ['orgId', 'org_id'] }, skip: isSelfMemberRemoval })
+const orgGate = orgBillingGate({ fields: { orgKeys: ['orgId', 'org_id'], appKeys: [] } })
+const removeMemberGate = orgBillingGate({ fields: { orgKeys: ['orgId', 'org_id'], appKeys: [] }, skip: isSelfMemberRemoval })
 
 // Browser clients call this function directly and need CORS preflight support.
 app.use('*', useCors)
