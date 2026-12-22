@@ -49,18 +49,18 @@ describe('hosted MCP OAuth issuer', () => {
   })
 
   it('advertises only api.capgo.app when reached through another hostname', async () => {
-    const prm = await apiWorker.fetch(new Request('https://api.usecapgo.com/.well-known/oauth-protected-resource/mcp'))
+    const prm = await apiWorker.fetch(new Request('https://api-alias.example.com/.well-known/oauth-protected-resource/mcp'))
     await expect(prm.json()).resolves.toMatchObject({
       resource: 'https://api.capgo.app/mcp',
       authorization_servers: ['https://capgo.app'],
     })
-    const challenge = await apiWorker.fetch(new Request('https://api.usecapgo.com/mcp', {
+    const challenge = await apiWorker.fetch(new Request('https://api-alias.example.com/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
     }))
     expect(challenge.headers.get('www-authenticate')).toContain('resource_metadata="https://api.capgo.app/.well-known/oauth-protected-resource/mcp"')
-    const metadata = await apiWorker.fetch(new Request('https://api.usecapgo.com/mcp/oauth/metadata'))
+    const metadata = await apiWorker.fetch(new Request('https://api-alias.example.com/mcp/oauth/metadata'))
     await expect(metadata.json()).resolves.toMatchObject({ authorization_endpoint: 'https://api.capgo.app/mcp/oauth/authorize' })
   })
 })

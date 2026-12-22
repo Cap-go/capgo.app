@@ -455,7 +455,7 @@ jobs:
           - name: Set up Docker Buildx
             uses: docker/setup-buildx-action@v3
       - parallel:
-          # Our GoTrue is built from source (a Go build); the layer cache keeps it to a pull.
+          # Wraps stock supabase/gotrue with supabase-ca.crt.
           - name: Build GoTrue image
             uses: docker/build-push-action@v6
             with:
@@ -925,7 +925,7 @@ jobs:
           - name: Set up Docker Buildx
             uses: docker/setup-buildx-action@v3
       - parallel:
-          # Our GoTrue is built from source (a Go build); the layer cache keeps it to a pull.
+          # Wraps stock supabase/gotrue with supabase-ca.crt.
           - name: Build GoTrue image
             uses: docker/build-push-action@v6
             with:

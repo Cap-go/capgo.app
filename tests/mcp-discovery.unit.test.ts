@@ -5,7 +5,7 @@ import { handleJsonRpcMessage } from '../supabase/functions/_backend/mcp/protoco
 
 const env = { MCP_OAUTH_API_ORIGIN: 'https://api.capgo.app', MCP_OAUTH_ISSUER: 'https://capgo.app' }
 const endpoint = `${env.MCP_OAUTH_API_ORIGIN}/mcp`
-const request = (path: string, init?: RequestInit) => apiWorker.fetch(new Request(`https://api.usecapgo.com${path}`, init), env)
+const request = (path: string, init?: RequestInit) => apiWorker.fetch(new Request(`https://api-alias.example.com${path}`, init), env)
 
 beforeAll(() => {
   for (const [key, value] of Object.entries(env))

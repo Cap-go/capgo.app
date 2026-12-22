@@ -58,6 +58,7 @@ import { channelSelfUpgradeCommand } from './channel/self-upgrade'
 import { setChannel } from './channel/set'
 import { getConfigWriteTarget, resolveCapacitorConfigTargetPath, setConfigWriteTarget } from './config'
 import { generateDocs } from './docs'
+import { submitDocFeedbackCommand } from './docs/feedback'
 import { CLI_PROJECT_MODES } from './framework/mode'
 import { defaultStarRepo } from './github'
 import { starAllRepositoriesCommand, starRepositoryCommand } from './github-command'
@@ -109,10 +110,36 @@ function collect(value: string, previous: string[]): string[] {
 }
 
 program
-  .name(pack.name)
+  .name('capgo')
   .description(`📦 Manage packages and bundle versions in Capgo Cloud`)
   .version(pack.version, '-v, --version', `output the current version`)
   .option('--capacitor-config <path>', optionDescriptions.capacitorConfig)
+  // Keep the top-level command list short: show only the first line of each
+  // command description. `capgo <cmd> --help` still prints the full text.
+  .configureHelp({
+    subcommandDescription: (cmd: Command) => {
+      const text = cmd.summary() || cmd.description()
+      return cmd.parent === program ? text.split('\n')[0].trim() : text
+    },
+  })
+
+function isDocsFeedbackJsonArgv(argv: string[]): boolean {
+  return argv.includes('--json') && isDocsFeedbackArgv(argv)
+}
+
+function isDocsFeedbackArgv(argv: string[]): boolean {
+  const args = argv.slice(2)
+  const docs = args.indexOf('docs')
+  return docs !== -1 && args[docs + 1] === 'feedback'
+}
+
+program.exitOverride()
+// exitOverride turns parse errors into throws; suppress Commander's default stderr write so the
+// catch block can route stdout/stderr (credentials export sanitization, docs feedback JSON, etc.).
+program.configureOutput({
+  writeErr: () => {},
+  outputError: () => {},
+})
 
 // Turn on client-side API perf tracking for the CLI. (Off by default so
 // the SDK bundle, which transitively imports invokeCapgoCliApi, stays clean.)
@@ -132,10 +159,12 @@ let currentCommandPath = 'unknown'
 let currentActionCommand: Command | undefined
 
 program.hook('preAction', (_thisCommand, actionCommand) => {
-  applyHostOptions(actionCommand)
-  setConfigWriteTarget(resolveCapacitorConfigTargetPath(actionCommand.optsWithGlobals().capacitorConfig, cwd(), { logError: true }))
   currentCommandPath = getCommandPath(actionCommand)
   currentActionCommand = actionCommand
+  applyHostOptions(actionCommand)
+  setConfigWriteTarget(resolveCapacitorConfigTargetPath(actionCommand.optsWithGlobals().capacitorConfig, cwd(), {
+    logError: currentCommandPath !== 'docs feedback' || !process.argv.includes('--json'),
+  }))
   setNoticeOutputOptions(actionCommand.optsWithGlobals())
   setCurrentCliCommand(currentCommandPath)
   applyCommandAnalyticsOptOut(currentCommandPath, actionCommand.opts())
@@ -2054,6 +2083,34 @@ Example: npx @capgo/cli@latest observe routes --json`)
     }),
 )
 
+const docs = program.command('docs').description('Documentation utilities')
+
+docs
+  .command('feedback')
+  .description('Send doc feedback to Capgo (questions, frustrations, bugs, suggestions) while implementing against the docs.')
+  .requiredOption('--page <urlOrPath>', 'capgo.app docs page URL or /docs/... path')
+  .requiredOption('--message <text>', 'Technical note for the docs team (no secrets or customer data)')
+  .option('--kind <kind>', 'question | frustration | bug | suggestion', 'question')
+  .option('--context <text>', 'What you were trying to do, or which SDK/CLI surface was unclear')
+  .option('--org-id <uuid>', 'Organization id when the feedback is org-specific')
+  .option('--sdk-version <version>', 'Relevant Capacitor or plugin version')
+  .option('-a, --apikey <apikey>', optionDescriptions.apikey)
+  .option('--api-host <url>', optionDescriptions.apiHost)
+  .option('--json', 'Print the API response as JSON')
+  .action(async (options) => {
+    process.exitCode = await submitDocFeedbackCommand({
+      page: options.page,
+      message: options.message,
+      kind: options.kind,
+      context: options.context,
+      orgId: options.orgId,
+      sdkVersion: options.sdkVersion,
+      apikey: options.apikey,
+      apiHost: options.apiHost,
+      json: options.json,
+    })
+  })
+
 program
   .command('generate-docs [filePath]')
   .description('Generate Markdown documentation for CLI commands - either for README or individual files')
@@ -2184,12 +2241,6 @@ Examples:
       throw new CliUserError('Migration apply completed with errors.')
   })
 
-program.exitOverride()
-program.configureOutput({
-  writeErr: (_str) => {
-    // Suppress Commander's default error output since we handle it in catch
-  },
-})
 applyRawCommandAnalyticsOptOut(process.argv)
 
 void (async () => {
@@ -2210,6 +2261,15 @@ void (async () => {
         await flushAnalytics()
         exit(0)
       }
+    }
+    if (isDocsFeedbackJsonArgv(process.argv)) {
+      console.log(JSON.stringify({ error: 'doc_feedback_failed', message: formatError(error) }, null, 2))
+      trackCommandFailed(currentCommandPath, { errorCategory: categorizeCliError(error), exitCode: 1 })
+      await Promise.all([flushAnalytics(), finishActiveCliReplay().catch(() => {})])
+      exit(1)
+    }
+    if (typeof error === 'object' && error !== null && 'code' in error) {
+      const commanderError = error as { code: string, exitCode?: number, message?: string }
       const capturePromise = shouldCapturePosthogException(error)
         ? capturePosthogException({
             error,
@@ -2220,10 +2280,16 @@ void (async () => {
         : Promise.resolve(false)
       // For actual errors, show just the message without the full stack trace
       if (commanderError.message) {
+        if (isDocsFeedbackJsonArgv(process.argv)) {
+          console.log(JSON.stringify({ error: 'doc_feedback_failed', message: commanderError.message }, null, 2))
+          trackCommandFailed('docs feedback', { errorCategory: categorizeCliError(error), exitCode: commanderError.exitCode ?? 1 })
+          await Promise.all([flushAnalytics(), finishActiveCliReplay().catch(() => {})])
+          exit(commanderError.exitCode ?? 1)
+        }
         if (isCredentialsExportInvocation(process.argv))
           await writeCredentialsExportStderr(`${sanitizeCredentialsExportTerminalText(commanderError.message)}\n`).catch(() => {})
         else
-          log.error(commanderError.message)
+          process.stdout.write(`${commanderError.message}\n`)
       }
       const exitCode = commanderError.exitCode ?? 1
       // Track the failure for usage analytics regardless of exception-capture

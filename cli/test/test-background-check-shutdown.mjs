@@ -254,11 +254,11 @@ test.concurrent('ready notices render for human-readable output even when no wor
 
 test.concurrent('machine modes and explicit setup flows discard ready notices', async () => {
   const cases = [{ options: { json: true } }, { options: { outputText: true } }, { options: { quiet: true } }, { options: { silent: true } }, { options: { format: 'json' } }, { commandPath: 'app todo' }, { commandPath: 'build init' }, { commandPath: 'mcp' }]
-  for (const settings of cases) {
+  await Promise.all(cases.map(async (settings) => {
     const result = await run({ commandPath: 'bundle list', workers: ['notice.mjs'], waitForWorkers: true, ...settings }).completion
     assert.equal(result.code, 0, result.text)
     assert.ok(!result.text.includes('Finish setting up live updates'))
-  }
+  }))
 }, 12000)
 
 test.concurrent('plan prompts are deduplicated by organization, including foreground trial warnings', async () => {

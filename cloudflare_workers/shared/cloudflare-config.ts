@@ -8,7 +8,14 @@ import { bindings, defineConfig, triggers } from 'cf/config'
 export const COMPATIBILITY_DATE = '2026-11-10'
 
 // File download bandwidth comes from these zones' HTTP analytics (docs/files-bandwidth.md).
-export const FILES_BANDWIDTH_ZONE_TAGS = '7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce'
+export const FILES_BANDWIDTH_ZONE_TAGS = '7fe39404d772c5a0b4444f5a0475a586'
+
+// Inclusive UTC date through which cron_bandwidth_zone never lowers stored
+// daily_bandwidth (protects deployment-day refreshes, yesterday's final pass,
+// and 90-day historical backfills after retiring usecapgo.com). Bump before
+// merging if deploying after 2027-01-05, and keep until at least 90 days after
+// the actual deploy date (e.g. 2027-04-05) before removing.
+export const FILES_BANDWIDTH_NEVER_LOWER_THROUGH = '2027-01-05'
 
 type Modes = Record<string, WorkerConfig>
 

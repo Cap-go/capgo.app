@@ -15,8 +15,8 @@ set -euo pipefail
 
 IMAGE="${1:-capgo-setup:test}"
 POSTGRES_IMAGE="${POSTGRES_IMAGE:-supabase/postgres:17.6.1.143}"
-# Same release as our GoTrue (cloudflare_workers/gotrue/Dockerfile), so the same migrations.
-GOTRUE_IMAGE="${GOTRUE_IMAGE:-supabase/gotrue:v2.199.0}"
+# Same release as stock GoTrue (cloudflare_workers/gotrue/Dockerfile), so the same migrations.
+GOTRUE_IMAGE="${GOTRUE_IMAGE:-supabase/gotrue:v2.200.0}"
 # Unique per run: two runs at once never share (or clean up) each other's containers.
 PREFIX="capgo-setup-test-$(openssl rand -hex 3)"
 NET="$PREFIX-net"

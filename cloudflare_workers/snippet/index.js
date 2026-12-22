@@ -7,8 +7,7 @@ import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plug
 // Rules to match requests this Snippet will handle
 // Expression
 // Owned expression set by CI: scripts/snippet/owned-expression.ts
-// (http.host eq "plugin.usecapgo.com")
-// or (http.host eq "plugin.capgo.app")
+// (http.host eq "plugin.capgo.app")
 // or (http.host eq "updater.capgo.com.cn")
 // or (http.request.full_uri wildcard "*api.capgo.app/updates*")
 // or (http.request.full_uri wildcard "*api.capgo.app/plugin/*")
@@ -95,7 +94,7 @@ const EDGE_ANSWER_PATHS = new Set(['/updates', '/stats', '/channel_self'])
 // entries keyed on api.capgo.app never persist (measured 2026-12-02: every
 // on-prem 429 on api.capgo.app/updates reached the worker, X-Onprem-Cached
 // false on each repeat, while plugin.capgo.app cached it on the first).
-const CACHE_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.com': 'plugin.capgo.app', 'plugin.eu.capgo.app': 'plugin.capgo.app' }
+const CACHE_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.eu.capgo.app': 'plugin.capgo.app' }
 // Set on every request this snippet sends. The rule for direct calls to a
 // regional worker host (plugin.eu.capgo.app) skips requests carrying it, so a
 // forward to that host never runs this snippet again.

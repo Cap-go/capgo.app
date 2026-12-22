@@ -42,6 +42,8 @@ For clients using ordinary MCP tools:
 
 Both tools return text and matching structured content with an output schema. The same files are available through `resources/list` and `resources/read` on legacy clients. CLI guides require a local shell and project files; the hosted server does not execute their commands. Reading a guide does not grant permission to perform its actions, and existing confirmation and access controls still apply. Whether a client automatically discovers and activates skills depends on its own support.
 
+If you have questions, frustrations or feedback about a doc while implementing, submit it with `capgo_submit_doc_feedback` or `npx @capgo/cli@latest docs feedback --page <url> --message <text>`.
+
 ### Standard Skills extension
 
 For MCP `2026-07-28` clients, `server/discover` declares `resources` and the beta [`io.modelcontextprotocol/skills` extension](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills):
