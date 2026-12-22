@@ -64,7 +64,7 @@ async function writeSharedCache<T>(
   staleTtl?: number,
 ) {
   try {
-    const useStaleEnvelope = typeof staleTtl === 'number' && staleTtl > ttl
+    const useStaleEnvelope = typeof staleTtl === 'number' && staleTtl >= ttl
     const kvPayload = useStaleEnvelope
       ? { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
       : value
@@ -81,7 +81,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   path: string
   params: Record<string, string>
   ttl: number | ((value: T) => number)
-  /** Keep KV copies longer than `ttl` so a failed refresh can serve stale data. */
+  /** Set the KV lifetime. Equal to ttl preserves the original edge expiry across locations. */
   staleTtl?: number
   persistent?: boolean
   /** Skip both cache writes for results obtained from a failed upstream request. */

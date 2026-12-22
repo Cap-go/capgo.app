@@ -2,7 +2,7 @@ import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/util
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { changelogDigest, getReleases } from '../supabase/functions/_backend/private/changelog.ts'
+import { changelogDigest, getPluginCatalog, getReleases } from '../supabase/functions/_backend/private/changelog.ts'
 import { dependencySource, getDependency } from '../supabase/functions/_backend/utils/changelog_dependencies.ts'
 import { fetchAnonymousGithub } from '../supabase/functions/_backend/utils/changelog_github.ts'
 
@@ -35,6 +35,7 @@ app.use('*', async (c, next) => {
   await next()
 })
 app.post('/digest', async c => c.json(await changelogDigest(c, await c.req.json())))
+app.get('/plugins', async c => c.json(await getPluginCatalog(c)))
 app.get('/dependency', async c => c.json(await getDependency(c, c.req.query('name'))))
 app.get('/releases', async c => c.json(await getReleases(c, { owner: 'ionic-team', repo: 'capacitor', tagPrefix: '' })))
 app.get('/console-releases', async c => c.json(await getReleases(c, { repo: 'capgo.app', tagPrefix: 'capgo-' })))
@@ -86,6 +87,44 @@ afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+describe('plugin catalog', () => {
+  const request = () => app.request('https://api.example.com/plugins', {}, { CHANNEL_SELF_STORE: kv })
+  const entry = { package: { name: '@capgo/example', links: { repository: 'https://github.com/Cap-go/example' } } }
+
+  it('retries only the failed npm page and shares the complete catalog across locations', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ objects: Array.from({ length: 250 }, () => entry) }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ objects: [{ package: { ...entry.package, name: '@capgo/second' } }] }))
+    expect(await (await request()).json()).toHaveLength(2)
+    edge.clear()
+    expect(await (await request()).json()).toHaveLength(2)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).searchParams.get('from'))).toEqual(['0', '250', '250'])
+  })
+
+  it('never caches partial results or retries a rate limit', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ objects: Array.from({ length: 250 }, () => entry) }))
+      .mockResolvedValueOnce(new Response(null, { status: 429 }))
+    expect((await request()).status).toBe(500)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(shared.size).toBe(0)
+    expect(edge.size).toBe(0)
+  })
+
+  it('does not extend repository eligibility on a late KV hit or failed refresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = Date.now()
+    fetchMock.mockResolvedValueOnce(Response.json({ objects: [entry] }))
+    expect((await request()).status).toBe(200)
+    edge.clear()
+    vi.setSystemTime(start + 5 * 3600000)
+    expect((await request()).status).toBe(200)
+    vi.setSystemTime(start + 7 * 3600000)
+    fetchMock.mockRejectedValue(new TypeError('network failure'))
+    expect((await request()).status).toBe(500)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
 })
 
 describe('shared changelog caching', () => {

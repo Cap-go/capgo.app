@@ -295,17 +295,36 @@ interface NpmSearchResponse {
   objects?: Array<{ package?: { name?: string, version?: string, description?: string, date?: string, links?: { repository?: string } } }>
 }
 
+async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number, retry = true): Promise<NonNullable<NpmSearchResponse['objects']>> {
+  let status: number | undefined
+  try {
+    const response = await fetch(`https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent('@capgo/capacitor')}&size=250&from=${from}`)
+    status = response.status
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`npm search failed: HTTP ${status}`)
+    }
+    const json = await response.json() as NpmSearchResponse
+    if (!Array.isArray(json?.objects))
+      throw new Error('Invalid npm search response')
+    return json.objects
+  }
+  catch (error) {
+    const willRetry = retry && (status === undefined || status === 408 || status >= 500 || status === 200)
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog npm search failed', from, status, willRetry, errorName: error instanceof Error ? error.name : 'unknown' })
+    if (!willRetry)
+      throw error
+    await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
+    return fetchPluginPage(c, from, false)
+  }
+}
+
 /** Every public @capgo Capacitor plugin with a GitHub repo in the Cap-go org. */
-async function fetchPluginCatalog(): Promise<ChangelogPlugin[]> {
+async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   const plugins = new Map<string, ChangelogPlugin>()
   for (const from of [0, 250]) {
-    const response = await fetch( // NOSONAR: the second page is only needed when the first one is full
-`https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent('@capgo/capacitor')}&size=250&from=${from}`)
-    // A failed page must not be cached as the catalog for hours: fail so the next request retries.
-    if (!response.ok)
-      throw new Error(`npm search failed: HTTP ${response.status}`)
-    const json = await response.json() as NpmSearchResponse
-    for (const entry of json.objects ?? []) {
+    const entries = await fetchPluginPage(c, from) // NOSONAR: stop if the first page is short
+    for (const entry of entries) {
       const pkg = entry.package
       if (!pkg?.name?.startsWith('@capgo/'))
         continue
@@ -320,6 +339,8 @@ async function fetchPluginCatalog(): Promise<ChangelogPlugin[]> {
         date: pkg.date ?? '',
       })
     }
+    if (entries.length < 250)
+      break
   }
   return [...plugins.values()].toSorted((a, b) => a.name.localeCompare(b.name))
 }
@@ -327,9 +348,14 @@ async function fetchPluginCatalog(): Promise<ChangelogPlugin[]> {
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   return cachedChangelog(c, {
     path: PLUGINS_CACHE_PATH,
-    params: { v: '1' },
-    ttl: plugins => plugins.length ? PLUGINS_TTL_SECONDS : 60,
-    load: fetchPluginCatalog,
+    params: { v: '2' },
+    // This also authorizes GitHub repository lookups. Never serve stale entries.
+    persistent: true,
+    ttl: PLUGINS_TTL_SECONDS,
+    staleTtl: PLUGINS_TTL_SECONDS,
+    shouldUseStaleOnError: () => false,
+    shouldCache: plugins => plugins.length > 0,
+    load: () => fetchPluginCatalog(c),
   })
 }
 
