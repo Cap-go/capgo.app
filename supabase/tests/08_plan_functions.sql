@@ -2,7 +2,7 @@
 BEGIN;
 
 
-SELECT plan(16);
+SELECT plan(17);
 
 -- Test get_current_plan_max_org
 SELECT
@@ -214,6 +214,13 @@ SELECT
         ),
         'Solo'::character varying,
         'find_fit_plan_v3 test - bandwidth 100x above Enterprise still fits Solo'
+    );
+
+SELECT
+    results_eq(
+        'SELECT build_time_unit FROM plans WHERE id = ''745d7ab3-6cd6-4d65-b257-de6782d5ba50''',
+        $$VALUES (120000::bigint)$$,
+        'Enterprise plan has corrected build_time_unit of 120000 seconds (33 build hours)'
     );
 
 SELECT *
