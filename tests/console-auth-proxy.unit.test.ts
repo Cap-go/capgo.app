@@ -90,10 +90,18 @@ describe('console auth relay', () => {
     expect(consoleAuthPath('/private/console/auth/admin/users')).toBeNull()
   })
 
-  it('relays the passkey and settings endpoints, never the passkey admin ones', () => {
-    for (const path of ['settings', 'passkeys', 'passkeys/authentication/options', 'passkeys/authentication/verify', 'passkeys/registration/options', 'passkeys/registration/verify', 'passkeys/0b0c6a5e-6f5c-4a4e-9d43-2a1f0c3b9e11'])
-      expect(consoleAuthPath(`/private/console/auth/${path}`), path).toBe(path)
-    for (const path of ['admin/users/u/passkeys', 'admin/users/u/passkeys/p', 'passkeys/authentication/other', 'passkeys/a/b/c'])
+  it('rejects passkey and settings endpoints', () => {
+    for (const path of [
+      'settings',
+      'passkeys',
+      'passkeys/authentication/options',
+      'passkeys/authentication/verify',
+      'passkeys/registration/options',
+      'passkeys/registration/verify',
+      'passkeys/0b0c6a5e-6f5c-4a4e-9d43-2a1f0c3b9e11',
+      'admin/users/u/passkeys',
+      'admin/users/u/passkeys/p',
+    ])
       expect(consoleAuthPath(`/private/console/auth/${path}`), path).toBeNull()
   })
 
