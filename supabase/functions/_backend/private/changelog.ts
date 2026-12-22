@@ -291,23 +291,27 @@ export async function getReleases(c: Context<MiddlewareKeyVariables>, source: Ch
   return { releases, truncated }
 }
 
+const NPM_PAGE_SIZE = 250
+const MAX_NPM_PAGES = 4
+
 interface NpmSearchResponse {
-  objects?: Array<{ package?: { name?: string, version?: string, description?: string, date?: string, links?: { repository?: string } } }>
+  total: number
+  objects: Array<{ package?: { keywords?: string[], name?: string, version?: string, description?: string, date?: string, links?: { repository?: string } } }>
 }
 
-async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number, retry = true): Promise<NonNullable<NpmSearchResponse['objects']>> {
+async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number, retry = true): Promise<NpmSearchResponse> {
   let status: number | undefined
   try {
-    const response = await fetch(`https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent('@capgo/capacitor')}&size=250&from=${from}`)
+    const response = await fetch(`https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent('@capgo')}&size=${NPM_PAGE_SIZE}&from=${from}`, { signal: AbortSignal.timeout(10_000) })
     status = response.status
     if (!response.ok) {
       await response.body?.cancel()
       throw new Error(`npm search failed: HTTP ${status}`)
     }
     const json = await response.json() as NpmSearchResponse
-    if (!Array.isArray(json?.objects))
+    if (!Array.isArray(json?.objects) || !Number.isSafeInteger(json.total) || json.total < 0)
       throw new Error('Invalid npm search response')
-    return json.objects
+    return json
   }
   catch (error) {
     const willRetry = retry && (status === undefined || status === 408 || status >= 500 || status === 200)
@@ -322,14 +326,21 @@ async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number,
 /** Every public @capgo Capacitor plugin with a GitHub repo in the Cap-go org. */
 async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   const plugins = new Map<string, ChangelogPlugin>()
-  for (const from of [0, 250]) {
-    const entries = await fetchPluginPage(c, from) // NOSONAR: stop if the first page is short
-    for (const entry of entries) {
+  // Searching for @capgo/capacitor also matches thousands of unrelated Capacitor packages.
+  let total: number | undefined
+  for (let from = 0; ; from += NPM_PAGE_SIZE) {
+    const page = await fetchPluginPage(c, from) // NOSONAR: pagination depends on the first response
+    total ??= page.total
+    if (total > MAX_NPM_PAGES * NPM_PAGE_SIZE || total !== page.total || page.objects.length !== Math.min(NPM_PAGE_SIZE, total - from))
+      throw new Error('Incomplete npm search results')
+    for (const entry of page.objects) {
       const pkg = entry.package
       if (!pkg?.name?.startsWith('@capgo/'))
         continue
       const repoMatch = /github\.com[/:]Cap-go\/([\w.-]+?)(?:\.git)?(?:[/#?].*)?$/i.exec(pkg.links?.repository ?? '')
       if (!repoMatch)
+        continue
+      if (!/capacitor/i.test([pkg.name, repoMatch[1], pkg.description, ...(pkg.keywords ?? [])].join(' ')))
         continue
       plugins.set(pkg.name, {
         name: pkg.name,
@@ -339,7 +350,7 @@ async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<C
         date: pkg.date ?? '',
       })
     }
-    if (entries.length < 250)
+    if (from + page.objects.length >= total)
       break
   }
   return [...plugins.values()].toSorted((a, b) => a.name.localeCompare(b.name))
@@ -551,7 +562,7 @@ app.get('/', middlewareAuth, async (c) => {
 
 app.get('/dependency', middlewareAuth, async (c) => c.json(await getDependency(c, c.req.query('package'))))
 
-app.get('/plugins', middlewareAuth, async (c) => {
+export async function changelogPlugins(c: Context<MiddlewareKeyVariables>) {
   try {
     return c.json({ plugins: await getPluginCatalog(c) })
   }
@@ -559,7 +570,9 @@ app.get('/plugins', middlewareAuth, async (c) => {
     cloudlogErr({ requestId: c.get('requestId'), message: 'changelog plugin catalog failed', error: serializeError(error) })
     throw quickError(502, 'changelog_plugins_failed', 'Could not load the plugin list')
   }
-})
+}
+
+app.get('/plugins', middlewareAuth, changelogPlugins)
 
 // "What's new since my version": a short, Workers AI tailored summary of every release in range.
 app.post('/digest', middlewareAuth, async (c) => {

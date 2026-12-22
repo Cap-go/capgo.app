@@ -2,7 +2,7 @@ import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/util
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { changelogDigest, getPluginCatalog, getReleases } from '../supabase/functions/_backend/private/changelog.ts'
+import { changelogDigest, changelogPlugins, getReleases } from '../supabase/functions/_backend/private/changelog.ts'
 import { dependencySource, getDependency } from '../supabase/functions/_backend/utils/changelog_dependencies.ts'
 import { fetchAnonymousGithub } from '../supabase/functions/_backend/utils/changelog_github.ts'
 
@@ -35,7 +35,7 @@ app.use('*', async (c, next) => {
   await next()
 })
 app.post('/digest', async c => c.json(await changelogDigest(c, await c.req.json())))
-app.get('/plugins', async c => c.json(await getPluginCatalog(c)))
+app.get('/plugins', changelogPlugins)
 app.get('/dependency', async c => c.json(await getDependency(c, c.req.query('name'))))
 app.get('/releases', async c => c.json(await getReleases(c, { owner: 'ionic-team', repo: 'capacitor', tagPrefix: '' })))
 app.get('/console-releases', async c => c.json(await getReleases(c, { repo: 'capgo.app', tagPrefix: 'capgo-' })))
@@ -91,22 +91,53 @@ afterEach(() => {
 
 describe('plugin catalog', () => {
   const request = () => app.request('https://api.example.com/plugins', {}, { CHANNEL_SELF_STORE: kv })
-  const entry = { package: { name: '@capgo/example', links: { repository: 'https://github.com/Cap-go/example' } } }
+  const entry = { package: { name: '@capgo/example', links: { repository: 'https://github.com/Cap-go/capacitor-example' } } }
 
   it('retries only the failed npm page and shares the complete catalog across locations', async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ objects: Array.from({ length: 250 }, () => entry) }))
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: Array.from({ length: 250 }, () => entry) }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(Response.json({ objects: [{ package: { ...entry.package, name: '@capgo/second' } }] }))
-    expect(await (await request()).json()).toHaveLength(2)
+      .mockResolvedValueOnce(Response.json({ total: 251, objects: [{ package: { ...entry.package, name: '@capgo/second' } }] }))
+    expect(await (await request()).json()).toMatchObject({ plugins: [{ name: '@capgo/example' }, { name: '@capgo/second' }] })
     edge.clear()
-    expect(await (await request()).json()).toHaveLength(2)
+    expect(await (await request()).json()).toMatchObject({ plugins: [{ name: '@capgo/example' }, { name: '@capgo/second' }] })
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).searchParams.get('from'))).toEqual(['0', '250', '250'])
   })
 
+  it('filters unrelated packages while retaining plugins identified by metadata', async () => {
+    const helper = { name: '@capgo/helper', links: { repository: 'https://github.com/Cap-go/helper' } }
+    fetchMock.mockResolvedValueOnce(Response.json({
+      total: 3,
+      objects: [
+        { package: helper },
+        { package: { ...helper, name: '@capgo/feature', keywords: ['capacitor'] } },
+        { package: { ...helper, name: '@other/capacitor-feature' } },
+      ],
+    }))
+    expect(await (await request()).json()).toMatchObject({ plugins: [{ name: '@capgo/feature' }] })
+  })
+
+  it('reads past two full pages with bounded requests', async () => {
+    const full = { total: 501, objects: Array.from({ length: 250 }, () => ({})) }
+    fetchMock.mockResolvedValueOnce(Response.json(full)).mockResolvedValueOnce(Response.json(full))
+      .mockResolvedValueOnce(Response.json({ total: 501, objects: [entry] }))
+    expect(await (await request()).json()).toMatchObject({ plugins: [{ name: '@capgo/example' }] })
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).searchParams.get('from'))).toEqual(['0', '250', '500'])
+    for (const [, options] of fetchMock.mock.calls)
+      expect(options.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it.each([2, 1001])('rejects short or oversized searches without caching (total %i)', async (total) => {
+    fetchMock.mockResolvedValueOnce(Response.json({ total, objects: [entry] }))
+    expect((await request()).status).toBe(502)
+    expect(shared.size).toBe(0)
+    expect(edge.size).toBe(0)
+  })
+
   it('never caches partial results or retries a rate limit', async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ objects: Array.from({ length: 250 }, () => entry) }))
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: Array.from({ length: 250 }, () => entry) }))
       .mockResolvedValueOnce(new Response(null, { status: 429 }))
-    expect((await request()).status).toBe(500)
+    expect((await request()).status).toBe(502)
+    expect(lastError).toMatchObject({ cause: { error: 'changelog_plugins_failed' } })
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(shared.size).toBe(0)
     expect(edge.size).toBe(0)
@@ -115,14 +146,15 @@ describe('plugin catalog', () => {
   it('does not extend repository eligibility on a late KV hit or failed refresh', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const start = Date.now()
-    fetchMock.mockResolvedValueOnce(Response.json({ objects: [entry] }))
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
     expect((await request()).status).toBe(200)
     edge.clear()
     vi.setSystemTime(start + 5 * 3600000)
     expect((await request()).status).toBe(200)
     vi.setSystemTime(start + 7 * 3600000)
     fetchMock.mockRejectedValue(new TypeError('network failure'))
-    expect((await request()).status).toBe(500)
+    expect((await request()).status).toBe(502)
+    expect(lastError).toMatchObject({ cause: { error: 'changelog_plugins_failed' } })
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 })
