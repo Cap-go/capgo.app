@@ -370,7 +370,7 @@
     "@electric-sql/pglite": "0.5.17",
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
     "@intlify/unplugin-vue-i18n": "^11.2.9",
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@smithy/fetch-http-handler": "5.8.1",
     "@standard-schema/spec": "^1.1.0",
     "@stylistic/eslint-plugin": "5.10.0",
