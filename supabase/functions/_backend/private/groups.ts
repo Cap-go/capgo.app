@@ -5,7 +5,7 @@ import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
+import { normalizePgUuid, orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
@@ -43,16 +43,14 @@ app.use('*', useCors)
 app.use('*', middlewareAuth())
 type PgSession = ReturnType<typeof getPgExecutor>
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 // Paywall (no-op without Stripe): the org of `:org_id`, or of the group in `:group_id`.
 const groupsBillingGate = orgBillingGate({
   resolve: async (c) => {
     const orgId = c.req.param('org_id')
     if (orgId)
       return { orgId }
-    const groupId = c.req.param('group_id')
-    if (!groupId || !UUID_PATTERN.test(groupId))
+    const groupId = normalizePgUuid(c.req.param('group_id'))
+    if (!groupId)
       return null
     return withServicePg(c, async (pgClient) => {
       const [group] = await groupById(groupId).run(getPgExecutor(pgClient))

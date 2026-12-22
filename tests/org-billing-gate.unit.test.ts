@@ -506,6 +506,36 @@ describe('route gating', () => {
     expect((await call(appRouter, 'POST', '/?app_id=does.not.exist', { owner_org: ORG_ID, app_id: 'com.example.brand-new', name: 'New App' })).status).toBe(402)
   })
 
+  it('normalizes noncanonical PostgreSQL UUID spellings on POST /app and helper parsers', async () => {
+    expect(gate.normalizePgUuid(ORG_ID)).toBe(ORG_ID)
+    expect(gate.normalizePgUuid(ORG_ID.replaceAll('-', '').toUpperCase())).toBe(ORG_ID)
+    expect(gate.normalizePgUuid(`{${ORG_ID}}`)).toBe(ORG_ID)
+    expect(gate.normalizePgUuid('0000-0000-0000-4000-8000-0000-0000-0001')).toBe(ORG_ID)
+    expect(gate.normalizePgUuid(`  ${ORG_ID}  `)).toBe(ORG_ID)
+    expect(gate.normalizePgUuid('00-00-00-00-00-00-40-00-80-00-00-00-00-00-00-01')).toBeNull()
+    expect(gate.normalizePgUuid('00000000--0000-4000-8000-000000000001')).toBeNull()
+    expect(gate.normalizePgUuid(`{${ORG_ID}`)).toBeNull()
+    expect(gate.normalizePgUuid(`urn:uuid:${ORG_ID}`)).toBeNull()
+    expect(gate.normalizePgUuid('not-a-uuid')).toBeNull()
+
+    expect(gate.normalizePgPositiveBigInt('42')).toBe(42n)
+    expect(gate.normalizePgPositiveBigInt('+42')).toBe(42n)
+    expect(gate.normalizePgPositiveBigInt('000000000000000000042')).toBe(42n)
+    expect(gate.normalizePgPositiveBigInt('9223372036854775807')).toBe(9223372036854775807n)
+    expect(gate.normalizePgPositiveBigInt('0')).toBeNull()
+    expect(gate.normalizePgPositiveBigInt('-1')).toBeNull()
+    expect(gate.normalizePgPositiveBigInt('9223372036854775808')).toBeNull()
+    expect(gate.normalizePgPositiveBigInt('1e5')).toBeNull()
+
+    for (const ownerOrg of [
+      ORG_ID.replaceAll('-', ''),
+      `{${ORG_ID}}`,
+      '0000-0000-0000-4000-8000-0000-0000-0001',
+    ]) {
+      expect((await call(appRouter, 'POST', '/', { owner_org: ownerOrg, app_id: 'com.example.brand-new', name: 'New App' })).status).toBe(402)
+    }
+  })
+
   it('blocks multi-target smuggling when query passes a bogus app_id and body holds an unpaid app_id', async () => {
     const appTargets = await gate.billingTargetsFromRequest({
       req: {

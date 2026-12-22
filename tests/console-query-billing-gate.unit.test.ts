@@ -478,6 +478,22 @@ describe('consoleQueryBillingDenial', () => {
     expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', 42]]), caller))?.status).toBe(402)
   })
 
+  it('normalizes noncanonical PostgreSQL UUID and positive int8 spellings for mixed-org callers', async () => {
+    state.userRows = [paidRow(), unpaidRow()]
+    const UNPAID_APP_UUID = '00000000-0000-4000-8000-0000000000e1'
+    const UNPAID_RB_ID = '00000000-0000-4000-8000-0000000000e2'
+    state.pgRows.set('FROM public.apps', [{ id: UNPAID_APP_UUID, app_id: UNPAID_APP_ID, owner_org: ORG_ID }])
+    state.pgRows.set('FROM public.role_bindings', [{ id: UNPAID_RB_ID, org_id: ORG_ID }])
+    state.pgRows.set('FROM public.app_versions', [{ id: 42n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
+    state.pgRows.set('FROM public.channels', [{ id: 8n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
+
+    expect((await consoleQueryBillingDenial(context(), table('apps', [['insert', { app_id: 'com.example.new', owner_org: ORG_ID.replaceAll('-', '') }]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('apps', [['update', { name: 'Renamed' }], ['eq', 'id', `{${UNPAID_APP_UUID}}`]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['eq', 'id', UNPAID_RB_ID.replaceAll('-', '')]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', '+42']]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'id', '+8']]), caller))?.status).toBe(402)
+  })
+
   it('rethrows errors that are not a paywall denial', async () => {
     state.userRows = [unpaidRow()]
     state.throwOrg.mockRejectedValue(new Error('database unavailable'))

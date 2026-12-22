@@ -8,7 +8,7 @@ import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hon
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
-import { requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
+import { normalizePgUuid, requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import { isStripeConfigured } from '../../utils/utils.ts'
@@ -189,15 +189,19 @@ app.post('/', middlewareAuth(), async (c) => {
   // (app.manage_apikeys without org.manage_apikeys) cannot issue keys in unpaid orgs,
   // while unauthorized callers still see no billing oracle before forbidden_binding.
   if (isStripeConfigured(c)) {
-    const appUuids = [...new Set(resolvedBindings
-      .filter(binding => binding.scope_type !== 'org' && !!binding.app_id && UUID_REGEX.test(binding.app_id))
-      .map(binding => binding.app_id as string))]
+    const requestedAppPairs = resolvedBindings.flatMap((binding) => {
+      if (binding.scope_type === 'org')
+        return []
+      const appUuid = normalizePgUuid(binding.app_id)
+      const orgId = normalizePgUuid(binding.org_id)
+      return appUuid && orgId ? [{ appUuid, orgId }] : []
+    })
+    const appUuids = [...new Set(requestedAppPairs.map(pair => pair.appUuid))]
     if (appUuids.length > 0) {
       const apps = await withServicePg(c, pg => listAppsByUuids.run(pg, { appUuids }))
       const appIdByUuidAndOrg = new Map(apps.map(app => [`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id]))
-      const targetAppIds = [...new Set(resolvedBindings
-        .filter(binding => binding.scope_type !== 'org' && !!binding.app_id && UUID_REGEX.test(binding.app_id))
-        .map(binding => appIdByUuidAndOrg.get(`${(binding.app_id as string).toLowerCase()}|${binding.org_id.toLowerCase()}`))
+      const targetAppIds = [...new Set(requestedAppPairs
+        .map(pair => appIdByUuidAndOrg.get(`${pair.appUuid}|${pair.orgId}`))
         .filter((appId): appId is string => !!appId))]
       for (const appId of targetAppIds)
         await requireOrgBillingActive(c, { appId })

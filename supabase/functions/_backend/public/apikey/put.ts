@@ -12,7 +12,7 @@ import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
-import { requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
+import { normalizePgUuid, requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { where } from '../../utils/reylo_clauses.ts'
 import { roleBindingsRef } from '../../utils/shared_queries/identity.generated.ts'
@@ -38,7 +38,6 @@ type ApiKeyLookupRow = Pick<ApiKeyRow, 'id' | 'rbac_id' | 'expires_at' | 'key' |
 type ApiKeyPublicSelectRow = Pick<ApiKeyRow, 'created_at' | 'expires_at' | 'id' | 'key_hash' | 'name' | 'rbac_id' | 'updated_at' | 'user_id'>
 type ApiKeyPublicRow = Omit<ApiKeyPublicSelectRow, 'key_hash'> & { is_hashed_key: boolean }
 const APIKEY_PUBLIC_COLUMNS = 'created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id'
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 interface ApiKeyPut {
   id?: string | number
@@ -463,8 +462,14 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   // alongside org targets so active app-only admins hit 402 without leaking billing state to
   // former members.
   if (isStripeConfigured(c)) {
-    const requestedAppBindings = hasBindingUpdates
-      ? bindings.filter(binding => binding.scope_type !== 'org' && !!binding.app_id && UUID_REGEX.test(binding.app_id))
+    const requestedAppPairs = hasBindingUpdates
+      ? bindings.flatMap((binding) => {
+          if (binding.scope_type === 'org')
+            return []
+          const appUuid = normalizePgUuid(binding.app_id)
+          const orgId = normalizePgUuid(binding.org_id)
+          return appUuid && orgId ? [{ appUuid, orgId }] : []
+        })
       : []
     const targetAppIds = await withServicePg(c, async (pg) => {
       const bindingsRows = await roleBindingsRef.extend(
@@ -472,26 +477,28 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
         where`${roleBindingsRef.$principal_id} = ${existingApikey.rbac_id}`,
       ).run(pg)
       const nowMs = Date.now()
-      const liveAppBindings = bindingsRows.filter(row =>
-        (!row.expires_at || new Date(row.expires_at).getTime() > nowMs)
-        && !!row.app_id
-        && !!row.org_id)
-      const appPairs: Array<{ appUuid: string, orgId: string }> = [
-        ...liveAppBindings.map(row => ({ appUuid: row.app_id as string, orgId: row.org_id as string })),
-        ...requestedAppBindings.map(binding => ({ appUuid: binding.app_id as string, orgId: binding.org_id })),
-      ]
+      const existingAppPairs = bindingsRows.flatMap((row) => {
+        if (row.expires_at && new Date(row.expires_at).getTime() <= nowMs)
+          return []
+        const appUuid = normalizePgUuid(row.app_id)
+        const orgId = normalizePgUuid(row.org_id)
+        return appUuid && orgId ? [{ appUuid, orgId }] : []
+      })
+      const appPairs = [...existingAppPairs, ...requestedAppPairs]
       const appUuids = [...new Set(appPairs.map(pair => pair.appUuid))]
       if (appUuids.length === 0)
         return []
       const apps = await listAppsByUuids.run(pg, { appUuids })
       const appIdByUuidAndOrg = new Map(apps.map(app => [`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id]))
       return [...new Set(appPairs
-        .map(pair => appIdByUuidAndOrg.get(`${pair.appUuid.toLowerCase()}|${pair.orgId.toLowerCase()}`))
+        .map(pair => appIdByUuidAndOrg.get(`${pair.appUuid}|${pair.orgId}`))
         .filter((appId): appId is string => !!appId))]
     })
     for (const appId of targetAppIds)
       await requireOrgBillingActive(c, { appId })
-    const targetOrgIds = [...new Set(hasBindingUpdates ? [...currentBindingOrgIds, ...bindings.map(binding => binding.org_id)] : currentBindingOrgIds)]
+    const targetOrgIds = [...new Set((hasBindingUpdates
+      ? [...currentBindingOrgIds, ...bindings.map(binding => binding.org_id)]
+      : currentBindingOrgIds).map(id => normalizePgUuid(id) ?? id.trim()).filter(Boolean))]
     await requireOrgsBillingActive(c, targetOrgIds, auth.userId)
   }
   if (regenerate) {

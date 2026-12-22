@@ -125,7 +125,8 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal =>
   isStripeConfigured: stripeConfiguredMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', () => ({
+vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
   requireOrgBillingActive: requireOrgBillingActiveMock,
   requireOrgsBillingActive: requireOrgsBillingActiveMock,
   withServicePg: async (_c: unknown, run: (pg: unknown) => Promise<unknown>) => run(getPgClientMock()),
@@ -617,7 +618,7 @@ describe('api key update authorization recheck', () => {
         bindings: [
           { role_name: 'org_admin', scope_type: 'org', org_id: ORG_ID },
           { role_name: 'org_admin', scope_type: 'org', org_id: ADDED_ORG_ID },
-          { role_name: 'app_admin', scope_type: 'app', org_id: ADDED_ORG_ID, app_id: ADDED_APP_UUID },
+          { role_name: 'app_admin', scope_type: 'app', org_id: ADDED_ORG_ID.replaceAll('-', ''), app_id: ADDED_APP_UUID.replaceAll('-', '') },
         ],
       }),
     }))

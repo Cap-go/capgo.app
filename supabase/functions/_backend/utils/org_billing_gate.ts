@@ -208,8 +208,44 @@ async function readTargetRow(c: Context, target: OrgBillingTarget): Promise<OrgB
   })
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const PG_UUID_BODY = /^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i
+const PG_POSITIVE_INT = /^\+?0*([1-9]\d{0,18})$/
+const MAX_PG_BIGINT = 9223372036854775807n
 const ORG_BILLING_BATCH_SIZE = 500
+
+/**
+ * Parses any PostgreSQL-accepted UUID spelling (canonical, hyphenless, `{braced}`, or
+ * hyphens at 4-hex-char boundaries, case-insensitive, trimmed) into canonical lowercase
+ * `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`. Returns `null` for values PostgreSQL rejects.
+ */
+export function normalizePgUuid(value: unknown): string | null {
+  if (typeof value !== 'string')
+    return null
+  const trimmed = value.trim()
+  const unwrapped = trimmed.startsWith('{') && trimmed.endsWith('}')
+    ? trimmed.slice(1, -1)
+    : trimmed
+  if (!PG_UUID_BODY.test(unwrapped))
+    return null
+  const hex = unwrapped.replaceAll('-', '').toLowerCase()
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** Parses any PostgreSQL-accepted positive int8 spelling (trimmed, optional leading `+` or leading zeros, up to int64 max). */
+export function normalizePgPositiveBigInt(value: unknown): bigint | null {
+  const raw = typeof value === 'bigint'
+    ? value.toString()
+    : typeof value === 'number'
+      ? (Number.isSafeInteger(value) ? String(value) : '')
+      : typeof value === 'string'
+        ? value.trim()
+        : ''
+  const match = PG_POSITIVE_INT.exec(raw)
+  if (!match)
+    return null
+  const parsed = BigInt(match[1])
+  return parsed > 0n && parsed <= MAX_PG_BIGINT ? parsed : null
+}
 
 const CHANNEL_ACCESS_PERMISSIONS: readonly Permission[] = [
   'channel.read',
@@ -255,10 +291,13 @@ const ORG_ACCESS_PERMISSIONS: readonly Permission[] = [
 
 const CHANNEL_CHECK_BATCH_SIZE = 20
 
-function validTarget(target: OrgBillingTarget): boolean {
-  if ('orgId' in target)
-    return typeof target.orgId === 'string' && UUID.test(target.orgId)
-  return typeof target.appId === 'string' && target.appId.trim().length > 0
+function normalizeTarget(target: OrgBillingTarget): OrgBillingTarget | null {
+  if ('orgId' in target) {
+    const orgId = normalizePgUuid(target.orgId)
+    return orgId ? { orgId } : null
+  }
+  const appId = typeof target.appId === 'string' ? target.appId.trim() : ''
+  return appId ? { appId } : null
 }
 
 /**
@@ -281,15 +320,16 @@ async function callerCanReadTarget(c: Context, target: OrgBillingTarget, row: Or
     return false
 
   const principalType = auth.authType === 'apikey' ? 'apikey' : auth.authType === 'jwt' ? 'user' : null
-  const principalId = auth.authType === 'apikey' ? auth.apikey?.rbac_id : auth.authType === 'jwt' ? auth.userId : null
-  if (!principalType || typeof principalId !== 'string' || !UUID.test(principalId))
+  const rawPrincipalId = auth.authType === 'apikey' ? auth.apikey?.rbac_id : auth.authType === 'jwt' ? auth.userId : null
+  const normalizedPrincipalId = normalizePgUuid(rawPrincipalId)
+  if (!principalType || !normalizedPrincipalId)
     return false
 
   const nowMs = Date.now()
   const rows = await withServicePg(c, pg => listCallerAppChannelIds.run(pg, {
     appId: target.appId,
     principalType,
-    principalId,
+    principalId: normalizedPrincipalId,
   }))
   const channelIds = [...new Set(
     rows
@@ -315,14 +355,15 @@ async function callerCanReadTarget(c: Context, target: OrgBillingTarget, row: Or
  * configured, the target does not exist (the route answers 404) or the caller cannot read it.
  */
 export async function requireOrgBillingActive(c: Context, target: OrgBillingTarget, options: OrgBillingGateOptions = {}): Promise<void> {
-  if (!isStripeConfigured(c) || !validTarget(target))
+  const normalized = normalizeTarget(target)
+  if (!isStripeConfigured(c) || !normalized)
     return
-  const row = await readTargetRow(c, target)
+  const row = await readTargetRow(c, normalized)
   if (!row)
     return
   if (evaluateOrgBillingAccess(row, { mode: options.mode }).allowed)
     return
-  if (!options.callerAuthorized && !(await callerCanReadTarget(c, target, row)))
+  if (!options.callerAuthorized && !(await callerCanReadTarget(c, normalized, row)))
     return
   await throwOrgBillingRequired(c, row, options)
 }
@@ -334,7 +375,7 @@ export async function requireOrgBillingActive(c: Context, target: OrgBillingTarg
 export async function requireOrgsBillingActive(c: Context, orgIds: readonly string[], userId: string | null | undefined, options: OrgBillingGateOptions = {}): Promise<void> {
   if (!isStripeConfigured(c))
     return
-  const unique = [...new Set(orgIds.filter(Boolean))]
+  const unique = [...new Set(orgIds.map(id => normalizePgUuid(id) ?? id.trim()).filter(Boolean))]
   if (unique.length === 0) {
     if (userId)
       await requireUserHasActiveBillingOrg(c, userId, options)
@@ -344,7 +385,7 @@ export async function requireOrgsBillingActive(c: Context, orgIds: readonly stri
     await requireOrgBillingActive(c, { orgId }, options)
 }
 
-/** Billing rows of every org the user belongs to (direct membership or a live user role binding). */
+/** Billing rows of every org the user belongs to (live direct or group role bindings). */
 export async function listUserOrgBillingRows(c: Context, userId: string, now = new Date()): Promise<OrgBillingRow[]> {
   const rows = await withServicePg(c, pg => listUserOrgBillingGate.run(pg, { userId }))
   const byOrg = new Map<string, OrgBillingRow>()
@@ -378,7 +419,7 @@ export async function requireUserHasActiveBillingOrg(c: Context, userId: string,
 export async function partitionOrgIdsByBilling(c: Context, orgIds: readonly string[], options: { mode?: OrgBillingMode } = {}): Promise<{ active: string[], denied: OrgBillingRow[] }> {
   if (!isStripeConfigured(c) || orgIds.length === 0)
     return { active: [...orgIds], denied: [] }
-  const valid = [...new Set(orgIds.filter(orgId => UUID.test(orgId)))]
+  const valid = [...new Set(orgIds.map(normalizePgUuid).filter((id): id is string => id !== null))]
   const rows = valid.length
     ? await withServicePg(c, async (pg) => {
         const found: OrgBillingRow[] = []
@@ -392,7 +433,8 @@ export async function partitionOrgIdsByBilling(c: Context, orgIds: readonly stri
   const active: string[] = []
   const denied: OrgBillingRow[] = []
   for (const orgId of orgIds) {
-    const row = byOrg.get(orgId.toLowerCase())
+    const normalized = normalizePgUuid(orgId)
+    const row = normalized ? byOrg.get(normalized) : undefined
     if (!row)
       continue
     if (evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed)
@@ -405,22 +447,15 @@ export async function partitionOrgIdsByBilling(c: Context, orgIds: readonly stri
 
 /** The app of a bundle id, for routes that only carry `app_version_id`. */
 export async function billingTargetFromVersionId(c: Context, versionId: unknown): Promise<OrgBillingTarget | null> {
-  const trimmed = typeof versionId === 'string' ? versionId.trim() : typeof versionId === 'number' ? String(versionId) : ''
-  if (!trimmed)
+  let parsed = normalizePgPositiveBigInt(versionId)
+  if (!parsed && typeof versionId === 'string' && versionId.trim()) {
+    const asNumber = Number(versionId.trim())
+    if (Number.isSafeInteger(asNumber) && asNumber > 0)
+      parsed = BigInt(asNumber)
+  }
+  if (!parsed)
     return null
-  let id: string
-  if (/^\d{1,18}$/.test(trimmed)) {
-    if (/^0+$/.test(trimmed))
-      return null
-    id = trimmed
-  }
-  else {
-    const parsed = Number(trimmed)
-    if (!Number.isSafeInteger(parsed) || parsed <= 0)
-      return null
-    id = String(parsed)
-  }
-  const row = await withServicePg(c, pg => getAppVersionAppId.run(pg, { versionId: id }))
+  const row = await withServicePg(c, pg => getAppVersionAppId.run(pg, { versionId: parsed.toString() }))
   return row?.app_id ? { appId: row.app_id } : null
 }
 
@@ -477,11 +512,12 @@ function dedupeBillingTargets(targets: OrgBillingTarget[]): OrgBillingTarget[] {
   const seen = new Set<string>()
   const unique: OrgBillingTarget[] = []
   for (const target of targets) {
-    const key = 'orgId' in target ? `org:${target.orgId.toLowerCase()}` : `app:${target.appId}`
+    const normalizedOrg = 'orgId' in target ? normalizePgUuid(target.orgId) : null
+    const key = 'orgId' in target ? `org:${normalizedOrg ?? target.orgId.toLowerCase()}` : `app:${target.appId}`
     if (seen.has(key))
       continue
     seen.add(key)
-    unique.push(target)
+    unique.push('orgId' in target && normalizedOrg ? { orgId: normalizedOrg } : target)
   }
   return unique
 }

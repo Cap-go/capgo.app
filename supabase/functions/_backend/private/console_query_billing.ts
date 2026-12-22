@@ -7,6 +7,8 @@ import {
   evaluateOrgBillingAccess,
   isOrgBillingRequiredError,
   listUserOrgBillingRows,
+  normalizePgPositiveBigInt,
+  normalizePgUuid,
   orgBillingErrorDetails,
   throwOrgBillingRequired,
   withServicePg,
@@ -75,8 +77,6 @@ const OPEN_TABLE_SCOPES: Record<string, { app?: string, org?: string, idColumns?
 
 const WRITE_METHODS = new Set(['insert', 'update', 'upsert'])
 const MUTATION_METHODS = new Set(['insert', 'update', 'upsert', 'delete'])
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const BIGINT_RE = /^\d{1,18}$/
 
 /** Operational RPCs and the named arguments carrying their scope. */
 const GATED_RPCS: Record<string, { app?: string[], org?: string[], compatibilityEventIds?: string[] }> = {
@@ -429,16 +429,6 @@ function whereColumnValues(request: ConsoleQueryRequest, column: string): string
   return found
 }
 
-function isValidVersionIdValue(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!trimmed)
-    return false
-  if (/^\d{1,18}$/.test(trimmed))
-    return !/^0+$/.test(trimmed)
-  const parsed = Number(trimmed)
-  return Number.isSafeInteger(parsed) && parsed > 0
-}
-
 /** Values written to `column` in `insert`, `upsert`, or `update` payloads. */
 function writeColumnValues(request: ConsoleQueryRequest, column: string): string[] {
   const found: string[] = []
@@ -495,8 +485,8 @@ function isFullyScopedInsertOrUpsert(
       if (!isRecord(row))
         return false
       const hasApp = allowedApp ? scalarValues(row[allowedApp]).length > 0 : false
-      const hasOrg = allowedOrg ? scalarValues(row[allowedOrg]).some(v => UUID_RE.test(v)) : false
-      const hasVersion = allowedVersion ? scalarValues(row[allowedVersion]).some(isValidVersionIdValue) : false
+      const hasOrg = allowedOrg ? scalarValues(row[allowedOrg]).some(v => normalizePgUuid(v) !== null) : false
+      const hasVersion = allowedVersion ? scalarValues(row[allowedVersion]).some(v => normalizePgPositiveBigInt(v) !== null) : false
       if (!hasApp && !hasOrg && !hasVersion)
         return false
       rowCount++
@@ -531,7 +521,7 @@ function isFullyScopedInsertOrUpsertByParentId(
     for (const row of rows) {
       if (!isRecord(row))
         return false
-      const hasValidParent = allowedColumns.some(col => scalarValues(row[col]).some(v => UUID_RE.test(v) || BIGINT_RE.test(v)))
+      const hasValidParent = allowedColumns.some(col => scalarValues(row[col]).some(v => normalizePgUuid(v) !== null || normalizePgPositiveBigInt(v) !== null))
       if (!hasValidParent)
         return false
       rowCount++
@@ -551,11 +541,12 @@ function dedupeTargetsWithOverflow(targets: OrgBillingTarget[]): { targets: OrgB
   const seen = new Set<string>()
   const unique: OrgBillingTarget[] = []
   for (const target of targets) {
-    const key = 'orgId' in target ? `org:${target.orgId.toLowerCase()}` : `app:${target.appId}`
+    const normalizedOrg = 'orgId' in target ? normalizePgUuid(target.orgId) : null
+    const key = 'orgId' in target ? `org:${normalizedOrg ?? target.orgId.toLowerCase()}` : `app:${target.appId}`
     if (seen.has(key))
       continue
     seen.add(key)
-    unique.push(target)
+    unique.push('orgId' in target && normalizedOrg ? { orgId: normalizedOrg } : target)
   }
   return {
     targets: unique.slice(0, MAX_TARGETS),
@@ -582,8 +573,8 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     if (compatibilityEventIds.length > 0)
       plan.compatibilityEventIds = compatibilityEventIds
     if (
-      (deduped.targets.length > 0 && rawOrgValues.every(v => UUID_RE.test(v)))
-      || (compatibilityEventIds.length > 0 && rawEventIds.every(v => BIGINT_RE.test(v)))
+      (deduped.targets.length > 0 && rawOrgValues.every(v => normalizePgUuid(v) !== null))
+      || (compatibilityEventIds.length > 0 && rawEventIds.every(v => normalizePgPositiveBigInt(v) !== null))
     ) {
       plan.hasPositiveScopeConstraint = true
     }
@@ -669,8 +660,8 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
         idFilters.push({ column: 'record_id', values: recordIds })
     }
   }
-  const allWhereOrgTargetsValid = whereOrgValues.every(v => UUID_RE.test(v))
-  const allWhereVersionIdsValid = whereVersionIds.every(isValidVersionIdValue)
+  const allWhereOrgTargetsValid = whereOrgValues.every(v => normalizePgUuid(v) !== null)
+  const allWhereVersionIdsValid = whereVersionIds.every(v => normalizePgPositiveBigInt(v) !== null)
   const hasPositiveScopeConstraint = (hasInsertOrUpsert
     ? isFullyScopedInsertOrUpsert(request, scope)
     : (whereTargets.length > 0 || whereVersionIds.length > 0) && allWhereOrgTargetsValid && allWhereVersionIdsValid)
@@ -698,24 +689,12 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
 
 type ServicePgClient = Parameters<Parameters<typeof withServicePg>[1]>[0]
 
-function parseVersionIdBigInt(raw: string): bigint | null {
-  const trimmed = raw.trim()
-  if (!trimmed)
-    return null
-  if (/^\d{1,18}$/.test(trimmed)) {
-    const value = BigInt(trimmed)
-    return value > 0n ? value : null
-  }
-  const parsed = Number(trimmed)
-  return Number.isSafeInteger(parsed) && parsed > 0 ? BigInt(parsed) : null
-}
-
 async function resolveRecordIdOrgsWithPg(pg: ServicePgClient, tableName: string, idFilters: RecordIdFilter[]): Promise<{ orgIds: string[], allMatched: boolean }> {
   const resolved = new Set<string>()
   let allMatched = idFilters.length > 0
   for (const { column, values } of idFilters) {
-    const bigints = values.filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
-    const uuids = values.filter(v => UUID_RE.test(v))
+    const bigints = values.map(normalizePgPositiveBigInt).filter((v): v is bigint => v !== null)
+    const uuids = values.map(normalizePgUuid).filter((v): v is string => v !== null)
 
     if (((tableName === 'channels' && column === 'id') || (tableName === 'audit_logs' && column === 'record_id')) && bigints.length === values.length && bigints.length > 0) {
       const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
@@ -875,18 +854,16 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     const appIdsToResolve: string[] = []
     for (const target of plan.targets) {
       if ('orgId' in target) {
-        if (UUID_RE.test(target.orgId))
-          directOrgIds.push(target.orgId.toLowerCase())
+        const normalized = normalizePgUuid(target.orgId)
+        if (normalized)
+          directOrgIds.push(normalized)
       }
       else {
         appIdsToResolve.push(target.appId)
       }
     }
-    const versionBigInts = plan.versionIds.flatMap((raw) => {
-      const parsed = parseVersionIdBigInt(raw)
-      return parsed !== null ? [parsed] : []
-    })
-    const eventBigInts = (plan.compatibilityEventIds ?? []).filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
+    const versionBigInts = plan.versionIds.map(normalizePgPositiveBigInt).filter((v): v is bigint => v !== null)
+    const eventBigInts = (plan.compatibilityEventIds ?? []).map(normalizePgPositiveBigInt).filter((v): v is bigint => v !== null)
     const hasWriteIdFilters = Boolean(plan.writeIdFilters && plan.writeIdFilters.length > 0 && request.kind === 'table')
 
     const resolvedFromDb: string[] = []
