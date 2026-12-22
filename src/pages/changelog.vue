@@ -85,7 +85,7 @@ const loading = ref(false)
 const loadFailed = ref(false)
 const plugins = ref<ChangelogPlugin[]>([])
 const pluginsLoading = ref(false)
-const needsCatalog = computed(() => product.value === 'plugin' && !pluginRepo.value && !plugins.value.length)
+const needsCatalog = computed(() => product.value === 'plugin' && !plugins.value.length)
 const pluginSearch = ref('')
 
 function setQuery(patch: Record<string, string | null>) {
@@ -160,6 +160,13 @@ async function loadPlugins() {
 }
 
 watch([product, pluginRepo], loadPlugins, { immediate: true })
+
+function retryPluginLoad() {
+  if (needsCatalog.value)
+    void loadPlugins()
+  if (loadFailed.value)
+    void load()
+}
 
 watch(since, (value) => {
   sinceInput.value = value ?? ''
@@ -288,10 +295,7 @@ function clearFilters() {
             <p class="px-1 text-xs text-slate-500 dark:text-slate-400">
               {{ t('changelog-plugin-count', { count: plugins.length }, plugins.length) }}
             </p>
-            <div v-if="pluginsLoading" class="flex justify-center py-6">
-              <Spinner size="w-6 h-6" />
-            </div>
-            <ul v-else ref="pluginList" class="flex max-h-72 flex-col gap-0.5 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 lg:max-h-none lg:flex-1 dark:border-white/10 dark:bg-slate-800/60">
+            <ul ref="pluginList" class="flex max-h-72 flex-col gap-0.5 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 lg:max-h-none lg:flex-1 dark:border-white/10 dark:bg-slate-800/60">
               <li v-for="plugin in filteredPlugins" :key="plugin.name">
                 <button
                   type="button"
@@ -356,8 +360,17 @@ function clearFilters() {
               {{ t('changelog-up-to-date', { version: since }) }}
             </div>
 
+            <div v-if="needsCatalog && !loading && !pluginsLoading" class="flex flex-col items-center gap-3 text-center text-sm text-slate-500 dark:text-slate-400" :class="{ 'py-12': !data }" data-test="changelog-catalog-error">
+              <p role="alert">
+                {{ data ? t('error-loading-data') : t('changelog-load-failed') }}
+              </p>
+              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="retryPluginLoad">
+                {{ t('retry') }}
+              </button>
+            </div>
+
             <!-- Toolbar: one search box for every release, type chips, and the "since my version" scope. -->
-            <div v-if="!needsCatalog" class="sticky top-0 z-10 -mx-1 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur dark:border-white/10 dark:bg-slate-800/95">
+            <div v-if="!needsCatalog || data" class="sticky top-0 z-10 -mx-1 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur dark:border-white/10 dark:bg-slate-800/95">
               <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <label class="relative block flex-1">
                   <span class="sr-only">{{ t('changelog-search') }}</span>
@@ -425,25 +438,20 @@ function clearFilters() {
               {{ t('changelog-history-truncated') }}
               <a v-if="data.repo" :href="`${githubRepoUrl(data.repo)}/releases`" target="_blank" rel="noopener noreferrer" class="font-medium text-azure-600 hover:underline dark:text-azure-300">GitHub</a>
             </p>
-            <div v-if="loading || (needsCatalog && pluginsLoading)" class="flex justify-center py-16">
+            <div v-if="loading || (needsCatalog && pluginsLoading && !data)" class="flex justify-center py-16">
               <Spinner size="w-10 h-10" />
             </div>
-            <div v-else-if="needsCatalog" class="flex flex-col items-center gap-3 py-12 text-center text-sm text-slate-500 dark:text-slate-400" data-test="changelog-catalog-error">
-              <p role="alert">
-                {{ t('changelog-load-failed') }}
-              </p>
-              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="loadPlugins">
+            <div v-else-if="loadFailed && !needsCatalog" class="flex flex-col items-center gap-2 py-12 text-center text-sm text-slate-500">
+              <p>{{ t('changelog-load-failed') }}</p>
+              <button v-if="product === 'plugin'" type="button" class="d-btn d-btn-sm d-btn-primary" @click="retryPluginLoad">
                 {{ t('retry') }}
               </button>
-            </div>
-            <div v-else-if="loadFailed" class="flex flex-col items-center gap-2 py-12 text-center text-sm text-slate-500">
-              <p>{{ t('changelog-load-failed') }}</p>
               <a v-if="product === 'dependency' && pluginRepo" :href="`https://www.npmjs.com/package/${encodeURIComponent(pluginRepo)}`" target="_blank" rel="noopener noreferrer" class="text-azure-600 hover:underline dark:text-azure-300">{{ t('view-on-npm') }}</a>
             </div>
-            <p v-else-if="!visibleReleases.length" class="py-12 text-center text-sm text-slate-500" data-test="changelog-empty">
+            <p v-else-if="data && !visibleReleases.length" class="py-12 text-center text-sm text-slate-500" data-test="changelog-empty">
               {{ hasFilters ? t('changelog-no-match') : t('changelog-empty') }}
             </p>
-            <div v-else class="rounded-xl border border-slate-200 bg-white px-5 dark:border-white/10 dark:bg-slate-800/60">
+            <div v-else-if="data" class="rounded-xl border border-slate-200 bg-white px-5 dark:border-white/10 dark:bg-slate-800/60">
               <ChangelogReleaseList
                 :releases="visibleReleases"
                 :repo="data?.repo ?? ''"
