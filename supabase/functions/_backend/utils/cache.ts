@@ -29,6 +29,13 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   }
 }
 
+export async function withCacheDeadline<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  const result = await withTimeout(promise, timeoutMs)
+  if (result === TIMEOUT)
+    throw new Error('Cache operation timed out')
+  return result
+}
+
 async function resolveGlobalCache(): Promise<Cache | null> {
   if (typeof caches === 'undefined')
     return null

@@ -1,8 +1,9 @@
 import { FunctionsFetchError, FunctionsHttpError } from '../src/services/consoleClient'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   defaultRetriesForMethod,
   getCapgoApiErrorCode,
+  invokeCapgoApi,
   isRetryableInvokeError,
   isRetryableStatus,
   retryBackoffMs,
@@ -79,5 +80,41 @@ describe('retry policy', () => {
     const delay = retryBackoffMs(attempt)
     expect(delay).toBeGreaterThanOrEqual(exponential / 2)
     expect(delay).toBeLessThanOrEqual(exponential)
+  })
+})
+
+describe('named retry exclusion', () => {
+  const request = () => invokeCapgoApi('private/changelog/plugins', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer test' },
+    skipRetryOnError: 'changelog_plugins_failed',
+  })
+
+  it('returns an exhausted catalog response without replaying it or consuming its body', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ error: 'changelog_plugins_failed' }, { status: 502 }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const { error } = await request()
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(error).toBeInstanceOf(FunctionsHttpError)
+      expect(await (error as FunctionsHttpError).context.json()).toEqual({ error: 'changelog_plugins_failed' })
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('still retries network errors and unrelated gateway failures', async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ plugins: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      expect(await request()).toEqual({ data: { plugins: [] }, error: null })
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
