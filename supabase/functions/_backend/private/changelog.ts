@@ -373,6 +373,8 @@ async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>, deadline: 
     if (from + page.objects.length >= total)
       break
   }
+  if (!plugins.length)
+    throw new InconsistentNpmPage(`No plugins found in npm search: total=${total}`)
   return plugins.toSorted((a, b) => a.name.localeCompare(b.name))
 }
 
@@ -398,7 +400,6 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
     persistent: true,
     ttl: PLUGINS_TTL_SECONDS,
     strictExpiry: true,
-    shouldCache: plugins => plugins.length > 0,
     load: () => loadPluginCatalog(c),
   })
 }

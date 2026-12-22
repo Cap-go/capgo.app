@@ -133,6 +133,16 @@ describe('plugin catalog', () => {
     expect(shared.size).toBe(0)
   })
 
+  it.each([0, 1])('treats a search with no matching plugins as an outage (total %i)', async (total) => {
+    fetchMock.mockImplementation(async () => Response.json({ total, objects: page(0).slice(0, total) }))
+    expect((await request()).status).toBe(502)
+    expect((await digest({ product: 'plugin', repo: 'capacitor-example' })).status).toBe(502)
+    expect(lastError).toMatchObject({ cause: { error: 'changelog_plugins_failed' } })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(shared.size).toBe(0)
+    expect(edge.size).toBe(0)
+  })
+
   it('distinguishes a catalog outage from an unknown plugin without calling GitHub', async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 429 }))
       .mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
