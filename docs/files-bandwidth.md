@@ -127,8 +127,9 @@ all Workers immediately (safe even if the `usecapgo.com` zone or token access
 is deleted). Bump `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` before merging if
 deploying after `2027-01-05`, and keep it until at least 90 days after the
 actual deploy date (e.g. `2027-04-05`) before removing it. Running a backfill
-again is safe either way. At 10 messages a minute, 90 days of a few thousand apps take
-several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
+again is safe either way. At 10 messages a minute, 90 days of a few thousand
+apps take several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows
+progress.
 
 ## Accuracy
 
