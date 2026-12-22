@@ -1736,6 +1736,7 @@
   "choose-a-plan": "Used in Capgo web console areas: components, components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "choose-plan-name": "Used in Capgo web console areas: pages/settings/organization. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "choose-which-channel-to-link-this-bundle-to": "Used in Capgo web console areas: pages/app. Role: UI sentence. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
+  "chunk-load-failed-clear-cache": "Used in Capgo web console areas: app. Role: toast or status message. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "cicd-guide-ai-copied": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "cicd-guide-ai-copy": "Used in Capgo web console areas: components/dashboard. Role: UI label. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
   "cicd-guide-ai-description": "Used in Capgo web console areas: components/dashboard. Role: helper or description text. Translate for UI; keep Capgo product names, code, and placeholders unchanged.",
