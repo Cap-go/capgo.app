@@ -196,25 +196,35 @@ public class MainActivity extends BridgeActivity {
             return url;
         }
 
+        int hashStart = url.indexOf('#');
         int queryStart = url.indexOf('?');
         if (queryStart < 0) {
             return url;
         }
 
-        int hashStart = url.indexOf('#', queryStart + 1);
+        if (hashStart >= 0 && hashStart < queryStart) {
+            return url;
+        }
+
         String base = url.substring(0, queryStart);
         String query = url.substring(queryStart + 1, hashStart < 0 ? url.length() : hashStart);
         String hash = hashStart < 0 ? "" : url.substring(hashStart);
 
         StringBuilder rebuiltQuery = new StringBuilder();
-        for (String part : query.split("&")) {
+        boolean removedConfirmationParam = false;
+        for (String part : query.split("&", -1)) {
             if (part.isEmpty()) {
+                if (rebuiltQuery.length() > 0) {
+                    rebuiltQuery.append('&');
+                }
+                rebuiltQuery.append(part);
                 continue;
             }
 
             int equalsIndex = part.indexOf('=');
             String rawName = equalsIndex < 0 ? part : part.substring(0, equalsIndex);
             if (NATIVE_CONFIRMED_PREVIEW_PARAM.equals(decodePreviewPathSegment(rawName))) {
+                removedConfirmationParam = true;
                 continue;
             }
 
@@ -222,6 +232,10 @@ public class MainActivity extends BridgeActivity {
                 rebuiltQuery.append('&');
             }
             rebuiltQuery.append(part);
+        }
+
+        if (!removedConfirmationParam) {
+            return url;
         }
 
         if (rebuiltQuery.length() == 0) {

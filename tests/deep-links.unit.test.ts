@@ -93,6 +93,7 @@ describe('installDeepLinkHandler launch URL', () => {
     await installDeepLinkHandler(router)
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
+    expect(peekNativePreviewConfirmed(encodedParamLink)).toBe(false)
     expect(peekNativePreviewConfirmed('capgo://preview/bundle?appId=com.example.app&versionId=1')).toBe(false)
   })
 
