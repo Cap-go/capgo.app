@@ -137,6 +137,7 @@ export interface ConsoleQueryBillingPlan {
   idFilters?: RecordIdFilter[]
   writeIdFilters?: RecordIdFilter[]
   hasPositiveScopeConstraint?: boolean
+  insertParentIdScoped?: boolean
   hasCrossTenantNestedEmbed?: boolean
   targetsOverflow?: boolean
   readOnlyGlobalCatalog?: boolean
@@ -155,17 +156,33 @@ function scalarValues(value: unknown): string[] {
 
 function splitTopLevelCommas(input: string): string[] {
   const parts: string[] = []
-  let depth = 0
   let start = 0
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i]
-    if (ch === '(')
+  let depth = 0
+  // Match console_query_sql.ts: PostgREST quotes filter values with double quotes.
+  let quoted = false
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index]
+    if (quoted) {
+      if (char === '"') {
+        if (input[index + 1] === '"') {
+          index++
+          continue
+        }
+        quoted = false
+      }
+      continue
+    }
+    if (char === '"') {
+      quoted = true
+      continue
+    }
+    if (char === '(')
       depth++
-    else if (ch === ')')
+    else if (char === ')')
       depth = Math.max(0, depth - 1)
-    else if (ch === ',' && depth === 0) {
-      parts.push(input.slice(start, i))
-      start = i + 1
+    else if (char === ',' && depth === 0) {
+      parts.push(input.slice(start, index))
+      start = index + 1
     }
   }
   parts.push(input.slice(start))
@@ -190,17 +207,14 @@ function unquotePostgrestValue(value: string): string {
 }
 
 function parsePostgrestFilterValues(operator: string, raw: unknown): string[] {
-  if (typeof raw !== 'string')
-    return scalarValues(raw)
-  const trimmed = raw.trim()
-  if (operator === 'in') {
+  if (operator === 'in' && typeof raw === 'string') {
+    const trimmed = raw.trim()
     const body = trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1) : trimmed
     if (body.trim() === '')
       return []
     return splitTopLevelCommas(body).map(unquotePostgrestValue).filter(Boolean)
   }
-  const value = unquotePostgrestValue(trimmed)
-  return value ? [value] : []
+  return scalarValues(raw)
 }
 
 function collectEmbedRelations(
@@ -323,6 +337,32 @@ function isFullyScopedInsertOrUpsert(
   return rowCount > 0
 }
 
+function isFullyScopedInsertOrUpsertByParentId(
+  request: ConsoleQueryRequest,
+  scope: { idColumns?: string[] },
+): boolean {
+  const idColumns = scope.idColumns ?? []
+  if (idColumns.length === 0)
+    return false
+  let rowCount = 0
+  for (const operation of request.operations) {
+    if (operation.method === 'update' || operation.method === 'delete')
+      return false
+    if (operation.method !== 'insert' && operation.method !== 'upsert')
+      continue
+    const rows = Array.isArray(operation.args[0]) ? operation.args[0] : [operation.args[0]]
+    for (const row of rows) {
+      if (!isRecord(row))
+        return false
+      const hasValidParent = idColumns.some(col => scalarValues(row[col]).some(v => UUID_RE.test(v) || BIGINT_RE.test(v)))
+      if (!hasValidParent)
+        return false
+      rowCount++
+    }
+  }
+  return rowCount > 0
+}
+
 function rpcArgValues(request: ConsoleQueryRequest, names: string[] | undefined): string[] {
   const args = request.args[0]
   if (!names || !isRecord(args))
@@ -432,6 +472,11 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     && allWhereOrgTargetsValid
     && allWhereVersionIdsValid
     && !hasCrossTenantNestedEmbed
+  const insertParentIdScoped = !hasPositiveScopeConstraint
+    && !hasCrossTenantNestedEmbed
+    && allWhereOrgTargetsValid
+    && allWhereVersionIdsValid
+    && isFullyScopedInsertOrUpsertByParentId(request, scope)
 
   const plan: ConsoleQueryBillingPlan = { gated: true, targets: deduped.targets, versionIds }
   if (idFilters.length > 0)
@@ -440,6 +485,8 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     plan.writeIdFilters = writeIdFilters
   if (hasPositiveScopeConstraint)
     plan.hasPositiveScopeConstraint = true
+  if (insertParentIdScoped)
+    plan.insertParentIdScoped = true
   if (hasCrossTenantNestedEmbed)
     plan.hasCrossTenantNestedEmbed = true
   if (targetsOverflow)
@@ -449,62 +496,94 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
   return plan
 }
 
-async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: RecordIdFilter[]): Promise<{ targets: OrgBillingTarget[], overflow: boolean }> {
+async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: RecordIdFilter[]): Promise<{ targets: OrgBillingTarget[], overflow: boolean, allMatched: boolean }> {
   return withServicePg(c, async (pg) => {
     const resolved: OrgBillingTarget[] = []
+    let allMatched = idFilters.length > 0
     for (const { column, values } of idFilters) {
       const bigints = values.filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
       const uuids = values.filter(v => UUID_RE.test(v))
 
-      if (tableName === 'channels' && column === 'id' && bigints.length > 0) {
+      if (tableName === 'channels' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
         const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
+        const matched = new Set(rows.map(row => String(row.id)))
+        if (bigints.some(id => !matched.has(id.toString())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ appId: row.app_id })
       }
-      else if (tableName === 'app_versions' && column === 'id' && bigints.length > 0) {
+      else if (tableName === 'app_versions' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
         const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${bigints})`).run(pg)
+        const matched = new Set(rows.map(row => String(row.id)))
+        if (bigints.some(id => !matched.has(id.toString())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ appId: row.app_id })
       }
-      else if (tableName === 'apps' && column === 'id' && uuids.length > 0) {
+      else if (tableName === 'apps' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
         const rows = await appsRef.extend(where`${appsRef.$id} = ANY(${uuids})`).run(pg)
+        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+        if (uuids.some(id => !matched.has(id.toLowerCase())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ appId: row.app_id })
       }
-      else if (tableName === 'channel_devices' && column === 'id' && bigints.length > 0) {
+      else if (tableName === 'channel_devices' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
         const rows = await channelDevicesRef.extend(where`${channelDevicesRef.$id} = ANY(${bigints})`).run(pg)
+        const matched = new Set(rows.map(row => String(row.id)))
+        if (bigints.some(id => !matched.has(id.toString())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ appId: row.app_id })
       }
-      else if ((tableName === 'channel_devices' || tableName === 'channel_permission_overrides') && column === 'channel_id' && bigints.length > 0) {
+      else if ((tableName === 'channel_devices' || tableName === 'channel_permission_overrides') && column === 'channel_id' && bigints.length === values.length && bigints.length > 0) {
         const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
+        const matched = new Set(rows.map(row => String(row.id)))
+        if (bigints.some(id => !matched.has(id.toString())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ appId: row.app_id })
       }
-      else if (tableName === 'build_requests' && column === 'id' && uuids.length > 0) {
+      else if (tableName === 'build_requests' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
         const rows = await buildRequestsRef.extend(where`${buildRequestsRef.$id} = ANY(${uuids})`).run(pg)
+        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+        if (uuids.some(id => !matched.has(id.toLowerCase())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ appId: row.app_id })
       }
-      else if (tableName === 'groups' && column === 'id' && uuids.length > 0) {
+      else if (tableName === 'groups' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
         const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
+        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+        if (uuids.some(id => !matched.has(id.toLowerCase())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ orgId: row.org_id })
       }
-      else if (tableName === 'group_members' && column === 'group_id' && uuids.length > 0) {
+      else if (tableName === 'group_members' && column === 'group_id' && uuids.length === values.length && uuids.length > 0) {
         const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
+        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+        if (uuids.some(id => !matched.has(id.toLowerCase())))
+          allMatched = false
         for (const row of rows)
           resolved.push({ orgId: row.org_id })
       }
-      else if (tableName === 'role_bindings' && column === 'id' && uuids.length > 0) {
+      else if (tableName === 'role_bindings' && column === 'id' && uuids.length === values.length && uuids.length > 0) {
         const rows = await roleBindingsRef.extend(where`${roleBindingsRef.$id} = ANY(${uuids})`).run(pg)
+        const matched = new Set(rows.filter(row => Boolean(row.org_id) && Boolean(row.id)).map(row => row.id!.toLowerCase()))
+        if (uuids.some(id => !matched.has(id.toLowerCase())))
+          allMatched = false
         for (const row of rows) {
           if (row.org_id)
             resolved.push({ orgId: row.org_id })
         }
       }
+      else {
+        allMatched = false
+      }
     }
-    return dedupeTargetsWithOverflow(resolved)
+    const deduped = dedupeTargetsWithOverflow(resolved)
+    return { ...deduped, allMatched }
   })
 }
 
@@ -550,16 +629,22 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
         targets.push(target)
     }
     let writeOverflow = false
+    let writeAllMatched = false
+    let writeTargetCount = 0
     if (plan.writeIdFilters && plan.writeIdFilters.length > 0 && request.kind === 'table') {
       const resolvedWrites = await resolveRecordIdTargets(c, request.name, plan.writeIdFilters)
       if (resolvedWrites.overflow)
         writeOverflow = true
+      writeAllMatched = resolvedWrites.allMatched
+      writeTargetCount = resolvedWrites.targets.length
       targets.push(...resolvedWrites.targets)
     }
-    for (const target of dedupeTargetsWithOverflow(targets).targets)
+    const merged = dedupeTargetsWithOverflow(targets)
+    const overflow = Boolean(plan.targetsOverflow) || writeOverflow || merged.overflow
+    for (const target of merged.targets)
       await requireOrgBillingActive(c, target)
 
-    if (plan.hasPositiveScopeConstraint && !plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && !writeOverflow)
+    if (!overflow && !plan.hasCrossTenantNestedEmbed && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeTargetCount > 0)))
       return null
 
     if (plan.readOnlyGlobalCatalog && !plan.hasCrossTenantNestedEmbed) {
@@ -582,7 +667,7 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     if (activeCount === 0)
       await throwOrgBillingRequired(c, denied[0])
 
-    if (!plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && !writeOverflow && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
+    if (!overflow && !plan.hasCrossTenantNestedEmbed && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
       const resolved = await resolveRecordIdTargets(c, request.name, plan.idFilters)
       if (!resolved.overflow && resolved.targets.length > 0) {
         for (const target of resolved.targets)

@@ -254,17 +254,41 @@ describe('consoleQueryBillingDenial', () => {
     expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['neq', 'storage_provider', 'revert_to_builtin']]), caller)).toBeNull()
     expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['or', 'status.eq.a,status.eq.b']]), caller)).toBeNull()
 
-    // Quoted or whitespace-padded filter(..., 'in', ...) values are unquoted to match console_query_sql.ts.
+    // Quoted or whitespace-padded filter(..., 'in', ...) values (including parens inside quotes) match console_query_sql.ts.
     expect(classifyConsoleQueryBilling(table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', `("${ORG_ID}")`]])).targets).toEqual([{ orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', ` ( ${ORG_ID} ) `]])).targets).toEqual([{ orgId: ORG_ID }])
+    expect(classifyConsoleQueryBilling(table('app_versions', [['select', '*'], ['filter', 'app_id', 'in', '("(","com.example.unpaid")']])).targets).toEqual([
+      { appId: '(' },
+      { appId: 'com.example.unpaid' },
+    ])
     // Malformed org_id filter must not grant hasPositiveScopeConstraint.
     expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['filter', 'org_id', 'in', 'not-a-uuid']]), caller))?.status).toBe(402)
 
-    // SET-only IDs on group_members or version_manifest do not stand in for WHERE scope.
+    // SET-only IDs on group_members or version_manifest do not stand in for WHERE scope on updates.
     const PAID_GROUP_ID = '00000000-0000-4000-8000-000000000099'
+    const MISSING_GROUP_ID = '00000000-0000-4000-8000-000000000098'
     state.pgRows.set('FROM public.groups', [{ id: PAID_GROUP_ID, org_id: PAID_ORG_ID }])
     expect((await consoleQueryBillingDenial(context(), table('group_members', [['update', { group_id: PAID_GROUP_ID }], ['eq', 'user_id', USER_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['update', { app_version_id: 42 }]]), caller))?.status).toBe(402)
+
+    // Pure insert/upsert scoped by fully resolved, billing-checked parent IDs succeeds for mixed-org callers (e.g. channel_permission_overrides).
+    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: PAID_ORG_ID, app_id: APP_ID }])
+    expect(await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', { channel_id: 7, permission_key: 'channel.read', is_allowed: true }]]), caller)).toBeNull()
+    expect(await consoleQueryBillingDenial(context(), table('group_members', [['insert', { group_id: PAID_GROUP_ID, user_id: USER_ID }]]), caller)).toBeNull()
+    // Missing parent ID fails closed for mixed-org callers.
+    expect((await consoleQueryBillingDenial(context(), table('group_members', [['insert', { group_id: MISSING_GROUP_ID, user_id: USER_ID }]]), caller))?.status).toBe(402)
+    // Unpaid parent ID on upsert returns 402.
+    state.requireOrg.mockImplementationOnce(async () => {
+      throw paymentRequired()
+    })
+    expect((await consoleQueryBillingDenial(context(), table('channel_permission_overrides', [['upsert', { channel_id: 7, permission_key: 'channel.read', is_allowed: true }]]), caller))?.status).toBe(402)
+
+    // Merged targets overflow (plan.targets + resolvedWrites.targets > 50) fails closed for mixed-org callers.
+    const thirtyApps = Array.from({ length: 30 }, (_, idx) => `com.example.p${idx + 1}`)
+    const thirtyChannelIds = Array.from({ length: 30 }, (_, idx) => idx + 100)
+    state.pgRows.set('FROM public.channels', thirtyChannelIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: `com.example.c${id}` })))
+    expect((await consoleQueryBillingDenial(context(), table('channel_devices', [['upsert', thirtyChannelIds.map((id, idx) => ({ channel_id: id, app_id: thirtyApps[idx] }))]]), caller))?.status).toBe(402)
+    state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: APP_ID }])
 
     // Cross-tenant nested embeds hopping users/roles fail closed for mixed-org callers and pass for fully-paid callers.
     expect((await consoleQueryBillingDenial(context(), table('org_users', [['select', 'org_id, users(org_users(orgs(channels(*))))'], ['eq', 'org_id', PAID_ORG_ID]]), caller))?.status).toBe(402)
