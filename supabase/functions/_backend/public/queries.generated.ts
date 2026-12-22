@@ -1506,6 +1506,7 @@ export declare namespace insertOrganization {
     website?: string | null;
     /** Onboarding answers (extensible JSONB). Currently: {"intent": unknown|ota|builder|both|exploring|publish, "starting_out": boolean, "development_environment": hosted_builder|ai_assistant|hand_coded|other|local_project|exploring|skipped}. Used for segmentation and to tailor the org experience. */
     onboarding: JsonInput;
+    /** When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability. */
     createdViaApikeyRbacId?: string | null;
   };
   type Row = never;
