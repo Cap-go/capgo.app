@@ -1,13 +1,10 @@
 import type { Router } from 'vue-router'
-import { hasNativeConfirmedPreview } from '~/services/previewLinks'
+import { setPendingNativePreviewNavigation } from '~/services/previewConfirmation'
 
 export function routePreviewScan(router: Router, previewUrl: string) {
-  const query: Record<string, string> = { preview: previewUrl }
-  if (hasNativeConfirmedPreview(previewUrl))
-    query.nativeConfirmedPreview = '1'
-
+  setPendingNativePreviewNavigation(previewUrl)
   return router.push({
     path: '/scan',
-    query,
+    query: { preview: previewUrl },
   })
 }

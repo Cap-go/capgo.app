@@ -184,7 +184,7 @@ export const API_CONTENT_SECURITY_POLICY = [
 ].join('; ')
 
 function isPreviewHost(hostname: string) {
-  return /^[^.]+\.preview(?:\.[^.]+)?\.(?:capgo\.app|usecapgo\.com)$/i.test(hostname)
+  return /^[^.]+\.preview(?:\.[^.]+)?\.capgo\.app$/i.test(hostname)
 }
 
 export function createHono(functionName: string, _version: string) {

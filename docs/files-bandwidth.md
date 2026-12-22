@@ -16,23 +16,30 @@ there, in batches, with no per-request work at all:
 ```
 cron_tasks 'zone_bandwidth' (hourly, minute 7)
   -> public.enqueue_zone_bandwidth_jobs()
-  -> pgmq queue cron_bandwidth_zone: {date, apps: [{app_id, owner_org}] (<= 40)}
+  -> pgmq queue cron_bandwidth_zone: {date, apps: [{app_id, owner_org}] (<= 40 distinct apps)}
   -> cron_tasks 'zone_bandwidth_queue' -> queue_consumer
   -> triggers/cron_bandwidth_zone (API worker)
-     one GraphQL httpRequestsAdaptiveGroups request per zone
+     GraphQL httpRequestsAdaptiveGroups alias batches (10 pairs/request) per zone
   -> daily_bandwidth (app_id, date, bandwidth): absolute value, overwritten
 ```
 
 - `FILES_BANDWIDTH_ZONE_TAGS` (worker var, comma-separated zone tags) turns it
   on. It is set in the prod envs of the API worker (where the trigger runs),
   the files worker and every regional plugin worker, to capgo.app
-  (`7fe39404d772c5a0b4444f5a0475a586`) and usecapgo.com
-  (`df17bdd2be16ca09f5232058ce5790ce`). When set:
+  (`7fe39404d772c5a0b4444f5a0475a586`). When set:
   - the files worker and the plugin never call `createStatsBandwidth` (no
     Analytics Engine write, no database write);
   - `cron_stat_app` neither reads Analytics Engine bandwidth nor writes
     `daily_bandwidth` (MAU, version usage and storage are unchanged);
   - `cron_bandwidth_zone` fills `daily_bandwidth`.
+- `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` (worker var on `capgo_api-prod`,
+  inclusive `YYYY-MM-DD` UTC date, currently `2027-01-05`) marks dates through
+  that cutoff as partial (`complete: false`), so `cron_bandwidth_zone` writes
+  with `neverLower: true` (`GREATEST`) instead of overwriting stored totals.
+  Bump before merging if deploying after `2027-01-05`. This protects completed
+  pre-cutover days and 90-day historical backfills after retiring `usecapgo.com`.
+  Malformed non-empty values fail the job before querying GraphQL so a typo
+  cannot silently overwrite data.
 - Unset (self-hosted, Supabase functions, preprod, local), requests count
   bandwidth and `cron_stat_app` copies it to `daily_bandwidth` as before; the
   zone cron still runs but its trigger returns without work.
@@ -43,7 +50,7 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
 ### Token
 
 The trigger authenticates with `CF_ZONE_ANALYTICS_TOKEN`, falling back to
-`CF_ANALYTICS_TOKEN`. The token needs **Zone > Analytics > Read** on both zones
+`CF_ANALYTICS_TOKEN`. The token needs **Zone > Analytics > Read** on every configured zone
 (the Analytics Engine SQL API permission of `CF_ANALYTICS_TOKEN` is not
 enough). Without it, the GraphQL answer has no zone and the job fails and is
 retried.
@@ -58,7 +65,7 @@ For each (owner_org, app_id) pair, one aliased sub-query per zone over
   `/files/upload/attachments/` or `/private/files/upload/attachments/`, then
   `orgs/<owner_org>/apps/<app_id>/`, with `_`, `%` and `\` escaped so the app ID
   matches exactly (the `_like` filter honours `\_`);
-- not a `.preprod.` or `.dev.` host of either zone;
+- not a `.preprod.` or `.dev.` host;
 - path and method only: hosted plugin update bundle and manifest URLs omit
   `device_id` when zone analytics back bandwidth (`usesZoneBandwidth`)—console
   download links may still include it—so the query does not filter on
@@ -73,24 +80,40 @@ The bytes of an app and day are the sum over zones and owner orgs of
 - Hourly, `enqueue_zone_bandwidth_jobs()` queues today (UTC) and, during hours
   0-2 UTC, yesterday too, so each day gets a final pass after it ends. A day
   that still has messages in the queue is skipped.
-- Candidates of a day: every pair of `apps` and `deleted_apps` whose app has a
-  `daily_mau` or `daily_bandwidth` row that day or the day before.
-- One message is at most 40 apps (`APPS_PER_REQUEST`: 50 aliases pass the
-  GraphQL node quota, 100 do not) and one request per zone, inside the
-  15-second queue dispatch timeout. The first job of an isolate also reads
-  each zone's retention settings.
-- Messages become visible 10 per minute (`send_batch` delays) and the queue
-  task reads 10 per run: about 20 GraphQL requests a minute, inside the
-  GraphQL rate limit (300 queries per 5 minutes), also during a backfill.
-- A depleted GraphQL budget, an HTTP error or a GraphQL error throws: the
-  queue retries the message (at most 5 reads, like every queue).
+- Candidates of a day: every `(owner_org, app_id)` pair across `apps`,
+  `deleted_apps`, and `transfer_history` whose app has a `daily_mau` or
+  `daily_bandwidth` row that day or the day before.
+- One message holds at most 40 distinct apps (`APPS_PER_REQUEST`) along with
+  every `(owner_org, app_id)` pair for those apps (current, deleted, and
+  former owners after transfers), so a job can contain more than 40 owner
+  pairs. The trigger splits those pairs into GraphQL alias batches of 10 pairs
+  (`GRAPHQL_ALIASES_PER_REQUEST`) per zone (`ceil(pairs / 10)` requests — 4
+  for a 40-pair job), capped at 6 concurrent requests (`ZONE_GRAPHQL_MAX_OPEN`,
+  4.5 s per-request timeout). A standard 40-pair job on one zone fits within
+  the 15-second queue dispatch timeout (even on a cold isolate, which adds one
+  retention-settings query per zone first); jobs with unusually large
+  owner-pair fan-out can queue across multiple waves and hit the 15-second
+  dispatch timeout (triggering the normal queue retry, up to 5 reads).
+- `enqueue_zone_bandwidth_jobs()` staggers message visibility at 10 per minute
+  (`send_batch` delays), while `cron_tasks` `'zone_bandwidth_queue'` runs
+  every minute with `batch_size = 2` (`wake_cron_bandwidth_zone_queue()`
+  dispatches one consumer call, and `queue_consumer.ts` caps
+  `cron_bandwidth_zone` at 2 messages per run with concurrency 1). With one
+  configured zone (`capgo.app`), 2 messages a minute issue 8 GraphQL data
+  queries a minute (40 per 5 minutes) for standard 40-pair jobs — plus extra
+  batches when apps have multiple owner pairs, cold-isolate settings queries,
+  retries, or additional configured zones — staying well inside Cloudflare's
+  300 queries per 5 minutes GraphQL rate limit, also during a backfill.
+- A depleted GraphQL budget, an HTTP/GraphQL error, or a dispatch timeout
+  fails the attempt: the queue retries the message (at most 5 reads, like
+  every queue).
 - Charts read `daily_bandwidth` through `get_app_metrics` and
   `get_total_metrics`, whose caches expire after 5 minutes: nothing to
   invalidate.
 
 ## History backfill
 
-Zone analytics keep 90 days on capgo.app and 31 on usecapgo.com. To rebuild the
+Zone analytics keep 90 days on capgo.app. To rebuild the
 history (for instance right after the first deploy), run as `service_role`
 or `postgres`:
 
@@ -100,12 +123,34 @@ SELECT public.enqueue_zone_bandwidth_jobs('2026-09-02', CURRENT_DATE);
 
 It queues every day in `[p_from, p_to)`, clipped to the last 90 days, newest
 first, and returns the number of messages. A day older than a zone's
-retention is skipped for that zone only (usecapgo.com reads stop after 31
-days). When every zone keeps the day, the job overwrites it with its absolute
-value (zero for a queried app without reads). When only some zones do, the
-stored value is only raised, never lowered, so usage of the expired zone is
-not erased. Running it again is safe either way. At 10 messages a minute, 90 days of a few thousand apps take
-several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
+retention is skipped for that zone only, and any day on or before
+`FILES_BANDWIDTH_NEVER_LOWER_THROUGH` is treated as partial. When every zone
+keeps the day and it is after the cutoff, the job overwrites it with its absolute
+value (zero for a queried app without reads). When a zone has expired or the day
+is on or before `FILES_BANDWIDTH_NEVER_LOWER_THROUGH`, the stored value is only
+raised, never lowered, so usage from an expired or retired zone is not erased.
+Cutover-day caveat: completed days prior to cutover (`< deploy date`) have
+fixed `capgo.app` totals `<=` the stored combined total, so `GREATEST` preserves
+them completely across backfills. On the cutover UTC day itself (and yesterday
+if deployed during 00:00–02:59 UTC before yesterday's final pass), `GREATEST`
+never lowers the stored row, but it does not add subsequent `capgo.app` growth
+onto the pre-cutover `usecapgo.com` share: once `capgo.app`-only downloads pass
+the last stored combined total, the pre-cutover `usecapgo.com` portion for that
+single UTC day is replaced by the `capgo.app`-only total, and any `usecapgo.com`
+downloads between the last pre-cutover hourly run and the deploy are not
+fetched. This trade-off is deliberate so `usecapgo.com` is fully removed from
+all Workers immediately (safe even if the `usecapgo.com` zone or token access
+is deleted). Bump `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` before merging if
+deploying after `2027-01-05`, and keep it until at least 90 days after the
+actual deploy date (e.g. `2027-04-05`) before removing it. Rollback note:
+after removing `usecapgo.com` or revoking Analytics Read access to it, do not
+roll `capgo_api-prod` back to a pre-retirement revision that still queries
+`usecapgo.com` (or lacks `FILES_BANDWIDTH_NEVER_LOWER_THROUGH`); roll forward or
+restore zone access first, and requeue any archived dates via
+`enqueue_zone_bandwidth_jobs`. Running a backfill again is safe either way. At
+2 messages a minute (120 messages an hour, up to 4,800 distinct apps an hour),
+90 days of 2,000–4,000 active apps take roughly 1.5–3 days to drain;
+`pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy
 

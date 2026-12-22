@@ -2,7 +2,8 @@ import type { Context } from 'hono'
 import type { PostHogCapturePayload, PostHogDeliveryResult } from './posthog_delivery.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { takePosthogExceptionSlot } from './posthog_exception_throttle.ts'
-import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode } from './pg_errors.ts'
+import { serializeCloudflareAnalyticsCause } from './cloudflare.ts'
+import { drizzleErrorFingerprintSegment, readPgErrorCauseMessage, readPgErrorCode, readQuickErrorOriginalCause } from './pg_errors.ts'
 import { captureProperties, deliverPosthogCapture, getPostHogCaptureUrl, stripPostHogEndpoint } from './posthog_delivery.ts'
 import { redactSensitiveUrl } from './sensitive_url.ts'
 import { existInEnv, getEnv, trimTrailingSlashes } from './utils.ts'
@@ -311,6 +312,9 @@ export async function capturePosthogException(c: Context, payload: {
   const pgErrorCauseMessage = payload.kind === 'drizzle_error'
     ? readPgErrorCauseMessage(payload.error)
     : undefined
+  const upstreamCause = payload.kind === 'http_exception'
+    ? serializeCloudflareAnalyticsCause(readQuickErrorOriginalCause(payload.error))
+    : undefined
   const exceptionMessage = pgErrorCauseMessage && payload.kind === 'drizzle_error'
     ? `${serializedError.message} (${pgErrorCauseMessage})`
     : serializedError.message
@@ -345,6 +349,7 @@ export async function capturePosthogException(c: Context, payload: {
       url_path: requestPath,
       ...(pgErrorCode ? { pg_error_code: pgErrorCode } : {}),
       ...(pgErrorCauseMessage ? { pg_error_cause_message: pgErrorCauseMessage } : {}),
+      ...(upstreamCause ? { upstream_cause: upstreamCause } : {}),
       ...(suppressedCount ? { exception_suppressed_count: suppressedCount } : {}),
     },
     timestamp: new Date().toISOString(),

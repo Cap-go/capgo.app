@@ -66,7 +66,7 @@ jobs:
         run: bunx playwright install --with-deps --only-shell chromium
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-      # Our GoTrue for the local stack (scripts/local-db.ts); the layer cache keeps the Go build to a pull.
+      # Stock GoTrue with supabase-ca.crt for the local stack (scripts/local-db.ts).
       - name: Build GoTrue image
         uses: docker/build-push-action@v6
         with:

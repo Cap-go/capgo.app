@@ -119,12 +119,145 @@ function isPreviewLinkOriginAllowed(url: URL) {
   return false
 }
 
-function getPreviewPath(url: URL) {
-  if (url.protocol !== 'capgo:')
-    return url.pathname
+function rawHttpPathname(rawValue: string) {
+  const trimmed = rawValue.trim()
+  const match = trimmed.match(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i)
+  if (!match)
+    return null
 
-  const hostPath = url.hostname ? `/${url.hostname}${url.pathname}` : url.pathname
-  return hostPath.replace(/\/+/g, '/')
+  const rest = trimmed.slice(match[0].length)
+  const end = rest.search(/[?#]/)
+  return end === -1 ? rest : rest.slice(0, end)
+}
+
+function rawCapgoAuthorityPath(value: string) {
+  const trimmed = value.trim()
+  const standardMatch = trimmed.match(/^capgo:\/\/([^/?#]*)([^?#]*)/i)
+  if (standardMatch) {
+    return {
+      host: standardMatch[1] ?? '',
+      path: standardMatch[2] ?? '',
+    }
+  }
+
+  const slashMatch = trimmed.match(/^capgo:\/([^?#]+)/i)
+  if (!slashMatch)
+    return null
+
+  const authorityPath = slashMatch[1] ?? ''
+  const slashIndex = authorityPath.indexOf('/')
+  if (slashIndex === -1)
+    return { host: authorityPath, path: '' }
+
+  return {
+    host: authorityPath.slice(0, slashIndex),
+    path: authorityPath.slice(slashIndex),
+  }
+}
+
+function decodePreviewPathSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment)
+  }
+  catch {
+    return segment
+  }
+}
+
+function expandPreviewPathParts(decodedSegment: string) {
+  return decodedSegment.split(/[/\\]+/).filter(Boolean)
+}
+
+export function previewRawPathHasSensitiveEncoding(rawPath: string) {
+  if (!rawPath)
+    return false
+
+  if (/\\/.test(rawPath))
+    return true
+
+  if (/%2f/i.test(rawPath) || /%2e/i.test(rawPath) || /%5c/i.test(rawPath))
+    return true
+
+  if (/(?:^|\/)\.(?:\/|$)/.test(rawPath))
+    return true
+
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(rawPath))
+    return true
+
+  return false
+}
+
+export function normalizePreviewPath(rawPath: string) {
+  const collapsed = rawPath.replace(/[/\\]+/g, '/').replace(/\/+/g, '/')
+  const trailingSlash = collapsed.length > 1 && collapsed.endsWith('/') ? '/' : ''
+  const segments = collapsed.split('/').filter(Boolean)
+  const resolved: string[] = []
+
+  for (const segment of segments) {
+    const decoded = decodePreviewPathSegment(segment)
+    for (const part of expandPreviewPathParts(decoded)) {
+      if (part === '.')
+        continue
+
+      if (part === '..') {
+        if (resolved.length === 0)
+          return null
+        resolved.pop()
+        continue
+      }
+
+      resolved.push(part)
+    }
+  }
+
+  return `/${resolved.join('/')}${trailingSlash}`
+}
+
+export function isCanonicalPreviewPath(normalizedPath: string | null) {
+  return normalizedPath === CHANNEL_PREVIEW_PATH || normalizedPath === BUNDLE_PREVIEW_PATH
+}
+
+function rawCapgoAuthorityPathString(rawValue: string) {
+  const authorityPath = rawCapgoAuthorityPath(rawValue)
+  if (!authorityPath)
+    return null
+
+  return authorityPath.host
+    ? `/${authorityPath.host}${authorityPath.path}`
+    : (authorityPath.path || '/')
+}
+
+export function previewLinkRawPathHasSensitiveEncoding(rawValue: string) {
+  const url = parseUrl(rawValue)
+  if (!url)
+    return false
+
+  if (url.protocol === 'capgo:') {
+    const rawPath = rawCapgoAuthorityPathString(rawValue)
+    return rawPath ? previewRawPathHasSensitiveEncoding(rawPath) : false
+  }
+
+  const rawPath = rawHttpPathname(rawValue) ?? url.pathname
+  return previewRawPathHasSensitiveEncoding(rawPath)
+}
+
+function getPreviewPath(url: URL, rawValue?: string) {
+  if (url.protocol === 'capgo:') {
+    const authorityPath = rawCapgoAuthorityPath(rawValue ?? url.toString())
+    const rawHost = authorityPath?.host ?? ''
+    const host = rawHost.includes(':') || rawHost.includes('@')
+      ? url.hostname
+      : (rawHost || url.hostname)
+    const hostPath = authorityPath
+      ? (host
+          ? `/${host}${authorityPath.path}`
+          : authorityPath.path || '/')
+      : (url.hostname ? `/${url.hostname}${url.pathname}` : url.pathname)
+    return normalizePreviewPath(hostPath)
+  }
+
+  const rawPath = rawHttpPathname(rawValue ?? url.toString())
+  return normalizePreviewPath(rawPath || url.pathname)
 }
 
 function getTrimmedParam(url: URL, ...names: string[]) {
@@ -225,12 +358,6 @@ export function canonicalizePreviewLink(
         versionId: parsed.versionId,
       })
 
-  if (hasNativeConfirmedPreview(value)) {
-    const url = new URL(canonical)
-    url.searchParams.set(NATIVE_CONFIRMED_PREVIEW_PARAM, '1')
-    return url.toString()
-  }
-
   return canonical
 }
 
@@ -242,8 +369,8 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
   if (!isPreviewLinkOriginAllowed(url))
     return null
 
-  const previewPath = getPreviewPath(url)
-  if (previewPath !== CHANNEL_PREVIEW_PATH && previewPath !== BUNDLE_PREVIEW_PATH)
+  const previewPath = getPreviewPath(url, value)
+  if (!isCanonicalPreviewPath(previewPath))
     return null
 
   const payloadUrl = getHttpUrlParam(url, 'url', 'payloadUrl')
@@ -368,8 +495,72 @@ export function normalizeScannedPreviewValue(value: string) {
   }
 }
 
-export function hasNativeConfirmedPreview(value: string) {
-  const url = parseUrl(value)
+export function stripNativeConfirmedPreviewParam(value: string) {
+  const trimmed = value.trim()
+  const queryStart = trimmed.indexOf('?')
+  if (queryStart === -1)
+    return value
+
+  const hashStart = trimmed.indexOf('#', queryStart + 1)
+  const pathPart = trimmed.slice(0, queryStart)
+  const query = trimmed.slice(queryStart + 1, hashStart === -1 ? undefined : hashStart)
+  const hash = hashStart === -1 ? '' : trimmed.slice(hashStart)
+  const kept: string[] = []
+
+  for (const part of query.split('&')) {
+    if (!part)
+      continue
+
+    const equalsIndex = part.indexOf('=')
+    const rawName = equalsIndex === -1 ? part : part.slice(0, equalsIndex)
+    if (rawName === NATIVE_CONFIRMED_PREVIEW_PARAM)
+      continue
+
+    kept.push(part)
+  }
+
+  if (kept.length === 0)
+    return `${pathPart}${hash}`
+
+  return `${pathPart}?${kept.join('&')}${hash}`
+}
+
+function rawQueryHasLiteralParam(rawValue: string, paramName: string, expectedValue: string) {
+  const queryStart = rawValue.indexOf('?')
+  if (queryStart === -1)
+    return false
+
+  const hashStart = rawValue.indexOf('#', queryStart + 1)
+  const query = rawValue.slice(queryStart + 1, hashStart === -1 ? undefined : hashStart)
+  for (const part of query.split('&')) {
+    if (!part)
+      continue
+
+    const equalsIndex = part.indexOf('=')
+    const rawName = equalsIndex === -1 ? part : part.slice(0, equalsIndex)
+    if (rawName !== paramName)
+      continue
+
+    const rawValuePart = equalsIndex === -1 ? '' : part.slice(equalsIndex + 1)
+    try {
+      if (decodeURIComponent(rawValuePart.replace(/\+/g, ' ')) === expectedValue)
+        return true
+    }
+    catch {
+      if (rawValuePart === expectedValue)
+        return true
+    }
+  }
+
+  return false
+}
+
+export function rawUrlClaimsNativeConfirmedPreview(value: string) {
+  const trimmed = value.trim()
+  if (!rawQueryHasLiteralParam(trimmed, NATIVE_CONFIRMED_PREVIEW_PARAM, '1'))
+    return false
+
+  const url = parseUrl(trimmed)
   return url?.searchParams.get(NATIVE_CONFIRMED_PREVIEW_PARAM) === '1'
 }
 
@@ -379,7 +570,11 @@ export function buildDeferredPreviewInstallReferrerUrl(value: string) {
   if (!previewLink || !url || (url.protocol !== 'https:' && url.protocol !== 'http:'))
     return undefined
 
-  const referrerUrl = new URL(getPreviewPath(url), url.origin)
+  const previewPath = getPreviewPath(url, value)
+  if (!previewPath)
+    return undefined
+
+  const referrerUrl = new URL(previewPath, url.origin)
   if (previewLink.type === 'channel') {
     referrerUrl.searchParams.set('appId', previewLink.appId)
     referrerUrl.searchParams.set('channel', previewLink.channelName)

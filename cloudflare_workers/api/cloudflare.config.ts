@@ -1,6 +1,6 @@
 import type { WorkerConfig } from 'cf/config'
 import { bindings, exports, triggers } from 'cf/config'
-import { API_DATASETS, COMPATIBILITY_DATE, datasets, defineModes, FILES_BANDWIDTH_ZONE_TAGS, hyperdrive, pluginStores, route, storeAppsDatabase } from '../shared/cloudflare-config.ts'
+import { API_DATASETS, COMPATIBILITY_DATE, datasets, defineModes, FILES_BANDWIDTH_NEVER_LOWER_THROUGH, FILES_BANDWIDTH_ZONE_TAGS, hyperdrive, pluginStores, route, storeAppsDatabase } from '../shared/cloudflare-config.ts'
 
 const base = {
   compatibilityDate: COMPATIBILITY_DATE,
@@ -87,13 +87,14 @@ export const modes = {
     ...base,
     name: 'capgo_api-prod',
     observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
-    domains: ['api.capgo.app', 'api.usecapgo.com'],
+    domains: ['api.capgo.app'],
     triggers: [...route('capgo.app', 'api.capgo.com.cn/*'), ...prod.triggers],
     env: {
       ...prod.env,
       // Sends the updates_cache_purge and plugin_state_sync wakeups to this worker (API_SELF) instead of Supabase Edge.
       QUEUE_DO_ROUTING: bindings.text('on'),
       FILES_BANDWIDTH_ZONE_TAGS: bindings.text(FILES_BANDWIDTH_ZONE_TAGS),
+      FILES_BANDWIDTH_NEVER_LOWER_THROUGH: bindings.text(FILES_BANDWIDTH_NEVER_LOWER_THROUGH),
       MCP_OAUTH_ISSUER: bindings.text('https://capgo.app'),
       MCP_OAUTH_API_ORIGIN: bindings.text('https://api.capgo.app'),
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),
@@ -107,7 +108,7 @@ export const modes = {
     ...base,
     name: 'capgo_api-preprod',
     observability: { enabled: true, issues: { enabled: true } },
-    domains: ['api.preprod.capgo.app', 'api.preprod.usecapgo.com'],
+    domains: ['api.preprod.capgo.app'],
     triggers: preprod.triggers,
     env: {
       ...preprod.env,

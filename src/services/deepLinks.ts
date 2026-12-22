@@ -2,7 +2,8 @@ import type { Router } from 'vue-router'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { InstallReferrer } from '@capgo/capacitor-install-referrer'
-import { parsePreviewDeepLink, previewLinkFromInstallReferrer } from '~/services/previewLinks'
+import { markNativePreviewConfirmed, shouldRestoreNativePreviewGrantOnLaunchReplay } from '~/services/previewConfirmation'
+import { parsePreviewDeepLink, previewLinkFromInstallReferrer, previewLinkRawPathHasSensitiveEncoding, rawUrlClaimsNativeConfirmedPreview, stripNativeConfirmedPreviewParam } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 
 const CONSUMED_DEFERRED_PREVIEW_STORAGE_KEY = 'capgo.consumed_deferred_preview'
@@ -45,8 +46,20 @@ function handleDeepLink(router: Router, rawUrl: string) {
     return false
   }
 
-  if (parsePreviewDeepLink(rawUrl)) {
-    void routePreviewLink(router, rawUrl)
+  const previewUrl = parsePreviewDeepLink(rawUrl)
+    ? stripNativeConfirmedPreviewParam(rawUrl)
+    : null
+  if (previewUrl) {
+    // Native strips this query flag from every link it did not confirm itself.
+    if (
+      Capacitor.isNativePlatform()
+      && rawUrlClaimsNativeConfirmedPreview(rawUrl)
+      && !previewLinkRawPathHasSensitiveEncoding(rawUrl)
+    ) {
+      markNativePreviewConfirmed(previewUrl)
+    }
+
+    void routePreviewLink(router, previewUrl)
     return true
   }
 
@@ -140,6 +153,22 @@ function markLaunchUrlHandled(url: string) {
   }
 }
 
+function reseedNativePreviewConfirmationForReplay(rawUrl: string) {
+  if (
+    !Capacitor.isNativePlatform()
+    || !rawUrlClaimsNativeConfirmedPreview(rawUrl)
+    || previewLinkRawPathHasSensitiveEncoding(rawUrl)
+  ) {
+    return
+  }
+
+  const previewUrl = parsePreviewDeepLink(rawUrl)
+    ? stripNativeConfirmedPreviewParam(rawUrl)
+    : null
+  if (previewUrl && shouldRestoreNativePreviewGrantOnLaunchReplay(previewUrl))
+    markNativePreviewConfirmed(rawUrl)
+}
+
 export async function installDeepLinkHandler(router: Router) {
   if (!Capacitor.isNativePlatform())
     return
@@ -151,8 +180,10 @@ export async function installDeepLinkHandler(router: Router) {
   })
 
   const launchUrl = (await CapacitorApp.getLaunchUrl())?.url
-  if (launchUrl && readHandledLaunchUrl() === launchUrl)
+  if (launchUrl && readHandledLaunchUrl() === launchUrl) {
+    reseedNativePreviewConfirmationForReplay(launchUrl)
     return
+  }
   if (launchUrl)
     markLaunchUrlHandled(launchUrl)
   const handledLaunchUrl = launchUrl ? handleDeepLink(router, launchUrl) : false

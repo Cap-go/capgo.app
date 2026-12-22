@@ -18,7 +18,7 @@ import {
   needsAnalyticsEngineSearchPostFilter,
   normalizeAnalyticsEngineCursorTime,
 } from './analyticsEngineSqlString.ts'
-import { writeAnalyticsDataPoint, writeAnalyticsDataPointRetryOnce } from './analyticsEngineWrite.ts'
+import { restoreAnalyticsEngineAppId, toAnalyticsEngineIndex, writeAnalyticsDataPoint, writeAnalyticsDataPointRetryOnce } from './analyticsEngineWrite.ts'
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from './analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from './appLogDebugLease.ts'
 import {
@@ -614,7 +614,7 @@ export async function readDeviceUsageCF(c: Context, app_id: string, period_start
     blob2 AS org_id
   FROM device_usage
   WHERE
-    app_id = '${escapeSqlString(app_id)}'
+    app_id = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
     AND timestamp >= toDateTime('${formatDateCF(period_start)}')
     AND timestamp < toDateTime('${formatDateCF(period_end)}')
   GROUP BY device_id, app_id, org_id
@@ -623,8 +623,9 @@ export async function readDeviceUsageCF(c: Context, app_id: string, period_start
   cloudlog({ requestId: c.get('requestId'), message: 'readDeviceUsageCF query', query })
   try {
     const res = await runQueryToCFA<DeviceUsageAllCF>(c, query)
+    // Rows carry the Analytics Engine index of app_id; report the real app id.
     const groupedByDay = res.reduce((acc, curr) => {
-      const { date, app_id, org_id } = curr
+      const { date, org_id } = curr
       if (!acc[date]) {
         acc[date] = {
           date,
@@ -683,7 +684,7 @@ FROM bandwidth_usage
 WHERE
   ${BANDWIDTH_EVENT_TIME_SQL} >= toDateTime('${formatDateCF(period_start)}')
   AND ${BANDWIDTH_EVENT_TIME_SQL} < toDateTime('${formatDateCF(period_end)}')
-  AND app_id = '${escapeSqlString(app_id)}'
+  AND app_id = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
 GROUP BY date, app_id
 ORDER BY date, app_id`
 }
@@ -695,7 +696,7 @@ export async function readBandwidthUsageCF(c: Context, app_id: string, period_st
 
   cloudlog({ requestId: c.get('requestId'), message: 'readBandwidthUsageCF query', query })
   try {
-    return await runQueryToCFA<BandwidthUsageCF>(c, query)
+    return restoreAnalyticsEngineAppId(await runQueryToCFA<BandwidthUsageCF>(c, query), app_id)
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading bandwidth usage', error: serializeError(e), query })
@@ -786,7 +787,7 @@ export async function readStatsVersionCF(c: Context, app_id: string, period_star
   sum(if(blob3 = 'uninstall', _sample_interval, 0)) AS uninstall
 FROM version_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
   ${channelFilter}
@@ -814,7 +815,7 @@ export async function readNativeVersionUsageCF(c: Context, app_id: string, perio
   COUNT(DISTINCT blob1) AS devices
 FROM device_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
 GROUP BY date, platform, version_build
@@ -874,7 +875,7 @@ FROM (
     argMax(double1, timestamp) AS platform,
     blob1 AS device_id
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   GROUP BY blob1
 )
 WHERE version_name != '' ${channelFilter}
@@ -908,7 +909,7 @@ FROM (
     blob1,
     argMax(blob9, timestamp) AS install_source
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}' AND blob9 != ''
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}' AND blob9 != ''
   GROUP BY blob1
 )
 WHERE ${buildAnalyticsEngineSqlIn('install_source', installSources)}`
@@ -936,7 +937,7 @@ FROM (
     blob1 AS device_id,
     argMax(blob9, timestamp) AS install_source
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   GROUP BY blob1
 )
 WHERE install_source != ''
@@ -961,7 +962,7 @@ export async function countDevicesCF(
   search?: string,
 ) {
   // Use Analytics Engine DEVICE_INFO for counting devices
-  const conditions = [`index1 = '${escapeSqlString(app_id)}'`]
+  const conditions = [`index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'`]
 
   if (customIdMode)
     conditions.push(`blob5 != ''`)
@@ -1124,7 +1125,7 @@ function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrd
 
 export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode: boolean) {
   const limit = normalizeAnalyticsLimit(params.limit)
-  const conditions: string[] = [`index1 = '${escapeSqlString(params.app_id)}'`]
+  const conditions: string[] = [`index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'`]
 
   if (customIdMode) {
     conditions.push(`blob5 != ''`)
@@ -1343,7 +1344,7 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
   timestamp as created_at
 FROM app_log
 WHERE
-  app_id = '${escapeSqlString(params.app_id)}' ${deviceFilter} ${actionsFilter} ${searchFilter} ${startFilter} ${endFilter}
+  app_id = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}' ${deviceFilter} ${actionsFilter} ${searchFilter} ${startFilter} ${endFilter}
 GROUP BY app_id, created_at, action, device_id, version_name, metadata
 ${effectiveOrderFilter}
 LIMIT ${queryLimit}${offsetClause}`
@@ -1367,7 +1368,7 @@ LIMIT ${queryLimit}${offsetClause}`
           },
         })
       : await runQueryToCFA<StatRowCF>(c, lastQuery)
-    return rows.map(row => ({
+    return restoreAnalyticsEngineAppId(rows, params.app_id).map(row => ({
       ...row,
       metadata: parseStatsMetadata(row.metadata),
     }))
@@ -1399,7 +1400,7 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
   const actionFilter = buildStatsInsightsActionFilter(params.actions)
   const periodStart = formatDateCF(params.start_date)
   const periodEnd = formatDateCF(params.end_date)
-  const baseWhere = `index1 = '${escapeSqlString(params.app_id)}'
+  const baseWhere = `index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'
     AND timestamp >= toDateTime('${periodStart}')
     AND timestamp < toDateTime('${periodEnd}')
     ${actionFilter}`

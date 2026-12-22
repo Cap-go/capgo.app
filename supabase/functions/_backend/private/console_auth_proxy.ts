@@ -23,10 +23,6 @@ const ALLOWED_PATHS = [
   /^factors$/,
   /^factors\/[\w-]+$/,
   /^factors\/[\w-]+\/(?:challenge|verify)$/,
-  /^settings$/,
-  /^passkeys$/,
-  /^passkeys\/(?:authentication|registration)\/(?:options|verify)$/,
-  /^passkeys\/[\w-]+$/,
   /^\.well-known\/jwks\.json$/,
   /^health$/,
 ]
