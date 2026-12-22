@@ -1953,6 +1953,9 @@ export async function runAndroidEffect(
     // The full GCP + Play provisioning chain. Persists incrementally after
     // each major step for crash-recovery parity with app.tsx.
     case 'gcp-setup-running': {
+      // Ask for the token before each Google call rather than once: the step
+      // can run for minutes (project creation, IAM propagation), and the
+      // provider hands back a cached token until it nears expiry.
       const tok = await deps.getAccessToken()
 
       // Use a mutable local reference so incremental persistence can build on
@@ -1986,13 +1989,13 @@ export async function runAndroidEffect(
 
       // Step B: enable Android Publisher API (idempotent).
       deps.onStatus?.(`Enabling ${ANDROIDPUBLISHER_API}...`)
-      await deps.enableService(tok, projectId, ANDROIDPUBLISHER_API)
+      await deps.enableService(await deps.getAccessToken(), projectId, ANDROIDPUBLISHER_API)
       deps.onStatus?.('✔ API enabled')
 
       // Step C: create or find the capgo-native-build service account.
       deps.onStatus?.(`Ensuring service account "${DEFAULT_SERVICE_ACCOUNT_ID}"...`)
       const { account: sa, created: saCreated } = await deps.ensureServiceAccount({
-        accessToken: tok,
+        accessToken: await deps.getAccessToken(),
         projectId,
         accountId: DEFAULT_SERVICE_ACCOUNT_ID,
         displayName: DEFAULT_SERVICE_ACCOUNT_DISPLAY_NAME,
@@ -2009,7 +2012,7 @@ export async function runAndroidEffect(
       // Persist after this step so the key is safe even if later steps fail.
       deps.onStatus?.('Creating service-account JSON key...')
       const key = await deps.createServiceAccountKey({
-        accessToken: tok,
+        accessToken: await deps.getAccessToken(),
         projectId,
         serviceAccountEmail: sa.email,
       })
@@ -2033,7 +2036,7 @@ export async function runAndroidEffect(
           throw new Error('No Android package selected for the Play invite')
         }
         await deps.inviteServiceAccount({
-          accessToken: tok,
+          accessToken: await deps.getAccessToken(),
           developerId: playAccountChoice.developerId,
           serviceAccountEmail: sa.email,
           developerAccountPermissions: CAPGO_SA_DEVELOPER_PERMISSIONS,
