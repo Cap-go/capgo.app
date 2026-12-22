@@ -12,26 +12,44 @@ const ALLOWED_CONSOLE_ORIGINS = new Set([
   'https://console.preprod.capgo.app',
 ])
 
-export function buildConsolePlansUrl(orgId?: string): string {
-  const normalized = orgId?.trim()
-  return normalized
-    ? `${CONSOLE_URL}/settings/organization/plans?oid=${encodeURIComponent(normalized)}`
-    : `${CONSOLE_URL}/settings/organization/plans`
+export function consoleOriginFromEnv(webappUrl: string | undefined): string {
+  if (!webappUrl)
+    return CONSOLE_URL
+  try {
+    const url = new URL(webappUrl.trim())
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password)
+      return url.origin
+  }
+  catch {
+    // Invalid WEBAPP_URL falls back to the canonical production console URL.
+  }
+  return CONSOLE_URL
 }
 
-export function buildConsoleTrialBillingUrl(orgId?: string): string {
+export function buildConsolePlansUrl(orgId?: string, baseUrl = CONSOLE_URL): string {
+  const origin = consoleOriginFromEnv(baseUrl)
   const normalized = orgId?.trim()
   return normalized
-    ? `${CONSOLE_URL}/settings/organization/billing?oid=${encodeURIComponent(normalized)}&trial_card=1`
-    : `${CONSOLE_URL}/settings/organization/billing?trial_card=1`
+    ? `${origin}/settings/organization/plans?oid=${encodeURIComponent(normalized)}`
+    : `${origin}/settings/organization/plans`
 }
 
-export function sanitizeConsoleUrl(candidate: unknown): string | undefined {
+export function buildConsoleTrialBillingUrl(orgId?: string, baseUrl = CONSOLE_URL): string {
+  const origin = consoleOriginFromEnv(baseUrl)
+  const normalized = orgId?.trim()
+  return normalized
+    ? `${origin}/settings/organization/billing?oid=${encodeURIComponent(normalized)}&trial_card=1`
+    : `${origin}/settings/organization/billing?trial_card=1`
+}
+
+export function sanitizeConsoleUrl(candidate: unknown, trustedOrigin?: string): string | undefined {
   if (typeof candidate !== 'string' || !candidate)
     return undefined
   try {
     const url = new URL(candidate)
-    if (ALLOWED_CONSOLE_ORIGINS.has(url.origin) && !url.username && !url.password)
+    const allowed = ALLOWED_CONSOLE_ORIGINS.has(url.origin)
+      || (trustedOrigin !== undefined && url.origin === trustedOrigin)
+    if (allowed && !url.username && !url.password)
       return url.href
   }
   catch {
@@ -40,8 +58,8 @@ export function sanitizeConsoleUrl(candidate: unknown): string | undefined {
   return undefined
 }
 
-function normalizeConsoleUrl(candidate: string | undefined, fallback: string): string {
-  return sanitizeConsoleUrl(candidate) ?? fallback
+function normalizeConsoleUrl(candidate: string | undefined, fallback: string, trustedOrigin?: string): string {
+  return sanitizeConsoleUrl(candidate, trustedOrigin) ?? fallback
 }
 
 export type ErrorKind
@@ -73,6 +91,7 @@ export interface ErrorGuidanceInput {
   billingUrl?: string
   billingState?: string
   requiresCardForTrial?: boolean
+  consoleUrl?: string
 }
 
 function supportStep(input: ErrorGuidanceInput): string {
@@ -101,6 +120,7 @@ function hasToken(code: string, message: string, token: string) {
 
 /** Classify an API or tool error and say what the agent should do next. */
 export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
+  const baseUrl = consoleOriginFromEnv(input.consoleUrl)
   const status = input.status ?? 0
   const code = (input.code ?? '').toLowerCase()
   const message = (input.message ?? '').toLowerCase()
@@ -112,7 +132,7 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
   if (matches(code, message, ['requires_expiring_key', 'expiration_required', 'expiration_exceeds_max', '2fa', 'password_policy', 'password_does_not_meet_policy', 'security_policy']) || hasToken(code, message, 'sso')) {
     return withEscape('security_policy', [
       'The organization enforces a security policy (API key expiration, 2FA or password rules) that this connection does not meet. This is not something to retry.',
-      `Ask the user to comply in the console: 2FA and password at ${CONSOLE_URL}/settings/account, a new API key with an expiration date at ${CONSOLE_URL}/apikeys, policies at ${CONSOLE_URL}/settings/organization/security.`,
+      `Ask the user to comply in the console: 2FA and password at ${baseUrl}/settings/account, a new API key with an expiration date at ${baseUrl}/apikeys, policies at ${baseUrl}/settings/organization/security.`,
       'Then reconnect the Capgo MCP (OAuth) or update the API key it uses, and call the tool again.',
     ])
   }
@@ -130,8 +150,8 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
     }
 
     const orgId = input.orgId?.trim() || undefined
-    const plansUrl = normalizeConsoleUrl(input.plansUrl, buildConsolePlansUrl(orgId))
-    const billingUrl = normalizeConsoleUrl(input.billingUrl, buildConsoleTrialBillingUrl(orgId))
+    const plansUrl = normalizeConsoleUrl(input.plansUrl, buildConsolePlansUrl(orgId, baseUrl), baseUrl)
+    const billingUrl = normalizeConsoleUrl(input.billingUrl, buildConsoleTrialBillingUrl(orgId, baseUrl), baseUrl)
 
     if (isTrialCardRequired) {
       return withEscape('plan_limit', [
@@ -162,7 +182,7 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
   if (status === 401 || matches(code, message, ['invalid_apikey', 'invalid_jwt', 'not_authenticated', 'unauthorized', 'apikey_expired', 'api key has expired', 'api key expired', 'jwt expired', 'invalid_subkey'])) {
     return withEscape('authentication', [
       'The API key behind this MCP connection is missing, invalid, expired or revoked. Call capgo_whoami to confirm.',
-      `Ask the user to reconnect the Capgo MCP (sign in again through OAuth) or create a new API key at ${CONSOLE_URL}/apikeys and update the connection.`,
+      `Ask the user to reconnect the Capgo MCP (sign in again through OAuth) or create a new API key at ${baseUrl}/apikeys and update the connection.`,
     ])
   }
 
@@ -170,7 +190,7 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
     return withEscape('permission', [
       'This API key or its user does not have the role needed for this organization or app. Retrying will not help.',
       'Check which organizations and apps this connection can use with capgo_whoami, capgo_list_organizations and capgo_list_apps, and make sure the IDs you passed belong to them.',
-      `If the user needs more rights, an organization admin can change their role (capgo_update_organization_member_role or ${CONSOLE_URL}/settings/organization/members). A key limited to some apps or orgs must be replaced by one with access at ${CONSOLE_URL}/apikeys.`,
+      `If the user needs more rights, an organization admin can change their role (capgo_update_organization_member_role or ${baseUrl}/settings/organization/members). A key limited to some apps or orgs must be replaced by one with access at ${baseUrl}/apikeys.`,
     ])
   }
 

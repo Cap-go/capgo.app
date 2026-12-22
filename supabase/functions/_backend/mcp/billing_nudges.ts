@@ -8,8 +8,8 @@ import { cloudlogErr, serializeError } from '../utils/logging.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { checkPermissionsBatch } from '../utils/rbac.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
-import { isStripeConfigured } from '../utils/utils.ts'
-import { buildConsolePlansUrl, buildConsoleTrialBillingUrl } from './error_guidance.ts'
+import { getEnv, isStripeConfigured } from '../utils/utils.ts'
+import { buildConsolePlansUrl, buildConsoleTrialBillingUrl, consoleOriginFromEnv } from './error_guidance.ts'
 import { MAX_RESULT_CHARS } from './tools.ts'
 
 const DAY_MS = 86_400_000
@@ -76,6 +76,7 @@ export interface McpBillingSummary {
 export interface FormatMcpBillingNoticeOptions {
   toolName: string
   now?: number | Date
+  consoleUrl?: string
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -103,8 +104,14 @@ function sanitizeOrgName(name: string | null | undefined): string | null {
     return null
   let out = ''
   for (const ch of name) {
-    const code = ch.charCodeAt(0)
-    out += (code <= 0x1F || code === 0x7F) ? ' ' : (ch === '"' ? '\'' : ch)
+    const code = ch.codePointAt(0) ?? 0
+    const isControl = code <= 0x1F || (code >= 0x7F && code <= 0x9F)
+    const isZeroWidthOrBidi = code === 0x061C
+      || (code >= 0x200B && code <= 0x200F)
+      || (code >= 0x202A && code <= 0x202E)
+      || (code >= 0x2060 && code <= 0x206F)
+      || code === 0xFEFF
+    out += (isControl || isZeroWidthOrBidi) ? ' ' : (ch === '"' ? '\'' : ch)
   }
   const cleaned = Array.from(out.replaceAll(/\s+/g, ' ').trim()).slice(0, 80).join('')
   return cleaned || null
@@ -229,8 +236,9 @@ export function formatMcpBillingNotice(
   const trialDaysLeft = Number.isFinite(trialEndUtcMidnight)
     ? Math.round((trialEndUtcMidnight - nowUtcMidnight) / DAY_MS)
     : 0
-  const plansUrl = buildConsolePlansUrl(summary.orgId)
-  const billingUrl = buildConsoleTrialBillingUrl(summary.orgId)
+  const baseUrl = consoleOriginFromEnv(options.consoleUrl)
+  const plansUrl = buildConsolePlansUrl(summary.orgId, baseUrl)
+  const billingUrl = buildConsoleTrialBillingUrl(summary.orgId, baseUrl)
   const cleanedName = sanitizeOrgName(summary.orgName)
   const orgLabel = cleanedName ? `Organization "${cleanedName}" (${summary.orgId})` : `Organization ${summary.orgId}`
 
@@ -380,7 +388,7 @@ async function lookupBillingNotice(
       requiresCardForTrial,
       isPaying,
       hasCredits,
-    }, { toolName })
+    }, { toolName, consoleUrl: getEnv(c, 'WEBAPP_URL') })
     if (notice && !notices.includes(notice)) {
       notices.push(notice)
       if (notices.length >= MAX_BILLING_NOTICES)

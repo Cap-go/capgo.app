@@ -5,7 +5,8 @@ import { withoutModelArgument } from './analytics.ts'
 import { aliasSnakeCaseArguments } from './argument_aliases.ts'
 import { withBillingNudge } from './billing_nudges.ts'
 import { handleEventsList, handleEventsSubscribe, handleEventsUnsubscribe } from './events_rpc.ts'
-import { GUIDANCE_KEY, guidanceForError, sanitizeConsoleUrl } from './error_guidance.ts'
+import { getEnv } from '../utils/utils.ts'
+import { consoleOriginFromEnv, GUIDANCE_KEY, guidanceForError, sanitizeConsoleUrl } from './error_guidance.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSIONS, MCP_SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS } from './metadata.ts'
 import { isModernRequest, record, validateModernRequest } from './modern_protocol.ts'
 import { getSkill, listSkillResources, listSkills, PUBLIC_CATALOG_CACHE, readSkillResource, SKILLS_EXTENSION } from './skills.ts'
@@ -110,9 +111,48 @@ export function negotiateProtocolVersion(requested: unknown): string {
  * which tool to call, what to ask the user, or how to reach support). Tools that already explain
  * their error keep their own block.
  */
-export function withErrorGuidance(result: McpToolResult, tool: string): McpToolResult {
+const SANITIZED_URL_KEYS = ['plans_url', 'billing_url', 'plansUrl', 'billingUrl', 'upgrade_url', 'upgradeUrl'] as const
+
+function firstStringField(record: Record<string, unknown>, moreInfo: Record<string, unknown> | undefined, keys: readonly string[]): string | undefined {
+  for (const source of [record, moreInfo]) {
+    if (!source)
+      continue
+    for (const key of keys) {
+      if (typeof source[key] === 'string')
+        return source[key]
+    }
+  }
+  return undefined
+}
+
+function firstBooleanField(record: Record<string, unknown>, moreInfo: Record<string, unknown> | undefined, keys: readonly string[]): boolean | undefined {
+  for (const source of [record, moreInfo]) {
+    if (!source)
+      continue
+    for (const key of keys) {
+      if (typeof source[key] === 'boolean')
+        return source[key]
+    }
+  }
+  return undefined
+}
+
+function sanitizeUrlFields(target: Record<string, unknown>, trustedOrigin: string | undefined) {
+  for (const urlKey of SANITIZED_URL_KEYS) {
+    if (urlKey in target && target[urlKey] !== undefined) {
+      const safeUrl = sanitizeConsoleUrl(target[urlKey], trustedOrigin)
+      if (safeUrl)
+        target[urlKey] = safeUrl
+      else
+        delete target[urlKey]
+    }
+  }
+}
+
+export function withErrorGuidance(result: McpToolResult, tool: string, consoleUrl?: string): McpToolResult {
   if (!result.isError)
     return result
+  const trustedOrigin = consoleUrl ? consoleOriginFromEnv(consoleUrl) : undefined
   const text = result.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
   let body: unknown
   try {
@@ -123,33 +163,34 @@ export function withErrorGuidance(result: McpToolResult, tool: string): McpToolR
     const record = body as Record<string, unknown>
     if (record[GUIDANCE_KEY])
       return result
+    const moreInfo = record.moreInfo && typeof record.moreInfo === 'object' && !Array.isArray(record.moreInfo)
+      ? record.moreInfo as Record<string, unknown>
+      : undefined
     const guidance = guidanceForError({
       status: typeof record.status === 'number' ? record.status : undefined,
       code: typeof record.error === 'string' ? record.error : undefined,
       message: typeof record.message === 'string' ? record.message : undefined,
       requestId: typeof record.request_id === 'string' ? record.request_id : undefined,
-      orgId: typeof record.org_id === 'string' ? record.org_id : typeof record.orgId === 'string' ? record.orgId : undefined,
-      plansUrl: typeof record.plans_url === 'string' ? record.plans_url : undefined,
-      billingUrl: typeof record.billing_url === 'string' ? record.billing_url : undefined,
-      billingState: typeof record.billing_state === 'string' ? record.billing_state : undefined,
-      requiresCardForTrial: typeof record.requires_card_for_trial === 'boolean' ? record.requires_card_for_trial : undefined,
+      orgId: firstStringField(record, moreInfo, ['org_id', 'orgId']),
+      plansUrl: firstStringField(record, moreInfo, ['plans_url', 'plansUrl']),
+      billingUrl: firstStringField(record, moreInfo, ['billing_url', 'billingUrl']),
+      billingState: firstStringField(record, moreInfo, ['billing_state', 'billingState']),
+      requiresCardForTrial: firstBooleanField(record, moreInfo, ['requires_card_for_trial', 'requiresCardForTrial']),
+      consoleUrl: trustedOrigin,
       tool,
     })
     // Guidance first, so it survives when a huge error body is cut at the result size limit. Drop any
     // empty how_to_fix the API sent, so it cannot overwrite the generated one.
     const { [GUIDANCE_KEY]: _empty, ...rest } = record
-    for (const urlKey of ['plans_url', 'billing_url', 'plansUrl', 'billingUrl'] as const) {
-      if (urlKey in rest && rest[urlKey] !== undefined) {
-        const safeUrl = sanitizeConsoleUrl(rest[urlKey])
-        if (safeUrl)
-          rest[urlKey] = safeUrl
-        else
-          delete rest[urlKey]
-      }
+    sanitizeUrlFields(rest, trustedOrigin)
+    if (moreInfo) {
+      const sanitizedMoreInfo = { ...moreInfo }
+      sanitizeUrlFields(sanitizedMoreInfo, trustedOrigin)
+      rest.moreInfo = sanitizedMoreInfo
     }
     return textResult({ [GUIDANCE_KEY]: guidance, ...rest }, true)
   }
-  const guidance = guidanceForError({ message: text, tool })
+  const guidance = guidanceForError({ message: text, tool, consoleUrl: trustedOrigin })
   const guidanceText = `\n\n${GUIDANCE_KEY} (${guidance.kind}):\n${guidance.next_steps.map(step => `- ${step}`).join('\n')}`
   // Cut the error text, never the guidance, to stay under the result size limit.
   const room = MAX_RESULT_CHARS - guidanceText.length - 20
@@ -183,14 +224,15 @@ async function callTool(params: Record<string, unknown>, ctx: McpToolContext, mo
     }, true)
   }
 
+  const consoleUrl = ctx.hono ? consoleOriginFromEnv(getEnv(ctx.hono, 'WEBAPP_URL')) : undefined
   try {
-    const result = withErrorGuidance(await tool.run(parsed.data as Record<string, unknown>, ctx), name)
+    const result = withErrorGuidance(await tool.run(parsed.data as Record<string, unknown>, ctx), name, consoleUrl)
     if (result.isError)
       return result
     return await withBillingNudge(result, name, parsed.data as Record<string, unknown>, ctx)
   }
   catch (error) {
-    return withErrorGuidance(textResult({ error: 'tool_failed', message: `Tool failed: ${error instanceof Error ? error.message : String(error)}` }, true), name)
+    return withErrorGuidance(textResult({ error: 'tool_failed', message: `Tool failed: ${error instanceof Error ? error.message : String(error)}` }, true), name, consoleUrl)
   }
 }
 

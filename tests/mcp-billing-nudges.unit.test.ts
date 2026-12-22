@@ -211,6 +211,67 @@ describe('MCP 402 payment-required error guidance', () => {
     expect(preprodBody.how_to_fix.next_steps.join(' ')).toContain(preprodUrl)
   })
 
+  it('reads billing details nested under moreInfo and strips untrusted nested URLs', async () => {
+    const ctx = baseContext({
+      call: async () => ({
+        ok: false,
+        status: 402,
+        data: {
+          error: 'payment_required',
+          message: 'Add a card to start your 14-day free trial',
+          moreInfo: {
+            org_id: ORG_A,
+            billing_state: 'trial_card_required',
+            requires_card_for_trial: true,
+            billing_url: `https://console.capgo.app/settings/organization/billing?oid=${ORG_A}&trial_card=1`,
+            plans_url: 'https://evil.example/nested-plans',
+            upgrade_url: 'https://evil.example/nested-upgrade',
+          },
+        },
+      }),
+    })
+
+    const raw = (await callMcpTool('capgo_get_app', { appId: APP_ID }, ctx)).content[0].text
+    expect(raw).not.toContain('evil.example')
+    const body = JSON.parse(raw)
+    const stepsText = body.how_to_fix.next_steps.join(' ')
+    expect(stepsText).toContain(`https://console.capgo.app/settings/organization/billing?oid=${ORG_A}&trial_card=1`)
+    expect(stepsText).toContain('14-day free trial')
+    expect(body.moreInfo.billing_url).toBe(`https://console.capgo.app/settings/organization/billing?oid=${ORG_A}&trial_card=1`)
+    expect(body.moreInfo.plans_url).toBeUndefined()
+    expect(body.moreInfo.upgrade_url).toBeUndefined()
+  })
+
+  it('honors WEBAPP_URL for guidance and billing notice console links', async () => {
+    vi.stubEnv('WEBAPP_URL', 'https://selfhost.example.com')
+    const hono = new Context(new Request('https://selfhost.example.com/mcp'))
+    const ctx = baseContext({
+      hono,
+      call: async () => ({
+        ok: false,
+        status: 402,
+        data: {
+          error: 'payment_required',
+          message: 'Subscription required',
+          org_id: ORG_A,
+        },
+      }),
+    })
+    const body = JSON.parse((await callMcpTool('capgo_get_app', { appId: APP_ID }, ctx)).content[0].text)
+    expect(body.how_to_fix.next_steps.join(' ')).toContain(`https://selfhost.example.com/settings/organization/plans?oid=${ORG_A}`)
+
+    const notice = formatMcpBillingNotice({
+      orgId: ORG_A,
+      orgCreatedAt: '2026-12-12T12:00:00.000Z',
+      trialEndsAt: '2026-12-27T12:00:00.000Z',
+      hasPaid: false,
+      requiresCardForTrial: false,
+      isPaying: false,
+      hasCredits: false,
+    }, { toolName: 'capgo_get_app', now: NOW_MS, consoleUrl: 'https://selfhost.example.com' })
+    expect(notice).toContain(`https://selfhost.example.com/settings/organization/plans?oid=${ORG_A}`)
+  })
+
   it('gives on-premise-specific guidance for on_premise_app 429 without telling users to pay', async () => {
     const ctx = baseContext({
       call: async () => ({
@@ -442,6 +503,21 @@ describe('formatMcpBillingNotice', () => {
     }, { toolName: 'capgo_get_app', now: NOW_MS })
     expect(emojiNotice).toContain(`Organization "${'A'.repeat(79)}🚀"`)
     expect(emojiNotice).not.toContain('🚀B')
+
+    const bidiNotice = formatMcpBillingNotice({
+      orgId: ORG_A,
+      orgName: 'Acme\u0085Corp\u200B\u202EEvil',
+      orgCreatedAt: '2026-12-12T12:00:00.000Z',
+      trialEndsAt: '2026-12-27T12:00:00.000Z',
+      hasPaid: false,
+      requiresCardForTrial: false,
+      isPaying: false,
+      hasCredits: false,
+    }, { toolName: 'capgo_get_app', now: NOW_MS })
+    expect(bidiNotice).toContain('Organization "Acme Corp Evil"')
+    expect(bidiNotice).not.toContain('\u0085')
+    expect(bidiNotice).not.toContain('\u200B')
+    expect(bidiNotice).not.toContain('\u202E')
   })
 })
 
