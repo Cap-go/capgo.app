@@ -9,10 +9,13 @@ import { checkKey } from './supabase.ts'
 
 /** Bento event: the email asking to upgrade the CLI lives in Bento. */
 export const LEGACY_CLI_UPGRADE_EVENT = 'user:cli_upgrade_required'
-/** First CLI that calls only the Capgo API. Up to 8.90.0 the CLI ships the Supabase SDK and reads the database directly. */
+/**
+ * First CLI that calls only the Capgo API. CLIs up to 8.90.0 still send supabase-js
+ * PostgREST-shaped calls to sb.capgo.app; the snippet routes them to
+ * `/private/legacy_cli/rest`, which answers them from our own Postgres. They keep
+ * working: there is no cutoff date. The email only recommends upgrading.
+ */
 export const FIRST_API_ONLY_CLI = '8.90.1'
-/** Direct database access through the Supabase API (PostgREST) is switched off on this date. */
-export const LEGACY_CLI_CUTOFF = '2027-01-10'
 const UPGRADE_COMMAND = 'npm i -D @capgo/cli@latest'
 const CHANGELOG_URL = 'https://github.com/Cap-go/capgo/blob/main/cli/CHANGELOG.md'
 /** At most one reminder per user and per week while they keep running an old CLI. */
@@ -20,7 +23,7 @@ const REMINDER_CRON = '0 0 * * 1'
 
 const firstApiOnlyCli = tryParse(FIRST_API_ONLY_CLI)!
 
-/** True for a CLI version that still reads the database through the Supabase SDK. */
+/** True for a CLI version that still uses the supabase-js call shape (served by the legacy CLI route). */
 export function isLegacySdkCli(version: string | undefined): boolean {
   const parsed = version ? tryParse(version.trim()) : undefined
   return !!parsed && !greaterOrEqual(parsed, firstApiOnlyCli)
@@ -28,7 +31,7 @@ export function isLegacySdkCli(version: string | undefined): boolean {
 
 /**
  * Emails the owner of the API key (Bento event LEGACY_CLI_UPGRADE_EVENT) when a CLI older than
- * FIRST_API_ONLY_CLI fetches its config: those CLIs stop working once PostgREST is off.
+ * FIRST_API_ONLY_CLI fetches its config, recommending an upgrade. Those CLIs still work.
  * Best effort: never fails the config request.
  */
 export async function notifyLegacyCliUpgrade(c: Context, input: { capgkey: string, cliVersion: string }) {
@@ -51,7 +54,6 @@ export async function notifyLegacyCliUpgrade(c: Context, input: { capgkey: strin
     const sent = await sendNotifOrgCached(c, LEGACY_CLI_UPGRADE_EVENT, {
       cli_version: input.cliVersion,
       minimum_cli_version: FIRST_API_ONLY_CLI,
-      cutoff_date: LEGACY_CLI_CUTOFF,
       upgrade_command: UPGRADE_COMMAND,
       changelog_url: CHANGELOG_URL,
     }, target.orgId, `user:${apikey.user_id}`, REMINDER_CRON, target.email, pgSession)

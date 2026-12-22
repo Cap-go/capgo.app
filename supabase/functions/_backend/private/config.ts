@@ -18,7 +18,7 @@ app.use('/', useCors)
 app.get('/', async (c) => {
   const cliVersion = c.req.header('x-cli-version') ?? ''
   const capgkey = c.req.header('capgkey') ?? c.req.header('x-api-key') ?? undefined
-  // CLIs up to 8.90.0 read the database through PostgREST: ask their owner to upgrade, off the response path.
+  // CLIs up to 8.90.0 use the legacy supabase-js call shape (still served): recommend an upgrade to their owner, off the response path.
   if (capgkey && isLegacySdkCli(cliVersion))
     backgroundTask(c, notifyLegacyCliUpgrade(c, { capgkey, cliVersion }))
   if (cliVersion && hasCliUsageIngest(c)) {
