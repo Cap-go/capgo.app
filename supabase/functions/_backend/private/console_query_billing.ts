@@ -107,8 +107,14 @@ const GATED_RPCS: Record<string, { app?: string[], org?: string[], compatibility
   update_tmp_invite_role_rbac: { org: ['p_org_id'] },
 }
 
-/** At most this many distinct orgs/apps are checked for one query before overflowing to fail-closed check. */
+/** At most this many distinct orgs, version IDs, or write-ID targets are checked for one query before overflowing to fail-closed check. */
 const MAX_TARGETS = 50
+/** Matches `public.assert_console_daily_window`'s 1000-app RPC limit and org compatibility lookups. */
+const MAX_APP_TARGETS = 1000
+/** Matches `public.acknowledge_compatibility_events`'s 500-event RPC limit. */
+const MAX_COMPATIBILITY_EVENT_IDS = 500
+/** Covers org compatibility (200) and app compatibility (500) WHERE `id` lookups while keeping PK `ANY($1)` bounded. */
+const MAX_ID_FILTER_VALUES = 500
 
 export interface RecordIdFilter {
   column: string
@@ -519,18 +525,29 @@ function rpcArgValues(request: ConsoleQueryRequest, names: string[] | undefined)
 function dedupeTargetsWithOverflow(targets: OrgBillingTarget[]): { targets: OrgBillingTarget[], overflow: boolean } {
   const seen = new Set<string>()
   const unique: OrgBillingTarget[] = []
+  let orgCount = 0
+  let appCount = 0
+  let overflow = false
   for (const target of targets) {
-    const normalizedOrg = 'orgId' in target ? normalizePgUuid(target.orgId) : null
-    const key = 'orgId' in target ? `org:${normalizedOrg ?? target.orgId.toLowerCase()}` : `app:${target.appId}`
+    const isOrg = 'orgId' in target
+    const normalizedOrg = isOrg ? normalizePgUuid(target.orgId) : null
+    const key = isOrg ? `org:${normalizedOrg ?? target.orgId.toLowerCase()}` : `app:${target.appId}`
     if (seen.has(key))
       continue
     seen.add(key)
-    unique.push('orgId' in target && normalizedOrg ? { orgId: normalizedOrg } : target)
+    const cap = isOrg ? MAX_TARGETS : MAX_APP_TARGETS
+    const count = isOrg ? orgCount : appCount
+    if (count >= cap) {
+      overflow = true
+      continue
+    }
+    if (isOrg)
+      orgCount++
+    else
+      appCount++
+    unique.push(normalizedOrg ? { orgId: normalizedOrg } : target)
   }
-  return {
-    targets: unique.slice(0, MAX_TARGETS),
-    overflow: unique.length > MAX_TARGETS,
-  }
+  return { targets: unique, overflow }
 }
 
 /** Pure decision: whether a console query needs good standing, and which orgs/apps it touches. */
@@ -547,7 +564,7 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     ]
     const deduped = dedupeTargetsWithOverflow(rawTargets)
     const rawEventIds = [...new Set(rpcArgValues(request, scope.compatibilityEventIds))]
-    const compatibilityEventIds = rawEventIds.slice(0, MAX_TARGETS)
+    const compatibilityEventIds = rawEventIds.slice(0, MAX_COMPATIBILITY_EVENT_IDS)
     const plan: ConsoleQueryBillingPlan = { gated: true, targets: deduped.targets, versionIds: [] }
     if (compatibilityEventIds.length > 0)
       plan.compatibilityEventIds = compatibilityEventIds
@@ -557,7 +574,7 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     ) {
       plan.hasPositiveScopeConstraint = true
     }
-    if (deduped.overflow || rawEventIds.length > MAX_TARGETS)
+    if (deduped.overflow || rawEventIds.length > MAX_COMPATIBILITY_EVENT_IDS)
       plan.targetsOverflow = true
     return plan
   }
@@ -615,9 +632,9 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
   for (const column of scope.idColumns ?? []) {
     if (!hasInsertOrUpsert) {
       const uniqueWhereValues = [...new Set(whereColumnValues(request, column))]
-      if (uniqueWhereValues.length > MAX_TARGETS)
+      if (uniqueWhereValues.length > MAX_ID_FILTER_VALUES)
         idFiltersOverflow = true
-      const whereValues = uniqueWhereValues.slice(0, MAX_TARGETS)
+      const whereValues = uniqueWhereValues.slice(0, MAX_ID_FILTER_VALUES)
       if (whereValues.length > 0)
         idFilters.push({ column, values: whereValues })
     }
@@ -633,9 +650,9 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     const tableNames = whereColumnValues(request, 'table_name')
     if (tableNames.length > 0 && tableNames.every(v => v === 'channels')) {
       const uniqueRecordIds = [...new Set(whereColumnValues(request, 'record_id'))]
-      if (uniqueRecordIds.length > MAX_TARGETS)
+      if (uniqueRecordIds.length > MAX_ID_FILTER_VALUES)
         idFiltersOverflow = true
-      const recordIds = uniqueRecordIds.slice(0, MAX_TARGETS)
+      const recordIds = uniqueRecordIds.slice(0, MAX_ID_FILTER_VALUES)
       if (recordIds.length > 0)
         idFilters.push({ column: 'record_id', values: recordIds })
     }
@@ -863,7 +880,7 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
             resolvedFromDb.push(row.owner_org.toLowerCase())
         }
         if (eventBigInts.length > 0) {
-          const rows = await listCompatibilityEventOrgs.run(pg, { eventIds: eventBigInts })
+          const rows = await listCompatibilityEventOrgs.run(pg, { eventIds: [...new Set(eventBigInts)] })
           for (const row of rows)
             resolvedFromDb.push(row.org_id.toLowerCase())
         }
@@ -881,7 +898,7 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     const uniqueOrgIds = [...new Set([...directOrgIds, ...resolvedFromDb])]
     const verifiedActiveCount = await evaluateResolvedOrgs(uniqueOrgIds)
     const writeAllInAllowedOrgs = writeOrgIds.length > 0 && writeOrgIds.every(orgId => allowedOrgIds.has(orgId))
-    if (!hasUnparseableScopeValue && !plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && verifiedActiveCount > 0 && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeAllInAllowedOrgs)))
+    if (!hasUnparseableScopeValue && !plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && verifiedActiveCount > 0 && verifiedActiveCount <= MAX_TARGETS && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeAllInAllowedOrgs)))
       return null
 
     if (!hasUnparseableScopeValue && !plan.targetsOverflow && !plan.idFiltersOverflow && !plan.hasCrossTenantNestedEmbed && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
@@ -890,7 +907,7 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
       if (resolved.orgIds.length > 0 && resolved.allParseable) {
         const idVerifiedActiveCount = await evaluateResolvedOrgs(resolved.orgIds)
         const allInAllowedOrgs = resolved.orgIds.every(orgId => allowedOrgIds.has(orgId))
-        if (idVerifiedActiveCount > 0 && (!requiresAllMatched || (resolved.allMatched && allInAllowedOrgs)))
+        if (idVerifiedActiveCount > 0 && idVerifiedActiveCount <= MAX_TARGETS && (!requiresAllMatched || (resolved.allMatched && allInAllowedOrgs)))
           return null
       }
     }

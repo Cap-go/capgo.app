@@ -529,22 +529,91 @@ describe('consoleQueryBillingDenial', () => {
       expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['update', { app_version_id: blockedVersion }], ['eq', 'app_version_id', 41]]), caller))?.status).toBe(402)
   })
 
-  it('preserves verified app/org scope when narrowing WHERE ID filters exceed MAX_TARGETS', async () => {
+  it('applies the distinct-org billing cap after resolving bulk compatibility events, apps, and ID filters', async () => {
     state.userRows = [paidRow(), unpaidRow()]
-    const sixtyIds = Array.from({ length: 60 }, (_, idx) => idx + 1)
+    const paidOrgIds = Array.from({ length: 51 }, (_, idx) => `00000000-0000-4000-8000-1000${String(idx).padStart(8, '0')}`)
+    const strangerOrgIds = Array.from({ length: 50 }, (_, idx) => `00000000-0000-4000-8000-2000${String(idx).padStart(8, '0')}`)
+
+    // 1. acknowledge_compatibility_events: up to 500 events resolve before capping distinct caller orgs at 50.
+    const fiveHundredEventIds = Array.from({ length: 500 }, (_, idx) => idx + 1)
+    state.pgRows.set('FROM public.compatibility_events', fiveHundredEventIds.map(id => ({ id: BigInt(id), org_id: PAID_ORG_ID })))
+    expect(await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: fiveHundredEventIds, note: 'ok' }), caller)).toBeNull()
+
+    state.pgRows.set('FROM public.compatibility_events', fiveHundredEventIds.map((id, idx) => ({ id: BigInt(id), org_id: idx === 499 ? ORG_ID : PAID_ORG_ID })))
+    const unpaidLastEventRes = await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: fiveHundredEventIds, note: 'mixed' }), caller)
+    expect(unpaidLastEventRes?.status).toBe(402)
+    expect(JSON.parse(unpaidLastEventRes!.error!.details!)).toMatchObject({ org_id: ORG_ID })
+
+    const fiveHundredOneEventIds = Array.from({ length: 501 }, (_, idx) => idx + 1)
+    state.pgRows.set('FROM public.compatibility_events', fiveHundredOneEventIds.map(id => ({ id: BigInt(id), org_id: PAID_ORG_ID })))
+    expect((await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: fiveHundredOneEventIds, note: 'too many' }), caller))?.status).toBe(402)
+
+    state.userRows = [...paidOrgIds.map(orgId => paidRow(orgId)), unpaidRow()]
+    state.pgRows.set('FROM public.compatibility_events', paidOrgIds.map((orgId, idx) => ({ id: BigInt(idx + 1), org_id: orgId })))
+    expect((await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: paidOrgIds.map((_, idx) => idx + 1), note: 'many orgs' }), caller))?.status).toBe(402)
+
+    // 1 paid event + 50 stranger events vs 1 paid event + 50 missing events behave identically (no existence oracle).
+    state.userRows = [paidRow(), unpaidRow()]
+    const fiftyOneMixedIds = Array.from({ length: 51 }, (_, idx) => idx + 1)
+    state.pgRows.set('FROM public.compatibility_events', [
+      { id: 1n, org_id: PAID_ORG_ID },
+      ...strangerOrgIds.map((orgId, idx) => ({ id: BigInt(idx + 2), org_id: orgId })),
+    ])
+    expect(await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: fiftyOneMixedIds, note: 'strangers' }), caller)).toBeNull()
+    state.pgRows.set('FROM public.compatibility_events', [{ id: 1n, org_id: PAID_ORG_ID }])
+    expect(await consoleQueryBillingDenial(context(), rpc('acknowledge_compatibility_events', { event_ids: fiftyOneMixedIds, note: 'missing' }), caller)).toBeNull()
+
+    // 2. Bulk app_id RPC queries (get_update_daily_counts): up to 1000 apps, 50 distinct caller orgs.
+    const hundredApps = Array.from({ length: 100 }, (_, idx) => `com.example.bulk${idx + 1}`)
+    state.pgRows.set('FROM public.apps', hundredApps.map((appId, idx) => ({ id: `00000000-0000-4000-8000-3000${String(idx).padStart(8, '0')}`, app_id: appId, owner_org: PAID_ORG_ID })))
+    expect(await consoleQueryBillingDenial(context(), rpc('get_update_daily_counts', { p_app_ids: hundredApps, p_start: '2026-01-01', p_end: '2026-01-31' }), caller)).toBeNull()
+
+    const ninetyNinePlusUnpaid = [...hundredApps.slice(0, 99), UNPAID_APP_ID]
+    state.pgRows.set('FROM public.apps', [
+      ...hundredApps.slice(0, 99).map((appId, idx) => ({ id: `00000000-0000-4000-8000-3000${String(idx).padStart(8, '0')}`, app_id: appId, owner_org: PAID_ORG_ID })),
+      { id: '00000000-0000-4000-8000-300099999999', app_id: UNPAID_APP_ID, owner_org: ORG_ID },
+    ])
+    expect((await consoleQueryBillingDenial(context(), rpc('get_update_daily_counts', { p_app_ids: ninetyNinePlusUnpaid, p_start: '2026-01-01', p_end: '2026-01-31' }), caller))?.status).toBe(402)
+
+    const thousandOneApps = Array.from({ length: 1001 }, (_, idx) => `com.example.k${idx + 1}`)
+    state.pgRows.set('FROM public.apps', thousandOneApps.map((appId, idx) => ({ id: `00000000-0000-4000-8000-4000${String(idx).padStart(8, '0')}`, app_id: appId, owner_org: PAID_ORG_ID })))
+    expect((await consoleQueryBillingDenial(context(), rpc('get_update_daily_counts', { p_app_ids: thousandOneApps, p_start: '2026-01-01', p_end: '2026-01-31' }), caller))?.status).toBe(402)
+
+    state.userRows = [...paidOrgIds.map(orgId => paidRow(orgId)), unpaidRow()]
+    const fiftyOneOrgApps = paidOrgIds.map((_, idx) => `com.example.org${idx + 1}`)
+    state.pgRows.set('FROM public.apps', fiftyOneOrgApps.map((appId, idx) => ({ id: `00000000-0000-4000-8000-5000${String(idx).padStart(8, '0')}`, app_id: appId, owner_org: paidOrgIds[idx]! })))
+    expect((await consoleQueryBillingDenial(context(), rpc('get_update_daily_counts', { p_app_ids: fiftyOneOrgApps, p_start: '2026-01-01', p_end: '2026-01-31' }), caller))?.status).toBe(402)
+
+    // 3. Bulk WHERE idFilters (channels.in('id', ...)): up to 500 IDs, 50 distinct caller orgs.
+    state.userRows = [paidRow(), unpaidRow()]
+    const twoHundredChannelIds = Array.from({ length: 200 }, (_, idx) => idx + 1)
+    state.pgRows.set('FROM public.channels', twoHundredChannelIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: APP_ID })))
+    expect(await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, disable_auto_update'], ['in', 'id', twoHundredChannelIds]]), caller)).toBeNull()
+
+    state.pgRows.set('FROM public.channels', twoHundredChannelIds.map((id, idx) => ({ id: BigInt(id), owner_org: idx === 199 ? ORG_ID : PAID_ORG_ID, app_id: idx === 199 ? UNPAID_APP_ID : APP_ID })))
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, disable_auto_update'], ['in', 'id', twoHundredChannelIds]]), caller))?.status).toBe(402)
+
+    state.userRows = [...paidOrgIds.map(orgId => paidRow(orgId)), unpaidRow()]
+    state.pgRows.set('FROM public.channels', paidOrgIds.map((orgId, idx) => ({ id: BigInt(idx + 1), owner_org: orgId, app_id: `com.example.c${idx + 1}` })))
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, disable_auto_update'], ['in', 'id', paidOrgIds.map((_, idx) => idx + 1)]]), caller))?.status).toBe(402)
+  })
+
+  it('preserves verified app/org scope when narrowing WHERE ID filters exceed MAX_ID_FILTER_VALUES', async () => {
+    state.userRows = [paidRow(), unpaidRow()]
+    const fiveHundredOneIds = Array.from({ length: 501 }, (_, idx) => idx + 1)
     state.pgRows.set('FROM public.apps', [
       { id: '00000000-0000-4000-8000-0000000000f0', app_id: APP_ID, owner_org: PAID_ORG_ID },
       { id: '00000000-0000-4000-8000-0000000000f1', app_id: UNPAID_APP_ID, owner_org: ORG_ID },
     ])
-    state.pgRows.set('FROM public.app_versions', sixtyIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: APP_ID })))
-    state.pgRows.set('FROM public.channels', sixtyIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: APP_ID })))
+    state.pgRows.set('FROM public.app_versions', fiveHundredOneIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: APP_ID })))
+    state.pgRows.set('FROM public.channels', fiveHundredOneIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: APP_ID })))
 
-    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['in', 'id', sixtyIds]]), caller)).toBeNull()
-    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', UNPAID_APP_ID], ['in', 'id', sixtyIds]]), caller))?.status).toBe(402)
-    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'id', sixtyIds]]), caller))?.status).toBe(402)
+    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['in', 'id', fiveHundredOneIds]]), caller)).toBeNull()
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', UNPAID_APP_ID], ['in', 'id', fiveHundredOneIds]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'id', fiveHundredOneIds]]), caller))?.status).toBe(402)
 
-    expect(await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'org_id', PAID_ORG_ID], ['eq', 'table_name', 'channels'], ['in', 'record_id', sixtyIds]]), caller)).toBeNull()
-    expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['in', 'record_id', sixtyIds]]), caller))?.status).toBe(402)
+    expect(await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'org_id', PAID_ORG_ID], ['eq', 'table_name', 'channels'], ['in', 'record_id', fiveHundredOneIds]]), caller)).toBeNull()
+    expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['in', 'record_id', fiveHundredOneIds]]), caller))?.status).toBe(402)
   })
 
   it('rethrows errors that are not a paywall denial', async () => {
