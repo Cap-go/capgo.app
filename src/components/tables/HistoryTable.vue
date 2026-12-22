@@ -5,13 +5,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { z } from 'zod'
 import { confirmAndRollbackChannel, readChannelRollbackContext } from '~/services/channelRollback'
 import { useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { createHistoryContextLoader } from '~/services/historyContext'
 import { checkPermissions } from '~/services/permissions'
 import { useOrganizationStore } from '~/stores/organization'
+import { parseBundleRemovals } from '~/utils/bundleRemovalsParser'
 import { escapeIlike } from '~/utils/ilike'
 
 // Define custom type for deploy_history since it doesn't exist in Database types
@@ -46,16 +46,6 @@ const props = defineProps<{
   bundleId?: number
   appId: string
 }>()
-
-const bundleRemovalsSchema = z.object({
-  data: z.array(z.object({
-    id: z.number(),
-    record_id: z.string(),
-    user_id: z.string().nullable(),
-    created_at: z.string(),
-  })),
-  count: z.number().int().nonnegative(),
-})
 
 const canRollbackBundle = computedAsync(async () => {
   if (!props.appId || !props.channelId)
@@ -445,7 +435,7 @@ async function fetchBundleHistory(
   if (!isCurrentRequest())
     return
 
-  const parsedRemovals = bundleRemovalsSchema.safeParse(removalResult)
+  const parsedRemovals = parseBundleRemovals(removalResult)
   const auditData = parsedRemovals.success ? parsedRemovals.data.data : []
   const removalCount = parsedRemovals.success ? parsedRemovals.data.count : 0
 

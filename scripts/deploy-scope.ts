@@ -61,6 +61,7 @@ const apiPluginRuntimeFiles = [
   'utils/on_error.ts',
   'utils/pg.ts',
   'utils/pg_cf_transport.ts',
+  'utils/pg_client.ts',
   'utils/pg_driver.ts',
   'utils/pg_errors.ts',
   'utils/pg_executor.ts',

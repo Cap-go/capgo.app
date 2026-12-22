@@ -1,6 +1,5 @@
 import type { AuthInfo } from '../utils/hono.ts'
 import type { groupsRef } from '../utils/shared_queries/identity.generated.ts'
-import { sValidator } from '@hono/standard-validator'
 import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
@@ -34,6 +33,7 @@ import {
   updateGroupBodyHook,
   updateGroupBodySchema,
   validateJsonBody,
+  validateParam,
 } from './rbac_validation.ts'
 import { lockRbacOrgs } from './role_bindings.ts'
 
@@ -44,7 +44,7 @@ app.use('*', middlewareAuth())
 type PgSession = ReturnType<typeof getPgExecutor>
 
 // Paywall (no-op without Stripe): the org of `:org_id`, or of the group in `:group_id`.
-// Attached after `sValidator` so malformed UUIDs return 400 validation errors instead of 402.
+// Attached after `validateParam` so malformed UUIDs return 400 validation errors instead of 402.
 const groupsBillingGate = orgBillingGate({
   resolve: async (c) => {
     const orgId = c.req.param('org_id')
@@ -169,7 +169,7 @@ function isLastEffectiveSuperAdminError(error: unknown): boolean {
 }
 
 // GET /private/groups/:org_id - List groups for an org
-app.get('/:org_id', sValidator('param', orgIdParamSchema, invalidOrgIdHook), groupsBillingGate, async (c) => {
+app.get('/:org_id', validateParam(orgIdParamSchema, invalidOrgIdHook), groupsBillingGate, async (c) => {
   const { org_id: orgId } = c.req.valid('param')
   const userId = c.get('auth')?.userId
 
@@ -210,7 +210,7 @@ app.get('/:org_id', sValidator('param', orgIdParamSchema, invalidOrgIdHook), gro
 // POST /private/groups/:org_id - Create a group
 app.post(
   '/:org_id',
-  sValidator('param', orgIdParamSchema, invalidOrgIdHook), groupsBillingGate,
+  validateParam(orgIdParamSchema, invalidOrgIdHook), groupsBillingGate,
   async (c) => {
     const { org_id: orgId } = c.req.valid('param')
     const userId = c.get('auth')?.userId
@@ -265,7 +265,7 @@ app.post(
 // PUT /private/groups/:group_id - Update a group
 app.put(
   '/:group_id',
-  sValidator('param', groupIdParamSchema, invalidGroupIdHook), groupsBillingGate,
+  validateParam(groupIdParamSchema, invalidGroupIdHook), groupsBillingGate,
   async (c) => {
     const { group_id: groupId } = c.req.valid('param')
     const auth = c.get('auth')
@@ -334,7 +334,7 @@ app.put(
 )
 
 // DELETE /private/groups/:group_id - Delete a group
-app.delete('/:group_id', sValidator('param', groupIdParamSchema, invalidGroupIdHook), groupsBillingGate, async (c) => {
+app.delete('/:group_id', validateParam(groupIdParamSchema, invalidGroupIdHook), groupsBillingGate, async (c) => {
   const { group_id: groupId } = c.req.valid('param')
   const auth = c.get('auth')
   const userId = auth?.userId
@@ -395,7 +395,7 @@ app.delete('/:group_id', sValidator('param', groupIdParamSchema, invalidGroupIdH
 })
 
 // GET /private/groups/:group_id/members - Group members
-app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGroupIdHook), groupsBillingGate, async (c) => {
+app.get('/:group_id/members', validateParam(groupIdParamSchema, invalidGroupIdHook), groupsBillingGate, async (c) => {
   const { group_id: groupId } = c.req.valid('param')
   const auth = c.get('auth')
   const userId = auth?.userId
@@ -453,7 +453,7 @@ app.get('/:group_id/members', sValidator('param', groupIdParamSchema, invalidGro
 // POST /private/groups/:group_id/members - Add a member
 app.post(
   '/:group_id/members',
-  sValidator('param', groupIdParamSchema, invalidGroupIdHook), groupsBillingGate,
+  validateParam(groupIdParamSchema, invalidGroupIdHook), groupsBillingGate,
   async (c) => {
     const { group_id: groupId } = c.req.valid('param')
     const auth = c.get('auth')
@@ -526,7 +526,7 @@ app.post(
 )
 
 // DELETE /private/groups/:group_id/members/:user_id - Remove a member
-app.delete('/:group_id/members/:user_id', sValidator('param', groupMemberParamSchema, invalidGroupMemberParamHook), groupsBillingGate, async (c) => {
+app.delete('/:group_id/members/:user_id', validateParam(groupMemberParamSchema, invalidGroupMemberParamHook), groupsBillingGate, async (c) => {
   const { group_id: groupId, user_id: targetUserId } = c.req.valid('param')
   const auth = c.get('auth')
   const userId = auth?.userId

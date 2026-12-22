@@ -68,6 +68,8 @@ export interface TrackBuilderOnboardingStepInput {
   error?: unknown
   /** Pre-computed category. Takes precedence over `error` if both are present. */
   errorCategory?: OnboardingErrorCategory | AndroidOnboardingErrorCategory
+  /** Extra tags from `describeOnboardingError` for the `error` step. */
+  errorDetails?: Record<string, string>
   replaySessionId?: string
 }
 
@@ -109,6 +111,7 @@ export interface TrackBuilderOnboardingActionInput {
 
 export async function trackBuilderOnboardingStep(input: TrackBuilderOnboardingStepInput): Promise<void> {
   const tags: Record<string, string> = {
+    ...input.errorDetails,
     journey_id: input.journeyId,
     step: input.step,
     platform: input.platform,

@@ -293,4 +293,22 @@ describe('plugin Supabase write policy', () => {
     })
     expect(options).toMatchObject({ expirationTtl: 604800 })
   })
+
+  it.concurrent('queues notifications from the slim plugin_runtime helpers and skips without DB access when disabled', async () => {
+    const get = vi.fn(async (_key: string) => null)
+    const put = vi.fn(async (_key: string, _raw: string, _options: unknown) => undefined)
+    const { sendNotifOrgCached } = await import('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts')
+    const { sendNotifToOrgMembersCached } = await import('../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts')
+
+    const enabledContext = createContext({ queuePluginNotifications: true }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
+    await expect(sendNotifOrgCached(enabledContext, 'org:missing_payment', { app_id: 'com.test.app' }, 'org-1', 'com.test.app-plugin-org', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
+    await expect(sendNotifToOrgMembersCached(enabledContext, 'device:channel_self_set_rejected', 'channel_self_rejected', { app_id: 'com.test.app' }, 'org-1', 'com.test.app-plugin-members', '0 0 * * 0', {} as any)).resolves.toBe(false)
+    expect(put).toHaveBeenCalledTimes(2)
+
+    put.mockClear()
+    const disabledContext = createContext({ queuePluginNotifications: false }, { PLUGIN_NOTIFICATION_QUEUE: { get, put } })
+    await expect(sendNotifOrgCached(disabledContext, 'org:missing_payment', {}, 'org-1', 'com.test.app-off-1', '0 0 * * 1', 'owner@example.com', {} as any)).resolves.toBe(false)
+    await expect(sendNotifToOrgMembersCached(disabledContext, 'device:channel_self_set_rejected', 'channel_self_rejected', {}, 'org-1', 'com.test.app-off-2', '0 0 * * 0', {} as any)).resolves.toBe(false)
+    expect(put).not.toHaveBeenCalled()
+  })
 })

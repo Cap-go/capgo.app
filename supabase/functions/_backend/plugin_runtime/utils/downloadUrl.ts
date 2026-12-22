@@ -1,16 +1,13 @@
 import type { Context } from 'hono'
-import { getRuntimeKey } from 'hono/adapter'
-import { cloudlog, cloudlogErr } from './logging.ts'
+import { servingRegionReaderEpoch } from './servingRegionRollout.js'
+import { cloudlogErr } from './logging.ts'
 import { normalizeLegacyEncodedManifestFileName } from './manifest_encoding.ts'
 import { quickError } from './hono.ts'
 import { getEnv } from './utils.ts'
-import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { issueServingGrant, SERVING_GRANT_QUERY_PARAM } from './servingGrant.ts'
 import { requestServingAdmission } from './servingPolicyAdmission.ts'
-import { s3 } from './s3.ts'
 import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
-const EXPIRATION_SECONDS = 604800
 const BASE_PATH = 'files/read/attachments'
 
 /** A server-configured file ingress also works for custom API-only hostnames. */
@@ -74,7 +71,6 @@ export async function getBundleUrl(
   deviceId: string,
   checksum: string,
 ) {
-  cloudlog({ requestId: c.get('requestId'), message: 'getBundleUrl path', r2_path })
   if (!r2_path)
     return null
 
@@ -86,19 +82,6 @@ export async function getBundleUrl(
     return gatedDownloadUrl(c, r2_path, query, await servingDownloadGrant(c), base)
   }
 
-  if (getRuntimeKey() !== 'workerd') {
-    try {
-      const signedUrl = await s3.getSignedUrl(c, r2_path, EXPIRATION_SECONDS)
-      cloudlog({ requestId: c.get('requestId'), message: 'getBundleUrl', signedUrl })
-      const url = signedUrl
-      // Since it's signed url we cannot add extra query params like checksum and device id
-      // TODO: switch to our own file endpoint instead of direct s3 signed url
-      return url
-    }
-    catch (error) {
-      cloudlogErr({ requestId: c.get('requestId'), message: 'getBundleUrl', error })
-    }
-  }
   const url = new URL(c.req.url)
   const finalPath = BASE_PATH
   const downloadUrl = includeDeviceId

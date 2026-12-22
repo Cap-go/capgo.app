@@ -3,7 +3,6 @@ import type { Ref } from 'vue'
 import type { Factor } from '~/services/consoleClient'
 import type { LoginAuthStatus } from '~/utils/loginActions'
 import { Capacitor } from '@capacitor/core'
-import dayjs from 'dayjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -316,7 +315,7 @@ async function checkReviewAccount(form: { email: string }) {
     return
   }
 
-  if (!!userPreData.ban_time && dayjs().isBefore(userPreData.ban_time)) {
+  if (!!userPreData.ban_time && Date.now() < new Date(userPreData.ban_time).getTime()) {
     isLoading.value = false
     formErrors.value = ['Invalid login credentials']
     toast.error(t('failed-to-get-user'))

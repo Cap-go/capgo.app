@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import { parseCronExpression } from 'cron-schedule'
+import { parseCronExpression } from './cron.ts'
 import {
   getOrgEmailPreferences,
   listGroupMemberUserIds,

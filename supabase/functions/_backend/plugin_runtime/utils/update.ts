@@ -14,7 +14,6 @@ import {
   parse,
   tryParse,
 } from '@std/semver'
-import { getRuntimeKey } from 'hono/adapter'
 import { defaultAppStatusMiss, getAppStatus, setAppStatus } from './appStatus.ts'
 import { mauPlatformForCollection, mauVersionBuildForCollection, parseDeviceDataCollection } from './deviceDataCollection.ts'
 import { getBundleUrl, getManifestUrl, servingDownloadGrant } from './downloadUrl.ts'
@@ -25,7 +24,7 @@ import { sendNotifToOrgMembersCached } from './org_email_notifications.ts'
 import { closeClient, createLazyPgClient, getAppBlockProviderInfraRequestsPostgres, getAppOwnerPostgres, getDatabaseURL, getPgExecutor, getReadReplicaBinding, getLazyPgQueryCount, getOverriddenDeviceIdsPg, getPgClient, refreshReplicationLag, requestInfosChannelDevicePostgres, requestInfosChannelPostgres, requestInfosPostgres, requestManifestEntriesPostgres, setReplicationLagHeader, withReadOnlyPgTransientRetry } from './pg.ts'
 import { usesCurrentEncryptionKeyIdFormat } from './plugin_compatibility.ts'
 import { makeDevice } from './plugin_parser.ts'
-import { createStatsBandwidth, createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from './plugin_stats.ts'
+import { createStatsMau, createStatsVersion, onPremStats, sendStatsAndDevice } from './plugin_stats.ts'
 import { getAppOwnerWithEdgeCache } from './pluginEdgeCacheReads.ts'
 import { abandonPluginStateRequest, createPluginStateDatabase, isPluginStateMiss, markPluginStateResponse, shouldUsePluginState, startPluginStateRequest } from './pluginState.ts'
 import { pluginStateQueriesFor } from './pluginStateRegistry.ts'
@@ -34,7 +33,6 @@ import { onPremiseAppResponse } from './rateLimitInfo.ts'
 import { hasServingRegionExclusions } from './servingRegions.ts'
 import { servingRegionReaderEpoch } from './servingRegionRollout.js'
 import { sanitizeRolloutPercentageBps } from './rollout.ts'
-import { s3 } from './s3.ts'
 import { getSnippetEdgeAnswerBps, getSnippetEdgeOfferAnswerBps, getSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetOfferFill, setSnippetUpdatesFill, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES } from './snippetEdgeAnswer.ts'
 import { shouldQueuePluginNotifications } from './supabase_write_guard.ts'
 import { getUpdateResponseKind, resToVersion, updateResponseSupportsManifest } from './update_response.ts'
@@ -42,7 +40,6 @@ import { isUpdateEnumerationLimited, recordUpdateEnumerationMiss, updateEnumerat
 import { canServeUpToDateFromCache, getUpdateReadCache, setUpdateReadCache } from './updateReadCache.ts'
 import { getCachedDefaultChannel, planValidUntilMs, shouldUseUpdatesEdgeCache } from './updatesEdgeCache.ts'
 import { backgroundTask, BROTLI_MIN_UPDATER_VERSION_V7, fixSemver, isDeprecatedPluginVersion, isInternalVersionName, isVersionDeleted } from './utils.ts'
-import { usesZoneBandwidth } from './zoneBandwidthConfig.ts'
 
 export { getUpdateResponseKind, resToVersion, type UpdateResponseKind } from './update_response.ts'
 
@@ -1060,13 +1057,6 @@ export async function updateWithPG(
     if (url) {
       // only count the size of the bundle if it's not external and zip for now
       signedURL = url
-      // Zone analytics count downloads on the hosted deployment (zoneBandwidthConfig.ts).
-      if (getRuntimeKey() !== 'workerd' && !usesZoneBandwidth(c)) {
-        await backgroundTask(c, async () => {
-          const size = await s3.getSize(c, version.r2_path)
-          await createStatsBandwidth(c, device_id, app_id, size ?? 0)
-        })
-      }
     }
     if (!version.r2_path && !isInternalVersionName(version.name) && !(serveDelta && manifestEntries && manifestEntries.length > 0)) {
       cloudlog({ requestId: c.get('requestId'), message: 'Cannot get bundle', id: app_id, version, manifestEntriesLength: 0, channelData: channelData ? channelData.channels.name : 'no channel data', defaultChannel })

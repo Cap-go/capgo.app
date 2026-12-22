@@ -23,7 +23,6 @@ import type {
 } from '~/utils/onboardingProgressAnalytics'
 import type { OnboardingPersistOptions, OnboardingPersistResult } from '~/utils/onboardingProgressPersistence'
 import type { UserOnboardingProgress, UserOnboardingSetupStage, UserOnboardingStatus } from '~/utils/userOnboardingProgress'
-import mime from 'mime'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -75,6 +74,7 @@ import { shouldSkipOnboardingResume } from '~/utils/appOnboardingProgress'
 import { useBeforeUnloadWarning } from '~/utils/beforeUnloadWarning'
 import { hasDualOnboardingChecklists } from '~/utils/dualOnboardingChecklists'
 import { decodeImageDataUrlToFile } from '~/utils/imageDataUrl'
+import { getImageExtension } from '~/utils/imageMime'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import {
   hasNewChannelTreatment,
@@ -1767,7 +1767,7 @@ async function uploadImportedOrganizationLogo(orgId: string) {
     const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() ?? ''
     if (!response.ok || !contentType.startsWith('image/'))
       throw new Error('Imported organization logo is not an image')
-    const extension = mime.getExtension(contentType) ?? 'png'
+    const extension = getImageExtension(contentType) ?? 'png'
     await uploadOrgLogoFile(orgId, await response.blob(), `${websitePreview.value?.hostname || 'website-logo'}.${extension}`)
   }
   catch (error) {

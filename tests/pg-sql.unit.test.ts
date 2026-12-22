@@ -51,13 +51,42 @@ describe('PostgreSQL statements', () => {
         continue
       const imports = source.matchAll(/['"](drizzle-orm[^'"]*)['"]/g)
       for (const [, specifier] of imports) {
-        expect(['cloudflare_workers/terminal/lib/apikey.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
+        expect(['cloudflare_workers/terminal/lib/apikey.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
         if (specifier === 'drizzle-orm/postgres/client/core')
-          expect(file).toBe('supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+          expect(['supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
         else
           expect(specifier).toBe('drizzle-orm/postgres/client')
       }
     }
+  })
+
+  it('returns standalone Client handles directly in checkoutPgClient and withPgTransaction', async () => {
+    const { vi } = await import('vitest')
+    const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')
+    const { setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts')
+    const { checkoutPgClient, withPgTransaction } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const client = setPgAccessMode(new Client(), true)
+    const connectSpy = vi.spyOn(client, 'connect')
+    const queries: string[] = []
+    vi.spyOn(client, 'query').mockImplementation(async (text: string) => {
+      queries.push(text)
+      return { command: 'SELECT', columns: [], rowCount: 0, rows: [] } as never
+    })
+
+    expect(await checkoutPgClient(client)).toBe(client)
+    expect(connectSpy).not.toHaveBeenCalled()
+
+    await withPgTransaction(client, async (tx) => {
+      expect(tx).toBe(client)
+      await tx.query('SHOW transaction_read_only')
+    })
+
+    expect(connectSpy).not.toHaveBeenCalled()
+    expect(queries).toEqual([
+      `BEGIN READ ONLY; SET LOCAL statement_timeout = 10000; SET LOCAL idle_in_transaction_session_timeout = ${TRANSACTION_IDLE_TIMEOUT_MS}`,
+      'SHOW transaction_read_only',
+      'COMMIT',
+    ])
   })
 })
 
@@ -173,6 +202,12 @@ describe('PostgreSQL connection URL compatibility', () => {
     expect(settings.transport?.connect).toBeTypeOf('function')
     expect(postgresConnectionSettings({ connectionString: 'postgres://localhost/db?sslnegotiation=postgres' }).transport).toBeUndefined()
     expect(() => postgresConnectionSettings({ connectionString: connectionString + '&sslmode=disable' })).toThrow('requires TLS')
+
+    const emptyCreds = postgresConnectionSettings({ connectionString: 'postgres://alice:secret@127.0.0.1:5432/db?user=&password=' })
+    expect(emptyCreds.user).toBe('')
+    expect(emptyCreds.password).toBe('')
+    expect(emptyCreds.url).not.toContain('user=')
+    expect(emptyCreds.url).not.toContain('password=')
   })
 
   it('preserves verified TLS by default and explicit plaintext and libpq options', async () => {

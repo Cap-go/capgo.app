@@ -45,10 +45,6 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   setReplicationLagHeader: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/s3.ts', () => ({
-  s3: vi.fn(),
-}))
-
 vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsBandwidth: vi.fn(() => Promise.resolve()),
   createStatsMau: vi.fn(() => Promise.resolve()),

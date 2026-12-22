@@ -387,7 +387,6 @@ export default defineConfig({
     AutoImport({
       imports: [
         'vue',
-        '@vueuse/head',
         '@vueuse/core',
         VueRouterAutoImports,
         {
@@ -439,15 +438,10 @@ export default defineConfig({
       '@capacitor/camera',
       '@capacitor/filesystem',
       'chart.js',
-      'country-code-to-flag-emoji',
-      'dayjs',
       'dompurify',
-      'mime',
       'tailwindcss/colors',
       'vue-chartjs',
     ],
-    exclude: [
-      'vue-demi',
-    ],
+    exclude: [],
   },
 })

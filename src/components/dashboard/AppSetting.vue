@@ -5,7 +5,6 @@ import type { AppDeletionDetail, AppDeletionReason } from '~/utils/appDeletionFe
 import { Camera } from '@capacitor/camera'
 import { useQueryCache } from '@pinia/colada'
 import { computedAsync } from '@vueuse/core'
-import mime from 'mime'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
@@ -32,6 +31,7 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { getAppDeletionTrackingProperties, isAppDeletionConfirmationValid } from '~/utils/appDeletionFeedback'
 import { appTransferAvailableAt } from '~/utils/appTransfer'
 import { decodeImageDataUrlToBlob } from '~/utils/imageDataUrl'
+import { getImageMimeType } from '~/utils/imageMime'
 import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 
 const props = defineProps<{ appId: string }>()
@@ -1359,7 +1359,7 @@ async function editPhoto() {
           const photos = rawPhotos.photos
 
           const blob = await fetch(photos[0].webPath).then(async r => await r.arrayBuffer())
-          const mimeType = mime.getType(photos[0].format)
+          const mimeType = getImageMimeType(photos[0].format)
 
           if (!mimeType) {
             toast.error(t('unknown-mime'))

@@ -34,7 +34,8 @@ import { quickError } from './hono.ts'
 import type { Context } from 'hono'
 import type { ServingRegion } from './servingRegions.ts'
 import { getRuntimeKey } from 'hono/adapter'
-import { Client, Pool } from './pg_driver.ts'
+import { Client } from './pg_client.ts'
+import type { Pool } from './pg_driver.ts'
 import { backgroundTask, existInEnv, getEnv } from '../utils/utils.ts'
 import { CacheHelper } from './cache.ts'
 import { getChannelSelfOverride, isChannelSelfStoreEnabled, shouldReadChannelSelfOverrideForPluginVersion } from './channelSelfStore.ts'
@@ -54,8 +55,8 @@ import { getCachedChannelLookup, updatesCacheTags } from './updatesEdgeCache.ts'
 import { completeVersionManifest } from './version_manifest_sql.ts'
 
 /**
- * Plugin PG client handle. On Hyperdrive (workerd) this is a per-request `Client`;
- * elsewhere it is a short-lived `Pool`.
+ * Plugin PG client handle. On Hyperdrive (workerd) this is a per-request eager `Client`;
+ * elsewhere it is a lazy-connect `Client` closed explicitly with `closeClient`/`end()`.
  *
  * @see https://developers.cloudflare.com/hyperdrive/get-started/
  * @see https://developers.cloudflare.com/hyperdrive/examples/connect-to-postgres/
@@ -522,7 +523,7 @@ function isHyperdriveConnectionString(c: Context, dbUrl: string): boolean {
  * - Do **not** call `client.end()` / `pool.end()`: "Workers-to-Hyperdrive connections
  *   are automatically cleaned up when the request ends"; origin pool stays open.
  *
- * Non-Hyperdrive (local/direct/pooler): `Pool` + explicit `closeClient`/`end()`.
+ * Non-Hyperdrive (local/direct/pooler): lazy-connect `Client` + explicit `closeClient`/`end()`.
  */
 export async function getPgClient(c: Context, readOnly = false, preferredReadRegion?: ServingRegion): Promise<PluginPgClient> {
   if (isPluginStateServed(c)) {
@@ -543,57 +544,36 @@ export async function getPgClient(c: Context, readOnly = false, preferredReadReg
   // Hyperdrive Client contract cannot silently become Pool+end() if c.set is missed.
   const useHyperdriveClient = isWorkerd && isHyperdriveConnectionString(c, dbUrl)
 
-  if (useHyperdriveClient) {
-    const client = new Client({
-      connectionString: dbUrl,
-      application_name: `${appName}-${dbName}`,
-      connectionTimeoutMillis: 10000,
-      // PgBouncer/Supabase pooler doesn't support the 'options' startup parameter
-      options: readOnlyOptions,
-    })
-    client.on('error', (err: Error) => {
-      cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
-    })
-    await client.connect()
-    skipEndClients.add(client)
-    pgClientSources.set(client, dbName)
-    const withMode = setPgAccessMode(client, readOnly)
-    if (readAbortSignal && readOnly) {
-      const wrapped = wrapPluginReadOnlyClientForRequestSignal(withMode, readAbortSignal, skipEndClients.has(withMode))
-      inheritPgAccessMode(withMode, wrapped)
-      return wrapped
-    }
-    return withMode
-  }
-
-  const pool = new Pool({
+  const client = new Client({
     connectionString: dbUrl,
-    max: isWorkerd ? 1 : 4,
     application_name: `${appName}-${dbName}`,
-    idleTimeoutMillis: 20000,
     connectionTimeoutMillis: 10000,
-    maxLifetimeSeconds: 30 * 60,
     // PgBouncer/Supabase pooler doesn't support the 'options' startup parameter
     options: readOnlyOptions,
   })
-
-  pool.on('error', (err: Error) => {
-    cloudlogErr({ requestId, message: 'PG Pool Error', databaseSource: dbName, error: serializePostgresError(err) })
+  client.on('error', (err: Error) => {
+    cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
   })
-
-  // Attribute a broken connection to the active request only while it owns the lease.
-  const checkedOut = new WeakSet<object>()
-  pool.on('acquire', client => checkedOut.add(client))
-  pool.on('release', (_err, client) => checkedOut.delete(client))
-  pool.on('connect', (client) => {
-    client.on('error', (err: Error) => {
-      if (checkedOut.has(client))
-        cloudlogErr({ requestId, message: 'PG Client Error', databaseSource: dbName, error: serializePostgresError(err) })
-    })
-  })
-
-  pgClientSources.set(pool, dbName)
-  const withMode = setPgAccessMode(pool, readOnly)
+  if (useHyperdriveClient) {
+    await client.connect()
+    skipEndClients.add(client)
+  }
+  else if (typeof client.query === 'function') {
+    const rawQuery = client.query.bind(client)
+    let connectPromise: Promise<void> | null = null
+    client.query = (async (...args: Parameters<Client['query']>) => {
+      if (typeof client.connect === 'function') {
+        connectPromise ??= client.connect().catch((err) => {
+          connectPromise = null
+          throw err
+        })
+        await connectPromise
+      }
+      return await rawQuery(...args)
+    }) as Client['query']
+  }
+  pgClientSources.set(client, dbName)
+  const withMode = setPgAccessMode(client, readOnly)
   if (readAbortSignal && readOnly) {
     const wrapped = wrapPluginReadOnlyClientForRequestSignal(withMode, readAbortSignal, skipEndClients.has(withMode))
     inheritPgAccessMode(withMode, wrapped)

@@ -1,6 +1,5 @@
-import subset from 'semver/ranges/subset'
 import { useConsole } from '~/services/console'
-import { hasSameNativeCode } from '../../supabase/functions/_backend/utils/bundle_compatibility.ts'
+import { hasSameNativeCode, versionsIntersect } from '../../supabase/functions/_backend/utils/bundle_compatibility.ts'
 
 interface ConsoleNativePackage {
   name: string
@@ -8,7 +7,7 @@ interface ConsoleNativePackage {
   native_fingerprint?: string
 }
 
-// Kept apart from console.ts so `semver` only loads with the bundle and channel pages.
+// Kept apart from console.ts so `@std/semver` only loads with the bundle and channel pages.
 export function convertNativePackages(nativePackages: ConsoleNativePackage[] | null | undefined) {
   // Missing metadata is normal for older bundles / empty channels — treat as empty.
   if (!nativePackages)
@@ -75,12 +74,7 @@ export function isCompatible(pkg: Compatibility): boolean {
     return false // If local version but no remote version, it's incompatible
   if (hasSameNativeCode(pkg.localNativeFingerprint, pkg.remoteNativeFingerprint))
     return true // Same native code under another version
-  try {
-    return subset(pkg.localVersion, pkg.remoteVersion)
-  }
-  catch {
-    return false // If version comparison fails, consider it incompatible
-  }
+  return versionsIntersect(pkg.localVersion, pkg.remoteVersion)
 }
 
 export async function checkCompatibilityNativePackages(appId: string, channel: string, nativePackages: ConsoleNativePackage[]) {

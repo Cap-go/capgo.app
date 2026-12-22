@@ -122,7 +122,7 @@ export default defineConfig(({ mode }) => {
             hookTimeout: 30_000,
             server: {
               deps: {
-                inline: ['agents', '@cloudflare/sandbox'],
+                inline: ['agents'],
               },
             },
           },
@@ -139,7 +139,7 @@ export default defineConfig(({ mode }) => {
             hookTimeout: 30_000,
             server: {
               deps: {
-                inline: ['agents', '@cloudflare/sandbox'],
+                inline: ['agents'],
               },
             },
           },
@@ -157,7 +157,7 @@ export default defineConfig(({ mode }) => {
             hookTimeout: 30_000,
             server: {
               deps: {
-                inline: ['pinia', 'vue-i18n', 'vue-router', 'vue-sonner', '@vueuse/core', '@vueuse/shared', '@vue/devtools-api', 'agents', '@cloudflare/sandbox'],
+                inline: ['pinia', 'vue-i18n', 'vue-router', 'vue-sonner', '@vueuse/core', '@vueuse/shared', '@vue/devtools-api', 'agents'],
               },
             },
           },
@@ -175,7 +175,7 @@ export default defineConfig(({ mode }) => {
             hookTimeout: 30_000,
             server: {
               deps: {
-                inline: ['pinia', 'vue-i18n', 'vue-router', 'vue-sonner', '@vueuse/core', '@vueuse/shared', '@vue/devtools-api', 'agents', '@cloudflare/sandbox'],
+                inline: ['pinia', 'vue-i18n', 'vue-router', 'vue-sonner', '@vueuse/core', '@vueuse/shared', '@vue/devtools-api', 'agents'],
               },
             },
           },

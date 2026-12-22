@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
 import type { TableColumn } from '../comp_def'
-import dayjs from 'dayjs'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -10,6 +9,7 @@ import { getConsoleApiHost, useConsole } from '~/services/console'
 import { formatDate } from '~/services/date'
 import { getTimeWindowPageRange } from '~/services/dateRange'
 import { getLogDocUrl } from '~/services/logDocLinks'
+import { addDays } from '~/utils/dateMath'
 
 const props = defineProps<{
   deviceId?: string
@@ -40,7 +40,7 @@ const search = ref('')
 const elements = ref<Element[]>([])
 const isLoading = ref(false)
 const currentPage = ref(1)
-const range = ref<[Date, Date]>([dayjs().subtract(30, 'day').toDate(), new Date()])
+const range = ref<[Date, Date]>([addDays(new Date(), -30), new Date()])
 const filters = ref()
 let latestDataRequest = 0
 
