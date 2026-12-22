@@ -93,8 +93,41 @@ describe('plugin catalog', () => {
   const request = () => app.request('https://api.example.com/plugins', {}, { CHANNEL_SELF_STORE: kv })
   const entry = { package: { name: '@capgo/example', links: { repository: 'https://github.com/Cap-go/capacitor-example' } } }
 
+  const page = (from: number) => Array.from({ length: 250 }, (_, i) => ({ package: { name: `other-${from + i}` } }))
+  const firstPage = [entry, ...page(0).slice(1)]
+
+  it('rejects overlapping pages even when duplicate packages are outside the scope', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: firstPage }))
+      .mockResolvedValueOnce(Response.json({ total: 251, objects: [firstPage[1]] }))
+    expect((await request()).status).toBe(502)
+    expect(shared.size).toBe(0)
+    expect(edge.size).toBe(0)
+  })
+
+  it('bounds stalled KV reads and writes for concurrent catalog requests', async () => {
+    vi.useFakeTimers()
+    const read = Promise.withResolvers<never>()
+    const write = Promise.withResolvers<never>()
+    const started = Promise.withResolvers<void>()
+    kv.get.mockImplementationOnce(() => {
+      started.resolve()
+      return read.promise
+    })
+    kv.put.mockImplementationOnce(() => write.promise)
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+    const requests = Promise.all([request(), request()])
+    await started.promise
+    await vi.advanceTimersByTimeAsync(2000)
+    const responses = await requests
+    expect(responses.map(response => response.status)).toEqual([200, 200])
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(kv.get).toHaveBeenCalledOnce()
+    expect(kv.put).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('retries only the failed npm page and shares the complete catalog across locations', async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: Array.from({ length: 250 }, () => entry) }))
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: firstPage }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(Response.json({ total: 251, objects: [{ package: { ...entry.package, name: '@capgo/second' } }] }))
     expect(await (await request()).json()).toMatchObject({ plugins: [{ name: '@capgo/example' }, { name: '@capgo/second' }] })
@@ -117,8 +150,8 @@ describe('plugin catalog', () => {
   })
 
   it('reads past two full pages with bounded requests', async () => {
-    const full = { total: 501, objects: Array.from({ length: 250 }, () => ({})) }
-    fetchMock.mockResolvedValueOnce(Response.json(full)).mockResolvedValueOnce(Response.json(full))
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 501, objects: page(0) }))
+      .mockResolvedValueOnce(Response.json({ total: 501, objects: page(250) }))
       .mockResolvedValueOnce(Response.json({ total: 501, objects: [entry] }))
     expect(await (await request()).json()).toMatchObject({ plugins: [{ name: '@capgo/example' }] })
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).searchParams.get('from'))).toEqual(['0', '250', '500'])
@@ -134,7 +167,7 @@ describe('plugin catalog', () => {
   })
 
   it('never caches partial results or retries a rate limit', async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: Array.from({ length: 250 }, () => entry) }))
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: firstPage }))
       .mockResolvedValueOnce(new Response(null, { status: 429 }))
     expect((await request()).status).toBe(502)
     expect(lastError).toMatchObject({ cause: { error: 'changelog_plugins_failed' } })

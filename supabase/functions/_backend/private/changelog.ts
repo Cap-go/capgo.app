@@ -296,7 +296,7 @@ const MAX_NPM_PAGES = 4
 
 interface NpmSearchResponse {
   total: number
-  objects: Array<{ package?: { keywords?: string[], name?: string, version?: string, description?: string, date?: string, links?: { repository?: string } } }>
+  objects: Array<{ package: { keywords?: string[], name: string, version?: string, description?: string, date?: string, links?: { repository?: string } } }>
 }
 
 async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number, retry = true): Promise<NpmSearchResponse> {
@@ -323,37 +323,49 @@ async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number,
   }
 }
 
+function validateNpmPage(page: NpmSearchResponse, total: number, from: number) {
+  if (total > MAX_NPM_PAGES * NPM_PAGE_SIZE || total !== page.total || page.objects.length !== Math.min(NPM_PAGE_SIZE, total - from))
+    throw new Error('Incomplete npm search results')
+}
+
+function catalogPlugin(pkg: NpmSearchResponse['objects'][number]['package']): ChangelogPlugin | null {
+  if (!pkg.name.startsWith('@capgo/'))
+    return null
+  const repoMatch = /github\.com[/:]Cap-go\/([\w.-]+?)(?:\.git)?(?:[/#?].*)?$/i.exec(pkg.links?.repository ?? '')
+  if (!repoMatch || !/capacitor/i.test([pkg.name, repoMatch[1], pkg.description, ...(pkg.keywords ?? [])].join(' ')))
+    return null
+  return {
+    name: pkg.name,
+    repo: repoMatch[1],
+    description: (pkg.description ?? '').slice(0, 240),
+    version: pkg.version ?? '',
+    date: pkg.date ?? '',
+  }
+}
+
 /** Every public @capgo Capacitor plugin with a GitHub repo in the Cap-go org. */
 async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
-  const plugins = new Map<string, ChangelogPlugin>()
+  const plugins: ChangelogPlugin[] = []
+  const seen = new Set<string>()
   // Searching for @capgo/capacitor also matches thousands of unrelated Capacitor packages.
   let total: number | undefined
   for (let from = 0; ; from += NPM_PAGE_SIZE) {
     const page = await fetchPluginPage(c, from) // NOSONAR: pagination depends on the first response
     total ??= page.total
-    if (total > MAX_NPM_PAGES * NPM_PAGE_SIZE || total !== page.total || page.objects.length !== Math.min(NPM_PAGE_SIZE, total - from))
-      throw new Error('Incomplete npm search results')
-    for (const entry of page.objects) {
-      const pkg = entry.package
-      if (!pkg?.name?.startsWith('@capgo/'))
-        continue
-      const repoMatch = /github\.com[/:]Cap-go\/([\w.-]+?)(?:\.git)?(?:[/#?].*)?$/i.exec(pkg.links?.repository ?? '')
-      if (!repoMatch)
-        continue
-      if (!/capacitor/i.test([pkg.name, repoMatch[1], pkg.description, ...(pkg.keywords ?? [])].join(' ')))
-        continue
-      plugins.set(pkg.name, {
-        name: pkg.name,
-        repo: repoMatch[1],
-        description: (pkg.description ?? '').slice(0, 240),
-        version: pkg.version ?? '',
-        date: pkg.date ?? '',
-      })
+    validateNpmPage(page, total, from)
+    for (const { package: pkg } of page.objects) {
+      // Check all rows before filtering. Overlapping pages can hide a missing plugin.
+      if (typeof pkg?.name !== 'string' || !pkg.name || seen.has(pkg.name))
+        throw new Error('Invalid or duplicate npm search result')
+      seen.add(pkg.name)
+      const plugin = catalogPlugin(pkg)
+      if (plugin)
+        plugins.push(plugin)
     }
     if (from + page.objects.length >= total)
       break
   }
-  return [...plugins.values()].toSorted((a, b) => a.name.localeCompare(b.name))
+  return plugins.toSorted((a, b) => a.name.localeCompare(b.name))
 }
 
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {

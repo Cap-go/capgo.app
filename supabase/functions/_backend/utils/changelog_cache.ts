@@ -1,8 +1,9 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
-import { CacheHelper } from './cache.ts'
+import { CacheHelper, withCacheDeadline } from './cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 
+const KV_TIMEOUT_MS = 1000
 const pending = new Map<string, Promise<unknown>>()
 const STALE_ERROR_EDGE_TTL_SECONDS = 60
 
@@ -35,7 +36,7 @@ async function readSharedCache<T>(
   strictExpiry: boolean,
 ): Promise<{ hit: T | null, stale: T | null }> {
   try {
-    const shared = await kv.get<T | CachedEnvelope<T>>(kvKey, 'json')
+    const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
     if (shared === null)
       return { hit: null, stale: null }
     if (isCachedEnvelope<T>(shared)) {
@@ -67,7 +68,7 @@ async function writeSharedCache<T>(
   expirationTtl: number,
 ) {
   try {
-    await kv.put(kvKey, JSON.stringify(payload), { expirationTtl })
+    await withCacheDeadline(kv.put(kvKey, JSON.stringify(payload), { expirationTtl }), KV_TIMEOUT_MS)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
