@@ -97,9 +97,9 @@ interface ChangelogCacheOptions<T> {
   load: () => Promise<T>
 }
 
-async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, value: T) {
+async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, value: T): Promise<void> {
   if (options.shouldCache && !options.shouldCache(value))
-    return value
+    return
   const ttl = typeof options.ttl === 'function' ? options.ttl(value) : options.ttl
   const kvTtl = options.strictExpiry ? ttl : Math.max(ttl, options.staleTtl ?? ttl)
   const payload = options.strictExpiry || kvTtl > ttl
@@ -108,7 +108,6 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   if (kv)
     await writeSharedCache(c, kv, kvKey, payload, kvTtl)
   await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
-  return value
 }
 
 /** Share concurrent misses in an isolate; paid summaries also survive eviction and colo changes. */
@@ -148,7 +147,8 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       }
       throw error
     }
-    return storeChangelog(c, options, cache, key, kv, kvKey, value)
+    await storeChangelog(c, options, cache, key, kv, kvKey, value)
+    return value
   }
   // The key determines T at each call site. Only pending work is retained in memory.
   const existing = pending.get(key.url)
