@@ -12,9 +12,10 @@ export const FILES_BANDWIDTH_ZONE_TAGS = '7fe39404d772c5a0b4444f5a0475a586'
 
 // Inclusive UTC date through which cron_bandwidth_zone never lowers stored
 // daily_bandwidth (protects deployment-day refreshes, yesterday's final pass,
-// and 90-day historical backfills after retiring usecapgo.com). Safe to drop
-// once those dates age past capgo.app's 90-day analytics retention.
-export const FILES_BANDWIDTH_NEVER_LOWER_THROUGH = '2027-01-31'
+// and 90-day historical backfills after retiring usecapgo.com). Bump before
+// merging if deploying after 2027-01-05, and keep until at least 90 days after
+// the actual deploy date (e.g. 2027-04-05) before removing.
+export const FILES_BANDWIDTH_NEVER_LOWER_THROUGH = '2027-01-05'
 
 type Modes = Record<string, WorkerConfig>
 

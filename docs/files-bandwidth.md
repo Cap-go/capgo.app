@@ -33,12 +33,13 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
     `daily_bandwidth` (MAU, version usage and storage are unchanged);
   - `cron_bandwidth_zone` fills `daily_bandwidth`.
 - `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` (worker var on `capgo_api-prod`,
-  inclusive `YYYY-MM-DD` UTC date, currently `2027-01-31`) marks dates through
+  inclusive `YYYY-MM-DD` UTC date, currently `2027-01-05`) marks dates through
   that cutoff as partial (`complete: false`), so `cron_bandwidth_zone` writes
-  with `neverLower: true` instead of overwriting stored totals. This protects
-  deployment-day refreshes, yesterday's 00:00–02:59 UTC final pass, and 90-day
-  historical backfills after retiring `usecapgo.com`. Malformed non-empty values
-  fail the job before querying GraphQL so a typo cannot silently overwrite data.
+  with `neverLower: true` (`GREATEST`) instead of overwriting stored totals.
+  Bump before merging if deploying after `2027-01-05`. This protects completed
+  pre-cutover days and 90-day historical backfills after retiring `usecapgo.com`.
+  Malformed non-empty values fail the job before querying GraphQL so a typo
+  cannot silently overwrite data.
 - Unset (self-hosted, Supabase functions, preprod, local), requests count
   bandwidth and `cron_stat_app` copies it to `daily_bandwidth` as before; the
   zone cron still runs but its trigger returns without work.
@@ -112,13 +113,21 @@ keeps the day and it is after the cutoff, the job overwrites it with its absolut
 value (zero for a queried app without reads). When a zone has expired or the day
 is on or before `FILES_BANDWIDTH_NEVER_LOWER_THROUGH`, the stored value is only
 raised, never lowered, so usage from an expired or retired zone is not erased.
-Cutover-day caveat: any downloads served via `api.usecapgo.com/files*` between
-the last pre-deploy hourly run and the cutover deploy cannot be fetched once
-`usecapgo.com` is removed from `FILES_BANDWIDTH_ZONE_TAGS`, while previously
-stored combined totals are preserved and never lowered. Once pre-cutover dates
-age past the 90-day backfill window, `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` can
-be removed. Running a backfill again is safe either way. At 10 messages a
-minute, 90 days of a few thousand apps take
+Cutover-day caveat: completed days prior to cutover (`< deploy date`) have
+fixed `capgo.app` totals `<=` the stored combined total, so `GREATEST` preserves
+them completely across backfills. On the cutover UTC day itself (and yesterday
+if deployed during 00:00–02:59 UTC before yesterday's final pass), `GREATEST`
+never lowers the stored row, but it does not add subsequent `capgo.app` growth
+onto the pre-cutover `usecapgo.com` share: once `capgo.app`-only downloads pass
+the last stored combined total, the pre-cutover `usecapgo.com` portion for that
+single UTC day is replaced by the `capgo.app`-only total, and any `usecapgo.com`
+downloads between the last pre-cutover hourly run and the deploy are not
+fetched. This trade-off is deliberate so `usecapgo.com` is fully removed from
+all Workers immediately (safe even if the `usecapgo.com` zone or token access
+is deleted). Bump `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` before merging if
+deploying after `2027-01-05`, and keep it until at least 90 days after the
+actual deploy date (e.g. `2027-04-05`) before removing it. Running a backfill
+again is safe either way. At 10 messages a minute, 90 days of a few thousand apps take
 several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy

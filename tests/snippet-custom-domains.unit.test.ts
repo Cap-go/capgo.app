@@ -82,9 +82,12 @@ describe('stable custom-domain snippet routing', () => {
     'plugin.eu.capgo.app', 'plugin.na.capgo.app', 'plugin.as.capgo.app', 'plugin.sa.capgo.app',
     'plugin.oc.capgo.app', 'plugin.af.capgo.app', 'plugin.me.capgo.app', 'plugin.hk.capgo.app',
     'plugin.jp.capgo.app', 'api.internal.capgo.app', 'files.capgo.app', 'plugin.dev.capgo.app',
+    'usecapgo.com', 'plugin.usecapgo.com', 'api.usecapgo.com',
     'workers.dev', 'fake-plugin.example.workers.dev', 'preview.fake-plugin.example.workers.dev',
     'CAPGO.APP', 'CONSOLE.CAPGO.APP', 'PLUGIN.EU.CAPGO.APP',
+    'USECAPGO.COM', 'PLUGIN.USECAPGO.COM',
     'capgo.app.', 'console.capgo.app.', 'plugin.eu.capgo.app.',
+    'usecapgo.com.', 'plugin.usecapgo.com.',
     'workers.dev.', 'FAKE-PLUGIN.EXAMPLE.WORKERS.DEV.',
   ])('does not add routing for native or direct Worker host %s', (hostname) => {
     for (const path of paths)
@@ -118,7 +121,7 @@ describe('stable custom-domain snippet routing', () => {
   })
 
   it.concurrent('uses hostname boundaries rather than CNAME targets or substring matches', () => {
-    for (const host of ['notcapgo.app', 'capgo.app.example.org', 'workers.dev.example.org'])
+    for (const host of ['notcapgo.app', 'capgo.app.example.org', 'notusecapgo.com', 'usecapgo.com.example.org', 'workers.dev.example.org'])
       expect(matches(CUSTOM_DOMAIN_PLUGIN_EXPRESSION, new Request(`https://${host}/updates`))).toBe(true)
   })
 
@@ -178,6 +181,8 @@ describe('stable custom-domain snippet routing', () => {
       }
     }
     expect(matches(OWNED_PLUGIN_EXPRESSION, new Request('https://plugin.usecapgo.com/updates'))).toBe(false)
+    expect(matches(PLUGIN_ROUTING_EXPRESSION, new Request('https://plugin.usecapgo.com/updates'))).toBe(false)
+    expect(matches(PLUGIN_ROUTING_EXPRESSION, new Request('https://usecapgo.com/updates'))).toBe(false)
     // Other paths on a customer host go to its Worker route without the snippet.
     expect(matches(next.expression, new Request('https://legacy.example.net/dashboard'))).toBe(false)
   })
