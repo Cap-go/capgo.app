@@ -6,7 +6,7 @@
 
 export const SUPPORT_EMAIL = 'support@capgo.app'
 export const CONSOLE_URL = 'https://console.capgo.app'
-const ALLOWED_CONSOLE_HOSTS = new Set(['console.capgo.app', 'console.capgo.com.cn'])
+const ALLOWED_CONSOLE_ORIGINS = new Set(['https://console.capgo.app', 'https://console.capgo.com.cn'])
 
 export function buildConsolePlansUrl(orgId?: string): string {
   const normalized = orgId?.trim()
@@ -27,7 +27,7 @@ function normalizeConsoleUrl(candidate: string | undefined, fallback: string): s
     return fallback
   try {
     const url = new URL(candidate)
-    if (url.protocol === 'https:' && ALLOWED_CONSOLE_HOSTS.has(url.hostname) && !url.username && !url.password)
+    if (ALLOWED_CONSOLE_ORIGINS.has(url.origin) && !url.username && !url.password)
       return url.href
   }
   catch {

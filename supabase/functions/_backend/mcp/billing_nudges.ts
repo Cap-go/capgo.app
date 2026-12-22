@@ -6,7 +6,7 @@ import { resolveCardTrialEligibility } from '../utils/direct_offer.ts'
 import { isDelayedTrialCandidate, isZeroLengthTrial } from '../utils/direct_offer_metadata.ts'
 import { cloudlogErr, serializeError } from '../utils/logging.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
-import { checkPermission } from '../utils/rbac.ts'
+import { checkPermissionsBatch } from '../utils/rbac.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { isStripeConfigured } from '../utils/utils.ts'
 import { buildConsolePlansUrl, buildConsoleTrialBillingUrl } from './error_guidance.ts'
@@ -96,6 +96,18 @@ function addAppId(list: string[], value: unknown) {
   const trimmed = value.trim()
   if (trimmed && !list.includes(trimmed))
     list.push(trimmed)
+}
+
+function sanitizeOrgName(name: string | null | undefined): string | null {
+  if (!name)
+    return null
+  let out = ''
+  for (const ch of name) {
+    const code = ch.charCodeAt(0)
+    out += (code <= 0x1F || code === 0x7F) ? ' ' : (ch === '"' ? '\'' : ch)
+  }
+  const cleaned = out.replaceAll(/\s+/g, ' ').trim().slice(0, 80)
+  return cleaned || null
 }
 
 function recordOrgName(orgNames: Map<string, string>, orgId: unknown, name: unknown) {
@@ -219,8 +231,8 @@ export function formatMcpBillingNotice(
     : 0
   const plansUrl = buildConsolePlansUrl(summary.orgId)
   const billingUrl = buildConsoleTrialBillingUrl(summary.orgId)
-  const trimmedName = summary.orgName?.trim()
-  const orgLabel = trimmedName ? `Organization "${trimmedName}" (${summary.orgId})` : `Organization ${summary.orgId}`
+  const cleanedName = sanitizeOrgName(summary.orgName)
+  const orgLabel = cleanedName ? `Organization "${cleanedName}" (${summary.orgId})` : `Organization ${summary.orgId}`
 
   const requiresCardActivation = summary.requiresCardForTrial
     && !summary.hasPaid
@@ -237,18 +249,30 @@ export function formatMcpBillingNotice(
     return `Billing notice (Free trial — ${trialDaysLeft} ${dayLabel} left, ends ${date}): Remind the user that ${orgLabel} is on a free trial ending on ${date} and to choose a plan before it expires at ${plansUrl}.`
   }
 
-  return `Billing notice (Payment required): ${orgLabel} has no active subscription or trial, so protected actions (uploads, native builds, channel/bundle management, and statistics) are blocked. Tell the user to choose a plan or update billing at ${plansUrl}. Cleanup actions (app/org deletion, API key revocation) remain available.`
+  return `Billing notice (Payment required): ${orgLabel} has no active subscription or trial, so protected actions (such as uploads, native builds, and statistics, as well as paywalled management endpoints) are blocked. Tell the user to choose a plan or update billing at ${plansUrl}. Cleanup actions (app/org deletion, API key revocation) remain available.`
 }
 
-async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T | null> {
+async function withTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  hooks: { onTimeout?: () => void, onLateError?: (error: unknown) => void } = {},
+): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  // Prevent unhandled rejection if the lookup fails after the timeout wins the race.
-  work.catch(() => {})
+  let timedOut = false
+  // Always handle rejections from the background promise so a timeout never causes an unhandled rejection.
+  work.catch((error: unknown) => {
+    if (timedOut)
+      hooks.onLateError?.(error)
+  })
   try {
     return await Promise.race([
       work,
       new Promise<null>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs, null)
+        timer = setTimeout(() => {
+          timedOut = true
+          hooks.onTimeout?.()
+          resolve(null)
+        }, timeoutMs)
       }),
     ])
   }
@@ -298,10 +322,11 @@ async function lookupBillingNotice(
 
   // Match private/onboarding_progress.ts: never expose billing state without org.read_billing.
   const candidates = orgIds.slice(0, MAX_BILLING_ORGS)
-  const checks = await Promise.all(
-    candidates.map(async orgId => ({ orgId, allowed: await checkPermission(c, 'org.read_billing', { orgId }) })),
+  const permissions = await checkPermissionsBatch(
+    c,
+    candidates.map(orgId => ({ permission: 'org.read_billing', scope: { orgId } })),
   )
-  const allowedOrgIds = checks.filter(entry => entry.allowed).map(entry => entry.orgId)
+  const allowedOrgIds = candidates.filter((_orgId, index) => permissions[index] === true)
   if (allowedOrgIds.length === 0)
     return null
 
@@ -355,6 +380,7 @@ export async function withBillingNudge(
   toolName: string,
   args: Record<string, unknown>,
   ctx: McpToolContext,
+  timeoutMs = BILLING_NUDGE_TIMEOUT_MS,
 ): Promise<McpToolResult> {
   if (result.isError || SKIP_BILLING_NUDGE_TOOLS.has(toolName))
     return result
@@ -363,9 +389,30 @@ export async function withBillingNudge(
 
   let notice: string | null = null
   try {
-    notice = ctx.getBillingNotice
-      ? await ctx.getBillingNotice({ toolName, args, result })
-      : await withTimeout(lookupBillingNotice(toolName, args, result, ctx), BILLING_NUDGE_TIMEOUT_MS)
+    notice = await withTimeout(
+      ctx.getBillingNotice
+        ? Promise.resolve().then(() => ctx.getBillingNotice!({ toolName, args, result }))
+        : lookupBillingNotice(toolName, args, result, ctx),
+      timeoutMs,
+      {
+        onTimeout: () => {
+          cloudlogErr({
+            requestId: ctx.hono?.get?.('requestId'),
+            message: 'mcp billing nudge lookup timed out',
+            tool: toolName,
+            timeoutMs,
+          })
+        },
+        onLateError: (error) => {
+          cloudlogErr({
+            requestId: ctx.hono?.get?.('requestId'),
+            message: 'mcp billing nudge lookup failed after timeout',
+            tool: toolName,
+            error: serializeError(error),
+          })
+        },
+      },
+    )
   }
   catch (error) {
     cloudlogErr({
