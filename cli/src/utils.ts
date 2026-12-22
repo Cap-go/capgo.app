@@ -198,26 +198,48 @@ function formatPlainObject(value: unknown, indent = 0, seen = new WeakSet<object
   const pad = ' '.repeat(indent)
   if (value === null || value === undefined || typeof value !== 'object')
     return String(value)
+  if (value instanceof Date)
+    return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString()
   if (seen.has(value))
     return '[Circular]'
   seen.add(value)
-  if (Array.isArray(value)) {
-    if (value.length === 0)
-      return '[]'
-    return value.map(item => `${pad}- ${formatPlainObject(item, indent + 2, seen)}`).join('\n')
+  try {
+    const childIndent = indent + 2
+    const childPad = ' '.repeat(childIndent)
+    if (Array.isArray(value)) {
+      if (value.length === 0)
+        return '[]'
+      return value.map((item) => {
+        const formatted = formatPlainObject(item, childIndent, seen)
+        const firstLine = formatted.startsWith(childPad) ? formatted.slice(childIndent) : formatted
+        return `${pad}- ${firstLine}`
+      }).join('\n')
+    }
+    const entries: Array<[string, unknown]> = value instanceof Error
+      ? [
+          ['name', value.name],
+          ['message', value.message],
+          ...('cause' in value && value.cause !== undefined ? [['cause', value.cause] as [string, unknown]] : []),
+          ...Object.entries(value).filter(([key]) => key !== 'name' && key !== 'message' && key !== 'cause'),
+        ]
+      : Object.entries(value as Record<string, unknown>)
+    if (entries.length === 0)
+      return '{}'
+    return entries
+      .map(([key, entryValue]) => {
+        if (entryValue !== null && typeof entryValue === 'object') {
+          const nested = formatPlainObject(entryValue, childIndent, seen)
+          return !nested.includes('\n') && (nested === '[]' || nested === '{}' || nested === '[Circular]' || entryValue instanceof Date)
+            ? `${pad}${key}: ${nested}`
+            : `${pad}${key}:\n${nested}`
+        }
+        return `${pad}${key}: ${String(entryValue)}`
+      })
+      .join('\n')
   }
-  const entries = Object.entries(value as Record<string, unknown>)
-  if (entries.length === 0)
-    return '{}'
-  return entries
-    .map(([key, entryValue]) => {
-      if (entryValue !== null && typeof entryValue === 'object') {
-        const nested = formatPlainObject(entryValue, indent + 2, seen)
-        return nested === '[]' || nested === '{}' ? `${pad}${key}: ${nested}` : `${pad}${key}:\n${nested}`
-      }
-      return `${pad}${key}: ${String(entryValue)}`
-    })
-    .join('\n')
+  finally {
+    seen.delete(value)
+  }
 }
 
 const MAX_VERBOSE_ERROR_NODES = 12

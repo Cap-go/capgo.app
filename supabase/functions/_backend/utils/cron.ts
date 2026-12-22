@@ -86,8 +86,9 @@ export interface ParsedCronExpression {
 export function parseCronExpression(cronExpression: string): ParsedCronExpression {
   if (typeof cronExpression !== 'string')
     throw new TypeError('Invalid cron expression: must be of type string.')
-  const normalized = TIME_NICKNAMES[cronExpression.toLowerCase()] ?? cronExpression
-  const elements = normalized.split(' ').filter(Boolean)
+  const trimmed = cronExpression.trim()
+  const normalized = TIME_NICKNAMES[trimmed.toLowerCase()] ?? trimmed
+  const elements = normalized.split(/\s+/).filter(Boolean)
   if (elements.length < 5 || elements.length > 6)
     throw new Error('Invalid cron expression: expected 5 or 6 elements.')
   const offset = elements.length === 6 ? 1 : 0
@@ -97,8 +98,8 @@ export function parseCronExpression(cronExpression: string): ParsedCronExpressio
   const days = [...parseElement(elements[offset + 2]!, DAY_CONSTRAINT)].sort((a, b) => a - b)
   const months = [...parseElement(elements[offset + 3]!, MONTH_CONSTRAINT)].map(m => m - 1).sort((a, b) => a - b)
   const weekdays = [...new Set([...parseElement(elements[offset + 4]!, WEEKDAY_CONSTRAINT)].map(w => w % 7))].sort((a, b) => a - b)
-  const daysRestricted = days.length !== 31
-  const weekdaysRestricted = weekdays.length !== 7
+  const daysRestricted = elements[offset + 2] !== '*'
+  const weekdaysRestricted = elements[offset + 4] !== '*'
 
   const findNextTime = (hour: number, minute: number, second: number) => {
     const startHour = hours.find(h => h >= hour)
@@ -162,7 +163,7 @@ export function parseCronExpression(cronExpression: string): ParsedCronExpressio
         startIndexMonth = 0
         minYear++
       }
-      const maxIterations = months.length * 5
+      const maxIterations = months.length * 400
       for (let i = 0; i < maxIterations; i++) {
         const year = minYear + Math.floor((startIndexMonth + i) / months.length)
         const month = months[(startIndexMonth + i) % months.length]!

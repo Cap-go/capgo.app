@@ -35,6 +35,12 @@ describe('frontend trimmed utility replacements', () => {
     expect(addMonths(new Date(2028, 0, 31, 12, 0), 1)).toEqual(new Date(2028, 1, 29, 12, 0))
     expect(addHours(new Date('2026-06-01T10:00:00.000Z'), 1).toISOString()).toBe('2026-06-01T11:00:00.000Z')
     expect(addMinutes(new Date('2026-06-01T10:00:00.000Z'), 5).toISOString()).toBe('2026-06-01T10:05:00.000Z')
+
+    // Date-only strings must parse in local time (matches dayjs behavior west of UTC).
+    const dateStart = startOfLocalDay('2026-01-15')
+    const dateEnd = endOfLocalDay('2026-01-15')
+    expect([dateStart.getFullYear(), dateStart.getMonth(), dateStart.getDate(), dateStart.getHours(), dateStart.getMinutes(), dateStart.getSeconds(), dateStart.getMilliseconds()]).toEqual([2026, 0, 15, 0, 0, 0, 0])
+    expect([dateEnd.getFullYear(), dateEnd.getMonth(), dateEnd.getDate(), dateEnd.getHours(), dateEnd.getMinutes(), dateEnd.getSeconds(), dateEnd.getMilliseconds()]).toEqual([2026, 0, 15, 23, 59, 59, 999])
   })
 
   it('converts country and language codes to flag emoji', () => {

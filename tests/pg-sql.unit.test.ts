@@ -202,6 +202,12 @@ describe('PostgreSQL connection URL compatibility', () => {
     expect(settings.transport?.connect).toBeTypeOf('function')
     expect(postgresConnectionSettings({ connectionString: 'postgres://localhost/db?sslnegotiation=postgres' }).transport).toBeUndefined()
     expect(() => postgresConnectionSettings({ connectionString: connectionString + '&sslmode=disable' })).toThrow('requires TLS')
+
+    const emptyCreds = postgresConnectionSettings({ connectionString: 'postgres://alice:secret@127.0.0.1:5432/db?user=&password=' })
+    expect(emptyCreds.user).toBe('')
+    expect(emptyCreds.password).toBe('')
+    expect(emptyCreds.url).not.toContain('user=')
+    expect(emptyCreds.url).not.toContain('password=')
   })
 
   it('preserves verified TLS by default and explicit plaintext and libpq options', async () => {

@@ -1,7 +1,16 @@
 export type DateInput = Date | string | number
 
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+
 function toDate(input?: DateInput): Date {
-  return input === undefined ? new Date() : new Date(input)
+  if (input === undefined)
+    return new Date()
+  if (typeof input === 'string') {
+    const match = DATE_ONLY_RE.exec(input.trim())
+    if (match)
+      return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  }
+  return new Date(input)
 }
 
 export function startOfLocalDay(input?: DateInput): Date {

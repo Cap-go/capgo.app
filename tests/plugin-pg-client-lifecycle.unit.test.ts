@@ -228,6 +228,45 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
     expect(first.end).toHaveBeenCalledTimes(1)
   })
 
+  it('shares a single lazy connect across concurrent first queries outside workerd', async () => {
+    getRuntimeKeyMock.mockReturnValue('node')
+    let releaseConnect!: () => void
+    clientConnectMock.mockImplementationOnce(() => new Promise<undefined>((resolve) => {
+      releaseConnect = () => resolve(undefined)
+    }))
+
+    const { getPgClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const client = await getPgClient(createContext(), true)
+
+    const p1 = client.query('SELECT 1')
+    const p2 = client.query('SELECT 2')
+    expect(clientConnectMock).toHaveBeenCalledTimes(1)
+    expect(clientQueryMock).toHaveBeenCalledTimes(0)
+
+    releaseConnect()
+    await Promise.all([p1, p2])
+    expect(clientConnectMock).toHaveBeenCalledTimes(1)
+    expect(clientQueryMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries lazy connect after a failed connection attempt outside workerd', async () => {
+    getRuntimeKeyMock.mockReturnValue('node')
+    clientConnectMock
+      .mockRejectedValueOnce(new Error('transient dial failure'))
+      .mockResolvedValueOnce(undefined)
+
+    const { getPgClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const client = await getPgClient(createContext(), true)
+
+    await expect(client.query('SELECT 1')).rejects.toThrow('transient dial failure')
+    expect(clientConnectMock).toHaveBeenCalledTimes(1)
+    expect(clientQueryMock).toHaveBeenCalledTimes(0)
+
+    await expect(client.query('SELECT 2')).resolves.toBeTruthy()
+    expect(clientConnectMock).toHaveBeenCalledTimes(2)
+    expect(clientQueryMock).toHaveBeenCalledTimes(1)
+  })
+
   it('ends non-Hyperdrive workerd Clients and logs end failures without throwing', async () => {
     const { cloudlogErr } = await import('../supabase/functions/_backend/plugin_runtime/utils/logging.ts')
     // No Hyperdrive binding → falls through to MAIN_SUPABASE_DB_URL / non-Hyperdrive Client path

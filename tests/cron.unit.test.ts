@@ -32,13 +32,19 @@ describe('parseCronExpression', () => {
     expect(parseCronExpression('0 0 15 jan,dec *').getNextDate(new Date(2026, 11, 16, 0, 0, 0))).toEqual(new Date(2027, 0, 15, 0, 0, 0))
   })
 
-  it('handles leap years, year rollover, and DOM+DOW OR semantics', () => {
+  it('handles leap years, year rollover, whitespace, and DOM+DOW OR semantics', () => {
     expect(parseCronExpression('0 0 29 2 *').getNextDate(new Date(2026, 0, 1, 0, 0, 0))).toEqual(new Date(2028, 1, 29, 0, 0, 0))
+    // Century non-leap year 2100 requires searching more than 5 years.
+    expect(parseCronExpression('0 0 29 2 *').getNextDate(new Date(2096, 2, 1, 0, 0, 0))).toEqual(new Date(2104, 1, 29, 0, 0, 0))
     expect(parseCronExpression('0 0 1 1 *').getNextDate(new Date(2026, 11, 31, 23, 59, 0))).toEqual(new Date(2027, 0, 1, 0, 0, 0))
+    // Tab-separated and multi-whitespace expressions are valid cron syntax.
+    expect(parseCronExpression('0\t9\t*\t*\t*').getNextDate(new Date(2026, 5, 3, 8, 0, 0))).toEqual(new Date(2026, 5, 3, 9, 0, 0))
     // 2026-06-03 is Wednesday; 2026-06-07 is Sunday (DOW=0); DOM=15 is later -> Sunday wins (OR)
     expect(parseCronExpression('0 0 15 * 0').getNextDate(new Date(2026, 5, 3, 12, 0, 0))).toEqual(new Date(2026, 5, 7, 0, 0, 0))
     // 2026-06-08 is Monday; DOM=10 is Wednesday -> DOM wins (OR)
     expect(parseCronExpression('0 0 10 * 0').getNextDate(new Date(2026, 5, 8, 12, 0, 0))).toEqual(new Date(2026, 5, 10, 0, 0, 0))
+    // Explicit full-range day (1-31) retains OR semantics with weekday (runs every day, not only Mondays).
+    expect(parseCronExpression('0 0 1-31 * 1').getNextDate(new Date(2026, 5, 3, 12, 0, 0))).toEqual(new Date(2026, 5, 4, 0, 0, 0))
   })
 
   it('throws on invalid cron expressions', () => {
@@ -50,6 +56,7 @@ describe('parseCronExpression', () => {
     expect(() => parseCronExpression('0 0 * * 8')).toThrow()
     expect(() => parseCronExpression('*/0 * * * *')).toThrow()
     expect(() => parseCronExpression('5-2 * * * *')).toThrow()
+    expect(() => parseCronExpression('0 0 31 2 *').getNextDate(new Date(2026, 0, 1, 0, 0, 0))).toThrow('No valid next date was found.')
     expect(() => parseCronExpression(123 as unknown as string)).toThrow(TypeError)
   })
 })

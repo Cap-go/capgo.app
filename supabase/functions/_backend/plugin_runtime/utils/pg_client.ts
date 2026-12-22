@@ -110,8 +110,8 @@ function connectionUrl(connectionString?: string): Pick<ConnectConfig, 'url' | '
   return {
     params,
     url: url.href,
-    ...(user && { user }),
-    ...(password && { password }),
+    ...(user !== null && { user }),
+    ...(password !== null && { password }),
     ...(host && { host }),
     ...(port && { port: Number(port) }),
   }
