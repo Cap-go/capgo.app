@@ -3012,10 +3012,9 @@ async function handleCanceledSubscriptionStripeEvent(
     const gracePeriodEligible = isCancellationGraceEligible(stripeEvent, customer)
     const previouslyPaid = customer.status === 'succeeded' && customer.subscription_id === subscription.id
     const bankTransfer = isSelfServeBankTransfer(subscription.metadata)
-    const now = new Date()
     const anchorInFuture = Boolean(
       stripeData.data.subscription_anchor_end
-      && new Date(stripeData.data.subscription_anchor_end) > now,
+      && new Date(stripeData.data.subscription_anchor_end) > new Date(),
     )
     const stripe = (gracePeriodEligible && anchorInFuture) || (bankTransfer && previouslyPaid)
       ? getStripe(c, getWebhookBillingAccount(c))
@@ -3035,7 +3034,7 @@ async function handleCanceledSubscriptionStripeEvent(
       && await isTrialPlanFirstInvoiceUnpaid(stripe, { ...subscription, latest_invoice: invoice })
     const paidThrough = keepStoredPlan ? customer.subscription_anchor_end : stripeData.data.subscription_anchor_end
     const hasPaidPeriod = (invoicePaid || keepStoredPlan) && !neverPaidTrialPlan
-    if (gracePeriodEligible && hasPaidPeriod && paidThrough && new Date(paidThrough) > now)
+    if (gracePeriodEligible && hasPaidPeriod && paidThrough && new Date(paidThrough) > new Date())
       stripeData.data.status = 'succeeded'
 
     // Only a paid live cycle can replace the stored anchors.
