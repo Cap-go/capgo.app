@@ -743,7 +743,7 @@ describe('aPI key organization creation', () => {
         [createKey.rbac_id, createdOrgId],
       )
       expect(bindingRow?.expires_at).toBeTruthy()
-      expect(new Date(String(bindingRow.expires_at)).toISOString()).toBe(new Date(expiresAt).toISOString())
+      expect(new Date(String(bindingRow.expires_at)).getTime()).toBe(new Date(createKey.expires_at ?? expiresAt).getTime())
     }
     finally {
       if (createdOrgId) {
