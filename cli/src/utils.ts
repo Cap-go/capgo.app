@@ -220,7 +220,8 @@ function formatPlainObject(value: unknown, indent = 0, seen = new WeakSet<object
           ['name', value.name],
           ['message', value.message],
           ...('cause' in value && value.cause !== undefined ? [['cause', value.cause] as [string, unknown]] : []),
-          ...Object.entries(value).filter(([key]) => key !== 'name' && key !== 'message' && key !== 'cause'),
+          ...('errors' in value && Array.isArray(value.errors) ? [['errors', value.errors] as [string, unknown]] : []),
+          ...Object.entries(value).filter(([key]) => key !== 'name' && key !== 'message' && key !== 'cause' && key !== 'errors'),
         ]
       : Object.entries(value as Record<string, unknown>)
     if (entries.length === 0)

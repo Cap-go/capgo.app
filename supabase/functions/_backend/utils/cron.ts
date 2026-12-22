@@ -98,8 +98,9 @@ export function parseCronExpression(cronExpression: string): ParsedCronExpressio
   const days = [...parseElement(elements[offset + 2]!, DAY_CONSTRAINT)].sort((a, b) => a - b)
   const months = [...parseElement(elements[offset + 3]!, MONTH_CONSTRAINT)].map(m => m - 1).sort((a, b) => a - b)
   const weekdays = [...new Set([...parseElement(elements[offset + 4]!, WEEKDAY_CONSTRAINT)].map(w => w % 7))].sort((a, b) => a - b)
-  const daysRestricted = elements[offset + 2] !== '*'
-  const weekdaysRestricted = elements[offset + 4] !== '*'
+  const isWildcardField = (field: string) => /^\*(?:\/1)?$/.test(field)
+  const daysRestricted = !isWildcardField(elements[offset + 2]!)
+  const weekdaysRestricted = !isWildcardField(elements[offset + 4]!)
 
   const findNextTime = (hour: number, minute: number, second: number) => {
     const startHour = hours.find(h => h >= hour)

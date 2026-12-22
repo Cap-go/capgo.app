@@ -45,6 +45,8 @@ describe('parseCronExpression', () => {
     expect(parseCronExpression('0 0 10 * 0').getNextDate(new Date(2026, 5, 8, 12, 0, 0))).toEqual(new Date(2026, 5, 10, 0, 0, 0))
     // Explicit full-range day (1-31) retains OR semantics with weekday (runs every day, not only Mondays).
     expect(parseCronExpression('0 0 1-31 * 1').getNextDate(new Date(2026, 5, 3, 12, 0, 0))).toEqual(new Date(2026, 5, 4, 0, 0, 0))
+    // Wildcard step */1 behaves like * (runs only on Mondays when weekday is restricted).
+    expect(parseCronExpression('0 0 */1 * 1').getNextDate(new Date(2026, 5, 3, 12, 0, 0))).toEqual(new Date(2026, 5, 8, 0, 0, 0))
   })
 
   it('throws on invalid cron expressions', () => {

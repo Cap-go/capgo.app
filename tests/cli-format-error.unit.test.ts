@@ -14,6 +14,16 @@ describe('CLI formatError fallback object formatter', () => {
     expect(output).toContain('code: EFAIL')
   })
 
+  it('preserves inner errors on nested AggregateError values', () => {
+    const output = formatError({
+      cause: new AggregateError([new Error('inner-a'), new Error('inner-b')], 'combined'),
+    })
+
+    expect(output).toContain('message: combined')
+    expect(output).toContain('inner-a')
+    expect(output).toContain('inner-b')
+  })
+
   it('renders shared non-cyclic references in full while guarding true cycles', () => {
     const shared = { label: 'detail' }
     const sharedOutput = formatError({ first: shared, second: shared })
