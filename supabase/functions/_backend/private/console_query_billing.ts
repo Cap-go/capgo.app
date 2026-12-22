@@ -320,6 +320,7 @@ export interface ConsoleQueryBillingPlan {
   insertParentIdScoped?: boolean
   hasCrossTenantNestedEmbed?: boolean
   targetsOverflow?: boolean
+  idFiltersOverflow?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -607,6 +608,7 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
   const uniqueVersionIds = [...new Set([...whereVersionIds, ...writeVersionIds])]
   const versionIds = uniqueVersionIds.slice(0, MAX_TARGETS)
   let targetsOverflow = deduped.overflow || uniqueVersionIds.length > MAX_TARGETS
+  let idFiltersOverflow = false
 
   const idFilters: RecordIdFilter[] = []
   const writeIdFilters: RecordIdFilter[] = []
@@ -614,7 +616,7 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     if (!hasInsertOrUpsert) {
       const uniqueWhereValues = [...new Set(whereColumnValues(request, column))]
       if (uniqueWhereValues.length > MAX_TARGETS)
-        targetsOverflow = true
+        idFiltersOverflow = true
       const whereValues = uniqueWhereValues.slice(0, MAX_TARGETS)
       if (whereValues.length > 0)
         idFilters.push({ column, values: whereValues })
@@ -632,7 +634,7 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     if (tableNames.length > 0 && tableNames.every(v => v === 'channels')) {
       const uniqueRecordIds = [...new Set(whereColumnValues(request, 'record_id'))]
       if (uniqueRecordIds.length > MAX_TARGETS)
-        targetsOverflow = true
+        idFiltersOverflow = true
       const recordIds = uniqueRecordIds.slice(0, MAX_TARGETS)
       if (recordIds.length > 0)
         idFilters.push({ column: 'record_id', values: recordIds })
@@ -662,6 +664,8 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     plan.hasCrossTenantNestedEmbed = true
   if (targetsOverflow)
     plan.targetsOverflow = true
+  if (idFiltersOverflow)
+    plan.idFiltersOverflow = true
   return plan
 }
 
@@ -880,7 +884,7 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     if (!hasUnparseableScopeValue && !plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && verifiedActiveCount > 0 && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeAllInAllowedOrgs)))
       return null
 
-    if (!hasUnparseableScopeValue && !plan.targetsOverflow && !plan.hasCrossTenantNestedEmbed && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
+    if (!hasUnparseableScopeValue && !plan.targetsOverflow && !plan.idFiltersOverflow && !plan.hasCrossTenantNestedEmbed && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
       const resolved = await withServicePg(c, pg => resolveRecordIdOrgsWithPg(pg, request.name, plan.idFilters!))
       const requiresAllMatched = request.name === 'audit_logs' || request.name === 'role_bindings'
       if (resolved.orgIds.length > 0 && resolved.allParseable) {

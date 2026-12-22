@@ -222,7 +222,7 @@ Use this skill for OTA update workflows in Capgo Cloud.
 - Example: `npx @capgo/cli@latest channel delete production com.example.app`
 - Key options:
   - `--delete-bundle`
-  - `--success-if-not-found`
+  - `--success-if-not-found` (succeeds only when the lookup finds no channel; lookup errors such as HTTP 402 still fail)
 
 ### `channel currentBundle [channel] [appId]`
 

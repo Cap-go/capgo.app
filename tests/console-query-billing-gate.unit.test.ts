@@ -529,6 +529,24 @@ describe('consoleQueryBillingDenial', () => {
       expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['update', { app_version_id: blockedVersion }], ['eq', 'app_version_id', 41]]), caller))?.status).toBe(402)
   })
 
+  it('preserves verified app/org scope when narrowing WHERE ID filters exceed MAX_TARGETS', async () => {
+    state.userRows = [paidRow(), unpaidRow()]
+    const sixtyIds = Array.from({ length: 60 }, (_, idx) => idx + 1)
+    state.pgRows.set('FROM public.apps', [
+      { id: '00000000-0000-4000-8000-0000000000f0', app_id: APP_ID, owner_org: PAID_ORG_ID },
+      { id: '00000000-0000-4000-8000-0000000000f1', app_id: UNPAID_APP_ID, owner_org: ORG_ID },
+    ])
+    state.pgRows.set('FROM public.app_versions', sixtyIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: APP_ID })))
+    state.pgRows.set('FROM public.channels', sixtyIds.map(id => ({ id: BigInt(id), owner_org: PAID_ORG_ID, app_id: APP_ID })))
+
+    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['in', 'id', sixtyIds]]), caller)).toBeNull()
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', UNPAID_APP_ID], ['in', 'id', sixtyIds]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'id', sixtyIds]]), caller))?.status).toBe(402)
+
+    expect(await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'org_id', PAID_ORG_ID], ['eq', 'table_name', 'channels'], ['in', 'record_id', sixtyIds]]), caller)).toBeNull()
+    expect((await consoleQueryBillingDenial(context(), table('audit_logs', [['select', '*'], ['eq', 'table_name', 'channels'], ['in', 'record_id', sixtyIds]]), caller))?.status).toBe(402)
+  })
+
   it('rethrows errors that are not a paywall denial', async () => {
     state.userRows = [unpaidRow()]
     state.throwOrg.mockRejectedValue(new Error('database unavailable'))
