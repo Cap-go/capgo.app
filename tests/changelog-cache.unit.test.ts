@@ -143,15 +143,29 @@ describe('plugin catalog', () => {
     expect(edge.size).toBe(0)
   })
 
-  it('does not extend repository eligibility on a late KV hit or failed refresh', async () => {
+  it('includes time spent publishing to KV in the initial edge lifetime', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = Date.now()
+    kv.put.mockImplementationOnce(async () => { vi.setSystemTime(start + 500) })
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+      .mockResolvedValueOnce(new Response(null, { status: 429 }))
+    expect((await request()).status).toBe(200)
+    vi.setSystemTime(start + 6 * 3600000)
+    expect((await request()).status).toBe(502)
+  })
+
+  it.each([0, 1])('rejects a late KV refill %i ms past the exact repository deadline', async (offset) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const start = Date.now()
     fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
     expect((await request()).status).toBe(200)
     edge.clear()
-    vi.setSystemTime(start + 5 * 3600000)
+    const deadline = start + 6 * 3600000
+    vi.setSystemTime(deadline - 1)
     expect((await request()).status).toBe(200)
-    vi.setSystemTime(start + 7 * 3600000)
+    expect((await request()).status).toBe(200)
+    expect(kv.get).toHaveBeenCalledTimes(2)
+    vi.setSystemTime(deadline + offset)
     fetchMock.mockRejectedValue(new TypeError('network failure'))
     expect((await request()).status).toBe(502)
     expect(lastError).toMatchObject({ cause: { error: 'changelog_plugins_failed' } })

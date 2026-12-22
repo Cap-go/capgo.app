@@ -363,8 +363,7 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
     // This also authorizes GitHub repository lookups. Never serve stale entries.
     persistent: true,
     ttl: PLUGINS_TTL_SECONDS,
-    staleTtl: PLUGINS_TTL_SECONDS,
-    shouldUseStaleOnError: () => false,
+    strictExpiry: true,
     shouldCache: plugins => plugins.length > 0,
     load: () => fetchPluginCatalog(c),
   })
