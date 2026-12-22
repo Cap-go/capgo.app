@@ -252,7 +252,7 @@ SELECT p.id, c.id
 FROM public.roles p, public.roles c
 WHERE p.name = 'pgtap_124_inherited_parent' AND c.name = 'org_admin';
 INSERT INTO public.apikeys (id, user_id, key, name, rbac_id) VALUES
-  (124002, '6aa76066-55ef-4238-ade6-0b32334a4097', 'pgtap-124-key-inherited', 'pgtap-124-inh', '00000000-0000-4000-8000-000000124002');
+  (124002, '6aa76066-55ef-4238-ade6-0b32334a4097', 'pgtap-124-key-inherited', 'pgtap-124-inherited', '00000000-0000-4000-8000-000000124002');
 INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by)
 SELECT 'apikey', '00000000-0000-4000-8000-000000124002', r.id, 'org', gc_fx.org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'
 FROM public.roles r, gc_fx WHERE r.name = 'pgtap_124_inherited_parent' LIMIT 1;
