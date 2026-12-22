@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { JWTClaims, MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
 import type { ConsoleQueryRequest, ConsoleQueryResult } from './console_query_sql.ts'
+import { parseFilterValue, splitTop } from './console_query_sql.ts'
 import {
   billingTargetFromVersionId,
   evaluateOrgBillingAccess,
@@ -119,16 +120,197 @@ export interface RecordIdFilter {
 /** Relations allowed when reading API key scope labels (`ApiKeys.vue`, `cliLogin.ts`) for listing/revocation. */
 const APIKEY_BINDING_LABEL_EMBEDS = new Set(['roles', 'apps', 'orgs', 'owner_org'])
 
-/** Relations that can pivot across organizations when nested inside another embed. */
-const CROSS_TENANT_PIVOT_RELATIONS = new Set([
-  'users',
-  'user',
-  'created_by',
-  'user_id',
-  'roles',
-  'role',
-  'role_id',
-])
+/** Same-org / same-app FK edges (`parentTable -> edgeKey -> childTable`) allowed for nested embeds. */
+const SAME_TENANT_EMBED_TARGETS: Record<string, Record<string, string>> = {
+  orgs: {
+    'apps': 'apps',
+    'channels': 'channels',
+    'app_versions': 'app_versions',
+    'app_versions_meta': 'app_versions_meta',
+    'channel_devices': 'channel_devices',
+    'build_requests': 'build_requests',
+    '!build_requests_owner_org_fkey': 'build_requests',
+    'build_logs': 'build_logs',
+    '!build_logs_org_id_fkey': 'build_logs',
+    'compatibility_events': 'compatibility_events',
+    '!compatibility_events_org_id_fkey': 'compatibility_events',
+    'groups': 'groups',
+    '!groups_org_id_fkey': 'groups',
+    'role_bindings': 'role_bindings',
+    '!role_bindings_org_id_fkey': 'role_bindings',
+    'org_users': 'org_users',
+    '!org_users_org_id_fkey': 'org_users',
+  },
+  apps: {
+    'owner_org': 'orgs',
+    'orgs': 'orgs',
+    '!owner_org_id_fkey': 'orgs',
+    'channels': 'channels',
+    '!channels_app_id_fkey': 'channels',
+    'app_versions': 'app_versions',
+    '!app_versions_app_id_fkey': 'app_versions',
+    'app_versions_meta': 'app_versions_meta',
+    '!app_versions_meta_app_id_fkey': 'app_versions_meta',
+    'channel_devices': 'channel_devices',
+    '!channel_devices_app_id_fkey': 'channel_devices',
+    'build_requests': 'build_requests',
+    '!build_requests_app_id_fkey': 'build_requests',
+    'build_logs': 'build_logs',
+    '!build_logs_app_id_fkey': 'build_logs',
+    'compatibility_events': 'compatibility_events',
+    '!compatibility_events_app_id_fkey': 'compatibility_events',
+    'deploy_history': 'deploy_history',
+    '!deploy_history_app_id_fkey': 'deploy_history',
+    'role_bindings': 'role_bindings',
+    '!role_bindings_app_id_fkey': 'role_bindings',
+    'org_users': 'org_users',
+    '!org_users_app_id_fkey': 'org_users',
+  },
+  channels: {
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!channels_app_id_fkey': 'apps',
+    'owner_org': 'orgs',
+    'orgs': 'orgs',
+    '!owner_org_id_fkey': 'orgs',
+    'version': 'app_versions',
+    'rollout_version': 'app_versions',
+    '!channels_version_fkey': 'app_versions',
+    '!channels_rollout_version_fkey': 'app_versions',
+    'channel_devices': 'channel_devices',
+    '!channel_devices_channel_id_fkey': 'channel_devices',
+    'channel_permission_overrides': 'channel_permission_overrides',
+    '!channel_permission_overrides_channel_id_fkey': 'channel_permission_overrides',
+    'deploy_history': 'deploy_history',
+    '!deploy_history_channel_id_fkey': 'deploy_history',
+    'role_bindings': 'role_bindings',
+    '!role_bindings_channel_id_fkey': 'role_bindings',
+    'org_users': 'org_users',
+    '!org_users_channel_id_fkey': 'org_users',
+  },
+  channel_devices: {
+    'channel_id': 'channels',
+    'channels': 'channels',
+    '!channel_devices_channel_id_fkey': 'channels',
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!channel_devices_app_id_fkey': 'apps',
+    'owner_org': 'orgs',
+    'orgs': 'orgs',
+    '!owner_org_id_fkey': 'orgs',
+  },
+  channel_permission_overrides: {
+    'channel_id': 'channels',
+    'channels': 'channels',
+    '!channel_permission_overrides_channel_id_fkey': 'channels',
+  },
+  app_versions: {
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!app_versions_app_id_fkey': 'apps',
+    'owner_org': 'orgs',
+    'orgs': 'orgs',
+    '!owner_org_id_fkey': 'orgs',
+    'app_versions_meta': 'app_versions_meta',
+    '!app_versions_meta_id_fkey': 'app_versions_meta',
+    'channels': 'channels',
+    '!channels_version_fkey': 'channels',
+    '!channels_rollout_version_fkey': 'channels',
+    'deploy_history': 'deploy_history',
+    '!deploy_history_version_id_fkey': 'deploy_history',
+    'role_bindings': 'role_bindings',
+    '!role_bindings_bundle_id_fkey': 'role_bindings',
+  },
+  app_versions_meta: {
+    'id': 'app_versions',
+    'app_versions': 'app_versions',
+    '!app_versions_meta_id_fkey': 'app_versions',
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!app_versions_meta_app_id_fkey': 'apps',
+    'owner_org': 'orgs',
+    'orgs': 'orgs',
+    '!owner_org_id_fkey': 'orgs',
+  },
+  deploy_history: {
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!deploy_history_app_id_fkey': 'apps',
+    'channel_id': 'channels',
+    'channels': 'channels',
+    '!deploy_history_channel_id_fkey': 'channels',
+    'version_id': 'app_versions',
+    'app_versions': 'app_versions',
+    '!deploy_history_version_id_fkey': 'app_versions',
+  },
+  build_requests: {
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!build_requests_app_id_fkey': 'apps',
+    'owner_org': 'orgs',
+    'orgs': 'orgs',
+    '!build_requests_owner_org_fkey': 'orgs',
+  },
+  build_logs: {
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!build_logs_app_id_fkey': 'apps',
+    'org_id': 'orgs',
+    'orgs': 'orgs',
+    '!build_logs_org_id_fkey': 'orgs',
+  },
+  compatibility_events: {
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!compatibility_events_app_id_fkey': 'apps',
+    'org_id': 'orgs',
+    'orgs': 'orgs',
+    '!compatibility_events_org_id_fkey': 'orgs',
+  },
+  groups: {
+    'org_id': 'orgs',
+    'orgs': 'orgs',
+    '!groups_org_id_fkey': 'orgs',
+    'group_members': 'group_members',
+    '!group_members_group_id_fkey': 'group_members',
+  },
+  group_members: {
+    'group_id': 'groups',
+    'groups': 'groups',
+    '!group_members_group_id_fkey': 'groups',
+  },
+  role_bindings: {
+    'org_id': 'orgs',
+    'orgs': 'orgs',
+    '!role_bindings_org_id_fkey': 'orgs',
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!role_bindings_app_id_fkey': 'apps',
+    'channel_id': 'channels',
+    'channels': 'channels',
+    '!role_bindings_channel_id_fkey': 'channels',
+    'bundle_id': 'app_versions',
+    'app_versions': 'app_versions',
+    '!role_bindings_bundle_id_fkey': 'app_versions',
+    'parent_binding_id': 'role_bindings',
+    'role_bindings': 'role_bindings',
+    '!role_bindings_parent_binding_id_fkey': 'role_bindings',
+  },
+  org_users: {
+    'org_id': 'orgs',
+    'orgs': 'orgs',
+    '!org_users_org_id_fkey': 'orgs',
+    'app_id': 'apps',
+    'apps': 'apps',
+    '!org_users_app_id_fkey': 'apps',
+    'channel_id': 'channels',
+    'channels': 'channels',
+    '!org_users_channel_id_fkey': 'channels',
+  },
+}
+
+/** Relations permitted only as leaves at depth >= 1 (any embed nested beneath them fails closed). */
+const LEAF_ONLY_NESTED_EMBEDS = new Set([...OPEN_EMBED_RELATIONS, 'roles'])
 
 export interface ConsoleQueryBillingPlan {
   gated: boolean
@@ -154,92 +336,55 @@ function scalarValues(value: unknown): string[] {
     .map(item => String(item).trim())
 }
 
-function splitTopLevelCommas(input: string): string[] {
-  const parts: string[] = []
-  let start = 0
-  let depth = 0
-  // Match console_query_sql.ts: PostgREST quotes filter values with double quotes.
-  let quoted = false
-  for (let index = 0; index < input.length; index++) {
-    const char = input[index]
-    if (quoted) {
-      if (char === '"') {
-        if (input[index + 1] === '"') {
-          index++
-          continue
-        }
-        quoted = false
-      }
-      continue
-    }
-    if (char === '"') {
-      quoted = true
-      continue
-    }
-    if (char === '(')
-      depth++
-    else if (char === ')')
-      depth = Math.max(0, depth - 1)
-    else if (char === ',' && depth === 0) {
-      parts.push(input.slice(start, index))
-      start = index + 1
-    }
-  }
-  parts.push(input.slice(start))
-  return parts
-}
-
 function parseEmbedRelationOrConstraint(head: string): string {
   const withoutAlias = head.includes(':') ? head.slice(head.indexOf(':') + 1) : head
   const [relation, ...hints] = withoutAlias.split('!')
-  const constraint = hints.map(hint => hint.trim()).find(hint => hint && hint !== 'inner')
+  const constraints = hints.map(hint => hint.trim()).filter(hint => hint && hint !== 'inner')
+  if (constraints.length > 1)
+    return '!__invalid__'
   // Any explicit FK constraint hint bypasses relation-name matching in resolveEmbed, so treat it as gated.
-  if (constraint)
-    return `!${constraint.toLowerCase()}`
+  if (constraints.length === 1)
+    return `!${constraints[0].toLowerCase()}`
   return relation.trim().toLowerCase()
-}
-
-function unquotePostgrestValue(value: string): string {
-  const trimmed = value.trim()
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"'))
-    return trimmed.slice(1, -1).replaceAll('""', '"')
-  return trimmed
 }
 
 function parsePostgrestFilterValues(operator: string, raw: unknown): string[] {
   if (operator === 'in' && typeof raw === 'string') {
-    const trimmed = raw.trim()
-    const body = trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1) : trimmed
-    if (body.trim() === '')
-      return []
-    return splitTopLevelCommas(body).map(unquotePostgrestValue).filter(Boolean)
+    const parsed = parseFilterValue('in', raw)
+    return Array.isArray(parsed) ? scalarValues(parsed) : []
   }
   return scalarValues(raw)
 }
 
 function collectEmbedRelations(
   selectExpr: string,
+  currentTable: string | null,
   out: string[],
   depth: number,
-  ancestorIsPivot: boolean,
   state: { hasCrossTenantNestedEmbed: boolean },
 ) {
-  for (const part of splitTopLevelCommas(selectExpr)) {
+  for (const part of splitTop(selectExpr, ',')) {
     const trimmed = part.trim()
     const open = trimmed.indexOf('(')
     if (open === -1)
       continue
     const close = trimmed.lastIndexOf(')')
+    if (close !== trimmed.length - 1)
+      state.hasCrossTenantNestedEmbed = true
     const head = parseEmbedRelationOrConstraint(trimmed.slice(0, open))
+    let nextTable: string | null = null
     if (head) {
       out.push(head)
-      if (depth >= 1 && (ancestorIsPivot || !OPEN_EMBED_RELATIONS.has(head)))
+      nextTable = currentTable ? (SAME_TENANT_EMBED_TARGETS[currentTable]?.[head] ?? null) : null
+      const isSafeAtDepth = depth === 0 || (currentTable !== null && (nextTable !== null || LEAF_ONLY_NESTED_EMBEDS.has(head)))
+      if (!isSafeAtDepth)
         state.hasCrossTenantNestedEmbed = true
     }
-    if (close > open) {
-      const nextAncestorIsPivot = ancestorIsPivot || CROSS_TENANT_PIVOT_RELATIONS.has(head)
-      collectEmbedRelations(trimmed.slice(open + 1, close), out, depth + 1, nextAncestorIsPivot, state)
+    else if (depth >= 1) {
+      state.hasCrossTenantNestedEmbed = true
     }
+    if (close > open)
+      collectEmbedRelations(trimmed.slice(open + 1, close), nextTable, out, depth + 1, state)
   }
 }
 
@@ -248,7 +393,7 @@ function inspectSelectEmbeds(request: ConsoleQueryRequest): { relations: string[
   const state = { hasCrossTenantNestedEmbed: false }
   for (const operation of request.operations) {
     if (operation.method === 'select' && typeof operation.args[0] === 'string')
-      collectEmbedRelations(operation.args[0], relations, 0, false, state)
+      collectEmbedRelations(operation.args[0], request.name, relations, 0, state)
   }
   return { relations, hasCrossTenantNestedEmbed: state.hasCrossTenantNestedEmbed }
 }
@@ -274,8 +419,11 @@ function whereColumnValues(request: ConsoleQueryRequest, column: string): string
           found.push(...scalarValues(first[column]))
         break
       case 'filter':
-        if (first === column && (second === 'eq' || second === 'in'))
-          found.push(...parsePostgrestFilterValues(second, third))
+        if (first === column && typeof second === 'string') {
+          const op = second.trim()
+          if (op === 'eq' || op === 'in')
+            found.push(...parsePostgrestFilterValues(op, third))
+        }
         break
       default:
         break
@@ -310,6 +458,16 @@ function writeColumnValues(request: ConsoleQueryRequest, column: string): string
   return found
 }
 
+function upsertConflictColumns(operation: ConsoleQueryRequest['operations'][number]): string[] | null {
+  const options = operation.args[1]
+  if (!isRecord(options) || typeof options.onConflict !== 'string' || !options.onConflict.trim())
+    return null
+  const names = options.onConflict.split(',').map(name => name.trim())
+  if (names.length === 0 || names.some(name => !name))
+    return null
+  return names
+}
+
 function isFullyScopedInsertOrUpsert(
   request: ConsoleQueryRequest,
   scope: { app?: string, org?: string, versionId?: string },
@@ -322,13 +480,26 @@ function isFullyScopedInsertOrUpsert(
       return false
     if (operation.method !== 'insert' && operation.method !== 'upsert')
       continue
+    let allowedApp = scope.app
+    let allowedOrg = scope.org
+    let allowedVersion = scope.versionId
+    if (operation.method === 'upsert') {
+      const conflictCols = upsertConflictColumns(operation)
+      if (!conflictCols)
+        return false
+      allowedApp = scope.app && conflictCols.includes(scope.app) ? scope.app : undefined
+      allowedOrg = scope.org && conflictCols.includes(scope.org) ? scope.org : undefined
+      allowedVersion = scope.versionId && conflictCols.includes(scope.versionId) ? scope.versionId : undefined
+      if (!allowedApp && !allowedOrg && !allowedVersion)
+        return false
+    }
     const rows = Array.isArray(operation.args[0]) ? operation.args[0] : [operation.args[0]]
     for (const row of rows) {
       if (!isRecord(row))
         return false
-      const hasApp = scope.app ? scalarValues(row[scope.app]).length > 0 : false
-      const hasOrg = scope.org ? scalarValues(row[scope.org]).length > 0 : false
-      const hasVersion = scope.versionId ? scalarValues(row[scope.versionId]).some(isValidVersionIdValue) : false
+      const hasApp = allowedApp ? scalarValues(row[allowedApp]).length > 0 : false
+      const hasOrg = allowedOrg ? scalarValues(row[allowedOrg]).some(v => UUID_RE.test(v)) : false
+      const hasVersion = allowedVersion ? scalarValues(row[allowedVersion]).some(isValidVersionIdValue) : false
       if (!hasApp && !hasOrg && !hasVersion)
         return false
       rowCount++
@@ -350,11 +521,20 @@ function isFullyScopedInsertOrUpsertByParentId(
       return false
     if (operation.method !== 'insert' && operation.method !== 'upsert')
       continue
+    let allowedColumns = idColumns
+    if (operation.method === 'upsert') {
+      const conflictCols = upsertConflictColumns(operation)
+      if (!conflictCols)
+        return false
+      allowedColumns = idColumns.filter(col => conflictCols.includes(col))
+      if (allowedColumns.length === 0)
+        return false
+    }
     const rows = Array.isArray(operation.args[0]) ? operation.args[0] : [operation.args[0]]
     for (const row of rows) {
       if (!isRecord(row))
         return false
-      const hasValidParent = idColumns.some(col => scalarValues(row[col]).some(v => UUID_RE.test(v) || BIGINT_RE.test(v)))
+      const hasValidParent = allowedColumns.some(col => scalarValues(row[col]).some(v => UUID_RE.test(v) || BIGINT_RE.test(v)))
       if (!hasValidParent)
         return false
       rowCount++

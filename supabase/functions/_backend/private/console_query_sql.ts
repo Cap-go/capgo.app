@@ -366,7 +366,7 @@ function columnByName(columns: QueryColumn[], name: string): QueryColumn {
   return column
 }
 
-function splitTop(input: string, separator: string): string[] {
+export function splitTop(input: string, separator: string): string[] {
   const parts: string[] = []
   let start = 0
   let depth = 0
@@ -625,7 +625,7 @@ function normalizeOperator(operator: string): { operator: string, negate: boolea
   return { operator: resolved, negate: negated }
 }
 
-function parseFilterValue(operator: string, raw: string): unknown {
+export function parseFilterValue(operator: string, raw: string): unknown {
   if (operator === 'in') {
     const body = raw.trim().startsWith('(') && raw.trim().endsWith(')') ? raw.trim().slice(1, -1) : raw
     if (body.trim() === '')
