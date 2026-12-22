@@ -950,6 +950,82 @@ await test('gcp-setup-running strips _oauthRefreshToken from the persisted progr
   assert(last._oauthRefreshToken === undefined, 'the PERSISTED progress must not carry the revoked refresh token')
 })
 
+await test('gcp-setup-running asks for the token per call, reuses a saved key, and keeps token errors out of the invite handler', async () => {
+  const gcpProgress = extra => tailProgress({
+    completedSteps: {
+      gcpProjectChosen: { projectId: 'proj-1', displayName: 'Proj', createdByOnboarding: false },
+      playAccountChosen: { developerId: 'dev-1' },
+      androidPackageChosen: { packageName: APP_ID, source: 'gradle' },
+      ...extra?.completedSteps,
+    },
+    ...(extra?.key ? { _serviceAccountKeyBase64: extra.key } : {}),
+  })
+  const sa = { email: 'sa@proj-1.iam.gserviceaccount.com', uniqueId: 'U1' }
+  let tokenCalls = 0
+  let keyCalls = 0
+  const usedTokens = []
+  const baseDeps = {
+    getAccessToken: async () => `tok-${++tokenCalls}`,
+    enableService: async (tok) => { usedTokens.push(tok) },
+    ensureServiceAccount: async (a) => { usedTokens.push(a.accessToken); return { account: sa, created: false } },
+    createServiceAccountKey: async (a) => { keyCalls++; usedTokens.push(a.accessToken); return { privateKeyDataBase64: 'new-key' } },
+    inviteServiceAccount: async (a) => { usedTokens.push(a.accessToken) },
+    revokeToken: async () => {},
+    saveAndroidProgress: async () => {},
+    onStatus: () => {},
+    onLog: () => {},
+  }
+
+  await runAndroidEffect('gcp-setup-running', gcpProgress(), baseDeps)
+  assertEquals(new Set(usedTokens).size, 4, `each Google call must get its own token request (got ${JSON.stringify(usedTokens)})`)
+  assertEquals(keyCalls, 1, 'a first run creates the key')
+
+  // Retry after a failed invite: the key saved for this account is reused.
+  keyCalls = 0
+  const saved = { completedSteps: { serviceAccountProvisioned: { email: sa.email, projectId: 'proj-1', uniqueId: 'U1' } }, key: 'saved-key' }
+  const retried = await runAndroidEffect('gcp-setup-running', gcpProgress(saved), baseDeps)
+  assertEquals(keyCalls, 0, 'a saved key for the same account must not be replaced')
+  assertEquals(retried.progress._serviceAccountKeyBase64, 'saved-key')
+
+  // A saved key for ANOTHER account is not reused.
+  const other = { completedSteps: { serviceAccountProvisioned: { email: 'old@other.iam.gserviceaccount.com', projectId: 'other', uniqueId: 'U0' } }, key: 'saved-key' }
+  const replaced = await runAndroidEffect('gcp-setup-running', gcpProgress(other), baseDeps)
+  assertEquals(keyCalls, 1, 'a key saved for another account must be replaced')
+  assertEquals(replaced.progress._serviceAccountKeyBase64, 'new-key')
+
+  // Same email and project but a new uniqueId: the account was deleted and
+  // re-created, so the saved key belongs to the removed one.
+  keyCalls = 0
+  const recreated = { completedSteps: { serviceAccountProvisioned: { email: sa.email, projectId: 'proj-1', uniqueId: 'U0' } }, key: 'saved-key' }
+  const rekeyed = await runAndroidEffect('gcp-setup-running', gcpProgress(recreated), baseDeps)
+  assertEquals(keyCalls, 1, 'a key saved for a deleted and re-created account must be replaced')
+  assertEquals(rekeyed.progress._serviceAccountKeyBase64, 'new-key')
+
+  // A token failure whose text looks like "already exists" must fail the step.
+  // With a saved key the token is requested 4 times: step start, enableService,
+  // ensureServiceAccount, then the invite. Fail the 4th.
+  let invited = false
+  let accountEnsured = false
+  tokenCalls = 0
+  let threw = false
+  try {
+    await runAndroidEffect('gcp-setup-running', gcpProgress(saved), {
+      ...baseDeps,
+      getAccessToken: async () => {
+        if (++tokenCalls === 4)
+          throw new Error('token already exists elsewhere')
+        return 'tok'
+      },
+      ensureServiceAccount: async () => { accountEnsured = true; return { account: sa, created: false } },
+      inviteServiceAccount: async () => { invited = true },
+    })
+  }
+  catch { threw = true }
+  assert(accountEnsured, 'the failure must be injected at the invite token, after the account step')
+  assert(threw, 'a token failure before the invite must fail the step, not count as an invite')
+  assert(!invited, 'the invite must not be attempted without a token')
+})
+
 await test('gcp-setup-running keeps the chain alive when revokeToken FAILS (token expires on its own)', async () => {
   const statuses = []
   const deps = {

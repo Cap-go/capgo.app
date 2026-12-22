@@ -340,7 +340,7 @@ export function getAndroidResumeStep(progress: AndroidOnboardingProgress | null)
   // Phase 2b — Google sign-in: marker + a USABLE token. The MCP broker stores a short-lived access token
   // (re-sign-in on expiry); the TUI loopback stores a refresh token. A missing or expired token re-auths.
   const oauthTokenUsable = !!progress._oauthRefreshToken
-    || (!!progress._oauthAccessToken && (!progress._oauthAccessTokenExpiresAt || progress._oauthAccessTokenExpiresAt > Date.now()))
+    || (!!progress._oauthAccessToken && (!progress._oauthAccessTokenExpiresAt || progress._oauthAccessTokenExpiresAt - 60_000 > Date.now()))
   if (!completedSteps.googleSignInComplete || !oauthTokenUsable)
     return 'google-sign-in'
 
