@@ -15,7 +15,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => {
   return { getPgClient: mocks.getPgClient, closeClient: mocks.closeClient, getPgExecutor: () => mockPgExecutor(async () => ({ rows: mocks.rows })) }
 })
 
-const { FIRST_API_ONLY_CLI, isLegacySdkCli, LEGACY_CLI_CUTOFF, LEGACY_CLI_UPGRADE_EVENT, notifyLegacyCliUpgrade } = await import('../supabase/functions/_backend/utils/legacy_cli_notice.ts')
+const { FIRST_API_ONLY_CLI, isLegacySdkCli, LEGACY_CLI_UPGRADE_EVENT, notifyLegacyCliUpgrade } = await import('../supabase/functions/_backend/utils/legacy_cli_notice.ts')
 
 const context = { get: () => 'request-id', env: {} } as any
 
@@ -49,19 +49,20 @@ describe('isLegacySdkCli', () => {
 })
 
 describe('notifyLegacyCliUpgrade', () => {
-  it('emails the API key owner once a week with the cutoff', async () => {
+  it('emails the API key owner once a week, without any cutoff date', async () => {
     await notifyLegacyCliUpgrade(context, { capgkey: 'key', cliVersion: '8.90.0' })
 
     expect(mocks.sendNotifOrgCached).toHaveBeenCalledWith(
       context,
       LEGACY_CLI_UPGRADE_EVENT,
-      expect.objectContaining({ cli_version: '8.90.0', minimum_cli_version: FIRST_API_ONLY_CLI, cutoff_date: LEGACY_CLI_CUTOFF }),
+      expect.objectContaining({ cli_version: '8.90.0', minimum_cli_version: FIRST_API_ONLY_CLI }),
       '00000000-0000-0000-0000-000000000001',
       'user:00000000-0000-0000-0000-0000000000aa',
       '0 0 * * 1',
       'owner@example.com',
       expect.anything(),
     )
+    expect(mocks.sendNotifOrgCached.mock.calls[0][2]).not.toHaveProperty('cutoff_date')
     expect(mocks.closeClient).toHaveBeenCalledOnce()
   })
 

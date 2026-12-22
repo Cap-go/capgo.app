@@ -19,6 +19,46 @@
       ],
       "matchCurrentVersion": "!/^0/",
       "automerge": true
+    },
+    {
+      "description": "Plugins must keep the Capacitor SPM dependency at the major's .0.0 (from: \"X.0.0\") so every app on that major can resolve them. Covers the Capacitor 9+ package (ionic-team/capacitor) and the older capacitor-swift-pm.",
+      "matchManagers": [
+        "swift"
+      ],
+      "matchDepNames": [
+        "ionic-team/capacitor",
+        "ionic-team/capacitor-swift-pm",
+        "capacitor",
+        "capacitor-swift-pm"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Same rule, matched on the package URL in case the dep name differs.",
+      "matchManagers": [
+        "swift"
+      ],
+      "matchPackageNames": [
+        "/^(https://github\\.com/)?ionic-team/capacitor(-swift-pm)?(\\.git)?$/"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Plugin peer dependency on @capacitor/core stays at the major's .0.0 floor.",
+      "matchFileNames": [
+        "packages/**"
+      ],
+      "matchDepTypes": [
+        "peerDependencies"
+      ],
+      "matchPackageNames": [
+        "@capacitor/core"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "enabled": false
     }
   ]
 }

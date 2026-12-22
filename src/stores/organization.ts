@@ -10,6 +10,7 @@ import { invalidatePermissionCache } from '~/services/permissions'
 import { clearSimulatorSessions } from '~/services/simulatorSessions'
 import { createSignedImageUrl, getImmediateImageUrl, resolveImagePath } from '~/services/storage'
 import { clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '~/services/websiteAuthCookie'
+import { dashboardPlanFit, planFitBillingKey } from '~/utils/organizationBilling'
 import { createResettableDeferred } from '../utils/promise'
 import { useDashboardAppsStore } from './dashboardApps'
 import { useDisplayStore } from './display'
@@ -403,7 +404,9 @@ export const useOrganizationStore = defineStore('organization', () => {
 
   // Requests: when the selected organization, Stripe flag, or authenticated identity
   // changes (not when a settings save or a signed logo replaces the object).
-  watch([() => currentOrganization.value?.gid, stripeEnabled, () => main.auth?.id], async ([currentOrganizationId, , currentAuthId], [previousOrganizationId, , previousAuthId]) => {
+  // The plan suggestion also follows the billing inputs that size it (a trial
+  // that starts paying, a new cycle), so those reload the dashboard too.
+  watch([() => currentOrganization.value?.gid, stripeEnabled, () => main.auth?.id, () => planFitBillingKey(currentOrganization.value)], async ([currentOrganizationId, , currentAuthId], [previousOrganizationId, , previousAuthId]) => {
     if (!currentOrganizationId) {
       if (previousOrganizationId) {
         useDashboardAppsStore().reset()
@@ -431,7 +434,7 @@ export const useOrganizationStore = defineStore('organization', () => {
     const last30DaysEnd = addUtcDays(todayUtc, 1)
     const last30DaysStart = addUtcDays(todayUtc, -29)
     try {
-      await main.updateDashboard(currentOrganizationId, last30DaysStart.toISOString(), last30DaysEnd.toISOString())
+      await main.updateDashboard(currentOrganizationId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), dashboardPlanFit(currentOrganization.value))
     }
     catch (error) {
       // Silently catch dashboard errors - they're logged elsewhere and shouldn't block UI

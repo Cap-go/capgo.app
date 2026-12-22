@@ -9,6 +9,7 @@ import {
   buildAnalyticsEngineSqlContainsLower,
   buildAnalyticsEngineSqlEquals,
   buildAnalyticsEngineSqlGt,
+  AnalyticsEngineSearchBudgetExceededError,
   buildAnalyticsEngineSqlIn,
   buildStatsPaginationOrderBy,
   collectExactAnalyticsEngineSearchPage,
@@ -18,6 +19,7 @@ import {
   needsAnalyticsEngineSearchPostFilter,
   normalizeAnalyticsEngineCursorTime,
 } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
+import { buildAnalyticsEngineAppIdLookup, restoreAnalyticsEngineAppId, toAnalyticsEngineIndex, writeAnalyticsDataPoint, writeAnalyticsDataPointRetryOnce } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import {
@@ -40,7 +42,7 @@ import { emptyStatsInsights, normalizeStatsInsightsResult } from './statsInsight
 import { DEFAULT_LIMIT } from './types.ts'
 import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, subtractLegacyDownloadFails, summarizeLegacyCheckFailures, sumLegacyDownloadFails } from './legacyDownloadFail.ts'
 import { getEnv } from './utils.ts'
-import { buildVersionCompareSql } from './versionCompare.ts'
+import { compareVersionPrefix } from './versionCompare.ts'
 
 /** Escape a value for safe interpolation into an Analytics Engine SQL string. */
 export function escapeSqlString(value: string): string {
@@ -188,12 +190,14 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
 
       const platformValue = getUsagePlatformValue(normalizedPlatform)
 
-      // Write to Analytics Engine
-      c.env.DEVICE_USAGE.writeDataPoint({
+      const wroteUsage = writeAnalyticsDataPointRetryOnce(c.env.DEVICE_USAGE, {
         blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
         doubles: [platformValue],
         indexes: [app_id],
-      })
+      }, { requestId: c.get?.('requestId'), source: 'DEVICE_USAGE' })
+      if (!wroteUsage)
+        return
+
       rememberWritten()
 
       // Cache the write for this native version during the current day (put timed out).
@@ -203,11 +207,11 @@ export async function trackDeviceUsageCF(c: Context, device_id: string, app_id: 
   catch {
     const platformValue = getUsagePlatformValue(normalizedPlatform)
     // On error, still try to write to Analytics Engine without caching
-    c.env.DEVICE_USAGE.writeDataPoint({
+    writeAnalyticsDataPoint(c.env.DEVICE_USAGE, {
       blobs: [device_id, org_id, normalizedVersionBuild, normalizedPlatform],
       doubles: [platformValue],
       indexes: [app_id],
-    })
+    }, { requestId: c.get?.('requestId'), source: 'DEVICE_USAGE_fallback' })
   }
 }
 
@@ -215,11 +219,11 @@ export function trackBandwidthUsageCF(c: Context, device_id: string, app_id: str
   if (!c.env.BANDWIDTH_USAGE)
     return Promise.resolve()
 
-  c.env.BANDWIDTH_USAGE.writeDataPoint({
+  writeAnalyticsDataPoint(c.env.BANDWIDTH_USAGE, {
     blobs: [device_id],
     doubles: [file_size],
     indexes: [app_id],
-  })
+  }, { requestId: c.get?.('requestId'), source: 'BANDWIDTH_USAGE' })
 
   return Promise.resolve()
 }
@@ -359,11 +363,11 @@ export async function trackLogsCF(
     doubles = [durationMs ?? 0, sampleRate]
   else if (durationMs !== null)
     doubles = [durationMs]
-  c.env.APP_LOG.writeDataPoint({
+  writeAnalyticsDataPoint(c.env.APP_LOG, {
     blobs: [device_id, action, version_name, serializeStatsMetadata(metadata), ...appLogDimensionBlobs(dimensions)],
     ...(doubles ? { doubles } : {}),
     indexes: [app_id],
-  })
+  }, { requestId: c.get?.('requestId'), source: 'APP_LOG' })
 }
 
 // app_log_external feeds the global on-prem /updates ('get') and /stats ('stats')
@@ -379,11 +383,11 @@ export function trackLogsCFExternal(c: Context, app_id: string, device_id: strin
     return Promise.resolve()
 
   const durationMs = parseStatsDurationMs(metadata)
-  c.env.APP_LOG_EXTERNAL.writeDataPoint({
+  writeAnalyticsDataPoint(c.env.APP_LOG_EXTERNAL, {
     blobs: [device_id, action, version_name, serializeStatsMetadata(metadata), ...appLogDimensionBlobs(dimensions)],
     doubles: [durationMs ?? 0, APP_LOG_EXTERNAL_SAMPLE_RATE],
     indexes: [app_id],
-  })
+  }, { requestId: c.get?.('requestId'), source: 'APP_LOG_EXTERNAL' })
 
   return Promise.resolve()
 }
@@ -442,7 +446,7 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
       // Platform: 0 = android, 1 = ios, 2 = electron
       const platformLower = comparableDevice.platform?.toLowerCase()
       const platformValue = platformLower === 'ios' ? 1 : platformLower === 'electron' ? 2 : platformLower === 'android' ? 0 : -1
-      c.env.DEVICE_INFO.writeDataPoint({
+      const wroteDevice = writeAnalyticsDataPoint(c.env.DEVICE_INFO, {
         blobs: [
           device.device_id,
           comparableDevice.version_name ?? '',
@@ -461,7 +465,9 @@ export async function trackDevicesCF(c: Context, device: DeviceWithoutCreatedAt)
           comparableDevice.is_emulator == null ? -1 : comparableDevice.is_emulator ? 1 : 0,
         ],
         indexes: [device.app_id],
-      })
+      }, { requestId: c.get?.('requestId'), source: 'DEVICE_INFO' })
+      if (!wroteDevice)
+        return 'error'
 
       const writtenAtMs = Date.now()
       const cachePayload: DeviceInfoWriteCachePayload = {
@@ -769,7 +775,7 @@ export function buildDeviceUsageCFQuery(app_id: string, period_start: string, pe
       blob2 AS org_id
     FROM device_usage
     WHERE
-      app_id = '${escapeSqlString(app_id)}'
+      app_id = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
       AND timestamp >= toDateTime('${formatDateCF(period_start)}')
       AND timestamp < toDateTime('${formatDateCF(period_end)}')
     GROUP BY device_id, app_id, org_id
@@ -789,8 +795,9 @@ export async function readDeviceUsageCF(c: Context, app_id: string, period_start
   cloudlog({ requestId: c.get('requestId'), message: 'readDeviceUsageCF query', query })
   try {
     const res = await runQueryToCFA<Omit<DeviceUsageCF, 'mau'> & { mau: number | string }>(c, query)
+    // Rows carry the Analytics Engine index of app_id; report the real app id.
     const groupedByDay = res.reduce((acc, curr) => {
-      const { date, app_id, org_id } = curr
+      const { date, org_id } = curr
       if (!acc[date]) {
         acc[date] = {
           date,
@@ -849,7 +856,7 @@ FROM bandwidth_usage
 WHERE
   ${BANDWIDTH_EVENT_TIME_SQL} >= toDateTime('${formatDateCF(period_start)}')
   AND ${BANDWIDTH_EVENT_TIME_SQL} < toDateTime('${formatDateCF(period_end)}')
-  AND app_id = '${escapeSqlString(app_id)}'
+  AND app_id = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
 GROUP BY date, app_id
 ORDER BY date, app_id`
 }
@@ -861,7 +868,7 @@ export async function readBandwidthUsageCF(c: Context, app_id: string, period_st
 
   cloudlog({ requestId: c.get('requestId'), message: 'readBandwidthUsageCF query', query })
   try {
-    return await runQueryToCFA<BandwidthUsageCF>(c, query)
+    return restoreAnalyticsEngineAppId(await runQueryToCFA<BandwidthUsageCF>(c, query), app_id)
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading bandwidth usage', error: serializeError(e), query })
@@ -987,7 +994,7 @@ export async function readLegacyDownloadFailsCF(c: Context, query: LegacyDownloa
   ${APP_LOG_EVENT_COUNT_SQL} AS count
 FROM app_log
 WHERE
-  index1 = '${escapeSqlString(query.appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(query.appId))}'
   AND blob2 = 'download_fail'
   AND blob7 != ''
   AND blob10 = ''
@@ -1038,7 +1045,7 @@ export function buildLegacyCheckFailuresQueryCF(query: LegacyCheckFailuresQuery)
   ${APP_LOG_EVENT_COUNT_SQL} AS count
 FROM app_log
 WHERE
-  index1 = '${escapeSqlString(query.appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(query.appId))}'
   AND blob2 = 'download_fail'
   AND ${legacyDownloadFailPluginSqlCF('blob7')}
   AND timestamp >= toDateTime('${formatDateCF(query.start)}')
@@ -1081,7 +1088,7 @@ export async function readStatsVersionCF(c: Context, app_id: string, period_star
   sum(if(blob3 = 'uninstall', _sample_interval, 0)) AS uninstall
 FROM version_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
   ${channelFilter}
@@ -1117,7 +1124,7 @@ export async function readNativeVersionUsageCF(c: Context, app_id: string, perio
   COUNT(DISTINCT blob1) AS devices
 FROM device_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
 GROUP BY date, platform, version_build
@@ -1147,7 +1154,7 @@ export async function readNativeActiveDevicesSummaryCF(
   COUNT(DISTINCT blob1) AS devices
 FROM device_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
 GROUP BY platform
@@ -1157,7 +1164,7 @@ ORDER BY platform`
   COUNT(DISTINCT blob1) AS devices
 FROM device_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')`
 
@@ -1195,7 +1202,7 @@ export async function readNativeDailyPlatformActiveCF(
   if (!c.env.DEVICE_USAGE)
     return []
 
-  const whereClause = `index1 = '${escapeSqlString(app_id)}'
+  const whereClause = `index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')`
 
@@ -1299,7 +1306,7 @@ FROM (
     argMax(double1, timestamp) AS platform,
     blob1 AS device_id
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   GROUP BY blob1
 )
 WHERE version_name != '' ${channelFilter}
@@ -1333,7 +1340,7 @@ FROM (
     blob1,
     argMax(blob9, timestamp) AS install_source
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}' AND blob9 != ''
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}' AND blob9 != ''
   GROUP BY blob1
 )
 WHERE ${buildAnalyticsEngineSqlIn('install_source', installSources)}`
@@ -1361,7 +1368,7 @@ FROM (
     blob1 AS device_id,
     argMax(blob9, timestamp) AS install_source
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   GROUP BY blob1
 )
 WHERE install_source != ''
@@ -1401,6 +1408,49 @@ function buildVersionNameSqlCondition(versionName: string | string[] | undefined
   return buildAnalyticsEngineSqlIn('version_name', names)
 }
 
+type DeviceCountCandidate = Pick<DeviceInfoCF, 'device_id' | 'version_name' | 'custom_id' | 'os_version'>
+
+// Analytics Engine rejects splitByChar and array indexing. Compare the latest
+// aggregated versions before applying offsets, while paging over raw candidates.
+function deviceVersionMatcher(bundle: ReadDevicesParams['version_name_compare'], os: ReadDevicesParams['os_version_compare']) {
+  if (!bundle && !os)
+    return undefined
+  // Skip whole rejected version groups on subsequent pages. Only exclude a
+  // value that independently failed its own comparison, never its paired value.
+  const maxRejected = 128
+  let saturated = false
+  const rejectedBundles = new Set<string>()
+  const rejectedOs = new Set<string>()
+  function matches(value: string, filter: typeof bundle, rejected: Set<string>) {
+    if (!filter || compareVersionPrefix(value, filter))
+      return true
+    // Bound the extra SQL even for high-cardinality or malformed versions.
+    if (value == null || value.length > 64) {
+      saturated = true
+      return false
+    }
+    if (!rejected.has(value) && rejected.size === maxRejected) {
+      saturated = true
+      rejected.delete(rejected.values().next().value!)
+    }
+    rejected.add(value)
+    return false
+  }
+  return {
+    matchesRow: (row: Pick<DeviceInfoCF, 'version_name' | 'os_version'>) =>
+      matches(row.version_name, bundle, rejectedBundles) && matches(row.os_version, os, rejectedOs),
+    get saturated() { return saturated },
+    exclusions() {
+      const conditions: string[] = []
+      if (rejectedBundles.size)
+        conditions.push(`NOT (${buildAnalyticsEngineSqlIn('version_name', [...rejectedBundles])})`)
+      if (rejectedOs.size)
+        conditions.push(`NOT (${buildAnalyticsEngineSqlIn('os_version', [...rejectedOs])})`)
+      return conditions
+    },
+  }
+}
+
 export async function countDevicesCF(
   c: Context,
   app_id: string,
@@ -1420,10 +1470,9 @@ export async function countDevicesCF(
   const platform = options?.platform
   const defaultChannel = options?.defaultChannel
   const updatedAt = options?.updatedAt
-  const osVersionCondition = buildVersionCompareSql('os_version', options?.osVersionCompare, 'cf')
-  const versionNameCompareCondition = buildVersionCompareSql('version_name', options?.versionNameCompare, 'cf')
-  const versionNameCondition = versionNameCompareCondition ? '' : buildVersionNameSqlCondition(versionName)
-  const conditions = [`index1 = '${escapeSqlString(app_id)}'`]
+  const versionMatcher = deviceVersionMatcher(options?.versionNameCompare, options?.osVersionCompare)
+  const versionNameCondition = options?.versionNameCompare ? '' : buildVersionNameSqlCondition(versionName)
+  const conditions = [`index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'`]
 
   if (deviceIds.length)
     conditions.push(buildAnalyticsEngineSqlIn('blob1', deviceIds))
@@ -1436,16 +1485,12 @@ export async function countDevicesCF(
   // Match latest aggregated fields for current-state filtering (same as Supabase devices table).
   // customIdMode must use aggregated custom_id so historical non-empty blob5 rows
   // do not keep devices that later cleared their custom id.
-  if (versionNameCondition || versionNameCompareCondition || osVersionCondition || platform || defaultChannel || search || customIdMode) {
+  if (versionNameCondition || versionMatcher || platform || defaultChannel || search || customIdMode) {
     const outerConditions: string[] = []
     if (customIdMode)
       outerConditions.push(`custom_id != ''`)
     if (versionNameCondition)
       outerConditions.push(versionNameCondition)
-    if (versionNameCompareCondition)
-      outerConditions.push(versionNameCompareCondition)
-    if (osVersionCondition)
-      outerConditions.push(osVersionCondition)
     if (platform)
       outerConditions.push(`platform = ${platformOsToCFDouble(platform)}`)
     if (defaultChannel)
@@ -1460,14 +1505,23 @@ export async function countDevicesCF(
       }
     }
 
-    const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(search)
+    const needsPostFilter = !!versionMatcher || needsAnalyticsEngineSearchPostFilter(search)
     const candidatePageSize = MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE
-    const buildCountQuery = (cursorDeviceId?: string) => {
+    const buildCountQuery = (cursorDeviceId?: string, groupVersions = false) => {
       const pageConditions = cursorDeviceId
-        ? [...outerConditions, buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)]
+        ? [...outerConditions, ...(versionMatcher?.exclusions() ?? []), buildAnalyticsEngineSqlGt('device_id', cursorDeviceId)]
         : outerConditions
-      const selectClause = needsExactSearchFilter ? 'SELECT device_id, version_name, custom_id' : 'SELECT COUNT() AS total'
-      const tailClause = needsExactSearchFilter ? `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}` : ''
+      const whereClause = pageConditions.length ? `WHERE ${pageConditions.join(' AND ')}` : ''
+      let selectClause = 'SELECT COUNT() AS total'
+      let tailClause = ''
+      if (groupVersions) {
+        selectClause = 'SELECT version_name, os_version, COUNT() AS total'
+        tailClause = `\nGROUP BY version_name, os_version\nLIMIT ${candidatePageSize}`
+      }
+      else if (needsPostFilter) {
+        selectClause = 'SELECT device_id, version_name, custom_id, os_version'
+        tailClause = `\nORDER BY device_id ASC\nLIMIT ${candidatePageSize}`
+      }
       return `${selectClause}
 FROM (
   SELECT
@@ -1481,21 +1535,30 @@ FROM (
   WHERE ${conditions.join(' AND ')}
   GROUP BY blob1
 )
-WHERE ${pageConditions.join(' AND ')}${tailClause}`
+${whereClause}${tailClause}`
     }
 
-    let lastQuery = buildCountQuery()
+    // Count version pairs in SQL so large fleets with few versions need one query.
+    // A full result may be truncated, so fall back to bounded device pagination.
+    const groupVersions = !!versionMatcher && !needsAnalyticsEngineSearchPostFilter(search)
+    let lastQuery = buildCountQuery(undefined, groupVersions)
     cloudlog({ requestId: c.get('requestId'), message: 'countDevicesCF query', query: lastQuery })
     try {
-      if (needsExactSearchFilter) {
-        return await countExactAnalyticsEngineSearchMatches<{ device_id: string, version_name: string, custom_id: string }>({
-          search: search!,
+      if (groupVersions && versionMatcher) {
+        const groups = await runQueryToCFA<Pick<DeviceInfoCF, 'version_name' | 'os_version'> & { total: number }>(c, lastQuery)
+        if (groups.length < candidatePageSize)
+          return groups.reduce((sum, row) => versionMatcher.matchesRow(row) ? sum + Number(row.total) : sum, 0)
+      }
+      if (needsPostFilter) {
+        return await countExactAnalyticsEngineSearchMatches<DeviceCountCandidate>({
+          search,
+          matchesRow: versionMatcher?.matchesRow,
           getFields: row => (deviceIds.length ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
           candidatePageSize,
           getCursor: row => row.device_id,
           fetchPage: async (cursorDeviceId) => {
             lastQuery = buildCountQuery(cursorDeviceId)
-            return await runQueryToCFA<{ device_id: string, version_name: string, custom_id: string }>(c, lastQuery)
+            return await runQueryToCFA<DeviceCountCandidate>(c, lastQuery)
           },
         })
       }
@@ -1504,7 +1567,7 @@ WHERE ${pageConditions.join(' AND ')}${tailClause}`
     }
     catch (e) {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device count from Analytics Engine', error: serializeError(e), query: lastQuery })
-      if (needsExactSearchFilter)
+      if (needsPostFilter)
         throw e
     }
     return 0
@@ -1540,6 +1603,40 @@ interface DeviceInfoCF {
   is_prod: number // 0 or 1
   is_emulator: number // 0 or 1
   updated_at: string
+}
+
+export class ReadDevicesIncompleteScanError extends Error {
+  readonly devices: DeviceRes[]
+  readonly scanCursor: string
+
+  constructor(devices: DeviceRes[], scanCursor: string) {
+    super('Device list scan budget exhausted before all candidates were scanned')
+    this.name = 'ReadDevicesIncompleteScanError'
+    this.devices = devices
+    this.scanCursor = scanCursor
+  }
+}
+
+function mapDeviceInfoCFRowsToDeviceRes(appId: string, rows: readonly DeviceInfoCF[]): DeviceRes[] {
+  return rows.map(row => ({
+    app_id: appId,
+    device_id: row.device_id,
+    version: null,
+    version_name: row.version_name || null,
+    platform: row.platform === 1 ? 'ios' : row.platform === 2 ? 'electron' : row.platform === 0 ? 'android' : null,
+    plugin_version: row.plugin_version,
+    os_version: row.os_version,
+    version_build: row.version_build,
+    is_prod: row.is_prod < 0 ? null : Boolean(row.is_prod),
+    is_emulator: row.is_emulator < 0 ? null : Boolean(row.is_emulator),
+    country_code: row.country_code || null,
+    install_source: row.install_source || null,
+    custom_id: row.custom_id,
+    updated_at: formatDateCF(row.updated_at),
+    default_channel: row.default_channel || null,
+    created_at: null,
+    key_id: row.key_id || null,
+  })) as DeviceRes[]
 }
 
 interface DevicesOrderCF {
@@ -1632,17 +1729,18 @@ function buildReadDevicesCFOuterConditions(params: ReadDevicesParams, devicesOrd
     // Match the latest aggregated platform/version/search, not historical event rows.
     buildReadDevicesCFPlatformCondition(params.platform),
     buildReadDevicesCFDefaultChannelCondition(params.default_channel),
-    params.version_name_compare
-      ? buildVersionCompareSql('version_name', params.version_name_compare, 'cf')
-      : buildReadDevicesCFVersionNameCondition(params.version_name),
-    buildVersionCompareSql('os_version', params.os_version_compare, 'cf'),
+    params.version_name_compare ? undefined : buildReadDevicesCFVersionNameCondition(params.version_name),
     buildReadDevicesCFSearchCondition(params.search, params.deviceIds),
   ].filter((condition): condition is string => Boolean(condition))
 }
 
 export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode: boolean) {
+  return buildDevicePageQuery(params, customIdMode, [])
+}
+
+function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, versionConditions: string[], groupVersions = false) {
   const limit = normalizeAnalyticsLimit(params.limit)
-  const conditions: string[] = [`index1 = '${escapeSqlString(params.app_id)}'`]
+  const conditions: string[] = [`index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'`]
 
   if (params.deviceIds?.length)
     conditions.push(buildAnalyticsEngineSqlIn('blob1', params.deviceIds))
@@ -1659,6 +1757,7 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
 
   const devicesOrder = getReadDevicesCFOrder(params)
   const outerConditions = buildReadDevicesCFOuterConditions(params, devicesOrder, customIdMode)
+  outerConditions.push(...versionConditions)
   const includeCountryCode = !!params.deviceIds?.length
   const outerFilter = outerConditions.length ? `WHERE ${outerConditions.join(' AND ')}` : ''
   let orderBy = 'device_id ASC'
@@ -1667,8 +1766,8 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
     orderBy = `updated_at ${updatedAtDirection}, device_id ASC`
   }
 
-  return [
-    'SELECT *',
+  const query = [
+    groupVersions ? 'SELECT version_name, os_version' : 'SELECT *',
     'FROM (',
     '  SELECT',
     '    argMax(blob1, timestamp) AS device_id,',
@@ -1690,10 +1789,34 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
     '  GROUP BY blob1',
     ')',
     outerFilter,
+  ]
+  if (groupVersions)
+    return [...query, 'GROUP BY version_name, os_version', `LIMIT ${MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE}`].filter(Boolean).join('\n')
+
+  return [
+    ...query,
     `ORDER BY ${orderBy}`,
     `LIMIT ${limit + 1}`,
     devicesOffsetClause(params.offset),
   ].filter(Boolean).join('\n')
+}
+
+// Once simple exclusions fill up, resolve the remaining matching groups once.
+// Never whitelist a truncated result or produce an unbounded IN expression.
+function matchingVersionConditions(groups: Pick<DeviceInfoCF, 'version_name' | 'os_version'>[], params: ReadDevicesParams) {
+  if (groups.length >= MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE)
+    return undefined
+  const conditions: string[] = []
+  for (const field of ['version_name', 'os_version'] as const) {
+    const filter = field === 'version_name' ? params.version_name_compare : params.os_version_compare
+    if (!filter)
+      continue
+    const values = [...new Set(groups.map(row => row[field]))].filter(value => compareVersionPrefix(value, filter))
+    const condition = buildAnalyticsEngineSqlIn(field, values)
+    if (condition.length <= 8192)
+      conditions.push(condition)
+  }
+  return conditions.length ? conditions : undefined
 }
 
 /**
@@ -1734,30 +1857,41 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
     }
   }
 
-  const needsExactSearchFilter = needsAnalyticsEngineSearchPostFilter(readParams.search)
+  const versionMatcher = deviceVersionMatcher(readParams.version_name_compare, readParams.os_version_compare)
+  const needsPostFilter = !!versionMatcher || needsAnalyticsEngineSearchPostFilter(readParams.search)
   const requestedLimit = normalizeAnalyticsLimit(readParams.limit)
   const candidatePageSize = Math.min(MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, Math.max((requestedLimit + 1) * 4, 500))
-  const buildPageQuery = (cursor?: string) => buildReadDevicesCFQuery(
-    needsExactSearchFilter
+  let checkedGroups = false
+  let matchingGroups: string[] | undefined
+  const buildPageQuery = (cursor?: string) => buildDevicePageQuery(
+    needsPostFilter
       ? { ...readParams, cursor, limit: candidatePageSize - 1, offset: undefined }
       : readParams,
     customIdMode,
+    matchingGroups ?? versionMatcher?.exclusions() ?? [],
   )
   let lastQuery = buildPageQuery(readParams.cursor)
 
   cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF query', query: lastQuery })
   try {
     const hasDeviceIds = Boolean(readParams.deviceIds?.length)
-    const res = needsExactSearchFilter
+    const res = needsPostFilter
       ? await collectExactAnalyticsEngineSearchPage<DeviceInfoCF>({
-          search: readParams.search!,
+          search: readParams.search,
+          matchesRow: versionMatcher?.matchesRow,
           getFields: row => (hasDeviceIds ? [row.custom_id, row.version_name] : [row.device_id, row.custom_id, row.version_name]),
           initialCursor: readParams.cursor,
           offset: readParams.offset,
           limit: requestedLimit + 1,
           candidatePageSize,
-          getCursor: row => `${formatDateCF(row.updated_at)}|${row.device_id}`,
+          getCursor: row => row.device_id ? `${formatDateCF(row.updated_at)}|${row.device_id}` : undefined,
           fetchPage: async (cursor) => {
+            if (versionMatcher?.saturated && !checkedGroups) {
+              checkedGroups = true
+              lastQuery = buildDevicePageQuery({ ...readParams, cursor }, customIdMode, [], true)
+              const groups = await runQueryToCFA<Pick<DeviceInfoCF, 'version_name' | 'os_version'>>(c, lastQuery)
+              matchingGroups = matchingVersionConditions(groups, readParams)
+            }
             lastQuery = buildPageQuery(cursor)
             return await runQueryToCFA<DeviceInfoCF>(c, lastQuery, undefined, { retryInitialDevicePageFailure: true })
           },
@@ -1765,30 +1899,16 @@ export async function readDevicesCF(c: Context, params: ReadDevicesParams, custo
       : await runQueryToCFA<DeviceInfoCF>(c, lastQuery, undefined, { retryInitialDevicePageFailure: true })
     cloudlog({ requestId: c.get('requestId'), message: 'readDevicesCF res', resLength: res.length })
 
-    // Convert Analytics Engine results to Database device format
-    const results = res.map(row => ({
-      app_id: params.app_id,
-      device_id: row.device_id,
-      version: null, // version ID not stored in Analytics Engine
-      version_name: row.version_name || null,
-      platform: row.platform === 1 ? 'ios' : row.platform === 2 ? 'electron' : row.platform === 0 ? 'android' : null,
-      plugin_version: row.plugin_version,
-      os_version: row.os_version,
-      version_build: row.version_build,
-      is_prod: row.is_prod < 0 ? null : Boolean(row.is_prod),
-      is_emulator: row.is_emulator < 0 ? null : Boolean(row.is_emulator),
-      country_code: row.country_code || null,
-      install_source: row.install_source || null,
-      custom_id: row.custom_id,
-      updated_at: formatDateCF(row.updated_at),
-      default_channel: row.default_channel || null,
-      created_at: null, // Not stored in Analytics Engine
-      key_id: row.key_id || null,
-    })) as DeviceRes[]
-
-    return results
+    return mapDeviceInfoCFRowsToDeviceRes(params.app_id, res)
   }
   catch (e) {
+    if (e instanceof AnalyticsEngineSearchBudgetExceededError && versionMatcher) {
+      const partialRows = e.partialResults as DeviceInfoCF[]
+      throw new ReadDevicesIncompleteScanError(
+        mapDeviceInfoCFRowsToDeviceRes(params.app_id, partialRows),
+        e.nextCursor,
+      )
+    }
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading device list from Analytics Engine', error: serializeError(e), query: lastQuery })
     throw e
   }
@@ -1858,7 +1978,7 @@ FROM (
     argMax(double1, timestamp) AS platform,
     argMax(blob7, timestamp) AS channel_name
   FROM device_info
-  WHERE index1 = '${escapeSqlString(appId)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
     AND blob1 IN (${devicesList})
   GROUP BY blob1
 )`
@@ -1952,7 +2072,7 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
   timestamp as created_at
 FROM app_log
 WHERE
-  app_id = '${escapeSqlString(params.app_id)}' ${deviceFilter} ${actionsFilter} ${versionFilter} ${searchFilter} ${startFilter} ${endFilter}
+  app_id = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}' ${deviceFilter} ${actionsFilter} ${versionFilter} ${searchFilter} ${startFilter} ${endFilter}
 GROUP BY app_id, created_at, action, device_id, version_name, metadata
 ${effectiveOrderFilter}
 LIMIT ${queryLimit}${offsetClause}`
@@ -1976,7 +2096,7 @@ LIMIT ${queryLimit}${offsetClause}`
           },
         })
       : await runQueryToCFA<StatRowCF>(c, lastQuery)
-    return rows.map(row => ({
+    return restoreAnalyticsEngineAppId(rows, params.app_id).map(row => ({
       ...row,
       metadata: parseStatsMetadata(row.metadata),
     }))
@@ -2032,8 +2152,8 @@ export function buildUpdateDeliveryTimingEventsCFQuery(params: ReadUpdateDeliver
   const appFilter = params.app_ids?.length
     ? (
         params.app_ids.length === 1
-          ? `AND index1 = '${escapeSqlString(params.app_ids[0])}'`
-          : `AND index1 IN (${params.app_ids.map(id => `'${escapeSqlString(id)}'`).join(', ')})`
+          ? `AND index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_ids[0]))}'`
+          : `AND index1 IN (${params.app_ids.map(id => `'${escapeSqlString(toAnalyticsEngineIndex(id))}'`).join(', ')})`
       )
     : ''
   const versionFilter = params.version_names?.length
@@ -2049,13 +2169,13 @@ export function buildUpdateDeliveryTimingEventsCFQuery(params: ReadUpdateDeliver
   OR (
     timestamp = toDateTime('${formatDateCF(params.after_cursor.created_at)}')
     AND (
-      index1 > '${escapeSqlString(params.after_cursor.app_id)}'
+      index1 > '${escapeSqlString(toAnalyticsEngineIndex(params.after_cursor.app_id))}'
       OR (
-        index1 = '${escapeSqlString(params.after_cursor.app_id)}'
+        index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.after_cursor.app_id))}'
         AND blob1 > '${escapeSqlString(params.after_cursor.device_id)}'
       )
       OR (
-        index1 = '${escapeSqlString(params.after_cursor.app_id)}'
+        index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.after_cursor.app_id))}'
         AND blob1 = '${escapeSqlString(params.after_cursor.device_id)}'
         AND blob2 > '${escapeSqlString(params.after_cursor.action)}'
       )
@@ -2112,11 +2232,15 @@ export async function readUpdateDeliveryTimingEventsCF(
       sample_weight: number | string | null
       created_at: string
     }>(c, query)
+    // index1 holds the Analytics Engine index (mapped when an app id exceeds 96
+    // bytes). Scoped reads restore the real id; platform-wide scans keep the
+    // index, which callers only use as a grouping and cursor key.
+    const realAppIds = buildAnalyticsEngineAppIdLookup(params.app_ids ?? [])
     return rows.map((row) => {
       const rawDuration = Number(row.duration_ms)
       const rawWeight = Number(row.sample_weight)
       return {
-        app_id: row.app_id,
+        app_id: realAppIds.get(row.app_id) ?? row.app_id,
         device_id: row.device_id,
         action: row.action,
         version_name: row.version_name || 'unknown',
@@ -2145,7 +2269,7 @@ function nativeObservePluginDevicesSubquery(appId: string): string {
     argMax(double2, timestamp) AS is_prod,
     argMax(double3, timestamp) AS is_emulator
   FROM device_info
-  WHERE index1 = '${escapeSqlString(appId)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
   GROUP BY blob1`
 }
 
@@ -2229,7 +2353,7 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
   const versionFilter = buildStatsInsightsVersionFilter(params.version_name)
   const periodStart = formatDateCF(params.start_date)
   const periodEnd = formatDateCF(params.end_date)
-  const baseWhere = `index1 = '${escapeSqlString(params.app_id)}'
+  const baseWhere = `index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'
     AND timestamp >= toDateTime('${periodStart}')
     AND timestamp < toDateTime('${periodEnd}')
     ${actionFilter}

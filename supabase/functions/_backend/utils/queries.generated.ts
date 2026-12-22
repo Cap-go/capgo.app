@@ -127,13 +127,13 @@ export declare namespace checkApikeyHasOrgRead {
 }
 
 export const checkCallerMissingRolePermission = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.role_permissions AS role_permission\n  INNER JOIN public.permissions AS permission\n    ON permission.id = role_permission.permission_id\n  WHERE role_permission.role_id = :roleId::uuid\n    AND (\n      permission.key LIKE 'app.%'\n      OR permission.key LIKE 'channel.%'\n      OR permission.key LIKE 'bundle.%'\n    )\n    AND NOT public.rbac_check_permission_direct(\n      permission.key,\n      :callerUserId::uuid,\n      :orgId::uuid,\n      :publicAppId::nullable(text),\n      :channelId::nullable(int8),\n      NULL\n    )\n) AS missing_permission\n",
-  params: ["roleId","callerUserId","orgId","publicAppId","channelId"],
+  sql: "WITH RECURSIVE target_roles AS (\n  SELECT roles.id AS role_id, roles.scope_type\n  FROM public.roles\n  WHERE roles.id = :roleId::uuid\n\n  UNION\n\n  SELECT role_hierarchy.child_role_id, target_roles.scope_type\n  FROM target_roles\n  INNER JOIN public.role_hierarchy\n    ON role_hierarchy.parent_role_id = target_roles.role_id\n  INNER JOIN public.roles AS child_role\n    ON child_role.id = role_hierarchy.child_role_id\n    AND child_role.scope_type = target_roles.scope_type\n)\nSELECT EXISTS (\n  SELECT 1\n  FROM target_roles\n  INNER JOIN public.role_permissions AS role_permission\n    ON role_permission.role_id = target_roles.role_id\n  INNER JOIN public.permissions AS permission\n    ON permission.id = role_permission.permission_id\n  WHERE NOT EXISTS (\n      SELECT 1\n      FROM public.role_permissions AS baseline_permission\n      INNER JOIN public.roles AS baseline_role\n        ON baseline_role.id = baseline_permission.role_id\n      WHERE baseline_role.name = public.rbac_role_org_member()\n        AND baseline_permission.permission_id = permission.id\n    )\n    AND NOT public.rbac_check_permission_direct(\n      permission.key,\n      :callerUserId::uuid,\n      :orgId::uuid,\n      :publicAppId::nullable(text),\n      :channelId::nullable(int8),\n      :callerApikey::nullable(text)\n    )\n) AS missing_permission\n",
+  params: ["roleId","callerUserId","orgId","publicAppId","channelId","callerApikey"],
   cardinality: "one",
-  text: "SELECT EXISTS (\n  SELECT 1\n  FROM public.role_permissions AS role_permission\n  INNER JOIN public.permissions AS permission\n    ON permission.id = role_permission.permission_id\n  WHERE role_permission.role_id = $1::uuid\n    AND (\n      permission.key LIKE 'app.%'\n      OR permission.key LIKE 'channel.%'\n      OR permission.key LIKE 'bundle.%'\n    )\n    AND NOT public.rbac_check_permission_direct(\n      permission.key,\n      $2::uuid,\n      $3::uuid,\n      $4::text,\n      $5::int8,\n      NULL\n    )\n) AS missing_permission",
-  order: ["roleId","callerUserId","orgId","publicAppId","channelId"],
-  marks: [[210,212],[427,429],[443,445],[459,461],[475,477]],
-  inputs: {"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"callerUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"publicAppId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true}},
+  text: "WITH RECURSIVE target_roles AS (\n  SELECT roles.id AS role_id, roles.scope_type\n  FROM public.roles\n  WHERE roles.id = $1::uuid\n\n  UNION\n\n  SELECT role_hierarchy.child_role_id, target_roles.scope_type\n  FROM target_roles\n  INNER JOIN public.role_hierarchy\n    ON role_hierarchy.parent_role_id = target_roles.role_id\n  INNER JOIN public.roles AS child_role\n    ON child_role.id = role_hierarchy.child_role_id\n    AND child_role.scope_type = target_roles.scope_type\n)\nSELECT EXISTS (\n  SELECT 1\n  FROM target_roles\n  INNER JOIN public.role_permissions AS role_permission\n    ON role_permission.role_id = target_roles.role_id\n  INNER JOIN public.permissions AS permission\n    ON permission.id = role_permission.permission_id\n  WHERE NOT EXISTS (\n      SELECT 1\n      FROM public.role_permissions AS baseline_permission\n      INNER JOIN public.roles AS baseline_role\n        ON baseline_role.id = baseline_permission.role_id\n      WHERE baseline_role.name = public.rbac_role_org_member()\n        AND baseline_permission.permission_id = permission.id\n    )\n    AND NOT public.rbac_check_permission_direct(\n      permission.key,\n      $2::uuid,\n      $3::uuid,\n      $4::text,\n      $5::int8,\n      $6::text\n    )\n) AS missing_permission",
+  order: ["roleId","callerUserId","orgId","publicAppId","channelId","callerApikey"],
+  marks: [[119,121],[1129,1131],[1145,1147],[1161,1163],[1177,1179],[1193,1195]],
+  inputs: {"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"callerUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"publicAppId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"callerApikey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true}},
   columns: [["missing_permission","bool"]],
   readers: { bool: reylo.readBool },
   row: (v) => ({ "missing_permission": v[0] }),
@@ -145,7 +145,7 @@ export const checkCallerMissingRolePermission = /*#__PURE__*/ reylo.definePostgr
   readonly "~standard": checkCallerMissingRolePermission.StandardQuery;
 };
 export declare namespace checkCallerMissingRolePermission {
-  type Params = { roleId: string; callerUserId: string; orgId: string; publicAppId?: string | null; channelId?: number | bigint | string | null };
+  type Params = { roleId: string; callerUserId: string; orgId: string; publicAppId?: string | null; channelId?: number | bigint | string | null; callerApikey?: string | null };
   type Row = { missing_permission: boolean };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "missing_permission"; decode(value: string): boolean }] } }
@@ -3216,6 +3216,32 @@ export declare namespace updateWebhookDeliveryResult {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const updatesCachePurgeEnabled = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.updates_cache_purge_enabled() AS enabled\n",
+  params: [],
+  cardinality: "one",
+  readOnly: true,
+  text: "SELECT public.updates_cache_purge_enabled() AS enabled",
+  order: [],
+  marks: [],
+  inputs: {},
+  columns: [["enabled","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "enabled": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/utils/queries/cloudflare_cache_purge/updates_cache_purge_enabled.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updatesCachePurgeEnabled.Params, updatesCachePurgeEnabled.Row, "one", "postgres", updatesCachePurgeEnabled.QueryError> & QueryColumns<updatesCachePurgeEnabled.Row> & {
+  readonly source: string;
+  readonly "~standard": updatesCachePurgeEnabled.StandardQuery;
+};
+export declare namespace updatesCachePurgeEnabled {
+  type Params = Record<string, never>;
+  type Row = { enabled: boolean | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "enabled"; decode(value: string): boolean }] } }
 }
 
 export const upsertDailyBandwidth = /*#__PURE__*/ reylo.definePostgresQuery({

@@ -1,8 +1,8 @@
-import { getAffonsoReferral } from '~/services/attributionCookies'
+import { clearAffonsoReferral, getAffonsoReferral } from '~/services/attributionCookies'
 import { invokeCapgoApi } from '~/services/capgoApi'
 
 const SENT_KEY_PREFIX = 'capgo_affonso_signup:'
-const FINAL_STATUSES = new Set(['tracked', 'account_too_old'])
+const FINAL_STATUSES = new Set(['tracked', 'account_too_old', 'invalid_click'])
 
 function sentKey(userId: string, clickId: string) {
   return `${SENT_KEY_PREFIX}${userId}:${clickId}`
@@ -46,6 +46,9 @@ export async function sendAffonsoSignup(userId: string | undefined) {
   }
   // Only final answers are cached. A missing API key or user profile is retried on a later
   // sign-in, so signups made before the key is configured are still sent.
-  if (data?.status && FINAL_STATUSES.has(data.status))
+  if (data?.status && FINAL_STATUSES.has(data.status)) {
     markSent(key)
+    if (data.status === 'invalid_click')
+      await clearAffonsoReferral()
+  }
 }

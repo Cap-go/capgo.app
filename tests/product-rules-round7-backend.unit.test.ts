@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getPgExecutor: vi.fn(),
   queryJson: vi.fn(),
   queryJsonOne: vi.fn(),
+  updateRoleBindingRole: vi.fn(async () => true),
 }))
 
 vi.mock('../supabase/functions/_backend/public/webhooks/index.ts', () => ({
@@ -34,6 +35,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+  getRequestApikeyString: () => null,
   checkPermission: mocks.checkPermission,
   checkPermissionPg: mocks.checkPermissionPg,
 }))
@@ -47,7 +49,7 @@ vi.mock('../supabase/functions/_backend/private/role_bindings.ts', () => ({
   getCallerMaxPriorityRank: vi.fn(async () => 100),
   isLastSuperAdminDemotionError: vi.fn(() => false),
   lockRbacOrgs: vi.fn(async () => undefined),
-  updateRoleBindingRole: vi.fn(async () => true),
+  updateRoleBindingRole: mocks.updateRoleBindingRole,
 }))
 
 const { deleteWebhook } = await import('../supabase/functions/_backend/public/webhooks/delete.ts')
@@ -60,6 +62,8 @@ const USER_UUID = '00000000-0000-4000-8000-000000000202'
 const TARGET_UUID = '00000000-0000-4000-8000-000000000303'
 const WH_UUID = '00000000-0000-4000-8000-000000000404'
 const WH_MISSING_UUID = '00000000-0000-4000-8000-000000000405'
+const ROLE_UUID = '00000000-0000-4000-8000-000000000506'
+const BINDING_UUID = '00000000-0000-4000-8000-000000000607'
 
 function makeContext(authOverrides: Record<string, unknown> = {}) {
   return {
@@ -222,6 +226,26 @@ describe('product rules round 7 backend guards', () => {
         email: 'member@example.com',
         role: 'admin',
       })).rejects.toMatchObject({ status: 404, cause: { error: 'organization_not_found' } })
+    })
+
+    it.each([
+      ['Pending invitation'],
+      ['Invited via invite_user_to_org_rbac'],
+    ])('rejects a %s binding with 400 before any write', async (reason) => {
+      mocks.getPgExecutor.mockReturnValue(mockPgExecutor(
+        vi.fn()
+          .mockResolvedValueOnce({ rows: [{ id: TARGET_UUID }] })
+          .mockResolvedValueOnce({ rows: [{ id: ORG_UUID, created_by: USER_UUID }] })
+          .mockResolvedValueOnce({ rows: [{ id: ROLE_UUID, name: 'org_admin', scope_type: 'org', priority_rank: 50, is_assignable: true }] })
+          .mockResolvedValueOnce({ rows: [{ id: BINDING_UUID, principal_id: TARGET_UUID, org_id: ORG_UUID, reason }] }),
+      ))
+
+      await expect(updateMemberRole(makeContext() as any, {
+        orgId: ORG_UUID,
+        email: 'member@example.com',
+        role: 'admin',
+      })).rejects.toMatchObject({ status: 400, cause: { error: 'pending_invitation' } })
+      expect(mocks.updateRoleBindingRole).not.toHaveBeenCalled()
     })
   })
 })

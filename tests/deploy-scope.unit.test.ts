@@ -61,6 +61,7 @@ describe('deploy scope matching', () => {
     ['the transaction mode helper shared by utils/pg.ts deploys the API, MCP and plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts'], { api: true, plugins: true }],
     ['the Postgres error helper shared by utils/pg.ts deploys the API, MCP and plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/postgres_error.ts'], { api: true, plugins: true }],
     ['the alert webhook helper behind the shared error handler deploys the API, MCP and plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/alert_webhook.ts'], { api: true, plugins: true }],
+    ['the analytics index helper deploys API, files and plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'], { api: true, files: true, plugins: true }],
     ['shared Hono utilities deploy to API/files workers but not isolated plugins or Supabase', ['supabase/functions/_backend/utils/hono.ts'], { api: true, files: true }],
     ['the plugin Hono helper also reaches the API through the file read cache', ['supabase/functions/_backend/plugin_runtime/utils/hono.ts'], { api: true, plugins: true }],
     ['plugin update responses deploy only to plugin workers', ['supabase/functions/_backend/plugin_runtime/utils/update_response.ts'], { plugins: true }],

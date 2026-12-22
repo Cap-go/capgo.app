@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { app as devicesApp } from '../supabase/functions/_backend/private/devices.ts'
 import { app as statsApp } from '../supabase/functions/_backend/private/stats.ts'
+import { MAX_ANALYTICS_ENGINE_INDEX_BYTES } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { MAX_DEVICE_ID_FILTER } from '../supabase/functions/_backend/utils/privateAnalyticsValidation.ts'
 
 const checkPermissionMock = vi.fn()
@@ -98,7 +99,49 @@ beforeEach(() => {
   })
 })
 
+function reverseDomainAppIdOfByteLength(byteLength: number): string {
+  const suffix = '.app'
+  const prefix = 'com.'
+  const middleLen = byteLength - prefix.length - suffix.length
+  expect(middleLen).toBeGreaterThan(0)
+  const appId = `${prefix}${'a'.repeat(middleLen)}${suffix}`
+  expect(new TextEncoder().encode(appId).length).toBe(byteLength)
+  return appId
+}
+
 describe('private analytics route validation', () => {
+  it('accepts a 96-byte app id on /private/stats when the analytics index is the app id', async () => {
+    const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES)
+    const response = await statsApp.request(postJson('http://local/', { appId }))
+
+    expect(response.status).toBe(200)
+    expect(readStatsMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_id: appId }))
+  })
+
+  it('accepts 94-byte app ids on /private/stats (plugin path parity)', async () => {
+    const appId = reverseDomainAppIdOfByteLength(94)
+    const response = await statsApp.request(postJson('http://local/', { appId }))
+
+    expect(response.status).toBe(200)
+    expect(readStatsMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_id: appId }))
+  })
+
+  it('accepts a 97-byte app id on /private/stats (format only, no AE index gate)', async () => {
+    const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES + 1)
+    const response = await statsApp.request(postJson('http://local/', { appId }))
+
+    expect(response.status).toBe(200)
+    expect(readStatsMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ app_id: appId }))
+  })
+
+  it('accepts a 97-byte app id on /private/devices (format only, no AE index gate)', async () => {
+    const appId = reverseDomainAppIdOfByteLength(MAX_ANALYTICS_ENGINE_INDEX_BYTES + 1)
+    const response = await devicesApp.request(postJson('http://local/', { appId }))
+
+    expect(response.status).toBe(200)
+    expect(readDevicesMock).toHaveBeenCalled()
+  })
+
   it.each([
     ['malformed deviceIds', { devicesId: ['1) OR 1=1 --'] }],
     ['malformed actions', { actions: ['get', '\' OR 1=1 --'] }],
@@ -286,6 +329,118 @@ describe('private analytics route validation', () => {
     }), false)
   })
 
+  it.each([0, 1])('finishes a sparse scan with %i initial matches inside the same console page', async (initial) => {
+    const first = initial ? [{ device_id: 'first' }] : []
+    const last = { device_id: 'last' }
+    readDevicesMock
+      .mockResolvedValueOnce({ data: first, nextCursor: 'scan-boundary', hasMore: true })
+      .mockResolvedValueOnce({ data: [last], hasMore: false })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      osVersion: '14',
+      osVersionOp: 'gte',
+      limit: 10,
+    }))
+
+    expect(await response.json()).toEqual({ data: [...first, last], hasMore: false })
+    expect(readDevicesMock).toHaveBeenCalledTimes(2)
+    expect(readDevicesMock).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      cursor: 'scan-boundary',
+      limit: 10 - initial,
+      offset: undefined,
+      os_version_compare: { op: 'gte', value: '14' },
+    }), false)
+  })
+
+  it('merges a partial sparse scan chunk with the rest of the same console page', async () => {
+    readDevicesMock
+      .mockResolvedValueOnce({ data: [{ device_id: 'a' }, { device_id: 'b' }], nextCursor: 'scan-mid', hasMore: true })
+      .mockResolvedValueOnce({ data: [{ device_id: 'sole' }], hasMore: false })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      versionName: '1.0.0',
+      versionNameOp: 'lte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      data: [{ device_id: 'a' }, { device_id: 'b' }, { device_id: 'sole' }],
+      hasMore: false,
+    })
+    expect(readDevicesMock).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
+      cursor: 'scan-mid',
+      limit: 8,
+    }), false)
+  })
+
+  it('chains sparse scan continuations until the console page is filled or the scan ends', async () => {
+    const sole = { device_id: 'sole' }
+    readDevicesMock
+      .mockResolvedValueOnce({ data: [], nextCursor: 'scan-1', hasMore: true })
+      .mockResolvedValueOnce({ data: [], nextCursor: 'scan-2', hasMore: true })
+      .mockResolvedValueOnce({ data: [sole], hasMore: false })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      versionName: '1.0.0',
+      versionNameOp: 'lte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ data: [sole], hasMore: false })
+    expect(readDevicesMock).toHaveBeenCalledTimes(3)
+    expect(readDevicesMock).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
+      cursor: 'scan-1',
+      limit: 10,
+      offset: undefined,
+    }), false)
+    expect(readDevicesMock).toHaveBeenNthCalledWith(3, expect.anything(), expect.objectContaining({
+      cursor: 'scan-2',
+      limit: 10,
+      offset: undefined,
+    }), false)
+  })
+
+  it('rejects an empty incomplete console page when the continuation cap is reached', async () => {
+    const maxContinuations = 2
+    readDevicesMock.mockResolvedValueOnce({ data: [], nextCursor: 'scan-0', hasMore: true })
+    for (let i = 1; i <= maxContinuations; i++)
+      readDevicesMock.mockResolvedValueOnce({ data: [], nextCursor: `scan-${i}`, hasMore: true })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      versionName: '1.0.0',
+      versionNameOp: 'lte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(503)
+    expect(readDevicesMock).toHaveBeenCalledTimes(maxContinuations + 1)
+  })
+
+  it.each([
+    { cursors: ['scan-1', 'scan-2', 'scan-3'], reason: 'exhausted budget' },
+    { cursors: ['scan-1', 'scan-1'], reason: 'repeated cursor' },
+    { cursors: [undefined], reason: 'missing cursor' },
+  ])('rejects an incomplete console page on $reason', async ({ cursors }) => {
+    for (const nextCursor of cursors)
+      readDevicesMock.mockResolvedValueOnce({ data: [{ device_id: 'partial' }], nextCursor, hasMore: true })
+
+    const response = await devicesApp.request(postJson('http://local/', {
+      appId: 'com.example.app',
+      osVersion: '14',
+      osVersionOp: 'gte',
+      limit: 10,
+    }))
+
+    expect(response.status).toBe(503)
+    expect(readDevicesMock).toHaveBeenCalledTimes(cursors.length)
+  })
+
   it('passes osVersion compare filters to countDevices on /private/devices', async () => {
     countDevicesMock.mockResolvedValue(3)
 
@@ -336,7 +491,7 @@ describe('private analytics route validation', () => {
     expect(payload.csv.startsWith('device_id,custom_id,platform,os_version,version_name,version_build,plugin_version,updated_at,is_prod,is_emulator,install_source,country_code\n')).toBe(true)
     expect(readDevicesMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       os_version_compare: { op: 'gte', value: '14' },
-    }), false)
+    }), false, { requireCompletePage: true })
   })
 
   it('exports devices as json on /private/devices/export', async () => {

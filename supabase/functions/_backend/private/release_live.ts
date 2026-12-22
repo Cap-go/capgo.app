@@ -4,6 +4,7 @@ import type { LegacyCheckFailures } from '../utils/legacyDownloadFail.ts'
 import type { VersionUsageChannel } from '../utils/types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
+import { toAnalyticsEngineIndex } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { CacheHelper } from '../utils/cache.ts'
 import { buildAppLogFailureChannelFilterCF, buildVersionUsageChannelFilterCF, escapeSqlString, formatDateCF, PUBLIC_FAILURE_ACTIONS, readLegacyCheckFailuresCF, readLegacyDownloadFailsCF, runQueryToCFA, VERSION_USAGE_GET_COUNT_SQL } from '../utils/cloudflare.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
@@ -328,7 +329,7 @@ function buildSeriesQueryCF(appId: string, versionName: string, startMs: number,
   sum(if(blob3 = 'fail', _sample_interval, 0)) AS fail
 FROM version_usage
 WHERE
-  index1 = '${escapeSqlString(appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
   AND blob2 = '${escapeSqlString(versionName)}'
   AND timestamp >= toDateTime('${formatDateCF(new Date(startMs))}')
   AND timestamp < toDateTime('${formatDateCF(new Date(endMs))}')
@@ -343,7 +344,7 @@ function buildFailuresQueryCF(appId: string, versionName: string, startMs: numbe
   sum(_sample_interval) AS count
 FROM app_log
 WHERE
-  index1 = '${escapeSqlString(appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
   AND blob3 = '${escapeSqlString(versionName)}'
   AND blob2 LIKE '%fail%'
   AND ${NOT_LEGACY_DOWNLOAD_FAIL_CF}
@@ -379,7 +380,7 @@ FROM (
     max(if(blob2 = 'set', toUnixTimestamp(timestamp), 0)) AS last_set
   FROM app_log
   WHERE
-    index1 = '${escapeSqlString(appId)}'
+    index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
     AND blob3 = '${escapeSqlString(versionName)}'
     AND timestamp >= toDateTime('${formatDateCF(new Date(startMs))}')
     AND timestamp < toDateTime('${formatDateCF(new Date(endMs))}')

@@ -77,22 +77,13 @@ function pgPartExpr(column: string, index: number): string {
   return `COALESCE(NULLIF(SUBSTRING(split_part(${column}, '.', ${index}) FROM '[0-9]{1,9}'), '')::bigint, 0)`
 }
 
-function cfPartExpr(column: string, index: number): string {
-  return `toUInt32OrZero(splitByChar('.', ${column})[${index}])`
-}
-
-function partExpr(column: string, index: number, dialect: 'pg' | 'cf'): string {
-  return dialect === 'pg' ? pgPartExpr(column, index) : cfPartExpr(column, index)
-}
-
 /**
- * SQL predicate for prefix version compare. `column` must be a trusted identifier.
+ * PostgreSQL predicate for prefix version compare. `column` must be a trusted identifier.
  * Filter parts are integers, so they are interpolated safely.
  */
 export function buildVersionCompareSql(
   column: string,
   filter: VersionCompareFilter | undefined,
-  dialect: 'pg' | 'cf',
 ): string {
   if (!filter)
     return ''
@@ -100,25 +91,21 @@ export function buildVersionCompareSql(
   if (!parts?.length)
     return '1 = 0'
 
-  const lastOp = filter.op === 'gt' || filter.op === 'lt'
-    ? (filter.op === 'gt' ? '>' : '<')
-    : (filter.op === 'eq' ? '=' : filter.op === 'gte' ? '>=' : '<=')
-
   if (filter.op === 'eq') {
     return parts
-      .map((part, i) => `${partExpr(column, i + 1, dialect)} = ${part}`)
+      .map((part, i) => `${pgPartExpr(column, i + 1)} = ${part}`)
       .join(' AND ')
   }
 
+  const prefixOp = filter.op === 'gt' || filter.op === 'gte' ? '>' : '<'
+  const lastOp = filter.op === 'gte' || filter.op === 'lte' ? `${prefixOp}=` : prefixOp
   const branches: string[] = []
   for (let i = 0; i < parts.length; i++) {
     const equalPrefix = parts
       .slice(0, i)
-      .map((part, prefixIndex) => `${partExpr(column, prefixIndex + 1, dialect)} = ${part}`)
-    const isLast = i === parts.length - 1
-    const cmp = isLast
-      ? `${partExpr(column, i + 1, dialect)} ${lastOp} ${parts[i]}`
-      : `${partExpr(column, i + 1, dialect)} ${filter.op === 'gt' || filter.op === 'gte' ? '>' : '<'} ${parts[i]}`
+      .map((part, prefixIndex) => `${pgPartExpr(column, prefixIndex + 1)} = ${part}`)
+    const operator = i === parts.length - 1 ? lastOp : prefixOp
+    const cmp = `${pgPartExpr(column, i + 1)} ${operator} ${parts[i]}`
     const branch = [...equalPrefix, cmp].join(' AND ')
     branches.push(equalPrefix.length ? `(${branch})` : branch)
   }

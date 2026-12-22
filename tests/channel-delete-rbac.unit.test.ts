@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const checkPermissionMock = vi.fn()
@@ -119,6 +120,20 @@ describe('channel delete RBAC guard', () => {
     queryMock.mockImplementation(createChannelDeleteQuery())
     c = context()
     checkPermissionMock.mockResolvedValue(true)
+  })
+
+  it('accepts legacy long app ids that exceed the analytics index byte limit', async () => {
+    const appId = oversizeReverseDomainAppId()
+    const response = await deleteChannel(c as any, {
+      app_id: appId,
+      channel: 'production',
+    }, { key: 'test-apikey' } as any)
+
+    expect(response.status).toBe(200)
+    expect(checkPermissionMock).toHaveBeenCalledWith(c, 'channel.delete', {
+      appId,
+      channelId: 42,
+    })
   })
 
   it('checks delete permission against the target channel', async () => {

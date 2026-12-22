@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import type { PgExecutor, PgTransaction } from '../plugin_runtime/utils/pg_executor.ts'
+import { toAnalyticsEngineIndex } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { getAppOnboardingStepIds, hasSupportedOtaTodoList, parseAppOnboarding } from './appOnboarding.ts'
 import {
   listBundleTodoEvidence,
@@ -96,7 +97,7 @@ function lowerBound(candidates: TodoEvidenceCandidate[], floorMs: number): strin
 }
 
 export function buildTodoDeviceQuery(candidates: TodoEvidenceCandidate[], floorMs: number): string {
-  const ids = candidates.map(candidate => sqlQuoted(candidate.appId)).join(', ')
+  const ids = candidates.map(candidate => sqlQuoted(toAnalyticsEngineIndex(candidate.appId))).join(', ')
   return `SELECT index1 AS app_id, max(timestamp) AS last_event_at FROM device_info
 WHERE index1 IN (${ids}) AND blob1 != ''
   AND timestamp >= toDateTime('${lowerBound(candidates, floorMs)}')
@@ -104,7 +105,7 @@ GROUP BY index1 LIMIT ${candidates.length}`
 }
 
 export function buildTodoSetQuery(candidates: TodoEvidenceCandidate[], floorMs: number): string {
-  const ids = candidates.map(candidate => sqlQuoted(candidate.appId)).join(', ')
+  const ids = candidates.map(candidate => sqlQuoted(toAnalyticsEngineIndex(candidate.appId))).join(', ')
   return `SELECT index1 AS app_id, max(timestamp) AS last_event_at
 FROM app_log
 WHERE index1 IN (${ids}) AND blob2 = 'set' AND blob1 != ''
@@ -163,7 +164,8 @@ async function collectAnalyticsEvidence(
   try {
     const query = source === 'device' ? buildTodoDeviceQuery(candidates, floorMs) : buildTodoSetQuery(candidates, floorMs)
     const rows = await queryCloudflare(runQuery, query)
-    const byId = new Map(candidates.map(candidate => [candidate.appId, candidate]))
+    // index1 holds the Analytics Engine index of each app id (mapped when over 96 bytes).
+    const byId = new Map(candidates.map(candidate => [toAnalyticsEngineIndex(candidate.appId), candidate]))
     const found = source === 'device' ? result.device : result.update
     for (const row of rows) {
       if (typeof row.app_id !== 'string')

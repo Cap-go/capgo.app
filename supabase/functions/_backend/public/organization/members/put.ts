@@ -3,10 +3,11 @@ import type { MiddlewareKeyVariables } from '../../../utils/hono.ts'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { getCallerMaxPriorityRank, isLastSuperAdminDemotionError, lockRbacOrgs, updateRoleBindingRole } from '../../../private/role_bindings.ts'
+import { isPendingInvitationBinding } from '../../../private/pending_invitation_binding.ts'
 import { BRES, quickError, simpleError } from '../../../utils/hono.ts'
 import { cloudlog } from '../../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../../utils/pg.ts'
-import { checkPermission, checkPermissionPg } from '../../../utils/rbac.ts'
+import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../../../utils/rbac.ts'
 import { limit, where } from '../../../utils/reylo_clauses.ts'
 import { safeParseSchema } from '../../../utils/schema_validation.ts'
 import { usersRef } from '../../../utils/shared_queries/identity.generated.ts'
@@ -87,10 +88,17 @@ export async function updateMemberRole(c: Context<MiddlewareKeyVariables>, bodyR
       const binding = await getUserOrgRoleBinding.run(tx, { targetUserId, orgId: body.orgId })
       if (!binding)
         throw quickError(404, 'organization_member_not_found', 'User is not a member of this organization', { orgId: body.orgId })
+      // Same rule as PATCH /private/role_bindings: invite roles change through the invitation.
+      if (isPendingInvitationBinding(binding))
+        throw quickError(400, 'pending_invitation', 'Pending invitation roles are changed through the invitation update', { orgId: body.orgId })
 
       const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, auth.authType, callerPrincipalId, body.orgId)
       if (role.priority_rank > callerMaxRank)
         throw quickError(403, 'cannot_assign_higher_role', 'Cannot assign a role with higher privileges than your own', { orgId: body.orgId })
+
+      // API key callers are checked through the key's own bindings.
+      if (!(await callerHoldsAllRolePermissions(txPgSession, auth.userId, role.id, { orgId: body.orgId }, getRequestApikeyString(c))))
+        throw quickError(403, 'cannot_assign_role_permissions', 'Cannot assign a role whose permissions exceed your own', { orgId: body.orgId })
 
       // Only updates when the member's current role is not ranked above the caller.
       const updated = await updateRoleBindingRole(txPgSession, binding.id, binding, role.id, callerMaxRank)

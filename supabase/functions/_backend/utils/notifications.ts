@@ -13,6 +13,7 @@ import { trackBentoEvent } from './bento.ts'
 import { CacheHelper } from './cache.ts'
 import { cloudlog } from './logging.ts'
 import { closeClient, getPgExecutor as createPgSession, getPgClient, logPgError } from './pg.ts'
+import { isOrgPlanStillValid, PLAN_RECHECK_EVENTS } from './notification_plan_check.ts'
 import { logSkippedSupabaseWrite, shouldQueuePluginNotifications, shouldSkipSupabaseNotificationWrites } from './supabase_write_guard.ts'
 import { backgroundTask } from './utils.ts'
 
@@ -196,7 +197,7 @@ async function rollbackNotificationClaim(
 
 export type SendNotifOrgResult
   = | { sent: true, lastSendAt: string }
-    | { sent: false, lastSendAt?: string }
+    | { sent: false, lastSendAt?: string, skipped?: 'plan_valid' }
 
 export async function sendNotifOrgWithResult(
   c: Context,
@@ -228,8 +229,19 @@ export async function sendNotifOrgWithResult(
   let isFirstSend = false
   let claimRollback: NotificationClaimRollback | undefined
 
+  // The request that queued a payment notice read a plan that may be stale, and the item can wait in the queue.
+  // Recheck on the primary before claiming, so a paid org keeps its claim untouched and gets no dunning.
+  const isPaidSinceQueued = async () => {
+    if (!PLAN_RECHECK_EVENTS.has(eventName) || !await isOrgPlanStillValid(c, writeClient, orgId, uniqId))
+      return false
+    cloudlog({ requestId: c.get('requestId'), message: 'notif dropped, plan is valid', eventName, orgId, uniqId })
+    return true
+  }
+
   try {
     if (!notif) {
+      if (await isPaidSinceQueued())
+        return { sent: false, skipped: 'plan_valid' }
       // First time: use insert with onConflictDoNothing to avoid error logs
       isFirstSend = true
 
@@ -249,6 +261,9 @@ export async function sendNotifOrgWithResult(
         cloudlog({ requestId: c.get('requestId'), message: 'notif already sent', event: eventName, orgId })
         return { sent: false, lastSendAt: lastSendAtStr }
       }
+
+      if (await isPaidSinceQueued())
+        return { sent: false, skipped: 'plan_valid' }
 
       // Atomically update ONLY if timestamp hasn't changed (optimistic locking to prevent race)
       const claimedAt = new Date()

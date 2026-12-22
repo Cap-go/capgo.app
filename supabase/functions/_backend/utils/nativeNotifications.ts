@@ -1,7 +1,8 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from './hono.ts'
+import { isAnalyticsEngineIndexValid, toAnalyticsEngineIndex, writeAnalyticsDataPoint } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString, formatDateCF, normalizeAnalyticsLimit, runQueryToCFA } from './cloudflare.ts'
-import { simpleError } from './hono.ts'
+import { quickError, simpleError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { getEnv } from './utils.ts'
 
@@ -12,6 +13,14 @@ const DEFAULT_NOTIFICATION_EVENTS_DATASET = 'notification_events'
 const MAX_TAGS = 32
 const MAX_TAG_LENGTH = 64
 const MAX_ATTRIBUTES_BLOB_LENGTH = 2048
+
+function rejectFailedNotificationWrite(
+  wrote: boolean,
+  status503: { code: string, message: string },
+) {
+  if (!wrote)
+    throw quickError(503, status503.code, status503.message)
+}
 const IDENTITY_PROOF_PREFIX = 'identity-proof:v1'
 const EVENT_PROOF_PREFIX = 'event-proof:v1'
 const DELIVERY_EVENT_PROOF_PREFIX = 'delivery-event-proof:v1'
@@ -275,12 +284,23 @@ export function getAllNotificationBuckets(): string[] {
   return Array.from({ length: NOTIFICATION_BUCKET_COUNT }, (_, index) => index.toString(16).padStart(2, '0'))
 }
 
+/** Registry index of one recipient bucket, mapped to fit the Analytics Engine index limit. */
 export function getNotificationIndex(appId: string, bucket: string): string {
-  return `${appId}:${bucket}`
+  return toAnalyticsEngineIndex(`${appId}:${bucket}`)
 }
 
+/**
+ * Events index: the app id, or `${appId}:${campaignId}` (cut to 96 chars, as
+ * stored since launch) for campaign events. When the composite cannot fit the
+ * index limit, campaign events fall back to the app index: campaign reads also
+ * filter on blob2, and app-wide reads still match them.
+ */
 export function getNotificationEventIndex(appId: string, campaignId?: string): string {
-  return (campaignId ? `${appId}:${campaignId}` : appId).slice(0, 96)
+  const appIndex = toAnalyticsEngineIndex(appId)
+  if (!campaignId || appIndex !== appId)
+    return appIndex
+  const campaignIndex = `${appId}:${campaignId}`.slice(0, 96)
+  return isAnalyticsEngineIndexValid(campaignIndex) ? campaignIndex : appIndex
 }
 
 function isCampaignScopedNotificationEvent(event: NativeNotificationEvent) {
@@ -461,7 +481,7 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
   const encryptedToken = await encryptNotificationToken(c, input.pushToken)
   const tokenHash = await sha256Hex(input.pushToken)
 
-  c.env.NOTIFICATION_REGISTRY.writeDataPoint({
+  const wroteRegistry = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       identity.deviceKey,
       identity.recipientKey,
@@ -484,6 +504,10 @@ export async function trackNotificationRegistrationCF(c: Context<MiddlewareKeyVa
       Math.max(0, Math.trunc(input.badgeRevision ?? 0)),
     ],
     indexes: [identity.index],
+  }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY' })
+  rejectFailedNotificationWrite(wroteRegistry, {
+    code: 'notification_registry_write_failed',
+    message: 'Notification registry is unavailable',
   })
 
   return identity
@@ -501,7 +525,8 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
   if (!c.env.NOTIFICATION_REGISTRY)
     return
 
-  c.env.NOTIFICATION_REGISTRY.writeDataPoint({
+  const tombstoneIndex = getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))
+  const wrote = writeAnalyticsDataPoint(c.env.NOTIFICATION_REGISTRY, {
     blobs: [
       params.deviceKey,
       params.recipientKey,
@@ -523,7 +548,11 @@ export function tombstoneNotificationRegistrationCF(c: Context<MiddlewareKeyVari
       0,
       0,
     ],
-    indexes: [getNotificationIndex(params.appId, getNotificationBucket(params.recipientKey))],
+    indexes: [tombstoneIndex],
+  }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_REGISTRY_tombstone' })
+  rejectFailedNotificationWrite(wrote, {
+    code: 'notification_registry_tombstone_failed',
+    message: 'Notification registry tombstone failed',
   })
 }
 
@@ -772,7 +801,7 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
     deviceKey = await deriveDeviceKey(c, input.appId, input.nativeInstallId)
 
   const index = getNotificationEventIndex(input.appId, campaignId)
-  c.env.NOTIFICATION_EVENTS.writeDataPoint({
+  const wrote = writeAnalyticsDataPoint(c.env.NOTIFICATION_EVENTS, {
     blobs: [
       input.event,
       campaignId ?? '',
@@ -790,6 +819,10 @@ export async function trackNotificationEventCF(c: Context<MiddlewareKeyVariables
       Math.max(0, Math.trunc(input.badgeRevision ?? 0)),
     ],
     indexes: [index],
+  }, { requestId: c.get?.('requestId'), source: 'NOTIFICATION_EVENTS' })
+  rejectFailedNotificationWrite(wrote, {
+    code: 'notification_event_write_failed',
+    message: 'Notification event write failed',
   })
 }
 

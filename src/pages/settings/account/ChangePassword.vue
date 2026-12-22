@@ -18,6 +18,7 @@ import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
 import { safeResetTurnstile } from '~/utils/turnstile'
+import { needs2FASetupFor } from '~/utils/twoFactorGate'
 // tabs handled by settings layout
 
 const isLoading = ref(false)
@@ -41,8 +42,32 @@ function resetCaptcha() {
 }
 displayStore.NavTitle = t('password')
 
+const accessRefreshFailed = ref(false)
+const isRefreshingAccess = ref(false)
+const needs2FASetup = computed(() => needs2FASetupFor(organizationStore.currentOrganization, accessRefreshFailed.value))
+
+// 2FA may already be enabled while the stored access flag is stale; let the member retry the refresh
+async function refreshOrgAccess() {
+  if (isRefreshingAccess.value)
+    return
+  isRefreshingAccess.value = true
+  try {
+    await organizationStore.fetchOrganizations()
+    accessRefreshFailed.value = false
+  }
+  catch (error) {
+    console.error('Failed to refresh organization access:', error)
+    accessRefreshFailed.value = true
+  }
+  finally {
+    isRefreshingAccess.value = false
+  }
+}
+
 // Check if user needs to verify password for current org
 const needsPasswordVerification = computed(() => {
+  if (needs2FASetup.value)
+    return false
   const org = organizationStore.currentOrganization
   return org?.password_policy_config?.enabled && org?.password_has_access === false
 })
@@ -391,8 +416,35 @@ async function submit(form: { current_password: string, password: string, passwo
 <template>
   <div>
     <div class="flex flex-col h-full pb-8 md:pb-0 max-h-fit grow">
+      <!-- 2FA comes first: the password check only accepts members who meet the org's 2FA requirement -->
+      <div v-if="needs2FASetup" data-test="change-password-2fa-required" class="px-4 py-4 space-y-4 border-b sm:px-0 md:pt-0 md:pb-6 border-slate-300 dark:border-slate-700">
+        <div class="p-4 text-[#BB4D00] bg-[#FFFBEC] rounded-lg border border-orange-200">
+          <h3 class="mb-2 text-lg font-semibold text-[#973C00]">
+            {{ t('2fa-setup-required') }}
+          </h3>
+          <p class="text-sm text-[#973C00]">
+            {{ t('2fa-setup-org-access') }}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="d-btn d-btn-warning d-btn-sm"
+          @click="router.push('/settings/account?setup2fa=true')"
+        >
+          {{ t('setup-2fa-now') }}
+        </button>
+        <button
+          type="button"
+          data-test="change-password-2fa-refresh"
+          class="ml-2 d-btn d-btn-ghost d-btn-sm"
+          :disabled="isRefreshingAccess"
+          @click="refreshOrgAccess"
+        >
+          {{ t('refresh') }}
+        </button>
+      </div>
       <!-- Password Verification Section (shown when user needs to verify) -->
-      <div v-if="needsPasswordVerification" class="px-4 py-4 space-y-6 border-b sm:px-0 md:pt-0 md:pb-6 border-slate-300 dark:border-slate-700">
+      <div v-else-if="needsPasswordVerification" class="px-4 py-4 space-y-6 border-b sm:px-0 md:pt-0 md:pb-6 border-slate-300 dark:border-slate-700">
         <!-- Info banner with requirements -->
         <div class="p-4 text-[#BB4D00] bg-[#FFFBEC] rounded-lg border border-orange-200">
           <h3 class="mb-3 text-lg font-semibold text-[#973C00]">
