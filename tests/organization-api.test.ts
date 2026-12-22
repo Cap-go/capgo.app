@@ -655,6 +655,24 @@ describe('aPI key organization creation', () => {
       )
       expect(bindingRows.length).toBe(1)
 
+      const [keyExpiryRow] = await executeSQL(
+        `SELECT expires_at FROM public.apikeys WHERE rbac_id = $1::uuid`,
+        [createKey.rbac_id],
+      )
+      const [bootstrapExpiryRow] = await executeSQL(
+        `SELECT rb.expires_at
+         FROM public.role_bindings rb
+         JOIN public.roles r ON r.id = rb.role_id
+         WHERE rb.principal_type = public.rbac_principal_apikey()
+           AND rb.principal_id = $1::uuid
+           AND rb.org_id = $2::uuid
+           AND r.name = public.rbac_role_org_super_admin()`,
+        [createKey.rbac_id, createdOrgId],
+      )
+      const keyExpiryMs = keyExpiryRow?.expires_at ? new Date(String(keyExpiryRow.expires_at)).getTime() : null
+      const bindingExpiryMs = bootstrapExpiryRow?.expires_at ? new Date(String(bootstrapExpiryRow.expires_at)).getTime() : null
+      expect(bindingExpiryMs).toBe(keyExpiryMs)
+
       const getResponse = await fetch(`${BASE_URL}/organization?orgId=${createdOrgId}`, {
         headers: {
           'Content-Type': 'application/json',
@@ -678,72 +696,6 @@ describe('aPI key organization creation', () => {
         [createdOrgId, USER_ID],
       )
       expect(auditRows.length).toBe(1)
-    }
-    finally {
-      if (createdOrgId) {
-        await getSupabaseClient().from('org_users').delete().eq('org_id', createdOrgId)
-        await getSupabaseClient().from('orgs').delete().eq('id', createdOrgId)
-        await getSupabaseClient().from('stripe_info').delete().eq('customer_id', `pending_${createdOrgId}`)
-      }
-      await getSupabaseClient().from('apikeys').delete().eq('id', createKey.id)
-    }
-  })
-
-  it.concurrent('scopes the auto-granted org_super_admin binding to the API key expires_at', async () => {
-    const expiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString()
-    const createKeyValue = randomUUID()
-    const createKey = await createDirectApiKeyWithBindings({
-      userId: USER_ID,
-      key: createKeyValue,
-      name: `Organization create expiry key ${randomUUID()}`,
-      orgId: ORG_ID,
-      roleName: 'org_admin',
-      expiresAt,
-    })
-    if (!createKey?.key || !createKey.rbac_id || typeof createKey.id !== 'number') {
-      throw new Error('Failed to seed expiring organization create API key')
-    }
-
-    await executeSQL(
-      `INSERT INTO public.apikey_global_permissions (
-         apikey_rbac_id,
-         permission_key,
-         granted_by,
-         reason
-       )
-       VALUES ($1::uuid, public.rbac_perm_org_create(), $2::uuid, 'Test org.create grant')
-       ON CONFLICT DO NOTHING`,
-      [createKey.rbac_id, USER_ID],
-    )
-
-    let createdOrgId: string | undefined
-    try {
-      const response = await fetch(`${BASE_URL}/organization`, {
-        headers: {
-          'Content-Type': 'application/json',
-          'capgkey': createKey.key,
-        },
-        method: 'POST',
-        body: JSON.stringify({
-          name: `Expiry scoped org ${randomUUID()}`,
-        }),
-      })
-      expect(response.status).toBe(200)
-      const responseType = z.object({ id: z.uuid() })
-      createdOrgId = parseSchema(responseType, await response.json()).id
-
-      const [bindingRow] = await executeSQL(
-        `SELECT rb.expires_at
-         FROM public.role_bindings rb
-         JOIN public.roles r ON r.id = rb.role_id
-         WHERE rb.principal_type = public.rbac_principal_apikey()
-           AND rb.principal_id = $1::uuid
-           AND rb.org_id = $2::uuid
-           AND r.name = public.rbac_role_org_super_admin()`,
-        [createKey.rbac_id, createdOrgId],
-      )
-      expect(bindingRow?.expires_at).toBeTruthy()
-      expect(new Date(String(bindingRow.expires_at)).getTime()).toBe(new Date(createKey.expires_at ?? expiresAt).getTime())
     }
     finally {
       if (createdOrgId) {

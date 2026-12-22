@@ -1304,6 +1304,7 @@ export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgre
   marks: [[215,217],[227,229],[266,268],[278,280],[310,312]],
   inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"expiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true}},
   columns: [],
+  valueChecks: { time: reylo.timeCheck },
   source: "supabase/functions/_backend/public/queries/organization/grant_apikey_org_super_admin_binding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<grantApikeyOrgSuperAdminBinding.Params, grantApikeyOrgSuperAdminBinding.Row, "none", "postgres", grantApikeyOrgSuperAdminBinding.QueryError> & QueryColumns<grantApikeyOrgSuperAdminBinding.Row> & {

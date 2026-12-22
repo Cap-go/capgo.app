@@ -154,6 +154,7 @@ export declare namespace orgsFull {
     signup_plugin: string | null;
     /** When true, apps created in this org get a default production channel. On for every org created through POST /organization and every org that existed when default channels were extended to all orgs. */
     default_channels_enabled: boolean;
+    /** When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability. */
     created_via_apikey_rbac_id: string | null;
   };
   type QueryError = import("reylo").QueryError<"postgres">;
