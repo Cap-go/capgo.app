@@ -1,5 +1,17 @@
 -- Keep org-creation bootstrap bindings aligned when apikeys.expires_at changes.
 
+UPDATE public.role_bindings AS rb
+SET expires_at = ak.expires_at
+FROM public.orgs AS o
+INNER JOIN public.apikeys AS ak ON ak.rbac_id = rb.principal_id
+WHERE rb.principal_type = public.rbac_principal_apikey()
+  AND rb.scope_type = public.rbac_scope_org()
+  AND rb.org_id = o.id
+  AND o.created_via_apikey_rbac_id = ak.rbac_id
+  AND rb.reason = 'Auto-granted to API key on org creation'
+  AND rb.is_direct = true
+  AND rb.expires_at IS DISTINCT FROM ak.expires_at;
+
 CREATE OR REPLACE FUNCTION public.sync_apikey_org_create_bootstrap_binding_expiry() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
