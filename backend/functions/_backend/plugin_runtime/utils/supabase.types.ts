@@ -4450,6 +4450,25 @@ export type Database = {
         Args: { cli_version: string; orgid: string }
         Returns: Json[]
       }
+      get_orgs_v6: {
+        Args: never
+        Returns: {
+          app_count: number
+          can_use_more: boolean
+          created_by: string
+          gid: string
+          is_canceled: boolean
+          is_yearly: boolean
+          logo: string
+          management_email: string
+          name: string
+          paying: boolean
+          role: string
+          subscription_end: string
+          subscription_start: string
+          trial_left: number
+        }[]
+      }
       get_orgs_v7:
         | {
             Args: never

@@ -3,8 +3,6 @@
 -- None of these objects is used by the console, the backend, the published CLI
 -- (cli-8.42.3 and later only carry them in generated types), the admin
 -- dashboard or other SQL functions:
--- - get_orgs_v6: replaced by get_orgs_v7. It is not in the legacy CLI REST
---   allowlist, so pre-8.90.1 CLIs cannot reach it either.
 -- - count_all_plans_v2, count_all_need_upgrade, count_all_onboarded,
 --   count_active_users: old admin metrics, superseded by the admin dashboard.
 -- - convert_bytes_to_gb, convert_bytes_to_mb, convert_gb_to_bytes,
@@ -13,7 +11,6 @@
 --   channels.version = NULL.
 -- - storage_usage: no writer; storage is billed from daily_storage_hourly.
 
-DROP FUNCTION IF EXISTS public.get_orgs_v6();
 DROP FUNCTION IF EXISTS public.count_all_plans_v2();
 DROP FUNCTION IF EXISTS public.count_all_need_upgrade();
 DROP FUNCTION IF EXISTS public.count_all_onboarded();
