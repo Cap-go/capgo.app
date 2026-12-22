@@ -5,8 +5,12 @@ import {
   buildChannelPreviewLatestOptions,
   buildDeferredPreviewInstallReferrerUrl,
   canonicalizePreviewLink,
-  hasNativeConfirmedPreview,
+  normalizePreviewPath,
+  previewLinkRawPathHasSensitiveEncoding,
+  previewRawPathHasSensitiveEncoding,
   normalizeScannedPreviewValue,
+  rawUrlClaimsNativeConfirmedPreview,
+  stripNativeConfirmedPreviewParam,
   parseChannelPreviewDeepLink,
   parsePreviewDeepLink,
   previewLinkFromInstallReferrer,
@@ -159,11 +163,12 @@ describe('channel preview deep links', () => {
     })
   })
 
-  it.concurrent('detects native-confirmed preview links without changing parsing', () => {
+  it.concurrent('ignores nativeConfirmedPreview in the URL when stripping query params', () => {
     const previewUrl = 'capgo://preview/bundle?appId=com.example.other-user-app&versionId=42&nativeConfirmedPreview=1'
 
-    expect(hasNativeConfirmedPreview(previewUrl)).toBe(true)
-    expect(hasNativeConfirmedPreview('capgo://preview/bundle?appId=com.example.other-user-app&versionId=42')).toBe(false)
+    expect(rawUrlClaimsNativeConfirmedPreview(previewUrl)).toBe(true)
+    expect(rawUrlClaimsNativeConfirmedPreview('capgo://preview/bundle?appId=com.example.other-user-app&versionId=42')).toBe(false)
+    expect(stripNativeConfirmedPreviewParam(previewUrl)).toBe('capgo://preview/bundle?appId=com.example.other-user-app&versionId=42')
     expect(parsePreviewDeepLink(previewUrl)).toEqual({
       type: 'bundle',
       appId: 'com.example.other-user-app',
@@ -311,7 +316,7 @@ describe('channel preview deep links', () => {
         isNativePlatform: true,
         locationOrigin: 'https://localhost',
       },
-    )).toBe('https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7&nativeConfirmedPreview=1')
+    )).toBe('https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7')
 
     expect(canonicalizePreviewLink(
       'https://evil.example/preview/bundle?appId=com.example.app&versionId=12345',
@@ -352,6 +357,94 @@ describe('channel preview deep links', () => {
 
     expect(parsePreviewDeepLink('capacitor://evil.example/preview/bundle?appId=com.example.app&versionId=12345')).toBeNull()
     expect(parsePreviewDeepLink('capacitor://localhost/app/com.example.app/bundle/12345')).toBeNull()
+  })
+})
+
+// Keep in sync with Android MainActivity and iOS SceneDelegate preview path handling.
+const PREVIEW_PATH_NORMALIZATION_FIXTURES: Array<{ input: string, output: string | null }> = [
+  { input: '/preview/bundle', output: '/preview/bundle' },
+  { input: '/preview//bundle', output: '/preview/bundle' },
+  { input: '/preview/x/../bundle', output: '/preview/bundle' },
+  { input: '/preview/./channel', output: '/preview/channel' },
+  { input: '/preview/%2e%2e/bundle', output: '/bundle' },
+  { input: '/preview/%2Fchannel', output: '/preview/channel' },
+  { input: '/preview/%2fchannel', output: '/preview/channel' },
+  { input: '/../../preview/bundle', output: null },
+]
+
+describe('preview path normalization', () => {
+  it.concurrent.each(PREVIEW_PATH_NORMALIZATION_FIXTURES)('normalizes $input', ({ input, output }) => {
+    expect(normalizePreviewPath(input)).toBe(output)
+  })
+
+  it.concurrent('flags sensitive raw preview path encodings', () => {
+    expect(previewRawPathHasSensitiveEncoding('/preview/%2Fchannel')).toBe(true)
+    expect(previewRawPathHasSensitiveEncoding('/preview/x/../bundle')).toBe(true)
+    expect(previewRawPathHasSensitiveEncoding('/preview\\bundle')).toBe(true)
+    expect(previewRawPathHasSensitiveEncoding('/preview/bundle')).toBe(false)
+  })
+
+  it.concurrent('parses capgo links with encoded path separators like native', () => {
+    expect(parsePreviewDeepLink('capgo://preview/%2Fchannel?appId=com.example.app&channel=beta')).toEqual({
+      type: 'channel',
+      appId: 'com.example.app',
+      channelName: 'beta',
+      payloadUrl: undefined,
+    })
+  })
+
+  it.concurrent('parses capgo traversal links without trusting URL dot-segment normalization', () => {
+    const traversalLink = 'capgo://preview/x/../bundle?appId=com.example.app&versionId=3'
+    expect(parsePreviewDeepLink(traversalLink)).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 3,
+    })
+    expect(parsePreviewDeepLink('capgo://preview/x/../bundle?appId=com.example.app&versionId=3&nativeConfirmedPreview=1')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 3,
+    })
+  })
+
+  it.concurrent('reads encoded traversal segments from the raw https pathname', () => {
+    const traversalPreview = 'https://console.capgo.app/preview%2Fx/../bundle?appId=com.example.app&versionId=3'
+    expect(previewLinkRawPathHasSensitiveEncoding(traversalPreview)).toBe(true)
+    expect(parsePreviewDeepLink(traversalPreview)).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 3,
+    })
+  })
+
+  it.concurrent('ignores encoded native confirmation parameter names', () => {
+    const encodedParam = 'capgo://preview/bundle?appId=com.example.app&versionId=1&native%43onfirmedPreview=1'
+    expect(rawUrlClaimsNativeConfirmedPreview(encodedParam)).toBe(false)
+    expect(stripNativeConfirmedPreviewParam(encodedParam)).toBe(encodedParam)
+  })
+
+  it.concurrent('parses single-slash capgo preview links', () => {
+    const link = 'capgo:/preview/bundle?appId=com.example.app&versionId=5&nativeConfirmedPreview=1'
+    expect(parsePreviewDeepLink(link)).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 5,
+    })
+    expect(stripNativeConfirmedPreviewParam(link)).toBe('capgo:/preview/bundle?appId=com.example.app&versionId=5')
+  })
+
+  it.concurrent('ignores userinfo embedded in a forged capgo authority host', () => {
+    expect(parsePreviewDeepLink('capgo://user@preview/channel?appId=com.example.app&channel=beta&channelId=7')).toEqual({
+      type: 'channel',
+      appId: 'com.example.app',
+      channelId: 7,
+      channelName: 'beta',
+      payloadUrl: undefined,
+    })
   })
 })
 
