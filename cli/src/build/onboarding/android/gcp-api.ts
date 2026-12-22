@@ -281,6 +281,29 @@ export async function createServiceAccount(args: {
   })
 }
 
+// IAM is eventually consistent: a service account can stay invisible to other
+// IAM calls for a few seconds after its creation succeeds. ~30s in total.
+const SERVICE_ACCOUNT_PROPAGATION_DELAYS_MS = [1000, 2000, 4000, 8000, 15000]
+
+function isGoogleApiStatus(error: unknown, status: number): boolean {
+  return error instanceof Error && error.message.startsWith(`Google API ${status} `)
+}
+
+/** Re-run `operation` while Google answers 404, waiting out IAM propagation. */
+async function retryWhileNotFound<T>(operation: () => Promise<T>, delaysMs: readonly number[]): Promise<T> {
+  for (const delay of delaysMs) {
+    try {
+      return await operation()
+    }
+    catch (error) {
+      if (!isGoogleApiStatus(error, 404))
+        throw error
+      await new Promise(r => setTimeout(r, delay))
+    }
+  }
+  return operation()
+}
+
 /**
  * Find an existing service account by email, or create it.
  * Idempotent convenience used during onboarding so re-runs don't error out on
@@ -292,14 +315,30 @@ export async function ensureServiceAccount(args: {
   accountId: string
   displayName?: string
   description?: string
+  /** Waits between retries while a new account propagates. Tests pass `[]`. */
+  propagationDelaysMs?: readonly number[]
 }): Promise<{ account: GcpServiceAccount, created: boolean }> {
   const existing = await listServiceAccounts(args.accessToken, args.projectId)
   const expectedEmail = `${args.accountId}@${args.projectId}.iam.gserviceaccount.com`
   const match = existing.find(sa => sa.email === expectedEmail)
   if (match)
     return { account: match, created: false }
-  const account = await createServiceAccount(args)
-  return { account, created: true }
+  try {
+    const account = await createServiceAccount(args)
+    return { account, created: true }
+  }
+  catch (error) {
+    // 409: the account exists but the list above did not show it yet (a run
+    // that created it moments ago). Fetch it instead of failing.
+    if (!isGoogleApiStatus(error, 409))
+      throw error
+    const account = await retryWhileNotFound(() => gcpFetch<GcpServiceAccount>({
+      method: 'GET',
+      url: `${IAM_ENDPOINT}/projects/${encodeURIComponent(args.projectId)}/serviceAccounts/${encodeURIComponent(expectedEmail)}`,
+      accessToken: args.accessToken,
+    }), args.propagationDelaysMs ?? SERVICE_ACCOUNT_PROPAGATION_DELAYS_MS)
+    return { account, created: false }
+  }
 }
 
 /**
@@ -311,8 +350,11 @@ export async function createServiceAccountKey(args: {
   accessToken: string
   projectId: string
   serviceAccountEmail: string
+  /** Waits between retries while a new account propagates. Tests pass `[]`. */
+  propagationDelaysMs?: readonly number[]
 }): Promise<GcpServiceAccountKey> {
-  const res = await gcpFetch<{
+  // A just-created account can answer 404 "does not exist" here for a few seconds.
+  const res = await retryWhileNotFound(() => gcpFetch<{
     name: string
     privateKeyData: string
     privateKeyType?: string
@@ -322,7 +364,7 @@ export async function createServiceAccountKey(args: {
     url: `${IAM_ENDPOINT}/projects/${encodeURIComponent(args.projectId)}/serviceAccounts/${encodeURIComponent(args.serviceAccountEmail)}/keys`,
     accessToken: args.accessToken,
     body: { privateKeyType: 'TYPE_GOOGLE_CREDENTIALS_FILE', keyAlgorithm: 'KEY_ALG_RSA_2048' },
-  })
+  }), args.propagationDelaysMs ?? SERVICE_ACCOUNT_PROPAGATION_DELAYS_MS)
   if (!res.privateKeyData)
     throw new Error('Google did not return privateKeyData on the SA key — refusing to continue without the key file')
   return { name: res.name, privateKeyDataBase64: res.privateKeyData }

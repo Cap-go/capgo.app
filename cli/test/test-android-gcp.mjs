@@ -166,6 +166,68 @@ await test('enableService surfaces API-level errors in the initial response', as
   assert(threw, 'expected enableService to throw on operation.error')
 })
 
+function mockGoogle(responses) {
+  const calls = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    calls.push(`${init?.method ?? 'GET'} ${String(url)}`)
+    const next = responses.shift()
+    assert(next, `unexpected extra request: ${calls.at(-1)}`)
+    return new Response(JSON.stringify(next.body), { status: next.status, headers: { 'content-type': 'application/json' } })
+  }
+  return { calls, restore: () => { globalThis.fetch = originalFetch } }
+}
+const notFound = { status: 404, body: { error: { status: 'NOT_FOUND', message: 'Service account does not exist.' } } }
+
+await test('createServiceAccountKey retries while a new service account is not visible yet', async () => {
+  const { createServiceAccountKey } = await importGcp()
+  const google = mockGoogle([notFound, notFound, { status: 200, body: { name: 'keys/1', privateKeyData: 'a2V5' } }])
+  try {
+    const key = await createServiceAccountKey({ accessToken: 't', projectId: 'p', serviceAccountEmail: 'sa@p.iam.gserviceaccount.com', propagationDelaysMs: [0, 0, 0] })
+    assertEquals(key.privateKeyDataBase64, 'a2V5')
+    assertEquals(google.calls.length, 3)
+  }
+  finally { google.restore() }
+})
+
+await test('createServiceAccountKey gives up after its retries and does not retry other errors', async () => {
+  const { createServiceAccountKey } = await importGcp()
+  let google = mockGoogle([notFound, notFound])
+  try {
+    let message = ''
+    await createServiceAccountKey({ accessToken: 't', projectId: 'p', serviceAccountEmail: 'sa@p', propagationDelaysMs: [0] }).catch((e) => { message = e.message })
+    assert(/^Google API 404 /.test(message), `expected the 404 to surface, got: ${message}`)
+    assertEquals(google.calls.length, 2)
+  }
+  finally { google.restore() }
+  google = mockGoogle([{ status: 403, body: { error: { status: 'PERMISSION_DENIED', message: 'nope' } } }])
+  try {
+    let message = ''
+    await createServiceAccountKey({ accessToken: 't', projectId: 'p', serviceAccountEmail: 'sa@p', propagationDelaysMs: [0, 0] }).catch((e) => { message = e.message })
+    assert(/^Google API 403 /.test(message), `expected the 403 to surface, got: ${message}`)
+    assertEquals(google.calls.length, 1, 'a 403 must not be retried')
+  }
+  finally { google.restore() }
+})
+
+await test('ensureServiceAccount fetches the account when create answers 409', async () => {
+  const { ensureServiceAccount } = await importGcp()
+  const email = 'capgo-sa@p.iam.gserviceaccount.com'
+  const google = mockGoogle([
+    { status: 200, body: { accounts: [] } },
+    { status: 409, body: { error: { status: 'ALREADY_EXISTS', message: 'exists' } } },
+    notFound,
+    { status: 200, body: { email, uniqueId: '42' } },
+  ])
+  try {
+    const result = await ensureServiceAccount({ accessToken: 't', projectId: 'p', accountId: 'capgo-sa', propagationDelaysMs: [0, 0] })
+    assertEquals(result.created, false)
+    assertEquals(result.account.email, email)
+    assert(google.calls[3].startsWith('GET ') && google.calls[3].includes(encodeURIComponent(email)), `expected a GET of the account, got ${google.calls[3]}`)
+  }
+  finally { google.restore() }
+})
+
 console.log(`\n📊 Results: ${testsPassed} passed, ${testsFailed} failed`)
 if (testsFailed > 0)
   process.exit(1)

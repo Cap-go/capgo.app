@@ -328,6 +328,15 @@ await test('runOAuthFlow still delegates to startOAuthFlow (backward-compatible 
   assert(threw, 'runOAuthFlow must throw on invalid config (unchanged validation)')
 })
 
+await test('isAccessTokenUsable refreshes a minute early and when the expiry is unknown', async () => {
+  const { isAccessTokenUsable } = await import('../src/build/onboarding/android/oauth-google.ts')
+  const now = 1_000_000
+  assert(isAccessTokenUsable(now + 61_000, now) === true, 'usable with more than a minute left')
+  assert(isAccessTokenUsable(now + 59_000, now) === false, 'stale within a minute of expiry')
+  assert(isAccessTokenUsable(now - 1, now) === false, 'stale once expired')
+  assert(isAccessTokenUsable(undefined, now) === false, 'stale when the expiry is unknown')
+})
+
 console.log(`\n📊 Results: ${testsPassed} passed, ${testsFailed} failed`)
 if (testsFailed > 0)
   process.exit(1)

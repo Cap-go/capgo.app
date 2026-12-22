@@ -154,6 +154,8 @@ export interface AndroidStepCtx {
    * behaviorally identical.
    */
   accessToken?: string
+  /** Epoch ms at which `accessToken` stops being accepted. */
+  accessTokenExpiresAt?: number
   /**
    * keystore-existing-detecting-alias wrong-password signal.
    * Set to true in AndroidEffectResult.transient when listKeystoreAliases returns
@@ -1830,7 +1832,7 @@ export async function runAndroidEffect(
       return {
         progress: nextProgress,
         next: 'play-developer-id-input',
-        transient: { accessToken: tokens.accessToken },
+        transient: { accessToken: tokens.accessToken, accessTokenExpiresAt: tokens.expiresAt },
       }
     }
 

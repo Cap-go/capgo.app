@@ -215,6 +215,15 @@ export async function exchangeAuthCode(args: {
 }
 
 /**
+ * True while a cached access token can still be sent. Google access tokens
+ * last about an hour, and a wizard session can outlive that; a token within a
+ * minute of expiry (or with no known expiry) must be refreshed first.
+ */
+export function isAccessTokenUsable(expiresAt: number | undefined, now = Date.now()): boolean {
+  return typeof expiresAt === 'number' && now < expiresAt - 60_000
+}
+
+/**
  * Use a stored refresh token to mint a new access token. Refresh tokens may be
  * revoked by the user at any time; callers should surface a clean re-auth
  * prompt if this throws.
