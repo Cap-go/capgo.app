@@ -2011,9 +2011,11 @@ export async function runAndroidEffect(
       // Step D: create a JSON key for the SA, unless an earlier attempt already
       // saved one for this same account and failed later (at the Play invite,
       // say). Creating another would leave the first key valid but unused.
+      // uniqueId must match too: an account deleted and re-created keeps its
+      // email, but the old account's key no longer works.
       // Persist after this step so the key is safe even if later steps fail.
       const savedSa = currentProgress.completedSteps.serviceAccountProvisioned
-      if (currentProgress._serviceAccountKeyBase64 && savedSa?.email === sa.email && savedSa.projectId === projectId) {
+      if (currentProgress._serviceAccountKeyBase64 && savedSa?.email === sa.email && savedSa.projectId === projectId && savedSa.uniqueId === sa.uniqueId) {
         deps.onStatus?.('✔ Reusing the service-account key saved by the previous attempt')
       }
       else {

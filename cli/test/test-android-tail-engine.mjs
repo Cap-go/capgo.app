@@ -993,6 +993,14 @@ await test('gcp-setup-running asks for the token per call, reuses a saved key, a
   assertEquals(keyCalls, 1, 'a key saved for another account must be replaced')
   assertEquals(replaced.progress._serviceAccountKeyBase64, 'new-key')
 
+  // Same email and project but a new uniqueId: the account was deleted and
+  // re-created, so the saved key belongs to the removed one.
+  keyCalls = 0
+  const recreated = { completedSteps: { serviceAccountProvisioned: { email: sa.email, projectId: 'proj-1', uniqueId: 'U0' } }, key: 'saved-key' }
+  const rekeyed = await runAndroidEffect('gcp-setup-running', gcpProgress(recreated), baseDeps)
+  assertEquals(keyCalls, 1, 'a key saved for a deleted and re-created account must be replaced')
+  assertEquals(rekeyed.progress._serviceAccountKeyBase64, 'new-key')
+
   // A token failure whose text looks like "already exists" must fail the step.
   // With a saved key the token is requested 4 times: step start, enableService,
   // ensureServiceAccount, then the invite. Fail the 4th.
