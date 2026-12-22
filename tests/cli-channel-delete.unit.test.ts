@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
   hasCliPermission: vi.fn(async () => false),
   delChannel: vi.fn(),
   deleteAppVersion: vi.fn(),
-  setBundlesDeleted: vi.fn(async () => []),
+  setBundlesDeleted: vi.fn(async (): Promise<string[]> => []),
 }))
 
 vi.mock('../cli/src/api/app', () => ({
@@ -57,6 +57,7 @@ describe('deleteChannelInternal', () => {
 
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
+      deleteBundle: false,
       successIfNotFound: true,
     }, true)).rejects.toBe(billingError)
     expect(state.delChannel).not.toHaveBeenCalled()
@@ -67,6 +68,7 @@ describe('deleteChannelInternal', () => {
 
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
+      deleteBundle: false,
       successIfNotFound: true,
     }, true)).resolves.toBe(true)
     expect(state.delChannel).not.toHaveBeenCalled()
@@ -89,6 +91,7 @@ describe('deleteChannelInternal', () => {
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
       deleteBundle: true,
+      successIfNotFound: false,
     }, true)).rejects.toBe(billingError)
     expect(state.deleteAppVersion).not.toHaveBeenCalled()
     expect(state.setBundlesDeleted).not.toHaveBeenCalled()
@@ -116,6 +119,7 @@ describe('deleteChannelInternal', () => {
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
       deleteBundle: true,
+      successIfNotFound: false,
     }, true)).rejects.toBe(deleteError)
     expect(state.setBundlesDeleted).toHaveBeenCalledWith(expect.anything(), 'com.example.app', ['1.0.0'], false)
     expect(state.delChannel).not.toHaveBeenCalled()
@@ -145,9 +149,80 @@ describe('deleteChannelInternal', () => {
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
       deleteBundle: true,
+      successIfNotFound: false,
     }, true)).rejects.toThrow(/Delete failed.*failed to restore soft-deleted bundle\(s\).*1\.0\.0/)
     expect(state.setBundlesDeleted).toHaveBeenCalledWith(expect.anything(), 'com.example.app', ['1.0.0'], false)
     expect(state.delChannel).not.toHaveBeenCalled()
+  })
+
+  it('restores all soft-deleted bundles once when delChannel rejects', async () => {
+    const rejectError = new Error('Invalid API host')
+    state.hasCliPermission.mockResolvedValue(true)
+    const channelRow = {
+      name: 'preview',
+      version_info: { id: 101, name: '1.0.0' },
+      rollout_version_info: { id: 102, name: '1.1.0' },
+    }
+    state.fetchCliChannels
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+    state.deleteAppVersion.mockResolvedValue(undefined)
+    state.delChannel.mockRejectedValueOnce(rejectError)
+    state.setBundlesDeleted.mockResolvedValueOnce(['1.0.0', '1.1.0'])
+
+    let caught: unknown
+    try {
+      await deleteChannelInternal('preview', 'com.example.app', {
+        apikey: 'test-key',
+        deleteBundle: true,
+        successIfNotFound: false,
+      }, true)
+    }
+    catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(Error)
+    expect((caught as Error).message).toBe('Cannot delete channel: Invalid API host')
+    expect((caught as Error).cause).toBe(rejectError)
+    expect(state.setBundlesDeleted).toHaveBeenCalledTimes(1)
+    expect(state.setBundlesDeleted).toHaveBeenCalledWith(expect.anything(), 'com.example.app', ['1.0.0', '1.1.0'], false)
+  })
+
+  it('surfaces incomplete rollback and cause when delChannel rejects and restore is partial', async () => {
+    const rejectError = new Error('Invalid API host')
+    state.hasCliPermission.mockResolvedValue(true)
+    const channelRow = {
+      name: 'preview',
+      version_info: { id: 101, name: '1.0.0' },
+      rollout_version_info: { id: 102, name: '1.1.0' },
+    }
+    state.fetchCliChannels
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+    state.deleteAppVersion.mockResolvedValue(undefined)
+    state.delChannel.mockRejectedValueOnce(rejectError)
+    state.setBundlesDeleted.mockResolvedValueOnce(['1.0.0'])
+
+    let caught: unknown
+    try {
+      await deleteChannelInternal('preview', 'com.example.app', {
+        apikey: 'test-key',
+        deleteBundle: true,
+        successIfNotFound: false,
+      }, true)
+    }
+    catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(Error)
+    expect((caught as Error).message).toMatch(/Cannot delete channel: Invalid API host.*failed to restore soft-deleted bundle\(s\): 1\.1\.0/)
+    expect((caught as Error).cause).toBe(rejectError)
+    expect(state.setBundlesDeleted).toHaveBeenCalledTimes(1)
+    expect(state.setBundlesDeleted).toHaveBeenCalledWith(expect.anything(), 'com.example.app', ['1.0.0', '1.1.0'], false)
   })
 
   it('aborts without deleting the channel when findVersionsLinkedToChannel fails with HTTP 402', async () => {
@@ -160,6 +235,7 @@ describe('deleteChannelInternal', () => {
     await expect(deleteChannelInternal('preview', 'com.example.app', {
       apikey: 'test-key',
       deleteBundle: true,
+      successIfNotFound: false,
     }, true)).rejects.toBe(billingError)
     expect(state.deleteAppVersion).not.toHaveBeenCalled()
     expect(state.delChannel).not.toHaveBeenCalled()

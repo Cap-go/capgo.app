@@ -150,13 +150,20 @@ export async function deleteChannelInternal(channelId: string, appId: string, op
     if (!silent)
       log.info(`Deleting channel ${appId}#${channelId} from Capgo`)
 
-    const deleteStatus = await delChannel(httpOptions, channelId, appId, false)
-    if (deleteStatus.error) {
+    let deleteError: unknown = null
+    try {
+      const deleteStatus = await delChannel(httpOptions, channelId, appId, false)
+      deleteError = deleteStatus.error ?? null
+    }
+    catch (error) {
+      deleteError = error
+    }
+    if (deleteError) {
       const recovery = await restoreSoftDeletedBundles()
       const suffix = recovery ? ` (${recovery})` : ''
       if (!silent)
-        log.error(`Cannot delete Channel 🙀 ${formatError(deleteStatus.error)}${suffix}`)
-      throw new Error(`Cannot delete channel: ${formatError(deleteStatus.error)}${suffix}`)
+        log.error(`Cannot delete Channel 🙀 ${formatError(deleteError)}${suffix}`)
+      throw new Error(`Cannot delete channel: ${formatError(deleteError)}${suffix}`, { cause: deleteError })
     }
   }
 
