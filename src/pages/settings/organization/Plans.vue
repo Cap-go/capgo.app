@@ -224,11 +224,9 @@ function convertKey(key: string) {
 }
 
 const currentPlan = ref<Plan | undefined>(undefined)
-const currentPlanSuggest = ref<Plan | undefined>(undefined)
-
-watch(() => main.bestPlan, (newBestPlan) => {
-  currentPlanSuggest.value = mainStore.plans.find(plan => plan.name === newBestPlan)
-})
+// Computed, not a watcher: the dashboard often sizes the plan before this page
+// mounts, and a watcher without `immediate` never saw that value.
+const currentPlanSuggest = computed(() => mainStore.plans.find(plan => plan.name === main.bestPlan))
 
 const isTrial = computed(() => currentOrganization?.value ? (!currentOrganization?.value.paying && (currentOrganization?.value.trial_left ?? 0) > 0) : false)
 
@@ -997,6 +995,18 @@ function isDisabled(plan: Plan) {
   return (currentPlan.value?.name === plan.name && isCurrentSubscription(plan)) || isMobile
 }
 
+// One full border per card, never an edge stripe: blue marks the plan to pick,
+// a neutral strong border marks the plan the org is on (or trials).
+function planCardBorderClass(p: Plan) {
+  if (isRecommended(p))
+    return 'border-2 border-blue-500 shadow-sm'
+  // Don't highlight the plan card for credits-only orgs — they are not actually
+  // on any plan, and highlighting Solo (the fallback) would be misleading.
+  if (p.name === currentPlan.value?.name && !isCreditsOnly.value && !showExpiredTrialState.value)
+    return 'border-2 border-gray-900 dark:border-gray-200 shadow-sm'
+  return 'border-gray-200 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-500 shadow-sm'
+}
+
 function isRecommended(p: Plan) {
   if (showExpiredTrialState.value)
     return false
@@ -1157,26 +1167,19 @@ function buttonStyle(p: Plan) {
           data-test="plan-card"
           :data-plan-name="p.name"
           class="relative flex flex-col p-5 overflow-hidden transition-colors duration-200 bg-white border rounded-2xl group dark:bg-slate-800/60"
-          :class="[
-            // Don't highlight the plan card for credits-only orgs — they are not actually
-            // on any plan, and highlighting Solo (the fallback) would be misleading.
-            p.name === currentPlan?.name && !isCreditsOnly && !showExpiredTrialState ? 'border-2 border-blue-500' : 'border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-700',
-            isRecommended(p) ? 'shadow-lg shadow-blue-500/10' : 'shadow-sm',
-          ]"
+          :class="planCardBorderClass(p)"
         >
-          <!-- Recommended Accent -->
-          <div v-if="isRecommended(p)" class="absolute inset-x-0 top-0 h-1 from-blue-500 to-indigo-500 bg-linear-to-r" />
-
-          <!-- Plan Header -->
+          <!-- Plan Header: badges flow with the name and wrap instead of overlapping it -->
           <div class="mb-4 shrink-0">
             <div class="flex flex-wrap items-center gap-2">
               <h3 class="text-lg font-bold text-gray-900 dark:text-white">
                 {{ p.name }}
               </h3>
-              <span v-if="isRecommended(p)" class="inline-flex items-center py-0.5 px-2.5 text-xs font-medium text-blue-800 bg-blue-100 rounded-full dark:text-blue-200 dark:bg-blue-900/50">
+              <span v-if="isRecommended(p)" data-test="plan-recommended-badge" class="inline-flex items-center py-0.5 px-2.5 text-xs font-medium text-blue-800 bg-blue-100 rounded-full whitespace-nowrap dark:text-blue-200 dark:bg-blue-900/50">
                 {{ t('recommended') }}
               </span>
-              <span v-if="isTrial && currentPlanSuggest?.name === p.name" class="py-0.5 px-2 text-xs font-medium text-white bg-blue-600 rounded-full">
+              <!-- The trial runs on its own plan (picked at signup, or with the card for a card-required trial), not on the recommended one. -->
+              <span v-if="isTrial && currentPlan?.name === p.name" data-test="plan-trial-badge" class="py-0.5 px-2 text-xs font-medium text-white bg-blue-600 rounded-full whitespace-nowrap">
                 {{ t('free-trial') }}
               </span>
             </div>
