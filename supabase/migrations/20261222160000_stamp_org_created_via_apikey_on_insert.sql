@@ -12,6 +12,10 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  IF public.current_request_role() IS DISTINCT FROM 'anon' THEN
+    RETURN NEW;
+  END IF;
+
   SELECT public.get_apikey_header() INTO api_key_text;
   IF api_key_text IS NULL THEN
     RETURN NEW;
