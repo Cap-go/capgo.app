@@ -1298,45 +1298,51 @@ export declare namespace getWebhookPublicById {
 export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  :apikeyRbacId::uuid,\n  :roleId::uuid,\n  :orgId::uuid,\n  :grantedBy::uuid\n)",
   params: ["apikeyRbacId","roleId","orgId","grantedBy"],
-  cardinality: "none",
+  cardinality: "one",
+  value: true,
   text: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  $1::uuid,\n  $2::uuid,\n  $3::uuid,\n  $4::uuid\n)",
   order: ["apikeyRbacId","roleId","orgId","grantedBy"],
   marks: [[53,55],[65,67],[77,79],[89,91]],
   inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
+  columns: [["grant_apikey_org_super_admin_on_org_create","text"]],
+  row: (v) => ({ "grant_apikey_org_super_admin_on_org_create": v[0] }),
+  outer: {},
   source: "supabase/functions/_backend/public/queries/organization/grant_apikey_org_super_admin_binding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<grantApikeyOrgSuperAdminBinding.Params, grantApikeyOrgSuperAdminBinding.Row, "none", "postgres", grantApikeyOrgSuperAdminBinding.QueryError> & QueryColumns<grantApikeyOrgSuperAdminBinding.Row> & {
+}) as Query<grantApikeyOrgSuperAdminBinding.Params, grantApikeyOrgSuperAdminBinding.Row, "one", "postgres", grantApikeyOrgSuperAdminBinding.QueryError> & QueryColumns<grantApikeyOrgSuperAdminBinding.Row> & {
   readonly source: string;
   readonly "~standard": grantApikeyOrgSuperAdminBinding.StandardQuery;
 };
 export declare namespace grantApikeyOrgSuperAdminBinding {
   type Params = { apikeyRbacId: string; roleId: string; orgId: string; grantedBy: string };
-  type Row = never;
+  type Row = { grant_apikey_org_super_admin_on_org_create: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "grant_apikey_org_super_admin_on_org_create"; decode(value: string): string }] } }
 }
 
 export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)\n",
   params: ["rbacId"],
-  cardinality: "none",
+  cardinality: "one",
+  value: true,
   text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
   order: ["rbacId"],
   marks: [[42,44]],
   inputs: {"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
+  columns: [["lock_rbac_apikey_principal","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principal": v[0] }),
+  outer: {},
   source: "supabase/functions/_backend/public/queries/organization/lock_rbac_apikey_principal.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "none", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
+}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "one", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
   readonly source: string;
   readonly "~standard": lockRbacApikeyPrincipal.StandardQuery;
 };
 export declare namespace lockRbacApikeyPrincipal {
   type Params = { rbacId: string };
-  type Row = never;
+  type Row = { lock_rbac_apikey_principal: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
 }
 
 export const insertAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery({
