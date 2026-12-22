@@ -1,0 +1,426 @@
+import type { Context, MiddlewareHandler } from 'hono'
+import type { MiddlewareKeyVariables } from './hono.ts'
+import { HTTPException } from 'hono/http-exception'
+import { resolveCardTrialEligibility } from './direct_offer.ts'
+import { isCardTrialEligible } from './direct_offer_metadata.ts'
+import { quickError } from './hono.ts'
+import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
+import { closeClient, getPgClient, releasePgClient } from './pg.ts'
+import { isFreshPgClientRetryError } from './pg_errors.ts'
+import { getAppOrgBillingGate, getAppVersionAppId, getOrgBillingGate, listOrgsBillingGate, listUserOrgBillingGate } from './queries.generated.ts'
+import { checkPermission } from './rbac.ts'
+import { getEnv, isStripeConfigured } from './utils.ts'
+
+/**
+ * Server-side paywall shared by the Public API, Private API, CLI routes, the console query
+ * endpoint and MCP. It mirrors the console paywall (`currentOrganizationFailed`) so a caller
+ * cannot skip it by calling the API directly.
+ *
+ * Rules every caller relies on:
+ * - No-op when Stripe is not configured (self-hosted installs, local dev, CI).
+ * - Reads raw billing columns through a cacheable query (no `now()` in SQL); time is compared here.
+ * - Never answers 402 to a caller who cannot read the org or app: those callers fall through to
+ *   the route's own RBAC, so the gate is not an oracle for another org's billing state.
+ */
+
+export type OrgBillingMode = 'active' | 'good_plan'
+
+export type OrgBillingState = 'canceled' | 'payment_failed' | 'trial_card_required' | 'trial_expired' | 'unpaid' | 'plan_over_limit'
+
+export type OrgBillingTarget = { orgId: string } | { appId: string }
+
+export interface OrgBillingRow {
+  org_id: string
+  org_created_at: string | null
+  created_by: string | null
+  has_usage_credits: boolean | null
+  stripe_status: string | null
+  is_good_plan: boolean | null
+  trial_at: string | null
+  paid_at: string | null
+  provisioned_at: string | null
+  canceled_at: string | null
+  subscription_id: string | null
+}
+
+export interface OrgBillingAccess {
+  allowed: boolean
+  trialActive: boolean
+  billingState: OrgBillingState | null
+}
+
+export interface OrgBillingGateOptions {
+  /**
+   * `active` (default) matches the console paywall: paid, trialing or holding credits. Paying orgs
+   * over their plan still pass so they can delete bundles and read usage.
+   * `good_plan` also requires the metered plan to fit (`is_good_plan`), for new storage writes.
+   */
+  mode?: OrgBillingMode
+  /** Error code of the 402 response. Defaults to `payment_required`. */
+  code?: string
+  message?: string
+  /**
+   * The caller already passed an RBAC check on this exact org/app. Skips the read-access check the
+   * gate runs before answering 402.
+   */
+  callerAuthorized?: boolean
+}
+
+const DEFAULT_CONSOLE_URL = 'https://console.capgo.app'
+
+function trialIsActive(row: Pick<OrgBillingRow, 'trial_at'>, now: Date): boolean {
+  if (!row.trial_at)
+    return false
+  const trialEnd = new Date(row.trial_at).getTime()
+  return !Number.isNaN(trialEnd) && trialEnd > now.getTime()
+}
+
+/**
+ * Pure billing decision for one org row. `requiresCardForTrial` only refines the denied state;
+ * it never allows access.
+ */
+export function evaluateOrgBillingAccess(
+  row: OrgBillingRow,
+  options: { mode?: OrgBillingMode, now?: Date, requiresCardForTrial?: boolean } = {},
+): OrgBillingAccess {
+  const mode = options.mode ?? 'active'
+  const now = options.now ?? new Date()
+  const trialActive = trialIsActive(row, now)
+  const credits = row.has_usage_credits === true
+  const paying = row.stripe_status === 'succeeded'
+  const active = credits || paying || trialActive
+  const allowed = mode === 'good_plan'
+    ? credits || ((paying || trialActive) && row.is_good_plan === true)
+    : active
+  if (allowed)
+    return { allowed, trialActive, billingState: null }
+  return { allowed, trialActive, billingState: classifyBillingState(row, active, options.requiresCardForTrial === true) }
+}
+
+function classifyBillingState(row: OrgBillingRow, active: boolean, requiresCardForTrial: boolean): OrgBillingState {
+  // Only reached in good_plan mode: the org pays or trials but its usage outgrew the plan.
+  if (active)
+    return 'plan_over_limit'
+  if (row.stripe_status === 'canceled' || row.stripe_status === 'deleted')
+    return 'canceled'
+  if (row.stripe_status === 'failed')
+    return 'payment_failed'
+  if (requiresCardForTrial)
+    return 'trial_card_required'
+  if (row.trial_at && !row.paid_at)
+    return 'trial_expired'
+  return 'unpaid'
+}
+
+function consoleBaseUrl(c: Context): string {
+  return (getEnv(c, 'WEBAPP_URL') || DEFAULT_CONSOLE_URL).replace(/\/+$/, '')
+}
+
+function defaultMessage(state: OrgBillingState): string {
+  switch (state) {
+    case 'canceled':
+      return 'This organization\'s subscription is canceled. Choose a plan to keep using Capgo.'
+    case 'payment_failed':
+      return 'This organization\'s last payment failed. Update the payment method to keep using Capgo.'
+    case 'trial_card_required':
+      return 'Add a payment card to start this organization\'s free trial.'
+    case 'trial_expired':
+      return 'This organization\'s free trial has ended. Choose a plan to keep using Capgo.'
+    case 'plan_over_limit':
+      return 'This organization has outgrown its plan. Upgrade the plan or buy credits to continue.'
+    default:
+      return 'This organization needs an active plan to use this feature.'
+  }
+}
+
+/** Whether the card-required trial applies. GoTrue errors fall back to the local rule, never a 500. */
+async function safeRequiresCardForTrial(c: Context, row: OrgBillingRow): Promise<boolean> {
+  const eligibilityRow = {
+    created_by: row.created_by,
+    provisioned_at: row.provisioned_at,
+    created_at: row.org_created_at,
+    trial_at: row.trial_at,
+    paid_at: row.paid_at,
+    canceled_at: row.canceled_at,
+    subscription_id: row.subscription_id,
+    status: row.stripe_status,
+  }
+  // No Stripe row yet: nothing to evaluate.
+  if (!row.trial_at)
+    return false
+  try {
+    return await resolveCardTrialEligibility(c, eligibilityRow)
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'org billing gate: card trial lookup failed', orgId: row.org_id, error: serializeError(error) })
+    return isCardTrialEligible(eligibilityRow)
+  }
+}
+
+/** Builds the 402 for a denied row. Exported for callers that already hold the row. */
+export async function throwOrgBillingRequired(c: Context, row: OrgBillingRow, options: OrgBillingGateOptions = {}): Promise<never> {
+  const requiresCardForTrial = await safeRequiresCardForTrial(c, row)
+  const { billingState } = evaluateOrgBillingAccess(row, { mode: options.mode, requiresCardForTrial })
+  const state = billingState ?? 'unpaid'
+  const base = consoleBaseUrl(c)
+  const orgParam = encodeURIComponent(row.org_id)
+  cloudlog({ requestId: c.get('requestId'), message: 'org billing gate: payment required', orgId: row.org_id, billingState: state, mode: options.mode ?? 'active' })
+  return quickError(402, options.code ?? 'payment_required', options.message ?? defaultMessage(state), {
+    org_id: row.org_id,
+    plans_url: `${base}/settings/organization/plans?oid=${orgParam}`,
+    billing_state: state,
+    requires_card_for_trial: requiresCardForTrial,
+    ...(requiresCardForTrial ? { billing_url: `${base}/settings/organization/billing?oid=${orgParam}&trial_card=1` } : {}),
+  }, undefined, { alert: false })
+}
+
+/**
+ * Service-role read outside a transaction, so Hyperdrive can cache it (a transaction would not be).
+ * Billing state may be up to the cache age old; the console paywall reads the same columns.
+ */
+async function withServicePg<T>(c: Context, run: (pg: Awaited<ReturnType<typeof getPgClient>>) => Promise<T>): Promise<T> {
+  const pg = await getPgClient(c)
+  try {
+    return await run(pg)
+  }
+  catch (error) {
+    if (isFreshPgClientRetryError(error))
+      releasePgClient(pg, pg, error instanceof Error ? error : true)
+    throw error
+  }
+  finally {
+    closeClient(c, pg)
+  }
+}
+
+async function readTargetRow(c: Context, target: OrgBillingTarget): Promise<OrgBillingRow | null> {
+  return withServicePg(c, async (pg) => {
+    if ('orgId' in target)
+      return await getOrgBillingGate.run(pg, { orgId: target.orgId }) ?? null
+    return await getAppOrgBillingGate.run(pg, { appId: target.appId }) ?? null
+  })
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function validTarget(target: OrgBillingTarget): boolean {
+  if ('orgId' in target)
+    return typeof target.orgId === 'string' && UUID.test(target.orgId)
+  return typeof target.appId === 'string' && target.appId.length > 0 && target.appId.length <= 512
+}
+
+/**
+ * True when the caller may read the org (or app). The gate only reveals billing state to them;
+ * everyone else gets the route's own 401/403/404.
+ */
+async function callerCanReadTarget(c: Context, target: OrgBillingTarget, row: OrgBillingRow): Promise<boolean> {
+  const ctx = c as Context<MiddlewareKeyVariables>
+  if (!ctx.get('auth')?.userId)
+    return false
+  if ('appId' in target)
+    return checkPermission(ctx, 'app.read', { appId: target.appId, orgId: row.org_id })
+  return checkPermission(ctx, 'org.read', { orgId: row.org_id })
+}
+
+/**
+ * Throws 402 when the org (or the app's org) has no active billing. Returns when Stripe is not
+ * configured, the target does not exist (the route answers 404) or the caller cannot read it.
+ */
+export async function requireOrgBillingActive(c: Context, target: OrgBillingTarget, options: OrgBillingGateOptions = {}): Promise<void> {
+  if (!isStripeConfigured(c) || !validTarget(target))
+    return
+  const row = await readTargetRow(c, target)
+  if (!row)
+    return
+  if (evaluateOrgBillingAccess(row, { mode: options.mode }).allowed)
+    return
+  if (!options.callerAuthorized && !(await callerCanReadTarget(c, target, row)))
+    return
+  await throwOrgBillingRequired(c, row, options)
+}
+
+/**
+ * `requireOrgBillingActive` for each distinct org (an API key bound to several orgs). Without any
+ * org it falls back to `requireUserHasActiveBillingOrg` for `userId`.
+ */
+export async function requireOrgsBillingActive(c: Context, orgIds: readonly string[], userId: string | null | undefined, options: OrgBillingGateOptions = {}): Promise<void> {
+  if (!isStripeConfigured(c))
+    return
+  const unique = [...new Set(orgIds.filter(Boolean))]
+  if (unique.length === 0) {
+    if (userId)
+      await requireUserHasActiveBillingOrg(c, userId, options)
+    return
+  }
+  for (const orgId of unique)
+    await requireOrgBillingActive(c, { orgId }, options)
+}
+
+/** Billing rows of every org the user belongs to (direct membership or a live user role binding). */
+export async function listUserOrgBillingRows(c: Context, userId: string, now = new Date()): Promise<OrgBillingRow[]> {
+  const rows = await withServicePg(c, pg => listUserOrgBillingGate.run(pg, { userId }))
+  const byOrg = new Map<string, OrgBillingRow>()
+  for (const { membership_expires_at, ...row } of rows) {
+    if (membership_expires_at && new Date(membership_expires_at).getTime() <= now.getTime())
+      continue
+    byOrg.set(row.org_id, row)
+  }
+  return [...byOrg.values()]
+}
+
+/**
+ * For user-scoped operations with no org or app (an all-org API key, an unscoped console query):
+ * passes when the user has no org yet or at least one org with active billing.
+ */
+export async function requireUserHasActiveBillingOrg(c: Context, userId: string, options: OrgBillingGateOptions = {}): Promise<void> {
+  if (!isStripeConfigured(c) || !userId)
+    return
+  const now = new Date()
+  const rows = await listUserOrgBillingRows(c, userId, now)
+  if (rows.length === 0 || rows.some(row => evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed))
+    return
+  const denied = [...rows].sort((a, b) => a.org_id.localeCompare(b.org_id))[0]
+  await throwOrgBillingRequired(c, denied, options)
+}
+
+/**
+ * Splits `orgIds` by billing standing. Every org is active when Stripe is not configured, and an
+ * unknown org id is dropped. Callers must only pass orgs the caller is already authorized to read.
+ */
+export async function partitionOrgIdsByBilling(c: Context, orgIds: readonly string[], options: { mode?: OrgBillingMode } = {}): Promise<{ active: string[], denied: OrgBillingRow[] }> {
+  if (!isStripeConfigured(c) || orgIds.length === 0)
+    return { active: [...orgIds], denied: [] }
+  const valid = orgIds.filter(orgId => UUID.test(orgId))
+  const rows = valid.length ? await withServicePg(c, pg => listOrgsBillingGate.run(pg, { orgIds: valid })) : []
+  const now = new Date()
+  const byOrg = new Map(rows.map(row => [row.org_id.toLowerCase(), row]))
+  const active: string[] = []
+  const denied: OrgBillingRow[] = []
+  for (const orgId of orgIds) {
+    const row = byOrg.get(orgId.toLowerCase())
+    if (!row)
+      continue
+    if (evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed)
+      active.push(orgId)
+    else
+      denied.push(row)
+  }
+  return { active, denied }
+}
+
+/** The app of a bundle id, for routes that only carry `app_version_id`. */
+export async function billingTargetFromVersionId(c: Context, versionId: unknown): Promise<OrgBillingTarget | null> {
+  const id = typeof versionId === 'string' ? versionId.trim() : typeof versionId === 'number' ? String(versionId) : ''
+  if (!/^\d{1,18}$/.test(id))
+    return null
+  const row = await withServicePg(c, pg => getAppVersionAppId.run(pg, { versionId: id }))
+  return row?.app_id ? { appId: row.app_id } : null
+}
+
+/** True when `error` is the 402 this module throws. */
+export function isOrgBillingRequiredError(error: unknown): error is HTTPException {
+  return error instanceof HTTPException && error.status === 402
+}
+
+/** The `moreInfo` payload of a 402 thrown by this module. */
+export function orgBillingErrorDetails(error: HTTPException): { error: string, message: string, moreInfo: Record<string, unknown> } {
+  const cause = (error.cause ?? {}) as { error?: string, moreInfo?: Record<string, unknown> }
+  return { error: cause.error ?? 'payment_required', message: error.message, moreInfo: cause.moreInfo ?? {} }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Route helpers
+// ---------------------------------------------------------------------------------------------
+
+type GateRequestContext = Context<MiddlewareKeyVariables>
+
+/** Reads the JSON body without consuming it, so the handler can still parse it. */
+export async function peekJsonBody(c: Context): Promise<Record<string, unknown> | null> {
+  const method = c.req.method.toUpperCase()
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')
+    return null
+  const contentType = c.req.header('content-type') ?? ''
+  if (contentType && !contentType.toLowerCase().includes('json'))
+    return null
+  try {
+    const raw = c.req.raw
+    const body = raw.bodyUsed ? await c.req.json() : await raw.clone().json()
+    return body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null
+  }
+  catch {
+    return null
+  }
+}
+
+function firstString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim())
+      return value.trim()
+  }
+  return null
+}
+
+export interface RequestTargetFields {
+  /** Route param holding an app id (e.g. `id` in `/app/:id`). */
+  appParam?: string
+  /** Route param holding an org id. */
+  orgParam?: string
+  /** Query/body keys holding an app id, first match wins. Default `['app_id']`. */
+  appKeys?: string[]
+  /** Query/body keys holding an org id, first match wins. Default `['org_id', 'orgId']`. */
+  orgKeys?: string[]
+}
+
+/** Resolves the billing target from route params, query string or JSON body. App wins over org. */
+export async function billingTargetFromRequest(c: Context, fields: RequestTargetFields = {}): Promise<OrgBillingTarget | null> {
+  const appKeys = fields.appKeys ?? ['app_id']
+  const orgKeys = fields.orgKeys ?? ['org_id', 'orgId']
+  const fromParams = firstString(fields.appParam ? c.req.param(fields.appParam) : undefined)
+  if (fromParams)
+    return { appId: fromParams }
+  const orgParam = firstString(fields.orgParam ? c.req.param(fields.orgParam) : undefined)
+  if (orgParam)
+    return { orgId: orgParam }
+  const query = c.req.query()
+  const body = await peekJsonBody(c)
+  const appId = firstString(...appKeys.map(key => query[key]), ...appKeys.map(key => body?.[key]))
+  if (appId)
+    return { appId }
+  const orgId = firstString(...orgKeys.map(key => query[key]), ...orgKeys.map(key => body?.[key]))
+  if (orgId)
+    return { orgId }
+  return null
+}
+
+export interface OrgBillingMiddlewareOptions extends OrgBillingGateOptions {
+  /** Custom resolver. Defaults to `billingTargetFromRequest(c, fields)`. */
+  resolve?: (c: GateRequestContext) => Promise<OrgBillingTarget | null> | OrgBillingTarget | null
+  fields?: RequestTargetFields
+  /** Without an org or app in the request, require at least one active org for the caller. */
+  userFallback?: boolean
+  /** Skip the gate for this request (e.g. self-leave). Runs before any lookup. */
+  skip?: (c: GateRequestContext) => Promise<boolean> | boolean
+}
+
+/**
+ * Route middleware. Place it after the auth middleware: it needs `auth` to keep the 402 for
+ * callers who can read the target.
+ */
+export function orgBillingGate(options: OrgBillingMiddlewareOptions = {}): MiddlewareHandler<MiddlewareKeyVariables> {
+  return async (c, next) => {
+    if (!isStripeConfigured(c) || (options.skip && await options.skip(c))) {
+      await next()
+      return
+    }
+    const target = options.resolve ? await options.resolve(c) : await billingTargetFromRequest(c, options.fields)
+    if (target) {
+      await requireOrgBillingActive(c, target, options)
+    }
+    else if (options.userFallback) {
+      const userId = c.get('auth')?.userId
+      if (userId)
+        await requireUserHasActiveBillingOrg(c, userId, options)
+    }
+    await next()
+  }
+}

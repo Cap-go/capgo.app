@@ -6,6 +6,12 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
   isStripeConfigured: () => true,
 }))
 
+const billingGate = vi.hoisted(() => ({ requireOrgBillingActive: vi.fn(async () => undefined) }))
+vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
+  requireOrgBillingActive: billingGate.requireOrgBillingActive,
+}))
+
 const { statisticsTestUtils } = await import('../supabase/functions/_backend/public/statistics/index.ts')
 
 const ORG_1 = '00000000-0000-4000-8000-000000000001'
@@ -92,5 +98,30 @@ describe('statistics organization access batch', () => {
     const { db, calls } = fakeDb({})
     await statisticsTestUtils.checkOrganizationsAccess(c, [], db)
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('statistics console session paywall', () => {
+  const c = { get: () => undefined } as any
+
+  it('checks the app org billing for console sessions instead of skipping it', async () => {
+    billingGate.requireOrgBillingActive.mockClear()
+    let reads = 0
+    const db = (async () => {
+      reads++
+      return [{ owner_org: ORG_1 }]
+    }) as any
+    const jwtAuth = { userId: 'user', authType: 'jwt', apikey: null, jwt: 'token' } as any
+    await expect(statisticsTestUtils.getStatsAppOwnerOrgOrThrow(c, jwtAuth, 'com.example.app', db)).resolves.toBe(ORG_1)
+    expect(billingGate.requireOrgBillingActive).toHaveBeenCalledWith(c, { orgId: ORG_1 }, { code: 'subscription_required', callerAuthorized: true })
+    // Only the owner lookup: the API key paying/good-plan read is not used for console sessions.
+    expect(reads).toBe(1)
+  })
+
+  it('propagates the 402 of an unpaid org', async () => {
+    billingGate.requireOrgBillingActive.mockRejectedValueOnce(Object.assign(new Error('Payment required'), { status: 402 }))
+    const db = (async () => [{ owner_org: ORG_1 }]) as any
+    const jwtAuth = { userId: 'user', authType: 'jwt', apikey: null, jwt: 'token' } as any
+    await expect(statisticsTestUtils.getStatsAppOwnerOrgOrThrow(c, jwtAuth, 'com.example.app', db)).rejects.toMatchObject({ status: 402 })
   })
 })

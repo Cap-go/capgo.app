@@ -9,6 +9,7 @@ import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import { getOrgNotificationOverview } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface OrgNotificationStatsBody {
   org_id?: string
@@ -16,6 +17,9 @@ interface OrgNotificationStatsBody {
 }
 
 export const app = createHono('private/org_notification_stats', version)
+
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
 app.use('*', useCors)
 
 async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0], orgId: string) {
@@ -38,7 +42,7 @@ async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0],
   }
 }
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<OrgNotificationStatsBody>(c)
   if (typeof body.org_id !== 'string' || !body.org_id.trim())
     throw simpleError('missing_params', 'org_id is required')

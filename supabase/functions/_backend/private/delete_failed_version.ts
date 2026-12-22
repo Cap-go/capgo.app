@@ -11,6 +11,7 @@ import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { deleteFailedR2DirectVersion, findFailedR2DirectVersion } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataUpload {
   app_id: string
@@ -24,7 +25,10 @@ function singleRowError(rows: number) {
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
-app.delete('/', middlewareKey(), async (c) => {
+// Paywall (no-op without Stripe); `active`: paying orgs over their plan can still clean up.
+const billingGate = orgBillingGate()
+
+app.delete('/', middlewareKey(), billingGate, async (c) => {
   const body = await parseBody<DataUpload>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'delete failed version body', body })
   const apikey = c.get('apikey')

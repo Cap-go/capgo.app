@@ -23,6 +23,7 @@ import {
   getNativeObserveVersionStats,
   listNativeObserveReleaseMarkers,
 } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 dayjs.extend(utc)
 
@@ -959,9 +960,12 @@ async function readNativeObservePluginStats(c: Context<MiddlewareKeyVariables>, 
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<NativeObserveStatsRequest>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post native_observe_stats body', body })
 

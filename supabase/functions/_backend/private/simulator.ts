@@ -6,8 +6,12 @@ import { listSimulators, readSimulator, startSimulator, stopSimulator } from '..
 import { parseBody, simpleError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { authPrincipal } from '../utils/pg_rls.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 export const app = new Hono()
+
+// Paywall (no-op without Stripe). Listing and stopping simulators stay open.
+const billingGate = orgBillingGate()
 
 app.use('/*', useCors)
 
@@ -18,7 +22,7 @@ function userId(c: { get: (key: 'auth') => { userId?: string } | undefined }) {
   return id
 }
 
-app.get('/outputs', middlewareAuth, async (c) => {
+app.get('/outputs', middlewareAuth, billingGate, async (c) => {
   const appId = c.req.query('app_id') ?? ''
   const jobIds = (c.req.query('job_ids') ?? '').split(',').map(id => id.trim()).filter(Boolean)
   const id = userId(c)
@@ -30,19 +34,20 @@ app.get('/outputs', middlewareAuth, async (c) => {
   return c.json({ outputs, failed })
 })
 
-// The app's last 50 simulators, with the build time each one counted.
+// The app's last 50 simulators, with the build time each one counted. Not gated: the console
+// calls it to settle billable simulator time before deleting an app.
 app.get('/', middlewareAuth, async (c) => {
   const id = userId(c)
   return listSimulators(c, { app_id: c.req.query('app_id') }, id, authPrincipal(c))
 })
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<SimulatorBody>(c)
   const id = userId(c)
   return startSimulator(c, body, id, authPrincipal(c))
 })
 
-app.get('/:id', middlewareAuth, async (c) => {
+app.get('/:id', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<SimulatorBody>(c).catch(() => c.req.query() as SimulatorBody)
   const id = userId(c)
   return readSimulator(c, c.req.param('id'), body, id, authPrincipal(c))

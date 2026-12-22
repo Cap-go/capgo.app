@@ -23,9 +23,14 @@ export function apikeyRbacId(ctx: McpToolContext): string | null {
   return ctx.apikeyRow?.rbac_id ?? null
 }
 
-function mapSubscribeError(error: unknown): { code: number, message: string } {
-  const record = (error && typeof error === 'object') ? error as { code?: string, message?: string } : {}
+/** JSON-RPC error code of a subscribe refused by the paywall (HTTP 402 elsewhere). */
+export const MCP_PAYMENT_REQUIRED_CODE = -32028
+
+function mapSubscribeError(error: unknown): { code: number, message: string, data?: Record<string, unknown> } {
+  const record = (error && typeof error === 'object') ? error as { code?: string, message?: string, moreInfo?: Record<string, unknown> } : {}
   const code = record.code
+  if (code === 'payment_required')
+    return { code: MCP_PAYMENT_REQUIRED_CODE, message: record.message ?? 'Payment required', data: { status: 402, ...record.moreInfo } }
   if (code === 'forbidden')
     return { code: -32024, message: record.message ?? 'Forbidden' }
   if (code === 'app_scoped_key')
@@ -139,7 +144,7 @@ export async function handleEventsSubscribe(
   }
   catch (error) {
     const mapped = mapSubscribeError(error)
-    return jsonRpcError(requestId, mapped.code ?? JSON_RPC_ERRORS.internalError, mapped.message ?? 'Subscribe failed')
+    return jsonRpcError(requestId, mapped.code ?? JSON_RPC_ERRORS.internalError, mapped.message ?? 'Subscribe failed', mapped.data)
   }
 }
 

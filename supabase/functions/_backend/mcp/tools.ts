@@ -1914,6 +1914,10 @@ const mcpEventTools: McpTool[] = [
       catch (error) {
         const code = (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') ? error.code : undefined
         const message = error instanceof Error ? error.message : String(error)
+        if (code === 'payment_required') {
+          const moreInfo = (error as { moreInfo?: Record<string, unknown> }).moreInfo ?? {}
+          return textResult({ error: 'payment_required', status: 402, message, ...moreInfo }, true)
+        }
         if (code === 'secret_setup_required') {
           return textResult({
             error: 'secret_setup_required',

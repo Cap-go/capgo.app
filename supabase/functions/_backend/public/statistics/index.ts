@@ -9,6 +9,7 @@ import { createSchema, makeIssue, safeParseSchema } from '../../utils/schema_val
 import { honoFactory, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
+import { partitionOrgIdsByBilling, requireOrgBillingActive, throwOrgBillingRequired } from '../../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, isBrokenPgConnectionError, isPgClientBroken, releasePgClient } from '../../utils/pg.ts'
 import { isFreshPgClientRetryError, isTransientDatabaseError } from '../../utils/pg_errors.ts'
 import { apikeyPrincipal, authPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
@@ -372,6 +373,9 @@ async function getStatsAppOwnerOrgOrThrow(
 
   if (ownerOrg && auth.authType !== 'jwt')
     await checkOrganizationAccess(c, ownerOrg, db)
+  // Console sessions: same standing as the console paywall. Callers checked app.read first.
+  else if (ownerOrg)
+    await requireOrgBillingActive(c, { orgId: ownerOrg }, { code: 'subscription_required', callerAuthorized: true })
 
   return ownerOrg
 }
@@ -1342,7 +1346,8 @@ app.get('/org/:org_id', async (c) => {
   const principal = getStatsPrincipal(c, auth)
 
   const { data: finalStats, error } = await withStatsDb(c, principal, async (db) => {
-    // Check organization payment status before returning stats
+    // Check organization payment status before returning stats. Console sessions stay exempt:
+    // the plans page sizes its plan suggestion from this route, also for unpaid orgs.
     if (auth.authType !== 'jwt')
       await checkOrganizationAccess(c, orgId, db)
 
@@ -1442,8 +1447,17 @@ app.get('/user', async (c) => {
     }
 
     // Check organization payment status for every organization before returning stats
-    if (auth.authType !== 'jwt')
+    if (auth.authType !== 'jwt') {
       await checkOrganizationsAccess(c, orgIds, db)
+    }
+    else {
+      // Console sessions: keep the orgs in good standing; 402 when none is.
+      const { active, denied } = await partitionOrgIdsByBilling(c, orgIds)
+      if (active.length === 0 && denied.length > 0)
+        await throwOrgBillingRequired(c, denied[0], { code: 'subscription_required' })
+      if (active.length > 0)
+        orgIds.splice(0, orgIds.length, ...active)
+    }
 
     if (auth.authType === 'apikey') {
       const { data: appRows, error: appsError } = await executeStatsQueryWithRetry<{ app_id: string | null }[]>(

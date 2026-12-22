@@ -3,6 +3,7 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { bodyLimit } from 'hono/body-limit'
 import { honoFactory, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 export const app = honoFactory.createApp()
 
@@ -15,6 +16,8 @@ app.use('*', async (c, next) => {
   c.header('Cache-Control', 'no-store')
   await next()
 })
+// Paywall (no-op without Stripe): the caller needs at least one org in good standing.
+app.use('*', orgBillingGate({ resolve: () => null, userFallback: true }))
 app.use('*', bodyLimit({
   maxSize: 1024 * 1024,
   onError: () => quickError(413, 'request_too_large', 'Assistant request exceeds the size limit'),

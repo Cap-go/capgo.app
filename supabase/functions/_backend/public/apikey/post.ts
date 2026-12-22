@@ -8,6 +8,7 @@ import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hon
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
+import { requireOrgsBillingActive } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import {
@@ -183,6 +184,9 @@ app.post('/', middlewareAuth(), async (c) => {
   validateApiKeyGlobalPermissionsForBindings(globalPermissions, resolvedBindings, c.get('requestId'))
 
   const allOrgIds = [...new Set(resolvedBindings.map(binding => binding.org_id))]
+  // Paywall (no-op without Stripe). The gate only answers 402 to callers who can read the org,
+  // so it reveals nothing before the binding permission check below.
+  await requireOrgsBillingActive(c, allOrgIds, auth.userId)
 
   let apikeyData: ApiKeyRow | null = null
 

@@ -32,6 +32,7 @@ import {
   setCliBundlesDeleted,
 } from '../queries.generated.ts'
 import { uploadCliAppIcon } from './storage_icon.ts'
+import { billingTargetFromVersionId, orgBillingGate } from '../../utils/org_billing_gate.ts'
 
 /**
  * CLI API. Every route dispatches on the `capgo_api` header (see versionedRoute):
@@ -256,6 +257,11 @@ export const app = new Hono<MiddlewareKeyVariables>()
 
 app.use('*', useCors)
 
+// Paywall (no-op without Stripe) on the app data routes. Identity, organizations, permissions,
+// preflight and the member security checks stay open so the CLI can explain a 402.
+const cliAppGate = orgBillingGate()
+const cliManifestGate = orgBillingGate({ resolve: c => billingTargetFromVersionId(c, c.req.query('app_version_id')) })
+
 app.get('/identity', middlewareKey(), versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
@@ -452,7 +458,7 @@ app.get('/members/password-policy', middlewareKey(), versionedRoute<CliContext>(
   },
 }))
 
-app.post('/storage/icon', middlewareKey(), versionedRoute<CliContext>({
+app.post('/storage/icon', middlewareKey(), cliAppGate, versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
     return uploadCliAppIcon(c, apikey)
@@ -468,7 +474,7 @@ app.get('/apps/visible', middlewareKey(), versionedRoute<CliContext>({
   },
 }))
 
-app.get('/channels', middlewareKey(), versionedRoute<CliContext>({
+app.get('/channels', middlewareKey(), cliAppGate, versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { app_id: appId, name, linked_version_id: linkedVersionId } = parseQuery(c, channelsQuerySchema, ['app_id', 'name', 'linked_version_id'])
     // Fetch one sentinel row past the cap in a single query: fail loudly instead of returning a silently truncated list.
@@ -492,7 +498,7 @@ app.get('/channels', middlewareKey(), versionedRoute<CliContext>({
   },
 }))
 
-app.get('/bundles/latest', middlewareKey(), versionedRoute<CliContext>({
+app.get('/bundles/latest', middlewareKey(), cliAppGate, versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { app_id: appId } = parseQuery(c, appIdQuerySchema, ['app_id'])
     // Includes deleted bundles: callers use this for version name occupancy.
@@ -502,7 +508,7 @@ app.get('/bundles/latest', middlewareKey(), versionedRoute<CliContext>({
   },
 }))
 
-app.post('/bundles/deleted', middlewareKey(), versionedRoute<CliContext>({
+app.post('/bundles/deleted', middlewareKey(), cliAppGate, versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const body = await parseJson(c, setBundlesDeletedBodySchema)
     // Soft-delete / restore without the channel-link guard of DELETE /bundle:
@@ -518,7 +524,7 @@ app.post('/bundles/deleted', middlewareKey(), versionedRoute<CliContext>({
   },
 }))
 
-app.get('/manifest', middlewareKey(), versionedRoute<CliContext>({
+app.get('/manifest', middlewareKey(), cliManifestGate, versionedRoute<CliContext>({
   [CLI_API_2025_10_01]: async (c) => {
     const { app_version_id: appVersionId } = parseQuery(c, manifestQuerySchema, ['app_version_id'])
     // Fetch one sentinel row past MAX_MANIFEST_ENTRIES in a single query: version_manifest

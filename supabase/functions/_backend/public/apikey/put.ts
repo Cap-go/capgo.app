@@ -12,6 +12,7 @@ import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { authPrincipal, queryJsonOne, withRlsContext } from '../../utils/pg_rls.ts'
+import { requireOrgsBillingActive } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatch, checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { validateExpirationAgainstOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import {
@@ -452,6 +453,8 @@ async function handlePut(c: Context<MiddlewareKeyVariables>, idParam?: string) {
   // Validate expiration against org policies (only if expiration or scopes are changing)
   const currentBindingOrgIds = await getApiKeyBindingOrgIds(c, existingApikey.rbac_id)
   await ensureApiKeyCanManageTargetOrgIds(c, auth, authApikey, currentBindingOrgIds, 'cannot_update_apikey', { requestId })
+  // Paywall (no-op without Stripe), after the key ownership and org management checks.
+  await requireOrgsBillingActive(c, hasBindingUpdates ? [...currentBindingOrgIds, ...bindings.map(binding => binding.org_id)] : currentBindingOrgIds, auth.userId)
   if (regenerate) {
     await assertApiKeyManagerCanRotateTarget(c, auth, existingApikey.rbac_id)
   }

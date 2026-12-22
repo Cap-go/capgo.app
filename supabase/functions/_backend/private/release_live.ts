@@ -21,6 +21,7 @@ import {
   getReleaseLiveSeries,
   listReleaseLiveCandidates,
 } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 // Near-realtime view of a release rollout on one channel. Every number is
 // scoped to that channel (the app's default channel unless the request names
@@ -887,9 +888,12 @@ export async function readReleaseLive(
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<ReleaseLiveRequest>(c)
   if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.app_id !== 'string' || !body.app_id.trim())
     throw simpleError('missing_params', 'app_id is required')

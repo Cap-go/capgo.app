@@ -1,0 +1,205 @@
+import type { Context } from 'hono'
+import type { ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
+import { HTTPException } from 'hono/http-exception'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { CONSOLE_RPCS, CONSOLE_TABLES } from '../supabase/functions/_backend/utils/console_query_allowlist.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const USER_ID = '00000000-0000-4000-8000-000000000010'
+const APP_ID = 'com.example.app'
+
+const state = vi.hoisted(() => ({
+  stripe: true,
+  denied: false,
+  requireOrg: vi.fn(),
+  requireUser: vi.fn(),
+  versionTarget: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()),
+  isStripeConfigured: () => state.stripe,
+}))
+vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
+  requireOrgBillingActive: state.requireOrg,
+  requireUserHasActiveBillingOrg: state.requireUser,
+  billingTargetFromVersionId: state.versionTarget,
+}))
+
+const { classifyConsoleQueryBilling, consoleQueryBillingDenial, CONSOLE_BILLING_ERROR_CODE } = await import('../supabase/functions/_backend/private/console_query_billing.ts')
+
+function table(name: string, operations: Array<[string, ...unknown[]]>): ConsoleQueryRequest {
+  return { kind: 'table', name, args: [], operations: operations.map(([method, ...args]) => ({ method, args })) }
+}
+
+function rpc(name: string, args: Record<string, unknown> = {}): ConsoleQueryRequest {
+  return { kind: 'rpc', name, args: [args], operations: [] }
+}
+
+function context() {
+  const values = new Map<string, unknown>([['requestId', 'request-id']])
+  return { get: (key: string) => values.get(key), set: (key: string, value: unknown) => values.set(key, value), env: {} } as unknown as Context
+}
+
+const caller = { userId: USER_ID, jwt: 'token', claims: { sub: USER_ID, role: 'authenticated' } }
+
+function paymentRequired() {
+  return new HTTPException(402, {
+    message: 'This organization\'s subscription is canceled. Choose a plan to keep using Capgo.',
+    cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID, billing_state: 'canceled', requires_card_for_trial: false } },
+  })
+}
+
+beforeEach(() => {
+  state.stripe = true
+  state.requireOrg.mockReset()
+  state.requireUser.mockReset()
+  state.versionTarget.mockReset()
+  state.requireOrg.mockResolvedValue(undefined)
+  state.requireUser.mockResolvedValue(undefined)
+  state.versionTarget.mockResolvedValue(null)
+})
+
+describe('classifyConsoleQueryBilling', () => {
+  it.each([
+    ['app_versions', [['select', '*'], ['eq', 'app_id', APP_ID]]],
+    ['channels', [['select', '*'], ['eq', 'app_id', APP_ID]]],
+    ['deploy_history', [['select', '*'], ['eq', 'app_id', APP_ID]]],
+    ['build_requests', [['select', '*'], ['eq', 'app_id', APP_ID]]],
+    ['audit_logs', [['select', '*'], ['eq', 'org_id', ORG_ID]]],
+    ['groups', [['select', '*'], ['eq', 'org_id', ORG_ID]]],
+    ['role_bindings', [['select', '*'], ['eq', 'org_id', ORG_ID]]],
+  ] as Array<[string, Array<[string, ...unknown[]]>]>)('gates every read of %s', (name, operations) => {
+    expect(classifyConsoleQueryBilling(table(name, operations)).gated).toBe(true)
+  })
+
+  it.each(['orgs', 'users', 'user_security', 'usage_credit_ledger', 'org_users'])('keeps %s open', (name) => {
+    expect(classifyConsoleQueryBilling(table(name, [['select', '*']]))).toEqual({ gated: false, targets: [], versionIds: [] })
+    expect(classifyConsoleQueryBilling(table(name, [['delete'], ['eq', 'id', 1]])).gated).toBe(false)
+  })
+
+  it('keeps apps and apikeys reads and deletes open but gates their writes', () => {
+    for (const name of ['apps', 'apikeys']) {
+      expect(classifyConsoleQueryBilling(table(name, [['select', '*']])).gated).toBe(false)
+      expect(classifyConsoleQueryBilling(table(name, [['delete'], ['eq', 'id', 1]])).gated).toBe(false)
+      expect(classifyConsoleQueryBilling(table(name, [['insert', { name: 'x' }]])).gated).toBe(true)
+      expect(classifyConsoleQueryBilling(table(name, [['update', { name: 'x' }], ['eq', 'id', 1]])).gated).toBe(true)
+      expect(classifyConsoleQueryBilling(table(name, [['upsert', { name: 'x' }]])).gated).toBe(true)
+    }
+  })
+
+  it('reads the scope from eq, in, match, filter and written rows', () => {
+    expect(classifyConsoleQueryBilling(table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]])).targets).toEqual([{ appId: APP_ID }])
+    expect(classifyConsoleQueryBilling(table('channels', [['select', '*'], ['in', 'app_id', [APP_ID, 'com.example.other']]])).targets).toEqual([{ appId: APP_ID }, { appId: 'com.example.other' }])
+    expect(classifyConsoleQueryBilling(table('app_versions', [['select', '*'], ['match', { owner_org: ORG_ID }]])).targets).toEqual([{ orgId: ORG_ID }])
+    expect(classifyConsoleQueryBilling(table('channels', [['select', '*'], ['filter', 'app_id', 'in', `(${APP_ID})`]])).targets).toEqual([{ appId: APP_ID }])
+    expect(classifyConsoleQueryBilling(table('apps', [['insert', [{ app_id: APP_ID, owner_org: ORG_ID }]]])).targets).toEqual([{ appId: APP_ID }, { orgId: ORG_ID }])
+    expect(classifyConsoleQueryBilling(table('version_manifest', [['select', '*'], ['eq', 'app_version_id', 42]])).versionIds).toEqual(['42'])
+    // role_bindings.app_id holds the app uuid: only the org column scopes it.
+    expect(classifyConsoleQueryBilling(table('role_bindings', [['select', '*'], ['eq', 'app_id', ORG_ID]])).targets).toEqual([])
+  })
+
+  it('gates operational RPCs and reads their scope arguments', () => {
+    expect(classifyConsoleQueryBilling(rpc('get_app_stats_refresh_state', { p_app_id: APP_ID }))).toEqual({ gated: true, targets: [{ appId: APP_ID }], versionIds: [] })
+    expect(classifyConsoleQueryBilling(rpc('get_update_daily_counts', { p_app_ids: [APP_ID], p_start: '2026-01-01', p_end: '2026-01-31' })).targets).toEqual([{ appId: APP_ID }])
+    expect(classifyConsoleQueryBilling(rpc('invite_user_to_org_rbac', { org_id: ORG_ID, email: 'teammate@example.com', role_name: 'org_member' })).targets).toEqual([{ orgId: ORG_ID }])
+    expect(classifyConsoleQueryBilling(rpc('transfer_app', { p_app_id: APP_ID, p_new_org_id: ORG_ID })).targets).toEqual([{ appId: APP_ID }, { orgId: ORG_ID }])
+    expect(classifyConsoleQueryBilling(rpc('acknowledge_compatibility_event', { event_id: 1, note: '' }))).toEqual({ gated: true, targets: [], versionIds: [] })
+  })
+
+  it.each([
+    'get_orgs_v7',
+    'get_org_apps_with_last_upload',
+    'is_paying_org',
+    'find_best_plan_v3',
+    'get_current_plan_name_org',
+    'get_plan_usage_percent_detailed',
+    'get_org_storage_usage',
+    'get_account_removal_date',
+    'delete_user',
+    'restore_deleted_account',
+    'is_account_disabled',
+    'is_not_deleted',
+    'is_platform_admin',
+    'verify_mfa',
+    'dismiss_getting_started',
+    'verify_getting_started',
+    'accept_invitation_to_org',
+    'rbac_check_permission',
+    'rbac_check_permission_direct',
+    'rbac_check_permissions',
+    'get_org_user_access_rbac',
+    'get_app_access_rbac',
+    'get_org_members',
+    'get_org_members_rbac',
+  ])('keeps the %s RPC open', (name) => {
+    expect(classifyConsoleQueryBilling(rpc(name)).gated).toBe(false)
+  })
+
+  it('covers tables and RPCs the console can reach', () => {
+    for (const name of ['app_versions', 'channels', 'version_manifest', 'apps', 'apikeys'])
+      expect(CONSOLE_TABLES.has(name)).toBe(true)
+    for (const name of ['get_update_daily_counts', 'transfer_app', 'request_org_chart_refresh', 'update_org_member_role'])
+      expect(CONSOLE_RPCS.has(name)).toBe(true)
+  })
+})
+
+describe('consoleQueryBillingDenial', () => {
+  it('is a no-op without Stripe', async () => {
+    state.stripe = false
+    state.requireOrg.mockRejectedValue(paymentRequired())
+    await expect(consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]]), caller)).resolves.toBeNull()
+    expect(state.requireOrg).not.toHaveBeenCalled()
+  })
+
+  it('never checks billing for open queries', async () => {
+    await expect(consoleQueryBillingDenial(context(), rpc('get_orgs_v7'), caller)).resolves.toBeNull()
+    await expect(consoleQueryBillingDenial(context(), table('apps', [['delete'], ['eq', 'app_id', APP_ID]]), caller)).resolves.toBeNull()
+    expect(state.requireOrg).not.toHaveBeenCalled()
+    expect(state.requireUser).not.toHaveBeenCalled()
+  })
+
+  it('returns a PostgREST-shaped 402 for an unpaid org', async () => {
+    state.requireOrg.mockRejectedValue(paymentRequired())
+    const ctx = context()
+    const result = await consoleQueryBillingDenial(ctx, table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]]), caller)
+    expect(result).toEqual({
+      data: null,
+      error: {
+        message: 'This organization\'s subscription is canceled. Choose a plan to keep using Capgo.',
+        code: CONSOLE_BILLING_ERROR_CODE,
+        details: JSON.stringify({ org_id: ORG_ID, billing_state: 'canceled', requires_card_for_trial: false }),
+      },
+      count: null,
+      status: 402,
+    })
+    expect(state.requireOrg).toHaveBeenCalledWith(ctx, { appId: APP_ID })
+    // The gate checks read access as the console user.
+    expect(ctx.get('auth' as never)).toMatchObject({ userId: USER_ID, authType: 'jwt' })
+  })
+
+  it('lets a paid org run its query', async () => {
+    await expect(consoleQueryBillingDenial(context(), rpc('get_app_stats_refresh_state', { p_app_id: APP_ID }), caller)).resolves.toBeNull()
+    expect(state.requireOrg).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to the caller\'s orgs for an unscoped operational query', async () => {
+    state.requireUser.mockRejectedValue(paymentRequired())
+    const result = await consoleQueryBillingDenial(context(), table('group_members', [['select', '*']]), caller)
+    expect(result?.status).toBe(402)
+    expect(state.requireUser).toHaveBeenCalledWith(expect.anything(), USER_ID)
+  })
+
+  it('resolves manifest rows to their app', async () => {
+    state.versionTarget.mockResolvedValue({ appId: APP_ID })
+    await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', 42]]), caller)
+    expect(state.versionTarget).toHaveBeenCalledWith(expect.anything(), '42')
+    expect(state.requireOrg).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
+  })
+
+  it('rethrows errors that are not a paywall denial', async () => {
+    state.requireOrg.mockRejectedValue(new Error('database unavailable'))
+    await expect(consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', APP_ID]]), caller)).rejects.toThrow('database unavailable')
+  })
+})

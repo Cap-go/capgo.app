@@ -13,6 +13,7 @@ import { appIdSchema, deviceIdListSchema, hasInvalidQueryLimitInput, hasUnsafeQu
 import { checkPermission } from '../utils/rbac.ts'
 import { readStats, readStatsInsights } from '../utils/stats.ts'
 import { getRollingStatsPeriod } from '../utils/statsPeriod.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataStats {
   appId: string
@@ -117,6 +118,9 @@ interface ValidatedStatsRequest<T extends StatsBody | ExportBody> {
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } })
+
 // Browser clients call this endpoint and require CORS preflight (OPTIONS).
 // Use '*' so it also applies to sub-routes like '/export'.
 app.use('*', useCors)
@@ -200,12 +204,12 @@ function createStatsReadParams(
   }
 }
 
-app.post('/', middlewareAuth(), async (c) => {
+app.post('/', middlewareAuth(), billingGate, async (c) => {
   const { body, startDate, endDate } = await getValidatedStatsRequestBody(c, statsBodySchema, 'post private/stats body')
   return c.json(await readStats(c, createStatsReadParams(body, startDate, endDate)))
 })
 
-app.post('/insights', middlewareAuth(), async (c) => {
+app.post('/insights', middlewareAuth(), billingGate, async (c) => {
   const bodyRaw = await parseBody<DataStats>(c)
   const parsed = safeParseSchema(statsInsightsSchema, bodyRaw)
   if (!parsed.success)
@@ -244,7 +248,7 @@ app.post('/insights', middlewareAuth(), async (c) => {
   })
 })
 
-app.post('/export', middlewareAuth(), async (c) => {
+app.post('/export', middlewareAuth(), billingGate, async (c) => {
   const { body, startDate, endDate } = await getValidatedStatsRequestBody(c, exportSchema, 'post private/stats/export body')
   const format: NonNullable<ExportBody['format']> = body.format ?? 'csv'
   const limit = Math.min(Math.max(body.limit ?? 10_000, 1), MAX_QUERY_LIMIT)

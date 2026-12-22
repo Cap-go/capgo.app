@@ -19,6 +19,7 @@ import {
   deleteChannelDeviceOverride as deleteChannelDeviceOverrideQuery,
   upsertChannelDeviceOverride,
 } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 const setBodySchema = z.object({
   app_id: z.string(),
@@ -46,6 +47,9 @@ type ChannelRow = Pick<Database['public']['Tables']['channels']['Row'], 'id' | '
 type ChannelDeviceRow = Pick<Database['public']['Tables']['channel_devices']['Row'], 'app_id' | 'channel_id' | 'owner_org'>
 
 export const app = new Hono<MiddlewareKeyVariables>()
+
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
 
 app.use('/', useCors)
 
@@ -187,7 +191,7 @@ export async function deleteChannelDeviceOverride(c: Context<MiddlewareKeyVariab
   return c.json(BRES)
 }
 
-app.post('/', middlewareAuth(), async (c) => {
+app.post('/', middlewareAuth(), billingGate, async (c) => {
   const body = await parseBody<SetChannelDeviceBody>(c)
   const parsedBodyResult = safeParseSchema(setBodySchema, body)
   if (!parsedBodyResult.success) {
@@ -197,7 +201,7 @@ app.post('/', middlewareAuth(), async (c) => {
   return setChannelDeviceOverride(c, parsedBodyResult.data)
 })
 
-app.delete('/', middlewareAuth(), async (c) => {
+app.delete('/', middlewareAuth(), billingGate, async (c) => {
   const body = await parseBody<DeleteChannelDeviceBody>(c)
   const parsedBodyResult = safeParseSchema(deleteBodySchema, body)
   if (!parsedBodyResult.success) {

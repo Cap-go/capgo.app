@@ -13,6 +13,7 @@ import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
+import { orgBillingGate, peekJsonBody } from '../utils/org_billing_gate.ts'
 import { version } from '../utils/version.ts'
 import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
 import {
@@ -125,9 +126,43 @@ function createRequireAuthAndGuardLimitedKeys(requireMfa: boolean) {
       await assertJwtMfaAssurance(c, auth)
     }
 
-    await next()
+    // Paywall (no-op without Stripe), after authentication.
+    return roleBindingsBillingGate(c, next)
   }
 }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The org a role binding route acts on: `:org_id`, the app of `:app_id`, the binding of `:binding_id`, or the body `org_id`. */
+async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<{ orgId: string } | null> {
+  const orgId = c.req.param('org_id')
+  if (orgId)
+    return { orgId }
+  const appUuid = c.req.param('app_id')
+  const bindingId = c.req.param('binding_id')
+  if (!appUuid && !bindingId) {
+    const body = await peekJsonBody(c)
+    return typeof body?.org_id === 'string' && body.org_id ? { orgId: body.org_id } : null
+  }
+  const lookupId = appUuid ?? bindingId!
+  if (!UUID_PATTERN.test(lookupId))
+    return null
+  const pgClient = await getPgClient(c)
+  try {
+    const pgSession = getPgExecutor(pgClient)
+    if (appUuid) {
+      const appRow = await loadRoleBindingApp(pgSession, appUuid)
+      return appRow ? { orgId: appRow.ownerOrg } : null
+    }
+    const [binding] = await roleBindingById(lookupId).run(pgSession)
+    return binding?.org_id ? { orgId: binding.org_id } : null
+  }
+  finally {
+    closeClient(c, pgClient)
+  }
+}
+
+const roleBindingsBillingGate = orgBillingGate({ resolve: roleBindingBillingTarget })
 
 const requireAuthAndGuardLimitedKeys = createRequireAuthAndGuardLimitedKeys(false)
 const requireAuthMfaAndGuardLimitedKeys = createRequireAuthAndGuardLimitedKeys(true)

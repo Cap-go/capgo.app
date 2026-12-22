@@ -1,0 +1,363 @@
+import type { Context } from 'hono'
+import type { OrgBillingRow } from '../supabase/functions/_backend/utils/org_billing_gate.ts'
+import { readFileSync } from 'node:fs'
+import { Hono } from 'hono'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const ORG_ID = '00000000-0000-4000-8000-000000000001'
+const OTHER_ORG_ID = '00000000-0000-4000-8000-000000000002'
+const USER_ID = '00000000-0000-4000-8000-000000000010'
+const APP_ID = 'com.example.app'
+const NOW = new Date('2026-06-15T12:00:00.000Z')
+const PAST = '2026-06-01T00:00:00.000Z'
+const FUTURE = '2026-07-01T00:00:00.000Z'
+
+const state = vi.hoisted(() => ({
+  stripe: true,
+  canRead: true,
+  rows: new Map<string, object | null>(),
+  userRows: [] as object[],
+  queries: [] as string[],
+  cardTrial: vi.fn(async () => false),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()),
+  isStripeConfigured: () => state.stripe,
+}))
+vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>()),
+  cloudlog: vi.fn(),
+  cloudlogErr: vi.fn(),
+}))
+vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+  checkPermission: vi.fn(async () => state.canRead),
+}))
+vi.mock('../supabase/functions/_backend/utils/direct_offer.ts', () => ({
+  resolveCardTrialEligibility: state.cardTrial,
+}))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()),
+  getPgClient: async () => mockPgClient(async (text: string, values?: readonly unknown[]) => {
+    state.queries.push(text)
+    if (text.includes('member_orgs'))
+      return { rows: state.userRows as Record<string, unknown>[] }
+    if (text.includes('FROM public.apps AS a')) {
+      const row = state.rows.get(`app:${String(values?.[0])}`)
+      return { rows: row ? [row as Record<string, unknown>] : [] }
+    }
+    if (text.includes('ANY(')) {
+      const ids = String(values?.[0] ?? '').replace(/^\{|\}$/g, '').split(',').map(id => id.replaceAll('"', '')).filter(Boolean)
+      return { rows: ids.map(id => state.rows.get(`org:${id}`)).filter(Boolean) as Record<string, unknown>[] }
+    }
+    if (text.includes('FROM public.orgs AS o')) {
+      const row = state.rows.get(`org:${String(values?.[0])}`)
+      return { rows: row ? [row as Record<string, unknown>] : [] }
+    }
+    return { rows: [] }
+  }),
+  closeClient: vi.fn(),
+  releasePgClient: vi.fn(),
+}))
+
+// Route tests: authentication is faked, handlers are stubs answering 200.
+vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => {
+  const fakeAuth = () => async (c: Context, next: () => Promise<void>) => {
+    c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null, claims: { sub: USER_ID, email: 'customer@example.com' } })
+    await next()
+  }
+  return { middlewareAuth: fakeAuth, middlewareKey: fakeAuth }
+})
+const ok = (route: string) => async (c: Context) => c.json({ route })
+vi.mock('../supabase/functions/_backend/public/app/delete.ts', () => ({ deleteApp: ok('delete') }))
+vi.mock('../supabase/functions/_backend/public/app/demo.ts', () => ({ createDemoApp: ok('demo') }))
+vi.mock('../supabase/functions/_backend/public/app/enable_onboarding.ts', () => ({ enableAppOnboarding: ok('onboarding'), getBuilderOnboardingAccess: ok('onboarding') }))
+vi.mock('../supabase/functions/_backend/public/app/get.ts', () => ({ get: ok('get'), getAll: ok('list') }))
+vi.mock('../supabase/functions/_backend/public/app/ota_key_vault.ts', () => ({ deleteOtaKeyVault: ok('vault'), getOtaKeyVault: ok('vault'), putOtaKeyVault: ok('vault') }))
+vi.mock('../supabase/functions/_backend/public/app/post.ts', () => ({ post: ok('create') }))
+vi.mock('../supabase/functions/_backend/public/app/prewarm.ts', () => ({ prewarm: ok('prewarm') }))
+vi.mock('../supabase/functions/_backend/public/app/put.ts', () => ({ put: ok('update') }))
+vi.mock('../supabase/functions/_backend/public/app/store_listing_lookup.ts', () => ({ getStoreListings: ok('listings'), saveStoreListings: ok('listings') }))
+vi.mock('../supabase/functions/_backend/public/app/store_metadata.ts', () => ({ fetchStoreMetadata: ok('metadata') }))
+vi.mock('../supabase/functions/_backend/public/organization/audit.ts', () => ({ getAuditLogs: ok('audit') }))
+vi.mock('../supabase/functions/_backend/public/organization/delete.ts', () => ({ deleteOrg: ok('delete') }))
+vi.mock('../supabase/functions/_backend/public/organization/get.ts', () => ({ get: ok('get') }))
+vi.mock('../supabase/functions/_backend/public/organization/post.ts', () => ({ post: ok('create') }))
+vi.mock('../supabase/functions/_backend/public/organization/put.ts', () => ({ put: ok('update') }))
+vi.mock('../supabase/functions/_backend/public/organization/members/delete.ts', () => ({ deleteMember: ok('remove-member') }))
+vi.mock('../supabase/functions/_backend/public/organization/members/get.ts', () => ({ get: ok('members') }))
+vi.mock('../supabase/functions/_backend/public/organization/members/post.ts', () => ({ post: ok('invite') }))
+vi.mock('../supabase/functions/_backend/public/organization/members/put.ts', () => ({ updateMemberRole: ok('role') }))
+
+const gate = await import('../supabase/functions/_backend/utils/org_billing_gate.ts')
+const { app: appRouter } = await import('../supabase/functions/_backend/public/app/index.ts')
+const { app: organizationRouter } = await import('../supabase/functions/_backend/public/organization/index.ts')
+
+function billingRow(overrides: Partial<OrgBillingRow> = {}): OrgBillingRow {
+  return {
+    org_id: ORG_ID,
+    org_created_at: '2026-01-01T00:00:00.000Z',
+    created_by: USER_ID,
+    has_usage_credits: false,
+    stripe_status: 'succeeded',
+    is_good_plan: true,
+    trial_at: '2026-01-15T00:00:00.000Z',
+    paid_at: '2026-01-10T00:00:00.000Z',
+    provisioned_at: '2026-01-01T00:00:00.000Z',
+    canceled_at: null,
+    subscription_id: 'sub_test',
+    ...overrides,
+  }
+}
+
+const canceledRow = billingRow({ stripe_status: 'canceled', canceled_at: PAST })
+
+function context(auth: Record<string, unknown> | undefined = { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null }) {
+  const values = new Map<string, unknown>([['requestId', 'request-id'], ['auth', auth]])
+  return {
+    get: (key: string) => values.get(key),
+    set: (key: string, value: unknown) => values.set(key, value),
+    env: {},
+  } as unknown as Context
+}
+
+async function errorOf(promise: Promise<unknown>) {
+  try {
+    await promise
+  }
+  catch (error) {
+    const httpError = error as { status: number, cause?: { error?: string, moreInfo?: Record<string, unknown> } }
+    return { status: httpError.status, code: httpError.cause?.error, moreInfo: httpError.cause?.moreInfo }
+  }
+  return null
+}
+
+beforeEach(() => {
+  state.stripe = true
+  state.canRead = true
+  state.rows.clear()
+  state.userRows = []
+  state.queries = []
+  state.cardTrial.mockReset()
+  state.cardTrial.mockResolvedValue(false)
+})
+
+describe('evaluateOrgBillingAccess', () => {
+  const evaluate = (row: OrgBillingRow, mode?: 'active' | 'good_plan') => gate.evaluateOrgBillingAccess(row, { mode, now: NOW })
+
+  it('allows a paid org', () => {
+    expect(evaluate(billingRow())).toMatchObject({ allowed: true, billingState: null })
+  })
+
+  it('allows an active trial without payment', () => {
+    expect(evaluate(billingRow({ stripe_status: 'created', paid_at: null, subscription_id: null, trial_at: FUTURE }))).toMatchObject({ allowed: true, trialActive: true })
+  })
+
+  it('allows an org holding usage credits, even unpaid and over its plan', () => {
+    const row = billingRow({ stripe_status: 'canceled', is_good_plan: false, has_usage_credits: true })
+    expect(evaluate(row).allowed).toBe(true)
+    expect(evaluate(row, 'good_plan').allowed).toBe(true)
+  })
+
+  it('lets a paying org over its plan through `active` but not `good_plan`', () => {
+    const row = billingRow({ is_good_plan: false })
+    expect(evaluate(row)).toMatchObject({ allowed: true })
+    expect(evaluate(row, 'good_plan')).toMatchObject({ allowed: false, billingState: 'plan_over_limit' })
+  })
+
+  it('classifies canceled, deleted and failed payments', () => {
+    expect(evaluate(canceledRow)).toMatchObject({ allowed: false, billingState: 'canceled' })
+    expect(evaluate(billingRow({ stripe_status: 'deleted' }))).toMatchObject({ allowed: false, billingState: 'canceled' })
+    expect(evaluate(billingRow({ stripe_status: 'failed' }))).toMatchObject({ allowed: false, billingState: 'payment_failed' })
+  })
+
+  it('classifies an expired trial and a never-paid org', () => {
+    expect(evaluate(billingRow({ stripe_status: 'created', paid_at: null, subscription_id: null, trial_at: PAST }))).toMatchObject({ allowed: false, billingState: 'trial_expired' })
+    expect(evaluate(billingRow({ stripe_status: null, paid_at: null, subscription_id: null, trial_at: null }))).toMatchObject({ allowed: false, billingState: 'unpaid' })
+  })
+
+  it('classifies a direct-offer trial that needs a card', () => {
+    const row = billingRow({ stripe_status: 'created', paid_at: null, subscription_id: null, trial_at: '2026-01-01T00:00:00.000Z' })
+    expect(gate.evaluateOrgBillingAccess(row, { now: NOW, requiresCardForTrial: true })).toMatchObject({ allowed: false, billingState: 'trial_card_required' })
+  })
+})
+
+describe('requireOrgBillingActive', () => {
+  it('is a no-op without Stripe and reads nothing', async () => {
+    state.stripe = false
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
+    expect(state.queries).toHaveLength(0)
+  })
+
+  it('passes a paid org without any GoTrue lookup', async () => {
+    state.rows.set(`org:${ORG_ID}`, billingRow())
+    await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
+    expect(state.cardTrial).not.toHaveBeenCalled()
+  })
+
+  it('answers 402 with the billing details for a canceled org', async () => {
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    expect(await errorOf(gate.requireOrgBillingActive(context(), { orgId: ORG_ID }))).toEqual({
+      status: 402,
+      code: 'payment_required',
+      moreInfo: {
+        org_id: ORG_ID,
+        plans_url: `https://console.capgo.app/settings/organization/plans?oid=${ORG_ID}`,
+        billing_state: 'canceled',
+        requires_card_for_trial: false,
+      },
+    })
+  })
+
+  it('resolves an app to its org and honors a custom code', async () => {
+    state.rows.set(`app:${APP_ID}`, billingRow({ stripe_status: 'failed' }))
+    expect(await errorOf(gate.requireOrgBillingActive(context(), { appId: APP_ID }, { code: 'subscription_required' }))).toMatchObject({
+      status: 402,
+      code: 'subscription_required',
+      moreInfo: { billing_state: 'payment_failed' },
+    })
+  })
+
+  it('points a card-required trial to the billing page', async () => {
+    state.rows.set(`org:${ORG_ID}`, billingRow({ stripe_status: 'created', paid_at: null, subscription_id: null, trial_at: '2026-01-01T00:00:00.000Z' }))
+    state.cardTrial.mockResolvedValue(true)
+    expect(await errorOf(gate.requireOrgBillingActive(context(), { orgId: ORG_ID }))).toMatchObject({
+      status: 402,
+      moreInfo: {
+        billing_state: 'trial_card_required',
+        requires_card_for_trial: true,
+        billing_url: `https://console.capgo.app/settings/organization/billing?oid=${ORG_ID}&trial_card=1`,
+      },
+    })
+  })
+
+  it('keeps the 402 when the card-trial lookup fails', async () => {
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    state.cardTrial.mockRejectedValue(new Error('auth unavailable'))
+    expect(await errorOf(gate.requireOrgBillingActive(context(), { orgId: ORG_ID }))).toMatchObject({ status: 402 })
+  })
+
+  it('applies good_plan to paying orgs over their plan', async () => {
+    state.rows.set(`app:${APP_ID}`, billingRow({ is_good_plan: false }))
+    await expect(gate.requireOrgBillingActive(context(), { appId: APP_ID })).resolves.toBeUndefined()
+    expect(await errorOf(gate.requireOrgBillingActive(context(), { appId: APP_ID }, { mode: 'good_plan' }))).toMatchObject({ status: 402, moreInfo: { billing_state: 'plan_over_limit' } })
+  })
+
+  it('reveals nothing to a caller who cannot read the org', async () => {
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    state.canRead = false
+    await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
+    await expect(gate.requireOrgBillingActive(context(undefined), { orgId: ORG_ID })).resolves.toBeUndefined()
+  })
+
+  it('leaves unknown orgs and invalid ids to the route', async () => {
+    await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
+    await expect(gate.requireOrgBillingActive(context(), { orgId: 'not-a-uuid' })).resolves.toBeUndefined()
+  })
+})
+
+describe('requireUserHasActiveBillingOrg', () => {
+  it('passes with one org in good standing among unpaid ones', async () => {
+    state.userRows = [{ ...canceledRow, membership_expires_at: null }, { ...billingRow({ org_id: OTHER_ORG_ID }), membership_expires_at: null }]
+    await expect(gate.requireUserHasActiveBillingOrg(context(), USER_ID)).resolves.toBeUndefined()
+  })
+
+  it('answers 402 when every org is unpaid, ignoring expired memberships', async () => {
+    state.userRows = [{ ...canceledRow, membership_expires_at: null }, { ...billingRow({ org_id: OTHER_ORG_ID }), membership_expires_at: PAST }]
+    expect(await errorOf(gate.requireUserHasActiveBillingOrg(context(), USER_ID))).toMatchObject({ status: 402, moreInfo: { org_id: ORG_ID } })
+  })
+
+  it('passes a user without any org and is a no-op without Stripe', async () => {
+    await expect(gate.requireUserHasActiveBillingOrg(context(), USER_ID)).resolves.toBeUndefined()
+    state.stripe = false
+    state.userRows = [{ ...canceledRow, membership_expires_at: null }]
+    await expect(gate.requireUserHasActiveBillingOrg(context(), USER_ID)).resolves.toBeUndefined()
+  })
+})
+
+describe('partitionOrgIdsByBilling', () => {
+  it('splits orgs by standing and keeps every org without Stripe', async () => {
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    state.rows.set(`org:${OTHER_ORG_ID}`, billingRow({ org_id: OTHER_ORG_ID }))
+    const { active, denied } = await gate.partitionOrgIdsByBilling(context(), [ORG_ID, OTHER_ORG_ID])
+    expect(active).toEqual([OTHER_ORG_ID])
+    expect(denied.map(row => row.org_id)).toEqual([ORG_ID])
+    state.stripe = false
+    expect(await gate.partitionOrgIdsByBilling(context(), [ORG_ID, OTHER_ORG_ID])).toEqual({ active: [ORG_ID, OTHER_ORG_ID], denied: [] })
+  })
+})
+
+describe('route gating', () => {
+  async function call(router: Hono<any>, method: string, path: string, body?: unknown) {
+    return router.request(path, {
+      method,
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  }
+
+  beforeEach(() => {
+    state.rows.set(`app:${APP_ID}`, canceledRow)
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+  })
+
+  it.each([
+    ['GET', `/${APP_ID}`, undefined],
+    ['PUT', `/${APP_ID}`, { name: 'Renamed' }],
+    ['POST', '/', { owner_org: ORG_ID, app_id: APP_ID, name: 'App' }],
+    ['POST', `/${APP_ID}/prewarm`, undefined],
+    ['GET', `/${APP_ID}/ota-key-vault`, undefined],
+    ['POST', '/demo', { owner_org: ORG_ID }],
+  ])('blocks %s /app%s for an unpaid org', async (method, path, body) => {
+    expect((await call(appRouter, method, path, body)).status).toBe(402)
+  })
+
+  it.each([
+    ['GET', '/'],
+    ['DELETE', `/${APP_ID}`],
+  ])('keeps %s /app%s open so unpaid orgs can list and delete apps', async (method, path) => {
+    expect((await call(appRouter, method, path)).status).toBe(200)
+  })
+
+  it.each([
+    ['PUT', '/', { orgId: ORG_ID, name: 'Renamed' }],
+    ['GET', `/members?orgId=${ORG_ID}`, undefined],
+    ['POST', '/members', { orgId: ORG_ID, email: 'teammate@example.com', invite_type: 'org_member' }],
+    ['DELETE', '/members', { orgId: ORG_ID, email: 'teammate@example.com' }],
+    ['GET', `/audit?orgId=${ORG_ID}`, undefined],
+  ])('blocks %s /organization%s for an unpaid org', async (method, path, body) => {
+    expect((await call(organizationRouter, method, path, body)).status).toBe(402)
+  })
+
+  it.each([
+    ['GET', `/?orgId=${ORG_ID}`, undefined],
+    ['POST', '/', { name: 'New org' }],
+    ['DELETE', '/', { orgId: ORG_ID }],
+    ['DELETE', '/members', { orgId: ORG_ID, email: 'Customer@Example.com' }],
+  ])('keeps %s /organization%s open (read, create, delete, self-leave)', async (method, path, body) => {
+    expect((await call(organizationRouter, method, path, body)).status).toBe(200)
+  })
+
+  it('lets a paid org through and gates nothing without Stripe', async () => {
+    state.rows.set(`app:${APP_ID}`, billingRow())
+    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+    state.rows.set(`app:${APP_ID}`, canceledRow)
+    state.stripe = false
+    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+  })
+
+  it('falls through to the route for callers without read access', async () => {
+    state.canRead = false
+    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(200)
+  })
+
+  it('keeps API key listing and revocation free of the paywall', () => {
+    const source = (file: string) => readFileSync(new URL(`../supabase/functions/_backend/public/apikey/${file}`, import.meta.url), 'utf8')
+    expect(source('get.ts')).not.toContain('org_billing_gate')
+    expect(source('delete.ts')).not.toContain('org_billing_gate')
+    expect(source('post.ts')).toContain('requireOrgsBillingActive')
+    expect(source('put.ts')).toContain('requireOrgsBillingActive')
+  })
+})

@@ -18,6 +18,7 @@ import { DEFAULT_LIMIT } from '../utils/types.ts'
 import { Constants } from '../utils/supabase.types.ts'
 import { parseVersionCompareFilter, VERSION_COMPARE_OPS } from '../utils/versionCompare.ts'
 import { listOverrideDeviceIds } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataDevice {
   appId: string
@@ -265,9 +266,12 @@ function toReadDevicesParams(body: z.infer<typeof devicesBodySchema>, limit?: nu
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } })
+
 app.use('*', useCors)
 
-app.post('/', middlewareAuth(), async (c) => {
+app.post('/', middlewareAuth(), billingGate, async (c) => {
   const body = await parseAuthorizedDevicesBody(c, devicesBodySchema, 'post devices body')
   const overrideIds = await resolveOverrideDeviceIds(c, body)
   // An override filter that matches nothing must not fall back to every device.
@@ -302,7 +306,7 @@ app.post('/', middlewareAuth(), async (c) => {
   return c.json(await readConsoleDevicesPage(c, params, customIdMode))
 })
 
-app.post('/export', middlewareAuth(), async (c) => {
+app.post('/export', middlewareAuth(), billingGate, async (c) => {
   const body = await parseAuthorizedDevicesBody(c, exportSchema, 'post devices export body')
   const overrideIds = await resolveOverrideDeviceIds(c, body)
   if (overrideIds)

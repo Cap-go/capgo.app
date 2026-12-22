@@ -16,6 +16,7 @@ import {
   queueOrgInvitationEmail,
 } from './auth_queries.generated.ts'
 import { orgById } from './identity_queries.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 const inviteExistingUserSchema = z.object({
   email: z.email(),
@@ -69,7 +70,8 @@ async function validateRequest(c: AppContext, rawBody: unknown) {
   return { body, canInviteUser, canUpdateUserRoles }
 }
 
-app.post('/', middlewareAuth, async (c) => {
+// Paywall (no-op without Stripe).
+app.post('/', middlewareAuth, orgBillingGate(), async (c) => {
   const requestId = c.get('requestId')
   const rawBody = await parseBody<unknown>(c)
   const validation = await validateRequest(c, rawBody)

@@ -888,6 +888,45 @@ export declare namespace findRecentDocFeedback {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "repeat_count"; decode(value: string): number }] } }
 }
 
+export const getAppOrgBillingGate = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id\nFROM public.apps AS a\nINNER JOIN public.orgs AS o ON o.id = a.owner_org\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nWHERE a.app_id = :appId\nLIMIT 1\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  text: "SELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id\nFROM public.apps AS a\nINNER JOIN public.orgs AS o ON o.id = a.owner_org\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nWHERE a.app_id = $1\nLIMIT 1",
+  order: ["appId"],
+  marks: [[408,410]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["org_id","text"],["org_created_at","timestamptz"],["created_by","text"],["has_usage_credits","bool"],["stripe_status","text"],["is_good_plan","bool"],["trial_at","timestamptz"],["paid_at","timestamptz"],["provisioned_at","timestamptz"],["canceled_at","timestamptz"],["subscription_id","text"]],
+  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "org_id": v[0], "org_created_at": v[1], "created_by": v[2], "has_usage_credits": v[3], "stripe_status": v[4], "is_good_plan": v[5], "trial_at": v[6], "paid_at": v[7], "provisioned_at": v[8], "canceled_at": v[9], "subscription_id": v[10] }),
+  outer: {"limit":true},
+  source: "supabase/functions/_backend/utils/queries/billing_gate/get_app_org_billing_gate.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getAppOrgBillingGate.Params, getAppOrgBillingGate.Row, "maybeOne", "postgres", getAppOrgBillingGate.QueryError> & QueryColumns<getAppOrgBillingGate.Row> & {
+  readonly source: string;
+  readonly "~standard": getAppOrgBillingGate.StandardQuery;
+};
+export declare namespace getAppOrgBillingGate {
+  type Params = { appId: string };
+  type Row = {
+    org_id: string;
+    org_created_at: string | null;
+    created_by: string;
+    /** True only with positive, unexpired usage credits. */
+    has_usage_credits: boolean;
+    stripe_status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null;
+    is_good_plan: boolean | null;
+    trial_at: string | null;
+    /** Timestamp when the org first became a paying customer */
+    paid_at: string | null;
+    provisioned_at: string | null;
+    canceled_at: string | null;
+    subscription_id: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_created_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "stripe_status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }, { readonly name: "is_good_plan"; decode(value: string): boolean }, { readonly name: "trial_at"; decode(value: string): string }, { readonly name: "paid_at"; decode(value: string): string }, { readonly name: "provisioned_at"; decode(value: string): string }, { readonly name: "canceled_at"; decode(value: string): string }, { readonly name: "subscription_id"; decode(value: string): string }] } }
+}
+
 export const getAppOwner = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT\n  apps.owner_org,\n  apps.channel_device_count::float8,\n  apps.manifest_bundle_count::float8,\n  apps.rollout_channel_count::float8,\n  apps.rollout_paused_version_names,\n  apps.expose_metadata,\n  apps.allow_device_custom_id,\n  apps.block_provider_infra_requests,\n  apps.device_data_collection,\n  CASE\n    WHEN orgs.id IS NULL THEN NULL\n    ELSE json_build_object(\n      'created_by', orgs.created_by,\n      'id', orgs.id,\n      'management_email', orgs.management_email\n    )\n  END AS orgs,\n  (\n    EXISTS (\n      SELECT 1\n      FROM public.orgs o\n      WHERE o.id = apps.owner_org\n        AND COALESCE((to_jsonb(o) ->> 'has_usage_credits')::boolean, false) = true\n    )\n    OR EXISTS (\n      SELECT 1\n      FROM public.stripe_info\n      WHERE stripe_info.customer_id = (\n        SELECT o.customer_id\n        FROM public.orgs o\n        WHERE o.id = apps.owner_org\n      )\n      AND (\n        (stripe_info.trial_at::date > CURRENT_DATE)\n        OR stripe_info.status = 'succeeded'\n      )\n      AND (NOT :checkMau::boolean OR stripe_info.mau_exceeded = false)\n      AND (NOT :checkStorage::boolean OR stripe_info.storage_exceeded = false)\n    )\n    OR (\n      (SELECT o.customer_id FROM public.orgs o WHERE o.id = apps.owner_org) IS NULL\n    )\n  ) AS plan_valid\nFROM public.apps\nLEFT JOIN public.orgs ON apps.owner_org = orgs.id\nWHERE apps.app_id = :appId\nLIMIT 1\n",
   params: ["checkMau","checkStorage","appId"],
@@ -928,6 +967,30 @@ export declare namespace getAppOwner {
   };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }, { readonly name: "channel_device_count"; decode(value: string): number }, { readonly name: "manifest_bundle_count"; decode(value: string): number }, { readonly name: "rollout_channel_count"; decode(value: string): number }, { readonly name: "rollout_paused_version_names"; decode(value: string): (string | null)[] }, { readonly name: "expose_metadata"; decode(value: string): boolean }, { readonly name: "allow_device_custom_id"; decode(value: string): boolean }, { readonly name: "block_provider_infra_requests"; decode(value: string): boolean }, { readonly name: "device_data_collection"; decode(value: string): Json }, { readonly name: "orgs"; decode(value: string): { created_by: string | null; id: string | null; management_email: string | null } }, { readonly name: "plan_valid"; decode(value: string): boolean }] } }
+}
+
+export const getAppVersionAppId = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT av.app_id\nFROM public.app_versions AS av\nWHERE av.id = :versionId::bigint\n",
+  params: ["versionId"],
+  cardinality: "maybeOne",
+  text: "SELECT av.app_id\nFROM public.app_versions AS av\nWHERE av.id = $1::bigint",
+  order: ["versionId"],
+  marks: [[62,64]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["app_id","text"]],
+  row: (v) => ({ "app_id": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/utils/queries/billing_gate/get_app_version_app_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getAppVersionAppId.Params, getAppVersionAppId.Row, "maybeOne", "postgres", getAppVersionAppId.QueryError> & QueryColumns<getAppVersionAppId.Row> & {
+  readonly source: string;
+  readonly "~standard": getAppVersionAppId.StandardQuery;
+};
+export declare namespace getAppVersionAppId {
+  type Params = { versionId: number | bigint | string };
+  type Row = { app_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }] } }
 }
 
 export const getCurrentPlanNameOrg = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1070,6 +1133,45 @@ export declare namespace getMonthlyReportBatchStats {
   type Row = { app_id: string; owner_org: string; bundle_count: number; publish_count: number };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "bundle_count"; decode(value: string): number }, { readonly name: "publish_count"; decode(value: string): number }] } }
+}
+
+export const getOrgBillingGate = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id\nFROM public.orgs AS o\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nWHERE o.id = :orgId::uuid\n",
+  params: ["orgId"],
+  cardinality: "maybeOne",
+  text: "SELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id\nFROM public.orgs AS o\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nWHERE o.id = $1::uuid",
+  order: ["orgId"],
+  marks: [[354,356]],
+  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["org_id","text"],["org_created_at","timestamptz"],["created_by","text"],["has_usage_credits","bool"],["stripe_status","text"],["is_good_plan","bool"],["trial_at","timestamptz"],["paid_at","timestamptz"],["provisioned_at","timestamptz"],["canceled_at","timestamptz"],["subscription_id","text"]],
+  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "org_id": v[0], "org_created_at": v[1], "created_by": v[2], "has_usage_credits": v[3], "stripe_status": v[4], "is_good_plan": v[5], "trial_at": v[6], "paid_at": v[7], "provisioned_at": v[8], "canceled_at": v[9], "subscription_id": v[10] }),
+  outer: {},
+  source: "supabase/functions/_backend/utils/queries/billing_gate/get_org_billing_gate.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getOrgBillingGate.Params, getOrgBillingGate.Row, "maybeOne", "postgres", getOrgBillingGate.QueryError> & QueryColumns<getOrgBillingGate.Row> & {
+  readonly source: string;
+  readonly "~standard": getOrgBillingGate.StandardQuery;
+};
+export declare namespace getOrgBillingGate {
+  type Params = { orgId: string };
+  type Row = {
+    org_id: string;
+    org_created_at: string | null;
+    created_by: string;
+    /** True only with positive, unexpired usage credits. */
+    has_usage_credits: boolean;
+    stripe_status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null;
+    is_good_plan: boolean | null;
+    trial_at: string | null;
+    /** Timestamp when the org first became a paying customer */
+    paid_at: string | null;
+    provisioned_at: string | null;
+    canceled_at: string | null;
+    subscription_id: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_created_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "stripe_status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }, { readonly name: "is_good_plan"; decode(value: string): boolean }, { readonly name: "trial_at"; decode(value: string): string }, { readonly name: "paid_at"; decode(value: string): string }, { readonly name: "provisioned_at"; decode(value: string): string }, { readonly name: "canceled_at"; decode(value: string): string }, { readonly name: "subscription_id"; decode(value: string): string }] } }
 }
 
 export const getOrgBuildTimeUnit = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2231,6 +2333,46 @@ export declare namespace listOrgScopeRoleBindings {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "principal_id"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }] } }
 }
 
+export const listOrgsBillingGate = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id\nFROM public.orgs AS o\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nWHERE o.id = ANY(:orgIds::uuid[])\nLIMIT 1000\n",
+  params: ["orgIds"],
+  cardinality: "many",
+  text: "SELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id\nFROM public.orgs AS o\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nWHERE o.id = ANY($1::uuid[])\nLIMIT 1000",
+  order: ["orgIds"],
+  marks: [[358,360]],
+  inputs: {"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["org_id","text"],["org_created_at","timestamptz"],["created_by","text"],["has_usage_credits","bool"],["stripe_status","text"],["is_good_plan","bool"],["trial_at","timestamptz"],["paid_at","timestamptz"],["provisioned_at","timestamptz"],["canceled_at","timestamptz"],["subscription_id","text"]],
+  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "org_id": v[0], "org_created_at": v[1], "created_by": v[2], "has_usage_credits": v[3], "stripe_status": v[4], "is_good_plan": v[5], "trial_at": v[6], "paid_at": v[7], "provisioned_at": v[8], "canceled_at": v[9], "subscription_id": v[10] }),
+  key: ["org_id"],
+  outer: {"limit":true},
+  source: "supabase/functions/_backend/utils/queries/billing_gate/list_orgs_billing_gate.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listOrgsBillingGate.Params, listOrgsBillingGate.Row, "many", "postgres", listOrgsBillingGate.QueryError> & QueryColumns<listOrgsBillingGate.Row> & {
+  readonly source: string;
+  readonly "~standard": listOrgsBillingGate.StandardQuery;
+};
+export declare namespace listOrgsBillingGate {
+  type Params = { orgIds: string[] };
+  type Row = {
+    org_id: string;
+    org_created_at: string | null;
+    created_by: string;
+    /** True only with positive, unexpired usage credits. */
+    has_usage_credits: boolean;
+    stripe_status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null;
+    is_good_plan: boolean | null;
+    trial_at: string | null;
+    /** Timestamp when the org first became a paying customer */
+    paid_at: string | null;
+    provisioned_at: string | null;
+    canceled_at: string | null;
+    subscription_id: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_created_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "stripe_status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }, { readonly name: "is_good_plan"; decode(value: string): boolean }, { readonly name: "trial_at"; decode(value: string): string }, { readonly name: "paid_at"; decode(value: string): string }, { readonly name: "provisioned_at"; decode(value: string): string }, { readonly name: "canceled_at"; decode(value: string): string }, { readonly name: "subscription_id"; decode(value: string): string }] } }
+}
+
 export const listUserActiveOrgsForApikeys = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT :userId::uuid AS user_id\n)\nSELECT DISTINCT rb.org_id\nFROM public.role_bindings rb\nCROSS JOIN input\nWHERE rb.principal_type = public.rbac_principal_user()\n  AND rb.principal_id = input.user_id\n  AND rb.org_id IS NOT NULL\n  AND (rb.expires_at IS NULL OR rb.expires_at > now())\n\nUNION\n\nSELECT DISTINCT g.org_id\nFROM public.group_members gm\nCROSS JOIN input\nINNER JOIN public.groups g ON g.id = gm.group_id\nINNER JOIN public.role_bindings rb\n  ON rb.principal_type = public.rbac_principal_group()\n  AND rb.principal_id = gm.group_id\n  AND rb.org_id = g.org_id\nWHERE gm.user_id = input.user_id\n  AND rb.org_id IS NOT NULL\n  AND (rb.expires_at IS NULL OR rb.expires_at > now())\n",
   params: ["userId"],
@@ -2254,6 +2396,46 @@ export declare namespace listUserActiveOrgsForApikeys {
   type Row = { org_id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }] } }
+}
+
+export const listUserOrgBillingGate = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH member_orgs AS (\n  SELECT ou.org_id, NULL::timestamptz AS membership_expires_at\n  FROM public.org_users AS ou\n  WHERE ou.user_id = :userId::uuid\n    AND NOT ou.is_invite\n  UNION ALL\n  SELECT rb.org_id, rb.expires_at AS membership_expires_at\n  FROM public.role_bindings AS rb\n  WHERE rb.principal_type = public.rbac_principal_user()\n    AND rb.principal_id = :userId::uuid\n    AND rb.org_id IS NOT NULL\n)\nSELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id,\n  m.membership_expires_at\nFROM member_orgs AS m\nINNER JOIN public.orgs AS o ON o.id = m.org_id\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nLIMIT 500\n",
+  params: ["userId"],
+  cardinality: "many",
+  text: "WITH member_orgs AS (\n  SELECT ou.org_id, NULL::timestamptz AS membership_expires_at\n  FROM public.org_users AS ou\n  WHERE ou.user_id = $1::uuid\n    AND NOT ou.is_invite\n  UNION ALL\n  SELECT rb.org_id, rb.expires_at AS membership_expires_at\n  FROM public.role_bindings AS rb\n  WHERE rb.principal_type = public.rbac_principal_user()\n    AND rb.principal_id = $1::uuid\n    AND rb.org_id IS NOT NULL\n)\nSELECT\n  o.id AS org_id,\n  o.created_at AS org_created_at,\n  o.created_by,\n  o.has_usage_credits,\n  si.status AS stripe_status,\n  si.is_good_plan,\n  si.trial_at,\n  si.paid_at,\n  si.created_at AS provisioned_at,\n  si.canceled_at,\n  si.subscription_id,\n  m.membership_expires_at\nFROM member_orgs AS m\nINNER JOIN public.orgs AS o ON o.id = m.org_id\nLEFT JOIN public.stripe_info AS si ON si.customer_id = o.customer_id\nLIMIT 500",
+  order: ["userId"],
+  marks: [[136,138],[358,360]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["org_id","text"],["org_created_at","timestamptz"],["created_by","text"],["has_usage_credits","bool"],["stripe_status","text"],["is_good_plan","bool"],["trial_at","timestamptz"],["paid_at","timestamptz"],["provisioned_at","timestamptz"],["canceled_at","timestamptz"],["subscription_id","text"],["membership_expires_at","timestamptz"]],
+  readers: { bool: reylo.readBool, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "org_id": v[0], "org_created_at": v[1], "created_by": v[2], "has_usage_credits": v[3], "stripe_status": v[4], "is_good_plan": v[5], "trial_at": v[6], "paid_at": v[7], "provisioned_at": v[8], "canceled_at": v[9], "subscription_id": v[10], "membership_expires_at": v[11] }),
+  outer: {"limit":true},
+  source: "supabase/functions/_backend/utils/queries/billing_gate/list_user_org_billing_gate.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listUserOrgBillingGate.Params, listUserOrgBillingGate.Row, "many", "postgres", listUserOrgBillingGate.QueryError> & QueryColumns<listUserOrgBillingGate.Row> & {
+  readonly source: string;
+  readonly "~standard": listUserOrgBillingGate.StandardQuery;
+};
+export declare namespace listUserOrgBillingGate {
+  type Params = { userId: string };
+  type Row = {
+    org_id: string;
+    org_created_at: string | null;
+    created_by: string;
+    /** True only with positive, unexpired usage credits. */
+    has_usage_credits: boolean;
+    stripe_status: "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" | null;
+    is_good_plan: boolean | null;
+    trial_at: string | null;
+    /** Timestamp when the org first became a paying customer */
+    paid_at: string | null;
+    provisioned_at: string | null;
+    canceled_at: string | null;
+    subscription_id: string | null;
+    membership_expires_at: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "org_id"; decode(value: string): string }, { readonly name: "org_created_at"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "has_usage_credits"; decode(value: string): boolean }, { readonly name: "stripe_status"; decode(value: string): "created" | "succeeded" | "updated" | "failed" | "deleted" | "canceled" }, { readonly name: "is_good_plan"; decode(value: string): boolean }, { readonly name: "trial_at"; decode(value: string): string }, { readonly name: "paid_at"; decode(value: string): string }, { readonly name: "provisioned_at"; decode(value: string): string }, { readonly name: "canceled_at"; decode(value: string): string }, { readonly name: "subscription_id"; decode(value: string): string }, { readonly name: "membership_expires_at"; decode(value: string): string }] } }
 }
 
 export const lockBundleLifecycles = /*#__PURE__*/ reylo.definePostgresQuery({
