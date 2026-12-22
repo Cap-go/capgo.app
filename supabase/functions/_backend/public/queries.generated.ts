@@ -1296,15 +1296,14 @@ export declare namespace getWebhookPublicById {
 }
 
 export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.role_bindings (\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  granted_by,\n  granted_at,\n  expires_at,\n  reason,\n  is_direct\n)\nVALUES (\n  public.rbac_principal_apikey(),\n  :apikeyRbacId::uuid,\n  :roleId::uuid,\n  public.rbac_scope_org(),\n  :orgId::uuid,\n  :grantedBy::uuid,\n  pg_catalog.now(),\n  :expiresAt::nullable(timestamptz),\n  'Auto-granted to API key on org creation',\n  true\n)\nON CONFLICT DO NOTHING\n",
-  params: ["apikeyRbacId","roleId","orgId","grantedBy","expiresAt"],
+  sql: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  :apikeyRbacId::uuid,\n  :roleId::uuid,\n  :orgId::uuid,\n  :grantedBy::uuid\n)\n",
+  params: ["apikeyRbacId","roleId","orgId","grantedBy"],
   cardinality: "none",
-  text: "INSERT INTO public.role_bindings (\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  granted_by,\n  granted_at,\n  expires_at,\n  reason,\n  is_direct\n)\nVALUES (\n  public.rbac_principal_apikey(),\n  $1::uuid,\n  $2::uuid,\n  public.rbac_scope_org(),\n  $3::uuid,\n  $4::uuid,\n  pg_catalog.now(),\n  $5::timestamptz,\n  'Auto-granted to API key on org creation',\n  true\n)\nON CONFLICT DO NOTHING",
-  order: ["apikeyRbacId","roleId","orgId","grantedBy","expiresAt"],
-  marks: [[215,217],[227,229],[266,268],[278,280],[310,312]],
-  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"expiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true}},
+  text: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  $1::uuid,\n  $2::uuid,\n  $3::uuid,\n  $4::uuid\n)",
+  order: ["apikeyRbacId","roleId","orgId","grantedBy"],
+  marks: [[53,55],[65,67],[77,79],[89,91]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [],
-  valueChecks: { time: reylo.timeCheck },
   source: "supabase/functions/_backend/public/queries/organization/grant_apikey_org_super_admin_binding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
 }) as Query<grantApikeyOrgSuperAdminBinding.Params, grantApikeyOrgSuperAdminBinding.Row, "none", "postgres", grantApikeyOrgSuperAdminBinding.QueryError> & QueryColumns<grantApikeyOrgSuperAdminBinding.Row> & {
@@ -1312,7 +1311,29 @@ export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgre
   readonly "~standard": grantApikeyOrgSuperAdminBinding.StandardQuery;
 };
 export declare namespace grantApikeyOrgSuperAdminBinding {
-  type Params = { apikeyRbacId: string; roleId: string; orgId: string; grantedBy: string; expiresAt?: string | null };
+  type Params = { apikeyRbacId: string; roleId: string; orgId: string; grantedBy: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)\n",
+  params: ["rbacId"],
+  cardinality: "none",
+  text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
+  order: ["rbacId"],
+  marks: [[42,44]],
+  inputs: {"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "supabase/functions/_backend/public/queries/organization/lock_rbac_apikey_principal.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "none", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
+  readonly source: string;
+  readonly "~standard": lockRbacApikeyPrincipal.StandardQuery;
+};
+export declare namespace lockRbacApikeyPrincipal {
+  type Params = { rbacId: string };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }

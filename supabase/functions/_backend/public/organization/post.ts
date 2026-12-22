@@ -24,6 +24,7 @@ import {
   getOrgSuperAdminRoleId,
   grantApikeyOrgSuperAdminBinding,
   insertOrganization,
+  lockRbacApikeyPrincipal,
   insertPendingStripeInfo,
 } from '../queries.generated.ts'
 import { normalizeWebsiteUrl } from './website.ts'
@@ -196,14 +197,20 @@ async function insertOrgForApiKey(
   try {
     pgPool = await getPgClient(c)
     dbClient = await checkoutPgClient(pgPool)
+    await beginWriteTransaction(dbClient)
+    transactionStarted = true
+    await setRequestApikeyHeader(dbClient, apikeyValue)
+    await lockRbacApikeyPrincipal.run(dbClient, { rbacId: apikeyRbacId })
+
+    const globalPermRow = await checkApikeyGlobalOrgCreatePermission.run(dbClient, { apikey: apikeyValue })
+    if (globalPermRow.allowed !== true) {
+      throw quickError(403, 'permission_denied', 'Permission denied: org.create')
+    }
+
     const capabilityRow = await checkApikeyOrgCreateCapability.run(dbClient, { rbacId: apikeyRbacId })
     if (capabilityRow.allowed !== true) {
       throw quickError(403, 'permission_denied', 'Permission denied: org.create')
     }
-
-    await beginWriteTransaction(dbClient)
-    transactionStarted = true
-    await setRequestApikeyHeader(dbClient, apikeyValue)
 
     const roleRow = await getOrgSuperAdminRoleId.run(dbClient, {})
     const orgSuperAdminRoleId = roleRow?.id
@@ -226,7 +233,6 @@ async function insertOrgForApiKey(
       roleId: orgSuperAdminRoleId,
       orgId: org.id,
       grantedBy: auth.userId,
-      expiresAt: auth.apikey?.expires_at ?? null,
     })
 
     await dbClient.query('COMMIT')
@@ -239,6 +245,13 @@ async function insertOrgForApiKey(
       catch {
         // Keep the original error as the one reported to the caller.
       }
+    }
+    const message = error instanceof Error ? error.message : ''
+    if (message.includes('apikey_expired')) {
+      throw quickError(401, 'invalid_apikey', 'Invalid apikey')
+    }
+    if (message.includes('permission_denied')) {
+      throw quickError(403, 'permission_denied', 'Permission denied: org.create')
     }
     throw error
   }
