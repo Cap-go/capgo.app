@@ -88,11 +88,13 @@ describe('server-side manifest existence check', () => {
     expect(result.found.has(wanted[0]!)).toBe(false)
     expect(result.found.size).toBe(2)
     expect(result.failures).toBe(1)
+    expect(result.firstFailure).toMatch(/^head:/)
 
     const large = paths(MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES + 1)
     const failingList = fakeReader(new Map(large.map(path => [path, storedObject(5)])), { failList: true })
     const listed = await findExistingManifestObjects(failingList.reader, PREFIX, large)
     expect(listed.failures).toBe(1)
+    expect(listed.firstFailure).toMatch(/^list:/)
     expect(listed.found.size).toBe(large.length)
   })
 

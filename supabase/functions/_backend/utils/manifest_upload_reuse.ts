@@ -55,6 +55,20 @@ export const MANIFEST_REUSE_DEADLINE_MS = 10_000
 // Up to this many entries, HEADs are cheaper than listing a shared prefix.
 export const MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES = 256
 
+/**
+ * Short, non-sensitive label for a storage failure (error name, code, HTTP status),
+ * so a failed existence proof shows its cause in logs. Never includes keys, URLs or messages.
+ */
+export function describeStorageFailure(error: unknown): string {
+  if (!error || typeof error !== 'object')
+    return typeof error
+  const err = error as { name?: unknown, code?: unknown, $metadata?: { httpStatusCode?: unknown } }
+  const parts = [err.name, err.code, err.$metadata?.httpStatusCode]
+    .filter(part => typeof part === 'string' || typeof part === 'number')
+    .map(part => String(part).slice(0, 64))
+  return parts.length > 0 ? parts.join(':') : 'unknown'
+}
+
 async function headPaths(
   reader: ManifestUploadObjectReader,
   paths: string[],
@@ -63,6 +77,7 @@ async function headPaths(
   concurrency: number,
   deadline: number,
   now: () => number,
+  onFailure: (error: unknown) => void = () => undefined,
 ): Promise<number> {
   let nextIndex = 0
   let failures = 0
@@ -77,8 +92,9 @@ async function headPaths(
         else
           checkedMissing.add(path)
       }
-      catch {
+      catch (error) {
         failures++
+        onFailure(error)
       }
     }
   })
@@ -102,6 +118,8 @@ export async function findExistingManifestObjects(
   listPages: number
   heads: number
   failures: number
+  timedOut: boolean
+  firstFailure: string | null
 }> {
   const now = options.now ?? Date.now
   const deadlineMs = options.deadlineMs ?? MANIFEST_REUSE_DEADLINE_MS
@@ -114,6 +132,10 @@ export async function findExistingManifestObjects(
   const wanted = new Set(paths.filter(path => path.startsWith(prefix)))
   const stats = { listPages: 0, heads: 0, failures: 0 }
   let workExhaustive = false
+  let firstFailure: string | null = null
+  const recordFailure = (label: string) => {
+    firstFailure ??= label
+  }
 
   const work = (async () => {
     if (wanted.size === 0) {
@@ -140,8 +162,9 @@ export async function findExistingManifestObjects(
           }
         }
       }
-      catch {
+      catch (error) {
         stats.failures++
+        recordFailure(`list:${describeStorageFailure(error)}`)
       }
       // A complete listing with no failures already answered every key; absent keys are proven missing.
       if (complete) {
@@ -160,7 +183,7 @@ export async function findExistingManifestObjects(
     const headBudget = Math.max(0, budget - stats.listPages)
     const remaining = unchecked.slice(0, headBudget)
     stats.heads = remaining.length
-    stats.failures += await headPaths(reader, remaining, found, checkedMissing, concurrency, deadline, now)
+    stats.failures += await headPaths(reader, remaining, found, checkedMissing, concurrency, deadline, now, error => recordFailure(`head:${describeStorageFailure(error)}`))
     if (
       remaining.length === unchecked.length
       && stats.failures === 0
@@ -191,7 +214,7 @@ export async function findExistingManifestObjects(
   const foundSnapshot = new Map(found)
   const missingSnapshot = new Set(checkedMissing)
   const allMissingProven = !timedOut && workExhaustive && stats.failures === 0 && paths.every(path => foundSnapshot.has(path) || missingSnapshot.has(path))
-  return { found: foundSnapshot, checkedMissing: missingSnapshot, allMissingProven, ...stats }
+  return { found: foundSnapshot, checkedMissing: missingSnapshot, allMissingProven, ...stats, timedOut, firstFailure }
 }
 
 export function manifestSizeReceiptEvidenceFromStoredObject(object: StoredManifestObject, readStartedAt: number): ManifestSizeReceiptEvidence {
@@ -219,20 +242,24 @@ export async function createManifestReuseReceipts(
   listPages: number
   heads: number
   failures: number
+  timedOut: boolean
+  firstFailure: string | null
 }> {
   const receipts = new Map<string, string>()
   if (!secret || !bucket || paths.length === 0)
-    return { receipts, checkedMissing: new Set(), allMissingProven: false, listPages: 0, heads: 0, failures: 0 }
+    return { receipts, checkedMissing: new Set(), allMissingProven: false, listPages: 0, heads: 0, failures: 0, timedOut: false, firstFailure: null }
   const result = await findExistingManifestObjects(reader, prefix, paths, options)
   let failures = result.failures
   let receiptFailures = 0
+  let firstFailure = result.firstFailure
   for (const [path, { object, readStartedAt }] of result.found) {
     try {
       receipts.set(path, await createManifestSizeReceipt(secret, bucket, path, manifestSizeReceiptEvidenceFromStoredObject(object, readStartedAt)))
     }
-    catch {
+    catch (error) {
       failures++
       receiptFailures++
+      firstFailure ??= `receipt:${describeStorageFailure(error)}`
     }
   }
   // If any existing object failed receipt signing, it must fall back to upload_if_doesnt_exist (not 'upload').
@@ -244,6 +271,8 @@ export async function createManifestReuseReceipts(
     listPages: result.listPages,
     heads: result.heads,
     failures,
+    timedOut: result.timedOut,
+    firstFailure,
   }
 }
 
@@ -327,6 +356,8 @@ export function manifestReuseResolver(c: Context): ((
       list_pages: result.listPages,
       heads: result.heads,
       failures: result.failures,
+      timed_out: result.timedOut,
+      first_failure: result.firstFailure,
       elapsed_ms: Date.now() - startedAt,
     })
     return {
