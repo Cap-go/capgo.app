@@ -9,6 +9,7 @@ describe('preview subdomain encoding', () => {
 
     expect(subdomain).not.toMatch(/[.A-Z]/)
     expect(parsePreviewHostname(`${subdomain}.preview.capgo.app`)).toEqual({ appId, versionId })
+    expect(parsePreviewHostname(`${subdomain}.preview.usecapgo.com`)).toBeNull()
   })
 
   it.concurrent('keeps dotted and double-underscore app IDs in separate preview namespaces', () => {

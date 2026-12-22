@@ -31,7 +31,7 @@ import {
 } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
-const ZONE_B = 'df17bdd2be16ca09f5232058ce5790ce'
+const ZONE_B = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
 const ORG_B = '9d3c3b1a-1111-4222-8333-444455556666'
 
@@ -150,7 +150,7 @@ describe('zone bandwidth queries', () => {
     // capgo.app: 90 days, the partial oldest day excluded.
     expect(zoneKeepsDay('2026-09-01', { maxDuration: 1, notOlderThan: 7_776_000 }, now)).toBe(true)
     expect(zoneKeepsDay('2026-08-31', { maxDuration: 1, notOlderThan: 7_776_000 }, now)).toBe(false)
-    // usecapgo.com: 31 days.
+    // Secondary zone with shorter retention (31 days).
     expect(zoneKeepsDay('2026-10-30', { maxDuration: 1, notOlderThan: 2_678_400 }, now)).toBe(true)
     expect(zoneKeepsDay('2026-10-29', { maxDuration: 1, notOlderThan: 2_678_400 }, now)).toBe(false)
   })

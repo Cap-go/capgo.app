@@ -123,10 +123,10 @@ async function buildTestSnippet() {
     .replace(/https:\/\/plugin\.[a-z]+\.capgo\.app/g, `https://${ORIGIN_HOST}`)
   if (source.includes('plugin.eu.capgo.app'))
     throw new Error('Test snippet still targets a production worker')
-  const ipLimitHosts = `const IP_LIMIT_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.usecapgo.com': 'plugin.capgo.app' }`
-  if (!source.includes(ipLimitHosts))
-    throw new Error('IP_LIMIT_HOSTS changed: update the probe')
-  const testSource = source.replace(ipLimitHosts, `const IP_LIMIT_HOSTS = { '${ALIAS_HOST}': '${TEST_HOST}' }`)
+  const cacheHosts = `const CACHE_HOSTS = { 'api.capgo.app': 'plugin.capgo.app', 'plugin.eu.capgo.app': 'plugin.capgo.app' }`
+  if (!source.includes(cacheHosts))
+    throw new Error('CACHE_HOSTS changed: update the probe')
+  const testSource = source.replace(cacheHosts, `const CACHE_HOSTS = { '${ALIAS_HOST}': '${TEST_HOST}' }`)
   const path = join(tmpdir(), 'capgo-edge-probe-real.js')
   writeFileSync(path, testSource)
   const result = await Bun.build({ entrypoints: [path], minify: true, target: 'browser', format: 'esm' })

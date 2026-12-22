@@ -87,7 +87,7 @@ export const modes = {
     ...base,
     name: 'capgo_api-prod',
     observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
-    domains: ['api.capgo.app', 'api.usecapgo.com'],
+    domains: ['api.capgo.app'],
     triggers: [...route('capgo.app', 'api.capgo.com.cn/*'), ...prod.triggers],
     env: {
       ...prod.env,
@@ -107,7 +107,7 @@ export const modes = {
     ...base,
     name: 'capgo_api-preprod',
     observability: { enabled: true, issues: { enabled: true } },
-    domains: ['api.preprod.capgo.app', 'api.preprod.usecapgo.com'],
+    domains: ['api.preprod.capgo.app'],
     triggers: preprod.triggers,
     env: {
       ...preprod.env,

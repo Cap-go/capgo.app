@@ -328,7 +328,7 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
   - a batch `/stats` answer (HTTP 200) whose every result is `on_premise_app`, with the worker's `Cache-Control`: stored as the single event 429, and served to later batches in the batch shape (200, one result per event).
     The snippet stores cached responses using the worker's `Cache-Control` TTL and serves them before routing.
 - `/updates` never exposes the provider block: a blocked provider-network check gets the same body as an up-to-date device (`no_new_version_available`), with no stats or device rows written. Keep it indistinguishable.
-- Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.usecapgo.com`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
+- Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.
 - **App status cache (Worker runtime)**: `supabase/functions/_backend/utils/appStatus.ts` stores `onprem` / `cancelled` / `cloud` for 60s using the Cache API to short-circuit DB lookups.

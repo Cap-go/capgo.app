@@ -146,7 +146,7 @@ describe('stable custom-domain snippet routing', () => {
     const source = readFileSync('cloudflare_workers/snippet/index.js', 'utf8')
     const comment = source.slice(source.indexOf('// Expression'), source.indexOf('// Circuit breaker'))
     const hostsOf = (text: string) => [...text.matchAll(/http\.host eq "([^"]+)"/g)].map(match => match[1])
-    const ours = (host: string) => host.endsWith('.capgo.app') || host.endsWith('.usecapgo.com') || host.endsWith('.capgo.com.cn')
+    const ours = (host: string) => host.endsWith('.capgo.app') || host.endsWith('.capgo.com.cn')
     const ownedHosts = hostsOf(OWNED_PLUGIN_EXPRESSION)
     expect(ownedHosts.length).toBeGreaterThan(0)
     expect(hostsOf(comment)).toEqual(ownedHosts)
@@ -157,7 +157,7 @@ describe('stable custom-domain snippet routing', () => {
   })
 
   it.concurrent('routes no customer host from a Worker config', async () => {
-    const ours = (host: string) => /(?:^|\.)(?:capgo\.app|capgo\.com\.cn|usecapgo\.com)$/.test(host)
+    const ours = (host: string) => /(?:^|\.)(?:capgo\.app|capgo\.com\.cn)$/.test(host)
     const modes = (await Promise.all(WORKERS.map(async worker => Object.values(await readWorkerConfigs(worker))))).flat()
     const hosts = modes.flatMap(config => config.routes ?? [])
       .map(route => (typeof route === 'string' ? route : route.pattern).split('/')[0].replace(/^\*\.?/, ''))
@@ -171,12 +171,13 @@ describe('stable custom-domain snippet routing', () => {
     expect(next.changed).toBe(true)
     expect(plan(next.expression).changed).toBe(false)
     expect(plan(`((${next.expression}))`).changed).toBe(false)
-    for (const host of ['plugin.capgo.app', 'plugin.usecapgo.com', 'legacy.example.net', 'api.capgo.app', 'console.capgo.app']) {
+    for (const host of ['plugin.capgo.app', 'legacy.example.net', 'api.capgo.app', 'console.capgo.app']) {
       for (const path of paths) {
         const request = new Request(`https://${host}${path}`)
         expect(matches(next.expression, request)).toBe(matches(baseline, request) || !host.endsWith('capgo.app'))
       }
     }
+    expect(matches(OWNED_PLUGIN_EXPRESSION, new Request('https://plugin.usecapgo.com/updates'))).toBe(false)
     // Other paths on a customer host go to its Worker route without the snippet.
     expect(matches(next.expression, new Request('https://legacy.example.net/dashboard'))).toBe(false)
   })
@@ -227,6 +228,7 @@ describe('stable custom-domain snippet routing', () => {
     'http.host eq "plugin.preprod.capgo.app"',
     'http.host eq "api.capgo.com.cn"',
     'http.request.full_uri wildcard "*api.capgo.app/plugin/updates*"',
+    'http.host eq "plugin.usecapgo.com"',
     'http.request.full_uri wildcard "https://*.usecapgo.com/channel_self"',
   ])('logs a removed branch that only names Capgo hosts: %s', (branch) => {
     expect(plan(`${PLUGIN_ROUTING_EXPRESSION} or ${branch}`).removedCapgo).toEqual([branch])

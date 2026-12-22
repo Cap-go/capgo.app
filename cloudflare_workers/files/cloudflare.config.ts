@@ -53,7 +53,6 @@ export const modes = {
         'plugin.jp.capgo.app/files*',
         'plugin.me.capgo.app/files*',
       ),
-      ...route('usecapgo.com', 'api.usecapgo.com/files*'),
     ],
     env: {
       ...uploadHandler('capgo_files-prod'),
@@ -76,7 +75,6 @@ export const modes = {
     domains: ['files.preprod.capgo.app'],
     triggers: [
       ...route('capgo.app', '*.preview.preprod.capgo.app/*', 'api.preprod.capgo.app/files*', 'plugin.preprod.capgo.app/files*'),
-      ...route('usecapgo.com', 'api.preprod.usecapgo.com/files*'),
     ],
     env: {
       ...uploadHandler('capgo_files-preprod'),

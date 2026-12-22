@@ -8,7 +8,7 @@ import { bindings, defineConfig, triggers } from 'cf/config'
 export const COMPATIBILITY_DATE = '2026-11-10'
 
 // File download bandwidth comes from these zones' HTTP analytics (docs/files-bandwidth.md).
-export const FILES_BANDWIDTH_ZONE_TAGS = '7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce'
+export const FILES_BANDWIDTH_ZONE_TAGS = '7fe39404d772c5a0b4444f5a0475a586'
 
 type Modes = Record<string, WorkerConfig>
 

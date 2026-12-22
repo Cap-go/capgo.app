@@ -1,7 +1,7 @@
 export const PREVIEW_X_ROBOTS_TAG = 'noindex, nofollow'
 
 export function isPreviewCapgoHost(hostname: string): boolean {
-  return /^[^.]+\.preview(?:\.[^.]+)?\.(?:capgo\.app|usecapgo\.com)$/.test(hostname)
+  return /^[^.]+\.preview(?:\.[^.]+)?\.capgo\.app$/.test(hostname)
 }
 
 export function applyPreviewXRobotsTag(headers: Headers): void {

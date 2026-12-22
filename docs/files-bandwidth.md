@@ -26,8 +26,7 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
 - `FILES_BANDWIDTH_ZONE_TAGS` (worker var, comma-separated zone tags) turns it
   on. It is set in the prod envs of the API worker (where the trigger runs),
   the files worker and every regional plugin worker, to capgo.app
-  (`7fe39404d772c5a0b4444f5a0475a586`) and usecapgo.com
-  (`df17bdd2be16ca09f5232058ce5790ce`). When set:
+  (`7fe39404d772c5a0b4444f5a0475a586`). When set:
   - the files worker and the plugin never call `createStatsBandwidth` (no
     Analytics Engine write, no database write);
   - `cron_stat_app` neither reads Analytics Engine bandwidth nor writes
@@ -43,7 +42,7 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
 ### Token
 
 The trigger authenticates with `CF_ZONE_ANALYTICS_TOKEN`, falling back to
-`CF_ANALYTICS_TOKEN`. The token needs **Zone > Analytics > Read** on both zones
+`CF_ANALYTICS_TOKEN`. The token needs **Zone > Analytics > Read** on every configured zone
 (the Analytics Engine SQL API permission of `CF_ANALYTICS_TOKEN` is not
 enough). Without it, the GraphQL answer has no zone and the job fails and is
 retried.
@@ -58,7 +57,7 @@ For each (owner_org, app_id) pair, one aliased sub-query per zone over
   `/files/upload/attachments/` or `/private/files/upload/attachments/`, then
   `orgs/<owner_org>/apps/<app_id>/`, with `_`, `%` and `\` escaped so the app ID
   matches exactly (the `_like` filter honours `\_`);
-- not a `.preprod.` or `.dev.` host of either zone;
+- not a `.preprod.` or `.dev.` host;
 - path and method only: hosted plugin update bundle and manifest URLs omit
   `device_id` when zone analytics back bandwidth (`usesZoneBandwidth`)—console
   download links may still include it—so the query does not filter on
@@ -90,7 +89,7 @@ The bytes of an app and day are the sum over zones and owner orgs of
 
 ## History backfill
 
-Zone analytics keep 90 days on capgo.app and 31 on usecapgo.com. To rebuild the
+Zone analytics keep 90 days on capgo.app. To rebuild the
 history (for instance right after the first deploy), run as `service_role`
 or `postgres`:
 
@@ -100,8 +99,7 @@ SELECT public.enqueue_zone_bandwidth_jobs('2026-09-02', CURRENT_DATE);
 
 It queues every day in `[p_from, p_to)`, clipped to the last 90 days, newest
 first, and returns the number of messages. A day older than a zone's
-retention is skipped for that zone only (usecapgo.com reads stop after 31
-days). When every zone keeps the day, the job overwrites it with its absolute
+retention is skipped for that zone only. When every zone keeps the day, the job overwrites it with its absolute
 value (zero for a queried app without reads). When only some zones do, the
 stored value is only raised, never lowered, so usage of the expired zone is
 not erased. Running it again is safe either way. At 10 messages a minute, 90 days of a few thousand apps take

@@ -20,7 +20,7 @@ const { DAILY_BANDWIDTH_RAISE_SQL, DAILY_BANDWIDTH_UPSERT_SQL } = await import('
 const { DEFAULT_HEADER_BYTES, resetZoneBandwidthCaches } = await import('../supabase/functions/_backend/utils/zoneBandwidth.ts')
 
 const ZONE = '7fe39404d772c5a0b4444f5a0475a586'
-const ZONE_B = 'df17bdd2be16ca09f5232058ce5790ce'
+const ZONE_B = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const ORG = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
 const ORG_B = '9d3c3b1a-1111-4222-8333-444455556666'
 const DATE = '2026-11-02'

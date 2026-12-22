@@ -38,7 +38,7 @@ export const FILES_BANDWIDTH_READ_PREFIXES = ['/files/read/attachments/', '/priv
  */
 export const FILES_BANDWIDTH_PATH_PREFIXES = [...FILES_BANDWIDTH_READ_PREFIXES, '/files/upload/attachments/', '/private/files/upload/attachments/'] as const
 /** Hosts of non-production files workers on the same zones: their downloads are not counted. */
-export const FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES = ['.preprod.capgo.app', '.dev.capgo.app', '.preprod.usecapgo.com', '.dev.usecapgo.com'] as const
+export const FILES_BANDWIDTH_EXCLUDED_HOST_SUFFIXES = ['.preprod.capgo.app', '.dev.capgo.app'] as const
 
 /** The token for the zone analytics: it needs Analytics Read (Zone) on every zone of FILES_BANDWIDTH_ZONE_TAGS. */
 export function zoneAnalyticsToken(c: Context) {
@@ -120,7 +120,7 @@ export function buildAppDaysQuery(zoneTag: string, ownedApps: string[], window: 
 export interface ZoneLimits {
   /** settings.httpRequestsAdaptiveGroups.maxDuration, seconds. */
   maxDuration: number
-  /** settings.httpRequestsAdaptiveGroups.notOlderThan, seconds (capgo.app: 90 days, usecapgo.com: 31). */
+  /** settings.httpRequestsAdaptiveGroups.notOlderThan, seconds (capgo.app: 90 days). */
   notOlderThan: number
 }
 
@@ -297,7 +297,7 @@ async function zoneLimits(zoneTag: string, token: string, fetchImpl: typeof fetc
  * Bytes of `date` per app_id, from one request per zone (plus, once per
  * isolate, the zone's retention settings). Zones are read in parallel; each GraphQL
  * call waits for one of six open connection slots before fetch starts its timeout; a
- * zone that no longer keeps the day is skipped (usecapgo.com keeps 31 days); every
+ * zone that no longer keeps the day is skipped; every
  * other zone must answer, else the job throws and the queue retries it.
  */
 export async function readZoneBandwidth(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
