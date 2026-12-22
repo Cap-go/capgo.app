@@ -26,7 +26,8 @@ describe('client changelog caching', () => {
     await changelog.fetchPlugins()
     await changelog.fetchReleases('plugin', 'capacitor-example')
     await changelog.fetchReleases('capacitor')
-    expect(mocks.invoke.mock.calls.map(([, options]) => options.retries)).toEqual([0, 0, undefined])
+    expect(mocks.invoke.mock.calls.map(([, options]) => options.skipRetryOnError)).toEqual(['changelog_plugins_failed', 'changelog_plugins_failed', undefined])
+    expect(mocks.invoke.mock.calls.every(([, options]) => options.retries === undefined)).toBe(true)
   })
 
   it('limits checks for a large dependency list to four requests and deduplicates identical packages', async () => {

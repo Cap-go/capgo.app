@@ -161,7 +161,7 @@ export function fetchReleases(product: ChangelogProduct, repo?: string | null): 
   // The backend already retries npm within a shared deadline for plugin requests.
   const promise = invokeCapgoApi<ChangelogReleasesResponse>(`private/changelog?${params.toString()}`, {
     method: 'GET',
-    retries: product === 'plugin' ? 0 : undefined,
+    skipRetryOnError: product === 'plugin' ? 'changelog_plugins_failed' : undefined,
   })
     .then(({ data, error }) => {
       if (error || !data) {
@@ -218,7 +218,7 @@ function fetchDependencyVersion(name: string): Promise<string | null> {
 export function fetchPlugins(): Promise<ChangelogPlugin[]> {
   if (pluginsCache && Date.now() - pluginsCache.at < PLUGINS_CACHE_MS)
     return pluginsCache.promise
-  const promise = invokeCapgoApi<{ plugins: ChangelogPlugin[] }>('private/changelog/plugins', { method: 'GET', retries: 0 })
+  const promise = invokeCapgoApi<{ plugins: ChangelogPlugin[] }>('private/changelog/plugins', { method: 'GET', skipRetryOnError: 'changelog_plugins_failed' })
     .then(({ data, error }) => {
       if (error || !data) {
         pluginsCache = null
