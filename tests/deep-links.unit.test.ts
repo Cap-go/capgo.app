@@ -137,6 +137,19 @@ describe('installDeepLinkHandler install referrer', () => {
     vi.stubGlobal('localStorage', createStorage())
   })
 
+  it('reseeds native preview confirmation when a confirmed launch URL is replayed after reload', async () => {
+    const { installDeepLinkHandler, router } = await setup(CHANNEL_PREVIEW_URL)
+    const { peekNativePreviewConfirmed, resetNativePreviewConfirmationForTests, takeNativePreviewConfirmed } = await import('../src/services/previewConfirmation.ts')
+    resetNativePreviewConfirmationForTests()
+    const { sessionStorage } = globalThis as { sessionStorage: ReturnType<typeof createStorage> }
+    sessionStorage.setItem('capgo.handled_launch_url', CHANNEL_PREVIEW_URL)
+
+    await installDeepLinkHandler(router)
+
+    await vi.waitFor(() => expect(peekNativePreviewConfirmed('capgo://preview/channel?appId=com.example.app&channel=pr-1&channelId=7')).toBe(true))
+    expect(takeNativePreviewConfirmed('capgo://preview/channel?appId=com.example.app&channel=pr-1&channelId=7')).toBe(true)
+  })
+
   it('routes install referrer preview links without native confirmation', async () => {
     const { installDeepLinkHandler, push, router } = await setup('')
     const { peekNativePreviewConfirmed } = await import('../src/services/previewConfirmation.ts')

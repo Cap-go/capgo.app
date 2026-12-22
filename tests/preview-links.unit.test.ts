@@ -420,6 +420,17 @@ describe('preview path normalization', () => {
     })
   })
 
+  it.concurrent('parses single-slash capgo preview links', () => {
+    const link = 'capgo:/preview/bundle?appId=com.example.app&versionId=5&nativeConfirmedPreview=1'
+    expect(parsePreviewDeepLink(link)).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 5,
+    })
+    expect(stripNativeConfirmedPreviewParam(link)).toBe('capgo:/preview/bundle?appId=com.example.app&versionId=5')
+  })
+
   it.concurrent('ignores userinfo embedded in a forged capgo authority host', () => {
     expect(parsePreviewDeepLink('capgo://user@preview/channel?appId=com.example.app&channel=beta&channelId=7')).toEqual({
       type: 'channel',

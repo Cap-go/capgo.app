@@ -153,6 +153,22 @@ function markLaunchUrlHandled(url: string) {
   }
 }
 
+function reseedNativePreviewConfirmationForReplay(rawUrl: string) {
+  if (
+    !Capacitor.isNativePlatform()
+    || !rawUrlClaimsNativeConfirmedPreview(rawUrl)
+    || previewLinkRawPathHasSensitiveEncoding(rawUrl)
+  ) {
+    return
+  }
+
+  const previewUrl = parsePreviewDeepLink(rawUrl)
+    ? stripNativeConfirmedPreviewParam(rawUrl)
+    : null
+  if (previewUrl)
+    markNativePreviewConfirmed(previewUrl)
+}
+
 export async function installDeepLinkHandler(router: Router) {
   if (!Capacitor.isNativePlatform())
     return
@@ -164,8 +180,10 @@ export async function installDeepLinkHandler(router: Router) {
   })
 
   const launchUrl = (await CapacitorApp.getLaunchUrl())?.url
-  if (launchUrl && readHandledLaunchUrl() === launchUrl)
+  if (launchUrl && readHandledLaunchUrl() === launchUrl) {
+    reseedNativePreviewConfirmationForReplay(launchUrl)
     return
+  }
   if (launchUrl)
     markLaunchUrlHandled(launchUrl)
   const handledLaunchUrl = launchUrl ? handleDeepLink(router, launchUrl) : false

@@ -191,6 +191,20 @@ public class MainActivity extends BridgeActivity {
         return normalizePreviewPath(rawPath != null && !rawPath.isEmpty() ? rawPath : path);
     }
 
+    private String stripNativeConfirmedPreviewFromUrl(String url) {
+        if (url == null || !url.contains(NATIVE_CONFIRMED_PREVIEW_PARAM)) {
+            return url;
+        }
+
+        String stripped = url
+            .replaceAll("([?&])" + NATIVE_CONFIRMED_PREVIEW_PARAM + "=[^&#]*&", "$1")
+            .replaceAll("([?&])" + NATIVE_CONFIRMED_PREVIEW_PARAM + "=[^&#]*", "")
+            .replaceAll("\\?&", "?")
+            .replaceAll("\\?$", "");
+
+        return stripped;
+    }
+
     private String rawHttpPathname(String value) {
         if (value == null) {
             return null;
@@ -223,8 +237,23 @@ public class MainActivity extends BridgeActivity {
         }
 
         Uri data = intent.getData();
-        if (data == null || data.isOpaque()) {
+        if (data == null) {
             return intent;
+        }
+
+        if (data.isOpaque()) {
+            if (isPreviewDeepLink(data)) {
+                return intent;
+            }
+
+            String strippedUrl = stripNativeConfirmedPreviewFromUrl(data.toString());
+            if (strippedUrl.equals(data.toString())) {
+                return intent;
+            }
+
+            Intent strippedIntent = new Intent(intent);
+            strippedIntent.setData(Uri.parse(strippedUrl));
+            return strippedIntent;
         }
 
         if (data.getQueryParameter(NATIVE_CONFIRMED_PREVIEW_PARAM) == null) {
