@@ -360,7 +360,10 @@ function clearFilters() {
               {{ t('changelog-up-to-date', { version: since }) }}
             </div>
 
-            <div v-if="needsCatalog && !loading && !pluginsLoading" class="flex flex-col items-center gap-3 text-center text-sm text-slate-500 dark:text-slate-400" :class="{ 'py-12': !data }" data-test="changelog-catalog-error">
+            <div v-if="needsCatalog && pluginsLoading && data" class="flex justify-center" data-test="changelog-catalog-loading">
+              <Spinner size="w-6 h-6" />
+            </div>
+            <div v-else-if="needsCatalog && !loading && !pluginsLoading" class="flex flex-col items-center gap-3 text-center text-sm text-slate-500 dark:text-slate-400" :class="{ 'py-12': !data }" data-test="changelog-catalog-error">
               <p role="alert">
                 {{ data ? t('error-loading-data') : t('changelog-load-failed') }}
               </p>
@@ -448,7 +451,7 @@ function clearFilters() {
               </button>
               <a v-if="product === 'dependency' && pluginRepo" :href="`https://www.npmjs.com/package/${encodeURIComponent(pluginRepo)}`" target="_blank" rel="noopener noreferrer" class="text-azure-600 hover:underline dark:text-azure-300">{{ t('view-on-npm') }}</a>
             </div>
-            <p v-else-if="data && !visibleReleases.length" class="py-12 text-center text-sm text-slate-500" data-test="changelog-empty">
+            <p v-else-if="(!needsCatalog || data) && !visibleReleases.length" class="py-12 text-center text-sm text-slate-500" data-test="changelog-empty">
               {{ hasFilters ? t('changelog-no-match') : t('changelog-empty') }}
             </p>
             <div v-else-if="data" class="rounded-xl border border-slate-200 bg-white px-5 dark:border-white/10 dark:bg-slate-800/60">

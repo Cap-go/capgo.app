@@ -22,7 +22,21 @@ for (const mode of ['tab', 'direct', 'catalog-only']) {
     await expect(empty).toBeVisible({ visible: mode === 'catalog-only' })
     await expect(page.locator('[data-test="changelog-plugin-picker"]')).toBeHidden()
     available = true
+    const catalogGate = Promise.withResolvers<void>()
+    await page.route('**/private/changelog/plugins', async (route) => {
+      await catalogGate.promise
+      await route.fallback()
+    }, { times: 1 })
     await error.getByRole('button').click()
+    try {
+      if (mode === 'catalog-only') {
+        await expect(page.locator('[data-test="changelog-catalog-loading"]')).toBeVisible()
+        await expect(empty).toBeVisible()
+      }
+    }
+    finally {
+      catalogGate.resolve()
+    }
     await expect(page).toHaveURL(/repo=capacitor-example/)
     await expect(error).toBeHidden()
     await expect(page.locator('[data-test="changelog-plugin-picker"]')).toContainText('example')
@@ -30,3 +44,9 @@ for (const mode of ['tab', 'direct', 'catalog-only']) {
     expect(releaseRequests).toBe(mode === 'direct' ? 2 : 1)
   })
 }
+
+test('the dependency tab retains its empty state before a package is entered', async ({ page }) => {
+  await page.login(DEMO_USER_EMAIL, 'testtest')
+  await page.goto('/changelog?product=dependency')
+  await expect(page.locator('[data-test="changelog-empty"]')).toBeVisible()
+})
