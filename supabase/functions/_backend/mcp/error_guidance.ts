@@ -5,7 +5,35 @@
  */
 
 export const SUPPORT_EMAIL = 'support@capgo.app'
-const CONSOLE = 'https://console.capgo.app'
+export const CONSOLE_URL = 'https://console.capgo.app'
+
+export function buildConsolePlansUrl(orgId?: string): string {
+  const normalized = orgId?.trim()
+  return normalized
+    ? `${CONSOLE_URL}/settings/organization/plans?oid=${encodeURIComponent(normalized)}`
+    : `${CONSOLE_URL}/settings/organization/plans`
+}
+
+export function buildConsoleTrialBillingUrl(orgId?: string): string {
+  const normalized = orgId?.trim()
+  return normalized
+    ? `${CONSOLE_URL}/settings/organization/billing?oid=${encodeURIComponent(normalized)}&trial_card=1`
+    : `${CONSOLE_URL}/settings/organization/billing?trial_card=1`
+}
+
+function normalizeConsoleUrl(candidate: string | undefined, fallback: string): string {
+  if (!candidate)
+    return fallback
+  try {
+    const url = new URL(candidate)
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password)
+      return url.href
+  }
+  catch {
+    // Untrusted or malformed links fall back to the canonical Capgo console URL.
+  }
+  return fallback
+}
 
 export type ErrorKind
   = | 'fix_input'
@@ -31,6 +59,11 @@ export interface ErrorGuidanceInput {
   message?: string
   tool?: string
   requestId?: string
+  orgId?: string
+  plansUrl?: string
+  billingUrl?: string
+  billingState?: string
+  requiresCardForTrial?: boolean
 }
 
 function supportStep(input: ErrorGuidanceInput): string {
@@ -70,15 +103,33 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
   if (matches(code, message, ['requires_expiring_key', 'expiration_required', 'expiration_exceeds_max', '2fa', 'password_policy', 'password_does_not_meet_policy', 'security_policy']) || hasToken(code, message, 'sso')) {
     return withEscape('security_policy', [
       'The organization enforces a security policy (API key expiration, 2FA or password rules) that this connection does not meet. This is not something to retry.',
-      `Ask the user to comply in the console: 2FA and password at ${CONSOLE}/settings/account, a new API key with an expiration date at ${CONSOLE}/apikeys, policies at ${CONSOLE}/settings/organization/security.`,
+      `Ask the user to comply in the console: 2FA and password at ${CONSOLE_URL}/settings/account, a new API key with an expiration date at ${CONSOLE_URL}/apikeys, policies at ${CONSOLE_URL}/settings/organization/security.`,
       'Then reconnect the Capgo MCP (OAuth) or update the API key it uses, and call the tool again.',
     ])
   }
 
-  if (status === 402 || matches(code, message, ['need_plan', 'plan_upgrade', 'plan_permission', 'trial_plan', 'missing_payment_method', 'over_limit', 'quota', 'on_premise'])) {
+  const isTrialCardRequired = input.requiresCardForTrial === true || input.billingState === 'trial_card_required'
+  if (status === 402 || isTrialCardRequired || matches(code, message, ['need_plan', 'plan_upgrade', 'plan_permission', 'trial_plan', 'trial_card_required', 'payment_required', 'subscription_required', 'missing_payment_method', 'over_limit', 'quota', 'on_premise'])) {
+    const orgId = input.orgId?.trim() || undefined
+    const plansUrl = normalizeConsoleUrl(input.plansUrl, buildConsolePlansUrl(orgId))
+    const billingUrl = normalizeConsoleUrl(input.billingUrl, buildConsoleTrialBillingUrl(orgId))
+
+    if (isTrialCardRequired) {
+      return withEscape('plan_limit', [
+        'This organization has not started its 14-day free trial yet. A payment card is required to unlock the 14-day free trial (not charged today; auto-starts after 14 days unless canceled). Retrying will not succeed until the trial is activated.',
+        orgId
+          ? `Ask the user to add a payment card to start their 14-day free trial at ${billingUrl}, wait for their confirmation, and then retry this tool.`
+          : `Use capgo_list_organizations to identify the organization, then ask the user to add a payment card to start their 14-day free trial at ${billingUrl}, wait for their confirmation, and retry this tool.`,
+        'Cleanup actions (capgo_delete_app, capgo_delete_organization, capgo_list_api_keys, capgo_delete_api_key) remain available without paying.',
+      ])
+    }
+
     return withEscape('plan_limit', [
-      'The organization\'s plan or billing state does not allow this action. Retrying will not help.',
-      `Read the current plan and usage with capgo_get_organization and capgo_get_organization_statistics, then ask the user whether to upgrade or fix billing at ${CONSOLE}/settings/organization/plans.`,
+      'This organization does not have an active paid subscription or free trial (or has exceeded its plan limits). Retrying will not succeed until billing is updated.',
+      orgId
+        ? `Ask the user to choose a plan or restore billing at ${plansUrl}, wait for their confirmation, and then retry this tool.`
+        : `Use capgo_list_organizations to identify the affected organization, then ask the user to choose a plan or restore billing at ${plansUrl}, wait for their confirmation, and retry this tool.`,
+      'Cleanup actions (capgo_delete_app, capgo_delete_organization, capgo_list_api_keys, capgo_delete_api_key) remain available without paying.',
     ])
   }
 
@@ -92,7 +143,7 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
   if (status === 401 || matches(code, message, ['invalid_apikey', 'invalid_jwt', 'not_authenticated', 'unauthorized', 'apikey_expired', 'api key has expired', 'api key expired', 'jwt expired', 'invalid_subkey'])) {
     return withEscape('authentication', [
       'The API key behind this MCP connection is missing, invalid, expired or revoked. Call capgo_whoami to confirm.',
-      `Ask the user to reconnect the Capgo MCP (sign in again through OAuth) or create a new API key at ${CONSOLE}/apikeys and update the connection.`,
+      `Ask the user to reconnect the Capgo MCP (sign in again through OAuth) or create a new API key at ${CONSOLE_URL}/apikeys and update the connection.`,
     ])
   }
 
@@ -100,7 +151,7 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
     return withEscape('permission', [
       'This API key or its user does not have the role needed for this organization or app. Retrying will not help.',
       'Check which organizations and apps this connection can use with capgo_whoami, capgo_list_organizations and capgo_list_apps, and make sure the IDs you passed belong to them.',
-      `If the user needs more rights, an organization admin can change their role (capgo_update_organization_member_role or ${CONSOLE}/settings/organization/members). A key limited to some apps or orgs must be replaced by one with access at ${CONSOLE}/apikeys.`,
+      `If the user needs more rights, an organization admin can change their role (capgo_update_organization_member_role or ${CONSOLE_URL}/settings/organization/members). A key limited to some apps or orgs must be replaced by one with access at ${CONSOLE_URL}/apikeys.`,
     ])
   }
 

@@ -62,6 +62,8 @@ export interface McpToolContext {
   /** Hosted MCP request context for in-process public API handlers (no HTTP relay). */
   hono?: Context
   apikeyRow?: Database['public']['Tables']['apikeys']['Row']
+  /** Optional test hook to supply a billing notice without querying Postgres. */
+  getBillingNotice?: (input: { toolName: string, args: Record<string, unknown>, result: McpToolResult }) => Promise<string | null> | string | null
 }
 
 export type McpTextContent = { type: 'text', text: string }

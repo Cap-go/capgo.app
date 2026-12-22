@@ -3,6 +3,7 @@ import type { McpTool, McpToolContext, McpToolResult } from './tools.ts'
 import { z } from 'zod'
 import { withoutModelArgument } from './analytics.ts'
 import { aliasSnakeCaseArguments } from './argument_aliases.ts'
+import { withBillingNudge } from './billing_nudges.ts'
 import { handleEventsList, handleEventsSubscribe, handleEventsUnsubscribe } from './events_rpc.ts'
 import { GUIDANCE_KEY, guidanceForError } from './error_guidance.ts'
 import { LATEST_LEGACY_PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSIONS, MCP_SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS } from './metadata.ts'
@@ -127,6 +128,11 @@ export function withErrorGuidance(result: McpToolResult, tool: string): McpToolR
       code: typeof record.error === 'string' ? record.error : undefined,
       message: typeof record.message === 'string' ? record.message : undefined,
       requestId: typeof record.request_id === 'string' ? record.request_id : undefined,
+      orgId: typeof record.org_id === 'string' ? record.org_id : typeof record.orgId === 'string' ? record.orgId : undefined,
+      plansUrl: typeof record.plans_url === 'string' ? record.plans_url : undefined,
+      billingUrl: typeof record.billing_url === 'string' ? record.billing_url : undefined,
+      billingState: typeof record.billing_state === 'string' ? record.billing_state : undefined,
+      requiresCardForTrial: typeof record.requires_card_for_trial === 'boolean' ? record.requires_card_for_trial : undefined,
       tool,
     })
     // Guidance first, so it survives when a huge error body is cut at the result size limit. Drop any
@@ -169,7 +175,10 @@ async function callTool(params: Record<string, unknown>, ctx: McpToolContext, mo
   }
 
   try {
-    return withErrorGuidance(await tool.run(parsed.data as Record<string, unknown>, ctx), name)
+    const result = withErrorGuidance(await tool.run(parsed.data as Record<string, unknown>, ctx), name)
+    if (result.isError)
+      return result
+    return await withBillingNudge(result, name, parsed.data as Record<string, unknown>, ctx)
   }
   catch (error) {
     return withErrorGuidance(textResult({ error: 'tool_failed', message: `Tool failed: ${error instanceof Error ? error.message : String(error)}` }, true), name)
