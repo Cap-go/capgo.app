@@ -273,4 +273,23 @@ describe('user deletion Bento recovery safety', () => {
 
     expect(response.status).toBe(200)
   })
+
+  it('runs Bento recovery for users marked created_via_invite when they are deleted', async () => {
+    const response = await app.request('http://local/', {
+      body: JSON.stringify({
+        old_record: { ...deletedUserRecord(), created_via_invite: true },
+        record: null,
+        schema: 'public',
+        table: 'users',
+        type: 'DELETE',
+      }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    })
+
+    expect(response.status).toBe(200)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalled()
+    expect(unsubscribeBentoMock).toHaveBeenCalledOnce()
+    expect(cancelSubscriptionMock).not.toHaveBeenCalled()
+  })
 })

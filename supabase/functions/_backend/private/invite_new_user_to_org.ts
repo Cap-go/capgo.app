@@ -10,7 +10,7 @@ import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { authPrincipal, withRlsTransaction } from '../utils/pg_rls.ts'
-import { canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
+import { callerHoldsOrgInviteRolePermissions, canCallerAssignOrgRole, checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
@@ -88,6 +88,12 @@ async function validateInvite(c: Context, rawBody: any) {
   if (!await canCallerAssignOrgRole(c, body.org_id, body.invite_type)) {
     return quickError(403, 'not_authorized', 'Not authorized', {
       requiredPermission,
+      orgId: body.org_id,
+    })
+  }
+
+  if (!await callerHoldsOrgInviteRolePermissions(c, body.org_id, body.invite_type)) {
+    return quickError(403, 'cannot_assign_role_permissions', 'Cannot assign a role whose permissions exceed your own', {
       orgId: body.org_id,
     })
   }

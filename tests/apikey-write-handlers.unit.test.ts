@@ -62,6 +62,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+  getRequestApikeyString: () => null,
   checkPermission: checkPermissionMock,
   checkPermissionPg: checkPermissionPgMock,
   checkPermissionsBatch: (c: unknown, checks: Array<{ permission: string, scope: unknown }>) =>
