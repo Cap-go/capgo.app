@@ -24,6 +24,8 @@ export interface CapgoApiInvokeOptions {
    * silently replayed. Pass 0 to opt out entirely.
    */
   retries?: number
+  /** Skip retries for a named backend error that has already exhausted its retry budget. */
+  skipRetryOnError?: string
 }
 
 /** HTTP statuses that indicate a transient, retry-worthy backend failure. */
@@ -87,10 +89,13 @@ function sleep(ms: number): Promise<void> {
 async function invokeWithRetry<T>(
   attempt: () => Promise<{ data: T | null, error: Error | null }>,
   retries: number,
+  skipRetryOnError?: string,
 ): Promise<{ data: T | null, error: Error | null }> {
   for (let i = 0; ; i++) {
     const result = await attempt()
     if (!result.error || i >= retries || !isRetryableInvokeError(result.error))
+      return result
+    if (skipRetryOnError && await getCapgoApiErrorName(result.error) === skipRetryOnError)
       return result
     await sleep(retryBackoffMs(i))
   }
@@ -227,5 +232,5 @@ export async function invokeCapgoApi<T = any>(
         error: error instanceof Error ? error : new Error(String(error)),
       }
     }
-  }, retries)
+  }, retries, options.skipRetryOnError)
 }
