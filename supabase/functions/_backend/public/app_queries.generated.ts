@@ -410,12 +410,7 @@ export const deleteApikeyGlobalPermissions = /*#__PURE__*/ reylo.definePostgresQ
 export declare namespace deleteApikeyGlobalPermissions {
   type Params = { apikeyRbacId: string };
   type Row = never;
-  type QueryError = import("reylo").PostgresQueryError<{
-    "23502": { column: "apikey_rbac_id" | "created_at" | "id" | "permission_key"; table: "apikey_global_permissions" };
-    "23503": { constraint: "apikey_global_permissions_apikey_rbac_id_fkey" | "apikey_global_permissions_granted_by_fkey"; table: "apikey_global_permissions" | "apikeys" | "users" };
-    "23505": { constraint: "apikey_global_permissions_pkey" | "apikey_global_permissions_rbac_permission_unique"; table: "apikey_global_permissions" };
-    "23514": { constraint: "apikey_global_permissions_permission_key_not_empty"; table: "apikey_global_permissions" };
-  }>;
+  type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
