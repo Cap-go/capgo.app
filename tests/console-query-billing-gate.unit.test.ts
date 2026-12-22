@@ -375,9 +375,18 @@ describe('consoleQueryBillingDenial', () => {
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, channel_devices(*)'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, channel_permission_overrides(*)'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, deploy_history(*)'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
-    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, version:app_versions!channels_version_fkey(id, orgs(channels(*)))'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, version:app_versions!channels_version_fkey(id, orgs(id))'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
     // Allowed terminal channel version/rollout embeds stay open for paid apps.
     expect(await consoleQueryBillingDenial(context(), table('channels', [['select', 'id, version:app_versions!channels_version_fkey(name), rollout:app_versions!channels_rollout_version_fkey(name)'], ['eq', 'app_id', APP_ID]]), caller)).toBeNull()
+    // HistoryTable.vue forward deploy_history embeds stay open for paid apps, block unpaid apps, and stay terminal.
+    const channelHistorySelect = '*, version:version_id ( id, name, app_id, created_at, deleted )'
+    const bundleHistorySelect = '*, version:version_id ( id, name, app_id, created_at, deleted ), channel:channel_id!inner ( id, name )'
+    expect(await consoleQueryBillingDenial(context(), table('deploy_history', [['select', channelHistorySelect], ['eq', 'app_id', APP_ID]]), caller)).toBeNull()
+    expect((await consoleQueryBillingDenial(context(), table('deploy_history', [['select', channelHistorySelect], ['eq', 'app_id', UNPAID_APP_ID]]), caller))?.status).toBe(402)
+    expect(await consoleQueryBillingDenial(context(), table('deploy_history', [['select', bundleHistorySelect], ['eq', 'app_id', APP_ID]]), caller)).toBeNull()
+    expect((await consoleQueryBillingDenial(context(), table('deploy_history', [['select', bundleHistorySelect], ['eq', 'app_id', UNPAID_APP_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('deploy_history', [['select', 'id, version:version_id(id, orgs(id))'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('deploy_history', [['select', 'id, channel:channel_id!inner(id, orgs(id))'], ['eq', 'app_id', APP_ID]]), caller))?.status).toBe(402)
     expect(classifyConsoleQueryBilling(table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]))).toEqual({ gated: false, targets: [], versionIds: [] })
     expect(await consoleQueryBillingDenial(context(), table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]), caller)).toBeNull()
     // Plain read-only global roles catalog stays open even when all caller orgs are unpaid.

@@ -72,7 +72,7 @@ describe('deleteChannelInternal', () => {
     expect(state.delChannel).not.toHaveBeenCalled()
   })
 
-  it('restores soft-deleted bundles and aborts when isVersionLinkedToOtherChannel fails with HTTP 402', async () => {
+  it('performs no mutations when isVersionLinkedToOtherChannel fails with HTTP 402', async () => {
     const billingError = Object.assign(new Error('Payment required'), { status: 402 })
     state.hasCliPermission.mockResolvedValue(true)
     const channelRow = {
@@ -90,8 +90,62 @@ describe('deleteChannelInternal', () => {
       apikey: 'test-key',
       deleteBundle: true,
     }, true)).rejects.toBe(billingError)
-    expect(state.deleteAppVersion).toHaveBeenCalledTimes(1)
-    expect(state.deleteAppVersion).toHaveBeenCalledWith(expect.anything(), 'com.example.app', '1.0.0', expect.anything())
+    expect(state.deleteAppVersion).not.toHaveBeenCalled()
+    expect(state.setBundlesDeleted).not.toHaveBeenCalled()
+    expect(state.delChannel).not.toHaveBeenCalled()
+  })
+
+  it('rethrows the original error when bundle deletion rollback restores every soft-deleted bundle', async () => {
+    const deleteError = Object.assign(new Error('Delete failed'), { status: 500 })
+    state.hasCliPermission.mockResolvedValue(true)
+    const channelRow = {
+      name: 'preview',
+      version_info: { id: 101, name: '1.0.0' },
+      rollout_version_info: { id: 102, name: '1.1.0' },
+    }
+    state.fetchCliChannels
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+    state.deleteAppVersion
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(deleteError)
+    state.setBundlesDeleted.mockResolvedValueOnce(['1.0.0'])
+
+    await expect(deleteChannelInternal('preview', 'com.example.app', {
+      apikey: 'test-key',
+      deleteBundle: true,
+    }, true)).rejects.toBe(deleteError)
+    expect(state.setBundlesDeleted).toHaveBeenCalledWith(expect.anything(), 'com.example.app', ['1.0.0'], false)
+    expect(state.delChannel).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['returns no restored names', () => state.setBundlesDeleted.mockResolvedValueOnce([])],
+    ['rejects with HTTP 402', () => state.setBundlesDeleted.mockRejectedValueOnce(Object.assign(new Error('Payment required'), { status: 402 }))],
+  ])('surfaces incomplete rollback alongside the original error when restore %s', async (_label, mockRestore) => {
+    const deleteError = Object.assign(new Error('Delete failed'), { status: 500 })
+    state.hasCliPermission.mockResolvedValue(true)
+    const channelRow = {
+      name: 'preview',
+      version_info: { id: 101, name: '1.0.0' },
+      rollout_version_info: { id: 102, name: '1.1.0' },
+    }
+    state.fetchCliChannels
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+      .mockResolvedValueOnce([channelRow])
+    state.deleteAppVersion
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(deleteError)
+    mockRestore()
+
+    await expect(deleteChannelInternal('preview', 'com.example.app', {
+      apikey: 'test-key',
+      deleteBundle: true,
+    }, true)).rejects.toThrow(/Delete failed.*failed to restore soft-deleted bundle\(s\).*1\.0\.0/)
     expect(state.setBundlesDeleted).toHaveBeenCalledWith(expect.anything(), 'com.example.app', ['1.0.0'], false)
     expect(state.delChannel).not.toHaveBeenCalled()
   })

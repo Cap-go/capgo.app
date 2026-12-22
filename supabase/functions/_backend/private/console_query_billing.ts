@@ -150,9 +150,17 @@ const SAME_TENANT_EMBED_TARGETS: Record<string, Record<string, string | null>> =
     'channels': 'channels',
     '!channel_devices_channel_id_fkey': 'channels',
   },
+  deploy_history: {
+    'version_id': null,
+    'app_versions': null,
+    '!deploy_history_version_id_fkey': null,
+    'channel_id': null,
+    'channels': null,
+    '!deploy_history_channel_id_fkey': null,
+  },
 }
 
-/** Relations permitted only as leaves at depth >= 1 (any embed nested beneath them fails closed). */
+/** Open/exempt relations permitted as leaves (at depth 0 or directly under an allowed edge); any embed nested beneath them fails closed. */
 const LEAF_ONLY_NESTED_EMBEDS = new Set([...OPEN_EMBED_RELATIONS, 'roles'])
 
 export interface ConsoleQueryBillingPlan {
