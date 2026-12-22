@@ -59,8 +59,8 @@ export function catalogFromPayload(row: CatalogQueryRow): QueryCatalog {
   return { columns: columnMap, foreignKeys: row.foreign_keys ?? [], functions }
 }
 
-const CONSOLE_CATALOG_TABLE_NAMES = [...new Set([...CONSOLE_TABLES, ...LEGACY_CLI_REST_TABLES])].sort()
-const CONSOLE_CATALOG_RPC_NAMES = [...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_REST_RPCS])].sort()
+const CONSOLE_CATALOG_TABLE_NAMES = [...new Set([...CONSOLE_TABLES, ...LEGACY_CLI_REST_TABLES])].sort((a, b) => a.localeCompare(b))
+const CONSOLE_CATALOG_RPC_NAMES = [...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_REST_RPCS])].sort((a, b) => a.localeCompare(b))
 const CONSOLE_CATALOG_CACHE_PATH = '/.console-query-catalog-v1'
 const CONSOLE_CATALOG_CACHE_TTL_SECONDS = 300
 const CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS = 200
@@ -68,8 +68,8 @@ const CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS = 200
 function catalogFingerprint(): string {
   const input = `${CONSOLE_CATALOG_TABLE_NAMES.join(',')}|${CONSOLE_CATALOG_RPC_NAMES.join(',')}`
   let hash = 0x811C9DC5
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i)
+  for (const ch of input) {
+    hash ^= ch.codePointAt(0) ?? 0
     hash = Math.imul(hash, 0x01000193)
   }
   return (hash >>> 0).toString(16).padStart(8, '0')
