@@ -994,21 +994,26 @@ await test('gcp-setup-running asks for the token per call, reuses a saved key, a
   assertEquals(replaced.progress._serviceAccountKeyBase64, 'new-key')
 
   // A token failure whose text looks like "already exists" must fail the step.
+  // With a saved key the token is requested 4 times: step start, enableService,
+  // ensureServiceAccount, then the invite. Fail the 4th.
   let invited = false
+  let accountEnsured = false
   tokenCalls = 0
   let threw = false
   try {
     await runAndroidEffect('gcp-setup-running', gcpProgress(saved), {
       ...baseDeps,
       getAccessToken: async () => {
-        if (++tokenCalls === 3)
+        if (++tokenCalls === 4)
           throw new Error('token already exists elsewhere')
         return 'tok'
       },
+      ensureServiceAccount: async () => { accountEnsured = true; return { account: sa, created: false } },
       inviteServiceAccount: async () => { invited = true },
     })
   }
   catch { threw = true }
+  assert(accountEnsured, 'the failure must be injected at the invite token, after the account step')
   assert(threw, 'a token failure before the invite must fail the step, not count as an invite')
   assert(!invited, 'the invite must not be attempted without a token')
 })
