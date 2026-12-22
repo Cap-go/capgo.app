@@ -24,7 +24,12 @@
 import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import process from 'node:process'
-import { toAnalyticsEngineIndex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import {
+  buildAnalyticsEngineAppIdLookup,
+  MAX_ANALYTICS_ENGINE_INDEX_BYTES,
+  resolveAnalyticsEngineAppIdIndex,
+  toAnalyticsEngineIndex,
+} from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, sumLegacyDownloadFails } from '../supabase/functions/_backend/utils/legacyDownloadFail.ts'
 import { asyncPool, connectAdminDb, DEFAULT_ENV_FILE, getArgValue, getRequiredEnv, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
@@ -79,13 +84,51 @@ async function queryAnalyticsEngine<T>(config: AnalyticsEngineConfig, query: str
   }
 }
 
-async function readLegacyDownloadFails(config: AnalyticsEngineConfig, start: Date, end: Date, appId: string | null) {
-  const appFilter = appId ? `AND index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'` : ''
+type LegacyDownloadFailRow = {
+  app_id: string
+  bucket: string
+  version_name: string
+  plugin_version: string
+  count: number | string
+}
+
+export async function loadAnalyticsEngineAppIdLookupFromApps(db: pg.Pool): Promise<Map<string, string>> {
+  const { rows } = await db.query<{ app_id: string }>(
+    'SELECT app_id FROM public.apps WHERE octet_length(convert_to(app_id, \'UTF8\')) > $1',
+    [MAX_ANALYTICS_ENGINE_INDEX_BYTES],
+  )
+  return buildAnalyticsEngineAppIdLookup(rows.map(row => row.app_id))
+}
+
+export function groupLegacyDownloadFailRowsByApp(
+  rows: readonly LegacyDownloadFailRow[],
+  scopedAppId: string | null,
+  indexToAppId: ReadonlyMap<string, string>,
+): Map<string, Map<string, number>> {
+  const byApp = new Map<string, Map<string, number>>()
+  const rowsByApp = Map.groupBy(rows, row => resolveAnalyticsEngineAppIdIndex(row.app_id, indexToAppId, scopedAppId))
+  for (const [app, appRows] of rowsByApp) {
+    const counts = byApp.get(app) ?? new Map<string, number>()
+    for (const [key, count] of sumLegacyDownloadFails(appRows))
+      counts.set(key, (counts.get(key) ?? 0) + count)
+    byApp.set(app, counts)
+  }
+  return byApp
+}
+
+async function readLegacyDownloadFails(
+  config: AnalyticsEngineConfig,
+  start: Date,
+  end: Date,
+  scopedAppId: string | null,
+  indexToAppId: ReadonlyMap<string, string>,
+) {
+  const appFilter = scopedAppId ? `AND index1 = '${escapeSqlString(toAnalyticsEngineIndex(scopedAppId))}'` : ''
   const byApp = new Map<string, Map<string, number>>()
   // One week per query keeps each response small.
   for (let from = start.getTime(); from < end.getTime(); from += 7 * DAY_MS) {
     const to = new Date(Math.min(from + 7 * DAY_MS, end.getTime()))
-    const rows = await queryAnalyticsEngine<{ app_id: string, bucket: string, version_name: string, plugin_version: string, count: number | string }>(config, `SELECT
+    const rows = await queryAnalyticsEngine<LegacyDownloadFailRow>(config, `SELECT
   index1 AS app_id,
   ${DAY_BUCKET} AS bucket,
   blob3 AS version_name,
@@ -100,12 +143,11 @@ WHERE
   AND timestamp < toDateTime('${formatDate(to)}')
   ${appFilter}
 GROUP BY app_id, bucket, version_name, plugin_version`)
-    const rowsByApp = Map.groupBy(rows, row => row.app_id)
-    for (const [app, appRows] of rowsByApp) {
-      const counts = byApp.get(app) ?? new Map<string, number>()
-      for (const [key, count] of sumLegacyDownloadFails(appRows))
-        counts.set(key, (counts.get(key) ?? 0) + count)
-      byApp.set(app, counts)
+    for (const [app, counts] of groupLegacyDownloadFailRowsByApp(rows, scopedAppId, indexToAppId)) {
+      const merged = byApp.get(app) ?? new Map<string, number>()
+      for (const [key, count] of counts)
+        merged.set(key, (merged.get(key) ?? 0) + count)
+      byApp.set(app, merged)
     }
   }
   return byApp
@@ -149,7 +191,8 @@ async function backfill(db: pg.Pool, config: AnalyticsEngineConfig, { apply, app
   const start = new Date(end.getTime() - days * DAY_MS)
   console.log(`${apply ? 'Applying' : 'Dry run'}: ${start.toISOString().slice(0, 10)} to ${end.toISOString().slice(0, 10)} (exclusive)${appId ? ` for ${appId}` : ''}`)
 
-  const legacyByApp = await readLegacyDownloadFails(config, start, end, appId)
+  const indexToAppId = appId ? new Map<string, string>() : await loadAnalyticsEngineAppIdLookupFromApps(db)
+  const legacyByApp = await readLegacyDownloadFails(config, start, end, appId, indexToAppId)
   console.log(`${legacyByApp.size} apps have legacy download_fail logs`)
 
   const changes: Change[] = []

@@ -5,6 +5,7 @@ import {
   buildAnalyticsEngineAppIdLookup,
   isAnalyticsEngineIndexValid,
   MAX_ANALYTICS_ENGINE_INDEX_BYTES,
+  resolveAnalyticsEngineAppIdIndex,
   restoreAnalyticsEngineAppId,
   toAnalyticsEngineIndex,
   writeAnalyticsDataPoint,
@@ -88,6 +89,10 @@ describe('toAnalyticsEngineIndex', () => {
     expect(restoreAnalyticsEngineAppId(shortRows, 'com.example.app')).toBe(shortRows)
     const lookup = buildAnalyticsEngineAppIdLookup(['com.example.app', longId])
     expect([...lookup]).toEqual([[toAnalyticsEngineIndex(longId), longId]])
+    const index = toAnalyticsEngineIndex(longId)
+    expect(resolveAnalyticsEngineAppIdIndex(index, lookup)).toBe(longId)
+    expect(resolveAnalyticsEngineAppIdIndex(index, lookup, longId)).toBe(longId)
+    expect(resolveAnalyticsEngineAppIdIndex('com.example.app', lookup)).toBe('com.example.app')
   })
 })
 

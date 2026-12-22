@@ -114,6 +114,17 @@ export function buildAnalyticsEngineAppIdLookup(appIds: readonly string[]): Map<
   return lookup
 }
 
+/** `index1` from Analytics Engine back to the Postgres `app_id` (scoped runs pass the known id). */
+export function resolveAnalyticsEngineAppIdIndex(
+  analyticsEngineIndex: string,
+  indexToAppId: ReadonlyMap<string, string>,
+  scopedAppId?: string | null,
+): string {
+  if (scopedAppId)
+    return scopedAppId
+  return indexToAppId.get(analyticsEngineIndex) ?? analyticsEngineIndex
+}
+
 export function analyticsEngineIndexesValid(indexes: string[]): boolean {
   return indexes.every(isAnalyticsEngineIndexValid)
 }
