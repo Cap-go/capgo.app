@@ -339,8 +339,16 @@ async function callerCanReadTarget(c: Context, target: OrgBillingTarget, row: Or
   if (!('appId' in target))
     return false
 
-  const principalType = auth.authType === 'apikey' ? 'apikey' : auth.authType === 'jwt' ? 'user' : null
-  const rawPrincipalId = auth.authType === 'apikey' ? auth.apikey?.rbac_id : auth.authType === 'jwt' ? auth.userId : null
+  let principalType: 'apikey' | 'user' | null = null
+  let rawPrincipalId: unknown = null
+  if (auth.authType === 'apikey') {
+    principalType = 'apikey'
+    rawPrincipalId = auth.apikey?.rbac_id
+  }
+  else if (auth.authType === 'jwt') {
+    principalType = 'user'
+    rawPrincipalId = auth.userId
+  }
   const normalizedPrincipalId = normalizePgUuid(rawPrincipalId)
   if (!principalType || !normalizedPrincipalId)
     return false
@@ -607,7 +615,11 @@ export function orgBillingGate(options: OrgBillingMiddlewareOptions = {}): Middl
       return
     }
     const resolved = options.resolve ? await options.resolve(c) : await billingTargetsFromRequest(c, options.fields)
-    const targets = Array.isArray(resolved) ? resolved : (resolved ? [resolved] : [])
+    let targets: OrgBillingTarget[] = []
+    if (Array.isArray(resolved))
+      targets = resolved
+    else if (resolved)
+      targets = [resolved]
     if (targets.length > 0) {
       for (const target of targets)
         await requireOrgBillingActive(c, target, options)
