@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { Plan } from '~/services/console'
 import type { Database } from '~/types/database.types'
-import dayjs from 'dayjs'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -21,6 +20,7 @@ import { observeEventsForPlan } from '~/services/observePlanAllowance'
 import { billableStorageBytes, includedStorageGbHours } from '~/services/storageUsage'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
+import { addDays, addMonths, endOfLocalDay, startOfLocalDay } from '~/utils/dateMath'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import { isCreditsOnlyOrg, NEAR_PLAN_LIMIT_PERCENT } from '~/utils/organizationBilling'
 
@@ -124,10 +124,10 @@ async function loadUsagePlan(orgId: string) {
 async function getUsage(orgId: string, org: UsageOrganization) {
   const usage = main.dashboard
   const billingStart = org?.subscription_start
-    ? dayjs(org.subscription_start).startOf('day')
+    ? startOfLocalDay(org.subscription_start)
     : null
-  const cycleStart = org?.subscription_start ?? dayjs().subtract(30, 'day').toISOString()
-  const cycleEnd = org?.subscription_end ?? dayjs(cycleStart).add(1, 'month').toISOString()
+  const cycleStart = org?.subscription_start ?? addDays(new Date(), -30).toISOString()
+  const cycleEnd = org?.subscription_end ?? addMonths(cycleStart, 1).toISOString()
   const [{ basePlan, currentPlan, extraMau }, percentages, creditDeductions, storageUsage, totalTerminalTime] = await Promise.all([
     loadUsagePlan(orgId),
     getPlanUsagePercent(orgId).catch((error) => {
@@ -147,17 +147,17 @@ async function getUsage(orgId: string, org: UsageOrganization) {
   ])
 
   let detailPlanUsage = roundUsagePercents(percentages)
-  const nowEndOfDay = dayjs().endOf('day')
+  const nowEndOfDay = endOfLocalDay()
   const billingEndRaw = org?.subscription_end
-    ? dayjs(org.subscription_end).endOf('day')
+    ? endOfLocalDay(org.subscription_end)
     : null
-  const billingEnd = billingEndRaw && billingEndRaw.isBefore(nowEndOfDay) ? billingEndRaw : nowEndOfDay
+  const billingEnd = billingEndRaw && billingEndRaw.getTime() < nowEndOfDay.getTime() ? billingEndRaw : nowEndOfDay
 
   const usageInCycle = usage.filter((entry) => {
-    const entryDate = dayjs(entry.date)
-    if (billingStart && entryDate.isBefore(billingStart))
+    const entryDate = new Date(entry.date).getTime()
+    if (billingStart && entryDate < billingStart.getTime())
       return false
-    if (entryDate.isAfter(billingEnd))
+    if (entryDate > billingEnd.getTime())
       return false
     return true
   })
@@ -169,21 +169,21 @@ async function getUsage(orgId: string, org: UsageOrganization) {
       return false
 
     const entryStart = entry.billing_cycle_start
-      ? dayjs(entry.billing_cycle_start).startOf('day')
+      ? startOfLocalDay(entry.billing_cycle_start)
       : entry.occurred_at
-        ? dayjs(entry.occurred_at).startOf('day')
+        ? startOfLocalDay(entry.occurred_at)
         : null
 
     const entryEnd = entry.billing_cycle_end
-      ? dayjs(entry.billing_cycle_end).endOf('day')
+      ? endOfLocalDay(entry.billing_cycle_end)
       : entry.occurred_at
-        ? dayjs(entry.occurred_at).endOf('day')
+        ? endOfLocalDay(entry.occurred_at)
         : null
 
-    if (billingStart && entryEnd && entryEnd.isBefore(billingStart))
+    if (billingStart && entryEnd && entryEnd.getTime() < billingStart.getTime())
       return false
 
-    if (billingEnd && entryStart && entryStart.isAfter(billingEnd))
+    if (billingEnd && entryStart && entryStart.getTime() > billingEnd.getTime())
       return false
 
     return true

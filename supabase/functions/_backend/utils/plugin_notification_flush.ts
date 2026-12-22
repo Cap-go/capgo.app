@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import type { PluginNotificationQueueItem } from './plugin_notification_queue.ts'
-import { parseCronExpression } from 'cron-schedule'
+import { parseCronExpression } from './cron.ts'
 import { deliverQueuedPluginNotifications } from '../triggers/plugin_notifications.ts'
 import { mapWithConcurrency } from './concurrency.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'

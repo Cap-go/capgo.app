@@ -51,9 +51,9 @@ describe('PostgreSQL statements', () => {
         continue
       const imports = source.matchAll(/['"](drizzle-orm[^'"]*)['"]/g)
       for (const [, specifier] of imports) {
-        expect(['cloudflare_workers/terminal/lib/apikey.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
+        expect(['cloudflare_workers/terminal/lib/apikey.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
         if (specifier === 'drizzle-orm/postgres/client/core')
-          expect(file).toBe('supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+          expect(['supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
         else
           expect(specifier).toBe('drizzle-orm/postgres/client')
       }

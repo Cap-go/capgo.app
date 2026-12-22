@@ -7,7 +7,7 @@ import { exampleAccount, exampleInvoice, exampleLines } from './fixtures/invoice
 
 const mocks = vi.hoisted(() => ({ stream: vi.fn(), save: vi.fn() }))
 vi.mock('pdfmake/build/pdfmake', () => ({ default: { createPdf: () => ({ getStream: mocks.stream }) } }))
-vi.mock('file-saver', () => ({ saveAs: mocks.save }))
+vi.mock('../src/utils/downloadBlob', () => ({ downloadBlob: mocks.save }))
 const invoice = buildInvoiceDocument(exampleInvoice, exampleAccount, exampleLines, [], new Map())
 const fetchMock = vi.fn()
 let stream: EventEmitter & { end: ReturnType<typeof vi.fn>, destroy: ReturnType<typeof vi.fn> }

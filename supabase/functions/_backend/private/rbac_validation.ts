@@ -1,5 +1,6 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import type { Context } from 'hono'
+import { validator } from 'hono/validator'
 import { z } from 'zod'
 import { simpleErrorWithStatus } from '../utils/hono.ts'
 
@@ -114,6 +115,29 @@ async function parseJsonBodyWithHeaderFallback(c: Context): Promise<{ ok: true, 
   catch {
     return { ok: false, response: simpleErrorWithStatus(c, 400, 'invalid_json_parse_body', 'Invalid JSON body') }
   }
+}
+
+export function validateParam<T>(
+  schema: StandardSchema<T>,
+  hook?: (result: { success: true, data: T } | { success: false, error: ValidationIssues }, c: Context) => Response | void | Promise<Response | void>,
+) {
+  return validator('param', async (value, c) => {
+    const result = await Promise.resolve(schema['~standard'].validate(value))
+    if (result.issues) {
+      if (hook) {
+        const response = await hook({ success: false, error: result.issues as ValidationIssues }, c)
+        if (response)
+          return response
+      }
+      return c.json({ error: 'Invalid parameters' }, 400)
+    }
+    if (hook) {
+      const response = await hook({ success: true, data: result.value }, c)
+      if (response)
+        return response
+    }
+    return result.value
+  })
 }
 
 export async function validateJsonBody<T>(

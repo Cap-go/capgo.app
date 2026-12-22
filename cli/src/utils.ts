@@ -18,7 +18,6 @@ import { log as clackLog, confirm as confirmC, isCancel, select, spinner as spin
 import { canParse, format, lessThan, parse, parseRange, rangeIntersects } from '@std/semver'
 import { isCI } from 'ci-info'
 // Native fetch is available in Node.js >= 18
-import prettyjson from 'prettyjson'
 import * as tus from 'tus-js-client'
 import { runPackageRunner, waitForCommandResult } from './init/command-execution'
 import { buildCliRequestHeaders, validateCliRequestHeaderValue } from './analytics/cli-headers'
@@ -191,8 +190,34 @@ export function formatError(error: any): string {
   if (asError.error && typeof asError.error === 'object' && typeof asError.error.message === 'string' && asError.error.message.length > 0)
     return asError.error.message
 
-  // Fall back to prettyjson for other errors
-  return `\n${prettyjson.render(error)}`
+  // Format arbitrary non-Error values without pulling in prettyjson
+  return `\n${formatPlainObject(error)}`
+}
+
+function formatPlainObject(value: unknown, indent = 0, seen = new WeakSet<object>()): string {
+  const pad = ' '.repeat(indent)
+  if (value === null || value === undefined || typeof value !== 'object')
+    return String(value)
+  if (seen.has(value))
+    return '[Circular]'
+  seen.add(value)
+  if (Array.isArray(value)) {
+    if (value.length === 0)
+      return '[]'
+    return value.map(item => `${pad}- ${formatPlainObject(item, indent + 2, seen)}`).join('\n')
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+  if (entries.length === 0)
+    return '{}'
+  return entries
+    .map(([key, entryValue]) => {
+      if (entryValue !== null && typeof entryValue === 'object') {
+        const nested = formatPlainObject(entryValue, indent + 2, seen)
+        return nested === '[]' || nested === '{}' ? `${pad}${key}: ${nested}` : `${pad}${key}:\n${nested}`
+      }
+      return `${pad}${key}: ${String(entryValue)}`
+    })
+    .join('\n')
 }
 
 const MAX_VERBOSE_ERROR_NODES = 12

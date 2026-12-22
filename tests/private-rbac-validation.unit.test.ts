@@ -15,6 +15,7 @@ import {
   updateRoleBindingBodyHook,
   updateRoleBindingBodySchema,
   validateJsonBody,
+  validateParam,
 } from '../supabase/functions/_backend/private/rbac_validation.ts'
 
 type ValidationIssues = readonly StandardSchemaV1.Issue[]
@@ -63,6 +64,7 @@ const validChannelBinding = {
 
 function createUpdateGroupApp() {
   const app = new Hono()
+  app.get('/orgs/:org_id', validateParam(orgIdParamSchema, invalidOrgIdHook), c => c.json(c.req.valid('param')))
   app.put('/groups/:group_id', async (c) => {
     const result = await validateJsonBody(c, updateGroupBodySchema, updateGroupBodyHook)
     if (!result.ok)
@@ -129,6 +131,16 @@ describe('rBAC validation hooks', () => {
       bundle_id: bundleId,
     })
     expect(issues.length).toBeGreaterThan(0)
+  })
+
+  it.concurrent('validates route params with validateParam and preserves hook errors', async () => {
+    const ok = await createUpdateGroupApp().request(`/orgs/${ORG_ID}`)
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ org_id: ORG_ID })
+
+    const invalid = await createUpdateGroupApp().request('/orgs/not-a-uuid')
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toEqual({ error: 'Invalid org_id' })
   })
 
   it.concurrent('parses headerless JSON bodies for update validation', async () => {

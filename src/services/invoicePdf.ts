@@ -1,4 +1,5 @@
 import type { InvoiceDocument } from '../../supabase/functions/shared/invoice-document'
+import { downloadBlob } from '~/utils/downloadBlob'
 import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../supabase/functions/shared/invoice-pdf'
 
 export { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../supabase/functions/shared/invoice-pdf'
@@ -6,9 +7,8 @@ export { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../sup
 export async function downloadInvoicePdf(invoice: InvoiceDocument, orgId: string, canDownload: () => boolean = () => true) {
   if (!canDownload())
     return
-  const [{ default: pdfMake }, { saveAs }, assets] = await Promise.all([
+  const [{ default: pdfMake }, assets] = await Promise.all([
     import('pdfmake/build/pdfmake'),
-    import('file-saver'),
     Promise.all(invoiceAssetFiles.map(async (name) => {
       const response = await fetch(new URL(`/invoice/${name}`, window.location.origin), { signal: AbortSignal.timeout(30_000) })
       if (!response.ok)
@@ -47,5 +47,5 @@ export async function downloadInvoicePdf(invoice: InvoiceDocument, orgId: string
   }
   if (!canDownload())
     return
-  saveAs(blob, `invoice-${invoice.number.replace(/[^\w-]/g, '_')}.pdf`)
+  downloadBlob(blob, `invoice-${invoice.number.replace(/[^\w-]/g, '_')}.pdf`)
 }

@@ -50,7 +50,7 @@ export default defineConfig(({ mode }) => ({
     maxWorkers: 3,
     server: {
       deps: {
-        inline: ['agents', '@cloudflare/sandbox'],
+        inline: ['agents'],
       },
     },
     env: {

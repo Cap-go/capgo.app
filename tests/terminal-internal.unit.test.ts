@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   mcpActive: vi.fn(),
 }))
 
-vi.mock('@cloudflare/sandbox', () => ({ Files: class {} }))
 vi.mock('../cloudflare_workers/terminal/terminal_session.ts', () => ({ TerminalSession: class {} }))
 vi.mock('../cloudflare_workers/terminal/lib/apikey.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../cloudflare_workers/terminal/lib/apikey.ts')>()

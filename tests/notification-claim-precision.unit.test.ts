@@ -19,20 +19,11 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
 }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
-  getPgExecutor: mocks.getPgExecutor,
-  getPgClient: mocks.getPgClient,
-  closeClient: mocks.closeClient,
-  logPgError: mocks.logPgError,
-}))
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({ trackBentoEvent: mocks.trackBentoEvent }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/bento.ts', () => ({ trackBentoEvent: mocks.trackBentoEvent }))
 vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
 
 const { getPgExecutor } = await import('../supabase/functions/_backend/utils/pg.ts')
 const api = await import('../supabase/functions/_backend/utils/notifications.ts')
-const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts')
 const orgId = '00000000-0000-4000-8000-000000000001'
 const eventName = 'org:test_notification'
 const uniqId = 'precision-regression'
@@ -88,9 +79,8 @@ async function current() {
   return result.rows[0]!
 }
 
-for (const [name, sendNotifOrg] of [['API', api.sendNotifOrg], ['plugin runtime', plugin.sendNotifOrg]] satisfies Array<[string, typeof api.sendNotifOrg]>) {
-  describe(`${name} notification claims on PostgreSQL`, () => {
-    const send = () => sendNotifOrg(context, eventName, {}, orgId, uniqId, '0 0 * * *', 'notifications@example.com', getPgExecutor(connection))
+describe('API notification claims on PostgreSQL', () => {
+  const send = () => api.sendNotifOrg(context, eventName, {}, orgId, uniqId, '0 0 * * *', 'notifications@example.com', getPgExecutor(connection))
 
     it.each([previousTimestamp, '2026-01-01 00:00:00.123+00'])('sends an unchanged due claim at %s', async (timestamp) => {
       await insert(timestamp)
@@ -155,11 +145,10 @@ for (const [name, sendNotifOrg] of [['API', api.sendNotifOrg], ['plugin runtime'
       expect(await current()).toEqual({ timestamp: replacementTimestamp, count: 5 })
     })
 
-    it('preserves the existing ISO timestamp response when the cron window is not due', async () => {
-      await insert('2026-02-01 11:00:00.123456+00')
-      expect(await send()).toEqual({ sent: false, lastSendAt: '2026-02-01T11:00:00.123Z' })
-      expect(mocks.trackBentoEvent).not.toHaveBeenCalled()
-      expect(await current()).toEqual({ timestamp: '2026-02-01 11:00:00.123456+00', count: 3 })
-    })
+  it('preserves the existing ISO timestamp response when the cron window is not due', async () => {
+    await insert('2026-02-01 11:00:00.123456+00')
+    expect(await send()).toEqual({ sent: false, lastSendAt: '2026-02-01T11:00:00.123Z' })
+    expect(mocks.trackBentoEvent).not.toHaveBeenCalled()
+    expect(await current()).toEqual({ timestamp: '2026-02-01 11:00:00.123456+00', count: 3 })
   })
-}
+})

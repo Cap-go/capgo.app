@@ -1,10 +1,10 @@
 import type { Ref } from 'vue'
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera'
 import { Filesystem } from '@capacitor/filesystem'
-import mime from 'mime'
 import { toast } from 'vue-sonner'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { getImageExtension, getImageMimeType } from '~/utils/imageMime'
 import { useConsole } from './console'
 import { createSignedImageUrl } from './storage'
 
@@ -194,7 +194,7 @@ export async function uploadOrgLogoFile(orgId: string, file: Blob, fileName?: st
   if (!safeOrgId)
     throw new Error('Organization ID is required')
 
-  const extension = mime.getExtension(file.type) ?? 'png'
+  const extension = getImageExtension(file.type) ?? 'png'
   const targetFileName = fileName ?? `${Date.now()}.${extension}`
   const storagePath = `org/${safeOrgId}/logo/${targetFileName}`
 
@@ -283,7 +283,7 @@ export async function takePhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
   if (!cameraPhoto.dataUrl)
     return
 
-  const contentType = mime.getType(cameraPhoto.format)
+  const contentType = getImageMimeType(cameraPhoto.format)
 
   if (!contentType)
     return
@@ -332,7 +332,7 @@ export async function pickPhoto(onError: PhotoErrorTarget, isLoading: Ref<boolea
       const blob = await blobToData(await fetch(photos[0].webPath).then(r => r.blob()))
       contents = { data: blob.split('base64,')[1] }
     }
-    const contentType = mime.getType(photos[0].format)
+    const contentType = getImageMimeType(photos[0].format)
     if (!contentType)
       return
     beginPhotoUpload(isLoading)

@@ -3,7 +3,6 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { Bindings } from './cloudflare.ts'
 import type { Database } from './supabase.types.ts'
 import { cors } from 'hono/cors'
-import { createFactory } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
 import { requestId } from 'hono/request-id'
 import { Hono } from 'hono/tiny'
@@ -170,8 +169,6 @@ export const useCors = cors({
   allowHeaders: ['Content-Type', 'Authorization', 'X-Capgo-Spoof-Admin-Authorization', 'capgkey', 'capgo_api', 'x-api-key', 'x-limited-key-id', 'apisecret', 'apikey', 'x-client-info'],
   allowMethods: ['POST', 'GET', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 })
-
-export const honoFactory = createFactory<MiddlewareKeyVariables>()
 
 export const BRES = { status: 'ok' }
 export const API_CONTENT_SECURITY_POLICY = [

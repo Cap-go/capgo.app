@@ -2,7 +2,6 @@ import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runt
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledBackend, orgEmailNotificationTestUtils as backendOrgEmailTestUtils } from '../supabase/functions/_backend/utils/org_email_notifications.ts'
-import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledPlugin, orgEmailNotificationTestUtils as pluginOrgEmailTestUtils } from '../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts'
 
 const { isBentoConfiguredMock, trackBentoEventMock, closeClientMock, getPgClientMock } = vi.hoisted(() => ({
   isBentoConfiguredMock: vi.fn(),
@@ -12,11 +11,6 @@ const { isBentoConfiguredMock, trackBentoEventMock, closeClientMock, getPgClient
 }))
 
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
-  isBentoConfigured: isBentoConfiguredMock,
-  trackBentoEvent: trackBentoEventMock,
-}))
-
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/bento.ts', () => ({
   isBentoConfigured: isBentoConfiguredMock,
   trackBentoEvent: trackBentoEventMock,
 }))
@@ -31,11 +25,9 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
 })
 
 const { sendEmailToOrgMembers: sendEmailToOrgMembersBackend } = await import('../supabase/functions/_backend/utils/org_email_notifications.ts')
-const { sendEmailToOrgMembers: sendEmailToOrgMembersPlugin } = await import('../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts')
 
 const helpers = [
   { name: 'backend', fn: isUserEmailPreferenceEnabledBackend },
-  { name: 'plugin_runtime', fn: isUserEmailPreferenceEnabledPlugin },
 ] as const
 
 function createContext() {
@@ -124,38 +116,6 @@ describe('security_updates org recipient selection', () => {
       pgSession,
     )
     expect(emails).toEqual(['opted-in@example.com'])
-  })
-
-  it('plugin_runtime getEligibleOrgMemberEmails keeps only explicit opt-ins', async () => {
-    const pgSession = createPgStub([
-      { id: 'u1', email: 'opted-in@example.com', email_preferences: { security_updates: true } },
-      { id: 'u2', email: 'default-off@example.com', email_preferences: {} },
-    ])
-    const { emails } = await pluginOrgEmailTestUtils.getEligibleOrgMemberEmails(
-      createContext(),
-      'org-123',
-      'security_updates',
-      pgSession,
-    )
-    expect(emails).toEqual(['opted-in@example.com'])
-  })
-
-  it('plugin_runtime sendEmailToOrgMembers queues only opted-in admins', async () => {
-    const pgSession = createPgStub([
-      { id: 'u1', email: 'opted-in@example.com', email_preferences: { security_updates: true } },
-      { id: 'u2', email: 'default-off@example.com', email_preferences: {} },
-    ])
-    const sent = await sendEmailToOrgMembersPlugin(
-      createContext(),
-      'user:security_update',
-      'security_updates',
-      { org_id: 'org-123' },
-      'org-123',
-      pgSession,
-    )
-    expect(sent).toBe(1)
-    expect(trackBentoEventMock).toHaveBeenCalledTimes(1)
-    expect(trackBentoEventMock.mock.calls[0]?.[1]).toBe('opted-in@example.com')
   })
 
   it('backend sendEmailToOrgMembers queues only opted-in admins', async () => {

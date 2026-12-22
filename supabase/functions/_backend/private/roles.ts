@@ -1,12 +1,11 @@
 import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
-import { sValidator } from '@hono/standard-validator'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { version } from '../utils/version.ts'
 import { assignableRoles, assignableRolesByScope } from './identity_queries.ts'
-import { invalidScopeTypeHook, roleScopeParamSchema } from './rbac_validation.ts'
+import { invalidScopeTypeHook, roleScopeParamSchema, validateParam } from './rbac_validation.ts'
 
 export const app = createHono('', version)
 
@@ -47,7 +46,7 @@ app.get('/', async (c) => {
 })
 
 // GET /private/roles/:scope_type - Liste des rôles par scope
-app.get('/:scope_type', sValidator('param', roleScopeParamSchema, invalidScopeTypeHook), async (c) => {
+app.get('/:scope_type', validateParam(roleScopeParamSchema, invalidScopeTypeHook), async (c) => {
   const { scope_type: scopeType } = c.req.valid('param')
   const userId = c.get('auth')?.userId
 

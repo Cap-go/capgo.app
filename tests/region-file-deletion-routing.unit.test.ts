@@ -19,7 +19,8 @@ vi.mock('hono/adapter', async (original) => ({
 }))
 // Only the network driver is replaced. Policy admission, getPgClient,
 // getDatabaseURL, replica selection and deletion/cache handlers are real.
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', async () => {
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')>()
   const { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } = await import('./support/reylo-mock-client.ts')
   class Client {
     readonly [DRIZZLE_CONNECTION_SYMBOL] = true
@@ -35,7 +36,12 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', asyn
       return encodeMockQueryResult({ rows: text.includes('SELECT deleted, deleted_at') && fixture.deleted ? [{ deleted: true, deleted_at: null }] : [] }, options)
     }
   }
-  return { Client, Pool: Client, default: { Client, Pool: Client } }
+  return { ...actual, Client }
+})
+vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')>()
+  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')
+  return { ...actual, Client, Pool: Client, default: { Client, Pool: Client } }
 })
 vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({ sendDiscordAlert: vi.fn(), sendDiscordAlert500: vi.fn() }))
 const appId = 'com.example.deleted'
