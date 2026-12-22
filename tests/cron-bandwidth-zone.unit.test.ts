@@ -156,6 +156,32 @@ describe('cron_bandwidth_zone', () => {
     ])
   })
 
+  it('never lowers a stored day on or before FILES_BANDWIDTH_NEVER_LOWER_THROUGH and overwrites after it', async () => {
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', ZONE)
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', DATE)
+    expect((await post(job)).status).toBe(200)
+    expect(mocks.query.mock.calls[0]![0]).toBe(DAILY_BANDWIDTH_RAISE_SQL.replace(':rows', '$1').trim())
+
+    mocks.query.mockClear()
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', '2026-11-03')
+    expect((await post(job)).status).toBe(200)
+    expect(mocks.query.mock.calls[0]![0]).toBe(DAILY_BANDWIDTH_RAISE_SQL.replace(':rows', '$1').trim())
+
+    mocks.query.mockClear()
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', '2026-11-01')
+    expect((await post(job)).status).toBe(200)
+    expect(mocks.query.mock.calls[0]![0]).toBe(DAILY_BANDWIDTH_UPSERT_SQL.replace(':rows', '$1').trim())
+  })
+
+  it('fails before querying GraphQL or Postgres when FILES_BANDWIDTH_NEVER_LOWER_THROUGH is invalid', async () => {
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', ZONE)
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', '2026-02-30')
+    const response = await post(job)
+    expect(response.status).toBeGreaterThanOrEqual(400)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mocks.query).not.toHaveBeenCalled()
+  })
+
   it('validates the job', () => {
     expect(() => parseZoneBandwidthJob({ date: '2026-11-01T00:00:00Z', apps: [] })).toThrow()
     expect(() => parseZoneBandwidthJob({ date: '2026-11-01' })).toThrow()

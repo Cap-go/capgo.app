@@ -29,3 +29,28 @@ export function zoneBandwidthTags(c: Context): string[] {
 export function usesZoneBandwidth(c: Context): boolean {
   return zoneBandwidthTags(c).length > 0
 }
+
+export const FILES_BANDWIDTH_NEVER_LOWER_THROUGH = 'FILES_BANDWIDTH_NEVER_LOWER_THROUGH'
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * Inclusive UTC date (YYYY-MM-DD) through which stored daily_bandwidth must not
+ * be lowered (e.g. after retiring a zone). Empty/unset returns null; any
+ * malformed non-empty value throws so a typo never silently allows overwrites.
+ */
+export function parseZoneBandwidthNeverLowerThrough(value: string | null | undefined): string | null {
+  const trimmed = (value ?? '').trim()
+  if (!trimmed)
+    return null
+  if (!ISO_DATE_RE.test(trimmed))
+    throw new Error(`Invalid ${FILES_BANDWIDTH_NEVER_LOWER_THROUGH} date: ${trimmed}`)
+  const parsed = new Date(`${trimmed}T00:00:00Z`)
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== trimmed)
+    throw new Error(`Invalid ${FILES_BANDWIDTH_NEVER_LOWER_THROUGH} date: ${trimmed}`)
+  return trimmed
+}
+
+export function zoneBandwidthNeverLowerThrough(c: Context): string | null {
+  return parseZoneBandwidthNeverLowerThrough(getEnv(c, FILES_BANDWIDTH_NEVER_LOWER_THROUGH))
+}

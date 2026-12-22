@@ -14,7 +14,8 @@ import { getEnv } from './utils.ts'
  * (adaptive sampling, a header allowance per response) is good enough.
  * Runtime-safe: no Node imports (Workers and Supabase functions).
  */
-export { FILES_BANDWIDTH_ZONE_TAGS, parseZoneBandwidthTags, usesZoneBandwidth, zoneBandwidthTags } from '../plugin_runtime/utils/zoneBandwidthConfig.ts'
+import { parseZoneBandwidthNeverLowerThrough } from '../plugin_runtime/utils/zoneBandwidthConfig.ts'
+export { FILES_BANDWIDTH_NEVER_LOWER_THROUGH, FILES_BANDWIDTH_ZONE_TAGS, parseZoneBandwidthNeverLowerThrough, parseZoneBandwidthTags, usesZoneBandwidth, zoneBandwidthNeverLowerThrough, zoneBandwidthTags } from '../plugin_runtime/utils/zoneBandwidthConfig.ts'
 
 /** Producer job size (enqueue_zone_bandwidth_jobs): distinct apps per queue message. */
 export const APPS_PER_REQUEST = 40
@@ -305,15 +306,27 @@ export async function readZoneBandwidth(zoneTags: string[], token: string, date:
 }
 
 /**
- * The day's totals, and whether every zone still keeps the day (`complete`).
- * When only some do, the totals miss the expired zones: write them with
- * upsertDailyBandwidth({ neverLower: true }) so stored usage is never erased.
+ * The day's totals, and whether every source still covers the day (`complete`).
+ * When a zone is past its retention or `date` is on/before a retired-zone
+ * `neverLowerThrough` cutoff, the totals may miss traffic from retired/expired
+ * zones: write them with upsertDailyBandwidth({ neverLower: true }) so stored
+ * usage is never lowered.
  */
-export async function readZoneBandwidthDay(zoneTags: string[], token: string, date: string, ownedApps: string[], fetchImpl: typeof fetch = fetch, nowMs = Date.now()) {
+export async function readZoneBandwidthDay(
+  zoneTags: string[],
+  token: string,
+  date: string,
+  ownedApps: string[],
+  fetchImpl: typeof fetch = fetch,
+  nowMs = Date.now(),
+  options: { neverLowerThrough?: string | null } = {},
+) {
   const window = dayWindow(date)
+  const cutoff = parseZoneBandwidthNeverLowerThrough(options.neverLowerThrough)
+  const cutoffCoversDate = cutoff !== null && date <= cutoff
   const apps = ownedApps.filter(isQueryableOwnedApp)
   if (apps.length === 0)
-    return { rows: [], complete: true }
+    return { rows: [], complete: !cutoffCoversDate }
   const reads = new Map<string, Map<string, DaySum>>()
   // Zones that kept the day: with at least one, apps without reads had none there.
   let coveredZones = 0
@@ -333,7 +346,7 @@ export async function readZoneBandwidthDay(zoneTags: string[], token: string, da
     }))
   }))
   const rows = appDayTotals(reads, date, DEFAULT_HEADER_BYTES, coveredZones > 0 ? apps.map(owned => splitOwnedApp(owned).appId) : [])
-  return { rows, complete: coveredZones === zoneTags.length }
+  return { rows, complete: coveredZones === zoneTags.length && !cutoffCoversDate }
 }
 
 /** Test hook: forget the per-isolate zone settings. */

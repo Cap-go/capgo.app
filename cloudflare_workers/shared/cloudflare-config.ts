@@ -10,6 +10,12 @@ export const COMPATIBILITY_DATE = '2026-11-10'
 // File download bandwidth comes from these zones' HTTP analytics (docs/files-bandwidth.md).
 export const FILES_BANDWIDTH_ZONE_TAGS = '7fe39404d772c5a0b4444f5a0475a586'
 
+// Inclusive UTC date through which cron_bandwidth_zone never lowers stored
+// daily_bandwidth (protects deployment-day refreshes, yesterday's final pass,
+// and 90-day historical backfills after retiring usecapgo.com). Safe to drop
+// once those dates age past capgo.app's 90-day analytics retention.
+export const FILES_BANDWIDTH_NEVER_LOWER_THROUGH = '2027-01-31'
+
 type Modes = Record<string, WorkerConfig>
 
 /**

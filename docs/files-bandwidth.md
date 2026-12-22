@@ -32,6 +32,13 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
   - `cron_stat_app` neither reads Analytics Engine bandwidth nor writes
     `daily_bandwidth` (MAU, version usage and storage are unchanged);
   - `cron_bandwidth_zone` fills `daily_bandwidth`.
+- `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` (worker var on `capgo_api-prod`,
+  inclusive `YYYY-MM-DD` UTC date, currently `2027-01-31`) marks dates through
+  that cutoff as partial (`complete: false`), so `cron_bandwidth_zone` writes
+  with `neverLower: true` instead of overwriting stored totals. This protects
+  deployment-day refreshes, yesterday's 00:00–02:59 UTC final pass, and 90-day
+  historical backfills after retiring `usecapgo.com`. Malformed non-empty values
+  fail the job before querying GraphQL so a typo cannot silently overwrite data.
 - Unset (self-hosted, Supabase functions, preprod, local), requests count
   bandwidth and `cron_stat_app` copies it to `daily_bandwidth` as before; the
   zone cron still runs but its trigger returns without work.
@@ -99,10 +106,19 @@ SELECT public.enqueue_zone_bandwidth_jobs('2026-09-02', CURRENT_DATE);
 
 It queues every day in `[p_from, p_to)`, clipped to the last 90 days, newest
 first, and returns the number of messages. A day older than a zone's
-retention is skipped for that zone only. When every zone keeps the day, the job overwrites it with its absolute
-value (zero for a queried app without reads). When only some zones do, the
-stored value is only raised, never lowered, so usage of the expired zone is
-not erased. Running it again is safe either way. At 10 messages a minute, 90 days of a few thousand apps take
+retention is skipped for that zone only, and any day on or before
+`FILES_BANDWIDTH_NEVER_LOWER_THROUGH` is treated as partial. When every zone
+keeps the day and it is after the cutoff, the job overwrites it with its absolute
+value (zero for a queried app without reads). When a zone has expired or the day
+is on or before `FILES_BANDWIDTH_NEVER_LOWER_THROUGH`, the stored value is only
+raised, never lowered, so usage from an expired or retired zone is not erased.
+Cutover-day caveat: any downloads served via `api.usecapgo.com/files*` between
+the last pre-deploy hourly run and the cutover deploy cannot be fetched once
+`usecapgo.com` is removed from `FILES_BANDWIDTH_ZONE_TAGS`, while previously
+stored combined totals are preserved and never lowered. Once pre-cutover dates
+age past the 90-day backfill window, `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` can
+be removed. Running a backfill again is safe either way. At 10 messages a
+minute, 90 days of a few thousand apps take
 several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy

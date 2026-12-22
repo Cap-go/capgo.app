@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FILES_BANDWIDTH_NEVER_LOWER_THROUGH as CONFIG_NEVER_LOWER_THROUGH } from '../cloudflare_workers/shared/cloudflare-config.ts'
 import { parseAppScopedAttachmentPath } from '../supabase/functions/_backend/plugin_runtime/utils/attachmentPath.ts'
 import {
   appDayTotals,
@@ -18,14 +19,17 @@ import {
   isQueryableAppId,
   ownedAppKey,
   parseAppDaysResponse,
+  parseZoneBandwidthNeverLowerThrough,
   parseZoneBandwidthTags,
   parseZoneSettingsResponse,
   readZoneBandwidth,
+  readZoneBandwidthDay,
   reconstructedBytes,
   resetZoneBandwidthCaches,
   usesZoneBandwidth,
   ZONE_GRAPHQL_URL,
   zoneAnalyticsToken,
+  zoneBandwidthNeverLowerThrough,
   zoneKeepsDay,
   ZoneAnalyticsBudgetDepleted,
 } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
@@ -73,6 +77,21 @@ describe('zone bandwidth config', () => {
     expect(usesZoneBandwidth(c)).toBe(false)
     vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', `${ZONE},${ZONE_B}`)
     expect(usesZoneBandwidth(c)).toBe(true)
+  })
+
+  it('parses FILES_BANDWIDTH_NEVER_LOWER_THROUGH strictly and validates the configured cutoff', () => {
+    expect(parseZoneBandwidthNeverLowerThrough('2027-01-31')).toBe('2027-01-31')
+    expect(parseZoneBandwidthNeverLowerThrough(' 2027-01-31 ')).toBe('2027-01-31')
+    expect(parseZoneBandwidthNeverLowerThrough('')).toBeNull()
+    expect(parseZoneBandwidthNeverLowerThrough('   ')).toBeNull()
+    expect(parseZoneBandwidthNeverLowerThrough(undefined)).toBeNull()
+    expect(() => parseZoneBandwidthNeverLowerThrough('2026-02-30')).toThrow('Invalid FILES_BANDWIDTH_NEVER_LOWER_THROUGH date')
+    expect(() => parseZoneBandwidthNeverLowerThrough('2026-13-01')).toThrow('Invalid FILES_BANDWIDTH_NEVER_LOWER_THROUGH date')
+    expect(() => parseZoneBandwidthNeverLowerThrough('soon')).toThrow('Invalid FILES_BANDWIDTH_NEVER_LOWER_THROUGH date')
+    expect(parseZoneBandwidthNeverLowerThrough(CONFIG_NEVER_LOWER_THROUGH)).toBe(CONFIG_NEVER_LOWER_THROUGH)
+    const c = { env: {} } as any
+    vi.stubEnv('FILES_BANDWIDTH_NEVER_LOWER_THROUGH', CONFIG_NEVER_LOWER_THROUGH)
+    expect(zoneBandwidthNeverLowerThrough(c)).toBe(CONFIG_NEVER_LOWER_THROUGH)
   })
 
   it('prefers CF_ZONE_ANALYTICS_TOKEN over CF_ANALYTICS_TOKEN', () => {
@@ -235,6 +254,20 @@ describe('readZoneBandwidth', () => {
     // Settings are read once per isolate.
     await readZoneBandwidth([ZONE, ZONE_B], 'token', '2026-11-28', apps, fetchMock, now)
     expect(fetchMock).toHaveBeenCalledTimes(6)
+  })
+
+  it('marks days on or before neverLowerThrough as incomplete', async () => {
+    const fetchMock = mockFetch((_zoneTag, query) => {
+      if (query.includes('settings'))
+        return settings(7_776_000)
+      return appDaysResponse([[group('2026-11-28', 1, 2_500)], []])
+    })
+    const onCutoff = await readZoneBandwidthDay([ZONE], 'token', '2026-11-28', apps, fetchMock, now, { neverLowerThrough: '2026-11-28' })
+    expect(onCutoff.complete).toBe(false)
+    const beforeCutoff = await readZoneBandwidthDay([ZONE], 'token', '2026-11-27', apps, fetchMock, now, { neverLowerThrough: '2026-11-28' })
+    expect(beforeCutoff.complete).toBe(false)
+    const afterCutoff = await readZoneBandwidthDay([ZONE], 'token', '2026-11-29', apps, fetchMock, now, { neverLowerThrough: '2026-11-28' })
+    expect(afterCutoff.complete).toBe(true)
   })
 
   it('uses 10 GraphQL aliases per request', () => {
