@@ -24,6 +24,7 @@
 import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import process from 'node:process'
+import { toAnalyticsEngineIndex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { escapeSqlString } from '../supabase/functions/_backend/utils/cloudflare.ts'
 import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, sumLegacyDownloadFails } from '../supabase/functions/_backend/utils/legacyDownloadFail.ts'
 import { asyncPool, connectAdminDb, DEFAULT_ENV_FILE, getArgValue, getRequiredEnv, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
@@ -79,7 +80,7 @@ async function queryAnalyticsEngine<T>(config: AnalyticsEngineConfig, query: str
 }
 
 async function readLegacyDownloadFails(config: AnalyticsEngineConfig, start: Date, end: Date, appId: string | null) {
-  const appFilter = appId ? `AND index1 = '${escapeSqlString(appId)}'` : ''
+  const appFilter = appId ? `AND index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'` : ''
   const byApp = new Map<string, Map<string, number>>()
   // One week per query keeps each response small.
   for (let from = start.getTime(); from < end.getTime(); from += 7 * DAY_MS) {
@@ -117,7 +118,7 @@ async function readVersionFails(config: AnalyticsEngineConfig, appId: string, st
   sum(if(blob3 = 'fail', _sample_interval, 0)) AS fail
 FROM version_usage
 WHERE
-  index1 = '${escapeSqlString(appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
   AND timestamp >= toDateTime('${formatDate(start)}')
   AND timestamp < toDateTime('${formatDate(end)}')
 GROUP BY date, version_name`)

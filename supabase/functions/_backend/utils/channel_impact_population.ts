@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { ChannelImpactDeviceGroup, ChannelImpactPlatform } from './channel_impact.ts'
 import type { ChannelDeviceOverrideIds } from './types.ts'
 import { countChannelDevicePopulation, readChannelDevicePopulationGroups } from './queries.generated.ts'
+import { toAnalyticsEngineIndex } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { CHANNEL_IMPACT_WINDOW_DAYS } from './channel_impact.ts'
 import { buildDeviceChannelScopeCF, escapeSqlString, formatDateCF, runQueryToCFA } from './cloudflare.ts'
 import { cloudlogErr, serializeError } from './logging.ts'
@@ -102,7 +103,7 @@ function deviceScopeInnerCF(appId: string, windowStart: Date, into: string[] = [
     ${forcedColumnCF(into)} AS forced,
     max(timestamp) AS last_seen
   FROM device_info
-  WHERE index1 = '${escapeSqlString(appId)}' AND timestamp > toDateTime('${escapeSqlString(formatDateCF(windowStart))}')
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}' AND timestamp > toDateTime('${escapeSqlString(formatDateCF(windowStart))}')
   GROUP BY blob1`
 }
 

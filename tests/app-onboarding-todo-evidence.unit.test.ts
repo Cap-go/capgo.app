@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { buildTodoDeviceQuery, buildTodoSetQuery, gatherTodoEvidence, getTodoEvidenceNeeds, loadTodoEvidenceCandidates } from '../supabase/functions/_backend/utils/app_onboarding_todo_evidence.ts'
+import { toAnalyticsEngineIndex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 
@@ -128,6 +129,22 @@ describe('batched todo evidence lookup', () => {
     expect(setQuery).toContain('timestamp >= toDateTime(\'2026-08-01 00:00:00\')')
     expect(buildTodoSetQuery([candidate('old-app', setup(3), '2025-01-01T00:00:00Z')], Date.parse('2026-06-24T00:00:00Z')))
       .toContain('timestamp >= toDateTime(\'2026-06-24 00:00:00\')')
+  })
+
+  it('queries the mapped index of app ids over 96 bytes and maps rows back to the real app id', async () => {
+    const longAppId = `com.${'a'.repeat(120)}.app`
+    const index = toAnalyticsEngineIndex(longAppId)
+    const longApp = candidate(longAppId, setup(3))
+    const deviceQuery = buildTodoDeviceQuery([longApp, candidate('app-a', setup(3))], Date.parse('2026-06-24T00:00:00Z'))
+    expect(deviceQuery).toContain(`index1 IN ('${index}', 'app-a')`)
+    expect(deviceQuery).not.toContain(longAppId)
+    expect(buildTodoSetQuery([longApp], Date.parse('2026-06-24T00:00:00Z'))).toContain(`index1 IN ('${index}')`)
+
+    const database = databaseWithRows([])
+    const runQuery = vi.fn(async () => [{ app_id: index, last_event_at: new Date('2026-09-20T00:00:00Z') }])
+    const found = await gatherTodoEvidence(c, database as any, [longApp], { runQuery, now: new Date('2026-09-22T00:00:00Z') })
+    expect(found.device.has(longAppId)).toBe(true)
+    expect(found.update.has(longAppId)).toBe(true)
   })
 
   it('accepts a qualifying set event even when its version no longer exists in Postgres', async () => {

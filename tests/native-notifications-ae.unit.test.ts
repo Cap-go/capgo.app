@@ -24,6 +24,7 @@ import {
   verifyNotificationEventProof,
   verifyNotificationIdentityProof,
 } from '../supabase/functions/_backend/utils/nativeNotifications'
+import { toAnalyticsEngineIndex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { createConcurrencyLimiter, NATIVE_NOTIFICATION_SEND_CONCURRENCY, processNativeNotificationQueueBatch, processNativeNotificationQueueMessage } from '../supabase/functions/_backend/utils/nativeNotificationSender'
 
 const textEncoder = new TextEncoder()
@@ -319,7 +320,7 @@ describe('native notification AE registry', () => {
     }
   })
 
-  it('returns 400 when notification registry index exceeds Analytics Engine limit', async () => {
+  it('registers app ids over the Analytics Engine limit under a mapped bucket index', async () => {
     const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
     const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
     process.env.NOTIFICATIONS_HMAC_SECRET = 'oversize-hmac-secret'
@@ -333,15 +334,28 @@ describe('native notification AE registry', () => {
     } as any
 
     try {
-      await expect(trackNotificationRegistrationCF(context, {
+      const identity = await trackNotificationRegistrationCF(context, {
         appId,
         externalId: 'user-1',
         nativeInstallId: 'install-1',
         pushToken: 'push-token',
         provider: 'fcm',
         platform: 'android',
-      })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 400)
-      expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).not.toHaveBeenCalled()
+      })
+      const expectedIndex = toAnalyticsEngineIndex(`${appId}:${identity.bucket}`)
+      expect(identity.index).toBe(expectedIndex)
+      expect(textEncoder.encode(expectedIndex).length).toBeLessThanOrEqual(96)
+      expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).toHaveBeenCalledOnce()
+      expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint.mock.calls[0][0].indexes).toEqual([expectedIndex])
+
+      const query = buildNotificationRegistryLookupQuery({
+        dataset: 'notification_registry',
+        appId,
+        recipientKey: identity.recipientKey,
+        now: new Date('2026-05-06T00:00:00Z'),
+      })
+      expect(query).toContain(`index1 IN ('${expectedIndex}')`)
+      expect(lintAnalyticsEngineSql(query)).toEqual([])
     }
     finally {
       if (previousHmacSecret === undefined)
@@ -355,7 +369,7 @@ describe('native notification AE registry', () => {
     }
   })
 
-  it('returns 400 when tombstone registry index exceeds Analytics Engine limit', () => {
+  it('tombstones app ids over the Analytics Engine limit under the mapped bucket index', () => {
     const appId = `com.${'a'.repeat(90)}.app`
     const context = {
       env: {
@@ -364,21 +378,17 @@ describe('native notification AE registry', () => {
       get: () => 'test-request',
     } as any
 
-    let thrown: unknown
-    try {
-      tombstoneNotificationRegistrationCF(context, {
-        appId,
-        recipientKey: 'old-recipient',
-        deviceKey: 'old-device',
-        provider: 'fcm',
-        platform: 'android',
-      })
-    }
-    catch (error) {
-      thrown = error
-    }
-    expect(thrown).toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 400)
-    expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).not.toHaveBeenCalled()
+    expect(() => tombstoneNotificationRegistrationCF(context, {
+      appId,
+      recipientKey: 'old-recipient',
+      deviceKey: 'old-device',
+      provider: 'fcm',
+      platform: 'android',
+    })).not.toThrow()
+    expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).toHaveBeenCalledOnce()
+    expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint.mock.calls[0][0].indexes).toEqual([
+      toAnalyticsEngineIndex(`${appId}:${getNotificationBucket('old-recipient')}`),
+    ])
   })
 
   it('returns 503 when identity-switch tombstone write fails', () => {
@@ -412,7 +422,7 @@ describe('native notification AE registry', () => {
     expect(registryWrites).toEqual(['tombstone'])
   })
 
-  it('returns 400 when notification event app id exceeds analytics byte budget', async () => {
+  it('records notification events for app ids over the analytics byte budget under the mapped app index', async () => {
     const appId = `com.${'a'.repeat(90)}.app`
     const context = {
       env: {
@@ -427,8 +437,9 @@ describe('native notification AE registry', () => {
       recipientKey: 'recipient-key',
       deviceKey: 'device-key',
       platform: 'android',
-    })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 400)
-    expect(context.env.NOTIFICATION_EVENTS.writeDataPoint).not.toHaveBeenCalled()
+    })).resolves.toBeUndefined()
+    expect(context.env.NOTIFICATION_EVENTS.writeDataPoint).toHaveBeenCalledOnce()
+    expect(context.env.NOTIFICATION_EVENTS.writeDataPoint.mock.calls[0][0].indexes).toEqual([toAnalyticsEngineIndex(appId)])
   })
 
   it('returns 503 when notification event write fails', async () => {
@@ -452,8 +463,8 @@ describe('native notification AE registry', () => {
     })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
   })
 
-  it.concurrent('normalizes notification event indexes consistently for long IDs', () => {
-    const appId = 'com.demo.'.concat('a'.repeat(120))
+  it.concurrent('keeps the cut campaign index for app ids that fit the index limit', () => {
+    const appId = 'com.demo.app'
     const campaignId = 'campaign-'.concat('b'.repeat(120))
     const expectedIndex = `${appId}:${campaignId}`.slice(0, 96)
     const query = buildNotificationStatsQuery({
@@ -467,6 +478,34 @@ describe('native notification AE registry', () => {
     expect(getNotificationEventIndex(appId, campaignId)).toBe(expectedIndex)
     expect(query).toContain(`index1 = '${expectedIndex}'`)
     expect(query).toContain(`blob2 = '${campaignId}'`)
+  })
+
+  it.concurrent('indexes long app id events under the mapped app index, campaign or not', () => {
+    const appId = 'com.demo.'.concat('a'.repeat(120))
+    const campaignId = 'campaign-'.concat('b'.repeat(120))
+    const appIndex = toAnalyticsEngineIndex(appId)
+    expect(appIndex).not.toBe(appId)
+    expect(getNotificationEventIndex(appId)).toBe(appIndex)
+    expect(getNotificationEventIndex(appId, campaignId)).toBe(appIndex)
+
+    const campaignQuery = buildNotificationStatsQuery({
+      dataset: 'notification_events',
+      appId,
+      campaignId,
+      days: 7,
+      now: new Date('2026-05-06T00:00:00Z'),
+    })
+    expect(campaignQuery).toContain(`index1 = '${appIndex}'`)
+    expect(campaignQuery).toContain(`blob2 = '${campaignId}'`)
+
+    const appQuery = buildNotificationStatsQuery({
+      dataset: 'notification_events',
+      appId,
+      days: 7,
+      now: new Date('2026-05-06T00:00:00Z'),
+    })
+    expect(appQuery).toContain(`index1 = '${appIndex}'`)
+    expect(appQuery).not.toContain(appId)
   })
 
   it.concurrent('keeps device events out of campaign-scoped stats', async () => {

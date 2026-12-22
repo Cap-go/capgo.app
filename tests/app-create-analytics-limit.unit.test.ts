@@ -1,12 +1,13 @@
 import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
-import { HTTPException } from 'hono/http-exception'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { post } from '../supabase/functions/_backend/public/app/post.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
 import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 
+const mocks = vi.hoisted(() => ({ connect: vi.fn(), query: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/ab_tests.ts', () => ({ getOrCreateUserABTests: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: vi.fn(), closeClient: vi.fn(), logPgError: vi.fn() }))
+vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.connect, closeClient: vi.fn(), logPgError: vi.fn() }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
 vi.mock('../supabase/functions/_backend/utils/app_creator.ts', () => ({ addAppCreatorToOnboarding: () => ({}), resolveAppCreatorEmail: () => 'test@example.com' }))
 vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({ createSignedImageUrl: vi.fn(), getStorageAllowedOrigins: vi.fn(), resolveWritableImageValue: vi.fn() }))
@@ -25,11 +26,21 @@ const context = {
   json: (value: unknown) => Response.json(value),
 } as unknown as Context<MiddlewareKeyVariables>
 
-describe('app create analytics index limit', () => {
-  it('returns 400 for new apps over the analytics app id byte budget', async () => {
+describe('app create with app ids over the analytics index limit', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.connect.mockImplementation(() => mockPgClient(mocks.query))
+  })
+
+  it('creates apps whose id exceeds 96 bytes (analytics maps the index)', async () => {
     const appId = oversizeReverseDomainAppId()
-    await expect(post(context, { app_id: appId, name: 'Legacy long', owner_org: ORG_ID })).rejects.toSatisfy(
-      (error: unknown) => error instanceof HTTPException && error.status === 400,
-    )
+    const body = { app_id: appId, name: 'Legacy long', owner_org: ORG_ID }
+    mocks.query.mockResolvedValue({ rows: [{ ...body, icon_url: '' }] })
+
+    const response = await post(context, body)
+
+    expect(response.status).toBe(200)
+    expect(mocks.query).toHaveBeenCalled()
+    await expect(response.json()).resolves.toMatchObject({ app_id: appId })
   })
 })
