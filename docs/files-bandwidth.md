@@ -19,7 +19,7 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
   -> pgmq queue cron_bandwidth_zone: {date, apps: [{app_id, owner_org}] (<= 40)}
   -> cron_tasks 'zone_bandwidth_queue' -> queue_consumer
   -> triggers/cron_bandwidth_zone (API worker)
-     one GraphQL httpRequestsAdaptiveGroups request per zone
+     GraphQL httpRequestsAdaptiveGroups alias batches (10 pairs/request) per zone
   -> daily_bandwidth (app_id, date, bandwidth): absolute value, overwritten
 ```
 
@@ -82,13 +82,16 @@ The bytes of an app and day are the sum over zones and owner orgs of
   that still has messages in the queue is skipped.
 - Candidates of a day: every pair of `apps` and `deleted_apps` whose app has a
   `daily_mau` or `daily_bandwidth` row that day or the day before.
-- One message is at most 40 apps (`APPS_PER_REQUEST`: 50 aliases pass the
-  GraphQL node quota, 100 do not) and one request per zone, inside the
-  15-second queue dispatch timeout. The first job of an isolate also reads
-  each zone's retention settings.
+- One message is at most 40 apps (`APPS_PER_REQUEST`), split into GraphQL
+  alias batches of 10 owner pairs (`GRAPHQL_ALIASES_PER_REQUEST`) per zone
+  (up to 4 requests for a 40-pair job), inside the 15-second queue dispatch
+  timeout. The first job of an isolate also reads each zone's retention
+  settings.
 - Messages become visible 10 per minute (`send_batch` delays) and the queue
-  task reads 10 per run: about 20 GraphQL requests a minute, inside the
-  GraphQL rate limit (300 queries per 5 minutes), also during a backfill.
+  task reads 10 per run: with one configured zone (`capgo.app`), full 40-app
+  jobs issue up to 40 GraphQL requests a minute (200 queries per 5 minutes,
+  inside the 300 queries per 5 minutes GraphQL rate limit), also during a
+  backfill.
 - A depleted GraphQL budget, an HTTP error or a GraphQL error throws: the
   queue retries the message (at most 5 reads, like every queue).
 - Charts read `daily_bandwidth` through `get_app_metrics` and
@@ -126,10 +129,14 @@ fetched. This trade-off is deliberate so `usecapgo.com` is fully removed from
 all Workers immediately (safe even if the `usecapgo.com` zone or token access
 is deleted). Bump `FILES_BANDWIDTH_NEVER_LOWER_THROUGH` before merging if
 deploying after `2027-01-05`, and keep it until at least 90 days after the
-actual deploy date (e.g. `2027-04-05`) before removing it. Running a backfill
-again is safe either way. At 10 messages a minute, 90 days of a few thousand
-apps take several hours to drain; `pgmq.metrics('cron_bandwidth_zone')` shows
-progress.
+actual deploy date (e.g. `2027-04-05`) before removing it. Rollback note:
+after removing `usecapgo.com` or revoking Analytics Read access to it, do not
+roll `capgo_api-prod` back to a pre-retirement revision that still queries
+`usecapgo.com` (or lacks `FILES_BANDWIDTH_NEVER_LOWER_THROUGH`); roll forward or
+restore zone access first, and requeue any archived dates via
+`enqueue_zone_bandwidth_jobs`. Running a backfill again is safe either way. At
+10 messages a minute, 90 days of a few thousand apps take several hours to
+drain; `pgmq.metrics('cron_bandwidth_zone')` shows progress.
 
 ## Accuracy
 

@@ -119,7 +119,8 @@ async function zoneId(state: State) {
 
 /** The real snippet, with every regional plugin worker pointed at the test origin. */
 async function buildTestSnippet() {
-  const source = readFileSync(resolve(ROOT, 'cloudflare_workers/snippet/index.js'), 'utf8')
+  const snippetDir = resolve(ROOT, 'cloudflare_workers/snippet')
+  const source = readFileSync(resolve(snippetDir, 'index.js'), 'utf8')
   const workerUrlFor = 'const workerUrlFor = code => `https://plugin.${code}.capgo.app`'
   if (!source.includes(workerUrlFor))
     throw new Error('workerUrlFor changed: update the probe')
@@ -127,6 +128,7 @@ async function buildTestSnippet() {
   if (!source.includes(cacheHosts))
     throw new Error('CACHE_HOSTS changed: update the probe')
   const testSource = source
+    .replace(/from (['"])(\.\.?\/[^'"]+)\1/g, (_, _quote, specifier) => `from ${JSON.stringify(resolve(snippetDir, specifier))}`)
     .replace(workerUrlFor, `const workerUrlFor = () => 'https://${ORIGIN_HOST}'`)
     .replace(/https:\/\/plugin\.[a-z]+\.capgo\.app/g, `https://${ORIGIN_HOST}`)
     .replace(cacheHosts, `const CACHE_HOSTS = { '${ALIAS_HOST}': '${TEST_HOST}' }`)
