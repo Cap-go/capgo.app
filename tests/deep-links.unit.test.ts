@@ -44,6 +44,7 @@ async function setup(url: string) {
 const CHANNEL_PREVIEW_URL = 'capgo://preview/channel?appId=com.example.app&channel=pr-1&channelId=7&nativeConfirmedPreview=1'
 
 describe('installDeepLinkHandler launch URL', () => {
+  // Covers native preview confirmation routing.
   beforeEach(() => {
     vi.resetModules()
     platform.name = 'ios'
