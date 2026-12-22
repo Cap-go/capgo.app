@@ -455,11 +455,12 @@ function upsertConflictColumns(operation: ConsoleQueryRequest['operations'][numb
   return names
 }
 
-function isFullyScopedInsertOrUpsert(
+function allInsertOrUpsertRowsMatch(
   request: ConsoleQueryRequest,
-  scope: { app?: string, org?: string, versionId?: string },
+  candidateColumns: string[],
+  rowMatches: (row: Record<string, unknown>, allowedColumns: string[]) => boolean,
 ): boolean {
-  if (!scope.app && !scope.org && !scope.versionId)
+  if (candidateColumns.length === 0)
     return false
   let rowCount = 0
   for (const operation of request.operations) {
@@ -467,27 +468,18 @@ function isFullyScopedInsertOrUpsert(
       return false
     if (operation.method !== 'insert' && operation.method !== 'upsert')
       continue
-    let allowedApp = scope.app
-    let allowedOrg = scope.org
-    let allowedVersion = scope.versionId
+    let allowedColumns = candidateColumns
     if (operation.method === 'upsert') {
       const conflictCols = upsertConflictColumns(operation)
       if (!conflictCols)
         return false
-      allowedApp = scope.app && conflictCols.includes(scope.app) ? scope.app : undefined
-      allowedOrg = scope.org && conflictCols.includes(scope.org) ? scope.org : undefined
-      allowedVersion = scope.versionId && conflictCols.includes(scope.versionId) ? scope.versionId : undefined
-      if (!allowedApp && !allowedOrg && !allowedVersion)
+      allowedColumns = candidateColumns.filter(col => conflictCols.includes(col))
+      if (allowedColumns.length === 0)
         return false
     }
     const rows = Array.isArray(operation.args[0]) ? operation.args[0] : [operation.args[0]]
     for (const row of rows) {
-      if (!isRecord(row))
-        return false
-      const hasApp = allowedApp ? scalarValues(row[allowedApp]).length > 0 : false
-      const hasOrg = allowedOrg ? scalarValues(row[allowedOrg]).some(v => normalizePgUuid(v) !== null) : false
-      const hasVersion = allowedVersion ? scalarValues(row[allowedVersion]).some(v => normalizePgPositiveBigInt(v) !== null) : false
-      if (!hasApp && !hasOrg && !hasVersion)
+      if (!isRecord(row) || !rowMatches(row, allowedColumns))
         return false
       rowCount++
     }
@@ -495,39 +487,25 @@ function isFullyScopedInsertOrUpsert(
   return rowCount > 0
 }
 
+function isFullyScopedInsertOrUpsert(
+  request: ConsoleQueryRequest,
+  scope: { app?: string, org?: string, versionId?: string },
+): boolean {
+  const candidateColumns = [scope.app, scope.org, scope.versionId].filter((col): col is string => Boolean(col))
+  return allInsertOrUpsertRowsMatch(request, candidateColumns, (row, allowedColumns) => {
+    const hasApp = scope.app && allowedColumns.includes(scope.app) ? scalarValues(row[scope.app]).length > 0 : false
+    const hasOrg = scope.org && allowedColumns.includes(scope.org) ? scalarValues(row[scope.org]).some(v => normalizePgUuid(v) !== null) : false
+    const hasVersion = scope.versionId && allowedColumns.includes(scope.versionId) ? scalarValues(row[scope.versionId]).some(v => normalizePgPositiveBigInt(v) !== null) : false
+    return hasApp || hasOrg || hasVersion
+  })
+}
+
 function isFullyScopedInsertOrUpsertByParentId(
   request: ConsoleQueryRequest,
   scope: { idColumns?: string[] },
 ): boolean {
-  const idColumns = scope.idColumns ?? []
-  if (idColumns.length === 0)
-    return false
-  let rowCount = 0
-  for (const operation of request.operations) {
-    if (operation.method === 'update' || operation.method === 'delete')
-      return false
-    if (operation.method !== 'insert' && operation.method !== 'upsert')
-      continue
-    let allowedColumns = idColumns
-    if (operation.method === 'upsert') {
-      const conflictCols = upsertConflictColumns(operation)
-      if (!conflictCols)
-        return false
-      allowedColumns = idColumns.filter(col => conflictCols.includes(col))
-      if (allowedColumns.length === 0)
-        return false
-    }
-    const rows = Array.isArray(operation.args[0]) ? operation.args[0] : [operation.args[0]]
-    for (const row of rows) {
-      if (!isRecord(row))
-        return false
-      const hasValidParent = allowedColumns.some(col => scalarValues(row[col]).some(v => normalizePgUuid(v) !== null || normalizePgPositiveBigInt(v) !== null))
-      if (!hasValidParent)
-        return false
-      rowCount++
-    }
-  }
-  return rowCount > 0
+  return allInsertOrUpsertRowsMatch(request, scope.idColumns ?? [], (row, allowedColumns) =>
+    allowedColumns.some(col => scalarValues(row[col]).some(v => normalizePgUuid(v) !== null || normalizePgPositiveBigInt(v) !== null)))
 }
 
 function rpcArgValues(request: ConsoleQueryRequest, names: string[] | undefined): string[] {
@@ -689,159 +667,91 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
 
 type ServicePgClient = Parameters<Parameters<typeof withServicePg>[1]>[0]
 
+interface ResolvedIdOrgRow {
+  id: string | null
+  orgId: string | null
+}
+
+async function queryChannelOrgs(pg: ServicePgClient, ids: bigint[]): Promise<ResolvedIdOrgRow[]> {
+  const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${ids})`).run(pg)
+  return rows.map(row => ({ id: String(row.id), orgId: row.owner_org }))
+}
+
+async function queryAppVersionOrgs(pg: ServicePgClient, ids: bigint[]): Promise<ResolvedIdOrgRow[]> {
+  const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${ids})`).run(pg)
+  return rows.map(row => ({ id: String(row.id), orgId: row.owner_org }))
+}
+
+async function queryGroupOrgs(pg: ServicePgClient, ids: string[]): Promise<ResolvedIdOrgRow[]> {
+  const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${ids})`).run(pg)
+  return rows.map(row => ({ id: row.id ?? null, orgId: row.org_id }))
+}
+
+const BIGINT_ID_RESOLVERS: Record<string, ((pg: ServicePgClient, ids: bigint[]) => Promise<ResolvedIdOrgRow[]>) | undefined> = {
+  'channels.id': queryChannelOrgs,
+  'audit_logs.record_id': queryChannelOrgs,
+  'channel_devices.channel_id': queryChannelOrgs,
+  'channel_permission_overrides.channel_id': queryChannelOrgs,
+  'app_versions.id': queryAppVersionOrgs,
+  'app_versions_meta.id': queryAppVersionOrgs,
+  'compatibility_events.id': async (pg, ids) => {
+    const rows = await listCompatibilityEventOrgs.run(pg, { eventIds: ids })
+    return rows.map(row => ({ id: String(row.id), orgId: row.org_id }))
+  },
+  'channel_devices.id': async (pg, ids) => {
+    const rows = await channelDevicesRef.extend(where`${channelDevicesRef.$id} = ANY(${ids})`).run(pg)
+    return rows.map(row => ({ id: String(row.id), orgId: row.owner_org }))
+  },
+}
+
+const UUID_ID_RESOLVERS: Record<string, ((pg: ServicePgClient, ids: string[]) => Promise<ResolvedIdOrgRow[]>) | undefined> = {
+  'apps.id': async (pg, ids) => {
+    const rows = await appsRef.extend(where`${appsRef.$id} = ANY(${ids})`).run(pg)
+    return rows.map(row => ({ id: row.id ?? null, orgId: row.owner_org }))
+  },
+  'build_requests.id': async (pg, ids) => {
+    const rows = await buildRequestsRef.extend(where`${buildRequestsRef.$id} = ANY(${ids})`).run(pg)
+    return rows.map(row => ({ id: row.id ?? null, orgId: row.owner_org }))
+  },
+  'groups.id': queryGroupOrgs,
+  'group_members.group_id': queryGroupOrgs,
+  'role_bindings.id': async (pg, ids) => {
+    const rows = await roleBindingsRef.extend(where`${roleBindingsRef.$id} = ANY(${ids})`).run(pg)
+    return rows.filter(row => Boolean(row.id) && Boolean(row.org_id)).map(row => ({ id: row.id!, orgId: row.org_id! }))
+  },
+}
+
 async function resolveRecordIdOrgsWithPg(pg: ServicePgClient, tableName: string, idFilters: RecordIdFilter[]): Promise<{ orgIds: string[], allMatched: boolean, allParseable: boolean }> {
   const resolved = new Set<string>()
   let allMatched = idFilters.length > 0
   let allParseable = true
   for (const { column, values } of idFilters) {
-    const bigints = values.map(normalizePgPositiveBigInt).filter((v): v is bigint => v !== null)
-    const uuids = values.map(normalizePgUuid).filter((v): v is string => v !== null)
-
-    if ((tableName === 'channels' && column === 'id') || (tableName === 'audit_logs' && column === 'record_id')) {
-      if (values.length === 0 || bigints.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (bigints.length > 0) {
-        const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.owner_org.toLowerCase())
-      }
-    }
-    else if ((tableName === 'app_versions' || tableName === 'app_versions_meta') && column === 'id') {
-      if (values.length === 0 || bigints.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (bigints.length > 0) {
-        const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.owner_org.toLowerCase())
-      }
-    }
-    else if (tableName === 'compatibility_events' && column === 'id') {
-      if (values.length === 0 || bigints.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (bigints.length > 0) {
-        const rows = await listCompatibilityEventOrgs.run(pg, { eventIds: bigints })
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.org_id.toLowerCase())
-      }
-    }
-    else if (tableName === 'apps' && column === 'id') {
-      if (values.length === 0 || uuids.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (uuids.length > 0) {
-        const rows = await appsRef.extend(where`${appsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.owner_org.toLowerCase())
-      }
-    }
-    else if (tableName === 'channel_devices' && column === 'id') {
-      if (values.length === 0 || bigints.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (bigints.length > 0) {
-        const rows = await channelDevicesRef.extend(where`${channelDevicesRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.owner_org.toLowerCase())
-      }
-    }
-    else if ((tableName === 'channel_devices' || tableName === 'channel_permission_overrides') && column === 'channel_id') {
-      if (values.length === 0 || bigints.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (bigints.length > 0) {
-        const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
-        const matched = new Set(rows.map(row => String(row.id)))
-        if (bigints.some(id => !matched.has(id.toString())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.owner_org.toLowerCase())
-      }
-    }
-    else if (tableName === 'build_requests' && column === 'id') {
-      if (values.length === 0 || uuids.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (uuids.length > 0) {
-        const rows = await buildRequestsRef.extend(where`${buildRequestsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.owner_org.toLowerCase())
-      }
-    }
-    else if (tableName === 'groups' && column === 'id') {
-      if (values.length === 0 || uuids.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (uuids.length > 0) {
-        const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.org_id.toLowerCase())
-      }
-    }
-    else if (tableName === 'group_members' && column === 'group_id') {
-      if (values.length === 0 || uuids.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (uuids.length > 0) {
-        const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows)
-          resolved.add(row.org_id.toLowerCase())
-      }
-    }
-    else if (tableName === 'role_bindings' && column === 'id') {
-      if (values.length === 0 || uuids.length !== values.length) {
-        allMatched = false
-        allParseable = false
-      }
-      if (uuids.length > 0) {
-        const rows = await roleBindingsRef.extend(where`${roleBindingsRef.$id} = ANY(${uuids})`).run(pg)
-        const matched = new Set(rows.filter(row => Boolean(row.org_id) && Boolean(row.id)).map(row => row.id!.toLowerCase()))
-        if (uuids.some(id => !matched.has(id.toLowerCase())))
-          allMatched = false
-        for (const row of rows) {
-          if (row.org_id)
-            resolved.add(row.org_id.toLowerCase())
-        }
-      }
-    }
-    else {
+    const key = `${tableName}.${column}`
+    const bigintResolver = Object.hasOwn(BIGINT_ID_RESOLVERS, key) ? BIGINT_ID_RESOLVERS[key] : undefined
+    const uuidResolver = Object.hasOwn(UUID_ID_RESOLVERS, key) ? UUID_ID_RESOLVERS[key] : undefined
+    if (!bigintResolver && !uuidResolver) {
       allMatched = false
       allParseable = false
+      continue
+    }
+    const ids = bigintResolver
+      ? values.map(normalizePgPositiveBigInt).filter((v): v is bigint => v !== null)
+      : values.map(normalizePgUuid).filter((v): v is string => v !== null)
+    if (values.length === 0 || ids.length !== values.length) {
+      allMatched = false
+      allParseable = false
+    }
+    if (ids.length === 0)
+      continue
+    const rows = bigintResolver
+      ? await bigintResolver(pg, ids as bigint[])
+      : await uuidResolver!(pg, ids as string[])
+    const matched = new Set(rows.flatMap(row => row.id ? [row.id.toLowerCase()] : []))
+    if (ids.some(id => !matched.has(String(id))))
+      allMatched = false
+    for (const row of rows) {
+      if (row.orgId)
+        resolved.add(row.orgId.toLowerCase())
     }
   }
   return { orgIds: [...resolved], allMatched, allParseable }

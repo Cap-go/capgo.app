@@ -120,7 +120,10 @@ function classifyBillingState(row: OrgBillingRow, active: boolean, requiresCardF
 }
 
 function consoleBaseUrl(c: Context): string {
-  return (getEnv(c, 'WEBAPP_URL') || DEFAULT_CONSOLE_URL).replace(/\/+$/, '')
+  let base = getEnv(c, 'WEBAPP_URL') || DEFAULT_CONSOLE_URL
+  while (base.endsWith('/'))
+    base = base.slice(0, -1)
+  return base
 }
 
 function defaultMessage(state: OrgBillingState): string {
@@ -208,13 +211,25 @@ async function readTargetRow(c: Context, target: OrgBillingTarget): Promise<OrgB
   })
 }
 
-const PG_UUID_BODY = /^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i
-const PG_POS_INT_DEC = /^\+?[0-9]+(?:_[0-9]+)*$/
-const PG_POS_INT_HEX = /^\+?0[xX]_?[0-9a-fA-F]+(?:_[0-9a-fA-F]+)*$/
-const PG_POS_INT_OCT = /^\+?0[oO]_?[0-7]+(?:_[0-7]+)*$/
-const PG_POS_INT_BIN = /^\+?0[bB]_?[01]+(?:_[01]+)*$/
+const PG_UUID_BODY = /^[\da-f]{4}(?:-?[\da-f]{4}){7}$/i
+const PG_POS_INT_FORMATS = [
+  { re: /^\+?\d+(?:_\d+)*$/, prefixLen: 0, maxDigits: 19, radixPrefix: '' },
+  { re: /^\+?0[xX]_?[\da-fA-F]+(?:_[\da-fA-F]+)*$/, prefixLen: 2, maxDigits: 16, radixPrefix: '0x' },
+  { re: /^\+?0[oO]_?[0-7]+(?:_[0-7]+)*$/, prefixLen: 2, maxDigits: 21, radixPrefix: '0o' },
+  { re: /^\+?0[bB]_?[01]+(?:_[01]+)*$/, prefixLen: 2, maxDigits: 63, radixPrefix: '0b' },
+] as const
 const MAX_PG_BIGINT = 9223372036854775807n
 const ORG_BILLING_BATCH_SIZE = 500
+
+function rawPositiveIntInput(value: unknown): string {
+  if (typeof value === 'bigint')
+    return value.toString()
+  if (typeof value === 'number')
+    return Number.isSafeInteger(value) ? String(value) : ''
+  if (typeof value === 'string')
+    return value.trim()
+  return ''
+}
 
 /**
  * Parses PostgreSQL `uuid_in`-accepted UUID spellings (canonical, hyphenless, `{braced}`, or
@@ -237,44 +252,19 @@ export function normalizePgUuid(value: unknown): string | null {
 
 /** Parses any PostgreSQL 16+ accepted positive int8 spelling (decimal, `0x`/`0o`/`0b`, `_` separators, optional `+`, trimmed, up to int64 max). */
 export function normalizePgPositiveBigInt(value: unknown): bigint | null {
-  const raw = typeof value === 'bigint'
-    ? value.toString()
-    : typeof value === 'number'
-      ? (Number.isSafeInteger(value) ? String(value) : '')
-      : typeof value === 'string'
-        ? value.trim()
-        : ''
+  const raw = rawPositiveIntInput(value)
   if (!raw)
     return null
-  let parsed: bigint
-  if (PG_POS_INT_DEC.test(raw)) {
-    const digits = raw.replace(/^\+/, '').replaceAll('_', '').replace(/^0+/, '')
-    if (!digits || digits.length > 19)
+  for (const format of PG_POS_INT_FORMATS) {
+    if (!format.re.test(raw))
+      continue
+    const digits = raw.replace(/^\+/, '').replaceAll('_', '').slice(format.prefixLen).replace(/^0+/, '')
+    if (!digits || digits.length > format.maxDigits)
       return null
-    parsed = BigInt(digits)
+    const parsed = BigInt(`${format.radixPrefix}${digits}`)
+    return parsed > 0n && parsed <= MAX_PG_BIGINT ? parsed : null
   }
-  else if (PG_POS_INT_HEX.test(raw)) {
-    const digits = raw.replace(/^\+/, '').replaceAll('_', '').slice(2).replace(/^0+/, '')
-    if (!digits || digits.length > 16)
-      return null
-    parsed = BigInt(`0x${digits}`)
-  }
-  else if (PG_POS_INT_OCT.test(raw)) {
-    const digits = raw.replace(/^\+/, '').replaceAll('_', '').slice(2).replace(/^0+/, '')
-    if (!digits || digits.length > 21)
-      return null
-    parsed = BigInt(`0o${digits}`)
-  }
-  else if (PG_POS_INT_BIN.test(raw)) {
-    const digits = raw.replace(/^\+/, '').replaceAll('_', '').slice(2).replace(/^0+/, '')
-    if (!digits || digits.length > 63)
-      return null
-    parsed = BigInt(`0b${digits}`)
-  }
-  else {
-    return null
-  }
-  return parsed > 0n && parsed <= MAX_PG_BIGINT ? parsed : null
+  return null
 }
 
 const CHANNEL_ACCESS_PERMISSIONS: readonly Permission[] = [
