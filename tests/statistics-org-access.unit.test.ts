@@ -6,10 +6,18 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
   isStripeConfigured: () => true,
 }))
 
-const billingGate = vi.hoisted(() => ({ requireOrgBillingActive: vi.fn(async () => undefined) }))
+const billingGate = vi.hoisted(() => ({
+  requireOrgBillingActive: vi.fn(async () => undefined),
+  listUserOrgBillingRows: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  throwOrgBillingRequired: vi.fn(async (_c: unknown, row: { org_id: string }) => {
+    throw Object.assign(new Error('Payment required'), { status: 402, orgId: row.org_id })
+  }),
+}))
 vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
   ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
   requireOrgBillingActive: billingGate.requireOrgBillingActive,
+  listUserOrgBillingRows: billingGate.listUserOrgBillingRows,
+  throwOrgBillingRequired: billingGate.throwOrgBillingRequired,
 }))
 
 const { statisticsTestUtils } = await import('../supabase/functions/_backend/public/statistics/index.ts')
@@ -140,5 +148,39 @@ describe('statistics console session paywall', () => {
       code: 'subscription_required',
       moreInfo: { orgId: ORG_1, isPayingAndGoodPlan: false },
     })
+  })
+
+  it('ignores pending invitations when filtering console /user stats orgs by billing', async () => {
+    const rowFor = (orgId: string, stripe_status: string) => ({
+      org_id: orgId,
+      org_created_at: '2026-01-01T00:00:00.000Z',
+      created_by: 'owner',
+      has_usage_credits: false,
+      stripe_status,
+      is_good_plan: stripe_status === 'succeeded',
+      trial_at: null,
+      paid_at: stripe_status === 'succeeded' ? '2026-01-01T00:00:00.000Z' : null,
+      provisioned_at: '2026-01-01T00:00:00.000Z',
+      canceled_at: stripe_status === 'canceled' ? '2026-02-01T00:00:00.000Z' : null,
+      subscription_id: 'sub_123',
+    })
+
+    // Only a pending invite (not returned by listUserOrgBillingRows): no 402 billing oracle.
+    billingGate.listUserOrgBillingRows.mockResolvedValueOnce([])
+    billingGate.throwOrgBillingRequired.mockClear()
+    const inviteOnly = [ORG_1]
+    await expect(statisticsTestUtils.filterUserStatsOrgIdsByBilling(c, 'user-1', inviteOnly)).resolves.toBeUndefined()
+    expect(billingGate.throwOrgBillingRequired).not.toHaveBeenCalled()
+
+    // Mixed live unpaid org + pending invite: only the live unpaid org can trigger 402.
+    billingGate.listUserOrgBillingRows.mockResolvedValueOnce([rowFor(ORG_2, 'canceled')])
+    await expect(statisticsTestUtils.filterUserStatsOrgIdsByBilling(c, 'user-1', [ORG_1, ORG_2])).rejects.toMatchObject({ status: 402, orgId: ORG_2 })
+    expect(billingGate.throwOrgBillingRequired).toHaveBeenCalledWith(c, expect.objectContaining({ org_id: ORG_2 }), { code: 'subscription_required' })
+
+    // Mixed live paid org + live unpaid org + pending invite: keeps only the live paid org.
+    billingGate.listUserOrgBillingRows.mockResolvedValueOnce([rowFor(ORG_2, 'canceled'), rowFor(ORG_3, 'succeeded')])
+    const mixed = [ORG_1, ORG_2, ORG_3]
+    await expect(statisticsTestUtils.filterUserStatsOrgIdsByBilling(c, 'user-1', mixed)).resolves.toBeUndefined()
+    expect(mixed).toEqual([ORG_3])
   })
 })

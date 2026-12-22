@@ -304,6 +304,18 @@ describe('requireUserHasActiveBillingOrg', () => {
     state.userRows = [{ ...canceledRow, membership_expires_at: null }]
     await expect(gate.requireUserHasActiveBillingOrg(context(), USER_ID)).resolves.toBeUndefined()
   })
+
+  it('denies a user without any org when requireAtLeastOneOrg is enabled', async () => {
+    expect(await errorOf(gate.requireUserHasActiveBillingOrg(context(), USER_ID, { requireAtLeastOneOrg: true }))).toMatchObject({
+      status: 402,
+      moreInfo: { org_id: null, billing_state: 'unpaid', requires_card_for_trial: false },
+    })
+    state.userRows = [{ ...billingRow({ org_id: OTHER_ORG_ID }), membership_expires_at: null }]
+    await expect(gate.requireUserHasActiveBillingOrg(context(), USER_ID, { requireAtLeastOneOrg: true })).resolves.toBeUndefined()
+    state.userRows = []
+    state.stripe = false
+    await expect(gate.requireUserHasActiveBillingOrg(context(), USER_ID, { requireAtLeastOneOrg: true })).resolves.toBeUndefined()
+  })
 })
 
 describe('partitionOrgIdsByBilling', () => {
@@ -614,11 +626,36 @@ describe('route gating', () => {
     }), { now: new Date('2026-06-15T00:00:01.000Z') })).toMatchObject({ allowed: false, trialActive: false, billingState: 'trial_expired' })
   })
 
+  it('blocks 0-org callers when orgBillingGate sets requireAtLeastOneOrg', async () => {
+    const strictRouter = new Hono<any>()
+    strictRouter.use('*', async (c, next) => {
+      c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null })
+      await next()
+    })
+    strictRouter.get('/models', gate.orgBillingGate({ resolve: () => null, userFallback: true, requireAtLeastOneOrg: true }), c => c.json({ ok: true }))
+    expect((await call(strictRouter, 'GET', '/models')).status).toBe(402)
+    state.userRows = [{ ...billingRow({ org_id: OTHER_ORG_ID }), membership_expires_at: null }]
+    expect((await call(strictRouter, 'GET', '/models')).status).toBe(200)
+  })
+
   it('keeps API key listing and revocation free of the paywall', () => {
     const source = (file: string) => readFileSync(new URL(`../supabase/functions/_backend/public/apikey/${file}`, import.meta.url), 'utf8')
     expect(source('get.ts')).not.toContain('org_billing_gate')
     expect(source('delete.ts')).not.toContain('org_billing_gate')
-    expect(source('post.ts')).toContain('requireOrgsBillingActive')
+    expect(source('post.ts')).toContain('partitionOrgIdsByBilling')
     expect(source('put.ts')).toContain('requireOrgsBillingActive')
+  })
+
+  it('keeps global roles catalog and webhook deletion open while enforcing strict assistant and post-auth billing gates', () => {
+    const read = (path: string) => readFileSync(new URL(`../supabase/functions/_backend/${path}`, import.meta.url), 'utf8')
+    expect(read('private/roles.ts')).not.toContain('org_billing_gate')
+    expect(read('public/webhooks/index.ts')).toContain('app.delete(\'/\', middlewareAuth(), async')
+    expect(read('private/assistant.ts')).toContain('requireAtLeastOneOrg: true')
+    const customDomains = read('private/custom_domains.ts')
+    expect(customDomains.indexOf('await authorize(c)')).toBeGreaterThan(-1)
+    expect(customDomains.indexOf('requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })')).toBeGreaterThan(customDomains.indexOf('const orgId = await authorize(c)'))
+    const notificationStats = read('private/org_notification_stats.ts')
+    expect(notificationStats.indexOf('checkPermission(c, \'org.read\'')).toBeGreaterThan(-1)
+    expect(notificationStats.indexOf('requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })')).toBeGreaterThan(notificationStats.indexOf('checkPermission(c, \'org.read\''))
   })
 })

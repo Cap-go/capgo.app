@@ -8,7 +8,7 @@ import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hon
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
-import { normalizePgUuid, requireOrgBillingActive, requireOrgsBillingActive, withServicePg } from '../../utils/org_billing_gate.ts'
+import { partitionOrgIdsByBilling, throwOrgBillingRequired } from '../../utils/org_billing_gate.ts'
 import { checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import { isStripeConfigured } from '../../utils/utils.ts'
@@ -185,29 +185,6 @@ app.post('/', middlewareAuth(), async (c) => {
   validateApiKeyGlobalPermissionsForBindings(globalPermissions, resolvedBindings, c.get('requestId'))
 
   const allOrgIds = [...new Set(resolvedBindings.map(binding => binding.org_id))]
-  // Paywall (no-op without Stripe). Check app-scoped targets too so app-only admins
-  // (app.manage_apikeys without org.manage_apikeys) cannot issue keys in unpaid orgs,
-  // while unauthorized callers still see no billing oracle before forbidden_binding.
-  if (isStripeConfigured(c)) {
-    const requestedAppPairs = resolvedBindings.flatMap((binding) => {
-      if (binding.scope_type === 'org')
-        return []
-      const appUuid = normalizePgUuid(binding.app_id)
-      const orgId = normalizePgUuid(binding.org_id)
-      return appUuid && orgId ? [{ appUuid, orgId }] : []
-    })
-    const appUuids = [...new Set(requestedAppPairs.map(pair => pair.appUuid))]
-    if (appUuids.length > 0) {
-      const apps = await withServicePg(c, pg => listAppsByUuids.run(pg, { appUuids }))
-      const appIdByUuidAndOrg = new Map(apps.map(app => [`${app.id.toLowerCase()}|${app.owner_org.toLowerCase()}`, app.app_id]))
-      const targetAppIds = [...new Set(requestedAppPairs
-        .map(pair => appIdByUuidAndOrg.get(`${pair.appUuid}|${pair.orgId}`))
-        .filter((appId): appId is string => !!appId))]
-      for (const appId of targetAppIds)
-        await requireOrgBillingActive(c, { appId })
-    }
-    await requireOrgsBillingActive(c, allOrgIds, auth.userId)
-  }
 
   let apikeyData: ApiKeyRow | null = null
 
@@ -217,12 +194,22 @@ app.post('/', middlewareAuth(), async (c) => {
     const pgSession = getPgExecutor(pgClient)
     const createdBindings: unknown[] = []
     const callerPrincipalId = auth.userId
+    const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
+
+    // Paywall (no-op without Stripe). Authorize the requested bindings first so read-only
+    // members receive 403 forbidden_binding rather than a 402 billing oracle, then check
+    // all distinct target organizations in one batched billing read outside the transaction.
+    if (isStripeConfigured(c)) {
+      await assertCanManageApiKeyBindingsPg(c, pgSession, auth.userId, apikeyString, resolvedBindings)
+      const { denied } = await partitionOrgIdsByBilling(c, allOrgIds)
+      if (denied.length > 0)
+        await throwOrgBillingRequired(c, denied[0])
+    }
 
     await pgSession.transaction(async (tx) => {
       const txPgSession = tx as unknown as ReturnType<typeof getPgExecutor>
       await lockRbacOrgs(txPgSession, allOrgIds)
 
-      const apikeyString = auth.apikey?.key ?? c.get('capgkey') ?? null
       await assertCanManageApiKeyBindingsPg(c, txPgSession, auth.userId, apikeyString, resolvedBindings)
       await assertApiKeyManagerCanAssignBindings(c, auth, resolvedBindings, txPgSession)
       await assertExpirationMatchesOrgPoliciesPg(tx, allOrgIds, normalizedExpiresAt)

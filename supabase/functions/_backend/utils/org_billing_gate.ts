@@ -65,6 +65,11 @@ export interface OrgBillingGateOptions {
    * gate runs before answering 402.
    */
   callerAuthorized?: boolean
+  /**
+   * When `true` with `userFallback` / `requireUserHasActiveBillingOrg`, callers who belong to
+   * no organizations are denied with `402` instead of passing.
+   */
+  requireAtLeastOneOrg?: boolean
 }
 
 const DEFAULT_CONSOLE_URL = 'https://console.capgo.app'
@@ -434,7 +439,19 @@ export async function requireUserHasActiveBillingOrg(c: Context, userId: string,
     return
   const now = new Date()
   const rows = await listUserOrgBillingRows(c, userId, now)
-  if (rows.length === 0 || rows.some(row => evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed))
+  if (rows.length === 0) {
+    if (!options.requireAtLeastOneOrg)
+      return
+    const base = consoleBaseUrl(c)
+    cloudlog({ requestId: c.get('requestId'), message: 'org billing gate: payment required (no organization)', userId, billingState: 'unpaid', mode: options.mode ?? 'active' })
+    return quickError(402, options.code ?? 'payment_required', options.message ?? 'Create an organization with an active plan to use this feature.', {
+      org_id: null,
+      plans_url: `${base}/settings/organization/plans`,
+      billing_state: 'unpaid',
+      requires_card_for_trial: false,
+    }, undefined, { alert: false })
+  }
+  if (rows.some(row => evaluateOrgBillingAccess(row, { mode: options.mode, now }).allowed))
     return
   const denied = [...rows].sort((a, b) => a.org_id.localeCompare(b.org_id))[0]
   await throwOrgBillingRequired(c, denied, options)

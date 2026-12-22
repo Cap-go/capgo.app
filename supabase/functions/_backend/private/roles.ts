@@ -2,7 +2,6 @@ import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
 import { createHono, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_jwt.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { orgBillingGate } from '../utils/org_billing_gate.ts'
 import { getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { version } from '../utils/version.ts'
 import { assignableRoles, assignableRolesByScope } from './identity_queries.ts'
@@ -17,8 +16,6 @@ function toPublicRole({ id, name, scope_type, description, priority_rank, is_ass
 
 app.use('*', useCors)
 app.use('*', middlewareAuth)
-// Paywall (no-op without Stripe): the caller needs at least one org in good standing.
-app.use('*', orgBillingGate({ resolve: () => null, userFallback: true }))
 
 // GET /private/roles - Liste des rôles assignables
 app.get('/', async (c) => {

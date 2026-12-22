@@ -17,7 +17,7 @@ app.use('*', async (c, next) => {
   await next()
 })
 // Paywall (no-op without Stripe): the caller needs at least one org in good standing.
-app.use('*', orgBillingGate({ resolve: () => null, userFallback: true }))
+app.use('*', orgBillingGate({ resolve: () => null, userFallback: true, requireAtLeastOneOrg: true }))
 app.use('*', bodyLimit({
   maxSize: 1024 * 1024,
   onError: () => quickError(413, 'request_too_large', 'Assistant request exceeds the size limit'),

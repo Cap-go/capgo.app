@@ -18,7 +18,7 @@ import { test } from './test.ts'
 
 export const app = honoFactory.createApp()
 
-// Paywall (no-op without Stripe): every webhook route is scoped by `orgId`.
+// Paywall (no-op without Stripe): webhook management routes are scoped by orgId; DELETE stays open for cleanup.
 const orgGate = orgBillingGate({ fields: { orgKeys: ['orgId', 'org_id'], appKeys: [] } })
 
 async function apiKeyHasAppScopedBinding(
@@ -163,7 +163,7 @@ app.put('/', middlewareAuth(), orgGate, async (c) => {
 })
 
 // Delete webhook
-app.delete('/', middlewareAuth(), orgGate, async (c) => {
+app.delete('/', middlewareAuth(), async (c) => {
   const body = await getBodyOrQuery<any>(c)
   const auth = c.get('auth') as AuthInfo
   return deleteWebhook(c, body, auth)

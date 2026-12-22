@@ -9,7 +9,7 @@ import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import { getOrgNotificationOverview } from './queries.generated.ts'
-import { orgBillingGate } from '../utils/org_billing_gate.ts'
+import { requireOrgBillingActive } from '../utils/org_billing_gate.ts'
 
 interface OrgNotificationStatsBody {
   org_id?: string
@@ -18,8 +18,6 @@ interface OrgNotificationStatsBody {
 
 export const app = createHono('private/org_notification_stats', version)
 
-// Paywall (no-op without Stripe).
-const billingGate = orgBillingGate({ fields: { orgKeys: ['org_id', 'orgId'], appKeys: [] } })
 app.use('*', useCors)
 
 async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0], orgId: string) {
@@ -42,7 +40,7 @@ async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0],
   }
 }
 
-app.post('/', middlewareAuth, billingGate, async (c) => {
+app.post('/', middlewareAuth, async (c) => {
   const body = await parseBody<OrgNotificationStatsBody>(c)
   if (typeof body.org_id !== 'string' || !body.org_id.trim())
     throw simpleError('missing_params', 'org_id is required')
@@ -51,6 +49,8 @@ app.post('/', middlewareAuth, billingGate, async (c) => {
     throw simpleError('invalid_body', 'Invalid body', { field: 'org_id' })
   if (!(await checkPermission(c, 'org.read', { orgId })))
     throw quickError(403, 'org_access_denied', 'You can\'t access this organization', { org_id: orgId })
+  // Paywall (no-op without Stripe); org_id is validated and org.read is already verified above.
+  await requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })
 
   const rawDays = Number(body.days ?? 30)
   const days = Number.isFinite(rawDays) ? Math.min(Math.max(Math.trunc(rawDays), 1), 92) : 30
