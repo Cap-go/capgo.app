@@ -42,7 +42,7 @@ import { isAiAnalysisTooTall, resolveAiResultRoute } from '../../ai-fit.js'
 const MAX_AI_RETRIES = 2
 import { createCiSecretEntries, detectCiSecretTargets, getCiSecretRepoLabelAsync, getCiSecretTargetLabel, listExistingCiSecretKeysAsync, uploadCiSecretsAsync } from '../../ci-secrets.js'
 import type { CiSecretEntry, CiSecretSetupAdvice, CiSecretTarget } from '../../ci-secrets.js'
-import { mapAndroidOnboardingError, mapSaValidationKindToCategory } from '../../error-categories.js'
+import { describeOnboardingError, mapAndroidOnboardingError, mapSaValidationKindToCategory } from '../../error-categories.js'
 import { defaultExportPath, exportCredentialsToEnv } from '../../env-export.js'
 import { canUseFilePicker, openKeystorePicker, openServiceAccountJsonPicker } from '../../file-picker.js'
 import type { BuilderOnboardingAction } from '../../telemetry.js'
@@ -310,6 +310,7 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
     durationMs?: number
     durationStep?: AndroidOnboardingStep
     errorCategory?: AndroidOnboardingErrorCategory
+    errorDetails?: Record<string, string>
   }>>([])
   const pendingActionTelemetryRef = useRef<Array<{
     step: AndroidOnboardingStep
@@ -424,6 +425,9 @@ const AndroidOnboardingApp: FC<AppProps> = ({ appId, initialProgress, androidDir
       durationMs,
       durationStep,
       errorCategory: carriesErrorCategory ? errorCategoryRef.current : undefined,
+      // Built from the displayed message, so it also covers the transitions to
+      // 'error' that do not go through handleError.
+      errorDetails: step === 'error' ? describeOnboardingError(error, retryStep) : undefined,
     }
 
     stepTimingRef.current = { step, startedAt: now }
