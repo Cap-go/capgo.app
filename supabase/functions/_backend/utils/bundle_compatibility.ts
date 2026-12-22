@@ -69,7 +69,7 @@ const STATUS_ORDER: Record<PackageStatus, number> = {
   unchanged: 3,
 }
 
-function versionsIntersect(candidate: string, baseline: string): boolean {
+export function versionsIntersect(candidate: string, baseline: string): boolean {
   try {
     return rangeIntersects(parseRange(candidate), parseRange(baseline))
   }

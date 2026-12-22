@@ -59,6 +59,35 @@ describe('PostgreSQL statements', () => {
       }
     }
   })
+
+  it('returns standalone Client handles directly in checkoutPgClient and withPgTransaction', async () => {
+    const { vi } = await import('vitest')
+    const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')
+    const { setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts')
+    const { checkoutPgClient, withPgTransaction } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const client = setPgAccessMode(new Client(), true)
+    const connectSpy = vi.spyOn(client, 'connect')
+    const queries: string[] = []
+    vi.spyOn(client, 'query').mockImplementation(async (text: string) => {
+      queries.push(text)
+      return { command: 'SELECT', columns: [], rowCount: 0, rows: [] } as never
+    })
+
+    expect(await checkoutPgClient(client)).toBe(client)
+    expect(connectSpy).not.toHaveBeenCalled()
+
+    await withPgTransaction(client, async (tx) => {
+      expect(tx).toBe(client)
+      await tx.query('SHOW transaction_read_only')
+    })
+
+    expect(connectSpy).not.toHaveBeenCalled()
+    expect(queries).toEqual([
+      `BEGIN READ ONLY; SET LOCAL statement_timeout = 10000; SET LOCAL idle_in_transaction_session_timeout = ${TRANSACTION_IDLE_TIMEOUT_MS}`,
+      'SHOW transaction_read_only',
+      'COMMIT',
+    ])
+  })
 })
 
 describe('PostgreSQL connection URL compatibility', () => {

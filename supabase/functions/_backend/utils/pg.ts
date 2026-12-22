@@ -4,6 +4,7 @@ import { readChannel } from '../plugin_runtime/utils/pluginStateSelects.ts'
 import type { Context } from 'hono'
 import type { PoolClient } from '../plugin_runtime/utils/pg_driver.ts'
 import { getRuntimeKey } from 'hono/adapter'
+import { DRIZZLE_CONNECTION, DRIZZLE_POOL } from '../plugin_runtime/utils/pg_client.ts'
 import { Client, Pool } from '../plugin_runtime/utils/pg_driver.ts'
 import { replicationLagSecondsFromQueryRow } from '../plugin_runtime/utils/replicaFreshness.ts'
 import { BEGIN_WRITE_TRANSACTION_SQL, getPgAccessMode, inheritPgAccessMode, readOnlyStartupOptions, setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } from '../plugin_runtime/utils/pg_transaction_mode.ts'
@@ -219,7 +220,7 @@ function releaseSharedPool(db: PgClient): boolean {
 }
 
 export async function checkoutPgClient(pg: PgClient): Promise<PgQueryClient> {
-  if (skipEndClients.has(pg))
+  if (skipEndClients.has(pg) || (DRIZZLE_CONNECTION in pg && !(DRIZZLE_POOL in pg)))
     return pg as Client
   const client = await (pg as Pool).connect()
   inheritPgAccessMode(pg, client)
