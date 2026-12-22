@@ -29,7 +29,7 @@ import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_e
 import { tierPricePercent } from '../utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
-import { enforceRegionalPrice, enforceRegionalPriceForCustomer } from '../utils/regional_price.ts'
+import { enforceRegionalPrice, hasRegionalPriceBeenValidated, maybeMarkGrandfatheredRegionalPrice } from '../utils/regional_price.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { orgsRef, plansFull, stripeInfoFull } from '../utils/shared_queries/billing.generated.ts'
@@ -2269,9 +2269,6 @@ async function handleCustomerProfileStripeEvent(
       stripeEvent,
     )
     await syncBillingBentoTagsFromStoredStripeInfo(c, billingOrg, stripeData.data.customer_id)
-    // A new billing address or default card can disqualify a regional discount.
-    if (stripeEvent.type === 'customer.updated' && ['address', 'invoice_settings'].some(key => key in (stripeEvent.data.previous_attributes ?? {})))
-      await enforceRegionalPriceForCustomer(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeData.data.customer_id)
   }
 
   if (stripeEvent.type === 'customer.created') {
@@ -3130,7 +3127,22 @@ async function getSubscriptionPaymentState(
   const paymentIntent = invoice.status === 'open' && invoice.id
     ? await getSubscriptionInvoicePaymentIntent(stripe, invoice.id)
     : null
-  const state = subscriptionInvoicePaymentStateFromInvoice(invoice, paymentIntent?.status ?? null)
+  let allowVoidRecovery = false
+  if (
+    invoice.status === 'void'
+    && invoice.billing_reason !== 'subscription_create'
+    && !selfServeBankTransfer
+    && (Boolean(customer.paid_at) || isPaidSubscriptionUpdate(customer, stripeData.data.subscription_id))
+  ) {
+    // Only recover from a void invoice when it is still the live subscription's latest_invoice
+    // (not a stale/replaced invoice from an earlier webhook) and the live subscription is active.
+    const liveSubscription = await stripe.subscriptions.retrieve(subscription.id)
+    const liveLatestInvoiceId = typeof liveSubscription.latest_invoice === 'string'
+      ? liveSubscription.latest_invoice
+      : liveSubscription.latest_invoice?.id
+    allowVoidRecovery = liveSubscription.status === 'active' && liveLatestInvoiceId === invoice.id
+  }
+  const state = subscriptionInvoicePaymentStateFromInvoice(invoice, paymentIntent?.status ?? null, { allowVoidRecovery })
   return bankTransferPaymentState(
     selfServeBankTransfer,
     state,
@@ -3241,6 +3253,30 @@ async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, 
   return null
 }
 
+function shouldEnforceRegionalPriceForEvent(
+  stripeEvent: Stripe.Event,
+  currentStripeInfo: Pick<StripeInfoRow, 'status' | 'subscription_id'> | null | undefined,
+): stripeEvent is Stripe.CustomerSubscriptionCreatedEvent | Stripe.CustomerSubscriptionUpdatedEvent {
+  if (stripeEvent.type !== 'customer.subscription.created' && stripeEvent.type !== 'customer.subscription.updated')
+    return false
+  const subscription = stripeEvent.data.object
+  if (hasRegionalPriceBeenValidated(subscription))
+    return false
+  const establishedPaidOnThisSub = currentStripeInfo?.subscription_id === subscription.id
+    && currentStripeInfo.status === 'succeeded'
+  if (stripeEvent.type === 'customer.subscription.created')
+    return true
+  const previous = stripeEvent.data.previous_attributes
+  const isDeferredScheduleRelease = Boolean(previous?.schedule) && !subscription.schedule && isTrialPlanSubscription(subscription)
+  const isDeferredIncomplete = previous?.status === 'incomplete' || previous?.status === 'incomplete_expired'
+  // Deferred one-time check when a trial-plan schedule releases or Checkout completes its first payment.
+  if (isDeferredScheduleRelease || isDeferredIncomplete)
+    return true
+  if (establishedPaidOnThisSub)
+    return false
+  return false
+}
+
 async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
   const stripeData = c.get('stripeData')!
   const stripeEvent = c.get('stripeEvent')!
@@ -3320,11 +3356,18 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
     await cancelTrialPlanScheduleForSubscription(c, getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object)
   }
 
-  // A regional discount needs a card and billing address from its region; otherwise the price is raised.
-  // Also checked when a trial-plan schedule releases the subscription, since scheduled ones are skipped.
-  if (stripeEvent.type === 'customer.subscription.created'
-    || (stripeEvent.type === 'customer.subscription.updated' && ['status', 'default_payment_method', 'schedule'].some(key => key in (stripeEvent.data.previous_attributes ?? {})))) {
-    await enforceRegionalPrice(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeEvent.data.object)
+  // Enforce regional pricing once on newly created subscriptions, including deferred activations
+  // (incomplete Checkout subscriptions and schedule-managed trial plans). Existing paid subscriptions
+  // are grandfathered at their sold tier and must never be re-priced by update webhooks.
+  const stripe = getStripe(c, getWebhookBillingAccount(c))
+  if (stripeEvent.type === 'customer.subscription.created' || stripeEvent.type === 'customer.subscription.updated') {
+    const subscription = stripeEvent.data.object
+    if (shouldEnforceRegionalPriceForEvent(stripeEvent, customer)) {
+      await enforceRegionalPrice(c, stripe, getWebhookBillingAccount(c), subscription)
+    }
+    else {
+      await maybeMarkGrandfatheredRegionalPrice(stripe, subscription, customer)
+    }
   }
 
   const subscriptionResponse = await handleSubscriptionStripeEvent(c, stripeEvent, stripeData, org, customer)
@@ -3336,6 +3379,8 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
 
 export const stripeEventTestUtils = {
   handleOrphanTrialEvent,
+  shouldEnforceRegionalPriceForEvent,
+  getSubscriptionPaymentState,
   BENTO_CHARGE_SUCCEEDED_EVENT,
   BENTO_FAILED_PAYMENT_EVENT,
   BENTO_PAYMENT_ACTION_REQUIRED_EVENT,

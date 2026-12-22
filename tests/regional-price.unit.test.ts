@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { enforceRegionalPrice, enforceRegionalPriceForCustomer, getRequestPriceTier, isRegionalCurrency, paymentMethodCountry, priceTierForCurrency } from '../supabase/functions/_backend/utils/regional_price.ts'
+import { enforceRegionalPrice, getRequestPriceTier, isRegionalCurrency, paymentMethodCountry, priceTierForCurrency } from '../supabase/functions/_backend/utils/regional_price.ts'
 
 const findPlanByProductId = vi.hoisted(() => vi.fn())
 
@@ -59,25 +59,35 @@ describe('regional price guard', () => {
   it('raises a discount paid with a card from a more expensive country and invoices the difference', async () => {
     const { stripe, update } = fakeStripe('AX', null, subscription('p50', { currency: 'eur' }))
     await expect(enforceRegionalPrice(context(), stripe, 'ee', subscription('p50'))).resolves.toBe(true)
-    expect(update).toHaveBeenCalledWith('sub_1', { items: [{ id: 'si_1', price: 'price_solo_m_p85' }], proration_behavior: 'always_invoice' })
+    expect(update).toHaveBeenCalledWith('sub_1', {
+      items: [{ id: 'si_1', price: 'price_solo_m_p85' }],
+      proration_behavior: 'always_invoice',
+      metadata: { capgo_regional_validated: '1' },
+    })
   })
 
   it('uses the billing address too', async () => {
     const { stripe, update } = fakeStripe('IN', 'US')
     await enforceRegionalPrice(context(), stripe, 'ee', subscription('p50'))
-    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({ items: [{ id: 'si_1', price: 'price_solo_m' }] }))
+    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({
+      items: [{ id: 'si_1', price: 'price_solo_m' }],
+      metadata: { capgo_regional_validated: '1' },
+    }))
   })
 
   it('keeps the discount for a local card and address', async () => {
     const { stripe, update } = fakeStripe('IN', 'IN')
     await expect(enforceRegionalPrice(context(), stripe, 'ee', subscription('p50'))).resolves.toBe(false)
-    expect(update).not.toHaveBeenCalled()
+    expect(update).toHaveBeenCalledWith('sub_1', { metadata: { capgo_regional_validated: '1' } })
   })
 
   it('charges the full price when nothing proves the region', async () => {
     const { stripe, update } = fakeStripe(null)
     await enforceRegionalPrice(context(), stripe, 'ee', subscription('p50'))
-    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({ items: [{ id: 'si_1', price: 'price_solo_m' }] }))
+    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({
+      items: [{ id: 'si_1', price: 'price_solo_m' }],
+      metadata: { capgo_regional_validated: '1' },
+    }))
   })
 
   it('leaves full prices and unpaid subscriptions alone', async () => {
@@ -94,25 +104,20 @@ describe('regional price guard', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
-  it('rechecks the customer subscriptions when the billing details change', async () => {
-    const { stripe, update } = fakeStripe('IN', 'AX', subscription('p50', { currency: 'eur' }))
-    await expect(enforceRegionalPriceForCustomer(context(), stripe, 'ee', 'cus_1')).resolves.toBe(true)
-    expect(stripe.subscriptions.list).toHaveBeenCalledWith({ customer: 'cus_1', status: 'all', limit: 100 })
-    expect(update).toHaveBeenCalledTimes(1)
-    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({ items: [{ id: 'si_1', price: 'price_solo_m_p85' }] }))
-  })
-
   it('charges the full price when billed in another market\'s currency', async () => {
     // An org pinned to USD (or a buyer who picked USD) in India: the discount is priced in rupees.
     const { stripe, update } = fakeStripe('IN', 'IN', subscription('p50', { currency: 'usd' }))
     await expect(enforceRegionalPrice(context(), stripe, 'ee', subscription('p50'))).resolves.toBe(true)
-    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({ items: [{ id: 'si_1', price: 'price_solo_m' }] }))
+    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({
+      items: [{ id: 'si_1', price: 'price_solo_m' }],
+      metadata: { capgo_regional_validated: '1' },
+    }))
   })
 
   it('accepts USD where Stripe does not sell the local currency', async () => {
     const { stripe, update } = fakeStripe('GH', 'GH', subscription('p50', { currency: 'usd' }))
     await expect(enforceRegionalPrice(context(), stripe, 'ee', subscription('p50'))).resolves.toBe(false)
-    expect(update).not.toHaveBeenCalled()
+    expect(update).toHaveBeenCalledWith('sub_1', { metadata: { capgo_regional_validated: '1' } })
   })
 
   it('decides on the live subscription when the event is stale', async () => {
@@ -126,6 +131,8 @@ describe('regional price guard', () => {
     expect(getRequestPriceTier(context('IN'))).toBe('p50')
     expect(getRequestPriceTier(context('IN'), ['RE'])).toBe('p70')
     expect(getRequestPriceTier(context('IN'), ['FR'])).toBe('p100')
+    // Countries removed from TIER_COUNTRIES (e.g. SA in #4514) receive full price on new checkouts.
+    expect(getRequestPriceTier(context('SA'))).toBe('p100')
     expect(getRequestPriceTier(context(null))).toBe('p100')
   })
 
