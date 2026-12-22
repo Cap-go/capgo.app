@@ -121,7 +121,7 @@ function isPreviewLinkOriginAllowed(url: URL) {
 
 function rawCapgoAuthorityPath(value: string) {
   const trimmed = value.trim()
-  const standardMatch = trimmed.match(/^capgo:\/\/([^/?#]*)([^?#]*)?/i)
+  const standardMatch = trimmed.match(/^capgo:\/\/([^/?#]*)([^?#]*)/i)
   if (standardMatch) {
     return {
       host: standardMatch[1] ?? '',
