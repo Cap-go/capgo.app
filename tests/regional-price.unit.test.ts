@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { enforceRegionalPrice, enforceRegionalPriceForCustomer, getRequestPriceTier, isRegionalCurrency, paymentMethodCountry, priceTierForCurrency } from '../supabase/functions/_backend/utils/regional_price.ts'
+import { enforceRegionalPrice, getRequestPriceTier, isRegionalCurrency, paymentMethodCountry, priceTierForCurrency } from '../supabase/functions/_backend/utils/regional_price.ts'
 
 const findPlanByProductId = vi.hoisted(() => vi.fn())
 
@@ -94,14 +94,6 @@ describe('regional price guard', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
-  it('rechecks the customer subscriptions when the billing details change', async () => {
-    const { stripe, update } = fakeStripe('IN', 'AX', subscription('p50', { currency: 'eur' }))
-    await expect(enforceRegionalPriceForCustomer(context(), stripe, 'ee', 'cus_1')).resolves.toBe(true)
-    expect(stripe.subscriptions.list).toHaveBeenCalledWith({ customer: 'cus_1', status: 'all', limit: 100 })
-    expect(update).toHaveBeenCalledTimes(1)
-    expect(update).toHaveBeenCalledWith('sub_1', expect.objectContaining({ items: [{ id: 'si_1', price: 'price_solo_m_p85' }] }))
-  })
-
   it('charges the full price when billed in another market\'s currency', async () => {
     // An org pinned to USD (or a buyer who picked USD) in India: the discount is priced in rupees.
     const { stripe, update } = fakeStripe('IN', 'IN', subscription('p50', { currency: 'usd' }))
@@ -126,6 +118,8 @@ describe('regional price guard', () => {
     expect(getRequestPriceTier(context('IN'))).toBe('p50')
     expect(getRequestPriceTier(context('IN'), ['RE'])).toBe('p70')
     expect(getRequestPriceTier(context('IN'), ['FR'])).toBe('p100')
+    // Countries removed from TIER_COUNTRIES (e.g. SA in #4514) receive full price on new checkouts.
+    expect(getRequestPriceTier(context('SA'))).toBe('p100')
     expect(getRequestPriceTier(context(null))).toBe('p100')
   })
 

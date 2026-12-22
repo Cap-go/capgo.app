@@ -28,7 +28,7 @@ import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_e
 import { tierPricePercent } from '../utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
-import { enforceRegionalPrice, enforceRegionalPriceForCustomer } from '../utils/regional_price.ts'
+import { enforceRegionalPrice } from '../utils/regional_price.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { orgsRef, plansFull, stripeInfoFull } from '../utils/shared_queries/billing.generated.ts'
@@ -2268,9 +2268,6 @@ async function handleCustomerProfileStripeEvent(
       stripeEvent,
     )
     await syncBillingBentoTagsFromStoredStripeInfo(c, billingOrg, stripeData.data.customer_id)
-    // A new billing address or default card can disqualify a regional discount.
-    if (stripeEvent.type === 'customer.updated' && ['address', 'invoice_settings'].some(key => key in (stripeEvent.data.previous_attributes ?? {})))
-      await enforceRegionalPriceForCustomer(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeData.data.customer_id)
   }
 
   if (stripeEvent.type === 'customer.created') {
@@ -3284,10 +3281,9 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
     await cancelTrialPlanScheduleForSubscription(c, getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object)
   }
 
-  // A regional discount needs a card and billing address from its region; otherwise the price is raised.
-  // Also checked when a trial-plan schedule releases the subscription, since scheduled ones are skipped.
-  if (stripeEvent.type === 'customer.subscription.created'
-    || (stripeEvent.type === 'customer.subscription.updated' && ['status', 'default_payment_method', 'schedule'].some(key => key in (stripeEvent.data.previous_attributes ?? {})))) {
+  // Only enforce regional pricing on newly created subscriptions.
+  // Existing subscriptions are grandfathered at their sold tier and must not be re-priced by update webhooks.
+  if (stripeEvent.type === 'customer.subscription.created') {
     await enforceRegionalPrice(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeEvent.data.object)
   }
 

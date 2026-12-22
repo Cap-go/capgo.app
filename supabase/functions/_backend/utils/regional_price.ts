@@ -74,10 +74,9 @@ function findRegionalItem(subscription: Stripe.Subscription) {
   return subscription.items.data.find(({ price }) => price.recurring?.usage_type === 'licensed' && getPriceTier(price) !== FULL_PRICE_TIER)
 }
 
-// A regional discount is only kept when the card paying it and the billing address are from that region,
-// and the subscription is billed in that region's currency: otherwise the subscription moves to the price
-// of the most expensive of those countries and the difference is invoiced now. Nothing known about the
-// buyer means the full price.
+// Enforces regional pricing on newly created subscriptions only. Existing subscriptions are grandfathered
+// at their sold tier and must never be re-priced by update webhooks. If a new subscription's card, billing
+// address, or currency does not match its regional tier, it moves to the required tier's price.
 export async function enforceRegionalPrice(c: Context, stripe: Stripe, billingAccount: BillingAccount, eventSubscription: Stripe.Subscription): Promise<boolean> {
   if (!findRegionalItem(eventSubscription))
     return false
@@ -122,13 +121,3 @@ export async function enforceRegionalPrice(c: Context, stripe: Stripe, billingAc
   return true
 }
 
-// A billing address or default card change can disqualify a discount: check every subscription of the customer.
-export async function enforceRegionalPriceForCustomer(c: Context, stripe: Stripe, billingAccount: BillingAccount, customerId: string): Promise<boolean> {
-  const subscriptions = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 })
-  let corrected = false
-  for (const subscription of subscriptions.data) {
-    if (await enforceRegionalPrice(c, stripe, billingAccount, subscription))
-      corrected = true
-  }
-  return corrected
-}

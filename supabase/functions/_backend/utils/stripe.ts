@@ -1070,6 +1070,10 @@ export function subscriptionInvoicePaymentStateFromInvoice(
 ): 'paid' | 'unpaid' | 'first_invoice_unpaid' {
   if (invoice.status === 'paid')
     return 'paid'
+  // A voided non-first invoice owes nothing, so an active subscription can recover to succeeded.
+  // Keep voided first invoices (subscription_create) unpaid so a never-paid subscription is not granted access.
+  if (invoice.status === 'void' && invoice.billing_reason !== 'subscription_create')
+    return 'paid'
   // Renewal/access gating: ACH/async renewals stay usable while processing; first invoices stay blocked until settled.
   if (invoice.status === 'open' && paymentIntentStatus === 'processing' && invoice.billing_reason !== 'subscription_create')
     return 'paid'
