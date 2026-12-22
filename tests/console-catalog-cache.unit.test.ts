@@ -262,4 +262,67 @@ describe('console catalog caching and caller isolation', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('prevents concurrent schema-mismatch requests from stampeding catalog refreshes', async () => {
+    const store = new Map<string, Response>()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => {
+          store.set(req.url, res.clone())
+        },
+      }),
+    })
+    const ctx = {
+      get: () => undefined,
+      req: { url: 'https://api.capgo.app/private/console/query', header: () => undefined },
+    } as unknown as Context
+    const newColRequest: ConsoleQueryRequest = {
+      kind: 'table', name: 'orgs', args: [], operations: [{ method: 'select', args: ['id, added_col'] }],
+    }
+    const nowSpy = vi.spyOn(Date, 'now')
+    const refreshStarted = Promise.withResolvers<void>()
+    const refreshGate = Promise.withResolvers<void>()
+    try {
+      nowSpy.mockReturnValue(1000)
+      mocks.catalog.mockResolvedValueOnce({
+        rows: [{ columns: [{ table_name: 'orgs', column_name: 'id', udt: 'uuid' }], foreign_keys: [], functions: [] }],
+      })
+      await runConsoleQuery(ctx, request, session)
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+
+      nowSpy.mockReturnValue(15_000)
+      mocks.catalog.mockImplementationOnce(async () => {
+        refreshStarted.resolve()
+        await refreshGate.promise
+        return {
+          rows: [{
+            columns: [
+              { table_name: 'orgs', column_name: 'id', udt: 'uuid' },
+              { table_name: 'orgs', column_name: 'added_col', udt: 'text' },
+            ],
+            foreign_keys: [],
+            functions: [],
+          }],
+        }
+      })
+
+      const first = runConsoleQuery(ctx, newColRequest, session)
+      await refreshStarted.promise
+      // Second concurrent request arrives while the first refresh is still in flight.
+      const second = await runConsoleQuery(ctx, newColRequest, session)
+      expect(second.error?.code).toBe('42703')
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+
+      refreshGate.resolve()
+      const firstResult = await first
+      expect(firstResult.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      refreshGate.resolve()
+      nowSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })

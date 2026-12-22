@@ -1063,6 +1063,10 @@ DECLARE
   v_principal_type text;
   v_principal_id uuid;
   v_perm_key text := public.rbac_perm_channel_manage_forced_devices();
+  v_allowed_orgs uuid[] := '{}'::uuid[];
+  v_allowed_apps character varying[] := '{}'::character varying[];
+  v_direct_channels bigint[] := '{}'::bigint[];
+  v_denied_channels bigint[] := '{}'::bigint[];
   v_scopes text[] := '{}'::text[];
 BEGIN
   SELECT auth.uid() INTO v_user_id;
@@ -1091,94 +1095,83 @@ BEGIN
     RETURN v_scopes;
   END IF;
 
-  WITH all_bindings AS (
-    SELECT rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
-    FROM public.role_bindings AS rb
-    WHERE rb.principal_type = v_principal_type
-      AND rb.principal_id = v_principal_id
-      AND rb.scope_type IN (
-        public.rbac_scope_org(),
-        public.rbac_scope_app(),
-        public.rbac_scope_channel()
-      )
-      AND rb.org_id IS NOT NULL
-      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+  -- Evaluate canonical RBAC hierarchically: O(#bound_orgs + #bound_apps + #direct_channels)
+  -- rather than once per channel in large organizations.
+  v_allowed_orgs := COALESCE(public.rbac_org_ids_for_permission(v_perm_key), '{}'::uuid[]);
+  v_direct_channels := COALESCE(public.rbac_direct_channel_ids_for_permission(v_perm_key), '{}'::bigint[]);
+  v_denied_channels := COALESCE(public.rbac_denied_channel_ids_for_permission(v_perm_key), '{}'::bigint[]);
 
-    UNION
+  WITH candidate_apps AS (
+    SELECT DISTINCT a.owner_org, a.app_id
+    FROM (
+      SELECT rb.org_id, rb.app_id
+      FROM public.role_bindings AS rb
+      WHERE rb.principal_type = v_principal_type
+        AND rb.principal_id = v_principal_id
+        AND rb.scope_type = public.rbac_scope_app()
+        AND rb.org_id IS NOT NULL
+        AND rb.app_id IS NOT NULL
+        AND rb.org_id <> ALL(v_allowed_orgs)
+        AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
 
-    SELECT rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
-    FROM public.group_members AS gm
-    INNER JOIN public.groups AS g
-      ON g.id = gm.group_id
-    INNER JOIN public.role_bindings AS rb
-      ON rb.principal_type = public.rbac_principal_group()
-      AND rb.principal_id = gm.group_id
-      AND rb.org_id = g.org_id
-    WHERE v_principal_type = public.rbac_principal_user()
-      AND gm.user_id = v_principal_id
-      AND rb.scope_type IN (
-        public.rbac_scope_org(),
-        public.rbac_scope_app(),
-        public.rbac_scope_channel()
-      )
-      AND rb.org_id IS NOT NULL
-      AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
-  ),
-  candidate_channels AS (
-    SELECT c.id, c.owner_org, c.app_id
-    FROM all_bindings AS ab
-    INNER JOIN public.channels AS c
-      ON c.owner_org = ab.org_id
-    WHERE ab.scope_type = public.rbac_scope_org()
+      UNION
 
-    UNION
-
-    SELECT c.id, c.owner_org, c.app_id
-    FROM all_bindings AS ab
+      SELECT rb.org_id, rb.app_id
+      FROM public.group_members AS gm
+      INNER JOIN public.groups AS g
+        ON g.id = gm.group_id
+      INNER JOIN public.role_bindings AS rb
+        ON rb.principal_type = public.rbac_principal_group()
+        AND rb.principal_id = gm.group_id
+        AND rb.scope_type = public.rbac_scope_app()
+        AND rb.org_id = g.org_id
+      WHERE v_principal_type = public.rbac_principal_user()
+        AND gm.user_id = v_principal_id
+        AND rb.org_id IS NOT NULL
+        AND rb.app_id IS NOT NULL
+        AND rb.org_id <> ALL(v_allowed_orgs)
+        AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+    ) AS app_bindings
     INNER JOIN public.apps AS a
-      ON a.id = ab.app_id
-      AND a.owner_org = ab.org_id
-    INNER JOIN public.channels AS c
-      ON c.app_id = a.app_id
-      AND c.owner_org = ab.org_id
-    WHERE ab.scope_type = public.rbac_scope_app()
-      AND ab.app_id IS NOT NULL
-
-    UNION
-
-    SELECT c.id, c.owner_org, c.app_id
-    FROM all_bindings AS ab
-    INNER JOIN public.channels AS c
-      ON c.rbac_id = ab.channel_id
-      AND c.owner_org = ab.org_id
-    WHERE ab.scope_type = public.rbac_scope_channel()
-      AND ab.channel_id IS NOT NULL
-
-    UNION
-
-    SELECT c.id, c.owner_org, c.app_id
-    FROM public.channel_permission_overrides AS o
-    INNER JOIN public.channels AS c
-      ON c.id = o.channel_id
-    WHERE o.principal_type = v_principal_type
-      AND o.principal_id = v_principal_id
-      AND o.permission_key = v_perm_key
-      AND o.is_allowed = true
+      ON a.id = app_bindings.app_id
+      AND a.owner_org = app_bindings.org_id
   )
+  SELECT COALESCE(pg_catalog.array_agg(DISTINCT ca.app_id), '{}'::character varying[])
+  INTO v_allowed_apps
+  FROM candidate_apps AS ca
+  WHERE public.rbac_check_permission_request(v_perm_key, ca.owner_org, ca.app_id, NULL::bigint);
+
   SELECT COALESCE(
-    pg_catalog.array_agg(DISTINCT (cc.id::text || '|' || cc.owner_org::text || '|' || cc.app_id::text)),
+    pg_catalog.array_agg(DISTINCT (ch.id::text || '|' || ch.owner_org::text || '|' || ch.app_id::text)),
     '{}'::text[]
   )
   INTO v_scopes
-  FROM candidate_channels AS cc
-  WHERE public.rbac_check_permission_request(v_perm_key, cc.owner_org, cc.app_id, cc.id);
+  FROM (
+    SELECT c.id, c.owner_org, c.app_id
+    FROM public.channels AS c
+    WHERE c.owner_org = ANY(v_allowed_orgs)
+      AND NOT (c.id = ANY(v_denied_channels))
+
+    UNION
+
+    SELECT c.id, c.owner_org, c.app_id
+    FROM public.channels AS c
+    WHERE c.app_id = ANY(v_allowed_apps)
+      AND NOT (c.id = ANY(v_denied_channels))
+
+    UNION
+
+    SELECT c.id, c.owner_org, c.app_id
+    FROM public.channels AS c
+    WHERE c.id = ANY(v_direct_channels)
+  ) AS ch;
 
   RETURN v_scopes;
 END;
 $$;
 
 COMMENT ON FUNCTION public.channel_forced_devices_manageable_scopes() IS
-  'Internal bounded candidate evaluator for channel_devices write RLS. Gathers candidate channels once per statement and validates each through canonical rbac_check_permission_request.';
+  'Internal bounded candidate evaluator for channel_devices write RLS. Uses canonical org/channel helpers and one rbac_check_permission_request per non-org-allowed bound app.';
 
 ALTER FUNCTION public.channel_forced_devices_manageable_scopes() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.channel_forced_devices_manageable_scopes() FROM PUBLIC;

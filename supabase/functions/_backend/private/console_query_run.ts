@@ -262,6 +262,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
         usedCachedCatalog = true
       }
     }
+    let forceRefreshCatalog = false
     if (cachedCatalog) {
       try {
         const compiled = compileConsoleQuery(cachedCatalog, request)
@@ -270,13 +271,15 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
       catch (compileError) {
         if (!usedCachedCatalog || !isCatalogSchemaMismatchError(compileError) || !canRefreshCachedCatalog())
           throw compileError
-        // Cached metadata may be stale after a migration; refresh once per cooldown window.
-        cachedCatalog = null
+        // Reserve cooldown synchronously before awaiting Postgres so concurrent
+        // schema-mismatch requests do not stampede pg_catalog.
+        lastCatalogRefreshAt = Date.now()
+        forceRefreshCatalog = true
       }
     }
     let loadedRow: CatalogQueryRow | null = null
     const result = await withPgTransaction(pool, async (client) => {
-      if (cachedCatalog) {
+      if (cachedCatalog && !forceRefreshCatalog) {
         const compiled = compileConsoleQuery(cachedCatalog, request)
         await client.query(setupSql)
         return executeCompiled(client, compiled)
