@@ -480,18 +480,53 @@ describe('consoleQueryBillingDenial', () => {
 
   it('normalizes noncanonical PostgreSQL UUID and positive int8 spellings for mixed-org callers', async () => {
     state.userRows = [paidRow(), unpaidRow()]
+    const PAID_APP_UUID = '00000000-0000-4000-8000-0000000000e0'
     const UNPAID_APP_UUID = '00000000-0000-4000-8000-0000000000e1'
-    const UNPAID_RB_ID = '00000000-0000-4000-8000-0000000000e2'
-    state.pgRows.set('FROM public.apps', [{ id: UNPAID_APP_UUID, app_id: UNPAID_APP_ID, owner_org: ORG_ID }])
-    state.pgRows.set('FROM public.role_bindings', [{ id: UNPAID_RB_ID, org_id: ORG_ID }])
-    state.pgRows.set('FROM public.app_versions', [{ id: 42n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
-    state.pgRows.set('FROM public.channels', [{ id: 8n, owner_org: ORG_ID, app_id: UNPAID_APP_ID }])
+    const PAID_RB_ID = '00000000-0000-4000-8000-0000000000e2'
+    const UNPAID_RB_ID = '00000000-0000-4000-8000-0000000000e3'
+    state.pgRows.set('FROM public.apps', [
+      { id: PAID_APP_UUID, app_id: APP_ID, owner_org: PAID_ORG_ID },
+      { id: UNPAID_APP_UUID, app_id: UNPAID_APP_ID, owner_org: ORG_ID },
+    ])
+    state.pgRows.set('FROM public.role_bindings', [
+      { id: PAID_RB_ID, org_id: PAID_ORG_ID },
+      { id: UNPAID_RB_ID, org_id: ORG_ID },
+    ])
+    state.pgRows.set('FROM public.app_versions', [
+      { id: 41n, owner_org: PAID_ORG_ID, app_id: APP_ID },
+      { id: 42n, owner_org: ORG_ID, app_id: UNPAID_APP_ID },
+    ])
+    state.pgRows.set('FROM public.channels', [
+      { id: 7n, owner_org: PAID_ORG_ID, app_id: APP_ID },
+      { id: 8n, owner_org: ORG_ID, app_id: UNPAID_APP_ID },
+    ])
 
+    // Paid-row counterparts prove spellings are normalized rather than merely rejected.
+    expect(await consoleQueryBillingDenial(context(), table('apps', [['insert', { app_id: 'com.example.new', owner_org: PAID_ORG_ID.replaceAll('-', '') }]]), caller)).toBeNull()
+    expect(await consoleQueryBillingDenial(context(), table('apps', [['update', { name: 'Renamed' }], ['eq', 'id', `{${PAID_APP_UUID}}`]]), caller)).toBeNull()
+    expect(await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['eq', 'id', PAID_RB_ID.replaceAll('-', '')]]), caller)).toBeNull()
+    for (const paidVersion of ['+41', '0x29', '0o51', '0b101001', '4_1'])
+      expect(await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', paidVersion]]), caller)).toBeNull()
+    for (const paidChannel of ['+7', '0x7', '0o7', '0b111'])
+      expect(await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'id', paidChannel]]), caller)).toBeNull()
+
+    // Unpaid-row counterparts return 402 across all UUID and PostgreSQL 16+ int8 spellings.
     expect((await consoleQueryBillingDenial(context(), table('apps', [['insert', { app_id: 'com.example.new', owner_org: ORG_ID.replaceAll('-', '') }]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('apps', [['update', { name: 'Renamed' }], ['eq', 'id', `{${UNPAID_APP_UUID}}`]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('role_bindings', [['select', '*'], ['eq', 'id', UNPAID_RB_ID.replaceAll('-', '')]]), caller))?.status).toBe(402)
-    expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', '+42']]), caller))?.status).toBe(402)
-    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'id', '+8']]), caller))?.status).toBe(402)
+    for (const unpaidVersion of ['+42', '0x2a', '0o52', '0b101010', '4_2'])
+      expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['select', '*'], ['eq', 'app_version_id', unpaidVersion]]), caller))?.status).toBe(402)
+    for (const unpaidChannel of ['+8', '0x8', '0o10', '0b1000'])
+      expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'id', unpaidChannel]]), caller))?.status).toBe(402)
+
+    // Mixed-org write paths fail closed on unpaid radix literals and unparseable IDs while allowing paid radix writes.
+    expect(await consoleQueryBillingDenial(context(), table('channel_devices', [['insert', { app_id: APP_ID, channel_id: '0x7' }]]), caller)).toBeNull()
+    for (const blockedChannel of ['0x8', '0o10', '0b1000', 'not-a-bigint'])
+      expect((await consoleQueryBillingDenial(context(), table('channel_devices', [['insert', { app_id: APP_ID, channel_id: blockedChannel }]]), caller))?.status).toBe(402)
+
+    expect(await consoleQueryBillingDenial(context(), table('version_manifest', [['update', { app_version_id: '0x29' }], ['eq', 'app_version_id', 41]]), caller)).toBeNull()
+    for (const blockedVersion of ['0x2a', 'not-a-bigint'])
+      expect((await consoleQueryBillingDenial(context(), table('version_manifest', [['update', { app_version_id: blockedVersion }], ['eq', 'app_version_id', 41]]), caller))?.status).toBe(402)
   })
 
   it('rethrows errors that are not a paywall denial', async () => {

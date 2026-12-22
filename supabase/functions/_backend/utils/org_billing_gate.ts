@@ -209,14 +209,18 @@ async function readTargetRow(c: Context, target: OrgBillingTarget): Promise<OrgB
 }
 
 const PG_UUID_BODY = /^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i
-const PG_POSITIVE_INT = /^\+?0*([1-9]\d{0,18})$/
+const PG_POS_INT_DEC = /^\+?[0-9]+(?:_[0-9]+)*$/
+const PG_POS_INT_HEX = /^\+?0[xX]_?[0-9a-fA-F]+(?:_[0-9a-fA-F]+)*$/
+const PG_POS_INT_OCT = /^\+?0[oO]_?[0-7]+(?:_[0-7]+)*$/
+const PG_POS_INT_BIN = /^\+?0[bB]_?[01]+(?:_[01]+)*$/
 const MAX_PG_BIGINT = 9223372036854775807n
 const ORG_BILLING_BATCH_SIZE = 500
 
 /**
- * Parses any PostgreSQL-accepted UUID spelling (canonical, hyphenless, `{braced}`, or
- * hyphens at 4-hex-char boundaries, case-insensitive, trimmed) into canonical lowercase
- * `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`. Returns `null` for values PostgreSQL rejects.
+ * Parses PostgreSQL `uuid_in`-accepted UUID spellings (canonical, hyphenless, `{braced}`, or
+ * hyphens at 4-hex-char boundaries, case-insensitive) into canonical lowercase
+ * `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`. Defensively trims outer whitespace for routes that
+ * trim inputs even though `uuid_in` itself rejects leading/trailing spaces.
  */
 export function normalizePgUuid(value: unknown): string | null {
   if (typeof value !== 'string')
@@ -231,7 +235,7 @@ export function normalizePgUuid(value: unknown): string | null {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-/** Parses any PostgreSQL-accepted positive int8 spelling (trimmed, optional leading `+` or leading zeros, up to int64 max). */
+/** Parses any PostgreSQL 16+ accepted positive int8 spelling (decimal, `0x`/`0o`/`0b`, `_` separators, optional `+`, trimmed, up to int64 max). */
 export function normalizePgPositiveBigInt(value: unknown): bigint | null {
   const raw = typeof value === 'bigint'
     ? value.toString()
@@ -240,10 +244,36 @@ export function normalizePgPositiveBigInt(value: unknown): bigint | null {
       : typeof value === 'string'
         ? value.trim()
         : ''
-  const match = PG_POSITIVE_INT.exec(raw)
-  if (!match)
+  if (!raw)
     return null
-  const parsed = BigInt(match[1])
+  let parsed: bigint
+  if (PG_POS_INT_DEC.test(raw)) {
+    const digits = raw.replace(/^\+/, '').replaceAll('_', '').replace(/^0+/, '')
+    if (!digits || digits.length > 19)
+      return null
+    parsed = BigInt(digits)
+  }
+  else if (PG_POS_INT_HEX.test(raw)) {
+    const digits = raw.replace(/^\+/, '').replaceAll('_', '').slice(2).replace(/^0+/, '')
+    if (!digits || digits.length > 16)
+      return null
+    parsed = BigInt(`0x${digits}`)
+  }
+  else if (PG_POS_INT_OCT.test(raw)) {
+    const digits = raw.replace(/^\+/, '').replaceAll('_', '').slice(2).replace(/^0+/, '')
+    if (!digits || digits.length > 21)
+      return null
+    parsed = BigInt(`0o${digits}`)
+  }
+  else if (PG_POS_INT_BIN.test(raw)) {
+    const digits = raw.replace(/^\+/, '').replaceAll('_', '').slice(2).replace(/^0+/, '')
+    if (!digits || digits.length > 63)
+      return null
+    parsed = BigInt(`0b${digits}`)
+  }
+  else {
+    return null
+  }
   return parsed > 0n && parsed <= MAX_PG_BIGINT ? parsed : null
 }
 
