@@ -69,7 +69,6 @@ INSERT INTO secdef_client_allowlist (signature, anon_allowed) VALUES
   ('public.get_org_terminal_time_unit(uuid, timestamp with time zone, timestamp with time zone)', false),
   ('public.get_org_user_access_rbac(uuid, uuid)', false),
   ('public.get_organization_cli_warnings(uuid, text)', true),
-  ('public.get_orgs_v6()', true),
   ('public.get_orgs_v7()', true),
   ('public.get_plan_usage_percent_detailed(uuid)', false),
   ('public.get_plan_usage_percent_detailed(uuid, date, date)', false),

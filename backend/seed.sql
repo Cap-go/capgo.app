@@ -825,7 +825,7 @@ DECLARE
   demo_org_id uuid := '046a36ac-e03c-4590-9257-bd6c9dba9ee8'::uuid;
 BEGIN
   -- Truncate all tables
-  TRUNCATE TABLE public.daily_mau, public.daily_bandwidth, public.daily_storage_hourly, public.daily_version, public.storage_usage, public.version_usage, public.device_usage, public.bandwidth_usage, public.devices, public.stats;
+  TRUNCATE TABLE public.daily_mau, public.daily_bandwidth, public.daily_storage_hourly, public.daily_version, public.version_usage, public.device_usage, public.bandwidth_usage, public.devices, public.stats;
 
   -- Generate a random UUID
   random_uuid := gen_random_uuid();
@@ -916,12 +916,6 @@ BEGIN
     VALUES (curr_date, 'com.stats.app', 13, '1.0.0', FLOOR(RANDOM() * 25) + 8, FLOOR(RANDOM() * 2) + 0, FLOOR(RANDOM() * 15) + 2, 0);
 
     curr_date := curr_date + INTERVAL '1 day';
-  END LOOP;
-
-  -- Seed data for storage_usage
-  FOR i IN 1..20 LOOP
-    random_file_size := FLOOR(RANDOM() * 10485760) - 5242880; -- Random size between -5MB and 5MB
-    INSERT INTO public.storage_usage (device_id, app_id, file_size) VALUES (random_uuid, 'com.demo.app', random_file_size);
   END LOOP;
 
   -- Seed data for version_usage
@@ -1227,7 +1221,6 @@ BEGIN
   DELETE FROM public.daily_storage_hourly WHERE app_id = p_app_id;
   DELETE FROM public.daily_version WHERE app_id = p_app_id;
   DELETE FROM public.daily_build_time WHERE app_id = p_app_id;
-  DELETE FROM public.storage_usage WHERE app_id = p_app_id;
   DELETE FROM public.version_usage WHERE app_id = p_app_id;
   DELETE FROM public.device_usage WHERE app_id = p_app_id;
   DELETE FROM public.bandwidth_usage WHERE app_id = p_app_id;
@@ -1290,7 +1283,6 @@ BEGIN
     VALUES (curr_date, p_app_id, random_version_id, '1.0.0', FLOOR(RANDOM() * 100) + 1, FLOOR(RANDOM() * 10) + 1, FLOOR(RANDOM() * 50) + 1, FLOOR(RANDOM() * 20) + 1);
     curr_date := curr_date + INTERVAL '1 day';
   END LOOP;
-  INSERT INTO public.storage_usage (device_id, app_id, file_size) SELECT random_uuid, p_app_id, FLOOR(RANDOM() * 10485760) - 5242880 FROM generate_series(1, 20);
   INSERT INTO public.version_usage (timestamp, app_id, version_id, action)
   SELECT start_date + (RANDOM() * (end_date - start_date)), p_app_id, random_version_id, (ARRAY['get','fail','install','uninstall'])[FLOOR(RANDOM() * 4) + 1]::public.version_action FROM generate_series(1, 30);
   INSERT INTO public.device_usage (device_id, app_id, org_id)

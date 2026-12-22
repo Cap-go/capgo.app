@@ -1,7 +1,7 @@
 -- Test RLS Policies
 -- This file tests all Row Level Security policies in the database
 BEGIN;
-SELECT plan(71);
+SELECT plan(70);
 SELECT
     policies_are(
         'public',
@@ -560,15 +560,6 @@ SELECT
         'notifications',
         ARRAY['Disable for all'],
         'notifications should have correct policies'
-    );
-
--- Test storage_usage policies
-SELECT
-    policies_are(
-        'public',
-        'storage_usage',
-        ARRAY['Disable for all'],
-        'storage_usage should have correct policies'
     );
 
 -- Test version_meta policies

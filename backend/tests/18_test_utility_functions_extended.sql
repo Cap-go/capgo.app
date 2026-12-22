@@ -1,127 +1,7 @@
 BEGIN;
 
 
-SELECT plan(44);
-
--- Test convert_bytes_to_gb
-SELECT
-    is(
-        convert_bytes_to_gb(1073741824)::numeric,
-        1.0::numeric,
-        'convert_bytes_to_gb test - 1GB in bytes'
-    );
-
-SELECT
-    is(
-        convert_bytes_to_gb(2147483648)::numeric,
-        2.0::numeric,
-        'convert_bytes_to_gb test - 2GB in bytes'
-    );
-
--- Test convert_bytes_to_gb negative cases
-SELECT
-    is(
-        convert_bytes_to_gb(0)::numeric,
-        0.0::numeric,
-        'convert_bytes_to_gb test - zero bytes'
-    );
-
-SELECT
-    is(
-        convert_bytes_to_gb(-1073741824)::numeric,
-        -1.0::numeric,
-        'convert_bytes_to_gb test - negative bytes'
-    );
-
--- Test convert_bytes_to_mb  
-SELECT
-    is(
-        convert_bytes_to_mb(1048576)::numeric,
-        1.0::numeric,
-        'convert_bytes_to_mb test - 1MB in bytes'
-    );
-
-SELECT
-    is(
-        convert_bytes_to_mb(2097152)::numeric,
-        2.0::numeric,
-        'convert_bytes_to_mb test - 2MB in bytes'
-    );
-
--- Test convert_bytes_to_mb negative cases
-SELECT
-    is(
-        convert_bytes_to_mb(0)::numeric,
-        0.0::numeric,
-        'convert_bytes_to_mb test - zero bytes'
-    );
-
-SELECT
-    is(
-        convert_bytes_to_mb(-1048576)::numeric,
-        -1.0::numeric,
-        'convert_bytes_to_mb test - negative bytes'
-    );
-
--- Test convert_gb_to_bytes
-SELECT
-    is(
-        convert_gb_to_bytes(1)::numeric,
-        1073741824.0::numeric,
-        'convert_gb_to_bytes test - 1GB to bytes'
-    );
-
-SELECT
-    is(
-        convert_gb_to_bytes(2)::numeric,
-        2147483648.0::numeric,
-        'convert_gb_to_bytes test - 2GB to bytes'
-    );
-
--- Test convert_gb_to_bytes negative cases
-SELECT
-    is(
-        convert_gb_to_bytes(0)::numeric,
-        0.0::numeric,
-        'convert_gb_to_bytes test - zero GB'
-    );
-
-SELECT
-    is(
-        convert_gb_to_bytes(-1)::numeric,
-        -1073741824.0::numeric,
-        'convert_gb_to_bytes test - negative GB'
-    );
-
--- Test convert_mb_to_bytes
-SELECT
-    is(
-        convert_mb_to_bytes(1)::numeric,
-        1048576.0::numeric,
-        'convert_mb_to_bytes test - 1MB to bytes'
-    );
-
-SELECT
-    is(
-        convert_mb_to_bytes(2)::numeric,
-        2097152.0::numeric,
-        'convert_mb_to_bytes test - 2MB to bytes'
-    );
-
--- Test convert_mb_to_bytes negative cases
-SELECT
-    is(
-        convert_mb_to_bytes(0)::numeric,
-        0.0::numeric,
-        'convert_mb_to_bytes test - zero MB'
-    );
-
-SELECT
-    is(
-        convert_mb_to_bytes(-1)::numeric,
-        -1048576.0::numeric,
-        'convert_mb_to_bytes test - negative MB'
-    );
+SELECT plan(25);
 
 -- Test convert_number_to_percent
 SELECT
@@ -297,20 +177,6 @@ SELECT
         'one_month_ahead test - returns future date'
     );
 
--- Test count_all_onboarded
-SELECT
-    ok(
-        count_all_onboarded() >= 0,
-        'count_all_onboarded test - returns non-negative count'
-    );
-
--- Test count_all_need_upgrade  
-SELECT
-    ok(
-        count_all_need_upgrade() >= 0,
-        'count_all_need_upgrade test - returns non-negative count'
-    );
-
 -- Test get_update_stats
 SELECT
     ok(
@@ -321,18 +187,6 @@ SELECT
         ) >= 0,
         'get_update_stats test - returns results'
     );
-
--- Test check_revert_to_builtin_version
-SELECT tests.authenticate_as('test_user');
-
-SELECT
-    ok(
-        check_revert_to_builtin_version('com.demo.app') IS NULL,
-        'check_revert_to_builtin_version test - returns NULL for native rollback'
-    );
-
--- Test check_revert_to_builtin_version negative case (skipped due to missing app_versions table in test environment)
-SELECT tests.clear_authentication();
 
 SELECT *
 FROM
