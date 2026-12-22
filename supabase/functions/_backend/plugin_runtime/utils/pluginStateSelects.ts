@@ -122,8 +122,8 @@ export function ownerSql(appId: string, plan?: SQL, trial?: SQL, regions = true)
     apps.block_provider_infra_requests, apps.device_data_collection,
     CASE WHEN orgs.id IS NULL THEN NULL ELSE json_build_object(
       'created_by', orgs.created_by, 'id', orgs.id, 'management_email', orgs.management_email) END AS orgs
-    ${regions ? sql`, CASE WHEN to_jsonb(apps) ? 'serving_regions' THEN to_jsonb(apps)->'serving_regions' ELSE '["EU","NA","SA","OC","AS_INDIA","AS_JAPAN","HK","AF","ME"]'::jsonb END AS serving_regions,
-    CASE WHEN to_jsonb(apps) ? 'serving_region_mode' THEN to_jsonb(apps)->'serving_region_mode' ELSE '"route"'::jsonb END AS serving_region_mode` : sql``}
+    ${regions ? sql`, to_jsonb(apps.serving_regions) AS serving_regions,
+    to_jsonb(apps.serving_region_mode) AS serving_region_mode` : sql``}
     ${plan ? sql`, (${plan}) AS plan_valid` : sql``}
     ${trial ? sql`, (${trial})::text AS plan_trial_at` : sql``}
     FROM public.apps LEFT JOIN public.orgs ON apps.owner_org = orgs.id

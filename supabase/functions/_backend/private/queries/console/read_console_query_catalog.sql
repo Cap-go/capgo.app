@@ -11,6 +11,7 @@ SELECT
     JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p', 'v')
+      AND c.relname = ANY(:tableNames::text[])
       AND a.attnum > 0
       AND NOT a.attisdropped
   ), '[]'::json) AS columns,
@@ -34,13 +35,13 @@ SELECT
     JOIN pg_catalog.pg_namespace AS sn ON sn.oid = src.relnamespace
     JOIN pg_catalog.pg_class AS dst ON dst.oid = con.confrelid
     JOIN pg_catalog.pg_namespace AS dn ON dn.oid = dst.relnamespace
-    JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS sk(attnum, ord) ON true
-    JOIN pg_catalog.pg_attribute AS sa ON sa.attrelid = src.oid AND sa.attnum = sk.attnum
-    JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS dk(attnum, ord) ON dk.ord = sk.ord
-    JOIN pg_catalog.pg_attribute AS da ON da.attrelid = dst.oid AND da.attnum = dk.attnum
+    JOIN pg_catalog.pg_attribute AS sa ON sa.attrelid = src.oid AND sa.attnum = con.conkey[1]
+    JOIN pg_catalog.pg_attribute AS da ON da.attrelid = dst.oid AND da.attnum = con.confkey[1]
     WHERE con.contype = 'f'
       AND sn.nspname = 'public'
       AND dn.nspname = 'public'
+      AND src.relname = ANY(:tableNames::text[])
+      AND dst.relname = ANY(:tableNames::text[])
       AND cardinality(con.conkey) = 1
   ), '[]'::json) AS foreign_keys,
   COALESCE((

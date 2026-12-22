@@ -230,6 +230,7 @@ export const checkPluginStateAppExists = /*#__PURE__*/ reylo.definePostgresQuery
   sql: "SELECT 1 AS found\nFROM public.apps\nWHERE app_id = :appId\nLIMIT 1\n",
   params: ["appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT 1 AS found\nFROM public.apps\nWHERE app_id = $1\nLIMIT 1",
   order: ["appId"],
   marks: [[50,52]],
@@ -1078,6 +1079,7 @@ export const findAppOwnershipForStats = /*#__PURE__*/ reylo.definePostgresQuery(
   sql: "SELECT apps.owner_org, apps.id, apps.created_at, pg_catalog.to_jsonb(apps.transfer_history) AS transfer_history\nFROM public.apps\nWHERE apps.app_id = :appId\nLIMIT 2\n",
   params: ["appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT apps.owner_org, apps.id, apps.created_at, pg_catalog.to_jsonb(apps.transfer_history) AS transfer_history\nFROM public.apps\nWHERE apps.app_id = $1\nLIMIT 2",
   order: ["appId"],
   marks: [[149,151]],
@@ -1396,6 +1398,7 @@ export const getPluginStateServingRegions = /*#__PURE__*/ reylo.definePostgresQu
   sql: "SELECT serving_regions, serving_region_mode\nFROM public.apps\nWHERE app_id = :appId\n",
   params: ["appId"],
   cardinality: "maybeOne",
+  readOnly: true,
   text: "SELECT serving_regions, serving_region_mode\nFROM public.apps\nWHERE app_id = $1",
   order: ["appId"],
   marks: [[76,78]],
@@ -1635,6 +1638,7 @@ export const listExistingAppsByIds = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT app_id\nFROM public.apps\nWHERE app_id = ANY(:appIds::varchar[])\n",
   params: ["appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT app_id\nFROM public.apps\nWHERE app_id = ANY($1::varchar[])",
   order: ["appIds"],
   marks: [[50,52]],
@@ -1924,6 +1928,7 @@ export const listPluginStateDevicePage = /*#__PURE__*/ reylo.definePostgresQuery
   sql: "WITH input AS (\n  SELECT :after::nullable(text) AS after_cursor\n)\nSELECT cd.device_id, cd.channel_id\nFROM input\nCROSS JOIN public.channel_devices cd\nWHERE cd.app_id = :appId AND (input.after_cursor IS NULL OR cd.device_id > input.after_cursor)\nORDER BY cd.device_id\nLIMIT :limit\n",
   params: ["after","appId","limit"],
   cardinality: "many",
+  readOnly: true,
   text: "WITH input AS (\n  SELECT $1::text AS after_cursor\n)\nSELECT cd.device_id, cd.channel_id\nFROM input\nCROSS JOIN public.channel_devices cd\nWHERE cd.app_id = $2 AND (input.after_cursor IS NULL OR cd.device_id > input.after_cursor)\nORDER BY cd.device_id\nLIMIT $3",
   order: ["after","appId","limit"],
   marks: [[25,27],[153,155],[254,256]],
@@ -1951,6 +1956,7 @@ export const listPluginStateInventoryApps = /*#__PURE__*/ reylo.definePostgresQu
   sql: "SELECT inventory.app_id FROM (\n  (SELECT app_id FROM public.apps WHERE app_id > :after ORDER BY app_id LIMIT :innerLimit)\n  UNION SELECT known.app_id FROM pg_catalog.unnest(:knownIds::text[]) AS known(app_id)\n) inventory ORDER BY inventory.app_id LIMIT :outerLimit\n",
   params: ["after","innerLimit","knownIds","outerLimit"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT inventory.app_id FROM (\n  (SELECT app_id FROM public.apps WHERE app_id > $1 ORDER BY app_id LIMIT $2)\n  UNION SELECT known.app_id FROM pg_catalog.unnest($3::text[]) AS known(app_id)\n) inventory ORDER BY inventory.app_id LIMIT $4",
   order: ["after","innerLimit","knownIds","outerLimit"],
   marks: [[80,82],[105,107],[160,162],[233,235]],
@@ -1975,6 +1981,7 @@ export const listPluginStateKnownDevices = /*#__PURE__*/ reylo.definePostgresQue
   sql: "SELECT cd.device_id\nFROM public.channel_devices cd\nWHERE cd.app_id = :appId AND cd.device_id = ANY (:deviceIds::text[])\n",
   params: ["appId","deviceIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT cd.device_id\nFROM public.channel_devices cd\nWHERE cd.app_id = $1 AND cd.device_id = ANY ($2::text[])",
   order: ["appId","deviceIds"],
   marks: [[69,71],[96,98]],
@@ -2025,6 +2032,7 @@ export const listPluginStateMatchingDevices = /*#__PURE__*/ reylo.definePostgres
   sql: "SELECT cd.device_id, cd.channel_id\nFROM public.channel_devices cd\nWHERE cd.app_id = :appId AND cd.device_id = ANY (:deviceIds::text[])\n",
   params: ["appId","deviceIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT cd.device_id, cd.channel_id\nFROM public.channel_devices cd\nWHERE cd.app_id = $1 AND cd.device_id = ANY ($2::text[])",
   order: ["appId","deviceIds"],
   marks: [[84,86],[111,113]],
@@ -2185,6 +2193,7 @@ export const listWeeklyInstallStatsBatch = /*#__PURE__*/ reylo.definePostgresQue
   sql: "SELECT\n  a.app_id,\n  a.owner_org,\n  COALESCE(SUM(dv.install), 0) AS all_updates,\n  COALESCE(SUM(dv.fail), 0) AS failed_updates,\n  COALESCE(SUM(dv.get), 0) AS update_checks\nFROM public.apps a\nLEFT JOIN public.daily_version dv\n  ON dv.app_id = a.app_id AND dv.date >= :startDate::date AND dv.date < :endDate::date\nWHERE a.app_id = ANY(:appIds::text[]) AND a.owner_org IS NOT NULL\nGROUP BY a.app_id, a.owner_org\n",
   params: ["startDate","endDate","appIds"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT\n  a.app_id,\n  a.owner_org,\n  COALESCE(SUM(dv.install), 0) AS all_updates,\n  COALESCE(SUM(dv.fail), 0) AS failed_updates,\n  COALESCE(SUM(dv.get), 0) AS update_checks\nFROM public.apps a\nLEFT JOIN public.daily_version dv\n  ON dv.app_id = a.app_id AND dv.date >= $1::date AND dv.date < $2::date\nWHERE a.app_id = ANY($3::text[]) AND a.owner_org IS NOT NULL\nGROUP BY a.app_id, a.owner_org",
   order: ["startDate","endDate","appIds"],
   marks: [[266,268],[289,291],[319,321]],
@@ -2512,6 +2521,7 @@ export const readPluginStateInlineOverrides = /*#__PURE__*/ reylo.definePostgres
   sql: "SELECT cd.device_id, cd.channel_id\nFROM public.channel_devices cd\nWHERE cd.app_id = :appId\nLIMIT :limit\n",
   params: ["appId","limit"],
   cardinality: "many",
+  readOnly: true,
   text: "SELECT cd.device_id, cd.channel_id\nFROM public.channel_devices cd\nWHERE cd.app_id = $1\nLIMIT $2",
   order: ["appId","limit"],
   marks: [[84,86],[93,95]],
@@ -2535,13 +2545,13 @@ export declare namespace readPluginStateInlineOverrides {
 }
 
 export const readPluginStateManifestRows = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "WITH manifest AS MATERIALIZED (\n  SELECT\n    row_number() OVER () AS ord,\n    m.*\n  FROM (\n    SELECT\n      delta_file.file_name,\n      CASE WHEN delta_file.file_hash_bin IS NULL THEN delta_file.file_hash::text ELSE pg_catalog.encode(delta_file.file_hash_bin, 'hex') END AS file_hash,\n      CASE WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name END AS s3_path,\n      delta_file.file_size,\n      version_size.expected\n    FROM public.version_files AS version_file\n    CROSS JOIN LATERAL (SELECT pg_catalog.cardinality(version_file.file_ids) AS expected OFFSET 0) AS version_size\n    CROSS JOIN LATERAL pg_catalog.unnest(version_file.file_ids) WITH ORDINALITY AS entry (file_id, ord)\n    INNER JOIN public.delta_files AS delta_file ON delta_file.id = entry.file_id\n    LEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\n    WHERE version_file.app_version_id = :versionId::bigint\n      AND (delta_file.path_session_id IS NULL OR delta_session.id IS NOT NULL)\n    ORDER BY entry.ord\n  ) AS m\n),\nest AS (\n  SELECT COALESCE(SUM(\n    pg_catalog.octet_length(pg_catalog.to_json(manifest.file_name)::text)\n    + pg_catalog.octet_length(pg_catalog.to_json(manifest.s3_path)::text)\n    + 2 * pg_catalog.octet_length(pg_catalog.to_json(manifest.file_hash)::text)\n    + COALESCE(pg_catalog.octet_length(pg_catalog.to_json(manifest.file_size)::text), 4)\n    + 128\n  ), 0) + 4096 AS estimated_bytes\n  FROM manifest\n)\nSELECT\n  est.estimated_bytes,\n  manifest.file_name,\n  manifest.file_hash,\n  manifest.s3_path,\n  manifest.file_size,\n  manifest.expected\nFROM est\nLEFT JOIN manifest\n  ON est.estimated_bytes <= :limitBytes\nORDER BY manifest.ord\n",
+  sql: "WITH vf_meta AS MATERIALIZED (\n  SELECT\n    pg_catalog.cardinality(vf.file_ids) AS expected,\n    (pg_catalog.cardinality(vf.file_ids)::bigint * 160 + 4096) AS min_estimated_bytes\n  FROM public.version_files AS vf\n  WHERE vf.app_version_id = :versionId::bigint\n),\nmanifest AS MATERIALIZED (\n  SELECT\n    entry.ord,\n    delta_file.file_name,\n    CASE WHEN delta_file.file_hash_bin IS NULL THEN delta_file.file_hash::text ELSE pg_catalog.encode(delta_file.file_hash_bin, 'hex') END AS file_hash,\n    CASE WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name END AS s3_path,\n    delta_file.file_size,\n    vf_meta.expected\n  FROM public.version_files AS version_file\n  INNER JOIN vf_meta\n    ON vf_meta.min_estimated_bytes <= :limitBytes\n  CROSS JOIN LATERAL pg_catalog.unnest(version_file.file_ids) WITH ORDINALITY AS entry (file_id, ord)\n  INNER JOIN public.delta_files AS delta_file ON delta_file.id = entry.file_id\n  LEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\n  WHERE version_file.app_version_id = :versionId::bigint\n    AND (delta_file.path_session_id IS NULL OR delta_session.id IS NOT NULL)\n),\nest AS MATERIALIZED (\n  SELECT COALESCE(\n    (SELECT vf_meta.min_estimated_bytes FROM vf_meta WHERE vf_meta.min_estimated_bytes > :limitBytes),\n    (\n      SELECT COALESCE(SUM(\n        pg_catalog.octet_length(manifest.file_name)::bigint\n        + pg_catalog.octet_length(manifest.s3_path)::bigint\n        + 2 * pg_catalog.octet_length(manifest.file_hash)::bigint\n        + 160\n      ), 0)::bigint + 4096\n      FROM manifest\n    )\n  )::bigint AS estimated_bytes\n)\nSELECT\n  est.estimated_bytes,\n  manifest.file_name,\n  manifest.file_hash,\n  manifest.s3_path,\n  manifest.file_size,\n  manifest.expected\nFROM est\nLEFT JOIN manifest\n  ON est.estimated_bytes <= :limitBytes\nORDER BY manifest.ord\n",
   params: ["versionId","limitBytes"],
   cardinality: "many",
   readOnly: true,
-  text: "WITH manifest AS MATERIALIZED (\n  SELECT\n    row_number() OVER () AS ord,\n    m.*\n  FROM (\n    SELECT\n      delta_file.file_name,\n      CASE WHEN delta_file.file_hash_bin IS NULL THEN delta_file.file_hash::text ELSE pg_catalog.encode(delta_file.file_hash_bin, 'hex') END AS file_hash,\n      CASE WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name END AS s3_path,\n      delta_file.file_size,\n      version_size.expected\n    FROM public.version_files AS version_file\n    CROSS JOIN LATERAL (SELECT pg_catalog.cardinality(version_file.file_ids) AS expected OFFSET 0) AS version_size\n    CROSS JOIN LATERAL pg_catalog.unnest(version_file.file_ids) WITH ORDINALITY AS entry (file_id, ord)\n    INNER JOIN public.delta_files AS delta_file ON delta_file.id = entry.file_id\n    LEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\n    WHERE version_file.app_version_id = $1::bigint\n      AND (delta_file.path_session_id IS NULL OR delta_session.id IS NOT NULL)\n    ORDER BY entry.ord\n  ) AS m\n),\nest AS (\n  SELECT COALESCE(SUM(\n    pg_catalog.octet_length(pg_catalog.to_json(manifest.file_name)::text)\n    + pg_catalog.octet_length(pg_catalog.to_json(manifest.s3_path)::text)\n    + 2 * pg_catalog.octet_length(pg_catalog.to_json(manifest.file_hash)::text)\n    + COALESCE(pg_catalog.octet_length(pg_catalog.to_json(manifest.file_size)::text), 4)\n    + 128\n  ), 0) + 4096 AS estimated_bytes\n  FROM manifest\n)\nSELECT\n  est.estimated_bytes,\n  manifest.file_name,\n  manifest.file_hash,\n  manifest.s3_path,\n  manifest.file_size,\n  manifest.expected\nFROM est\nLEFT JOIN manifest\n  ON est.estimated_bytes <= $2\nORDER BY manifest.ord",
+  text: "WITH vf_meta AS MATERIALIZED (\n  SELECT\n    pg_catalog.cardinality(vf.file_ids) AS expected,\n    (pg_catalog.cardinality(vf.file_ids)::bigint * 160 + 4096) AS min_estimated_bytes\n  FROM public.version_files AS vf\n  WHERE vf.app_version_id = $1::bigint\n),\nmanifest AS MATERIALIZED (\n  SELECT\n    entry.ord,\n    delta_file.file_name,\n    CASE WHEN delta_file.file_hash_bin IS NULL THEN delta_file.file_hash::text ELSE pg_catalog.encode(delta_file.file_hash_bin, 'hex') END AS file_hash,\n    CASE WHEN delta_file.path_sha IS NULL THEN delta_file.s3_path::text ELSE 'orgs/' || delta_file.path_org::text || '/apps/' || delta_file.app_id || '/delta/' || COALESCE(pg_catalog.encode(COALESCE(delta_file.path_session, delta_session.session), 'hex') || '/', '') || pg_catalog.encode(delta_file.path_sha, 'hex') || '_' || delta_file.file_name END AS s3_path,\n    delta_file.file_size,\n    vf_meta.expected\n  FROM public.version_files AS version_file\n  INNER JOIN vf_meta\n    ON vf_meta.min_estimated_bytes <= $2\n  CROSS JOIN LATERAL pg_catalog.unnest(version_file.file_ids) WITH ORDINALITY AS entry (file_id, ord)\n  INNER JOIN public.delta_files AS delta_file ON delta_file.id = entry.file_id\n  LEFT JOIN public.delta_sessions AS delta_session ON delta_session.id = delta_file.path_session_id\n  WHERE version_file.app_version_id = $1::bigint\n    AND (delta_file.path_session_id IS NULL OR delta_session.id IS NOT NULL)\n),\nest AS MATERIALIZED (\n  SELECT COALESCE(\n    (SELECT vf_meta.min_estimated_bytes FROM vf_meta WHERE vf_meta.min_estimated_bytes > $2),\n    (\n      SELECT COALESCE(SUM(\n        pg_catalog.octet_length(manifest.file_name)::bigint\n        + pg_catalog.octet_length(manifest.s3_path)::bigint\n        + 2 * pg_catalog.octet_length(manifest.file_hash)::bigint\n        + 160\n      ), 0)::bigint + 4096\n      FROM manifest\n    )\n  )::bigint AS estimated_bytes\n)\nSELECT\n  est.estimated_bytes,\n  manifest.file_name,\n  manifest.file_hash,\n  manifest.s3_path,\n  manifest.file_size,\n  manifest.expected\nFROM est\nLEFT JOIN manifest\n  ON est.estimated_bytes <= $2\nORDER BY manifest.ord",
   order: ["versionId","limitBytes"],
-  marks: [[1194,1196],[1922,1924]],
+  marks: [[241,243],[998,1000],[1320,1322],[1541,1543],[2057,2059]],
   inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"limitBytes":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
   columns: [["estimated_bytes","int8"],["file_name","text"],["file_hash","text"],["s3_path","text"],["file_size","int8"],["expected","int"]],
   readers: { int: reylo.readNumber, int8: reylo.readInt8 },
@@ -2555,7 +2565,7 @@ export const readPluginStateManifestRows = /*#__PURE__*/ reylo.definePostgresQue
 };
 export declare namespace readPluginStateManifestRows {
   type Params = { versionId: number | bigint | string; limitBytes: number | bigint | string };
-  type Row = { estimated_bytes: bigint; file_name: string | null; file_hash: string | null; s3_path: string | null; file_size: bigint | null; expected: number | null };
+  type Row = { estimated_bytes: bigint | null; file_name: string | null; file_hash: string | null; s3_path: string | null; file_size: bigint | null; expected: number | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "estimated_bytes"; decode(value: string): bigint }, { readonly name: "file_name"; decode(value: string): string }, { readonly name: "file_hash"; decode(value: string): string }, { readonly name: "s3_path"; decode(value: string): string }, { readonly name: "file_size"; decode(value: string): bigint }, { readonly name: "expected"; decode(value: string): number }] } }
 }

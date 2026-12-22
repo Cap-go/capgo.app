@@ -124,4 +124,47 @@ describe('console catalog caching and caller isolation', () => {
     expect(mocks.transactionQuery).toHaveBeenLastCalledWith('ROLLBACK')
     expect(mocks.release).toHaveBeenCalledOnce()
   })
+
+  it('reuses a valid cross-isolate Cache API catalog without querying Postgres metadata', async () => {
+    const store = new Map<string, Response>()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => {
+          store.set(req.url, res.clone())
+        },
+      }),
+    })
+    const ctx = {
+      get: () => undefined,
+      req: {
+        url: 'https://api.capgo.app/private/console/query',
+        header: () => undefined,
+      },
+    } as unknown as Context
+    try {
+      // Cold miss reads Postgres metadata once and populates Cache API.
+      const first = await runConsoleQuery(ctx, request, session)
+      expect(first.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+      expect(store.size).toBe(1)
+
+      // Simulated fresh isolate hits Cache API with zero DB catalog reads.
+      clearConsoleQueryCatalogCache()
+      const second = await runConsoleQuery(ctx, request, session)
+      expect(second.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+
+      // Invalid cached payload falls back to the database catalog read.
+      const [key] = [...store.keys()]
+      store.set(key, new Response(JSON.stringify({ columns: [], foreign_keys: [], functions: [] })))
+      clearConsoleQueryCatalogCache()
+      const third = await runConsoleQuery(ctx, request, session)
+      expect(third.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
