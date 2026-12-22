@@ -11,7 +11,6 @@ import { cloudlogErr, serializeError } from '../../utils/logging.ts'
 import { closeClient, getPgClient, logPgError } from '../../utils/pg.ts'
 import { checkPermission } from '../../utils/rbac.ts'
 import { createSignedImageUrl, getStorageAllowedOrigins, resolveWritableImageValue } from '../../utils/storage.ts'
-import { isValidAppIdByteLength } from '../../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { backgroundTask, canRunInBackground, isValidAppId } from '../../utils/utils.ts'
 import { getUserEmailById } from '../../utils/shared_queries/lookups.ts'
 import { createAppWithCreatorBinding } from '../app_queries.generated.ts'
@@ -53,9 +52,6 @@ export async function post(c: Context<MiddlewareKeyVariables>, body: CreateApp):
   }
   if (!isValidAppId(appId)) {
     throw simpleError('invalid_app_id', 'App ID must be a reverse domain string', { app_id: appId })
-  }
-  if (!isValidAppIdByteLength(appId)) {
-    throw simpleError('invalid_app_id', 'App ID must be at most 93 bytes for analytics storage', { app_id: appId })
   }
   if (!appName) {
     throw simpleError('missing_name', 'Missing name', { body })

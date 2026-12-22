@@ -19,7 +19,7 @@ import {
   needsAnalyticsEngineSearchPostFilter,
   normalizeAnalyticsEngineCursorTime,
 } from '../plugin_runtime/utils/analyticsEngineSqlString.ts'
-import { writeAnalyticsDataPoint, writeAnalyticsDataPointRetryOnce } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
+import { buildAnalyticsEngineAppIdLookup, restoreAnalyticsEngineAppId, toAnalyticsEngineIndex, writeAnalyticsDataPoint, writeAnalyticsDataPointRetryOnce } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { allowAppLogDownloadStart, allowAppLogGet, allowManifestFileFailLog, ANALYTICS_CACHE_TIMEOUT_MS, dedupeDeviceInfoWrite, dedupeDeviceUsageWrite } from '../plugin_runtime/utils/analyticsWriteDedup.ts'
 import { isAppLogDebugDevice } from '../plugin_runtime/utils/appLogDebugLease.ts'
 import {
@@ -775,7 +775,7 @@ export function buildDeviceUsageCFQuery(app_id: string, period_start: string, pe
       blob2 AS org_id
     FROM device_usage
     WHERE
-      app_id = '${escapeSqlString(app_id)}'
+      app_id = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
       AND timestamp >= toDateTime('${formatDateCF(period_start)}')
       AND timestamp < toDateTime('${formatDateCF(period_end)}')
     GROUP BY device_id, app_id, org_id
@@ -795,8 +795,9 @@ export async function readDeviceUsageCF(c: Context, app_id: string, period_start
   cloudlog({ requestId: c.get('requestId'), message: 'readDeviceUsageCF query', query })
   try {
     const res = await runQueryToCFA<Omit<DeviceUsageCF, 'mau'> & { mau: number | string }>(c, query)
+    // Rows carry the Analytics Engine index of app_id; report the real app id.
     const groupedByDay = res.reduce((acc, curr) => {
-      const { date, app_id, org_id } = curr
+      const { date, org_id } = curr
       if (!acc[date]) {
         acc[date] = {
           date,
@@ -855,7 +856,7 @@ FROM bandwidth_usage
 WHERE
   ${BANDWIDTH_EVENT_TIME_SQL} >= toDateTime('${formatDateCF(period_start)}')
   AND ${BANDWIDTH_EVENT_TIME_SQL} < toDateTime('${formatDateCF(period_end)}')
-  AND app_id = '${escapeSqlString(app_id)}'
+  AND app_id = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
 GROUP BY date, app_id
 ORDER BY date, app_id`
 }
@@ -867,7 +868,7 @@ export async function readBandwidthUsageCF(c: Context, app_id: string, period_st
 
   cloudlog({ requestId: c.get('requestId'), message: 'readBandwidthUsageCF query', query })
   try {
-    return await runQueryToCFA<BandwidthUsageCF>(c, query)
+    return restoreAnalyticsEngineAppId(await runQueryToCFA<BandwidthUsageCF>(c, query), app_id)
   }
   catch (e) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Error reading bandwidth usage', error: serializeError(e), query })
@@ -993,7 +994,7 @@ export async function readLegacyDownloadFailsCF(c: Context, query: LegacyDownloa
   ${APP_LOG_EVENT_COUNT_SQL} AS count
 FROM app_log
 WHERE
-  index1 = '${escapeSqlString(query.appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(query.appId))}'
   AND blob2 = 'download_fail'
   AND blob7 != ''
   AND blob10 = ''
@@ -1044,7 +1045,7 @@ export function buildLegacyCheckFailuresQueryCF(query: LegacyCheckFailuresQuery)
   ${APP_LOG_EVENT_COUNT_SQL} AS count
 FROM app_log
 WHERE
-  index1 = '${escapeSqlString(query.appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(query.appId))}'
   AND blob2 = 'download_fail'
   AND ${legacyDownloadFailPluginSqlCF('blob7')}
   AND timestamp >= toDateTime('${formatDateCF(query.start)}')
@@ -1087,7 +1088,7 @@ export async function readStatsVersionCF(c: Context, app_id: string, period_star
   sum(if(blob3 = 'uninstall', _sample_interval, 0)) AS uninstall
 FROM version_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
   ${channelFilter}
@@ -1123,7 +1124,7 @@ export async function readNativeVersionUsageCF(c: Context, app_id: string, perio
   COUNT(DISTINCT blob1) AS devices
 FROM device_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
 GROUP BY date, platform, version_build
@@ -1153,7 +1154,7 @@ export async function readNativeActiveDevicesSummaryCF(
   COUNT(DISTINCT blob1) AS devices
 FROM device_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')
 GROUP BY platform
@@ -1163,7 +1164,7 @@ ORDER BY platform`
   COUNT(DISTINCT blob1) AS devices
 FROM device_usage
 WHERE
-  index1 = '${escapeSqlString(app_id)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')`
 
@@ -1201,7 +1202,7 @@ export async function readNativeDailyPlatformActiveCF(
   if (!c.env.DEVICE_USAGE)
     return []
 
-  const whereClause = `index1 = '${escapeSqlString(app_id)}'
+  const whereClause = `index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   AND timestamp >= toDateTime('${formatDateCF(period_start)}')
   AND timestamp < toDateTime('${formatDateCF(period_end)}')`
 
@@ -1305,7 +1306,7 @@ FROM (
     argMax(double1, timestamp) AS platform,
     blob1 AS device_id
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   GROUP BY blob1
 )
 WHERE version_name != '' ${channelFilter}
@@ -1339,7 +1340,7 @@ FROM (
     blob1,
     argMax(blob9, timestamp) AS install_source
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}' AND blob9 != ''
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}' AND blob9 != ''
   GROUP BY blob1
 )
 WHERE ${buildAnalyticsEngineSqlIn('install_source', installSources)}`
@@ -1367,7 +1368,7 @@ FROM (
     blob1 AS device_id,
     argMax(blob9, timestamp) AS install_source
   FROM device_info
-  WHERE index1 = '${escapeSqlString(app_id)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'
   GROUP BY blob1
 )
 WHERE install_source != ''
@@ -1471,7 +1472,7 @@ export async function countDevicesCF(
   const updatedAt = options?.updatedAt
   const versionMatcher = deviceVersionMatcher(options?.versionNameCompare, options?.osVersionCompare)
   const versionNameCondition = options?.versionNameCompare ? '' : buildVersionNameSqlCondition(versionName)
-  const conditions = [`index1 = '${escapeSqlString(app_id)}'`]
+  const conditions = [`index1 = '${escapeSqlString(toAnalyticsEngineIndex(app_id))}'`]
 
   if (deviceIds.length)
     conditions.push(buildAnalyticsEngineSqlIn('blob1', deviceIds))
@@ -1739,7 +1740,7 @@ export function buildReadDevicesCFQuery(params: ReadDevicesParams, customIdMode:
 
 function buildDevicePageQuery(params: ReadDevicesParams, customIdMode: boolean, versionConditions: string[], groupVersions = false) {
   const limit = normalizeAnalyticsLimit(params.limit)
-  const conditions: string[] = [`index1 = '${escapeSqlString(params.app_id)}'`]
+  const conditions: string[] = [`index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'`]
 
   if (params.deviceIds?.length)
     conditions.push(buildAnalyticsEngineSqlIn('blob1', params.deviceIds))
@@ -1977,7 +1978,7 @@ FROM (
     argMax(double1, timestamp) AS platform,
     argMax(blob7, timestamp) AS channel_name
   FROM device_info
-  WHERE index1 = '${escapeSqlString(appId)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
     AND blob1 IN (${devicesList})
   GROUP BY blob1
 )`
@@ -2071,7 +2072,7 @@ export async function readStatsCF(c: Context, params: ReadStatsParams) {
   timestamp as created_at
 FROM app_log
 WHERE
-  app_id = '${escapeSqlString(params.app_id)}' ${deviceFilter} ${actionsFilter} ${versionFilter} ${searchFilter} ${startFilter} ${endFilter}
+  app_id = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}' ${deviceFilter} ${actionsFilter} ${versionFilter} ${searchFilter} ${startFilter} ${endFilter}
 GROUP BY app_id, created_at, action, device_id, version_name, metadata
 ${effectiveOrderFilter}
 LIMIT ${queryLimit}${offsetClause}`
@@ -2095,7 +2096,7 @@ LIMIT ${queryLimit}${offsetClause}`
           },
         })
       : await runQueryToCFA<StatRowCF>(c, lastQuery)
-    return rows.map(row => ({
+    return restoreAnalyticsEngineAppId(rows, params.app_id).map(row => ({
       ...row,
       metadata: parseStatsMetadata(row.metadata),
     }))
@@ -2151,8 +2152,8 @@ export function buildUpdateDeliveryTimingEventsCFQuery(params: ReadUpdateDeliver
   const appFilter = params.app_ids?.length
     ? (
         params.app_ids.length === 1
-          ? `AND index1 = '${escapeSqlString(params.app_ids[0])}'`
-          : `AND index1 IN (${params.app_ids.map(id => `'${escapeSqlString(id)}'`).join(', ')})`
+          ? `AND index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_ids[0]))}'`
+          : `AND index1 IN (${params.app_ids.map(id => `'${escapeSqlString(toAnalyticsEngineIndex(id))}'`).join(', ')})`
       )
     : ''
   const versionFilter = params.version_names?.length
@@ -2168,13 +2169,13 @@ export function buildUpdateDeliveryTimingEventsCFQuery(params: ReadUpdateDeliver
   OR (
     timestamp = toDateTime('${formatDateCF(params.after_cursor.created_at)}')
     AND (
-      index1 > '${escapeSqlString(params.after_cursor.app_id)}'
+      index1 > '${escapeSqlString(toAnalyticsEngineIndex(params.after_cursor.app_id))}'
       OR (
-        index1 = '${escapeSqlString(params.after_cursor.app_id)}'
+        index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.after_cursor.app_id))}'
         AND blob1 > '${escapeSqlString(params.after_cursor.device_id)}'
       )
       OR (
-        index1 = '${escapeSqlString(params.after_cursor.app_id)}'
+        index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.after_cursor.app_id))}'
         AND blob1 = '${escapeSqlString(params.after_cursor.device_id)}'
         AND blob2 > '${escapeSqlString(params.after_cursor.action)}'
       )
@@ -2231,11 +2232,15 @@ export async function readUpdateDeliveryTimingEventsCF(
       sample_weight: number | string | null
       created_at: string
     }>(c, query)
+    // index1 holds the Analytics Engine index (mapped when an app id exceeds 96
+    // bytes). Scoped reads restore the real id; platform-wide scans keep the
+    // index, which callers only use as a grouping and cursor key.
+    const realAppIds = buildAnalyticsEngineAppIdLookup(params.app_ids ?? [])
     return rows.map((row) => {
       const rawDuration = Number(row.duration_ms)
       const rawWeight = Number(row.sample_weight)
       return {
-        app_id: row.app_id,
+        app_id: realAppIds.get(row.app_id) ?? row.app_id,
         device_id: row.device_id,
         action: row.action,
         version_name: row.version_name || 'unknown',
@@ -2264,7 +2269,7 @@ function nativeObservePluginDevicesSubquery(appId: string): string {
     argMax(double2, timestamp) AS is_prod,
     argMax(double3, timestamp) AS is_emulator
   FROM device_info
-  WHERE index1 = '${escapeSqlString(appId)}'
+  WHERE index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
   GROUP BY blob1`
 }
 
@@ -2348,7 +2353,7 @@ export async function readStatsInsightsCF(c: Context, params: ReadStatsInsightsP
   const versionFilter = buildStatsInsightsVersionFilter(params.version_name)
   const periodStart = formatDateCF(params.start_date)
   const periodEnd = formatDateCF(params.end_date)
-  const baseWhere = `index1 = '${escapeSqlString(params.app_id)}'
+  const baseWhere = `index1 = '${escapeSqlString(toAnalyticsEngineIndex(params.app_id))}'
     AND timestamp >= toDateTime('${periodStart}')
     AND timestamp < toDateTime('${periodEnd}')
     ${actionFilter}

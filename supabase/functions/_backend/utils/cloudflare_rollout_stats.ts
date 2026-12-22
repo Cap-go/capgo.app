@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { VersionUsageChannel } from './types.ts'
 import { buildAppLogFailureChannelFilterCF, buildVersionUsageChannelFilterCF, DAY_BUCKET_CF, escapeSqlString, formatDateCF, runQueryToCFA } from './cloudflare.ts'
+import { toAnalyticsEngineIndex } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { isLegacyDownloadFailPlugin } from './legacyDownloadFail.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 
@@ -47,7 +48,7 @@ function singleAppId(windows: RolloutChannelWindow[]) {
   const appIds = new Set(windows.map(window => window.appId))
   if (appIds.size !== 1)
     throw new Error('Rollout totals are read for the channels of exactly one app per query')
-  return `'${escapeSqlString(windows[0]!.appId)}'`
+  return `'${escapeSqlString(toAnalyticsEngineIndex(windows[0]!.appId))}'`
 }
 
 /**
