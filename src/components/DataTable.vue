@@ -17,6 +17,7 @@ import FilterModal from '~/components/FilterModal.vue'
 import FormField from '~/components/forms/FormField.vue'
 import RefreshButton from '~/components/RefreshButton.vue'
 import { RenderCell } from '~/components/RenderCell'
+import TableSearchContainer from '~/components/TableSearchContainer'
 import { createClearedFilters } from '~/composables/useFilterModal'
 import IconSortDown from '~/icons/chevron-down.svg?component'
 import IconPrev from '~/icons/chevron-left.svg?component'
@@ -796,7 +797,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
         <div v-if="$slots['toolbar-extras']" class="flex h-10 shrink-0 items-center self-end sm:self-auto">
           <slot name="toolbar-extras" />
         </div>
-        <div class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs">
+        <TableSearchContainer class="min-w-0 w-full overflow-hidden sm:w-auto sm:max-w-[13rem] md:max-w-[14rem] lg:max-w-[16rem] xl:max-w-xs">
           <label :for="searchInputId" class="sr-only">{{ searchAriaLabel }}</label>
           <FormField
             :id="searchInputId"
@@ -804,7 +805,7 @@ const paginationClass = computed(() => props.mobileFixedPagination
             :aria-label="searchAriaLabel"
             :disabled="isLoading" enterkeyhint="send" outer-class="mb-0! w-full sm:w-52 md:w-56 lg:w-64 xl:w-80"
           />
-        </div>
+        </TableSearchContainer>
       </div>
     </div>
     <slot name="table-notice" />
@@ -879,43 +880,40 @@ const paginationClass = computed(() => props.mobileFixedPagination
                 >
                   <div class="flex items-center gap-1">
                     <template v-if="col.actions">
-                      <div
-                        v-for="(action, actionIndex) in col.actions"
-                        v-show="!action.visible || action.visible(elem)" :key="actionIndex"
-                      >
-                        <div
-                          class="relative inline-flex group"
-                        >
-                          <a
-                            v-if="actionLinkHref(action, elem)"
-                            :href="actionLinkHref(action, elem)"
-                            :aria-label="getActionTitle(action, elem)"
-                            :data-test="action.testId ? (typeof action.testId === 'function' ? action.testId(elem) : action.testId) : undefined"
-                            class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
-                            @click.stop="handleNavigationClick($event, () => triggerAction(action, elem))"
-                          >
-                            <component :is="action.icon" />
-                          </a>
-                          <button
-                            v-else
-                            type="button"
-                            :disabled="isActionDisabled(action, elem)"
-                            :aria-label="getActionTitle(action, elem)"
-                            :data-test="action.testId ? (typeof action.testId === 'function' ? action.testId(elem) : action.testId) : undefined"
-                            class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
-                            @click.stop="triggerAction(action, elem)"
-                          >
-                            <component :is="action.icon" />
-                          </button>
-                          <span
-                            v-if="getActionTitle(action, elem)"
-                            aria-hidden="true"
-                            class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-xs font-medium text-white shadow-lg transition-opacity duration-150 group-hover:block group-focus-within:block dark:bg-slate-100 dark:text-slate-900"
-                          >
-                            {{ getActionTitle(action, elem) }}
-                          </span>
+                      <template v-for="(action, actionIndex) in col.actions" :key="actionIndex">
+                        <div v-if="!action.visible || action.visible(elem)">
+                          <div class="relative inline-flex group">
+                            <a
+                              v-if="actionLinkHref(action, elem)"
+                              :href="actionLinkHref(action, elem)"
+                              :aria-label="getActionTitle(action, elem)"
+                              :data-test="action.testId ? (typeof action.testId === 'function' ? action.testId(elem) : action.testId) : undefined"
+                              class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500"
+                              @click.stop="handleNavigationClick($event, () => triggerAction(action, elem))"
+                            >
+                              <component :is="action.icon" />
+                            </a>
+                            <button
+                              v-else
+                              type="button"
+                              :disabled="isActionDisabled(action, elem)"
+                              :aria-label="getActionTitle(action, elem)"
+                              :data-test="action.testId ? (typeof action.testId === 'function' ? action.testId(elem) : action.testId) : undefined"
+                              class="inline-flex items-center justify-center size-8 text-slate-500 rounded-md cursor-pointer transition-colors duration-150 ease-out hover:text-slate-900 hover:bg-slate-100 active:bg-slate-200 dark:text-slate-400 dark:hover:bg-white/10 dark:active:bg-white/15 dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-azure-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                              @click.stop="triggerAction(action, elem)"
+                            >
+                              <component :is="action.icon" />
+                            </button>
+                            <span
+                              v-if="getActionTitle(action, elem)"
+                              aria-hidden="true"
+                              class="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-xs font-medium text-white shadow-lg transition-opacity duration-150 group-hover:block group-focus-within:block dark:bg-slate-100 dark:text-slate-900"
+                            >
+                              {{ getActionTitle(action, elem) }}
+                            </span>
+                          </div>
                         </div>
-                      </div>
+                      </template>
                     </template>
                     <template v-else-if="col.icon">
                       <a

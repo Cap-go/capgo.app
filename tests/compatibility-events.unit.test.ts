@@ -1,6 +1,6 @@
 import type { CompatibilityEventRow } from '../src/services/compatibilityEvents'
-import { describe, expect, it } from 'vitest'
-import { dependencyDiffPath, expectedEventIds, isEventGatedByChannelStrategy, isResolved, loadOrgProblemOccurrences, loadProblemOccurrences, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
+import { describe, expect, it, vi } from 'vitest'
+import { dependencyDiffPath, expectedEventIds, groupCompatibilityEvents, isEventGatedByChannelStrategy, isResolved, isSameOccurrence, loadOrgProblemOccurrences, loadProblemOccurrences, occurrenceId, platformLabel, reasonLabel } from '../src/services/compatibilityEvents'
 
 function makeRow(overrides: Partial<CompatibilityEventRow> = {}): CompatibilityEventRow {
   return {
@@ -176,13 +176,39 @@ describe('loadProblemOccurrences', () => {
   }
   const majorBump = makeRow({ id: 1, channel_id: 10, current_version_id: 200, current_version_name: '9.0.0', previous_version_name: '8.0.54' })
 
+  it.concurrent('shares only pending lookups for the same client, app and session', async () => {
+    const client = fakeClient({
+      compatibility_events: { data: [majorBump], error: null },
+      channels: { data: [{ id: 10, disable_auto_update: 'major' }], error: null },
+      app_versions: { data: [{ id: 200, min_update_version: null }], error: null },
+    })
+    const reads = vi.spyOn(client, 'from')
+    await Promise.all([loadProblemOccurrences(client, 'first', 1), loadProblemOccurrences(client, 'first', 1)])
+    expect(reads).toHaveBeenCalledTimes(3)
+    reads.mockClear()
+    await Promise.all([loadProblemOccurrences(client, 'first', 1), loadProblemOccurrences(client, 'second', 1), loadProblemOccurrences(client, 'first', 2)])
+    expect(reads).toHaveBeenCalledTimes(9)
+  })
+
+  it.concurrent('retries failed reads and isolates independent clients', async () => {
+    const results = { compatibility_events: { data: [], error: new Error('offline') as Error | null } }
+    const client = fakeClient(results)
+    const other = fakeClient({ compatibility_events: { data: [], error: null } })
+    await Promise.all([
+      expect(loadProblemOccurrences(client, 'first', 1)).rejects.toThrow('offline'),
+      expect(loadProblemOccurrences(other, 'first', 1)).resolves.toEqual([]),
+    ])
+    results.compatibility_events.error = null
+    expect(await loadProblemOccurrences(client, 'first', 1)).toEqual([])
+  })
+
   it.concurrent('leaves out an event the current strategy holds back', async () => {
     const client = fakeClient({
       compatibility_events: { data: [majorBump], error: null },
       channels: { data: [{ id: 10, disable_auto_update: 'major' }], error: null },
       app_versions: { data: [{ id: 200, min_update_version: null }], error: null },
     })
-    expect(await loadProblemOccurrences(client, 'com.demo.app')).toHaveLength(0)
+    expect(await loadProblemOccurrences(client, 'com.demo.app', 1)).toHaveLength(0)
   })
 
   it.concurrent('keeps every open event a problem when the channel lookup fails', async () => {
@@ -191,7 +217,29 @@ describe('loadProblemOccurrences', () => {
       channels: { data: null, error: new Error('replica timeout') },
       app_versions: { data: [], error: null },
     })
-    expect(await loadProblemOccurrences(client, 'com.demo.app')).toHaveLength(1)
+    expect(await loadProblemOccurrences(client, 'com.demo.app', 1)).toHaveLength(1)
+  })
+})
+
+describe('occurrenceId', () => {
+  it('does not change when platform rows join or resolve', () => {
+    const ios = makeRow({ id: 40, platform: 'ios', change_occurred_at: '2026-06-09T12:00:00.000Z' })
+    const android = makeRow({ id: 41, platform: 'android', change_occurred_at: '2026-06-09T12:00:00.000Z' })
+    const [before] = groupCompatibilityEvents([ios])
+    const [joined] = groupCompatibilityEvents([ios, android])
+    const [afterResolve] = groupCompatibilityEvents([android])
+    expect(occurrenceId(joined)).toBe(occurrenceId(before))
+    expect(occurrenceId(afterResolve)).toBe(occurrenceId(before))
+  })
+
+  it('matches backfilled rows a few seconds apart, not a later re-occurrence', () => {
+    const [cleared] = groupCompatibilityEvents([makeRow({ id: 40, change_occurred_at: '2026-06-09T12:00:00.000Z' })])
+    const [shifted] = groupCompatibilityEvents([makeRow({ id: 41, platform: 'android', change_occurred_at: '2026-06-09T12:00:02.000Z' })])
+    const [later] = groupCompatibilityEvents([makeRow({ id: 90, change_occurred_at: '2026-06-10T12:00:00.000Z' })])
+    const [otherChannel] = groupCompatibilityEvents([makeRow({ id: 91, channel_id: 11, change_occurred_at: '2026-06-09T12:00:00.000Z' })])
+    expect(isSameOccurrence(occurrenceId(cleared), occurrenceId(shifted))).toBe(true)
+    expect(isSameOccurrence(occurrenceId(cleared), occurrenceId(later))).toBe(false)
+    expect(isSameOccurrence(occurrenceId(cleared), occurrenceId(otherChannel))).toBe(false)
   })
 })
 
@@ -271,7 +319,7 @@ describe('loadOrgProblemOccurrences', () => {
 
     const alerts = await loadOrgProblemOccurrences(client, ['com.demo.expected', 'com.demo.problem'])
     expect(alerts).toEqual([
-      { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z' },
+      { appId: 'com.demo.problem', count: 1, latestAt: '2026-06-09T12:00:00.000Z', occurrenceIds: [occurrenceId({ events: [genuineProblem] })] },
     ])
   })
 })

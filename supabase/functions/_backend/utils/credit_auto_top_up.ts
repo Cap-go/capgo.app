@@ -6,6 +6,7 @@ import Stripe from 'stripe'
 import {
   getCreditAutoTopUpMonthTotal,
   getOrgUsageCreditBalance,
+  releaseCreditAutoTopUpClaim,
   topUpUsageCreditsAuto,
   tryClaimCreditAutoTopUp,
   updateOrgAutoTopUpSettings,
@@ -40,7 +41,8 @@ export interface AutoTopUpSettings {
   monthlyTotal: number | null
 }
 
-// Mirrors try_claim_credit_auto_top_up eligibility (enabled, min $10, balance, 1h cooldown, monthly limit).
+// Mirrors try_claim_credit_auto_top_up eligibility (enabled, min $10, balance, 1h cooldown,
+// unsettled charges, monthly limit).
 // SQL remains the source of truth for charging; this helper exists for unit tests.
 export function shouldAttemptAutoTopUp(input: {
   enabled: boolean
@@ -49,6 +51,10 @@ export function shouldAttemptAutoTopUp(input: {
   lastAttemptAt: string | null
   monthlyLimit?: number
   monthlyTotal?: number
+  /** Claimed this month and neither granted nor released: the card may have been charged. */
+  unsettledTotal?: number
+  /** An unsettled claim from the last 24 hours exists. */
+  hasRecentUnsettled?: boolean
   now?: number
   cooldownMs?: number
 }): boolean {
@@ -64,8 +70,10 @@ export function shouldAttemptAutoTopUp(input: {
     if (Number.isFinite(lastAttempt) && (input.now ?? Date.now()) - lastAttempt < cooldownMs)
       return false
   }
+  if (input.hasRecentUnsettled)
+    return false
   const monthlyLimit = input.monthlyLimit ?? 0
-  if (monthlyLimit > 0 && (input.monthlyTotal ?? 0) + input.threshold > monthlyLimit)
+  if (monthlyLimit > 0 && (input.monthlyTotal ?? 0) + (input.unsettledTotal ?? 0) + input.threshold > monthlyLimit)
     return false
   return true
 }
@@ -195,11 +203,14 @@ export async function grantCreditsFromAutoTopUpPayment(
   orgId: string,
   quantity: number,
   paymentIntentId: string,
+  claimId?: string | null,
 ): Promise<void> {
+  // claimId settles the claim that charged it, so the claim stops counting as unsettled.
   const sourceRef = {
     paymentIntentId,
     kind: AUTO_TOP_UP_KIND,
     quantity,
+    ...(claimId ? { claimId } : {}),
   }
   let error: unknown = null
   try {
@@ -241,7 +252,12 @@ interface AutoTopUpInvoiceInput {
   priceId: string
   paymentMethodId: string
   automaticTax: boolean
+  claimId?: string | null
 }
+
+// paymentId: what the grant is keyed by. Without one, notCharged says whether the card
+// was certainly not charged; when unsure, the claim stays unsettled until a webhook grants it.
+export type AutoTopUpCharge = { paymentId: string } | { paymentId: null, notCharged: boolean }
 
 function getInvoicePaymentIntentId(invoice: Stripe.Invoice): string | null {
   const payment = invoice.payments?.data.find(entry => entry.payment.type === 'payment_intent')?.payment.payment_intent
@@ -249,27 +265,35 @@ function getInvoicePaymentIntentId(invoice: Stripe.Invoice): string | null {
 }
 
 // A failed top-up must not leave an open invoice the customer could be asked to pay.
-async function discardAutoTopUpInvoice(c: Context, stripe: Stripe, invoiceId: string) {
+// Returns true only when the invoice can no longer be paid: deleted as a draft or void.
+async function discardAutoTopUpInvoice(c: Context, stripe: Stripe, invoiceId: string): Promise<boolean> {
   try {
     const invoice = await stripe.invoices.retrieve(invoiceId)
-    if (invoice.status === 'draft')
+    if (invoice.status === 'draft') {
       await stripe.invoices.del(invoiceId)
-    else if (invoice.status === 'open')
+      return true
+    }
+    if (invoice.status === 'open') {
       await stripe.invoices.voidInvoice(invoiceId)
+      return true
+    }
+    return invoice.status === 'void'
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_invoice_cleanup_failed', invoiceId, error })
+    return false
   }
 }
 
 // Bill the top-up through an invoice so it shows in Billing > Invoices like any other purchase.
 // Returns the PaymentIntent that paid it, or null when the charge did not succeed.
-export async function payAutoTopUpInvoice(c: Context, stripe: Stripe, input: AutoTopUpInvoiceInput): Promise<string | null> {
+export async function payAutoTopUpInvoice(c: Context, stripe: Stripe, input: AutoTopUpInvoiceInput): Promise<AutoTopUpCharge> {
   const metadata = {
     kind: AUTO_TOP_UP_KIND,
     orgId: input.orgId,
     productId: input.productId,
     intendedQuantity: String(input.quantity),
+    ...(input.claimId ? { claimId: input.claimId } : {}),
   }
   const idempotencyKey = `credit_auto_top_up:${input.orgId}:${input.quantity}:${Math.floor(Date.now() / (60 * 60 * 1000))}`
   let invoiceId: string | null = null
@@ -305,12 +329,10 @@ export async function payAutoTopUpInvoice(c: Context, stripe: Stripe, input: Aut
     const paid = finalized.status === 'paid'
       ? finalized
       : await stripe.invoices.pay(draft.id, { payment_method: input.paymentMethodId, off_session: true, expand: ['payments'] })
-    if (paid.status !== 'paid') {
-      await discardAutoTopUpInvoice(c, stripe, draft.id)
-      return null
-    }
+    if (paid.status !== 'paid')
+      return { paymentId: null, notCharged: await discardAutoTopUpInvoice(c, stripe, draft.id) }
     // A zero-due invoice (covered by customer balance) has no PaymentIntent: the invoice id is the grant reference.
-    return getInvoicePaymentIntentId(paid) ?? paymentIntentId ?? paid.id
+    return { paymentId: getInvoicePaymentIntentId(paid) ?? paymentIntentId ?? paid.id }
   }
   catch (error) {
     cloudlogErr({
@@ -321,9 +343,8 @@ export async function payAutoTopUpInvoice(c: Context, stripe: Stripe, input: Aut
       invoiceId,
       error,
     })
-    if (invoiceId)
-      await discardAutoTopUpInvoice(c, stripe, invoiceId)
-    return null
+    // No invoice yet: nothing could be charged. A paid invoice is not discarded, so the claim stays unsettled.
+    return { paymentId: null, notCharged: invoiceId ? await discardAutoTopUpInvoice(c, stripe, invoiceId) : true }
   }
 }
 
@@ -335,11 +356,12 @@ async function chargeOffSessionCredits(
   billingAccount: BillingAccount,
   productId: string,
   priceId: string,
-): Promise<string | null> {
+  claimId: string | null,
+): Promise<AutoTopUpCharge> {
   const paymentMethodId = await getDefaultPaymentMethodId(c, customerId)
   if (!paymentMethodId) {
     cloudlog({ requestId: c.get('requestId'), message: 'credit_auto_top_up_skipped_no_payment_method', orgId, customerId })
-    return null
+    return { paymentId: null, notCharged: true }
   }
 
   const stripe = getStripe(c, billingAccount)
@@ -354,7 +376,7 @@ async function chargeOffSessionCredits(
     }
   }
 
-  return await payAutoTopUpInvoice(c, stripe, { orgId, customerId, quantity, productId, priceId, paymentMethodId, automaticTax })
+  return await payAutoTopUpInvoice(c, stripe, { orgId, customerId, quantity, productId, priceId, paymentMethodId, automaticTax, claimId })
 }
 
 export async function getAutoTopUpSettings(c: Context, orgId: string): Promise<AutoTopUpSettings> {
@@ -471,25 +493,59 @@ export async function maybeAutoTopUpCredits(c: Context, orgId: string): Promise<
     return false
   }
 
-  if (!claim?.claimed || !claim.customer_id)
+  if (!claim?.claimed)
     return false
+  const claimId = claim.claim_id
+
+  // payAutoTopUpInvoice never throws, so an error before it returns means nothing was charged.
+  let charge: AutoTopUpCharge = { paymentId: null, notCharged: true }
+  try {
+    charge = await chargeClaimedTopUp(c, orgId, claim, billingAccount, productId, claimId)
+  }
+  finally {
+    if (charge.paymentId === null && charge.notCharged && claimId)
+      await releaseAutoTopUpClaim(c, orgId, claimId)
+  }
+  if (!charge.paymentId)
+    return false
+
+  await grantCreditsFromAutoTopUpPayment(c, orgId, Math.floor(Number(claim.auto_top_up_threshold)), charge.paymentId, claimId)
+  return true
+}
+
+async function chargeClaimedTopUp(
+  c: Context,
+  orgId: string,
+  claim: tryClaimCreditAutoTopUp.Row,
+  billingAccount: BillingAccount,
+  productId: string,
+  claimId: string | null,
+): Promise<AutoTopUpCharge> {
+  if (!claim.customer_id)
+    return { paymentId: null, notCharged: true }
 
   const quantity = Math.floor(Number(claim.auto_top_up_threshold ?? 0))
   if (quantity < MIN_AUTO_TOP_UP_THRESHOLD)
-    return false
+    return { paymentId: null, notCharged: true }
 
   const priceId = await getOneTimePriceId(c, productId, billingAccount)
   if (!priceId) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_missing_price', orgId, productId })
-    return false
+    return { paymentId: null, notCharged: true }
   }
 
-  const paymentIntentId = await chargeOffSessionCredits(c, orgId, claim.customer_id, quantity, billingAccount, productId, priceId)
-  if (!paymentIntentId)
-    return false
+  return await chargeOffSessionCredits(c, orgId, claim.customer_id, quantity, billingAccount, productId, priceId, claimId)
+}
 
-  await grantCreditsFromAutoTopUpPayment(c, orgId, quantity, paymentIntentId)
-  return true
+// The card was not charged: the claim must not hold back the next top-up or count
+// toward the monthly limit. If this fails, the claim only blocks top-ups for 24 hours.
+async function releaseAutoTopUpClaim(c: Context, orgId: string, claimId: string) {
+  try {
+    await adminQuery(c, client => releaseCreditAutoTopUpClaim.run(client, { claimId, orgId }))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'credit_auto_top_up_claim_release_failed', orgId, claimId, error })
+  }
 }
 
 export async function handleAutoTopUpPaymentIntent(c: Context, event: Stripe.Event, orgId: string): Promise<boolean> {
@@ -516,7 +572,7 @@ export async function handleAutoTopUpPaymentIntent(c: Context, event: Stripe.Eve
   if (quantity < MIN_AUTO_TOP_UP_THRESHOLD)
     return true
 
-  await grantCreditsFromAutoTopUpPayment(c, orgId, quantity, paymentIntent.id)
+  await grantCreditsFromAutoTopUpPayment(c, orgId, quantity, paymentIntent.id, paymentIntent.metadata.claimId)
   return true
 }
 
@@ -544,6 +600,6 @@ export async function handleAutoTopUpInvoicePaid(c: Context, event: Stripe.Event
   if (quantity < MIN_AUTO_TOP_UP_THRESHOLD)
     return true
 
-  await grantCreditsFromAutoTopUpPayment(c, orgId, quantity, invoice.id)
+  await grantCreditsFromAutoTopUpPayment(c, orgId, quantity, invoice.id, invoice.metadata.claimId)
   return true
 }

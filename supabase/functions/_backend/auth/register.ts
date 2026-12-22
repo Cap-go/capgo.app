@@ -4,7 +4,8 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import { normalizeOpenAIClickReference } from '../../shared/openai-click-reference.ts'
-import { checkRegistrationEmail, deleteUserProfile, getCaptchaSecret, isAuthRateLimitError, isCaptchaFailedError, isLeakedPasswordError, isWeakPasswordError, provisionUserProfile } from '../utils/accountProvisioning.ts'
+import { checkRegistrationEmail, deleteUserProfile, getCaptchaSecret, isAuthRateLimitError, isCaptchaFailedError, isLeakedPasswordError, isWeakPasswordError, LEAKED_PASSWORD_MESSAGE, provisionUserProfile } from '../utils/accountProvisioning.ts'
+import { trackDatafastSignup } from '../utils/datafast.ts'
 import { isDirectOfferMetadata, persistDirectOffer } from '../utils/direct_offer.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { gotrueAuth } from '../utils/gotrue_auth.ts'
@@ -44,11 +45,12 @@ const registerSchema = z.object({
   registration_device_type: z.string().trim().min(1).optional(),
   registration_os: z.string().trim().min(1).optional(),
   registration_browser: z.string().trim().min(1).optional(),
+  // The website's `datafast_visitor_id` cookie, so the signup goal is recorded here instead of in the browser.
+  datafast_visitor_id: z.string().trim().max(128).optional().catch(undefined),
 })
 
 const ACCOUNT_DELETED_MESSAGE = 'Account is in error, please contact support at support@capgo.app'
 const EMAIL_EXISTS_MESSAGE = 'User already registered'
-const LEAKED_PASSWORD_MESSAGE = 'This password appeared in a data breach. Choose a different one.'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
@@ -252,11 +254,15 @@ app.post('/', async (c) => {
     return simpleErrorWithStatus(c, 500, 'registration_failed', 'Registration failed')
   }
 
+  const datafastSignupTracked = await trackDatafastSignup(c, body.datafast_visitor_id, normalizedEmail)
+
   return c.json({
     user: { id: userId },
     session: {
       access_token: accessToken,
       refresh_token: refreshToken,
     },
+    // Tells the website not to send its own DataFast signup event as well.
+    ...(datafastSignupTracked ? { datafast_signup_tracked: true } : {}),
   })
 })

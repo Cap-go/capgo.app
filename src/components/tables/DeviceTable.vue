@@ -3,7 +3,7 @@ import type { TableColumn } from '../comp_def'
 import type { DateRangePreset } from '~/services/dateRange'
 import type { DeviceDataCollection } from '~/services/deviceDataCollection'
 import type { Database } from '~/types/database.types'
-import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -66,6 +66,7 @@ const previousPage = ref(1)
 const nextCursor = ref<string | undefined>(undefined)
 const hasMore = ref(false)
 const pageStartCursor = ref<Map<number, string | null | undefined>>(new Map([[1, undefined]]))
+let appSwitchToken = 0
 const activeLoadId = ref(0)
 const lastQuerySignature = ref('')
 const filters = ref({
@@ -315,7 +316,7 @@ function getQuerySignature() {
   })
 }
 
-async function loadBundleNames() {
+async function loadBundleNames(token: number) {
   const appId = props.appId
   if (!appId)
     return
@@ -329,24 +330,20 @@ async function loadBundleNames() {
     .limit(200)
 
   // Ignore stale responses if the user switched apps while the query was in flight.
-  if (appId !== props.appId)
+  if (appId !== props.appId || token !== appSwitchToken)
     return
 
-  if (error || !data) {
-    bundleNames.value = []
-    return
-  }
-
-  const names = [...new Set(data.map(row => row.name).filter(Boolean))]
+  const names = error || !data ? [] : [...new Set(data.map(row => row.name).filter(Boolean))]
   const selected = getVersionNameFilter() ?? []
   for (const name of selected) {
     if (!names.includes(name))
       names.unshift(name)
   }
   bundleNames.value = names
+  return !error && !!data
 }
 
-async function loadChannelNames() {
+async function loadChannelNames(token: number) {
   const appId = props.appId
   if (!appId)
     return
@@ -359,7 +356,7 @@ async function loadChannelNames() {
     .limit(200)
 
   // Ignore stale responses if the user switched apps while the query was in flight.
-  if (appId !== props.appId)
+  if (appId !== props.appId || token !== appSwitchToken)
     return
 
   const names = error || !data ? [] : [...new Set(data.map(row => row.name).filter(Boolean))]
@@ -367,6 +364,7 @@ async function loadChannelNames() {
   if (selected && !names.includes(selected))
     names.unshift(selected)
   channelNames.value = names
+  return !error && !!data
 }
 
 // Override filters are resolved by the API from channel_devices; the console
@@ -379,9 +377,11 @@ function getDeviceIdsFilterBody() {
   }
 }
 
-/** Request body for a device count with the current filters, captured synchronously. */
-function buildCountBody(options?: { includeDateRange?: boolean }): string {
-  return JSON.stringify({
+/** Device count for the current filters, or null when the request failed. */
+async function countDevices(options?: { includeDateRange?: boolean }): Promise<number | null> {
+  // Snapshot the filters before awaiting, so the body matches the filters the
+  // caller saw (and the count cache key it computed).
+  const body = JSON.stringify({
     count: true,
     appId: props.appId,
     ...getDevicesFilterBody(),
@@ -391,10 +391,6 @@ function buildCountBody(options?: { includeDateRange?: boolean }): string {
     customIdMode: filters.value.CustomId,
     ...(options?.includeDateRange === false ? {} : getDateRangePayload()),
   })
-}
-
-/** Device count for a body built by buildCountBody, or null when the request failed. */
-async function countDevices(body: string): Promise<number | null> {
   const { data: currentSession } = await capgo.auth.getSession()!
   if (!currentSession.session)
     return null
@@ -438,22 +434,17 @@ async function recountDevices(loadId: number) {
   // date range change (or a filter set seen before) reuses it.
   const unfilteredKey = getUnfilteredCountKey()
   const cachedAllCount = unfilteredCountCache.get(unfilteredKey)
-  // Capture both bodies before the first await, so the second count matches the
-  // filters of the key it is cached under even if a filter changes meanwhile.
-  const filteredBody = buildCountBody()
-  const unfilteredBody = cachedAllCount === undefined ? buildCountBody({ includeDateRange: false }) : undefined
-  const filteredCount = await countDevices(filteredBody)
+  const [filteredCount, allCount] = await Promise.all([
+    countDevices(),
+    cachedAllCount ?? countDevices({ includeDateRange: false }),
+  ])
   if (loadId !== activeLoadId.value)
-    return false
-  const allCount = cachedAllCount ?? await countDevices(unfilteredBody!)
-  if (loadId !== activeLoadId.value)
-    return false
+    return
   // Cache successful counts only (a zero included), so a failure is retried.
   if (cachedAllCount === undefined && allCount !== null)
     unfilteredCountCache.set(unfilteredKey, allCount)
   total.value = filteredCount ?? 0
   unfilteredTotal.value = allCount ?? 0
-  return true
 }
 
 interface DevicesResponse {
@@ -478,11 +469,37 @@ function resetTablePagination(options: { snapRolling?: boolean } = {}) {
   lastQuerySignature.value = getQuerySignature()
 }
 
+let loadingPage = 1
+
+// Wait for DataTable to restore its URL controls. It already debounces typing,
+// so a second timer here would only delay mount, paging and sorting.
+onMounted(() => {
+  watch([currentPage, search, filters, () => JSON.stringify(getActiveOrder(columns.value))], () => {
+    // Programmatic resets and page clamps already have a read in flight.
+    if (currentPage.value === loadingPage && getQuerySignature() === lastQuerySignature.value)
+      return
+    cancelScheduledReload()
+    void reload()
+  }, { immediate: true })
+})
+
 async function reload() {
   const loadId = ++activeLoadId.value
   isLoading.value = true
   try {
     const requestedPage = currentPage.value
+    loadingPage = requestedPage
+    if (!lastQuerySignature.value && requestedPage > 1) {
+      // A restored deep link needs the count first to clamp its offset.
+      lastQuerySignature.value = getQuerySignature()
+      await recountDevices(loadId)
+      if (loadId !== activeLoadId.value)
+        return
+      await getData(loadId)
+      if (loadId === activeLoadId.value)
+        previousPage.value = currentPage.value
+      return
+    }
     const querySignature = getQuerySignature()
     const filtersChanged = lastQuerySignature.value !== querySignature
     const shouldRecount = shouldRecountOnTableReload({
@@ -503,12 +520,12 @@ async function reload() {
         // Same filters reloaded on purpose: recount instead of reusing the cache.
         unfilteredCountCache.clear()
       }
-      const counted = await recountDevices(loadId)
-      if (!counted)
-        return
+      // Both resets target page one, which never needs a count to clamp it.
+      await Promise.all([recountDevices(loadId), getData(loadId)])
     }
-
-    await getData(loadId)
+    else {
+      await getData(loadId)
+    }
     if (loadId === activeLoadId.value)
       previousPage.value = currentPage.value
   }
@@ -531,10 +548,7 @@ async function refreshData(options: { keepCountCache?: boolean } = {}) {
   isLoading.value = true
   try {
     resetTablePagination({ snapRolling: true })
-    const counted = await recountDevices(loadId)
-    if (!counted)
-      return
-    await getData(loadId)
+    await Promise.all([recountDevices(loadId), getData(loadId)])
     if (loadId === activeLoadId.value)
       previousPage.value = currentPage.value
   }
@@ -636,6 +650,7 @@ async function getData(loadId: number) {
     const maxPage = Math.max(1, Math.ceil(total.value / offset))
     const targetPage = Math.min(requestedPage, maxPage)
 
+    loadingPage = targetPage
     if (targetPage !== requestedPage) {
       currentPage.value = targetPage
     }
@@ -733,11 +748,18 @@ async function ensureVersionNames(devices: Device[]) {
   })
 }
 
-onMounted(async () => {
-  await Promise.all([loadBundleNames(), loadChannelNames()])
-})
-
-let appSwitchToken = 0
+// FilterModal mounts its slot only while open. Keep choices across reopens.
+const channelSelect = useTemplateRef<HTMLSelectElement>('channelSelect')
+let loadedChoicesToken = -1
+watch([channelSelect, () => props.appId], async ([select]) => {
+  if (!select || loadedChoicesToken === appSwitchToken)
+    return
+  const token = appSwitchToken
+  loadedChoicesToken = token
+  const results = await Promise.allSettled([loadBundleNames(token), loadChannelNames(token)])
+  if (token === appSwitchToken && results.some(result => result.status === 'rejected' || !result.value))
+    loadedChoicesToken = -1
+}, { flush: 'post' })
 
 watch(() => props.appId, async (appId) => {
   cancelScheduledReload()
@@ -755,10 +777,10 @@ watch(() => props.appId, async (appId) => {
   bundleCompareOp.value = 'in'
   osVersionOp.value = 'gte'
   osVersionValue.value = ''
-  const namesPromise = Promise.all([loadBundleNames(), loadChannelNames()])
+  bundleNames.value = []
+  channelNames.value = []
   try {
-    // Limit suppression to the reset flush so user filter changes made while
-    // name queries are in flight still schedule a reload.
+    // Suppress only the filter changes caused by this reset.
     await nextTick()
   }
   finally {
@@ -766,7 +788,6 @@ watch(() => props.appId, async (appId) => {
     if (switchToken === appSwitchToken)
       skipFilterReload.value = false
   }
-  await namesPromise
   if (appId !== props.appId || loadId !== activeLoadId.value)
     return
   await refreshData()
@@ -903,8 +924,8 @@ async function exportDevices(format: 'csv' | 'json') {
       :export-loading="isExporting"
       :is-loading="isLoading"
       :search-placeholder="t('search-by-device-id')"
+      :auto-reload="false"
       @add="handleAddDevice"
-      @reload="reload()"
       @reset="refreshData()"
       @clear-extra-filters="clearExtraFilters"
       @export="exportDevices"
@@ -1034,6 +1055,7 @@ async function exportDevices(format: 'csv' | 'json') {
           </label>
           <select
             id="device-table-default-channel-filter"
+            ref="channelSelect"
             v-model="selectedDefaultChannel"
             name="device-default-channel"
             class="d-select d-select-bordered min-h-11 w-full border-slate-200 bg-white text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"

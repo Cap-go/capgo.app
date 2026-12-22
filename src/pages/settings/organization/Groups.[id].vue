@@ -9,6 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import DataTable from '~/components/DataTable.vue'
+import EmptyState from '~/components/EmptyState.vue'
 import RoleCapabilitiesHint from '~/components/forms/RoleCapabilitiesHint.vue'
 import SearchInput from '~/components/forms/SearchInput.vue'
 import PageHeader from '~/components/PageHeader.vue'
@@ -18,6 +19,7 @@ import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
 import { useConsole } from '~/services/console'
+import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
 import { fetchSsoManagedAccess } from '~/services/ssoManaged'
 import { useDialogV2Store } from '~/stores/dialogv2'
@@ -45,6 +47,7 @@ interface RoleBinding {
   id: string
   principal_type: string
   principal_id: string
+  role_id: string
   role_name: string
   scope_type: string
   app_id: string | null
@@ -99,9 +102,20 @@ const canManage = computedAsync(async () => {
 }, false, { evaluating: isPermissionLoading })
 
 const isLoading = ref(false)
-const isSubmitting = ref(false)
+// Save and member changes keep separate busy flags, so one finishing never
+// re-enables the other's controls while it is still running.
+const isSaving = ref(false)
+const isUpdatingMembers = ref(false)
+// Set when bindings changed under a save and could not be reloaded: Save then
+// only reloads them, so a retry never diffs against a stale form.
+const bindingsStale = ref(false)
 const showAppDropdown = ref(false)
 let loadGeneration = 0
+
+interface SaveTarget {
+  id: string
+  org_id: string
+}
 
 const group = ref<Group | null>(null)
 const editName = ref('')
@@ -112,6 +126,8 @@ const roleBindings = ref<RoleBinding[]>([])
 const apps = ref<OrgApp[]>([])
 const orgMembers = ref<OrgMember[]>([])
 const groupMembers = ref<GroupMember[]>([])
+const membersUnavailable = ref(false)
+const retryingMembers = ref(false)
 
 const selectedOrgRole = ref('')
 const selectedMemberIds = ref<string[]>([])
@@ -280,6 +296,8 @@ watch(groupId, async (id: string) => {
 }, { immediate: true })
 
 async function loadAll(targetGroupId = groupId.value) {
+  retryingMembers.value = false
+  membersUnavailable.value = false
   const generation = ++loadGeneration
   isLoading.value = true
   try {
@@ -293,7 +311,15 @@ async function loadAll(targetGroupId = groupId.value) {
       return
 
     const orgId = loadedGroup?.org_id ?? currentOrganization.value?.gid
-    await Promise.all([
+    const [memberIds] = await Promise.all([
+      // A membership failure must not unlock the editor before the new roles arrive.
+      fetchGroupMemberIds(loadedGroup?.id).catch((error) => {
+        if (generation === loadGeneration) {
+          console.error('Error loading group members:', error)
+          toast.error(t('error-loading-group-data'))
+        }
+        return null
+      }),
       fetchRoles(generation),
       fetchRoleBindings(orgId, targetGroupId, generation),
       fetchApps(orgId, generation),
@@ -311,12 +337,17 @@ async function loadAll(targetGroupId = groupId.value) {
     if (generation !== loadGeneration)
       return
 
-    // fetchGroupMembers needs orgMembers loaded first to resolve emails
-    await fetchGroupMembers(loadedGroup?.id, generation)
+    membersUnavailable.value = memberIds === null
+    if (memberIds)
+      applyGroupMembers(memberIds)
+    else
+      groupMembers.value = []
   }
   catch (error) {
     if (generation !== loadGeneration)
       return
+    // Never expose partial role selections or the previous group after a failed switch.
+    group.value = null
     console.error('Error loading group data:', error)
     toast.error(t('error-loading-group-data'))
   }
@@ -365,7 +396,7 @@ async function fetchRoles(generation?: number) {
   roles.value = (data || []) as Role[]
 }
 
-async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.value?.id ?? groupId.value, generation?: number) {
+async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.value?.id ?? groupId.value, generation?: number, keepPending = false) {
   const orgId = explicitOrgId ?? group.value?.org_id ?? currentOrganization.value?.gid
   if (!orgId || !targetGroupId)
     return
@@ -389,10 +420,16 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
     principal_id: row.principal_id,
     scope_type: row.scope_type,
     app_id: row.app_id,
+    role_id: row.role_id,
     role_name: row.roles?.name || '',
   }))
 
+  // A reconcile after a failed save keeps what the operator has selected.
+  if (keepPending)
+    return
+
   selectedOrgRole.value = groupOrgBinding.value?.role_name ?? ''
+  bindingsStale.value = false
 
   // Reset pending app bindings to match current DB state
   const map: Record<string, string> = {}
@@ -440,9 +477,9 @@ async function fetchOrgMembers(explicitOrgId?: string, generation?: number) {
   orgMembers.value = ((data || []) as OrgMember[]).filter((m: OrgMember) => !m.is_tmp)
 }
 
-async function fetchGroupMembers(targetGroupId = group.value?.id, generation?: number) {
+async function fetchGroupMemberIds(targetGroupId?: string) {
   if (!targetGroupId)
-    return
+    return []
 
   const { data, error } = await capgo
     .from('group_members')
@@ -452,13 +489,41 @@ async function fetchGroupMembers(targetGroupId = group.value?.id, generation?: n
   if (error)
     throw error
 
-  if (generation !== undefined && generation !== loadGeneration)
-    return
+  return data || []
+}
 
+async function fetchGroupMembers() {
+  const generation = loadGeneration
+  const memberIds = await fetchGroupMemberIds(group.value?.id)
+  if (generation === loadGeneration)
+    applyGroupMembers(memberIds)
+}
+
+async function retryGroupMembers() {
+  if (retryingMembers.value)
+    return
+  const generation = loadGeneration
+  retryingMembers.value = true
+  try {
+    await fetchGroupMembers()
+    if (generation === loadGeneration)
+      membersUnavailable.value = false
+  }
+  catch {
+    if (generation === loadGeneration)
+      toast.error(t('error-loading-group-data'))
+  }
+  finally {
+    if (generation === loadGeneration)
+      retryingMembers.value = false
+  }
+}
+
+function applyGroupMembers(memberIds: { user_id: string }[]) {
   // users table RLS only allows selecting your own row, so we resolve
   // emails from the already-loaded orgMembers list instead of joining
   const emailMap = new Map(orgMembers.value.map((m: OrgMember) => [m.user_id, m.email]))
-  groupMembers.value = (data || []).map((row: { user_id: string }) => ({
+  groupMembers.value = memberIds.map(row => ({
     user_id: row.user_id,
     email: emailMap.get(row.user_id) || row.user_id,
   }))
@@ -498,7 +563,7 @@ function onAppRoleChange(appId: string, event: Event) {
 }
 
 async function createGroup() {
-  if (isSubmitting.value)
+  if (isSaving.value)
     return
   if (!editName.value.trim()) {
     toast.error(t('please-enter-group-name'))
@@ -509,7 +574,13 @@ async function createGroup() {
   if (!orgId)
     return
 
-  isSubmitting.value = true
+  // Everything below is pinned to the group created by this call.
+  const existingOrgBinding = groupOrgBinding.value
+  const existingAppBindings = groupAppBindings.value
+  const orgRoleName = selectedOrgRole.value
+  const pendingApps = { ...pendingAppBindings.value }
+
+  isSaving.value = true
   try {
     const { data, error } = await capgo
       .from('groups')
@@ -526,9 +597,10 @@ async function createGroup() {
       throw error
 
     group.value = data as Group
+    const target: SaveTarget = { id: data.id, org_id: data.org_id }
 
     try {
-      await saveGroupOrgRole()
+      await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
     }
     catch (roleError) {
       console.error('Error saving group org role:', roleError)
@@ -536,7 +608,7 @@ async function createGroup() {
     }
 
     try {
-      await syncAppBindings()
+      await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
     }
     catch (bindingError) {
       console.error('Error syncing app bindings:', bindingError)
@@ -549,7 +621,7 @@ async function createGroup() {
     return
   }
   finally {
-    isSubmitting.value = false
+    isSaving.value = false
   }
 
   toast.success(t('group-created'))
@@ -565,45 +637,92 @@ async function createGroup() {
 }
 
 async function saveGroup() {
-  if (isSubmitting.value)
+  if (isSaving.value)
     return
   if (!group.value || !editName.value.trim()) {
     toast.error(t('please-enter-group-name'))
     return
   }
 
-  isSubmitting.value = true
+  // Everything below is pinned to the group being saved, not to whichever
+  // group the page shows when a request finishes.
+  const target: SaveTarget = { id: group.value.id, org_id: group.value.org_id }
+  const name = editName.value.trim()
+  const description = editDescription.value.trim() || null
+  const existingOrgBinding = groupOrgBinding.value
+  const existingAppBindings = groupAppBindings.value
+  const orgRoleName = selectedOrgRole.value
+  const pendingApps = { ...pendingAppBindings.value }
+
+  if (bindingsStale.value) {
+    isSaving.value = true
+    try {
+      await refreshAfterConflict(target)
+    }
+    finally {
+      isSaving.value = false
+    }
+    return
+  }
+
+  isSaving.value = true
   try {
     // Save group info
     const { error: groupError } = await capgo
       .from('groups')
-      .update({
-        name: editName.value.trim(),
-        description: editDescription.value.trim() || null,
-      })
-      .eq('id', group.value.id)
+      .update({ name, description })
+      .eq('id', target.id)
 
     if (groupError)
       throw groupError
 
     // Save org role
-    await saveGroupOrgRole()
+    await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
 
     // Save app bindings (diff)
-    await syncAppBindings()
+    await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
 
-    group.value.name = editName.value.trim()
-    group.value.description = editDescription.value.trim() || null
-    displayStore.NavTitle = group.value.name
-    displayStore.setGroupName(group.value.id, group.value.name)
+    if (group.value?.id === target.id) {
+      group.value.name = name
+      group.value.description = description
+      displayStore.NavTitle = name
+    }
+    displayStore.setGroupName(target.id, name)
     toast.success(t('group-updated'))
   }
   catch (error) {
     console.error('Error saving group:', error)
-    toast.error(t('error-updating-group'))
+    if (error instanceof RoleBindingConflictError) {
+      await refreshAfterConflict(target)
+    }
+    else {
+      toast.error(t('error-updating-group'))
+    }
   }
   finally {
-    isSubmitting.value = false
+    isSaving.value = false
+  }
+}
+
+// Another operator changed these bindings. The form is reset to what the server
+// holds now, so a retry never treats their new grants as removals. If that
+// reload fails, Save stays a reload until one succeeds.
+async function refreshAfterConflict(target: SaveTarget) {
+  // A reload of another group (or a newer load of this one) owns the page now:
+  // this save's outcome must not mark it stale or toast on it.
+  const generation = loadGeneration
+  const stillCurrent = () => group.value?.id === target.id && groupId.value === target.id && generation === loadGeneration
+  try {
+    await reconcileRoleBindings(target, false)
+    if (stillCurrent())
+      toast.error(t('group-bindings-changed-refreshed'))
+  }
+  catch (reconcileError) {
+    console.error('Error refreshing role bindings:', reconcileError)
+    if (!stillCurrent())
+      return
+    bindingsStale.value = true
+    toast.error(t('group-bindings-refresh-failed'))
   }
 }
 
@@ -622,25 +741,39 @@ function requireRoleId(roleName: string) {
   return roleId
 }
 
-async function deleteRoleBinding(bindingId: string) {
-  const { error } = await capgo.from('role_bindings').delete().eq('id', bindingId)
+// Both writes only match the binding as it was loaded, so a concurrent change
+// by another operator surfaces as a conflict instead of being overwritten.
+async function deleteRoleBinding(binding: RoleBinding) {
+  const { data, error } = await capgo
+    .from('role_bindings')
+    .delete()
+    .eq('id', binding.id)
+    .eq('role_id', binding.role_id)
+    .select('id')
   if (error)
     throw error
+  assertRoleBindingWritten(data)
 }
 
-async function updateRoleBinding(bindingId: string, roleId: string) {
-  const { error } = await capgo.from('role_bindings').update({ role_id: roleId }).eq('id', bindingId)
+async function updateRoleBinding(binding: RoleBinding, roleId: string) {
+  const { data, error } = await capgo
+    .from('role_bindings')
+    .update({ role_id: roleId })
+    .eq('id', binding.id)
+    .eq('role_id', binding.role_id)
+    .select('id')
   if (error)
     throw error
+  assertRoleBindingWritten(data)
 }
 
-async function insertGroupRoleBinding(roleId: string, scopeType: 'org' | 'app', appId: string | null) {
+async function insertGroupRoleBinding(target: SaveTarget, roleId: string, scopeType: 'org' | 'app', appId: string | null) {
   const { error } = await capgo.from('role_bindings').insert({
     principal_type: 'group',
-    principal_id: group.value!.id,
+    principal_id: target.id,
     role_id: roleId,
     scope_type: scopeType,
-    org_id: group.value!.org_id,
+    org_id: target.org_id,
     app_id: appId,
     channel_id: null,
     granted_by: requireCurrentUserId(),
@@ -651,13 +784,10 @@ async function insertGroupRoleBinding(roleId: string, scopeType: 'org' | 'app', 
     throw error
 }
 
-async function saveGroupOrgRole() {
-  const existing = groupOrgBinding.value
-  const targetRoleName = selectedOrgRole.value
-
+async function saveGroupOrgRole(target: SaveTarget, existing: RoleBinding | undefined, targetRoleName: string) {
   if (!targetRoleName) {
     if (existing)
-      await deleteRoleBinding(existing.id)
+      await deleteRoleBinding(existing)
     return
   }
 
@@ -666,49 +796,98 @@ async function saveGroupOrgRole() {
 
   const roleId = requireRoleId(targetRoleName)
   if (existing) {
-    await updateRoleBinding(existing.id, roleId)
+    await updateRoleBinding(existing, roleId)
     return
   }
 
-  await insertGroupRoleBinding(roleId, 'org', null)
+  await insertGroupRoleBinding(target, roleId, 'org', null)
 }
 
-async function deleteRemovedAppBindings(existing: RoleBinding[], pending: Record<string, string>) {
-  for (const binding of existing) {
-    if (!binding.app_id || !(binding.app_id in pending))
-      await deleteRoleBinding(binding.id)
-  }
-}
-
-async function upsertGroupAppBinding(existing: RoleBinding[], appId: string, roleName: string) {
+async function upsertGroupAppBinding(target: SaveTarget, existing: readonly RoleBinding[], appId: string, roleName: string) {
   const roleId = getRoleIdByName(roleName)
   if (!roleId)
     return
 
   const existingBinding = existing.find((binding: RoleBinding) => binding.app_id === appId)
   if (!existingBinding) {
-    await insertGroupRoleBinding(roleId, 'app', appId)
+    await insertGroupRoleBinding(target, roleId, 'app', appId)
     return
   }
 
   if (existingBinding.role_name !== roleName)
-    await updateRoleBinding(existingBinding.id, roleId)
+    await updateRoleBinding(existingBinding, roleId)
 }
 
-async function upsertPendingAppBindings(existing: RoleBinding[], pending: Record<string, string>) {
-  for (const [appId, roleName] of Object.entries(pending)) {
-    if (roleName)
-      await upsertGroupAppBinding(existing, appId, roleName)
+async function syncAppBindings(
+  target: SaveTarget,
+  snapshotOrgBinding: RoleBinding | undefined,
+  orgRoleAtSave: string,
+  existing: readonly RoleBinding[],
+  pending: Readonly<Record<string, string>>,
+) {
+  const snapshotOrgRole = snapshotOrgBinding?.role_name ?? ''
+  try {
+    // Grants first, removals last, so a refused grant revokes nothing.
+    await syncGroupAppBindingChanges(existing, pending, {
+      upsert: (appId, roleName) => upsertGroupAppBinding(target, existing, appId, roleName),
+      remove: deleteRoleBinding,
+    })
+  }
+  catch (error) {
+    // A conflict is reloaded by saveGroup, which resets the form to the server.
+    if (error instanceof RoleBindingConflictError)
+      throw error
+    // Grants that already succeeded must be in the cache, or the next Save would
+    // insert them again. The operator's pending selections stay as they are.
+    const generation = loadGeneration
+    const stillCurrent = () => group.value?.id === target.id && groupId.value === target.id && generation === loadGeneration
+    let reloadAfterFailure = true
+    await reconcileRoleBindings(target, true).catch((reconcileError) => {
+      reloadAfterFailure = false
+      console.error('Error refreshing role bindings:', reconcileError)
+    })
+    if (!reloadAfterFailure && stillCurrent())
+      bindingsStale.value = true
+    if (
+      group.value?.id === target.id
+      && hasConcurrentGroupBindingDrift({
+        snapshotOrgRole,
+        selectedOrgRole: orgRoleAtSave,
+        refreshedOrgRole: groupOrgBinding.value?.role_name ?? '',
+        snapshotApps: existing,
+        refreshedApps: groupAppBindings.value,
+        pending,
+      })
+    ) {
+      await refreshAfterConflict(target)
+    }
+    throw error
+  }
+  const generation = loadGeneration
+  try {
+    await reconcileRoleBindings(target, false)
+  }
+  catch (reconcileError) {
+    console.error('Error refreshing role bindings after save:', reconcileError)
+    if (shouldMarkGroupBindingsStale({
+      targetGroupId: target.id,
+      viewedGroupId: group.value?.id,
+      routeGroupId: groupId.value,
+      refreshGeneration: generation,
+      loadGeneration,
+    })) {
+      bindingsStale.value = true
+    }
+    throw reconcileError
   }
 }
 
-async function syncAppBindings() {
-  const existing = groupAppBindings.value
-  const pending = pendingAppBindings.value
-
-  await deleteRemovedAppBindings(existing, pending)
-  await upsertPendingAppBindings(existing, pending)
-  await fetchRoleBindings()
+async function reconcileRoleBindings(target: SaveTarget, keepPending: boolean) {
+  if (group.value?.id !== target.id || groupId.value !== target.id)
+    return
+  // The load that is current now: a reload of the same group still gets the
+  // refresh, and a load started after this request drops it.
+  await fetchRoleBindings(target.org_id, target.id, loadGeneration, keepPending)
 }
 
 function openAddMembersModal() {
@@ -732,12 +911,14 @@ function openAddMembersModal() {
 }
 
 async function addSelectedMembersToGroup() {
+  if (isUpdatingMembers.value)
+    return false
   if (selectedMemberIds.value.length === 0) {
     toast.error(t('please-select-member'))
     return false
   }
 
-  isSubmitting.value = true
+  isUpdatingMembers.value = true
   try {
     const rows = selectedMemberIds.value.map((userId: string) => ({
       group_id: group.value!.id,
@@ -764,12 +945,14 @@ async function addSelectedMembersToGroup() {
     return false
   }
   finally {
-    isSubmitting.value = false
+    isUpdatingMembers.value = false
   }
 }
 
 async function removeMemberFromGroup(userId: string) {
-  isSubmitting.value = true
+  if (isUpdatingMembers.value)
+    return
+  isUpdatingMembers.value = true
   try {
     const { error } = await capgo
       .from('group_members')
@@ -788,7 +971,7 @@ async function removeMemberFromGroup(userId: string) {
     toast.error(t('cannot-delete-member'))
   }
   finally {
-    isSubmitting.value = false
+    isUpdatingMembers.value = false
   }
 }
 </script>
@@ -850,7 +1033,7 @@ async function removeMemberFromGroup(userId: string) {
                   class="w-full d-input d-input-bordered"
                   :placeholder="t('group-name')"
                   :aria-label="t('name')"
-                  :disabled="isSubmitting"
+                  :disabled="isSaving"
                 >
               </div>
               <div>
@@ -864,7 +1047,7 @@ async function removeMemberFromGroup(userId: string) {
                   class="w-full d-input d-input-bordered"
                   :placeholder="t('description')"
                   :aria-label="t('description')"
-                  :disabled="isSubmitting"
+                  :disabled="isSaving"
                 >
               </div>
             </div>
@@ -886,7 +1069,7 @@ async function removeMemberFromGroup(userId: string) {
                   class="d-radio d-radio-primary d-radio-sm"
                   name="org-role"
                   value=""
-                  :disabled="isSubmitting"
+                  :disabled="isSaving"
                 >
                 <span class="text-sm text-slate-600 dark:text-slate-400">{{ t('none') }}</span>
               </label>
@@ -907,7 +1090,7 @@ async function removeMemberFromGroup(userId: string) {
                     class="d-radio d-radio-primary d-radio-sm"
                     name="org-role"
                     :value="role.name"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                   >
                   <span class="text-sm font-medium dark:text-white text-slate-800">{{ role.description }}</span>
                 </label>
@@ -945,7 +1128,7 @@ async function removeMemberFromGroup(userId: string) {
                   <button
                     type="button"
                     class="d-btn d-btn-sm d-btn-outline gap-2"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                     @click="showAppDropdown = !showAppDropdown"
                   >
                     <IconPlus class="w-4 h-4" />
@@ -969,6 +1152,7 @@ async function removeMemberFromGroup(userId: string) {
                         type="checkbox"
                         class="d-checkbox d-checkbox-sm d-checkbox-primary"
                         :checked="app.id in pendingAppBindings"
+                        :disabled="isSaving"
                         @change="toggleApp(app.id)"
                       >
                       <div>
@@ -1004,7 +1188,7 @@ async function removeMemberFromGroup(userId: string) {
                     class="d-select d-select-sm d-select-bordered"
                     :value="pendingAppBindings[appId] || ''"
                     :aria-label="t('select-role')"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                     @change="onAppRoleChange(appId, $event)"
                   >
                     <option value="">
@@ -1025,7 +1209,7 @@ async function removeMemberFromGroup(userId: string) {
                   <button
                     type="button"
                     class="d-btn d-btn-xs d-btn-ghost text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 shrink-0"
-                    :disabled="isSubmitting"
+                    :disabled="isSaving"
                     @click="toggleApp(appId)"
                   >
                     <IconTrash class="w-4 h-4" />
@@ -1037,7 +1221,15 @@ async function removeMemberFromGroup(userId: string) {
 
           <!-- Members tab -->
           <div v-if="activeSection === 'members'">
+            <EmptyState v-if="membersUnavailable" compact role="alert" :title="t('error-loading-group-data')" data-test="group-members-error">
+              <template #action>
+                <button type="button" class="d-btn d-btn-sm d-btn-outline" :disabled="retryingMembers" @click="retryGroupMembers">
+                  {{ t('retry') }}
+                </button>
+              </template>
+            </EmptyState>
             <DataTable
+              v-else
               v-model:columns="memberColumns"
               v-model:current-page="memberCurrentPage"
               v-model:search="memberSearch"
@@ -1047,7 +1239,7 @@ async function removeMemberFromGroup(userId: string) {
               :search-placeholder="t('search-members')"
               :is-loading="isLoading"
               :auto-reload="false"
-              @reload="() => fetchGroupMembers()"
+              @reload="retryGroupMembers"
               @add="openAddMembersModal"
             />
           </div>
@@ -1057,10 +1249,10 @@ async function removeMemberFromGroup(userId: string) {
             <button
               type="button"
               class="d-btn d-btn-primary"
-              :disabled="isSubmitting || !editName.trim()"
+              :disabled="isSaving || !editName.trim()"
               @click="isCreateMode ? createGroup() : saveGroup()"
             >
-              <Spinner v-if="isSubmitting" inline class="size-4" />
+              <Spinner v-if="isSaving" inline class="size-4" />
               {{ isCreateMode ? t('create') : t('save') }}
             </button>
           </div>

@@ -45,10 +45,13 @@ function databaseUrl(baseUrl: string, database: string) {
 }
 
 async function terminateDatabaseConnections(admin: Client, database: string) {
+  // Only client connections: on PG18 a NOSUPERUSER role may not signal autovacuum workers
+  // (they need pg_signal_autovacuum_worker), and DROP DATABASE stops those by itself.
   await admin.query(
     `SELECT pg_terminate_backend(activity.pid)
      FROM pg_catalog.pg_stat_activity activity
      WHERE activity.datname = $1
+       AND activity.backend_type = 'client backend'
        AND activity.pid <> pg_catalog.pg_backend_pid()`,
     [database],
   )

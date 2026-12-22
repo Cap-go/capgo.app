@@ -205,6 +205,37 @@ function buildEventGroup<T extends GroupableEvent>(members: T[]): CompatibilityE
   }
 }
 
+function transitionKey(event: GroupableEvent) {
+  return `${event.channel_id}|${event.current_version_id}|${event.previous_version_id}|${event.source}`
+}
+
+/**
+ * Identity of one occurrence: its channel transition and the earliest
+ * change_occurred_at of its rows ("transition@ms"). It does not list row ids,
+ * so it stays the same when another platform row joins or some rows resolve.
+ */
+export function occurrenceId(group: Pick<CompatibilityEventGroup<GroupableEvent>, 'events'>) {
+  const first = group.events.reduce((min, event) => Math.min(min, Date.parse(event.change_occurred_at)), Number.POSITIVE_INFINITY)
+  return `${transitionKey(group.events[0])}@${first}`
+}
+
+/**
+ * Two occurrence ids name the same occurrence when they share the transition
+ * and their times fall within the grouping gap (backfilled platform rows can
+ * be a few seconds apart, so the earliest open row may shift).
+ */
+export function isSameOccurrence(a: string, b: string) {
+  if (a === b)
+    return true
+  const splitA = a.lastIndexOf('@')
+  const splitB = b.lastIndexOf('@')
+  if (splitA < 0 || splitB < 0 || a.slice(0, splitA) !== b.slice(0, splitB))
+    return false
+  const timeA = Number(a.slice(splitA + 1))
+  const timeB = Number(b.slice(splitB + 1))
+  return Number.isFinite(timeA) && Number.isFinite(timeB) && Math.abs(timeA - timeB) <= OCCURRENCE_GAP_MS
+}
+
 /**
  * Group per-platform compatibility rows into one entry per channel change.
  * Shared by the history page and the dashboard banner so both count and render
@@ -213,12 +244,12 @@ function buildEventGroup<T extends GroupableEvent>(members: T[]): CompatibilityE
 export function groupCompatibilityEvents<T extends GroupableEvent>(events: readonly T[]): CompatibilityEventGroup<T>[] {
   const byTransition = new Map<string, T[]>()
   for (const event of events) {
-    const transitionKey = `${event.channel_id}|${event.current_version_id}|${event.previous_version_id}|${event.source}`
-    const members = byTransition.get(transitionKey)
+    const key = transitionKey(event)
+    const members = byTransition.get(key)
     if (members)
       members.push(event)
     else
-      byTransition.set(transitionKey, [event])
+      byTransition.set(key, [event])
   }
 
   const groups: CompatibilityEventGroup<T>[] = []
@@ -250,6 +281,26 @@ export function groupCompatibilityEvents<T extends GroupableEvent>(events: reado
   return groups.sort((a, b) => Date.parse(b.representative.created_at) - Date.parse(a.representative.created_at))
 }
 
+const pendingOccurrences = new WeakMap<ReturnType<typeof useConsole>, Map<string, ReturnType<typeof fetchProblemOccurrences>>>()
+
+// Only overlap the banner and live dashboard reads. A later refresh must
+// observe newly resolved events, even when it follows immediately.
+export function loadProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string, authGeneration: number) {
+  let pending = pendingOccurrences.get(client)
+  if (!pending) {
+    pending = new Map()
+    pendingOccurrences.set(client, pending)
+  }
+  const key = `${authGeneration}:${appId}`
+  const existing = pending.get(key)
+  if (existing)
+    return existing
+
+  const request = fetchProblemOccurrences(client, appId).finally(() => pending.delete(key))
+  pending.set(key, request)
+  return request
+}
+
 /**
  * Open occurrences that are real problems (the channel's current strategy does
  * not make them expected), grouped like the Compatibility tab. Shared by the
@@ -257,7 +308,7 @@ export function groupCompatibilityEvents<T extends GroupableEvent>(events: reado
  * Throws only when the events themselves cannot be read; if the channel
  * settings cannot be read, every open event counts.
  */
-export async function loadProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string) {
+async function fetchProblemOccurrences(client: ReturnType<typeof useConsole>, appId: string) {
   const { data, error } = await client
     .from('compatibility_events')
     .select('id, platform, channel_id, current_version_id, current_version_name, previous_version_id, previous_version_name, source, change_occurred_at, created_at, resolved_at')
@@ -282,6 +333,8 @@ export interface OrgCompatibilityAlert {
   appId: string
   count: number
   latestAt: string
+  /** occurrenceId() of each open problem occurrence, so a cleared alert can tell new ones apart. */
+  occurrenceIds: string[]
 }
 
 const ORG_COMPATIBILITY_PAGE_SIZE = 200
@@ -399,6 +452,7 @@ export async function loadOrgProblemOccurrences(
         appId,
         count: groups.length,
         latestAt: groups[0].representative.created_at,
+        occurrenceIds: groups.map(occurrenceId),
       })
     }
   }

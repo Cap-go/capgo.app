@@ -61,11 +61,10 @@ describe('plugin Supabase write policy', () => {
 
     expect(Object.values(pluginWrangler).every(env => env.triggers === undefined)).toBe(true)
 
-    for (const envName of ['prod', 'preprod', 'alpha', 'local'])
+    for (const envName of ['prod', 'preprod', 'local'])
       expect(apiWrangler[envName]?.triggers).toEqual({ crons: ['* * * * *'] })
 
-    for (const envName of ['prod', 'alpha'])
-      expect(getHyperdriveId(apiWrangler, envName, 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('ae1fe6178b564adc9fc9a71ccc769a35')
+    expect(getHyperdriveId(apiWrangler, 'prod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('ae1fe6178b564adc9fc9a71ccc769a35')
 
     expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).toBe('2fc2676ee13f42c388b250d01d416433')
     expect(getHyperdriveId(apiWrangler, 'preprod', 'HYPERDRIVE_CAPGO_DIRECT_EU')).not.toBe(getHyperdriveId(apiWrangler, 'prod', 'HYPERDRIVE_CAPGO_DIRECT_EU'))
@@ -84,7 +83,6 @@ describe('plugin Supabase write policy', () => {
       ['prod', 'prod_hk'],
       ['prod', 'prod_jp'],
       ['preprod', 'preprod'],
-      ['alpha', 'alpha'],
       ['local', 'local'],
     ] as const
 

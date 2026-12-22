@@ -10,9 +10,11 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg } from '../utils/rbac.ts'
+import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
+import { appVersionById } from '../utils/shared_queries/lookups.ts'
 import { version } from '../utils/version.ts'
+import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
 import {
   clearOrgUserRbacRole,
   deleteAppChannelPermissionOverrides,
@@ -58,7 +60,7 @@ import {
 } from './rbac_validation.ts'
 
 type PrincipalType = 'user' | 'group' | 'apikey'
-type ScopeType = 'org' | 'app' | 'channel'
+type ScopeType = 'org' | 'app' | 'channel' | 'bundle'
 
 interface RoleBindingBody {
   principal_type: PrincipalType
@@ -68,6 +70,7 @@ interface RoleBindingBody {
   org_id: string
   app_id?: string | null
   channel_id?: string | number | null
+  bundle_id?: number | null
   reason?: string
 }
 
@@ -151,12 +154,20 @@ function getLegacyChannelRowId(channelId: string | number): number | null {
   return Number.isSafeInteger(parsedChannelId) && parsedChannelId > 0 ? parsedChannelId : null
 }
 
-function validateScope(scopeType: RoleBindingBody['scope_type'], appId?: string | null, channelId?: RoleBindingBody['channel_id']): ValidationResult<null> {
+function validateScope(
+  scopeType: RoleBindingBody['scope_type'],
+  appId?: string | null,
+  channelId?: RoleBindingBody['channel_id'],
+  bundleId?: number | null,
+): ValidationResult<null> {
   if (scopeType === 'app' && !appId) {
     return { ok: false, status: 400, error: 'app_id required for app scope' }
   }
   if (scopeType === 'channel' && (!appId || !isSupportedChannelId(channelId))) {
     return { ok: false, status: 400, error: 'app_id and channel_id required for channel scope' }
+  }
+  if (scopeType === 'bundle' && (!appId || bundleId == null)) {
+    return { ok: false, status: 400, error: 'app_id and bundle_id required for bundle scope' }
   }
   return { ok: true, data: null }
 }
@@ -167,16 +178,41 @@ async function validateScopedAppOwnership(
   orgId: string,
   appId?: string | null,
   channelId?: RoleBindingBody['channel_id'],
+  bundleId?: number | null,
 ): Promise<ValidationResult<{
   channelRbacId: string | null
   publicAppId: string | null
   legacyChannelId: number | null
 }>> {
-  if (scopeType !== 'app' && scopeType !== 'channel') {
+  if (scopeType !== 'app' && scopeType !== 'channel' && scopeType !== 'bundle') {
     return { ok: true, data: { channelRbacId: null, publicAppId: null, legacyChannelId: null } }
   }
 
-  const [appRow] = await appByUuidInOrg(appId!, orgId).run(pgSession)
+  const normalizedAppUuid = appId?.toLowerCase() ?? null
+
+  if (scopeType === 'bundle') {
+    if (!normalizedAppUuid || bundleId == null) {
+      return { ok: false, status: 400, error: 'app_id and bundle_id required for bundle scope' }
+    }
+    const [appRow] = await appByUuidInOrg(normalizedAppUuid, orgId).run(pgSession)
+    if (!appRow) {
+      return { ok: false, status: 404, error: 'App not found in this org' }
+    }
+    const [version] = await appVersionById(appRow.app_id, bundleId).run(pgSession)
+    if (!version || version.owner_org.toLowerCase() !== orgId.toLowerCase()) {
+      return { ok: false, status: 404, error: 'Bundle not found in this org' }
+    }
+    return {
+      ok: true,
+      data: {
+        channelRbacId: null,
+        publicAppId: appRow.app_id,
+        legacyChannelId: null,
+      },
+    }
+  }
+
+  const [appRow] = await appByUuidInOrg(normalizedAppUuid!, orgId).run(pgSession)
   const app = appRow ? { id: appRow.id, publicAppId: appRow.app_id } : null
 
   if (!app) {
@@ -369,7 +405,7 @@ async function canManageRoleBindingScope(
     return true
   }
 
-  if ((binding.scope_type !== 'app' && binding.scope_type !== 'channel') || !binding.app_id) {
+  if ((binding.scope_type !== 'app' && binding.scope_type !== 'channel' && binding.scope_type !== 'bundle') || !binding.app_id) {
     return false
   }
 
@@ -442,6 +478,7 @@ export interface CreateBindingParams {
   org_id: string
   app_id?: string | null
   channel_id?: string | number | null
+  bundle_id?: number | null
   reason?: string
 }
 
@@ -465,6 +502,43 @@ export interface CreateBindingOptions {
   // Shared across every binding of one request (see createRoleBindingBatchCache):
   // roles and the caller's max rank per org are looked up once for the set.
   batchCache?: RoleBindingBatchCache
+  // API key string of the request when the caller authenticated with a key
+  // (getRequestApikeyString). Containment is then checked for the key itself.
+  callerApikey?: string | null
+  // Keys (see roleBindingGrantKey) of bindings the principal already holds. A
+  // binding resent unchanged is not a new grant, so the permission containment
+  // check is skipped for it. The rank check still applies. Used when an API key
+  // update replaces the whole binding set.
+  unchangedGrantKeys?: ReadonlySet<string>
+  // False when API key expiry is extended or cleared so unchanged bindings are
+  // still checked for permission containment.
+  allowUnchangedGrantContainmentSkip?: boolean
+}
+
+/** True when a PUT widens how long the API key stays valid (extends or clears expires_at). */
+export function isApikeyExpiryWidened(
+  previousExpiresAt: string | null,
+  nextExpiresAt: string | null | undefined,
+  updateExpiresAt: boolean,
+): boolean {
+  if (!updateExpiresAt || nextExpiresAt === undefined)
+    return false
+
+  const previousMs = previousExpiresAt ? new Date(previousExpiresAt).getTime() : null
+  const nextMs = nextExpiresAt ? new Date(nextExpiresAt).getTime() : null
+
+  if (previousMs === null && nextMs === null)
+    return false
+  if (previousMs !== null && nextMs === null)
+    return true
+  if (previousMs === null && nextMs !== null)
+    return false
+  return nextMs! > previousMs!
+}
+
+export function roleBindingGrantKey(roleName: string, orgId: string, appId?: string | null, channelRbacId?: string | null): string {
+  // Stored UUIDs are lowercase; normalize so a request in another case still matches.
+  return [roleName, orgId.toLowerCase(), (appId ?? '').toLowerCase(), (channelRbacId ?? '').toLowerCase()].join('|')
 }
 
 /**
@@ -524,6 +598,7 @@ export async function createRoleBindingForPrincipal(
     org_id,
     app_id,
     channel_id,
+    bundle_id,
     reason,
   } = params
 
@@ -565,21 +640,26 @@ export async function createRoleBindingForPrincipal(
   }
 
   // 4. Scope field validation (app_id / channel_id required when scope demands it)
-  const scopeValidation = validateScope(scope_type, app_id, channel_id)
+  const scopeValidation = validateScope(scope_type, app_id, channel_id, bundle_id)
   if (!scopeValidation.ok) {
     return { ok: false, status: scopeValidation.status, error: scopeValidation.error }
   }
 
   // 5. App/channel ownership check; also normalises channel_id -> rbac_id
-  const scopedAppValidation = await validateScopedAppOwnership(pgSession, scope_type, org_id, app_id, channel_id)
+  const scopedAppValidation = await validateScopedAppOwnership(pgSession, scope_type, org_id, app_id, channel_id, bundle_id)
   if (!scopedAppValidation.ok) {
     return { ok: false, status: scopedAppValidation.status, error: scopedAppValidation.error }
   }
   const normalizedChannelId = scopedAppValidation.data.channelRbacId
   const { publicAppId, legacyChannelId } = scopedAppValidation.data
 
-  // 5b. API-key bindings: caller must already hold every permission the role grants
-  if (principal_type === 'apikey' && authType === 'jwt') {
+  // 5b. Caller must already hold every permission the role grants, whatever the
+  // principal (user, group or API key, including the caller's own bindings).
+  // API key callers are checked through the key's own bindings.
+  const unchangedGrantAllowed = options?.allowUnchangedGrantContainmentSkip !== false
+  const isUnchangedGrant = unchangedGrantAllowed
+    && options?.unchangedGrantKeys?.has(roleBindingGrantKey(role_name, org_id, app_id, normalizedChannelId)) === true
+  if (!isUnchangedGrant) {
     const holdsAllPermissions = await callerHoldsAllRolePermissions(
       pgSession,
       callerPrincipalId,
@@ -589,6 +669,7 @@ export async function createRoleBindingForPrincipal(
         publicAppId,
         channelId: legacyChannelId,
       },
+      options?.callerApikey ?? null,
     )
     if (!holdsAllPermissions) {
       return { ok: false, status: 403, error: 'Cannot assign a role whose permissions exceed your own' }
@@ -611,6 +692,7 @@ export async function createRoleBindingForPrincipal(
     scopeType: scope_type,
     orgId: org_id,
     appId: app_id || null,
+    bundleId: scope_type === 'bundle' ? (bundle_id ?? null) : null,
     channelId: normalizedChannelId,
     grantedBy,
     reason: reason || null,
@@ -867,8 +949,15 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
     org_id,
     app_id,
     channel_id,
+    bundle_id: bodyBundleId,
     reason,
   } = bodyResult.data
+
+  const bundle_id = bodyBundleId == null
+    ? null
+  : typeof bodyBundleId === 'number'
+    ? bodyBundleId
+    : Number(bodyBundleId)
 
   let pgClient
   try {
@@ -882,7 +971,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         scope_type,
         org_id,
         app_id: app_id || null,
-      } as Pick<RoleBindingRecord, 'scope_type' | 'org_id' | 'app_id'>))) {
+      }))) {
         return { ok: false as const, status: 403, error: 'Forbidden - Admin rights required' }
       }
 
@@ -894,8 +983,9 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         org_id,
         app_id,
         channel_id,
+        bundle_id: Number.isFinite(bundle_id) ? bundle_id : null,
         reason: reason ?? undefined,
-      }, userId, 'jwt', userId)
+      }, userId, 'jwt', userId, { callerApikey: getRequestApikeyString(c) })
     })
 
     if (!result.ok) {
@@ -914,6 +1004,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
       scope_type,
       app_id,
       channel_id: binding.channel_id,
+      bundle_id: binding.bundle_id,
       granted_by: userId,
     })
 
@@ -930,6 +1021,7 @@ app.post('/', requireAuthMfaAndGuardLimitedKeys, async (c) => {
         scope_type,
         app_id,
         channel_id,
+        bundle_id,
       })
       return c.json({ error: 'User already has a role in this family at this scope' }, 409)
     }
@@ -990,15 +1082,47 @@ app.patch(
         }
         const binding = bindingResult.data
 
+        if (isPendingInvitationBinding(binding)) {
+          return { ok: false as const, response: c.json({ error: 'Pending invitation roles are changed through the invitation, not the binding' }, 400) }
+        }
+
         const roleResult = await loadAssignableRoleForBinding(c, txPgSession, binding, roleName)
         if (!roleResult.ok) {
           return roleResult
         }
         const role = roleResult.data
 
-        const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id!)
+        // loadRoleBindingLockOrgId already returned 404 for a binding without org_id;
+        // keep the same answer if the row changed before the lock.
+        if (!binding.org_id) {
+          return { ok: false as const, response: c.json({ error: 'Role binding not found' }, 404) }
+        }
+
+        const callerMaxRank = await getCallerMaxPriorityRank(txPgSession, 'jwt', auth.userId, binding.org_id)
         if (role.priority_rank > callerMaxRank) {
           return { ok: false as const, response: c.json({ error: 'Cannot assign a role with higher privileges than your own' }, 403) }
+        }
+
+        // The caller must already hold every permission the new role grants, for
+        // every principal type, same rule as when the binding is created.
+        const scopeResult = await validateScopedAppOwnership(
+          txPgSession,
+          binding.scope_type as ScopeType,
+          binding.org_id,
+          binding.app_id,
+          binding.channel_id,
+          binding.bundle_id,
+        )
+        if (!scopeResult.ok) {
+          return { ok: false as const, response: c.json({ error: scopeResult.error }, scopeResult.status as ContentfulStatusCode) }
+        }
+        const holdsAllPermissions = await callerHoldsAllRolePermissions(txPgSession, auth.userId, role.id, {
+          orgId: binding.org_id,
+          publicAppId: scopeResult.data.publicAppId,
+          channelId: scopeResult.data.legacyChannelId,
+        }, getRequestApikeyString(c))
+        if (!holdsAllPermissions) {
+          return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
         }
 
         const updated = await updateRoleBindingRole(txPgSession, bindingId, binding, role.id, callerMaxRank)

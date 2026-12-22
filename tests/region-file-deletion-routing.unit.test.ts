@@ -170,9 +170,8 @@ describe('regional deleted zip evidence through the real routing helper', () => 
     const primary = hyperdrive.find(binding => binding.binding === 'HYPERDRIVE_CAPGO_DIRECT_EU')
     expect(reads.every(binding => binding.id !== primary?.id)).toBe(true)
   })
-  it('binds the alpha files worker to the replicas of the alpha plugin worker, and never relabels the preprod primary', async () => {
+  it('never relabels the preprod primary as a files replica', async () => {
     const reads = async (mode: string) => ((await readWorkerConfig('files', mode)).hyperdrive ?? []).filter(binding => binding.binding.startsWith('HYPERDRIVE_CAPGO_READ_'))
-    expect(await reads('alpha')).toEqual((await readWorkerConfig('plugin', 'alpha')).hyperdrive)
     // Preproduction has no replica: its direct binding is the primary.
     expect(await reads('preprod')).toEqual([])
   })

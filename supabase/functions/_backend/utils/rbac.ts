@@ -31,6 +31,8 @@ import {
   checkPermissionsBatch as checkPermissionsBatchQuery,
   listDeniedChannelIdsForPermission,
 } from './queries.generated.ts'
+import { limit, where } from './reylo_clauses.ts'
+import { rolesFull } from './shared_queries/identity.generated.ts'
 
 // =============================================================================
 // Types
@@ -740,6 +742,17 @@ export async function canCallerAssignOrgRole(
   }
 }
 
+/**
+ * The API key string of the current request, or null for JWT callers.
+ * Hashed keys have no stored key, so the request header value is used.
+ */
+export function getRequestApikeyString(c: Context<MiddlewareKeyVariables>): string | null {
+  const auth = c.get('auth')
+  if (auth?.authType !== 'apikey')
+    return null
+  return auth.apikey?.key ?? c.get('capgkey') ?? null
+}
+
 export interface RolePermissionCheckScope {
   orgId: string
   publicAppId?: string | null
@@ -747,16 +760,24 @@ export interface RolePermissionCheckScope {
 }
 
 /**
- * Returns true when the caller already holds every deploy-capable permission
- * (app/channel/bundle) granted by the role at the binding scope. Org-only
- * permissions are enforced separately via deny-list and priority rank so
- * apikey_manager can still mint baseline org_member keys.
+ * Returns true when the caller already holds every permission granted by the
+ * role (including roles it inherits through role_hierarchy) at the binding
+ * scope. Every permission prefix is covered (org, app, channel, bundle,
+ * platform). The only exemption is the baseline org_member permission set, so
+ * apikey_manager can still mint org_member keys. That set is pinned by
+ * supabase/tests/123_test_role_binding_permission_containment.sql: adding a
+ * permission to org_member fails that test until the exemption is reviewed.
+ * The same rule is enforced in the database by
+ * public.assert_request_principal_holds_role_permissions for direct writes.
+ * Pass callerApikey (see getRequestApikeyString) for API key callers so the
+ * key's own bindings are checked, not its owner's.
  */
 export async function callerHoldsAllRolePermissions(
   pgDb: ReturnType<typeof getPgExecutor>,
   callerUserId: string,
   roleId: string,
   scope: RolePermissionCheckScope,
+  callerApikey: string | null = null,
 ): Promise<boolean> {
   const { orgId, publicAppId = null, channelId = null } = scope
 
@@ -766,6 +787,7 @@ export async function callerHoldsAllRolePermissions(
     orgId,
     publicAppId,
     channelId,
+    callerApikey,
   })
 
   return result.missing_permission !== true
@@ -782,4 +804,36 @@ export function getScopeTypeFromPermission(permission: Permission): ScopeType {
   if (permission.startsWith('channel.'))
     return 'channel'
   return 'org' // Default fallback
+}
+
+/**
+ * True when the caller holds every permission of the org role it is about to
+ * grant through an invite. Invites are written on the backend connection, so
+ * the role_bindings trigger cannot run this check for them.
+ */
+export async function callerHoldsOrgInviteRolePermissions(
+  c: Context<MiddlewareKeyVariables>,
+  orgId: string,
+  roleName: string,
+): Promise<boolean> {
+  const auth = c.get('auth')
+  if (!auth?.userId)
+    return false
+  let pgClient: Awaited<ReturnType<typeof getPgClient>> | undefined
+  try {
+    pgClient = await getPgClient(c)
+    const pgSession = getPgExecutor(pgClient)
+    const [role] = await rolesFull.extend(
+      where`${rolesFull.$name} = ${roleName}`,
+      where`${rolesFull.$scope_type} = ${'org'}`,
+      limit(1),
+    ).run(pgSession)
+    if (!role)
+      return false
+    return await callerHoldsAllRolePermissions(pgSession, auth.userId, role.id, { orgId }, getRequestApikeyString(c))
+  }
+  finally {
+    if (pgClient)
+      closeClient(c, pgClient)
+  }
 }

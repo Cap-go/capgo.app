@@ -1,3 +1,4 @@
+import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
 import {
@@ -16,12 +17,14 @@ import {
   normalizeNotificationTag,
   NOTIFICATION_STATS_EVENT_DEDUP_EXPR,
   shouldTrackNotificationPermissionChanged,
+  tombstoneNotificationRegistrationCF,
   trackNotificationEventCF,
   trackNotificationRegistrationCF,
   verifyNotificationDeliveryEventProof,
   verifyNotificationEventProof,
   verifyNotificationIdentityProof,
 } from '../supabase/functions/_backend/utils/nativeNotifications'
+import { toAnalyticsEngineIndex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { createConcurrencyLimiter, NATIVE_NOTIFICATION_SEND_CONCURRENCY, processNativeNotificationQueueBatch, processNativeNotificationQueueMessage } from '../supabase/functions/_backend/utils/nativeNotificationSender'
 
 const textEncoder = new TextEncoder()
@@ -279,8 +282,189 @@ describe('native notification AE registry', () => {
     })).rejects.toThrow('Notification registry is not configured')
   })
 
-  it.concurrent('normalizes notification event indexes consistently for long IDs', () => {
-    const appId = 'com.demo.'.concat('a'.repeat(120))
+  it('returns 503 when registry write fails for valid registration input', async () => {
+    const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
+    const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
+    process.env.NOTIFICATIONS_HMAC_SECRET = 'registry-hmac-secret'
+    process.env.NOTIFICATIONS_TOKEN_SECRET = 'registry-write-secret-32-chars!!'
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: {
+          writeDataPoint: () => {
+            throw new Error('analytics engine unavailable')
+          },
+        },
+      },
+      get: () => 'test-request',
+    } as any
+
+    try {
+      await expect(trackNotificationRegistrationCF(context, {
+        appId: 'com.demo.app',
+        externalId: 'user-1',
+        nativeInstallId: 'install-1',
+        pushToken: 'push-token',
+        provider: 'fcm',
+        platform: 'android',
+      })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
+    }
+    finally {
+      if (previousHmacSecret === undefined)
+        delete process.env.NOTIFICATIONS_HMAC_SECRET
+      else
+        process.env.NOTIFICATIONS_HMAC_SECRET = previousHmacSecret
+      if (previousTokenSecret === undefined)
+        delete process.env.NOTIFICATIONS_TOKEN_SECRET
+      else
+        process.env.NOTIFICATIONS_TOKEN_SECRET = previousTokenSecret
+    }
+  })
+
+  it('registers app ids over the Analytics Engine limit under a mapped bucket index', async () => {
+    const previousHmacSecret = process.env.NOTIFICATIONS_HMAC_SECRET
+    const previousTokenSecret = process.env.NOTIFICATIONS_TOKEN_SECRET
+    process.env.NOTIFICATIONS_HMAC_SECRET = 'oversize-hmac-secret'
+    process.env.NOTIFICATIONS_TOKEN_SECRET = 'oversize-app-id-secret-32chars!'
+    const appId = `com.${'a'.repeat(90)}.app`
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: { writeDataPoint: vi.fn() },
+      },
+      get: () => 'test-request',
+    } as any
+
+    try {
+      const identity = await trackNotificationRegistrationCF(context, {
+        appId,
+        externalId: 'user-1',
+        nativeInstallId: 'install-1',
+        pushToken: 'push-token',
+        provider: 'fcm',
+        platform: 'android',
+      })
+      const expectedIndex = toAnalyticsEngineIndex(`${appId}:${identity.bucket}`)
+      expect(identity.index).toBe(expectedIndex)
+      expect(textEncoder.encode(expectedIndex).length).toBeLessThanOrEqual(96)
+      expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).toHaveBeenCalledOnce()
+      expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint.mock.calls[0][0].indexes).toEqual([expectedIndex])
+
+      const query = buildNotificationRegistryLookupQuery({
+        dataset: 'notification_registry',
+        appId,
+        recipientKey: identity.recipientKey,
+        now: new Date('2026-05-06T00:00:00Z'),
+      })
+      expect(query).toContain(`index1 IN ('${expectedIndex}')`)
+      expect(lintAnalyticsEngineSql(query)).toEqual([])
+    }
+    finally {
+      if (previousHmacSecret === undefined)
+        delete process.env.NOTIFICATIONS_HMAC_SECRET
+      else
+        process.env.NOTIFICATIONS_HMAC_SECRET = previousHmacSecret
+      if (previousTokenSecret === undefined)
+        delete process.env.NOTIFICATIONS_TOKEN_SECRET
+      else
+        process.env.NOTIFICATIONS_TOKEN_SECRET = previousTokenSecret
+    }
+  })
+
+  it('tombstones app ids over the Analytics Engine limit under the mapped bucket index', () => {
+    const appId = `com.${'a'.repeat(90)}.app`
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: { writeDataPoint: vi.fn() },
+      },
+      get: () => 'test-request',
+    } as any
+
+    expect(() => tombstoneNotificationRegistrationCF(context, {
+      appId,
+      recipientKey: 'old-recipient',
+      deviceKey: 'old-device',
+      provider: 'fcm',
+      platform: 'android',
+    })).not.toThrow()
+    expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint).toHaveBeenCalledOnce()
+    expect(context.env.NOTIFICATION_REGISTRY.writeDataPoint.mock.calls[0][0].indexes).toEqual([
+      toAnalyticsEngineIndex(`${appId}:${getNotificationBucket('old-recipient')}`),
+    ])
+  })
+
+  it('returns 503 when identity-switch tombstone write fails', () => {
+    const registryWrites: string[] = []
+    const context = {
+      env: {
+        NOTIFICATION_REGISTRY: {
+          writeDataPoint: (row: { blobs: string[] }) => {
+            registryWrites.push(row.blobs[2] === '' ? 'tombstone' : 'register')
+            throw new Error('analytics engine unavailable')
+          },
+        },
+      },
+      get: () => 'test-request',
+    } as any
+
+    let thrown: unknown
+    try {
+      tombstoneNotificationRegistrationCF(context, {
+        appId: 'com.demo.app',
+        recipientKey: 'old-recipient',
+        deviceKey: 'old-device',
+        provider: 'fcm',
+        platform: 'android',
+      })
+    }
+    catch (error) {
+      thrown = error
+    }
+    expect(thrown).toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
+    expect(registryWrites).toEqual(['tombstone'])
+  })
+
+  it('records notification events for app ids over the analytics byte budget under the mapped app index', async () => {
+    const appId = `com.${'a'.repeat(90)}.app`
+    const context = {
+      env: {
+        NOTIFICATION_EVENTS: { writeDataPoint: vi.fn() },
+      },
+      get: () => 'test-request',
+    } as any
+
+    await expect(trackNotificationEventCF(context, {
+      appId,
+      event: 'permission_changed',
+      recipientKey: 'recipient-key',
+      deviceKey: 'device-key',
+      platform: 'android',
+    })).resolves.toBeUndefined()
+    expect(context.env.NOTIFICATION_EVENTS.writeDataPoint).toHaveBeenCalledOnce()
+    expect(context.env.NOTIFICATION_EVENTS.writeDataPoint.mock.calls[0][0].indexes).toEqual([toAnalyticsEngineIndex(appId)])
+  })
+
+  it('returns 503 when notification event write fails', async () => {
+    const context = {
+      env: {
+        NOTIFICATION_EVENTS: {
+          writeDataPoint: () => {
+            throw new Error('analytics engine unavailable')
+          },
+        },
+      },
+      get: () => 'test-request',
+    } as any
+
+    await expect(trackNotificationEventCF(context, {
+      appId: 'com.demo.app',
+      event: 'permission_changed',
+      recipientKey: 'recipient-key',
+      deviceKey: 'device-key',
+      platform: 'android',
+    })).rejects.toSatisfy((error: unknown) => error instanceof HTTPException && error.status === 503)
+  })
+
+  it.concurrent('keeps the cut campaign index for app ids that fit the index limit', () => {
+    const appId = 'com.demo.app'
     const campaignId = 'campaign-'.concat('b'.repeat(120))
     const expectedIndex = `${appId}:${campaignId}`.slice(0, 96)
     const query = buildNotificationStatsQuery({
@@ -294,6 +478,34 @@ describe('native notification AE registry', () => {
     expect(getNotificationEventIndex(appId, campaignId)).toBe(expectedIndex)
     expect(query).toContain(`index1 = '${expectedIndex}'`)
     expect(query).toContain(`blob2 = '${campaignId}'`)
+  })
+
+  it.concurrent('indexes long app id events under the mapped app index, campaign or not', () => {
+    const appId = 'com.demo.'.concat('a'.repeat(120))
+    const campaignId = 'campaign-'.concat('b'.repeat(120))
+    const appIndex = toAnalyticsEngineIndex(appId)
+    expect(appIndex).not.toBe(appId)
+    expect(getNotificationEventIndex(appId)).toBe(appIndex)
+    expect(getNotificationEventIndex(appId, campaignId)).toBe(appIndex)
+
+    const campaignQuery = buildNotificationStatsQuery({
+      dataset: 'notification_events',
+      appId,
+      campaignId,
+      days: 7,
+      now: new Date('2026-05-06T00:00:00Z'),
+    })
+    expect(campaignQuery).toContain(`index1 = '${appIndex}'`)
+    expect(campaignQuery).toContain(`blob2 = '${campaignId}'`)
+
+    const appQuery = buildNotificationStatsQuery({
+      dataset: 'notification_events',
+      appId,
+      days: 7,
+      now: new Date('2026-05-06T00:00:00Z'),
+    })
+    expect(appQuery).toContain(`index1 = '${appIndex}'`)
+    expect(appQuery).not.toContain(appId)
   })
 
   it.concurrent('keeps device events out of campaign-scoped stats', async () => {

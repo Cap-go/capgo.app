@@ -8,7 +8,7 @@ import { honoFactory, parseBody, quickError, simpleError } from '../../utils/hon
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgExecutor, getPgClient } from '../../utils/pg.ts'
-import { checkPermissionsBatchPg } from '../../utils/rbac.ts'
+import { checkPermissionsBatchPg, getRequestApikeyString } from '../../utils/rbac.ts'
 import { assertExpirationMatchesOrgPolicies, validateExpirationDate } from '../../utils/supabase.ts'
 import {
   insertApikey,
@@ -238,6 +238,7 @@ app.post('/', middlewareAuth(), async (c) => {
             skipOrgLock: true,
             skipPrincipalValidation: true,
             batchCache,
+            callerApikey: getRequestApikeyString(c),
           },
         )
 

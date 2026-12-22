@@ -3,6 +3,7 @@ import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { PgClient } from '../utils/pg.ts'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
+import { isLeakedPasswordError, isWeakPasswordError, LEAKED_PASSWORD_MESSAGE } from '../utils/accountProvisioning.ts'
 import { gotrueAdmin } from '../utils/gotrue_admin.ts'
 import { gotrueAuth } from '../utils/gotrue_auth.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
@@ -10,6 +11,7 @@ import { cloudlog } from '../utils/logging.ts'
 import { captureOrganizationInvitationPosthogEvent, sanitizeOrganizationInvitationFailureReason } from '../utils/organization_invitation_posthog.ts'
 import { getEffectivePasswordMinLength, getPasswordPolicyValidationErrors } from '../utils/password_policy.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
+import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { getRequestCountry } from '../utils/request_country.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { findUserByEmail, userById } from '../utils/shared_queries/lookups.ts'
@@ -17,12 +19,15 @@ import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { getEnv } from '../utils/utils.ts'
 import {
   acceptTmpUserInvitation,
+  checkInvitedUserAdopted,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
   deleteUserById,
   findTmpUserByMagicString,
   insertInvitedUser,
   insertInvitedUserLegacy,
+  lockInvitedUserForRollback,
+  lockPendingInvitationForUser,
 } from './auth_queries.generated.ts'
 import { orgById } from './identity_queries.ts'
 
@@ -87,20 +92,52 @@ function isMissingCreatedViaInviteColumnError(err: unknown): boolean {
 type UserRow = insertInvitedUser.Row
 type InvitationRow = findTmpUserByMagicString.Row
 
-async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string) {
+async function lockRbacOrgsForInvitation(pg: PgClient, orgIds: string[]) {
+  const sortedOrgIds = [...new Set(orgIds.filter(Boolean))].sort((left, right) => left.localeCompare(right))
+  for (let index = 0; index < sortedOrgIds.length; index += 2) {
+    const firstOrgId = sortedOrgIds[index]!
+    const secondOrgId = sortedOrgIds[index + 1]
+    if (secondOrgId)
+      await lockRbacOrgsPair.run(pg, { firstOrgId, secondOrgId })
+    else
+      await lockRbacOrg.run(pg, { orgId: firstOrgId })
+  }
+}
+
+async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, invitation: InvitationRow) {
   // Best-effort rollback so users can retry the invite flow if something fails mid-way.
+  // This request only owns the account while the invitation is still pending. The row is
+  // locked like accept_tmp_user_invitation locks it, and a retry that adopted the account
+  // has consumed it, so nothing is deleted once the invitation is gone, or once the
+  // account belongs to another organization.
+  let owned = false
   try {
-    await deleteRoleBindingsForUser.run(pg, { principalType: 'user', principalId: userId })
+    owned = await withPgTransaction(pg, async (tx) => {
+      await lockRbacOrgsForInvitation(tx, [invitation.org_id])
+      await lockInvitedUserForRollback.run(tx, { userId })
+      const pending = await lockPendingInvitationForUser.run(tx, {
+        magicInviteString: invitation.invite_magic_string,
+        userId,
+      })
+      if (pending.length === 0)
+        return false
+      // A separate statement after the lock is held, so its snapshot includes an
+      // acceptance that committed while this transaction waited for the lock.
+      const { adopted } = await checkInvitedUserAdopted.run(tx, { userId })
+      if (adopted)
+        return false
+      await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
+      await deleteOrgUsersForUser.run(tx, { userId })
+      await deleteUserById.run(tx, { userId })
+      return true
+    })
   }
   catch {}
-  try {
-    await deleteOrgUsersForUser.run(pg, { userId })
-  }
-  catch {}
-  try {
-    await deleteUserById.run(pg, { userId })
-  }
-  catch {}
+  if (!owned)
+    return
+  // DB row is gone before GoTrue cleanup; a concurrent retry may recreate auth
+  // until deleteUser finishes. checkInvitedUserAdopted prevents deleting adopted
+  // public.users rows when the invitation was consumed elsewhere.
   try {
     await gotrueAdmin(c).deleteUser(userId)
   }
@@ -256,6 +293,7 @@ async function ensureOrgMembership(
 }
 
 app.post('/', async (c) => {
+  let creationError: { status: number, code?: string } | undefined
   let membershipFinalized = false
   let telemetryUserId: string | undefined
   let telemetryInvitationId: number | undefined
@@ -439,6 +477,9 @@ app.post('/', async (c) => {
           error: userError?.message ?? 'User already exists',
         })
       }
+      creationError = { status: userError?.status ?? 0, code: userError?.code }
+      if (userError?.status === 422 && isWeakPasswordError(userError))
+        return simpleError('invalid_password', isLeakedPasswordError(userError) ? LEAKED_PASSWORD_MESSAGE : 'Password does not meet requirements')
       return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation createUser', { error: userError?.message ?? 'Unknown error' })
     }
 
@@ -494,7 +535,7 @@ app.post('/', async (c) => {
 
       if (userNormalTableError) {
         didRollback = true
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
         return quickError(500, 'failed_to_accept_invitation', 'Failed to accept invitation insert', { error: userNormalTableError.message })
       }
 
@@ -514,14 +555,14 @@ app.post('/', async (c) => {
       if (sessionError) {
       // Rollback so retrying the same invitation does not get stuck on `createUser`.
         didRollback = true
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
         return quickError(400, 'sign_in_failed', 'Sign in failed, please retry', { error: sessionError.message })
       }
 
       const membershipError = await ensureOrgMembership(pg, user.user.id, invitation)
       if (membershipError) {
         didRollback = true
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
         return membershipError
       }
       membershipFinalized = true
@@ -541,7 +582,7 @@ app.post('/', async (c) => {
     }
     catch (e) {
       if (!didRollback && !membershipFinalized) {
-        await rollbackCreatedUser(c, pg, user.user.id)
+        await rollbackCreatedUser(c, pg, user.user.id, invitation)
       }
       throw e
     }
@@ -550,7 +591,8 @@ app.post('/', async (c) => {
     if (telemetryUserId && !membershipFinalized) {
       await captureOrganizationInvitationPosthogEvent(c, {
         event: 'organization_membership_invitation_failed',
-        failureReason: sanitizeOrganizationInvitationFailureReason(error, 'acceptance_failed'),
+        creationError,
+        failureReason: creationError ? 'account_creation_failed' : sanitizeOrganizationInvitationFailureReason(error, 'acceptance_failed'),
         flow: 'new_user_magic_link',
         pendingInvitationCount: 1,
         userId: telemetryUserId,

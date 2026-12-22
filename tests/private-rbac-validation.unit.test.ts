@@ -96,6 +96,41 @@ describe('rBAC validation hooks', () => {
     expect(await getIssues(createRoleBindingBodySchema, { ...validChannelBinding, channel_id: channelId })).toHaveLength(0)
   })
 
+  it.concurrent.each([
+    ['numeric bundle id', 42],
+    ['string bundle id', '42'],
+  ])('accepts %s for bundle scoped role bindings', async (_label, bundleId) => {
+    expect(await getIssues(createRoleBindingBodySchema, {
+      principal_type: 'user',
+      principal_id: USER_ID,
+      role_name: 'bundle_reader',
+      scope_type: 'bundle',
+      org_id: ORG_ID,
+      app_id: '550e8400-e29b-41d4-a716-446655440002',
+      bundle_id: bundleId,
+    })).toHaveLength(0)
+  })
+
+  it.concurrent.each([
+    ['zero', 0],
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['unsafe integer', Number.MAX_SAFE_INTEGER + 1],
+    ['zero string', '0'],
+    ['unsafe integer string', `${Number.MAX_SAFE_INTEGER + 1}`],
+  ])('rejects invalid bundle_id %s', async (_label, bundleId) => {
+    const issues = await getIssues(createRoleBindingBodySchema, {
+      principal_type: 'user',
+      principal_id: USER_ID,
+      role_name: 'bundle_reader',
+      scope_type: 'bundle',
+      org_id: ORG_ID,
+      app_id: '550e8400-e29b-41d4-a716-446655440002',
+      bundle_id: bundleId,
+    })
+    expect(issues.length).toBeGreaterThan(0)
+  })
+
   it.concurrent('parses headerless JSON bodies for update validation', async () => {
     const response = await createUpdateGroupApp().request(new Request(`http://localhost/groups/${ORG_ID}`, {
       method: 'PUT',

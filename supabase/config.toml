@@ -282,16 +282,6 @@ max_frequency = "5s"
 # enroll_enabled = true
 # verify_enabled = true
 
-# Passkey sign-in (/auth/v1/passkeys/*) for the local console. Production sets the
-# same on our GoTrue (cloudflare_workers/gotrue/cloudflare.config.ts) with RP ID capgo.app.
-[auth.passkey]
-enabled = true
-
-[auth.webauthn]
-rp_display_name = "Capgo"
-rp_id = "localhost"
-rp_origins = ["http://localhost:5173"]
-
 # Use an external OAuth provider. The full list of providers are: `apple`, `azure`, `bitbucket`,
 # `discord`, `facebook`, `github`, `gitlab`, `google`, `keycloak`, `linkedin_oidc`, `notion`, `twitch`,
 # `twitter`, `slack`, `spotify`, `workos`, `zoom`.
@@ -326,15 +316,11 @@ enabled = false
 # user_pool_region = "us-east-1"
 
 [edge_runtime]
-# Capgo serves its API from Cloudflare Workers (`bun backend` runs them with
-# wrangler). The one Edge Function left is `triggers`, where the workers'
-# QueueDispatcher wakes the queue consumers while the Queue DO rollout finishes.
-deno_version = 1
-enabled = true
-# Configure one of the supported request policies: `oneshot`, `per_worker`.
-# Use `oneshot` for hot reload, or `per_worker` for load testing.
-policy = "per_worker"
-# Port to attach the Chrome inspector for debugging edge functions.
+# Capgo has no Supabase Edge Functions: the API, queues and triggers run on the
+# Cloudflare Workers (`bun backend` starts them with wrangler).
+enabled = false
+# Unused: local dev runs no Supabase stack (bun run db:up -- --auth); the release's
+# `supabase db push` still reads this file.
 inspector_port = 8083
 
 [analytics]
@@ -355,7 +341,3 @@ s3_region = "env(S3_REGION)"
 s3_access_key = "env(S3_ACCESS_KEY)"
 # Configures AWS_SECRET_ACCESS_KEY for S3 bucket
 s3_secret_key = "env(S3_SECRET_KEY)"
-
-[functions.triggers]
-verify_jwt = false
-import_map = "./functions/deno.json"

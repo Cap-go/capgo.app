@@ -186,7 +186,6 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     expect(derivePluginStateRegionCode('capgo_plugin-na-prod')).toBe('na')
     expect(derivePluginStateRegionCode('capgo_plugin-eu-preprod')).toBe('eu')
     expect(derivePluginStateRegionCode('capgo_plugin-local')).toBe('local')
-    expect(derivePluginStateRegionCode('capgo_plugin-alpha')).toBe('eu')
     expect(derivePluginStateRegionCode(undefined)).toBe('eu')
 
     const expectedHints: Record<string, string> = {
@@ -380,6 +379,27 @@ describe('PluginStateRegion Durable Object & helpers', () => {
       {} as any,
     )
     expect(bad.status).toBe(400)
+
+    const legacyLong = `com.${'a'.repeat(90)}.app`
+    expect(legacyLong.length).toBeGreaterThan(96)
+    const legacySyncRes = await pluginWorker.fetch(
+      new Request(`https://plugin.eu.capgo.app${PLUGIN_STATE_REGION_SYNC_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apisecret': 'test-secret' },
+        body: JSON.stringify({
+          app_id: legacyLong,
+          docs: [{ cache_key: `ps1:a:${legacyLong}`, revision: '5', body: '{"v":{"ok":5}}' }],
+        }),
+      }),
+      env,
+      {} as any,
+    )
+    expect(legacySyncRes.status).toBe(200)
+    expect(await legacySyncRes.json()).toMatchObject({
+      status: 'ok',
+      app_id: legacyLong,
+      put: { stored: 1, skippedStale: 0, skippedOversize: 0 },
+    })
 
     const syncRes = await pluginWorker.fetch(
       new Request(`https://plugin.eu.capgo.app${PLUGIN_STATE_REGION_SYNC_PATH}`, {
@@ -896,8 +916,8 @@ describe('PluginStateRegion Durable Object & helpers', () => {
     }
   })
 
-  it('binds PluginStateRegion on non-EU prod regions, preprod, alpha, and local while omitting prod_eu and selfhost', async () => {
-    const doEnabledModes = ['prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'alpha', 'local'] as const
+  it('binds PluginStateRegion on non-EU prod regions, preprod, and local while omitting prod_eu and selfhost', async () => {
+    const doEnabledModes = ['prod_me', 'prod_hk', 'prod_jp', 'prod_as', 'prod_na', 'prod_af', 'prod_oc', 'prod_sa', 'preprod', 'local'] as const
     const doOmittedModes = ['prod_eu', 'selfhost'] as const
 
     for (const mode of doEnabledModes) {

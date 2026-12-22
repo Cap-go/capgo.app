@@ -32,8 +32,16 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   log: vi.fn(),
   queueInvoiceEmail: vi.fn(),
+  purgeOrgPluginCaches: vi.fn(async () => true),
+  purgePlanCacheForOrg: vi.fn(async () => undefined),
+  purgeOnPremCacheForOrg: vi.fn(async () => undefined),
 }))
 
+vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+  purgePlanCacheForOrg: mocks.purgePlanCacheForOrg,
+  purgeOnPremCacheForOrg: mocks.purgeOnPremCacheForOrg,
+}))
+vi.mock('../supabase/functions/_backend/utils/org_plugin_cache_purge.ts', () => ({ purgeOrgPluginCaches: mocks.purgeOrgPluginCaches }))
 vi.mock('../supabase/functions/_backend/utils/invoice_email.ts', () => ({ queueInvoiceEmail: mocks.queueInvoiceEmail }))
 
 vi.mock('hono/adapter', async importOriginal => ({
@@ -512,6 +520,28 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).events[0].type).toBe('org:charge_succeeded')
   })
 
+  it('purges the plugin caches of the org after a subscription charge succeeds', async () => {
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledTimes(1)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal), 10_000)
+  })
+
+  it('logs incomplete org cache purges when a purge resolves to false', async () => {
+    mocks.purgePlanCacheForOrg.mockResolvedValueOnce(false as any)
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Org cache purge incomplete after charge.succeeded',
+      orgId: org.id,
+      purge: 'plan',
+    }))
+  })
+
+  it('does not purge the plugin caches after a credit purchase', async () => {
+    mocks.invoicePayments.mockResolvedValue({ data: [] })
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(200)
+    expect(mocks.purgeOrgPluginCaches).not.toHaveBeenCalled()
+  })
+
   it('still ignores failed credit purchases', async () => {
     mocks.invoicePayments.mockResolvedValue({ data: [] })
     expect((await deliver(account, chargeEvent())).status).toBe(200)
@@ -635,6 +665,103 @@ describe.each(['ee', 'us'] as const)('%s billing notifications', (account) => {
     const sentEmails = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events).map(event => event.email)
     expect(sentEmails).toContain('former-email@example.com')
     expect(payment.dunning_emails).toEqual([])
+  })
+
+  it('still schedules cache purges when Bento rejects org:charge_succeeded on charge.succeeded', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_dunning',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    mocks.fetch.mockResolvedValueOnce(Response.json({ results: 0, failed: 1 }))
+    expect((await deliver(account, chargeEvent('charge.succeeded'))).status).toBe(503)
+    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledTimes(1)
+    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal))
+    expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledTimes(1)
+    expect(mocks.purgeOnPremCacheForOrg).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal))
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledTimes(1)
+    expect(mocks.purgeOrgPluginCaches).toHaveBeenCalledWith(expect.anything(), org.id, expect.any(AbortSignal), 10_000)
+    const [, , planSignal] = mocks.purgePlanCacheForOrg.mock.calls[0] as unknown as [unknown, string, AbortSignal]
+    const [, , onPremSignal] = mocks.purgeOnPremCacheForOrg.mock.calls[0] as unknown as [unknown, string, AbortSignal]
+    // One shared deadline bounds both Cloudflare purge requests so recovery is never held by stalled purge I/O.
+    expect(onPremSignal).toBe(planSignal)
+    expect(planSignal.aborted).toBe(false)
+  })
+
+  it('still emits dunning recovery when cache purges fail during inline background execution', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_purge_fail',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    mocks.purgePlanCacheForOrg.mockRejectedValueOnce(new Error('hyperdrive connection failed'))
+    mocks.purgeOnPremCacheForOrg.mockRejectedValueOnce(new Error('hyperdrive connection failed'))
+
+    const env = { ...environment(), CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true' }
+    expect((await deliver(account, chargeEvent('charge.succeeded'), { env })).status).toBe(200)
+    expect(mocks.purgePlanCacheForOrg).toHaveBeenCalledTimes(1)
+    expect(mocks.fetch).toHaveBeenCalled()
+    const sentEvents = mocks.fetch.mock.calls.flatMap(([, init]) => JSON.parse(init.body).events)
+    expect(sentEvents.every(event => event.type === 'org:charge_succeeded')).toBe(true)
+    expect(sentEvents.map(event => event.email)).toContain('former-email@example.com')
+    expect(payment.dunning_emails).toEqual([])
+    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Org cache purge failed after charge.succeeded',
+      orgId: org.id,
+    }))
+  })
+
+  it('logs every rejected purge and waits for slower sibling purges to settle', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_purge_settle',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    let pluginPurgeFinished = false
+    mocks.purgePlanCacheForOrg.mockRejectedValueOnce(new Error('plan purge failed'))
+    mocks.purgeOnPremCacheForOrg.mockRejectedValueOnce(new Error('on-prem purge failed'))
+    mocks.purgeOrgPluginCaches.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      pluginPurgeFinished = true
+      return true
+    })
+
+    const env = { ...environment(), CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true' }
+    expect((await deliver(account, chargeEvent('charge.succeeded'), { env })).status).toBe(200)
+    expect(pluginPurgeFinished).toBe(true)
+    const purgeLogs = mocks.log.mock.calls.filter(([entry]) => entry?.message === 'Org cache purge failed after charge.succeeded')
+    expect(purgeLogs).toHaveLength(2)
+  })
+
+  it('still propagates Bento failures from dunning recovery when cache purges fail inline', async () => {
+    const payment = {
+      status: 'succeeded',
+      subscription_id: 'sub_synthetic_purge_fail_bento',
+      paid_at: '2026-01-01T00:00:00.000Z' as string | null,
+      past_due_at: '2026-02-01T00:00:00.000Z' as string | null,
+      dunning_emails: ['former-email@example.com'],
+    }
+    database(account, true, account, payment)
+
+    mocks.purgePlanCacheForOrg.mockRejectedValueOnce(new Error('hyperdrive connection failed'))
+    mocks.fetch.mockResolvedValueOnce(Response.json({ results: 0, failed: 1 }))
+
+    const env = { ...environment(), CAPGO_PREVENT_BACKGROUND_FUNCTIONS: 'true' }
+    expect((await deliver(account, chargeEvent('charge.succeeded'), { env })).status).toBe(503)
+    expect(mocks.fetch).toHaveBeenCalled()
+    expect(payment.dunning_emails).toEqual(['former-email@example.com'])
   })
 
   it('exits dunning on invoice.paid when a past-due invoice is settled without a card charge', async () => {

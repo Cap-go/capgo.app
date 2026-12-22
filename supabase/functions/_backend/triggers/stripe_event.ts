@@ -19,16 +19,17 @@ import { handleAutoTopUpInvoicePaid, handleAutoTopUpPaymentIntent } from '../uti
 import { getFallbackCreditProductId } from '../utils/credits.ts'
 import { BRES, quickError, simpleError } from '../utils/hono.ts'
 import { middlewareStripeWebhook } from '../utils/hono_middleware_stripe.ts'
-import { cloudlog, cloudlogErr } from '../utils/logging.ts'
+import { cloudlog, cloudlogErr, serializeError } from '../utils/logging.ts'
 import { getOpenAIFirstPaymentAt, trackOpenAIFirstPayment } from '../utils/openai_ads_first_payment.ts'
 import { getOrgAdminMemberEmailsForTags } from '../utils/org_email_notifications.ts'
+import { purgeOrgPluginCaches } from '../utils/org_plugin_cache_purge.ts'
 import { beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../utils/pg.ts'
 import { isTransientDatabaseError } from '../utils/pg_errors.ts'
 import { extractCardFromLegacySource, notifyExpiringCard } from '../utils/card_expiry_dunning.ts'
 import { tierPricePercent } from '../utils/country_price_tier.ts'
 import { getPlanPriceInterval } from '../utils/plan_price_interval.ts'
 import { groupIdentifyPosthog } from '../utils/posthog.ts'
-import { enforceRegionalPrice, enforceRegionalPriceForCustomer } from '../utils/regional_price.ts'
+import { enforceRegionalPrice, hasRegionalPriceBeenValidated, maybeMarkGrandfatheredRegionalPrice } from '../utils/regional_price.ts'
 import { getRetryablePostgrestStatus, isRetryablePostgrestError } from '../utils/retry.ts'
 import { limit, where } from '../utils/reylo_clauses.ts'
 import { orgsRef, plansFull, stripeInfoFull } from '../utils/shared_queries/billing.generated.ts'
@@ -389,7 +390,7 @@ function decideInvoicePayment(
 
 function toStripeInfoUpdate(data: StripeData['data']): StripeInfoUpdate {
   const updateData = Object.fromEntries(
-    Object.entries(data).filter(([_, value]) => value !== undefined),
+    Object.entries(data).filter(([, value]) => value !== undefined),
   ) as StripeInfoUpdate
   if (data.status === 'past_due')
     updateData.status = 'succeeded'
@@ -398,7 +399,7 @@ function toStripeInfoUpdate(data: StripeData['data']): StripeInfoUpdate {
 
 function compactMetadata(metadata: Record<string, string | undefined>) {
   return Object.fromEntries(
-    Object.entries(metadata).filter(([_, value]) => value !== undefined),
+    Object.entries(metadata).filter(([, value]) => value !== undefined),
   ) as Record<string, string>
 }
 
@@ -2268,9 +2269,6 @@ async function handleCustomerProfileStripeEvent(
       stripeEvent,
     )
     await syncBillingBentoTagsFromStoredStripeInfo(c, billingOrg, stripeData.data.customer_id)
-    // A new billing address or default card can disqualify a regional discount.
-    if (stripeEvent.type === 'customer.updated' && ['address', 'invoice_settings'].some(key => key in (stripeEvent.data.previous_attributes ?? {})))
-      await enforceRegionalPriceForCustomer(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeData.data.customer_id)
   }
 
   if (stripeEvent.type === 'customer.created') {
@@ -2773,12 +2771,47 @@ async function handleInvoiceStripeEvent(
   return null
 }
 
+const CHARGE_CACHE_PURGE_TIMEOUT_MS = 10_000
+
 async function handleChargeSucceededStripeEvent(
   c: Context<MiddlewareKeyVariablesStripe>,
   org: Org,
   stripeData: StripeData,
   invoiceCustomerEmail?: string | null,
 ) {
+  // The org just paid: do not wait for the stripe_info trigger to reach every cache.
+  // allSettled: one failing purge must not settle the task while siblings still run.
+  // Bound the Cloudflare purge requests (and their response bodies): with background functions
+  // disabled this await runs inline and must not hold dunning recovery or the webhook response.
+  const purgeSignal = AbortSignal.timeout(CHARGE_CACHE_PURGE_TIMEOUT_MS)
+  const purgeTasks = [
+    { name: 'plan', promise: purgePlanCacheForOrg(c, org.id, purgeSignal) },
+    { name: 'on-prem', promise: purgeOnPremCacheForOrg(c, org.id, purgeSignal) },
+    { name: 'plugin', promise: purgeOrgPluginCaches(c, org.id, purgeSignal, CHARGE_CACHE_PURGE_TIMEOUT_MS) },
+  ] as const
+  await backgroundTask(c, Promise.allSettled(purgeTasks.map(task => task.promise)).then((results) => {
+    for (const [index, result] of results.entries()) {
+      const purge = purgeTasks[index]?.name
+      if (result.status === 'rejected') {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Org cache purge failed after charge.succeeded',
+          orgId: org.id,
+          purge,
+          error: serializeError(result.reason),
+        })
+      }
+      else if (result.value === false) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'Org cache purge incomplete after charge.succeeded',
+          orgId: org.id,
+          purge,
+          aborted: purgeSignal.aborted,
+        })
+      }
+    }
+  }))
   // Canonical dunning exit. Do not also emit this from subscription.updated:
   // Stripe sends both, and a plan change is not proof of payment recovery.
   await emitDunningRecovery(c, org, stripeData.data.customer_id, invoiceCustomerEmail)
@@ -3094,7 +3127,22 @@ async function getSubscriptionPaymentState(
   const paymentIntent = invoice.status === 'open' && invoice.id
     ? await getSubscriptionInvoicePaymentIntent(stripe, invoice.id)
     : null
-  const state = subscriptionInvoicePaymentStateFromInvoice(invoice, paymentIntent?.status ?? null)
+  let allowVoidRecovery = false
+  if (
+    invoice.status === 'void'
+    && invoice.billing_reason !== 'subscription_create'
+    && !selfServeBankTransfer
+    && (Boolean(customer.paid_at) || isPaidSubscriptionUpdate(customer, stripeData.data.subscription_id))
+  ) {
+    // Only recover from a void invoice when it is still the live subscription's latest_invoice
+    // (not a stale/replaced invoice from an earlier webhook) and the live subscription is active.
+    const liveSubscription = await stripe.subscriptions.retrieve(subscription.id)
+    const liveLatestInvoiceId = typeof liveSubscription.latest_invoice === 'string'
+      ? liveSubscription.latest_invoice
+      : liveSubscription.latest_invoice?.id
+    allowVoidRecovery = liveSubscription.status === 'active' && liveLatestInvoiceId === invoice.id
+  }
+  const state = subscriptionInvoicePaymentStateFromInvoice(invoice, paymentIntent?.status ?? null, { allowVoidRecovery })
   return bankTransferPaymentState(
     selfServeBankTransfer,
     state,
@@ -3205,6 +3253,30 @@ async function handleOrphanTrialEvent(c: Context<MiddlewareKeyVariablesStripe>, 
   return null
 }
 
+function shouldEnforceRegionalPriceForEvent(
+  stripeEvent: Stripe.Event,
+  currentStripeInfo: Pick<StripeInfoRow, 'status' | 'subscription_id'> | null | undefined,
+): stripeEvent is Stripe.CustomerSubscriptionCreatedEvent | Stripe.CustomerSubscriptionUpdatedEvent {
+  if (stripeEvent.type !== 'customer.subscription.created' && stripeEvent.type !== 'customer.subscription.updated')
+    return false
+  const subscription = stripeEvent.data.object
+  if (hasRegionalPriceBeenValidated(subscription))
+    return false
+  const establishedPaidOnThisSub = currentStripeInfo?.subscription_id === subscription.id
+    && currentStripeInfo.status === 'succeeded'
+  if (stripeEvent.type === 'customer.subscription.created')
+    return true
+  const previous = stripeEvent.data.previous_attributes
+  const isDeferredScheduleRelease = Boolean(previous?.schedule) && !subscription.schedule && isTrialPlanSubscription(subscription)
+  const isDeferredIncomplete = previous?.status === 'incomplete' || previous?.status === 'incomplete_expired'
+  // Deferred one-time check when a trial-plan schedule releases or Checkout completes its first payment.
+  if (isDeferredScheduleRelease || isDeferredIncomplete)
+    return true
+  if (establishedPaidOnThisSub)
+    return false
+  return false
+}
+
 async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
   const stripeData = c.get('stripeData')!
   const stripeEvent = c.get('stripeEvent')!
@@ -3284,11 +3356,18 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
     await cancelTrialPlanScheduleForSubscription(c, getStripe(c, getWebhookBillingAccount(c)), stripeEvent.data.object)
   }
 
-  // A regional discount needs a card and billing address from its region; otherwise the price is raised.
-  // Also checked when a trial-plan schedule releases the subscription, since scheduled ones are skipped.
-  if (stripeEvent.type === 'customer.subscription.created'
-    || (stripeEvent.type === 'customer.subscription.updated' && ['status', 'default_payment_method', 'schedule'].some(key => key in (stripeEvent.data.previous_attributes ?? {})))) {
-    await enforceRegionalPrice(c, getStripe(c, getWebhookBillingAccount(c)), getWebhookBillingAccount(c), stripeEvent.data.object)
+  // Enforce regional pricing once on newly created subscriptions, including deferred activations
+  // (incomplete Checkout subscriptions and schedule-managed trial plans). Existing paid subscriptions
+  // are grandfathered at their sold tier and must never be re-priced by update webhooks.
+  const stripe = getStripe(c, getWebhookBillingAccount(c))
+  if (stripeEvent.type === 'customer.subscription.created' || stripeEvent.type === 'customer.subscription.updated') {
+    const subscription = stripeEvent.data.object
+    if (shouldEnforceRegionalPriceForEvent(stripeEvent, customer)) {
+      await enforceRegionalPrice(c, stripe, getWebhookBillingAccount(c), subscription)
+    }
+    else {
+      await maybeMarkGrandfatheredRegionalPrice(stripe, subscription, customer)
+    }
   }
 
   const subscriptionResponse = await handleSubscriptionStripeEvent(c, stripeEvent, stripeData, org, customer)
@@ -3300,6 +3379,8 @@ async function stripeEventHandler(c: Context<MiddlewareKeyVariablesStripe>) {
 
 export const stripeEventTestUtils = {
   handleOrphanTrialEvent,
+  shouldEnforceRegionalPriceForEvent,
+  getSubscriptionPaymentState,
   BENTO_CHARGE_SUCCEEDED_EVENT,
   BENTO_FAILED_PAYMENT_EVENT,
   BENTO_PAYMENT_ACTION_REQUIRED_EVENT,

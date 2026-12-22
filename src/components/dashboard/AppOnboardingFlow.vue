@@ -321,6 +321,12 @@ const orgNameInput = ref(profileCompanyName.value)
 const hasEditedOrgName = ref(!!profileCompanyName.value)
 const estimatedUsersIndex = ref<number | null>(null)
 const isStoreImportOpen = ref(false)
+const appNameInput = ref<HTMLInputElement | null>(null)
+const showNameError = ref(false)
+watch(appName, (name) => {
+  if (name.trim())
+    showNameError.value = false
+})
 const appIdInput = ref<HTMLInputElement | null>(null)
 const conflictGuidance = ref<HTMLElement | null>(null)
 const isStoreIconImportOpen = ref(false)
@@ -1887,7 +1893,8 @@ function continueFromAppName() {
   if (isAppDetailsNavigationPending.value)
     return
   if (!appName.value.trim()) {
-    toast.error(t('app-onboarding-toast-name-required'))
+    showNameError.value = true
+    appNameInput.value?.focus()
     return
   }
   if (!props.preOrg && existingApp.value === null) {
@@ -2021,8 +2028,7 @@ async function uploadIcon(appId: string, iconSourceUrl?: string) {
 }
 
 function onAppDetailsEnter() {
-  if (!isAppDetailsNavigationPending.value && appName.value.trim())
-    continueFromAppName()
+  continueFromAppName()
 }
 
 function onStoreUrlEnter() {
@@ -3724,15 +3730,20 @@ defineExpose({
                     <label for="app-onboarding-name" class="text-sm font-medium text-slate-800 dark:text-slate-200">{{ t('app-name') }} <span class="text-red-500" aria-hidden="true">*</span></label>
                     <input
                       id="app-onboarding-name"
+                      ref="appNameInput"
                       v-model="appName"
+                      :aria-invalid="showNameError"
+                      :aria-describedby="showNameError ? 'app-name-error' : undefined"
                       data-test="app-onboarding-name"
                       required
                       class="mt-2 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 text-sm text-slate-950 outline-none transition placeholder:text-slate-400 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/10 dark:border-white/20 dark:bg-slate-950/90 dark:text-white dark:placeholder:text-slate-500 dark:focus:border-primary-500 dark:focus:ring-primary-500/30"
-                      :placeholder="t('app-onboarding-name-placeholder')"
                       maxlength="100"
                       @input="onAppNameInput"
                       @keydown.enter.prevent="onAppDetailsEnter"
                     >
+                    <p v-if="showNameError" id="app-name-error" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                      {{ t('app-onboarding-toast-name-required') }}
+                    </p>
                   </div>
 
                   <div>
@@ -3830,10 +3841,11 @@ defineExpose({
                         v-for="suggestion in appIdSuggestions"
                         :key="suggestion"
                         type="button"
-                        class="min-h-9 rounded-full border border-slate-300 bg-white px-3 py-1 font-mono text-xs text-slate-700 transition hover:border-primary-500/40 hover:text-primary-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-white/20 dark:bg-slate-950/90 dark:text-slate-200 dark:hover:border-white/30 dark:hover:text-white"
+                        data-test="app-id-recovery"
+                        class="d-btn d-btn-outline min-h-11 h-auto max-w-full py-2"
                         @click="applyAppIdSuggestion(suggestion)"
                       >
-                        {{ suggestion }}
+                        <span class="min-w-0 break-all whitespace-normal">{{ t('app-onboarding-use-id', { appId: suggestion }) }}</span>
                       </button>
                     </div>
                   </div>
@@ -4004,7 +4016,7 @@ defineExpose({
                       type="button"
                       class="d-btn min-h-12"
                       :class="whiteCardPrimaryButtonClass()"
-                      :disabled="isAppDetailsNavigationPending || (appDetailsStep === 'name' && !appName.trim())"
+                      :disabled="isAppDetailsNavigationPending"
                       data-test="app-onboarding-continue"
                       @click="continueFromCurrentAppDetailsStep"
                     >

@@ -20,6 +20,7 @@ import {
   mcpDeleteChannelInputSchema,
   mcpDoctorInputSchema,
   mcpSearchDocsInputSchema,
+  mcpSubmitDocFeedbackInputSchema,
   mcpGenerateEncryptionKeysInputSchema,
   mcpGetCurrentBundleInputSchema,
   mcpPromoteChannelInputSchema,
@@ -44,6 +45,7 @@ import {
   mcpUpdateOrganizationInputSchema,
 } from './tool-schemas'
 import { CapgoSDK } from '../sdk'
+import { postDocFeedbackApi } from '../docs/feedback'
 import { searchCapgoDocs } from '../shared/docs-search'
 import { getConfigWriteTarget, setConfigWriteTarget } from '../config'
 import { clearSavedKey, getLoginState, loginSuccessMessage, logoutMessage, validateAndSaveKey, whoamiMessage } from '../auth/session'
@@ -919,9 +921,34 @@ function createMcpServer(era: ProtocolEra): McpServer {
   )
 
   server.registerTool(
+    'capgo_submit_doc_feedback',
+    {
+      description: 'Send a question, frustration, bug report or suggestion about a Capgo documentation page while implementing against it.',
+      inputSchema: mcpSubmitDocFeedbackInputSchema,
+      annotations: { readOnlyHint: false, openWorldHint: true },
+    },
+    async (input, extra) => {
+      // Bounded by DOC_FEEDBACK_TIMEOUT_MS and the client's cancellation, so it cannot hold the tool queue.
+      const result = await postDocFeedbackApi({
+        ...input,
+        cliVersion: input.cliVersion ?? pack.version,
+      }, extra.mcpReq.signal)
+      if (!result.ok) {
+        return {
+          content: [{ type: 'text' as const, text: result.data?.message ?? result.data?.error ?? `HTTP ${result.status}` }],
+          isError: true,
+        }
+      }
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result.data, null, 2) }],
+      }
+    },
+  )
+
+  server.registerTool(
     'capgo_doctor',
     {
-      description: 'Run diagnostics on the Capgo installation and get system information',
+      description: 'Diagnose a Capacitor app folder (pass projectDir: the absolute app path). Returns app info, installed and latest versions of @capgo/*, @capawesome/* and capacitor-* packages (not @capacitor/*), outdatedDependencies and installCommands: run each command in its cwd.',
       inputSchema: mcpDoctorInputSchema,
     },
     async ({ packageJson }) => {

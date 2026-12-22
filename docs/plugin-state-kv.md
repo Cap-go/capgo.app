@@ -389,7 +389,7 @@ share rather than sampling an entire app as one device.
 
 Both the `PLUGIN_STATE` KV namespace and the `PLUGIN_STATE_POINTERS` R2 bucket
 must match between API and plugin workers in each environment. The pointer
-buckets are provisioned and bound for production, preproduction, and alpha;
+buckets are provisioned and bound for production and preproduction;
 local workers share a local pointer bucket. Provisioning those bindings does
 not enable reads or sync. Rollout remains off until the controls above are
 explicitly enabled. The sync endpoint requires the existing internal API secret.
@@ -674,9 +674,13 @@ in that same snapshot. A claim reserves a strictly increasing marker value
 in its primary control transaction after observing committed producer rows.
 The existing heartbeat preserves this ordering even if the primary clock moves
 backward. One marker write is needed per newly claimed payload batch, policy
-claim, or new inventory pass; deferrals reuse their durable barrier. All ten source tables must also
-be streaming in the marker's subscription; a heartbeat alone does not prove
-initial table-copy completion. Missing markers, unready subscriptions, replica
+claim, or new inventory pass; deferrals reuse their durable barrier. On a
+logical subscriber, all ten source tables must also be streaming in the
+marker's subscription; a heartbeat alone does not prove initial table-copy
+completion. A physical standby (`pg_is_in_recovery()`) replays the primary's
+WAL in commit order for every table, so a visible barrier there already
+implies every earlier commit, and no subscription check applies. Lag still
+defers: a trailing standby has not replayed the barrier yet. Missing markers, unready subscriptions, replica
 lag, connection errors, or missing EU bindings defer publication without a
 primary source fallback or completion ACK. Deferral preserves the exact barrier
 and cursor and refunds the unused publication attempt; actual publication
@@ -712,14 +716,14 @@ serializes this check with claims; an already claimed or source-deferred job kee
 its durable barrier and cannot absorb a newer repair request. Archived exact-key
 restoration still runs when a fresh full job is reused.
 
-The API worker's prod and alpha environments reuse the existing
+The API worker's prod environment reuses the existing
 `HYPERDRIVE_CAPGO_READ_EU` resource used by plugin workers, under the dedicated
 `HYPERDRIVE_CAPGO_READ_PLUGIN_STATE_EU` binding. This leaves unrelated API
 read helpers on their existing routes. Preprod has no EU
 publisher binding and fails closed because its legacy plugin read resource
 points to a development primary. Local/CI must explicitly configure
 `LOCAL_READ_REPLICA_SUPABASE_DB_URL` in a `*-local` runtime; only that fixture
-mode omits the logical-subscription readiness check. No request-path cache
+mode and physical standbys skip the logical-subscription readiness check. No request-path cache
 bypass or shared Hyperdrive cache change is involved.
 
 Timing logs have `message=plugin_state_request_timing`, the path, method,
@@ -761,7 +765,7 @@ bun run check:plugin-worker-size
 Start this worktree's local services and enable strict KV reads:
 
 ```sh
-bun run supabase:start
+bun run db:up -- --auth && bun run db:provision
 PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=true \
   ./scripts/start-cloudflare-workers.sh
 ```
@@ -769,9 +773,9 @@ PLUGIN_STATE_KV=on PLUGIN_STATE_KV_AUTHORITATIVE=true PLUGIN_STATE_KV_STRICT=tru
 In another terminal:
 
 ```sh
-bun run supabase:with-env -- bun run test:cloudflare:plugin:kv
+bun run db:with-env -- bun run test:cloudflare:plugin:kv
 PLUGIN_STATE_BENCH_OUTPUT=.context/plugin-state-benchmark.json \
-  bun run supabase:with-env -- bun scripts/benchmark-plugin-state.ts
+  bun run db:with-env -- bun scripts/benchmark-plugin-state.ts
 ```
 
 The existing plugin suite runs against both modes in separate CI jobs. The KV

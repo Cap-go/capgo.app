@@ -2,7 +2,7 @@
 import type { Plan } from '~/services/console'
 import { storeToRefs } from 'pinia'
 import colors from 'tailwindcss/colors'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '~/components/PageHeader.vue'
@@ -14,7 +14,7 @@ import ChartBarIcon from '~/icons/chart-bar.svg?component'
 import InformationInfo from '~/icons/info.svg?component'
 import { invokeCapgoApi } from '~/services/capgoApi'
 import { getPlans } from '~/services/console'
-import { bytesToGb, getDaysBetweenDates } from '~/services/conversion'
+import { bytesToGb } from '~/services/conversion'
 import {
   CHART_REFRESH_POLL_MS,
   CHART_REFRESH_TIMEOUT_MS,
@@ -27,12 +27,14 @@ import {
   requestOrgChartRefresh,
   shouldAutoRequestChartRefresh,
 } from '~/services/dashboardRefresh'
+import { buildUsageByApp, createBillingProjector, createUsageDayIndex } from '~/services/dashboardUsageSeries'
 import { addUtcDays, formatLocalDate, formatLocalDateTime, formatUtcDateTimeAsLocal, normalizeToUtcStartOfDay } from '~/services/date'
 import { DEMO_APP_NAMES, generateDemoBandwidthData, generateDemoMauData, generateDemoStorageData } from '~/services/demoChartData'
 import { useDashboardAppsStore } from '~/stores/dashboardApps'
 import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { dashboardPlanFit } from '~/utils/organizationBilling'
 import DeploymentStatsCard from './DeploymentStatsCard.vue'
 import UpdateStatsCard from './UpdateStatsCard.vue'
 import UsageCard from './UsageCard.vue'
@@ -56,7 +58,8 @@ const data = ref({
   bandwidth: [] as number[],
 })
 
-const dataByApp = ref({
+// Breakdowns are replaced as complete snapshots. Avoid tracking each app and day.
+const dataByApp = shallowRef({
   mau: {} as { [appId: string]: number[] },
   storageByteHours: {} as { [appId: string]: number[] },
   bandwidth: {} as { [appId: string]: number[] },
@@ -77,6 +80,7 @@ const reloadTrigger = ref(0) // Increment this to trigger reload in all charts
 
 // Per-org cache for 30-day data: Map<orgId, cachedData>
 const cacheByOrg = new Map<string, {
+  endDay: number
   mau: number[]
   storageByteHours: number[]
   bandwidth: number[]
@@ -425,7 +429,7 @@ async function reloadAllCharts(options: { refreshAppCatalog?: boolean } = {}) {
         if (!disposed && scopeKey === currentScopeKey.value)
           reloadTrigger.value++
       }),
-      orgId ? main.updateDashboard(orgId, last30DaysStart.toISOString(), last30DaysEnd.toISOString()) : Promise.resolve(),
+      orgId ? main.updateDashboard(orgId, last30DaysStart.toISOString(), last30DaysEnd.toISOString(), dashboardPlanFit(effectiveOrganization.value)) : Promise.resolve(),
     ])
     if (request.isCurrent())
       await loadData(true)
@@ -516,39 +520,6 @@ async function getAppStats(rangeStart: Date, rangeEnd: Date) {
   }
 }
 
-// Helper function to filter 30-day data to billing period
-function filterToBillingPeriod(fullData: { mau: number[], storageByteHours: number[], bandwidth: number[] }, last30DaysStart: Date, billingStart: Date) {
-  const currentDate = normalizeToUtcStartOfDay()
-
-  // Calculate billing period length - use getDaysBetweenDates for consistency
-  // Simply calculate days between billing start and current date + 1 (to include today)
-  const currentBillingDay = getDaysBetweenDates(billingStart, currentDate) + 1
-
-  // Create arrays for billing period length
-  const billingData = {
-    mau: Array.from({ length: currentBillingDay }).fill(undefined) as number[],
-    storageByteHours: Array.from({ length: currentBillingDay }).fill(undefined) as number[],
-    bandwidth: Array.from({ length: currentBillingDay }).fill(undefined) as number[],
-  }
-
-  // Map 30-day data to billing period
-  for (let i = 0; i < 30; i++) {
-    const dataDate = addUtcDays(last30DaysStart, i)
-
-    // Check if this date falls within current billing period
-    if (dataDate >= billingStart && dataDate <= currentDate) {
-      const billingIndex = getDaysBetweenDates(billingStart, dataDate)
-      if (billingIndex >= 0 && billingIndex < currentBillingDay) {
-        billingData.mau[billingIndex] = fullData.mau[i]
-        billingData.storageByteHours[billingIndex] = fullData.storageByteHours[i]
-        billingData.bandwidth[billingIndex] = fullData.bandwidth[i]
-      }
-    }
-  }
-
-  return { data: billingData }
-}
-
 async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => true) {
   // Always work with last 30 UTC days of data
   // End date should be next UTC midnight to include all of today's UTC data
@@ -566,12 +537,12 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   const cachedData = cacheByOrg.get(cacheKey) ?? null
   const cachedDataByApp = cacheByOrgByApp.get(cacheKey) ?? null
 
-  if (cachedData && !forceRefetch) {
+  if (cachedData?.endDay === todayUtc.getTime() && !forceRefetch) {
     // Filter data based on billing period mode
     if (useBillingPeriod.value) {
       // Show only data within billing period
-      const filteredData = filterToBillingPeriod(cachedData, last30DaysStart, billingStart)
-      data.value = filteredData.data
+      const project = createBillingProjector(billingStart, todayUtc)
+      data.value = project(cachedData)
 
       // Filter by-app data too if available
       if (cachedDataByApp && Object.keys(cachedDataByApp.mau).length > 0) {
@@ -586,10 +557,10 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
             storageByteHours: cachedDataByApp.storageByteHours[appId],
             bandwidth: cachedDataByApp.bandwidth[appId],
           }
-          const filteredAppData = filterToBillingPeriod(appData, last30DaysStart, billingStart)
-          newDataByApp.mau[appId] = filteredAppData.data.mau
-          newDataByApp.storageByteHours[appId] = filteredAppData.data.storageByteHours
-          newDataByApp.bandwidth[appId] = filteredAppData.data.bandwidth
+          const filteredAppData = project(appData)
+          newDataByApp.mau[appId] = filteredAppData.mau
+          newDataByApp.storageByteHours[appId] = filteredAppData.storageByteHours
+          newDataByApp.bandwidth[appId] = filteredAppData.bandwidth
         })
         dataByApp.value = newDataByApp
       }
@@ -601,20 +572,8 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
         storageByteHours: [...cachedData.storageByteHours],
         bandwidth: [...cachedData.bandwidth],
       }
-      if (cachedDataByApp) {
-        // Deep copy the by-app data to ensure reactivity
-        const newDataByApp = {
-          mau: {} as { [appId: string]: number[] },
-          storageByteHours: {} as { [appId: string]: number[] },
-          bandwidth: {} as { [appId: string]: number[] },
-        }
-        Object.keys(cachedDataByApp.mau).forEach((appId) => {
-          newDataByApp.mau[appId] = [...cachedDataByApp.mau[appId]]
-          newDataByApp.storageByteHours[appId] = [...cachedDataByApp.storageByteHours[appId]]
-          newDataByApp.bandwidth[appId] = [...cachedDataByApp.bandwidth[appId]]
-        })
-        dataByApp.value = newDataByApp
-      }
+      if (cachedDataByApp)
+        dataByApp.value = cachedDataByApp
     }
 
     return
@@ -624,14 +583,6 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   if (!isCurrent())
     return
 
-  const finalData = globalStats.map((item: any) => {
-    const itemDate = normalizeToUtcStartOfDay(new Date(item.date))
-    return {
-      ...item,
-      date: itemDate,
-    } as { mau: number, storage_byte_hours?: number, bandwidth: number, date: Date }
-  })
-
   // Create 30-day arrays
   const full30DayData = {
     mau: Array.from({ length: 30 }).fill(undefined) as number[],
@@ -640,8 +591,9 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   }
 
   // Populate with data from last 30 days
-  finalData.forEach((item) => {
-    const index = getDaysBetweenDates(last30DaysStart, item.date)
+  const dayIndex = createUsageDayIndex(last30DaysStart)
+  globalStats.forEach((item) => {
+    const index = dayIndex(item.date)
     if (index >= 0 && index < 30) {
       full30DayData.mau[index] = item.mau
       full30DayData.storageByteHours[index] = bytesToGb(item.storage_byte_hours ?? 0, 2)
@@ -650,45 +602,11 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   })
 
   // Store in per-org cache
-  cacheByOrg.set(cacheKey, full30DayData)
+  cacheByOrg.set(cacheKey, { ...full30DayData, endDay: todayUtc.getTime() })
 
   // Process by-app data if available
   appNames.value = appNamesMap
-  const full30DayDataByApp = {
-    mau: {} as { [appId: string]: number[] },
-    storageByteHours: {} as { [appId: string]: number[] },
-    bandwidth: {} as { [appId: string]: number[] },
-  }
-
-  if (byAppStats && Array.isArray(byAppStats) && byAppStats.length > 0 && !props.appId) {
-    // Group by app_id
-    const appGroups: { [appId: string]: any[] } = {}
-    byAppStats.forEach((item: any) => {
-      if (!appGroups[item.app_id]) {
-        appGroups[item.app_id] = []
-      }
-      appGroups[item.app_id].push({
-        ...item,
-        date: new Date(item.date),
-      })
-    })
-
-    // Process each app's data for 30 days
-    Object.keys(appGroups).forEach((appId) => {
-      full30DayDataByApp.mau[appId] = Array.from({ length: 30 }).fill(undefined) as number[]
-      full30DayDataByApp.storageByteHours[appId] = Array.from({ length: 30 }).fill(undefined) as number[]
-      full30DayDataByApp.bandwidth[appId] = Array.from({ length: 30 }).fill(undefined) as number[]
-
-      appGroups[appId].forEach((item) => {
-        const index = getDaysBetweenDates(last30DaysStart, item.date)
-        if (index >= 0 && index < 30) {
-          full30DayDataByApp.mau[appId][index] = item.mau
-          full30DayDataByApp.storageByteHours[appId][index] = bytesToGb(item.storage_byte_hours ?? 0, 2)
-          full30DayDataByApp.bandwidth[appId][index] = bytesToGb(item.bandwidth ?? 0, 2)
-        }
-      })
-    })
-  }
+  const full30DayDataByApp = buildUsageByApp(!props.appId && Array.isArray(byAppStats) ? byAppStats : [], last30DaysStart)
 
   // Store in per-org cache
   cacheByOrgByApp.set(cacheKey, full30DayDataByApp)
@@ -697,8 +615,8 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
   // Filter data based on billing period mode
   if (useBillingPeriod.value) {
     // Show only data within billing period
-    const filteredData = filterToBillingPeriod(full30DayData, last30DaysStart, billingStart)
-    data.value = filteredData.data
+    const project = createBillingProjector(billingStart, todayUtc)
+    data.value = project(full30DayData)
 
     // Filter by-app data too
     if (Object.keys(full30DayDataByApp.mau).length > 0) {
@@ -713,10 +631,10 @@ async function getUsages(forceRefetch = false, isCurrent: () => boolean = () => 
           storageByteHours: full30DayDataByApp.storageByteHours[appId],
           bandwidth: full30DayDataByApp.bandwidth[appId],
         }
-        const filteredAppData = filterToBillingPeriod(appData, last30DaysStart, billingStart)
-        newDataByApp.mau[appId] = filteredAppData.data.mau
-        newDataByApp.storageByteHours[appId] = filteredAppData.data.storageByteHours
-        newDataByApp.bandwidth[appId] = filteredAppData.data.bandwidth
+        const filteredAppData = project(appData)
+        newDataByApp.mau[appId] = filteredAppData.mau
+        newDataByApp.storageByteHours[appId] = filteredAppData.storageByteHours
+        newDataByApp.bandwidth[appId] = filteredAppData.bandwidth
       })
       dataByApp.value = newDataByApp
     }
@@ -786,7 +704,7 @@ async function ensureDashboard() {
   const scopeKey = currentScopeKey.value
   const request = usageLoading.start()
   try {
-    await main.updateDashboard(orgId)
+    await main.updateDashboard(orgId, undefined, undefined, dashboardPlanFit(effectiveOrganization.value))
   }
   catch (error) {
     if (!disposed && scopeKey === currentScopeKey.value && !props.forceDemo) {
@@ -1116,8 +1034,8 @@ onBeforeUnmount(() => {
       :app-id="appId"
       class="col-span-full sm:col-span-6 xl:col-span-4"
     />
-    <BundleUploadsCard v-show="!appId" :use-billing-period="useBillingPeriod" :accumulated="useBillingPeriod && showCumulative" :reload-trigger="reloadTrigger" :force-demo="forceDemo" class="col-span-full sm:col-span-6 xl:col-span-4" />
-    <UpdateStatsCard v-show="!appId" :use-billing-period="useBillingPeriod" :accumulated="useBillingPeriod && showCumulative" :reload-trigger="reloadTrigger" :force-demo="forceDemo" class="col-span-full sm:col-span-6 xl:col-span-4" />
-    <DeploymentStatsCard v-show="!appId" :use-billing-period="useBillingPeriod" :accumulated="useBillingPeriod && showCumulative" :reload-trigger="reloadTrigger" :force-demo="forceDemo" class="col-span-full sm:col-span-6 xl:col-span-4" />
+    <BundleUploadsCard v-if="!appId" :use-billing-period="useBillingPeriod" :accumulated="useBillingPeriod && showCumulative" :reload-trigger="reloadTrigger" :force-demo="forceDemo" class="col-span-full sm:col-span-6 xl:col-span-4" />
+    <UpdateStatsCard v-if="!appId" :use-billing-period="useBillingPeriod" :accumulated="useBillingPeriod && showCumulative" :reload-trigger="reloadTrigger" :force-demo="forceDemo" class="col-span-full sm:col-span-6 xl:col-span-4" />
+    <DeploymentStatsCard v-if="!appId" :use-billing-period="useBillingPeriod" :accumulated="useBillingPeriod && showCumulative" :reload-trigger="reloadTrigger" :force-demo="forceDemo" class="col-span-full sm:col-span-6 xl:col-span-4" />
   </div>
 </template>

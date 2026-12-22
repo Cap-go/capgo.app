@@ -480,6 +480,9 @@ const defaultReplayTransport: InitReplayTransport = async (url, body, apikey, si
       body: JSON.stringify(body),
 headers: buildCliRequestHeaders({ 'Content-Type': 'application/json', capgkey: apikey }),
       method: 'POST',
+      // The request carries the API key: never follow a redirect to another origin.
+      // 'manual' like the API client; workerd rejects 'error'.
+      redirect: 'manual',
       signal,
     })
     return response.ok
@@ -529,7 +532,15 @@ class InitReplayRecorder implements InitReplayController {
     activeReplayFinish = () => this.finish()
     activeReplaySessionId = this.sessionId
   }
-  async finish() {
+  private finishing: Promise<void> | undefined
+  // Memoized: a second caller (e.g. the CLI error handler) must wait for the
+  // flush the first one started, not return before it completes.
+  finish(): Promise<void> {
+    this.finishing ??= this.runFinish()
+    return this.finishing
+  }
+
+  private async runFinish() {
     if (this.disposed)
       return
 
@@ -599,7 +610,9 @@ class InitReplayRecorder implements InitReplayController {
   }
 
   private recordOutput(chunk: unknown, encoding?: BufferEncoding) {
-    if (this.disposed)
+    // `finishing` is set synchronously by finish(): nothing written after the
+    // stop was requested may reach the final frame.
+    if (this.disposed || this.finishing)
       return
 
     const text = chunkToString(chunk, encoding)

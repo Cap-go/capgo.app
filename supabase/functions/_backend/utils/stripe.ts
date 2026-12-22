@@ -55,49 +55,6 @@ export {
 const TRACKED_STRIPE_SUBSCRIPTION_STATUSES = ['active', 'trialing', 'past_due'] as const
 const ISO_COUNTRY_CODE_REGEX = /^[A-Z]{2}$/
 
-// Checks if SUPABASE_URL points to a local instance
-function isLocalSupabase(c: Context): boolean {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return false
-  return supabaseUrl.includes('127.0.0.1') || supabaseUrl.includes('localhost')
-}
-
-// Extracts the Supabase project ID from SUPABASE_URL
-// e.g., "https://sb.capgo.app" -> "sb.capgo.app"
-function getSupabaseProjectId(c: Context): string | null {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return null
-  return supabaseUrl.split('//')[1]?.split('.')[0]?.split(':')[0] || null
-}
-
-// Builds a Supabase dashboard link to the orgs table filtered by customer_id
-function buildSupabaseDashboardLink(c: Context, customerId: string): string | null {
-  const supabaseUrl = getEnv(c, 'SUPABASE_URL')
-  if (!supabaseUrl)
-    return null
-
-  // Local Supabase Studio runs on API port + 2 (default: 54321 -> 54323).
-  if (isLocalSupabase(c)) {
-    try {
-      const api = new URL(supabaseUrl)
-      const apiPort = Number.parseInt(api.port || '54321', 10)
-      const studioPort = apiPort + 2
-      return `${api.protocol}//${api.hostname}:${studioPort}/project/default/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-    }
-    catch {
-      return `http://127.0.0.1:54323/project/default/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-    }
-  }
-
-  const projectId = getSupabaseProjectId(c)
-  if (!projectId)
-    return null
-  // 445780 is the orgs table ID in Supabase
-  return `https://supabase.com/dashboard/project/${projectId}/editor/445780?schema=public&filter=customer_id%3Aeq%3A${customerId}`
-}
-
 export type StripeEnvironment = 'live' | 'test'
 
 export function resolveStripeEnvironment(c: Context, account: BillingAccount = 'ee'): StripeEnvironment {
@@ -1110,8 +1067,13 @@ export function bankTransferPaymentState(
 export function subscriptionInvoicePaymentStateFromInvoice(
   invoice: Pick<Stripe.Invoice, 'status' | 'billing_reason'>,
   paymentIntentStatus: Stripe.PaymentIntent.Status | null | undefined,
+  options?: { allowVoidRecovery?: boolean },
 ): 'paid' | 'unpaid' | 'first_invoice_unpaid' {
   if (invoice.status === 'paid')
+    return 'paid'
+  // A voided non-first invoice owes nothing, so an already-paid active card subscription can recover to succeeded.
+  // Callers must verify prior payment history, non-bank-transfer flow, and live latest_invoice identity.
+  if (options?.allowVoidRecovery && invoice.status === 'void' && invoice.billing_reason !== 'subscription_create')
     return 'paid'
   // Renewal/access gating: ACH/async renewals stay usable while processing; first invoices stay blocked until settled.
   if (invoice.status === 'open' && paymentIntentStatus === 'processing' && invoice.billing_reason !== 'subscription_create')
@@ -1788,8 +1750,10 @@ export async function createCheckout(c: Context, customerId: string, recurrence:
     const allowedSuccessUrl = getAllowedRedirectUrl(c, successUrl, 'success_url')
     const allowedCancelUrl = getAllowedRedirectUrl(c, cancelUrl, 'cancel_url')
     const publishableKey = getEmbeddedCheckoutPublishableKey(c, billingAccount, embedded)
+    const stripe = getStripe(c, billingAccount)
+    await discardUnpaidBankTransferSubscriptions(stripe, customerId, assertHeld)
     await assertHeld()
-    const session = await getStripe(c, billingAccount).checkout.sessions.create({
+    const session = await stripe.checkout.sessions.create({
       allow_promotion_codes: true,
       // A regional discount needs a billing address: the webhook checks it and the card against the region.
       billing_address_collection: getPriceTier(quote.planPrice) === FULL_PRICE_TIER ? 'auto' : 'required',
@@ -1871,17 +1835,21 @@ async function releaseTrialSchedule(stripe: Stripe, subscription: Stripe.Subscri
     await stripe.subscriptionSchedules.release(scheduleId, {}, billingRequestOptions)
 }
 
+async function cancelOpenSubscription(stripe: Stripe, subscription: Stripe.Subscription) {
+  const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
+  if (scheduleId) {
+    await stripe.subscriptionSchedules.cancel(scheduleId, { invoice_now: false, prorate: false }, billingRequestOptions)
+    return
+  }
+  await stripe.subscriptions.cancel(subscription.id, { invoice_now: false, prorate: false }, billingRequestOptions)
+}
+
 async function cancelOtherOpenSubscriptions(stripe: Stripe, customerId: string, keepId: string) {
   const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }, billingRequestOptions)
   for (const subscription of listed.data) {
     if (subscription.id === keepId || !OPEN_SUBSCRIPTION_STATUSES.has(subscription.status))
       continue
-    const scheduleId = typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule?.id
-    if (scheduleId) {
-      await stripe.subscriptionSchedules.cancel(scheduleId, { invoice_now: false, prorate: false }, billingRequestOptions)
-      continue
-    }
-    await stripe.subscriptions.cancel(subscription.id, { invoice_now: false, prorate: false }, billingRequestOptions)
+    await cancelOpenSubscription(stripe, subscription)
   }
 }
 
@@ -1902,6 +1870,115 @@ async function discardUnpaidInvoice(stripe: Stripe, invoice: Stripe.Invoice) {
   }
   if (invoice.status === 'open' || invoice.status === 'uncollectible')
     await stripe.invoices.voidInvoice(invoice.id, {}, billingRequestOptions)
+}
+
+// Checkout adds a card subscription of its own. A bank-transfer subscription still waiting for
+// its transfer would keep its invoice payable next to it, so the plan could be paid twice: void
+// that invoice and cancel the subscription first. A subscription that is already paid stays.
+async function discardUnpaidBankTransferSubscriptions(stripe: Stripe, customerId: string, assertHeld: () => Promise<void>) {
+  const subscriptions: Stripe.Subscription[] = []
+  let cursor: string | undefined
+  do {
+    const page = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100, ...(cursor ? { starting_after: cursor } : {}) }, billingRequestOptions)
+    subscriptions.push(...page.data)
+    cursor = page.has_more ? page.data.at(-1)?.id : undefined
+  } while (cursor)
+  // Another subscription may still need cleanup, so a refusal is raised only after the loop.
+  let settledByCredit = false
+  for (const subscription of subscriptions) {
+    // An unpaid subscription still has a payable bill, so it is cleaned up like a past-due one.
+    if ((!OPEN_SUBSCRIPTION_STATUSES.has(subscription.status) && subscription.status !== 'unpaid') || subscription.status === 'trialing')
+      continue
+    if (subscription.collection_method !== 'send_invoice' || !isSelfServeBankTransfer(subscription.metadata))
+      continue
+    let invoice = await latestSubscriptionInvoice(stripe, subscription)
+    if (!invoice)
+      continue
+    // A first attempt that cleanup settled from the customer's credit stays refused on a retry.
+    // The marker only records cleanup intent, so the invoice must also show nothing was collected:
+    // an invoice paid by the bank transfer itself is a normal paid plan and stays untouched.
+    if (invoice.status === 'paid' && subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] === invoice.id && paidFromCredit(invoice)) {
+      await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
+      settledByCredit = true
+      continue
+    }
+    // An unpaid upgrade bill on a plan that was already paid for the current period must not cancel that plan.
+    const periodStart = subscription.items?.data?.[0]?.current_period_start
+    if (invoice.billing_reason === 'subscription_update' && (await stripe.invoices.list({ subscription: subscription.id, status: 'paid', ...(periodStart ? { created: { gte: periodStart } } : {}), limit: 1 }, billingRequestOptions)).data.length > 0)
+      continue
+    // A draft left by a failed first attempt cannot be deleted: finalize it without sending, then void it.
+    if (invoice.status === 'draft') {
+      // Finalizing can settle it from the customer's credit balance. Save that this invoice is being
+      // cleaned up first, so a retry after any later failure still sees the plan was paid and refuses.
+      await assertHeld()
+      if (subscription.metadata?.[CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY] !== invoice.id)
+        await stripe.subscriptions.update(subscription.id, { metadata: { [CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY]: invoice.id } }, billingRequestOptions)
+      await assertHeld()
+      invoice = await stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false }, billingRequestOptions)
+      // Paid from credit: that plan is paid, so no card plan on top.
+      if (invoice.status === 'paid') {
+        await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)
+        settledByCredit = true
+        continue
+      }
+    }
+    if (invoiceAwaitingPayment(invoice.status)) {
+      await assertHeld()
+      await discardUnpaidInvoice(stripe, invoice)
+    }
+    // A void bill means an earlier attempt voided it and stopped before canceling: finish that.
+    else if (invoice.status !== 'void') {
+      continue
+    }
+    if (await voidReplacedBankTransferInvoice(stripe, subscription, assertHeld)) {
+      // Credit paid the replaced draft while it was finalized: that plan is paid, keep it.
+      settledByCredit = true
+      continue
+    }
+    await assertHeld()
+    await cancelOpenSubscription(stripe, subscription)
+  }
+  if (settledByCredit)
+    throw bankTransferAlreadyPaidError()
+}
+
+// Saved before cleanup finalizes a draft invoice: if credit then pays it, a retry is refused as well.
+const CREDIT_SETTLED_BANK_TRANSFER_METADATA_KEY = 'capgo_bank_transfer_credit_settled'
+
+function bankTransferAlreadyPaidError() {
+  return simpleError('bank_transfer_already_paid', 'Your bank transfer plan is already paid from your account credit. Check Billing before paying by card.')
+}
+
+// Credit settlement collects no money: Stripe applies the balance and records nothing as paid.
+function paidFromCredit(invoice: Stripe.Invoice) {
+  return (invoice.amount_paid ?? 0) === 0
+}
+
+// A plan change that failed half way can leave the invoice it replaced open and payable, or still
+// a draft that would finalize later. Returns true when finalizing that draft settled it from credit.
+async function voidReplacedBankTransferInvoice(stripe: Stripe, subscription: Stripe.Subscription, assertHeld: () => Promise<void>): Promise<boolean> {
+  const replacedId = subscription.metadata?.[REPLACED_BANK_TRANSFER_INVOICE_METADATA_KEY]
+  if (!replacedId)
+    return false
+  try {
+    let replaced = await stripe.invoices.retrieve(replacedId, {}, billingRequestOptions)
+    // A subscription draft cannot be deleted: finalize it without sending, then void it.
+    if (replaced.status === 'draft') {
+      await assertHeld()
+      replaced = await stripe.invoices.finalizeInvoice(replaced.id, { auto_advance: false }, billingRequestOptions)
+      if (replaced.status === 'paid')
+        return true
+    }
+    if (replaced.status === 'open' || replaced.status === 'uncollectible') {
+      await assertHeld()
+      await discardUnpaidInvoice(stripe, replaced)
+    }
+  }
+  catch (error) {
+    if (!(error instanceof Stripe.errors.StripeInvalidRequestError) || error.code !== 'resource_missing')
+      throw error
+  }
+  return false
 }
 
 // Only the invoice this checkout replaced is voided. Its id stays on the subscription
@@ -1975,7 +2052,14 @@ export async function createBankTransferSubscription(c: Context, customerId: str
       // Payment sessions, such as credit top-ups, stay open.
       await expireBillingCheckouts(stripe, customerId, assertHeld, 'subscription')
       const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 }, billingRequestOptions)
-      const open = listed.data.filter(subscription => OPEN_SUBSCRIPTION_STATUSES.has(subscription.status))
+      const open: Stripe.Subscription[] = []
+      for (const subscription of listed.data.filter(item => OPEN_SUBSCRIPTION_STATUSES.has(item.status))) {
+        // A card checkout may have voided this bill and failed before canceling the subscription.
+        // Nobody can pay a void bill, so start a fresh subscription; the leftover is canceled below.
+        if (subscription.collection_method === 'send_invoice' && isSelfServeBankTransfer(subscription.metadata) && (await latestSubscriptionInvoice(stripe, subscription))?.status === 'void')
+          continue
+        open.push(subscription)
+      }
       const reusable = pickBankTransferSubscription(open)
       const billing = {
         collection_method: 'send_invoice' as const,
@@ -2345,12 +2429,6 @@ export async function createCustomer(c: Context, email: string, userId: string, 
     }
     customer = existing
   }
-  // Add supabase dashboard link with the real customer ID after creation
-  const supabaseLink = buildSupabaseDashboardLink(c, customer.id)
-  if (supabaseLink) {
-    metadata.supabase = supabaseLink
-    await getStripe(c, billingAccount).customers.update(customer.id, { metadata })
-  }
   return customer
 }
 
@@ -2371,10 +2449,6 @@ export async function ensureCustomerMetadata(c: Context, customerId: string, org
     if (baseConsoleUrl)
       metadata.log_as = `${baseConsoleUrl}/log-as/${userId}`
   }
-
-  const supabaseLink = buildSupabaseDashboardLink(c, customerId)
-  if (supabaseLink)
-    metadata.supabase = supabaseLink
 
   try {
     await getStripe(c, billingAccount).customers.update(customerId, { metadata })

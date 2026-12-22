@@ -3,6 +3,7 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   checkPermission: vi.fn(async () => true),
+  callerHoldsOrgInviteRolePermissions: vi.fn(async () => true),
   pgQuery: vi.fn(),
   closeClient: vi.fn(async () => undefined),
   checkoutPgClient: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
 }))
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+  callerHoldsOrgInviteRolePermissions: mocks.callerHoldsOrgInviteRolePermissions,
   checkPermission: mocks.checkPermission,
   checkPermissionsBatch: vi.fn(async () => []),
   checkPermissionsBatchPg: vi.fn(async () => []),
@@ -113,6 +115,7 @@ function makeContext(authOverrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.checkPermission.mockResolvedValue(true)
+  mocks.callerHoldsOrgInviteRolePermissions.mockResolvedValue(true)
   mocks.closeClient.mockResolvedValue(undefined)
   mocks.pgQuery.mockResolvedValue({ rows: [] })
   mocks.checkoutPgClient.mockResolvedValue(mockPgClient(mocks.pgQuery))
@@ -209,5 +212,45 @@ describe('product rules round 8 backend guards', () => {
       ['member@example.com', ORG_UUID, 'org_member'],
     )
     expect(mocks.closeClient).toHaveBeenCalled()
+  })
+  it('organization members POST refuses an invite role whose permissions the caller does not hold', async () => {
+    mocks.callerHoldsOrgInviteRolePermissions.mockResolvedValueOnce(false)
+    mocks.pgQuery.mockReset()
+
+    await expect(inviteMember(makeContext() as any, {
+      orgId: ORG_UUID,
+      email: 'member@example.com',
+      invite_type: 'org_billing_admin',
+    }, { key: 'k' } as any)).rejects.toMatchObject({ status: 403, cause: { error: 'cannot_assign_role_permissions' } })
+
+    expect(mocks.callerHoldsOrgInviteRolePermissions).toHaveBeenCalledWith(expect.anything(), ORG_UUID, 'org_billing_admin')
+    expect(mocks.pgQuery).not.toHaveBeenCalled()
+  })
+
+  it('organization members POST maps a database role permissions refusal to 403', async () => {
+    mocks.pgQuery.mockReset()
+    mocks.pgQuery
+      .mockRejectedValueOnce(Object.assign(new Error('Cannot assign a role whose permissions exceed your own'), { code: '42501' }))
+      .mockResolvedValue({ rows: [] })
+
+    await expect(inviteMember(makeContext() as any, {
+      orgId: ORG_UUID,
+      email: 'member@example.com',
+      invite_type: 'org_billing_admin',
+    }, { key: 'k' } as any)).rejects.toMatchObject({ status: 403, cause: { error: 'cannot_assign_role_permissions' } })
+    expect(mocks.pgQuery.mock.calls.some(call => call[0] === 'ROLLBACK')).toBe(true)
+  })
+
+  it('organization members POST keeps other database errors on the generic 400 path', async () => {
+    mocks.pgQuery.mockReset()
+    mocks.pgQuery
+      .mockRejectedValueOnce(Object.assign(new Error('permission denied for table users'), { code: '42501' }))
+      .mockResolvedValue({ rows: [] })
+
+    await expect(inviteMember(makeContext() as any, {
+      orgId: ORG_UUID,
+      email: 'member@example.com',
+      invite_type: 'org_member',
+    }, { key: 'k' } as any)).rejects.toMatchObject({ status: 400, cause: { error: 'error_inviting_user_to_organization' } })
   })
 })

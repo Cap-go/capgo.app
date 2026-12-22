@@ -81,9 +81,26 @@ describe('console catalog caching and caller isolation', () => {
     expect(setup).not.toContain(session.claims.sub)
   })
 
-  it('shares an in-flight catalog read', async () => {
-    await Promise.all([runConsoleQuery(c, request, session), runConsoleQuery(c, request, session)])
-    expect(mocks.catalog).toHaveBeenCalledOnce()
+  it('lets a second caller populate the cache while the first read is pending', async () => {
+    const started = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<never>()
+    mocks.catalog.mockImplementationOnce(() => {
+      started.resolve()
+      return pending.promise
+    })
+    const first = expect(runConsoleQuery(c, request, session)).rejects.toThrow('request ended')
+    await started.promise
+    try {
+      expect((await runConsoleQuery(c, request, session)).error).toBeNull()
+    }
+    finally {
+      pending.reject(new Error('request ended'))
+      await first
+    }
+
+    // A late failure must not evict the other caller's completed catalog.
+    expect((await runConsoleQuery(c, request, session)).error).toBeNull()
+    expect(mocks.catalog).toHaveBeenCalledTimes(2)
     expect(mocks.execute).toHaveBeenCalledTimes(2)
   })
 

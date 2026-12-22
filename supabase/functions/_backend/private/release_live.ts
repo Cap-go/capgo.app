@@ -4,6 +4,7 @@ import type { LegacyCheckFailures } from '../utils/legacyDownloadFail.ts'
 import type { VersionUsageChannel } from '../utils/types.ts'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
+import { toAnalyticsEngineIndex } from '../plugin_runtime/utils/analyticsEngineWrite.ts'
 import { CacheHelper } from '../utils/cache.ts'
 import { buildAppLogFailureChannelFilterCF, buildVersionUsageChannelFilterCF, escapeSqlString, formatDateCF, PUBLIC_FAILURE_ACTIONS, readLegacyCheckFailuresCF, readLegacyDownloadFailsCF, runQueryToCFA, VERSION_USAGE_GET_COUNT_SQL } from '../utils/cloudflare.ts'
 import { parseBody, quickError, simpleError, useCors } from '../utils/hono.ts'
@@ -65,6 +66,8 @@ export interface ReleaseLiveDeployment {
   channel_id: number | null
   channel_name: string | null
   deployed_at: string
+  // Dismissal marker time for the release banner (see releaseMarkerAt()).
+  marker_at?: string
 }
 
 export interface ReleaseLiveChannel {
@@ -326,7 +329,7 @@ function buildSeriesQueryCF(appId: string, versionName: string, startMs: number,
   sum(if(blob3 = 'fail', _sample_interval, 0)) AS fail
 FROM version_usage
 WHERE
-  index1 = '${escapeSqlString(appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
   AND blob2 = '${escapeSqlString(versionName)}'
   AND timestamp >= toDateTime('${formatDateCF(new Date(startMs))}')
   AND timestamp < toDateTime('${formatDateCF(new Date(endMs))}')
@@ -341,7 +344,7 @@ function buildFailuresQueryCF(appId: string, versionName: string, startMs: numbe
   sum(_sample_interval) AS count
 FROM app_log
 WHERE
-  index1 = '${escapeSqlString(appId)}'
+  index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
   AND blob3 = '${escapeSqlString(versionName)}'
   AND blob2 LIKE '%fail%'
   AND ${NOT_LEGACY_DOWNLOAD_FAIL_CF}
@@ -377,7 +380,7 @@ FROM (
     max(if(blob2 = 'set', toUnixTimestamp(timestamp), 0)) AS last_set
   FROM app_log
   WHERE
-    index1 = '${escapeSqlString(appId)}'
+    index1 = '${escapeSqlString(toAnalyticsEngineIndex(appId))}'
     AND blob3 = '${escapeSqlString(versionName)}'
     AND timestamp >= toDateTime('${formatDateCF(new Date(startMs))}')
     AND timestamp < toDateTime('${formatDateCF(new Date(endMs))}')
@@ -681,6 +684,15 @@ function pickRelease(candidates: ReleaseCandidates, channel: CandidateChannel, v
   return null
 }
 
+// Time the release banner keys its dismissal on. deployed_at of a rollout
+// target is its upload time, so it changes when a rollout starts or stops;
+// the newest deploy of the version on the channel does not. Upload time is
+// used only when the version has no deploy row there.
+function releaseMarkerAt(candidates: ReleaseCandidates, release: ResolvedRelease): string {
+  const deployed = candidates.deployments.find(deployment => deployment.channel_id === release.channel_id && deployment.version_name === release.version_name)
+  return deployed?.deployed_at ?? release.deployed_at
+}
+
 // Bundle named explicitly but never deployed on the channel (or history
 // pruned): show its activity on the channel since its upload.
 // Cached per app + version.
@@ -787,10 +799,11 @@ export async function readReleaseLive(
   if (!channel)
     return { release: null, ...context }
 
-  const release = pickRelease(candidates, channel, versionName)
+  const picked = pickRelease(candidates, channel, versionName)
     ?? (versionName ? await loadNamedBundle(c, appId, versionName, channel) : null)
-  if (!release)
+  if (!picked)
     return { release: null, ...context }
+  const release = { ...picked, marker_at: releaseMarkerAt(candidates, picked) }
 
   const now = new Date()
   const window = resolveWindow(release.deployed_at, now)
@@ -909,6 +922,7 @@ export const releaseLiveTestUtils = {
   pickDefaultChannel,
   pickChannel,
   pickRelease,
+  releaseMarkerAt,
   pickBucketMinutes,
   resolveWindow,
   fillBuckets,

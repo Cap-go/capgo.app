@@ -15,6 +15,7 @@ import { app as channel_device } from '../../supabase/functions/_backend/private
 import { app as channel_impact } from '../../supabase/functions/_backend/private/channel_impact.ts'
 import { app as channel_stats } from '../../supabase/functions/_backend/private/channel_stats.ts'
 import { app as config } from '../../supabase/functions/_backend/private/config.ts'
+import { app as docFeedback } from '../../supabase/functions/_backend/private/doc_feedback.ts'
 import { app as configBuilder } from '../../supabase/functions/_backend/private/config_builder.ts'
 import { app as console_data } from '../../supabase/functions/_backend/private/console_data.ts'
 import { app as legacy_cli_rest } from '../../supabase/functions/_backend/private/legacy_cli_rest.ts'
@@ -76,7 +77,6 @@ import { app as appEndpoint } from '../../supabase/functions/_backend/public/app
 import { app as build } from '../../supabase/functions/_backend/public/build/index.ts'
 import { app as bundle } from '../../supabase/functions/_backend/public/bundle/index.ts'
 import { app as channel } from '../../supabase/functions/_backend/public/channel/index.ts'
-import { app as check_cpu_usage } from '../../supabase/functions/_backend/public/check_cpu_usage.ts'
 import { app as device } from '../../supabase/functions/_backend/public/device/index.ts'
 import { app as notifications } from '../../supabase/functions/_backend/public/notifications/index.ts'
 import { app as ok } from '../../supabase/functions/_backend/public/ok.ts'
@@ -166,7 +166,6 @@ app.route('/app', appEndpoint)
 app.route('/build', build)
 app.route('/replication', replication)
 app.route('/queue_health', queue_health)
-app.route('/check_cpu_usage', check_cpu_usage)
 app.route('/plugin_regions', pluginRegions)
 app.route('/auth/register', register)
 // Hosted MCP server (POST /mcp) + OAuth discovery/endpoints. Tools replay public API requests
@@ -185,6 +184,7 @@ appPrivate.route('/billing_region', billing_region)
 appPrivate.route('/plan_prices', plan_prices)
 appPrivate.route('/changelog', changelog)
 appPrivate.route('/config', config)
+appPrivate.route('/docs/feedback', docFeedback)
 appPrivate.route('/console', console_data)
 appPrivate.route('/legacy_cli/rest', legacy_cli_rest)
 appPrivate.route('/assistant', assistant)
@@ -247,6 +247,7 @@ appPrivate.route('/sso/verify-dns', sso_verify_dns)
 // Triggers
 const functionNameTriggers = 'triggers'
 const appTriggers = createHono(functionNameTriggers, version)
+appTriggers.get('/health', c => c.json(BRES))
 appTriggers.route('/ok', ok)
 appTriggers.route('/cron_email', cron_email)
 appTriggers.route('/cron_clear_versions', cron_clear_versions)

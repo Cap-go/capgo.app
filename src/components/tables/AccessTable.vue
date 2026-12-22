@@ -174,14 +174,13 @@ async function loadAssignablePrincipals(
   if (!canUpdateUserRoles.value)
     return []
 
-  const managed = await fetchSsoManagedAccess(currentApp.owner_org, currentApp.app_id)
+  const [managed, { data: principals, error: principalsError }] = await Promise.all([
+    fetchSsoManagedAccess(currentApp.owner_org, currentApp.app_id),
+    invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/principals`, { method: 'GET' }),
+  ])
   if (!isCurrent())
     return null
   ssoManaged.value = managed
-
-  const { data: principals, error: principalsError } = await invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/principals`, { method: 'GET' })
-  if (!isCurrent())
-    return null
 
   if (principalsError) {
     console.error('Error loading assignable principals for app access:', principalsError)
@@ -203,7 +202,7 @@ async function loadAccessReferenceData(isCurrent: () => boolean = () => true) {
   if (!currentApp?.owner_org || !currentApp?.app_id)
     return
 
-  const [rolesResult, channelsResult] = await Promise.all([
+  const [rolesResult, channelsResult, nextPrincipalOptions] = await Promise.all([
     capgo
       .from('roles')
       .select('id, name, scope_type, description, priority_rank')
@@ -215,6 +214,7 @@ async function loadAccessReferenceData(isCurrent: () => boolean = () => true) {
       .select('id, rbac_id, name')
       .eq('app_id', currentApp.app_id)
       .order('name', { ascending: true }),
+    loadAssignablePrincipals(currentApp, isCurrent),
   ])
 
   if (!isCurrent())
@@ -228,7 +228,6 @@ async function loadAccessReferenceData(isCurrent: () => boolean = () => true) {
     .filter(role => role.scope_type === 'app' || role.scope_type === 'channel')
   channels.value = (channelsResult.data || []) as ChannelSummary[]
 
-  const nextPrincipalOptions = await loadAssignablePrincipals(currentApp, isCurrent)
   if (!nextPrincipalOptions)
     return
 
@@ -284,21 +283,17 @@ async function fetchData(isCurrent: () => boolean = () => true) {
 
   isLoading.value = true
   try {
-    // Use the secure RPC to fetch access
-    const { data, error } = await capgo
-      .rpc('get_app_access_rbac', {
-        p_app_id: currentApp.id,
-      })
+    // Bindings need the reference data only when resolving channel and principal names.
+    const [{ data, error }, { data: channelBindings, error: channelBindingsError }] = await Promise.all([
+      capgo.rpc('get_app_access_rbac', { p_app_id: currentApp.id }),
+      invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/channel`, { method: 'GET' }),
+      loadAccessReferenceData(isCurrent),
+    ])
 
     if (!isCurrent())
       return
     if (error)
       throw error
-
-    const { data: channelBindings, error: channelBindingsError } = await invokeCapgoApi(`private/role_bindings/app/${currentApp.id}/channel`, { method: 'GET' })
-
-    if (!isCurrent())
-      return
     if (channelBindingsError)
       throw channelBindingsError
 
@@ -573,12 +568,8 @@ async function refreshData(resetState = false) {
     const loaded = await loadAppInfo(requestedAppId, isCurrent)
     if (!loaded || !isCurrent())
       return
-    if (app.value?.owner_org) {
-      await loadAccessReferenceData(isCurrent)
-      if (!isCurrent())
-        return
+    if (app.value?.owner_org)
       await fetchData(isCurrent)
-    }
   }
   catch (error) {
     if (!isCurrent())

@@ -15,7 +15,6 @@ const base = {
 } satisfies Partial<WorkerConfig>
 
 export const modes = {
-  dev: { ...base, name: 'capgo_webapp-dev', domains: ['console.dev.capgo.app'] },
   preprod: { ...base, name: 'capgo_webapp-preprod', domains: ['console.preprod.capgo.app'] },
   prod: {
     ...base,

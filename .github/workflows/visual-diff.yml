@@ -21,9 +21,6 @@ env:
   # Keep Supabase ports below Linux's ephemeral range (32768-60999). The runner's own
   # outbound sockets can already hold a port in it, and `docker` then fails to bind it.
   SUPABASE_WORKTREE_PORT_BASE: '20321'
-  # Pull Supabase CLI images from GHCR instead of the default public.ecr.aws,
-  # whose anonymous pull quota fails CI with "toomanyrequests: Data limit exceeded".
-  SUPABASE_INTERNAL_IMAGE_REGISTRY: ghcr.io
 
 jobs:
   check:
@@ -119,13 +116,18 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           bunx playwright install --with-deps --only-shell chromium
 
-      - name: Install Supabase CLI
-        uses: supabase/setup-cli@v2
-        with:
-          version: 2.109.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Link Supabase templates
-        run: ln -sfn supabase/templates templates
+      # Stock GoTrue with supabase-ca.crt for the local stack (scripts/local-db.ts).
+      - name: Build GoTrue image
+        uses: docker/build-push-action@v6
+        with:
+          context: cloudflare_workers/gotrue
+          load: true
+          tags: capgo-auth:local
+          cache-from: type=gha,scope=capgo-auth
+          cache-to: type=gha,mode=max,scope=capgo-auth
 
       - name: Capture screenshots
         timeout-minutes: 20

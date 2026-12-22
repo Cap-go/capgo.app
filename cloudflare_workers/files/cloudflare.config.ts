@@ -64,6 +64,8 @@ export const modes = {
       HYPERDRIVE_CAPGO_DIRECT_EU: hyperdrive('primary'),
       HYPERDRIVE_CAPGO_READ_EU: hyperdrive('readEu'),
       ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo' }),
+      // Verifies console JWTs against our GoTrue, never hosted Supabase Auth.
+      GOTRUE: bindings.worker({ worker: 'capgo_gotrue-prod' }),
     },
   },
   preprod: {
@@ -85,25 +87,6 @@ export const modes = {
       ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo-preprod' }),
     },
   },
-  alpha: {
-    ...base,
-    name: 'capgo_files-alpha',
-    observability: { enabled: true, issues: { enabled: true } },
-    triggers: [
-      ...route('capgo.app', '*.preview.dev.capgo.app/*', 'api.dev.capgo.app/files*', 'plugin.dev.capgo.app/files*'),
-      ...route('usecapgo.com', 'api.dev.usecapgo.com/files*'),
-    ],
-    env: {
-      ...uploadHandler('capgo_files-alpha'),
-      ...datasets(['BANDWIDTH_USAGE']),
-      ...pluginStatePointers('alpha'),
-      ENV_NAME: bindings.text('capgo_files-alpha'),
-      // Same replicas as the alpha plugin worker: deletion lookups of apps
-      // with region deselections read them, never the primary.
-      HYPERDRIVE_CAPGO_READ_EU: hyperdrive('readEu'),
-      ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo-alpha' }),
-    },
-  },
   // Self-hosted workerd only (selfhost/capgo-workers), never deployed to Cloudflare.
   // ATTACHMENT_BUCKET's bucket is also the S3 bucket utils/s3.ts uses (S3_BUCKET): the
   // R2 S3 shim maps R2 keys to the same S3 keys.
@@ -115,6 +98,8 @@ export const modes = {
       ...pluginStatePointers('selfhost'),
       ENV_NAME: bindings.text('capgo_files-prod'),
       ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo' }),
+      // The GoTrue container, an external service in the generated config.
+      GOTRUE: bindings.worker({ worker: 'gotrue' }),
     },
   },
   local: {
@@ -125,6 +110,8 @@ export const modes = {
       ...pluginStatePointers('local'),
       ENV_NAME: bindings.text('capgo_files-local'),
       ATTACHMENT_BUCKET: bindings.r2({ name: 'capgo-local' }),
+      // The local GoTrue Worker (scripts/local-gotrue-worker.ts), started next to this one.
+      GOTRUE: bindings.worker({ worker: 'capgo_gotrue-local' }),
     },
   },
 } satisfies Record<string, WorkerConfig>

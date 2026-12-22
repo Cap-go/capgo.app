@@ -1,13 +1,22 @@
 # Local Postgres for `bun run db:up` / `db:provision`: the database only, without
-# the Supabase stack. Same image `supabase start` runs (it ships every extension
-# the migrations create), pinned to the tag Supabase CLI 2.109.1 uses.
-# scripts/local-db.ts sets the compose project and port per worktree: one
+# the Supabase stack. Postgres 18 + pg_cron like production (supabase/local-db/Dockerfile),
+# with `postgres` as a non-superuser as on PlanetScale; supabase_admin is the superuser
+# bootstrap.sql runs as.
+# `bun run db:up -- --auth` also starts our GoTrue and the gateway that serves it at
+# <SUPABASE_URL>/auth/v1, the only part of the Supabase API that tests and local Workers
+# still call. Run `db:provision` after it: GoTrue creates its `auth` tables first.
+# scripts/local-db.ts sets the compose project and ports per worktree: one
 # container per worktree, because roles such as gotrue_cf are cluster-wide.
 services:
   db:
-    image: ${SUPABASE_INTERNAL_IMAGE_REGISTRY:-public.ecr.aws}/supabase/postgres:17.6.1.143
+    build: ./local-db
+    image: capgo-local-db:18
+    # Rebuilt (from cache) on every `up`, so a changed init script is never skipped.
+    pull_policy: build
     environment:
+      POSTGRES_USER: supabase_admin
       POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
     ports:
       - 127.0.0.1:${CAPGO_LOCAL_DB_PORT:?set by scripts/local-db.ts}:5432
     healthcheck:
@@ -16,3 +25,104 @@ services:
       interval: 2s
       timeout: 5s
       retries: 90
+
+  # Stock GoTrue (cloudflare_workers/gotrue/Dockerfile, the image production runs), set up the way
+  # `supabase start` ran Supabase's: on the `auth` schema as supabase_auth_admin, with the Supabase
+  # CLI's public local default JWT secret (supabase/cli, pkg/config) and supabase/config.toml's
+  # [auth] settings. Sessions are ES256 like production; the anon and service_role keys
+  # (scripts/local-stack-env.ts) are HS256 JWTs signed with the secret.
+  auth:
+    profiles: [auth]
+    build: ../cloudflare_workers/gotrue
+    image: capgo-auth:local
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      PORT: "9999"
+      API_EXTERNAL_URL: http://127.0.0.1:${CAPGO_LOCAL_AUTH_PORT:?set by scripts/local-db.ts}/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgresql://supabase_auth_admin:postgres@db:5432/postgres
+      GOTRUE_SITE_URL: http://127.0.0.1:3000
+      GOTRUE_URI_ALLOW_LIST: https://127.0.0.1:3000
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
+      GOTRUE_JWT_ISSUER: http://127.0.0.1:${CAPGO_LOCAL_AUTH_PORT}/auth/v1
+      # A new ES256 key per `db:up -- --auth` (scripts/local-db.ts), never one in the repository.
+      GOTRUE_JWT_KEYS: ${CAPGO_LOCAL_GOTRUE_JWT_KEYS:-[]}
+      GOTRUE_JWT_VALID_METHODS: HS256,RS256,ES256
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_SECURE_EMAIL_CHANGE_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_MAILER_OTP_LENGTH: "6"
+      GOTRUE_MAILER_OTP_EXP: "3600"
+      GOTRUE_SMTP_MAX_FREQUENCY: 1s
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_PASSWORD_MIN_LENGTH: "6"
+      GOTRUE_SECURITY_REFRESH_TOKEN_ROTATION_ENABLED: "true"
+      GOTRUE_SECURITY_REFRESH_TOKEN_REUSE_INTERVAL: "10"
+      GOTRUE_SECURITY_MANUAL_LINKING_ENABLED: "false"
+      GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION: "false"
+      GOTRUE_MFA_MAX_ENROLLED_FACTORS: "10"
+      GOTRUE_MFA_TOTP_ENROLL_ENABLED: "false"
+      GOTRUE_MFA_TOTP_VERIFY_ENABLED: "false"
+      GOTRUE_MFA_PHONE_ENROLL_ENABLED: "false"
+      GOTRUE_MFA_PHONE_VERIFY_ENABLED: "false"
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: "360000"
+      GOTRUE_RATE_LIMIT_ANONYMOUS_USERS: "30"
+      GOTRUE_RATE_LIMIT_TOKEN_REFRESH: "150"
+      GOTRUE_RATE_LIMIT_OTP: "30"
+      GOTRUE_RATE_LIMIT_VERIFY: "30"
+      GOTRUE_RATE_LIMIT_SMS_SENT: "30"
+      GOTRUE_MAILER_NOTIFICATIONS_PASSWORD_CHANGED_ENABLED: "true"
+      GOTRUE_MAILER_NOTIFICATIONS_EMAIL_CHANGED_ENABLED: "true"
+      GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_ENROLLED_ENABLED: "true"
+      GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_UNENROLLED_ENABLED: "true"
+      GOTRUE_HOOK_SEND_EMAIL_ENABLED: "true"
+      GOTRUE_HOOK_SEND_EMAIL_URI: pg-functions://postgres/public/hook_send_email
+      GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED: "true"
+      GOTRUE_HOOK_BEFORE_USER_CREATED_URI: pg-functions://postgres/public/hook_before_user_created
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:9999/health]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # Serves GoTrue under /auth/v1, the path Supabase's gateway (Kong) used.
+  gateway:
+    profiles: [auth]
+    image: caddy:2.10-alpine
+    depends_on:
+      auth:
+        condition: service_healthy
+    command: [caddy, run, --adapter, caddyfile, --config, /etc/caddy/Caddyfile]
+    configs:
+      - source: gateway
+        target: /etc/caddy/Caddyfile
+    ports:
+      - 127.0.0.1:${CAPGO_LOCAL_AUTH_PORT}:8000
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8000/auth/v1/health]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+configs:
+  gateway:
+    content: |
+      {
+        admin off
+        auto_https off
+      }
+      :8000 {
+        handle_path /auth/v1/* {
+          reverse_proxy auth:9999
+        }
+        respond 404
+      }

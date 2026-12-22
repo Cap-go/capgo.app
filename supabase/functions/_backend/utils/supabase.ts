@@ -231,7 +231,7 @@ export function buildDevicesSqlWhere(params: ReadDevicesParams, customIdMode: bo
   }
 
   if (params.version_name_compare) {
-    clauses.push(buildVersionCompareSql('version_name', params.version_name_compare, 'pg'))
+    clauses.push(buildVersionCompareSql('version_name', params.version_name_compare))
   }
   else if (params.version_name) {
     const versionNames = (Array.isArray(params.version_name) ? params.version_name : [params.version_name])
@@ -248,7 +248,7 @@ export function buildDevicesSqlWhere(params: ReadDevicesParams, customIdMode: bo
   }
 
   if (params.os_version_compare)
-    clauses.push(buildVersionCompareSql('os_version', params.os_version_compare, 'pg'))
+    clauses.push(buildVersionCompareSql('os_version', params.os_version_compare))
 
   if (params.platform) {
     values.push(params.platform)

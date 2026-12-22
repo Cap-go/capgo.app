@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(41);
+SELECT plan(44);
 
 DO $$
 BEGIN
@@ -1180,6 +1180,11 @@ SELECT
         'get_credit_auto_top_up_month_total sums this month auto top-up grants'
     );
 
+-- The earlier claims did not charge (as when the card is declined): release them.
+UPDATE public.credit_auto_top_up_claims
+SET released_at = now()
+WHERE org_id = (SELECT org_id FROM test_credit_consume_context);
+
 UPDATE public.orgs
 SET
     auto_top_up_monthly_limit = 25,
@@ -1212,6 +1217,11 @@ SELECT
         'try_claim_credit_auto_top_up claims when the next charge fits exactly in the monthly limit'
     );
 
+-- The earlier claims did not charge (as when the card is declined): release them.
+UPDATE public.credit_auto_top_up_claims
+SET released_at = now()
+WHERE org_id = (SELECT org_id FROM test_credit_consume_context);
+
 UPDATE public.orgs
 SET
     auto_top_up_monthly_limit = 0,
@@ -1226,6 +1236,91 @@ SELECT
         ),
         true,
         'try_claim_credit_auto_top_up ignores the monthly limit when it is 0'
+    );
+
+-- Regression (found by model checking): the card was charged but neither the
+-- inline grant nor the webhook has granted the credits yet. The balance is still
+-- low and the cooldown is over, yet charging again would bill the customer twice
+-- for credits that have not landed (and pass the monthly limit).
+UPDATE public.orgs
+SET auto_top_up_last_attempt_at = now() - interval '2 hours'
+WHERE id = (SELECT org_id FROM test_credit_consume_context);
+
+SELECT
+    is(
+        (
+            SELECT claimed
+            FROM public.try_claim_credit_auto_top_up((SELECT org_id FROM test_credit_consume_context))
+        ),
+        false,
+        'try_claim_credit_auto_top_up does not charge again while an earlier charge is not granted'
+    );
+
+-- The grant for that charge lands (fully used, so the balance stays low).
+INSERT INTO public.usage_credit_grants (
+    org_id,
+    credits_total,
+    credits_consumed,
+    source,
+    source_ref,
+    notes
+)
+SELECT
+    claims.org_id,
+    claims.amount,
+    claims.amount,
+    'stripe_top_up',
+    jsonb_build_object('kind', 'credit_auto_top_up', 'paymentIntentId', 'pi_test_settled_claim', 'quantity', 10, 'claimId', claims.id),
+    'Automatic credit top-up'
+FROM public.credit_auto_top_up_claims AS claims
+WHERE claims.org_id = (SELECT org_id FROM test_credit_consume_context)
+  AND claims.released_at IS NULL;
+
+UPDATE public.orgs
+SET auto_top_up_last_attempt_at = now() - interval '2 hours'
+WHERE id = (SELECT org_id FROM test_credit_consume_context);
+
+SELECT
+    is(
+        (
+            SELECT claimed
+            FROM public.try_claim_credit_auto_top_up((SELECT org_id FROM test_credit_consume_context))
+        ),
+        true,
+        'try_claim_credit_auto_top_up charges again once the earlier charge is granted'
+    );
+
+-- That new charge is older than a day and still not granted. It no longer blocks
+-- top-ups, but it still counts toward this month's limit: granted 30 + unsettled
+-- 10 + next 10 = 50 > 45. (If 25 hours ago was last month, it does not count.)
+UPDATE public.credit_auto_top_up_claims AS claims
+SET claimed_at = now() - interval '25 hours'
+WHERE claims.org_id = (SELECT org_id FROM test_credit_consume_context)
+  AND claims.released_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1
+      FROM public.usage_credit_grants AS grants
+      WHERE grants.org_id = claims.org_id
+        AND grants.source_ref ->> 'claimId' = claims.id::text
+  );
+
+UPDATE public.orgs
+SET
+    auto_top_up_monthly_limit = 45,
+    auto_top_up_last_attempt_at = NULL
+WHERE id = (SELECT org_id FROM test_credit_consume_context);
+
+SELECT
+    is(
+        (
+            SELECT claimed
+            FROM public.try_claim_credit_auto_top_up((SELECT org_id FROM test_credit_consume_context))
+        ),
+        (
+            pg_catalog.date_trunc('month', (now() - interval '25 hours') AT TIME ZONE 'UTC')
+            <> pg_catalog.date_trunc('month', now() AT TIME ZONE 'UTC')
+        ),
+        'try_claim_credit_auto_top_up counts charges not yet granted toward the monthly limit'
     );
 
 SELECT *

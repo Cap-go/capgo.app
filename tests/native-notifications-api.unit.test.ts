@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  createNotificationEventProof,
+  createNotificationIdentityProof,
   decryptProviderSecretWithSecretKey,
+  deriveNativeNotificationIdentity,
 } from '../supabase/functions/_backend/utils/nativeNotifications.ts'
 import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
@@ -250,6 +253,62 @@ describe('native notifications API', () => {
     )
 
     expect(response.status).toBe(400)
+  })
+
+  it('returns 503 on POST /register when identity-switch tombstone write fails', async () => {
+    const previousSecret = process.env.NOTIFICATIONS_HMAC_SECRET
+    process.env.NOTIFICATIONS_HMAC_SECRET = 'register-hmac-secret'
+    const tokenSecret = 'register-token-secret-32chars!!'
+    const proofContext = { env: {}, get: () => 'proof-request' } as any
+    try {
+      const identityProof = await createNotificationIdentityProof(proofContext, 'com.demo.app', 'user-1')
+      const previousRecipientKey = 'old-recipient-key-value'
+      const previousDeviceKey = 'old-device-key-value'
+      const previousEventProof = await createNotificationEventProof(proofContext, 'com.demo.app', previousRecipientKey, previousDeviceKey)
+      const nextIdentity = await deriveNativeNotificationIdentity(proofContext, 'com.demo.app', 'user-1', 'install-new')
+      expect(nextIdentity.recipientKey).not.toBe(previousRecipientKey)
+      expect(nextIdentity.deviceKey).not.toBe(previousDeviceKey)
+
+      const registryWrites: string[] = []
+      const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+      const response = await app.fetch(
+        new Request('http://local/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            appId: 'com.demo.app',
+            externalId: 'user-1',
+            nativeInstallId: 'install-new',
+            pushToken: 'push-token',
+            identityProof,
+            platform: 'android',
+            previousRecipientKey,
+            previousDeviceKey,
+            previousEventProof,
+          }),
+        }),
+        {
+          NOTIFICATIONS_TOKEN_SECRET: tokenSecret,
+          NOTIFICATION_REGISTRY: {
+            writeDataPoint: (row: { blobs: string[] }) => {
+              registryWrites.push(row.blobs[2] === '' ? 'tombstone' : 'register')
+              if (row.blobs[2] === '')
+                throw new Error('analytics engine unavailable')
+            },
+          },
+        },
+        { waitUntil: () => undefined } as any,
+      )
+
+      expect(response.status).toBe(503)
+      expect(registryWrites).toEqual(['tombstone'])
+    }
+    finally {
+      if (previousSecret === undefined)
+        delete process.env.NOTIFICATIONS_HMAC_SECRET
+      else
+        process.env.NOTIFICATIONS_HMAC_SECRET = previousSecret
+    }
   })
 
   it('rejects invalid pushUpdateInstallMode on PUT /settings and invalid installMode on POST /update-check', async () => {

@@ -3,14 +3,18 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import IconAlertTriangle from '~/icons/alert-triangle.svg?component'
-import { loadProblemOccurrences } from '~/services/compatibilityEvents'
+import { loadProblemOccurrences, occurrenceId } from '~/services/compatibilityEvents'
 import { useConsole } from '~/services/console'
 import { getCachedImageSrc } from '~/services/imageCache'
+import { useDismissedAlertsStore } from '~/stores/dismissedAlerts'
+import { useMainStore } from '~/stores/main'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 
 const props = defineProps<{
   appId: string
   preloadedCount?: number
+  // Open occurrences when preloaded, used to remember a cleared alert.
+  preloadedOccurrenceIds?: string[]
   appName?: string
   appIconUrl?: string | null
   appAcronym?: string
@@ -23,13 +27,27 @@ const emit = defineEmits<{
 const router = useRouter()
 const { t } = useI18n()
 const capgo = useConsole()
+const main = useMainStore()
+const dismissedAlerts = useDismissedAlertsStore()
 
 const fetchedCount = ref(0)
+const fetchedOccurrenceIds = ref<string[]>([])
 let loadSequence = 0
 
 const unresolvedCount = computed(() => (
   props.preloadedCount !== undefined ? props.preloadedCount : fetchedCount.value
 ))
+
+const occurrenceIds = computed(() => (
+  props.preloadedCount !== undefined ? (props.preloadedOccurrenceIds ?? []) : fetchedOccurrenceIds.value
+))
+
+const visible = computed(() => unresolvedCount.value > 0 && !dismissedAlerts.isCompatDismissed(props.appId, occurrenceIds.value))
+
+function dismiss() {
+  if (visible.value)
+    dismissedAlerts.dismissCompat(props.appId, occurrenceIds.value)
+}
 
 const compatibilityLocation = computed(() => `/app/${encodeURIComponent(props.appId)}/observe/compatibility`)
 
@@ -38,6 +56,7 @@ async function fetchUnresolvedCount() {
   const seq = ++loadSequence
   if (props.preloadedCount !== undefined || !appId) {
     fetchedCount.value = 0
+    fetchedOccurrenceIds.value = []
     return
   }
 
@@ -45,14 +64,18 @@ async function fetchUnresolvedCount() {
     // Count occurrences, not raw rows: one channel change is many per-platform
     // rows. Expected changes (the channel's update strategy keeps the bundle
     // off older store builds) are not problems, so they are not counted.
-    const nextCount = (await loadProblemOccurrences(capgo, appId)).length
-    if (seq === loadSequence)
-      fetchedCount.value = nextCount
+    const occurrences = await loadProblemOccurrences(capgo, appId, main.authGeneration)
+    if (seq === loadSequence) {
+      fetchedCount.value = occurrences.length
+      fetchedOccurrenceIds.value = occurrences.map(occurrenceId)
+    }
   }
   catch (error) {
     console.error('[CompatibilityBanner] Error fetching unresolved count:', error)
-    if (seq === loadSequence)
+    if (seq === loadSequence) {
       fetchedCount.value = 0
+      fetchedOccurrenceIds.value = []
+    }
   }
 }
 
@@ -67,12 +90,13 @@ watch(() => [props.appId, props.preloadedCount] as const, () => {
 
 defineExpose({
   refresh: fetchUnresolvedCount,
+  dismiss,
 })
 </script>
 
 <template>
   <a
-    v-if="unresolvedCount > 0"
+    v-if="visible"
     :href="resolveRouterHref(router, compatibilityLocation)"
     data-test="compatibility-banner"
     class="flex items-center justify-between w-full gap-3 px-4 py-2 mb-4 text-left transition-colors border rounded-lg cursor-pointer min-h-11 border-amber-200 bg-amber-50 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 dark:bg-amber-900/20 dark:border-amber-800 dark:hover:bg-amber-900/30"

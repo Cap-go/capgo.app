@@ -2,7 +2,6 @@ import type { Stripe } from '@stripe/stripe-js'
 import type { BillingCurrencyPreview, BillingCurrencyState, BillingDetails, BillingProfile, BillingTaxId } from '../../supabase/functions/shared/billing-profile'
 import type { InvoiceDocument } from '../../supabase/functions/shared/invoice-document'
 import { loadStripe } from '@stripe/stripe-js'
-import { toast } from 'vue-sonner'
 import { i18n } from '~/modules/i18n'
 import { getAffonsoReferral, getDatafastAttribution } from '~/services/attributionCookies'
 import { invokeCapgoApi } from '~/services/capgoApi'
@@ -75,6 +74,7 @@ const BANK_TRANSFER_ERROR_CODES = new Set([
   'bank_transfer_unavailable',
   'bank_transfer_yearly_only',
   'bank_transfer_schedule',
+  'bank_transfer_already_paid',
 ])
 
 export class BankTransferCheckoutError extends Error {
@@ -147,7 +147,6 @@ export async function startCreditTopUp(orgId: string, quantity = 100): Promise<C
   const session = !error && data ? toCheckoutSession(data) : null
   if (!session) {
     console.error('Cannot start credit top-up checkout', error ?? data)
-    toast.error(i18n.global.t('billing-checkout-error'))
     throw error ?? new Error('Missing checkout session')
   }
   return session
@@ -157,24 +156,15 @@ export async function completeCreditTopUp(orgId: string, sessionId?: string | nu
   if (!orgId)
     return null
 
-  try {
-    const { data, error } = await invokeCapgoApi('private/credits/complete-top-up', {
-      body: JSON.stringify({
-        orgId,
-        ...(sessionId ? { sessionId } : {}),
-      }),
-    })
-    if (error) {
-      console.error('Failed to complete credit top-up', error)
-      throw error
-    }
-    return data?.grant ?? null
-  }
-  catch (error) {
-    console.error('Cannot complete credit top-up', error)
-    toast.error('Cannot finalize credit checkout')
+  const { data, error } = await invokeCapgoApi('private/credits/complete-top-up', {
+    body: JSON.stringify({
+      orgId,
+      ...(sessionId ? { sessionId } : {}),
+    }),
+  })
+  if (error)
     throw error
-  }
+  return data?.grant ?? null
 }
 
 export async function getCreditAutoTopUp(orgId: string) {

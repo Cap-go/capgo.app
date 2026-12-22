@@ -21,8 +21,8 @@ app.post('/run', middlewareAPISecret, async (c) => {
   if (batchSize !== undefined && (typeof batchSize !== 'number' || batchSize <= 0))
     throw simpleError('invalid_batch_size', 'batch_size must be a positive number', { batchSize })
   const env = c.env as Bindings
-  // Same guard as the dispatcher: alpha (prod database) and an environment
-  // stopped by removing QUEUE_DISPATCHER must not run queues.
+  // Same guard as the dispatcher: an environment stopped by removing
+  // QUEUE_DISPATCHER must not run queues.
   if (!env.QUEUE_DISPATCHER)
     throw simpleError('queue_dispatcher_disabled', 'Queues do not run in this environment (no QUEUE_DISPATCHER binding)')
   const namespace = env.QUEUE_CONSUMER

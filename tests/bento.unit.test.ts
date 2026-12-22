@@ -225,6 +225,24 @@ describe('bento response acceptance and configuration', () => {
       })
     })
 
+    it('never sends an empty field value, which Bento ignores', async () => {
+      queueAcknowledgement({ failed: 0, results: 1 })
+
+      await updateBentoFields(createContext(), 'event.user@example.com', {
+        capgo_open_invites: '',
+        preorg_app_name: '  ',
+        preorg_intent: 'builder',
+        security_updates_opt_in: false,
+      })
+
+      expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string).events[0].fields).toEqual({
+        capgo_open_invites: 'none',
+        preorg_app_name: 'none',
+        preorg_intent: 'builder',
+        security_updates_opt_in: false,
+      })
+    })
+
     it('logs and rejects a failed request', async () => {
       const error = new Error('Bento request failed')
       fetchMock.mockRejectedValueOnce(error)

@@ -132,6 +132,7 @@ interface BuildLogger {
 - Core options:
   - `--path <path>`
   - `--node-modules <nodeModules>`: paths to `node_modules` directories for monorepos, comma-separated.
+  - Native packages are discovered automatically: the CLI looks in the project `node_modules`, then each ancestor `node_modules` (monorepo workspaces), including pnpm and Bun isolated stores, and each package is taken from the first location that has it. Pass `--node-modules` only to point at a specific root first, or when an isolated store holds several versions of a package and the CLI reports an ambiguous match.
   - `--platform <platform>`: `ios` or `android`. If omitted in an interactive terminal, the CLI prompts for the platform; non-interactive runs must pass it explicitly.
   - `--build-mode <buildMode>`: `debug` or `release`.
   - `-a, --apikey <apikey>`
@@ -201,6 +202,7 @@ interface BuildLogger {
 - Writes the exact native project archive `build request` uploads (same file filter, path rewriting, `--sync-ios-version` / `--sync-android-version`, config resolution) without uploading it. Use it when an agent uploads the archive through a Capgo MCP signed URL.
 - Offline: no API key, no calls to Capgo.
 - JSON output: `app_id`, `platform`, `filename`, `size_bytes`, `sha256`, optional `ios_dependency_manager` (`cocoapods` or `spm`), and `build_options` (non-secret options derived from the project: `platform`, `iosSourceDir`/`iosAppDir`/`iosProjectDir` or `androidSourceDir`/`androidAppDir`/`androidProjectDir`).
+- Native packages are discovered from the project and ancestor `node_modules` automatically, the same as `build request`; `--node-modules` is only needed to choose a root first or resolve an ambiguous isolated store.
 - Options: `--platform <platform>`, `--path <path>`, `--node-modules <nodeModules>`, `--sync-ios-version`, `--sync-android-version`, `--output <file>` (default `<appId>_<platform>_native.zip`), `-j, --json`.
 
 ## Free Apple ID local iOS install (no paid Apple Developer account)

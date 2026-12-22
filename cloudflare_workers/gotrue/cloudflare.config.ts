@@ -18,6 +18,8 @@ const settings = {
   API_EXTERNAL_URL: 'https://sb.capgo.app/auth/v1',
   GOTRUE_SITE_URL: 'https://console.capgo.app',
   GOTRUE_URI_ALLOW_LIST: 'http://localhost:5173/onboarding/set_password,http://localhost:5173/forgot_password?step=2,http://localhost:5173/onboarding/verify_email,http://localhost:5173/login?to=%2Fonboarding%2Fapp,http://localhost:5173,https://console.capgo.app/onboarding/set_password,https://console.capgo.app/onboarding/verify_email,https://console.capgo.app/login?to=%2Fonboarding%2Fapp,https://console.capgo.com.cn,https://console.capgo.com.cn/onboarding/set_password,https://console.capgo.com.cn/forgot_password?step=2,https://console.capgo.com.cn/onboarding/verify_email,https://console.capgo.com.cn/login?to=%2Fonboarding%2Fapp,https://console.capgo.com.cn/sso-callback',
+  // Keeps hosted Supabase's issuer on purpose: it is only the `iss` claim inside
+  // tokens, and changing it would sign every user out.
   GOTRUE_JWT_ISSUER: 'https://xvwzpoazmxkqosrdewyv.supabase.co/auth/v1',
   GOTRUE_JWT_AUD: 'authenticated',
   // Role of new users (signup.go SetRole) despite GoTrue's deprecation notice; empty breaks auth.role().
@@ -43,12 +45,6 @@ const settings = {
   GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_ENROLLED_ENABLED: 'true',
   GOTRUE_MAILER_NOTIFICATIONS_MFA_FACTOR_UNENROLLED_ENABLED: 'true',
   GOTRUE_SAML_ENABLED: 'true',
-  // Passkey sign-in (/passkeys/*). Passkeys are bound to the RP ID for good:
-  // changing it later makes every registered passkey unusable.
-  GOTRUE_PASSKEY_ENABLED: 'true',
-  GOTRUE_WEBAUTHN_RP_ID: 'capgo.app',
-  GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: 'Capgo',
-  GOTRUE_WEBAUTHN_RP_ORIGINS: 'https://console.capgo.app,https://console.preprod.capgo.app',
   GOTRUE_HOOK_SEND_EMAIL_ENABLED: 'true',
   GOTRUE_HOOK_SEND_EMAIL_URI: 'pg-functions://postgres/public/hook_send_email',
   GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED: 'true',

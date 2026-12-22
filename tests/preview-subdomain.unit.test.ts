@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain, encodePreviewAppId, parsePreviewHostname } from '../shared/preview-subdomain.ts'
+import { isValidAppId } from '../supabase/functions/_backend/utils/utils.ts'
+import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 
 describe('preview subdomain encoding', () => {
+  it('accepts legacy app id over 96 bytes after hostname decode (bundle preview gate)', () => {
+    const appId = oversizeReverseDomainAppId()
+    const decoded = { appId, versionId: 1 }
+    expect(isValidAppId(appId)).toBe(true)
+    // Same gate as files/preview.ts parsePreviewSubdomain after parsePreviewHostname
+    expect(!decoded || !isValidAppId(decoded.appId) ? null : decoded).toEqual(decoded)
+  })
+
   it.concurrent('round-trips app IDs with reserved hostname characters', () => {
     const appId = 'Com.Example_app-name'
     const versionId = 123456
