@@ -17,7 +17,7 @@
         ],
         "target": {
             "namespace": "web",
-            "site": "https://web.capgo.app"
+            "site": "https://console.capgo.app"
         }
     },
     {
