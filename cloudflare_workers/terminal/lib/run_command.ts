@@ -110,12 +110,18 @@ export function buildWriteFileScript(): string {
 export function buildRunCommandScript(command: string, timeoutMs: number): string {
   const escaped = command.replace(/'/g, `'\\''`)
   const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000))
+  // The trap is installed before anything is spawned: the user command can print (and the
+  // caller can send TERM) before the wrapper reaches later lines. `$!` covers a signal that
+  // lands between a launch and its `p=`/`w=` assignment, and the plain pid kill covers a
+  // child that has not called setsid yet.
   return [
+    'p=',
+    'w=',
+    'trap \'q=$!; for t in $p $w $q; do kill -KILL -$t 2>/dev/null; kill -KILL $t 2>/dev/null; done; exit 143\' TERM INT HUP',
     `setsid sh -c '${escaped}' &`,
     'p=$!',
     `setsid sh -c "sleep ${timeoutSeconds}; kill -KILL -$p" </dev/null >/dev/null 2>&1 &`,
     'w=$!',
-    'trap \'kill -KILL -$p 2>/dev/null; kill -KILL -$w 2>/dev/null; exit 143\' TERM INT HUP',
     'wait $p',
     'rc=$?',
     'kill -KILL -$p 2>/dev/null',

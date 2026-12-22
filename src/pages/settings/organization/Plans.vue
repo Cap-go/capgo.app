@@ -18,6 +18,7 @@ import { activateTrialOnce, confirmTrialQuote, usePlanCheckout } from '~/composa
 import IconArrowRight from '~/icons/arrow-right.svg?component'
 import IconCheckCircle from '~/icons/check-circle.svg?component'
 import IconCheck from '~/icons/check.svg?component'
+import { bankTransferBillingCurrency, bankTransferStillAllowed, confirmBankTransfer } from '~/services/bankTransferConfirm'
 import { findBillableFallbackOrg as findBillableFallbackOrgFromCandidates } from '~/services/billableFallbackOrg'
 import { getCreditPricingSteps, getCurrentPlanNameOrg } from '~/services/console'
 import { formatLocalDate } from '~/services/date'
@@ -40,6 +41,7 @@ import { useOrganizationStore } from '~/stores/organization'
 import { PLAN_CHECKOUT_PARAM, readPlanCheckoutParam } from '~/utils/billingDeepLinks'
 import { hasPlansAnnualPaygClarityTreatment } from '~/utils/onboardingABTests'
 import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
+import { BANK_TRANSFER_DAYS_UNTIL_DUE, isBankTransferCurrency } from '../../../../supabase/functions/shared/bank-transfer'
 
 const { t } = useI18n()
 const mainStore = useMainStore()
@@ -585,7 +587,11 @@ async function openChangePlan(plan: Plan, index: number) {
       handlePlanCheckoutSession(plan, checkoutIsYearly, session)
     }
     catch (error) {
-      if (!(error instanceof CheckoutAmountLimitError)) {
+      // Card checkout refuses when an unpaid bank-transfer plan was just settled from account credit.
+      if (error instanceof BankTransferCheckoutError) {
+        toast.error(bankTransferErrorMessage(error.code))
+      }
+      else if (!(error instanceof CheckoutAmountLimitError)) {
         console.error('Failed to start plan checkout', error)
         toast.error(t('billing-checkout-error'))
       }
@@ -602,10 +608,15 @@ function showBankTransfer(plan: Plan) {
   return isCheckoutYearly(plan) && !isMobile && (!needsTrialCheck(plan) || canOfferTrialBankTransfer(paidAt.value, trialSkipped.value))
 }
 
+// Same currency list as the server: Stripe only offers bank transfers in a few currencies.
+function bankTransferCurrencyUnavailable(plan: Plan) {
+  return pricesReady.value && !isBankTransferCurrency(bankTransferBillingCurrency(lockedCurrency.value, planAmounts(plan).currency))
+}
+
 function isBankTransferDisabled(plan: Plan) {
   if (isEnterprisePlan(plan) && enterpriseMauIndex.value > 0 && !enterpriseQuote.value)
     return true
-  return !pricesReady.value || lockedCurrencyUnavailable.value || !hasPricesFor(plan.stripe_id)
+  return !pricesReady.value || lockedCurrencyUnavailable.value || !hasPricesFor(plan.stripe_id) || bankTransferCurrencyUnavailable(plan)
 }
 
 function bankTransferErrorMessage(code: string) {
@@ -620,6 +631,8 @@ function bankTransferErrorMessage(code: string) {
       return t('billing-bank-transfer-yearly-only')
     case 'bank_transfer_schedule':
       return t('billing-bank-transfer-schedule')
+    case 'bank_transfer_already_paid':
+      return t('billing-bank-transfer-already-paid')
     default:
       return t('billing-checkout-error')
   }
@@ -652,6 +665,16 @@ async function openBankTransfer(plan: Plan, index: number) {
         return
       }
       if (!await canStartBankTransfer(orgId, plan) || currentOrganization.value?.gid !== orgId)
+        return
+
+      const confirmed = await confirmBankTransfer(dialogStore, {
+        title: t('billing-bank-transfer-confirm-title', { plan: plan.name }),
+        description: t('billing-bank-transfer-confirm-description', { plan: plan.name, days: BANK_TRANSFER_DAYS_UNTIL_DUE }),
+        confirmText: t('billing-bank-transfer-confirm'),
+        cancelText: t('button-cancel'),
+      })
+      // The organization can also change while the dialog is open.
+      if (!bankTransferStillAllowed({ confirmed, startOrgId: orgId, currentOrgId: currentOrganization.value?.gid, offered: showBankTransfer(plan), disabled: isBankTransferDisabled(plan) }))
         return
 
       const session = await startPlanCheckout(plan, true, 'bank_transfer')
@@ -1272,8 +1295,8 @@ function buttonStyle(p: Plan) {
           >
             {{ t('billing-bank-transfer') }}
           </button>
-          <p v-if="showBankTransfer(p)" class="mb-6 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('billing-bank-transfer-note') }}
+          <p v-if="showBankTransfer(p)" data-test="plan-bank-transfer-note" class="mb-6 text-xs text-gray-500 dark:text-gray-400">
+            {{ bankTransferCurrencyUnavailable(p) ? t('billing-bank-transfer-currency-unavailable', { currency: planAmounts(p).currency.toUpperCase() }) : t('billing-bank-transfer-note') }}
           </p>
 
           <!-- Features -->
