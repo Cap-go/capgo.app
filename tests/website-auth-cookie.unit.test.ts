@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '../src/services/websiteAuthCookie.ts'
+import { clearCapgoSharedCookie, clearWebsitePaidUserCookie, syncWebsitePaidUserCookieFromOrganizations } from '../src/services/websiteAuthCookie.ts'
 
 const localConfig = vi.hoisted(() => ({
   value: {
@@ -75,5 +75,12 @@ describe('website paid user cookie', () => {
 
     expect(cookieWrites).toContain('capgo_paid_user=; Path=/; Max-Age=0; SameSite=Lax; Domain=.capgo.app; Secure')
     expect(cookieWrites).toContain('capgo_paid_user=; Path=/; Max-Age=0; SameSite=Lax; Secure')
+  })
+
+  it('clears shared website cookies with the capgo.app domain', () => {
+    clearCapgoSharedCookie('affonso_referral')
+
+    expect(cookieWrites).toContain('affonso_referral=; Path=/; Max-Age=0; SameSite=Lax; Domain=.capgo.app; Secure')
+    expect(cookieWrites).toContain('affonso_referral=; Path=/; Max-Age=0; SameSite=Lax; Secure')
   })
 })

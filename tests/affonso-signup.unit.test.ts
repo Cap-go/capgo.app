@@ -21,6 +21,13 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 
 const NOW = Date.parse('2026-11-28T12:00:00Z')
 const fetchMock = vi.fn()
+const cloudlogErr = vi.fn()
+const cloudlog = vi.fn()
+
+vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+  cloudlog,
+  cloudlogErr,
+}))
 
 function createContext(userId?: string) {
   return {
@@ -47,8 +54,11 @@ beforeEach(() => {
     return { rows: row ? [row] : [] }
   }))
   fetchMock.mockReset()
+  cloudlog.mockReset()
+  cloudlogErr.mockReset()
   fetchMock.mockResolvedValue(new Response(JSON.stringify({ success: true, data: { id: 'clk_1', status: 'lead' } }), { status: 201 }))
   vi.stubGlobal('fetch', fetchMock)
+  vi.resetModules()
 })
 
 afterEach(() => {
@@ -101,11 +111,28 @@ describe('trackAffonsoSignup', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('throws when Affonso rejects the signup', async () => {
-    fetchMock.mockResolvedValue(new Response('{"success":false,"error":{"code":"CLICK_NOT_FOUND"}}', { status: 404 }))
+  it('treats CLICK_NOT_FOUND as an invalid click without logging an error', async () => {
+    fetchMock.mockResolvedValue(new Response('{"success":false,"error":{"code":"CLICK_NOT_FOUND","message":"Click not found or does not belong to your team"}}', { status: 404 }))
+    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+
+    await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID)).resolves.toBe('invalid_click')
+    expect(cloudlogErr).not.toHaveBeenCalled()
+    expect(cloudlog).toHaveBeenCalledWith(expect.objectContaining({ message: 'Affonso signup skipped unknown click' }))
+  })
+
+  it('still surfaces server failures', async () => {
+    fetchMock.mockResolvedValue(new Response('internal error', { status: 500 }))
+    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+
+    await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID)).rejects.toThrow('responded 500')
+  })
+
+  it('still errors on an unrecognized Affonso 404', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>not found</html>', { status: 404 }))
     const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
 
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID)).rejects.toThrow('responded 404')
+    expect(cloudlogErr).not.toHaveBeenCalled()
   })
 })
 
@@ -116,6 +143,17 @@ describe('scheduleAffonsoSignup', () => {
 
     expect(() => scheduleAffonsoSignup(createContext(USER_ID), 'clk_1')).not.toThrow()
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(cloudlogErr).toHaveBeenCalledTimes(1))
+  })
+
+  it('does not log an error when Affonso rejects a stale click', async () => {
+    fetchMock.mockResolvedValue(new Response('{"success":false,"error":{"code":"CLICK_NOT_FOUND"}}', { status: 404 }))
+    const { scheduleAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+
+    scheduleAffonsoSignup(createContext(USER_ID), 'clk_1')
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(cloudlog).toHaveBeenCalled())
+    expect(cloudlogErr).not.toHaveBeenCalled()
   })
 
   it('does nothing without a user or click id', async () => {
