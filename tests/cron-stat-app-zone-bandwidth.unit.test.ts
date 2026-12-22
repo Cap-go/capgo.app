@@ -26,7 +26,7 @@ describe('cron_stat_app bandwidth source', () => {
   })
 
   it('leaves bandwidth to cron_bandwidth_zone when FILES_BANDWIDTH_ZONE_TAGS is set, MAU unchanged', async () => {
-    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce')
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '7fe39404d772c5a0b4444f5a0475a586')
     const usage = await readCycleUsage(c, 'com.a.app', '2026-11-01', '2026-12-01')
     expect(usage.writesBandwidth).toBe(false)
     expect(usage.bandwidth).toEqual([])

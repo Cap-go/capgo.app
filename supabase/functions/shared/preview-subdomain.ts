@@ -1,4 +1,4 @@
-const PREVIEW_HOSTNAME_REGEX = /^([^.]+)\.preview(?:\.[^.]+)?\.(?:capgo\.app|usecapgo\.com)$/
+const PREVIEW_HOSTNAME_REGEX = /^([^.]+)\.preview(?:\.[^.]+)?\.capgo\.app$/
 const PREVIEW_VERSION_SEPARATOR = '-'
 const PREVIEW_CHANNEL_PREFIX = 'c'
 const DNS_LABEL_MAX_LENGTH = 63

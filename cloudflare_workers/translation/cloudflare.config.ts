@@ -33,7 +33,6 @@ export const modes = {
     observability: { enabled: true, headSamplingRate: 1, issues: { enabled: true } },
     triggers: [
       ...route('capgo.app', 'api.capgo.app/translation*', 'api.capgo.com.cn/translation*'),
-      ...route('usecapgo.com', 'api.usecapgo.com/translation*'),
       ...prod.triggers,
     ],
   },
@@ -42,7 +41,6 @@ export const modes = {
     observability: { enabled: true, issues: { enabled: true } },
     triggers: [
       ...route('capgo.app', 'api.preprod.capgo.app/translation*'),
-      ...route('usecapgo.com', 'api.preprod.usecapgo.com/translation*'),
       ...preprod.triggers,
     ],
   },

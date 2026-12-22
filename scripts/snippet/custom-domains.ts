@@ -11,6 +11,8 @@ import { OWNED_PLUGIN_EXPRESSION } from './owned-expression.ts'
 export const CUSTOM_DOMAIN_PLUGIN_EXPRESSION = [
   '(not (lower(trim_end(http.host, ".")) eq "capgo.app"',
   'or ends_with(lower(trim_end(http.host, ".")), ".capgo.app")',
+  'or lower(trim_end(http.host, ".")) eq "usecapgo.com"',
+  'or ends_with(lower(trim_end(http.host, ".")), ".usecapgo.com")',
   'or lower(trim_end(http.host, ".")) eq "workers.dev"',
   'or ends_with(lower(trim_end(http.host, ".")), ".workers.dev"))',
   'and http.request.uri.path in {"/updates" "/stats" "/channel_self" "/updates/manifest_size"',

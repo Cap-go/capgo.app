@@ -152,7 +152,7 @@ describe('files bandwidth tracking', () => {
   })
 
   it('leaves bandwidth to the zone analytics when FILES_BANDWIDTH_ZONE_TAGS is set', async () => {
-    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '7fe39404d772c5a0b4444f5a0475a586,df17bdd2be16ca09f5232058ce5790ce')
+    vi.stubEnv('FILES_BANDWIDTH_ZONE_TAGS', '7fe39404d772c5a0b4444f5a0475a586')
     retryGetMock.mockResolvedValue(createR2Object(3_478_395, { suffix: undefined } as unknown as R2Range))
     const appGlobal = await createFilesApp('/files')
 
