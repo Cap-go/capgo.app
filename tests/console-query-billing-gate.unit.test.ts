@@ -133,7 +133,12 @@ describe('classifyConsoleQueryBilling', () => {
   })
 
   it('gates operational RPCs and reads their scope arguments', () => {
-    expect(classifyConsoleQueryBilling(rpc('get_app_stats_refresh_state', { p_app_id: APP_ID }))).toEqual({ gated: true, targets: [{ appId: APP_ID }], versionIds: [] })
+    expect(classifyConsoleQueryBilling(rpc('get_app_stats_refresh_state', { p_app_id: APP_ID }))).toEqual({
+      gated: true,
+      targets: [{ appId: APP_ID }],
+      versionIds: [],
+      hasPositiveScopeConstraint: true,
+    })
     expect(classifyConsoleQueryBilling(rpc('get_update_daily_counts', { p_app_ids: [APP_ID], p_start: '2026-01-01', p_end: '2026-01-31' })).targets).toEqual([{ appId: APP_ID }])
     expect(classifyConsoleQueryBilling(rpc('invite_user_to_org_rbac', { org_id: ORG_ID, email: 'teammate@example.com', role_name: 'org_member' })).targets).toEqual([{ orgId: ORG_ID }])
     expect(classifyConsoleQueryBilling(rpc('transfer_app', { p_app_id: APP_ID, p_new_org_id: ORG_ID })).targets).toEqual([{ appId: APP_ID }, { orgId: ORG_ID }])
@@ -223,29 +228,52 @@ describe('consoleQueryBillingDenial', () => {
     expect(state.throwOrg).toHaveBeenCalledTimes(1)
   })
 
-  it('resolves ID-only queries and fails closed on unscoped or widening queries for mixed-org callers', async () => {
+  it('allows narrowing neq/not/or filters when a positive scope constraint is pinned, and fails closed on unscoped, FK-hint embed, SET-only, roles-embed, and overflow queries for mixed-org callers', async () => {
     state.userRows = [
       { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
       { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
     ]
-    // Unfiltered / widening query fails closed for a mixed-org caller.
+    // Unfiltered / widening without a positive scope constraint fails closed for a mixed-org caller.
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*']]), caller))?.status).toBe(402)
-    expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['eq', 'app_id', APP_ID], ['or', 'name.eq.prod']]), caller))?.status).toBe(402)
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['or', `app_id.eq.${APP_ID},app_id.eq.other.app`]]), caller))?.status).toBe(402)
     expect((await consoleQueryBillingDenial(context(), table('channels', [['select', '*'], ['neq', 'app_id', 'other.app']]), caller))?.status).toBe(402)
 
-    // Global read-only role catalog remains allowed if the caller has an active org.
+    // Positive scope constraint + ANDed neq/or only narrows within the verified paid app (e.g. BundleTable.vue).
+    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['neq', 'storage_provider', 'revert_to_builtin']]), caller)).toBeNull()
+    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['eq', 'app_id', APP_ID], ['or', 'status.eq.a,status.eq.b']]), caller)).toBeNull()
+
+    // Explicit FK constraint hint bypassing OPEN_EMBED_RELATIONS fails closed.
+    expect((await consoleQueryBillingDenial(context(), table('orgs', [['select', 'id, x:orgs!channels_app_id_fkey(*)']]), caller))?.status).toBe(402)
+
+    // update() SET-clause values do not count as WHERE scope.
+    expect((await consoleQueryBillingDenial(context(), table('apps', [['update', { owner_org: PAID_ORG_ID }]]), caller))?.status).toBe(402)
+
+    // roles with embedded operational relations is not treated as a global read-only catalog.
+    expect((await consoleQueryBillingDenial(context(), table('roles', [['select', 'id, role_bindings(*)']]), caller))?.status).toBe(402)
+
+    // Plain read-only global role catalog remains allowed if the caller has an active org.
     expect(await consoleQueryBillingDenial(context(), table('roles', [['select', 'id,name'], ['eq', 'is_assignable', true]]), caller)).toBeNull()
     expect(state.requireUser).toHaveBeenCalledWith(expect.anything(), USER_ID)
 
-    // ID-only update on an unpaid org's channel resolves its owning org and returns 402.
+    // Overflow (>50 targets) fails closed for mixed-org callers and passes for fully-paid callers.
+    const manyApps = Array.from({ length: 51 }, (_, idx) => `com.example.app${idx + 1}`)
+    expect((await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'app_id', [...manyApps, 'com.example.unpaid']]]), caller))?.status).toBe(402)
+    state.userRows = [{ org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null }]
+    expect(await consoleQueryBillingDenial(context(), table('app_versions', [['select', '*'], ['in', 'app_id', [...manyApps, 'com.example.app52']]]), caller)).toBeNull()
+
+    // Restore mixed-org user and verify ID-only update resolves owning app and returns 402.
+    state.userRows = [
+      { org_id: PAID_ORG_ID, stripe_status: 'succeeded', has_usage_credits: false, trial_at: null },
+      { org_id: ORG_ID, stripe_status: 'canceled', has_usage_credits: false, trial_at: null },
+    ]
     state.pgRows.set('FROM public.channels', [{ id: 7n, owner_org: ORG_ID, app_id: APP_ID }])
     state.requireOrg.mockImplementation(async (_c, target: { orgId?: string, appId?: string }) => {
-      if (target.orgId === ORG_ID)
+      if (target.appId === APP_ID || target.orgId === ORG_ID)
         throw paymentRequired()
     })
     const denied = await consoleQueryBillingDenial(context(), table('channels', [['update', { public: false }], ['eq', 'id', 7]]), caller)
     expect(denied?.status).toBe(402)
-    expect(state.requireOrg).toHaveBeenCalledWith(expect.anything(), { orgId: ORG_ID })
+    expect(state.requireOrg).toHaveBeenCalledWith(expect.anything(), { appId: APP_ID })
   })
 
   it('resolves manifest rows to their app', async () => {

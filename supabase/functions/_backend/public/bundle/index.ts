@@ -92,7 +92,7 @@ app.post('/upload/abort', writeBundleMiddleware, async (c) => {
   return abortBundleUpload(c, body, apikey)
 })
 
-app.post('/ai_bump_level', writeBundleMiddleware, appGate, async (c) => {
+app.post('/ai_bump_level', writeBundleMiddleware, orgBillingGate({ fields: { appKeys: ['appId', 'app_id'] } }), async (c) => {
   const body = await getBodyOrQuery<AiBumpLevelBody>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return aiBumpLevel(c, body, apikey)

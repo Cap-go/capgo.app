@@ -1346,10 +1346,11 @@ app.get('/org/:org_id', async (c) => {
   const principal = getStatsPrincipal(c, auth)
 
   const { data: finalStats, error } = await withStatsDb(c, principal, async (db) => {
-    // Check organization payment status before returning stats. Console sessions stay exempt:
-    // the plans page sizes its plan suggestion from this route, also for unpaid orgs.
+    // Check organization payment status before returning stats.
     if (auth.authType !== 'jwt')
       await checkOrganizationAccess(c, orgId, db)
+    else
+      await requireOrgBillingActive(c, { orgId }, { code: 'subscription_required', callerAuthorized: true })
 
     return getNormalStats(c, null, orgId, body.from, body.to, db, c.get('auth')?.authType === 'jwt', body.breakdown ?? false, body.noAccumulate ?? false)
   })

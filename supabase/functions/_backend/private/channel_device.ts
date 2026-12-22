@@ -201,7 +201,7 @@ app.post('/', middlewareAuth(), billingGate, async (c) => {
   return setChannelDeviceOverride(c, parsedBodyResult.data)
 })
 
-app.delete('/', middlewareAuth(), billingGate, async (c) => {
+app.delete('/', middlewareAuth(), async (c) => {
   const body = await parseBody<DeleteChannelDeviceBody>(c)
   const parsedBodyResult = safeParseSchema(deleteBodySchema, body)
   if (!parsedBodyResult.success) {

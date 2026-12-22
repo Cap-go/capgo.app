@@ -5,7 +5,7 @@ import { HTTPException } from 'hono/http-exception'
 import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
-import { orgBillingGate, withServicePg } from '../utils/org_billing_gate.ts'
+import { orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
@@ -425,6 +425,7 @@ app.get('/:group_id/members', groupsBillingGate, sValidator('param', groupIdPara
         throw quickError(403, 'forbidden', 'Forbidden')
       }
     }
+    await requireOrgBillingActive(c, { orgId: group.org_id }, { callerAuthorized: true })
 
     // Fetch members with details
     const members = await listGroupMembersWithEmail.run(pgSession, { groupId })

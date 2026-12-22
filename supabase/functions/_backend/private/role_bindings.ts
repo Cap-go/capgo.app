@@ -13,6 +13,7 @@ import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
 import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
+import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
 import { orgBillingGate, peekJsonBody, withServicePg } from '../utils/org_billing_gate.ts'
 import { version } from '../utils/version.ts'
 import { isPendingInvitationBinding } from './pending_invitation_binding.ts'
@@ -133,28 +134,46 @@ function createRequireAuthAndGuardLimitedKeys(requireMfa: boolean) {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** The org a role binding route acts on: `:org_id`, the app of `:app_id`, the binding of `:binding_id`, or the body `org_id`. */
-async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<{ orgId: string } | null> {
+/** The app or org a role binding route acts on: `:app_id` (as public app id), `:binding_id` (app if scoped), `:org_id`, or body `app_id`/`org_id`. */
+async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<OrgBillingTarget | null> {
   const orgId = c.req.param('org_id')
   if (orgId)
     return { orgId }
   const appUuid = c.req.param('app_id')
   const bindingId = c.req.param('binding_id')
+  let bodyAppUuid: string | null = null
+  let bodyOrgId: string | null = null
   if (!appUuid && !bindingId) {
     const body = await peekJsonBody(c)
-    return typeof body?.org_id === 'string' && body.org_id ? { orgId: body.org_id } : null
+    if (typeof body?.app_id === 'string' && UUID_PATTERN.test(body.app_id))
+      bodyAppUuid = body.app_id
+    if (typeof body?.org_id === 'string' && body.org_id)
+      bodyOrgId = body.org_id
+    if (!bodyAppUuid)
+      return bodyOrgId ? { orgId: bodyOrgId } : null
   }
-  const lookupId = appUuid ?? bindingId!
+  const lookupId = appUuid ?? bindingId ?? bodyAppUuid!
   if (!UUID_PATTERN.test(lookupId))
-    return null
+    return bodyOrgId ? { orgId: bodyOrgId } : null
   return withServicePg(c, async (pgClient) => {
     const pgSession = getPgExecutor(pgClient)
     if (appUuid) {
       const appRow = await loadRoleBindingApp(pgSession, appUuid)
-      return appRow ? { orgId: appRow.ownerOrg } : null
+      return appRow ? { appId: appRow.publicAppId } : null
     }
-    const [binding] = await roleBindingById(lookupId).run(pgSession)
-    return binding?.org_id ? { orgId: binding.org_id } : null
+    if (bindingId) {
+      const [binding] = await roleBindingById(bindingId).run(pgSession)
+      if (binding?.app_id) {
+        const appRow = await loadRoleBindingApp(pgSession, binding.app_id)
+        if (appRow)
+          return { appId: appRow.publicAppId }
+      }
+      return binding?.org_id ? { orgId: binding.org_id } : null
+    }
+    const appRow = await loadRoleBindingApp(pgSession, bodyAppUuid!)
+    if (appRow)
+      return { appId: appRow.publicAppId }
+    return bodyOrgId ? { orgId: bodyOrgId } : null
   })
 }
 

@@ -16,6 +16,7 @@ const FUTURE = '2026-07-01T00:00:00.000Z'
 const state = vi.hoisted(() => ({
   stripe: true,
   canRead: true,
+  allowedPerms: null as Set<string> | null,
   rows: new Map<string, object | null>(),
   userRows: [] as object[],
   queries: [] as string[],
@@ -32,7 +33,8 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal 
   cloudlogErr: vi.fn(),
 }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
-  checkPermission: vi.fn(async () => state.canRead),
+  checkPermission: vi.fn(async (_c: unknown, permission: string) => state.allowedPerms ? state.allowedPerms.has(permission) : state.canRead),
+  checkPermissionsBatch: vi.fn(async (_c: unknown, checks: Array<{ permission: string }>) => checks.map(ch => state.allowedPerms ? state.allowedPerms.has(ch.permission) : state.canRead)),
 }))
 vi.mock('../supabase/functions/_backend/utils/direct_offer.ts', () => ({
   resolveCardTrialEligibility: state.cardTrial,
@@ -43,6 +45,10 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
     state.queries.push(text)
     if (text.includes('member_orgs'))
       return { rows: state.userRows as Record<string, unknown>[] }
+    if (text.includes('FROM public.app_versions AS av')) {
+      const row = state.rows.get(`version:${String(values?.[0])}`)
+      return { rows: row ? [row as Record<string, unknown>] : [] }
+    }
     if (text.includes('FROM public.apps AS a')) {
       const row = state.rows.get(`app:${String(values?.[0])}`)
       return { rows: row ? [row as Record<string, unknown>] : [] }
@@ -136,6 +142,7 @@ async function errorOf(promise: Promise<unknown>) {
 beforeEach(() => {
   state.stripe = true
   state.canRead = true
+  state.allowedPerms = null
   state.rows.clear()
   state.userRows = []
   state.queries = []
@@ -307,11 +314,89 @@ describe('route gating', () => {
     ['GET', `/${APP_ID}`, undefined],
     ['PUT', `/${APP_ID}`, { name: 'Renamed' }],
     ['POST', '/', { owner_org: ORG_ID, app_id: APP_ID, name: 'App' }],
+    ['POST', `/${APP_ID}/onboarding/builder`, undefined],
+    ['POST', `/${APP_ID}/onboarding/ota`, undefined],
+    ['GET', `/${APP_ID}/onboarding/builder`, undefined],
+    ['GET', `/${APP_ID}/store-listings`, undefined],
+    ['POST', `/${APP_ID}/store-listings`, { platform: 'ios' }],
     ['POST', `/${APP_ID}/prewarm`, undefined],
     ['GET', `/${APP_ID}/ota-key-vault`, undefined],
+    ['PUT', `/${APP_ID}/ota-key-vault`, { public_key: 'test' }],
+    ['DELETE', `/${APP_ID}/ota-key-vault`, undefined],
     ['POST', '/demo', { owner_org: ORG_ID }],
   ])('blocks %s /app%s for an unpaid org', async (method, path, body) => {
     expect((await call(appRouter, method, path, body)).status).toBe(402)
+  })
+
+  it('blocks POST /app/store-metadata when all user orgs are unpaid', async () => {
+    state.userRows = [{ ...canceledRow, membership_expires_at: null }]
+    expect((await call(appRouter, 'POST', '/store-metadata', { url: 'https://apps.apple.com/app/id123' })).status).toBe(402)
+  })
+
+  it('blocks callers holding only a narrow permission such as app.upload_bundle without app.read', async () => {
+    state.allowedPerms = new Set(['app.upload_bundle'])
+    expect((await call(appRouter, 'GET', `/${APP_ID}`)).status).toBe(402)
+  })
+
+  it('blocks >512-character app_id values instead of skipping the paywall', async () => {
+    const longAppId = `com.example.${'a'.repeat(520)}`
+    state.rows.set(`app:${longAppId}`, canceledRow)
+    await expect(errorOf(gate.requireOrgBillingActive(context(), { appId: longAppId }))).resolves.toMatchObject({ status: 402 })
+  })
+
+  it('peeks JSON bodies with non-JSON Content-Type such as text/plain and skips multipart uploads', async () => {
+    const textPlainReq = {
+      req: {
+        method: 'POST',
+        param: () => undefined,
+        query: () => ({}),
+        header: () => 'text/plain',
+        raw: new Request('https://api.capgo.app/notifications/send', {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain' },
+          body: JSON.stringify({ appId: APP_ID }),
+        }),
+      },
+    } as unknown as Context
+    expect(await gate.billingTargetsFromRequest(textPlainReq, { appKeys: ['appId', 'app_id'] })).toEqual([{ appId: APP_ID }])
+
+    const multipartReq = {
+      req: {
+        method: 'POST',
+        param: () => undefined,
+        query: () => ({}),
+        header: () => 'multipart/form-data; boundary=abc',
+        raw: new Request('https://api.capgo.app/bundle', {
+          method: 'POST',
+          headers: { 'content-type': 'multipart/form-data; boundary=abc' },
+          body: JSON.stringify({ app_id: APP_ID }),
+        }),
+      },
+    } as unknown as Context
+    expect(await gate.peekJsonBody(multipartReq)).toBeNull()
+  })
+
+  it('resolves non-decimal numeric app_version_id spellings accepted by z.coerce.number', async () => {
+    state.rows.set('version:10', { app_id: APP_ID })
+    await expect(gate.billingTargetFromVersionId(context(), '1e1')).resolves.toEqual({ appId: APP_ID })
+    await expect(gate.billingTargetFromVersionId(context(), '+10')).resolves.toEqual({ appId: APP_ID })
+    await expect(gate.billingTargetFromVersionId(context(), '10.0')).resolves.toEqual({ appId: APP_ID })
+    await expect(gate.billingTargetFromVersionId(context(), '0')).resolves.toBeNull()
+    await expect(gate.billingTargetFromVersionId(context(), '-5')).resolves.toBeNull()
+    await expect(gate.billingTargetFromVersionId(context(), '10.5')).resolves.toBeNull()
+  })
+
+  it('batches partitionOrgIdsByBilling queries in chunks of 500 without dropping orgs', async () => {
+    const ids: string[] = []
+    for (let i = 1; i <= 1050; i++) {
+      const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+      ids.push(id)
+      state.rows.set(`org:${id}`, i % 2 === 0 ? billingRow({ org_id: id }) : billingRow({ org_id: id, stripe_status: 'canceled' }))
+    }
+    const { active, denied } = await gate.partitionOrgIdsByBilling(context(), ids)
+    expect(active).toHaveLength(525)
+    expect(denied).toHaveLength(525)
+    expect(state.queries.filter(q => q.includes('ANY('))).toHaveLength(3)
   })
 
   it.each([

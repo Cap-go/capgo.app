@@ -7,8 +7,9 @@ import { quickError } from './hono.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 import { closeClient, getPgClient, releasePgClient } from './pg.ts'
 import { isFreshPgClientRetryError } from './pg_errors.ts'
+import type { Permission } from './rbac.ts'
 import { getAppOrgBillingGate, getAppVersionAppId, getOrgBillingGate, listOrgsBillingGate, listUserOrgBillingGate } from './queries.generated.ts'
-import { checkPermission } from './rbac.ts'
+import { checkPermissionsBatch } from './rbac.ts'
 import { getEnv, isStripeConfigured } from './utils.ts'
 
 /**
@@ -208,24 +209,64 @@ async function readTargetRow(c: Context, target: OrgBillingTarget): Promise<OrgB
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ORG_BILLING_BATCH_SIZE = 500
+
+const APP_ACCESS_PERMISSIONS: readonly Permission[] = [
+  'app.read',
+  'app.update_settings',
+  'app.read_bundles',
+  'app.upload_bundle',
+  'app.create_channel',
+  'app.read_channels',
+  'app.read_logs',
+  'app.manage_notifications',
+  'app.manage_devices',
+  'app.read_devices',
+  'app.build_native',
+  'app.read_audit',
+  'app.update_user_roles',
+  'app.manage_apikeys',
+  'bundle.delete',
+  'channel.read',
+  'channel.update_settings',
+  'channel.delete',
+  'channel.read_history',
+  'channel.promote_bundle',
+  'channel.rollback_bundle',
+  'channel.manage_forced_devices',
+  'channel.read_forced_devices',
+  'channel.read_audit',
+]
+
+const ORG_ACCESS_PERMISSIONS: readonly Permission[] = [
+  'org.read',
+  'org.create_app',
+  'org.update_settings',
+  'org.read_members',
+  'org.invite_user',
+  'org.manage_apikeys',
+  'org.update_user_roles',
+  'org.read_audit',
+]
 
 function validTarget(target: OrgBillingTarget): boolean {
   if ('orgId' in target)
     return typeof target.orgId === 'string' && UUID.test(target.orgId)
-  return typeof target.appId === 'string' && target.appId.length > 0 && target.appId.length <= 512
+  return typeof target.appId === 'string' && target.appId.trim().length > 0
 }
 
 /**
- * True when the caller may read the org (or app). The gate only reveals billing state to them;
- * everyone else gets the route's own 401/403/404.
+ * True when the caller holds any operational permission on the org (or app). The gate only
+ * reveals billing state to them; everyone else gets the route's own 401/403/404.
  */
 async function callerCanReadTarget(c: Context, target: OrgBillingTarget, row: OrgBillingRow): Promise<boolean> {
   const ctx = c as Context<MiddlewareKeyVariables>
   if (!ctx.get('auth')?.userId)
     return false
-  if ('appId' in target)
-    return checkPermission(ctx, 'app.read', { appId: target.appId, orgId: row.org_id })
-  return checkPermission(ctx, 'org.read', { orgId: row.org_id })
+  const perms = 'appId' in target ? APP_ACCESS_PERMISSIONS : ORG_ACCESS_PERMISSIONS
+  const scope = 'appId' in target ? { appId: target.appId, orgId: row.org_id } : { orgId: row.org_id }
+  const results = await checkPermissionsBatch(ctx, perms.map(permission => ({ permission, scope })))
+  return results.some(Boolean)
 }
 
 /**
@@ -296,8 +337,15 @@ export async function requireUserHasActiveBillingOrg(c: Context, userId: string,
 export async function partitionOrgIdsByBilling(c: Context, orgIds: readonly string[], options: { mode?: OrgBillingMode } = {}): Promise<{ active: string[], denied: OrgBillingRow[] }> {
   if (!isStripeConfigured(c) || orgIds.length === 0)
     return { active: [...orgIds], denied: [] }
-  const valid = orgIds.filter(orgId => UUID.test(orgId))
-  const rows = valid.length ? await withServicePg(c, pg => listOrgsBillingGate.run(pg, { orgIds: valid })) : []
+  const valid = [...new Set(orgIds.filter(orgId => UUID.test(orgId)))]
+  const rows = valid.length
+    ? await withServicePg(c, async (pg) => {
+        const found: OrgBillingRow[] = []
+        for (let i = 0; i < valid.length; i += ORG_BILLING_BATCH_SIZE)
+          found.push(...await listOrgsBillingGate.run(pg, { orgIds: valid.slice(i, i + ORG_BILLING_BATCH_SIZE) }))
+        return found
+      })
+    : []
   const now = new Date()
   const byOrg = new Map(rows.map(row => [row.org_id.toLowerCase(), row]))
   const active: string[] = []
@@ -316,9 +364,21 @@ export async function partitionOrgIdsByBilling(c: Context, orgIds: readonly stri
 
 /** The app of a bundle id, for routes that only carry `app_version_id`. */
 export async function billingTargetFromVersionId(c: Context, versionId: unknown): Promise<OrgBillingTarget | null> {
-  const id = typeof versionId === 'string' ? versionId.trim() : typeof versionId === 'number' ? String(versionId) : ''
-  if (!/^\d{1,18}$/.test(id))
+  const trimmed = typeof versionId === 'string' ? versionId.trim() : typeof versionId === 'number' ? String(versionId) : ''
+  if (!trimmed)
     return null
+  let id: string
+  if (/^\d{1,18}$/.test(trimmed)) {
+    if (/^0+$/.test(trimmed))
+      return null
+    id = trimmed
+  }
+  else {
+    const parsed = Number(trimmed)
+    if (!Number.isSafeInteger(parsed) || parsed <= 0)
+      return null
+    id = String(parsed)
+  }
   const row = await withServicePg(c, pg => getAppVersionAppId.run(pg, { versionId: id }))
   return row?.app_id ? { appId: row.app_id } : null
 }
@@ -340,13 +400,23 @@ export function orgBillingErrorDetails(error: HTTPException): { error: string, m
 
 type GateRequestContext = Context<MiddlewareKeyVariables>
 
+const NON_JSON_BODY_PREFIXES = [
+  'multipart/',
+  'application/x-www-form-urlencoded',
+  'application/octet-stream',
+  'application/zip',
+  'image/',
+  'video/',
+  'audio/',
+]
+
 /** Reads the JSON body without consuming it, so the handler can still parse it. */
 export async function peekJsonBody(c: Context): Promise<Record<string, unknown> | null> {
   const method = c.req.method.toUpperCase()
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')
     return null
-  const contentType = c.req.header('content-type') ?? ''
-  if (contentType && !contentType.toLowerCase().includes('json'))
+  const contentType = (c.req.header('content-type') ?? '').toLowerCase()
+  if (contentType && NON_JSON_BODY_PREFIXES.some(prefix => contentType.includes(prefix)))
     return null
   try {
     const raw = c.req.raw

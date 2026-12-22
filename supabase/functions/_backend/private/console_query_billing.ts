@@ -14,7 +14,7 @@ import {
   withServicePg,
 } from '../utils/org_billing_gate.ts'
 import { where } from '../utils/reylo_clauses.ts'
-import { groupMembersRef, groupsRef, roleBindingsRef } from '../utils/shared_queries/identity.generated.ts'
+import { groupsRef, roleBindingsRef } from '../utils/shared_queries/identity.generated.ts'
 import { buildRequestsRef } from '../utils/shared_queries/ops.generated.ts'
 import { appsRef, appVersionsRef, channelDevicesRef, channelsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { isStripeConfigured } from '../utils/utils.ts'
@@ -76,7 +76,6 @@ const OPEN_TABLE_SCOPES: Record<string, { app?: string, org?: string, idColumns?
 
 const WRITE_METHODS = new Set(['insert', 'update', 'upsert'])
 const MUTATION_METHODS = new Set(['insert', 'update', 'upsert', 'delete'])
-const WIDENING_METHODS = new Set(['or', 'neq', 'not'])
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const BIGINT_RE = /^\d{1,18}$/
 
@@ -109,8 +108,8 @@ const GATED_RPCS: Record<string, { app?: string[], org?: string[] }> = {
   update_tmp_invite_role_rbac: { org: ['p_org_id'] },
 }
 
-/** At most this many distinct orgs/apps are checked for one query. */
-const MAX_TARGETS = 10
+/** At most this many distinct orgs/apps are checked for one query before overflowing to fail-closed check. */
+const MAX_TARGETS = 50
 
 export interface RecordIdFilter {
   column: string
@@ -122,7 +121,8 @@ export interface ConsoleQueryBillingPlan {
   targets: OrgBillingTarget[]
   versionIds: string[]
   idFilters?: RecordIdFilter[]
-  hasWideningFilter?: boolean
+  hasPositiveScopeConstraint?: boolean
+  targetsOverflow?: boolean
   readOnlyGlobalCatalog?: boolean
 }
 
@@ -156,9 +156,14 @@ function splitTopLevelCommas(input: string): string[] {
   return parts
 }
 
-function parseEmbedRelationName(head: string): string {
+function parseEmbedRelationOrConstraint(head: string): string {
   const withoutAlias = head.includes(':') ? head.slice(head.indexOf(':') + 1) : head
-  return withoutAlias.split('!')[0].trim().toLowerCase()
+  const [relation, ...hints] = withoutAlias.split('!')
+  const constraint = hints.map(hint => hint.trim()).find(hint => hint && hint !== 'inner')
+  // Any explicit FK constraint hint bypasses relation-name matching in resolveEmbed, so treat it as gated.
+  if (constraint)
+    return `!${constraint.toLowerCase()}`
+  return relation.trim().toLowerCase()
 }
 
 function collectEmbedRelations(selectExpr: string, out: string[]) {
@@ -168,7 +173,7 @@ function collectEmbedRelations(selectExpr: string, out: string[]) {
     if (open === -1)
       continue
     const close = trimmed.lastIndexOf(')')
-    const head = parseEmbedRelationName(trimmed.slice(0, open))
+    const head = parseEmbedRelationOrConstraint(trimmed.slice(0, open))
     if (head)
       out.push(head)
     if (close > open)
@@ -176,7 +181,7 @@ function collectEmbedRelations(selectExpr: string, out: string[]) {
   }
 }
 
-/** Extracts all embedded PostgREST relation names (including nested embeds) from every `select` operation. */
+/** Extracts all embedded PostgREST relation names (or `!constraint` markers, including nested embeds) from every `select` operation. */
 export function extractSelectEmbedRelations(request: ConsoleQueryRequest): string[] {
   const relations: string[] = []
   for (const operation of request.operations) {
@@ -186,8 +191,8 @@ export function extractSelectEmbedRelations(request: ConsoleQueryRequest): strin
   return relations
 }
 
-/** Values the query pins `column` to: `eq`, `in`, `match`, `filter(col, 'eq'|'in', …)` and written rows. */
-function columnValues(request: ConsoleQueryRequest, column: string): string[] {
+/** Values the query pins `column` to in WHERE predicates (`eq`, `in`, `match`, `filter(col, 'eq'|'in', …)`). */
+function whereColumnValues(request: ConsoleQueryRequest, column: string): string[] {
   const found: string[] = []
   for (const operation of request.operations) {
     const [first, second, third] = operation.args
@@ -207,16 +212,6 @@ function columnValues(request: ConsoleQueryRequest, column: string): string[] {
           found.push(...scalarValues(raw))
         }
         break
-      case 'insert':
-      case 'upsert':
-      case 'update': {
-        const rows = Array.isArray(first) ? first : [first]
-        for (const row of rows) {
-          if (isRecord(row) && column in row)
-            found.push(...scalarValues(row[column]))
-        }
-        break
-      }
       default:
         break
     }
@@ -224,16 +219,46 @@ function columnValues(request: ConsoleQueryRequest, column: string): string[] {
   return found
 }
 
-function hasWideningFilterOp(request: ConsoleQueryRequest): boolean {
-  return request.operations.some((operation) => {
-    if (WIDENING_METHODS.has(operation.method))
-      return true
-    if (operation.method === 'filter' && typeof operation.args[1] === 'string') {
-      const op = operation.args[1].toLowerCase()
-      return op === 'neq' || op === 'not' || op.startsWith('not.')
+/** Values written to `column` in `insert`, `upsert`, or `update` payloads. */
+function writeColumnValues(request: ConsoleQueryRequest, column: string): string[] {
+  const found: string[] = []
+  for (const operation of request.operations) {
+    if (operation.method !== 'insert' && operation.method !== 'upsert' && operation.method !== 'update')
+      continue
+    const [first] = operation.args
+    const rows = Array.isArray(first) ? first : [first]
+    for (const row of rows) {
+      if (isRecord(row) && column in row)
+        found.push(...scalarValues(row[column]))
     }
+  }
+  return found
+}
+
+function isFullyScopedInsertOrUpsert(
+  request: ConsoleQueryRequest,
+  scope: { app?: string, org?: string },
+): boolean {
+  if (!scope.app && !scope.org)
     return false
-  })
+  let rowCount = 0
+  for (const operation of request.operations) {
+    if (operation.method === 'update' || operation.method === 'delete')
+      return false
+    if (operation.method !== 'insert' && operation.method !== 'upsert')
+      continue
+    const rows = Array.isArray(operation.args[0]) ? operation.args[0] : [operation.args[0]]
+    for (const row of rows) {
+      if (!isRecord(row))
+        return false
+      const hasApp = scope.app ? scalarValues(row[scope.app]).length > 0 : false
+      const hasOrg = scope.org ? scalarValues(row[scope.org]).length > 0 : false
+      if (!hasApp && !hasOrg)
+        return false
+      rowCount++
+    }
+  }
+  return rowCount > 0
 }
 
 function rpcArgValues(request: ConsoleQueryRequest, names: string[] | undefined): string[] {
@@ -243,7 +268,7 @@ function rpcArgValues(request: ConsoleQueryRequest, names: string[] | undefined)
   return names.flatMap(name => scalarValues(args[name]))
 }
 
-function dedupeTargets(targets: OrgBillingTarget[]): OrgBillingTarget[] {
+function dedupeTargetsWithOverflow(targets: OrgBillingTarget[]): { targets: OrgBillingTarget[], overflow: boolean } {
   const seen = new Set<string>()
   const unique: OrgBillingTarget[] = []
   for (const target of targets) {
@@ -253,7 +278,10 @@ function dedupeTargets(targets: OrgBillingTarget[]): OrgBillingTarget[] {
     seen.add(key)
     unique.push(target)
   }
-  return unique.slice(0, MAX_TARGETS)
+  return {
+    targets: unique.slice(0, MAX_TARGETS),
+    overflow: unique.length > MAX_TARGETS,
+  }
 }
 
 /** Pure decision: whether a console query needs good standing, and which orgs/apps it touches. */
@@ -263,16 +291,22 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     const scope = GATED_RPCS[request.name]
     if (!scope)
       return none
-    const targets = [
+    const rawTargets = [
       ...rpcArgValues(request, scope.app).map(appId => ({ appId })),
       ...rpcArgValues(request, scope.org).map(orgId => ({ orgId })),
     ]
-    return { gated: true, targets: dedupeTargets(targets), versionIds: [] }
+    const deduped = dedupeTargetsWithOverflow(rawTargets)
+    const plan: ConsoleQueryBillingPlan = { gated: true, targets: deduped.targets, versionIds: [] }
+    if (deduped.targets.length > 0)
+      plan.hasPositiveScopeConstraint = true
+    if (deduped.overflow)
+      plan.targetsOverflow = true
+    return plan
   }
 
+  const embedsGatedRelation = extractSelectEmbedRelations(request).some(rel => !OPEN_EMBED_RELATIONS.has(rel))
   let scope: { app?: string, org?: string, versionId?: string, idColumns?: string[] } | undefined = GATED_TABLES[request.name]
   if (!scope) {
-    const embedsGatedRelation = extractSelectEmbedRelations(request).some(rel => !OPEN_EMBED_RELATIONS.has(rel))
     const writeScope = WRITE_GATED_TABLES[request.name]
     if (writeScope && (embedsGatedRelation || request.operations.some(operation => WRITE_METHODS.has(operation.method)))) {
       scope = writeScope
@@ -284,32 +318,45 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
       return none
     }
   }
-  const targets = [
-    ...(scope.app ? columnValues(request, scope.app).map(appId => ({ appId })) : []),
-    ...(scope.org ? columnValues(request, scope.org).map(orgId => ({ orgId })) : []),
+  const whereTargets = [
+    ...(scope.app ? whereColumnValues(request, scope.app).map(appId => ({ appId })) : []),
+    ...(scope.org ? whereColumnValues(request, scope.org).map(orgId => ({ orgId })) : []),
   ]
-  const versionIds = scope.versionId ? [...new Set(columnValues(request, scope.versionId))].slice(0, MAX_TARGETS) : []
+  const writeTargets = [
+    ...(scope.app ? writeColumnValues(request, scope.app).map(appId => ({ appId })) : []),
+    ...(scope.org ? writeColumnValues(request, scope.org).map(orgId => ({ orgId })) : []),
+  ]
+  const deduped = dedupeTargetsWithOverflow([...whereTargets, ...writeTargets])
+  const uniqueVersionIds = scope.versionId ? [...new Set(whereColumnValues(request, scope.versionId).concat(writeColumnValues(request, scope.versionId)))] : []
+  const versionIds = uniqueVersionIds.slice(0, MAX_TARGETS)
+  let targetsOverflow = deduped.overflow || uniqueVersionIds.length > MAX_TARGETS
+
   const idFilters: RecordIdFilter[] = []
   for (const column of scope.idColumns ?? []) {
-    const values = [...new Set(columnValues(request, column))].slice(0, MAX_TARGETS)
+    const uniqueValues = [...new Set(whereColumnValues(request, column).concat(writeColumnValues(request, column)))]
+    if (uniqueValues.length > MAX_TARGETS)
+      targetsOverflow = true
+    const values = uniqueValues.slice(0, MAX_TARGETS)
     if (values.length > 0)
       idFilters.push({ column, values })
   }
-  const hasWideningFilter = hasWideningFilterOp(request)
-  const readOnlyGlobalCatalog = request.name === 'roles'
-    && !request.operations.some(operation => MUTATION_METHODS.has(operation.method))
+  const hasMutation = request.operations.some(operation => MUTATION_METHODS.has(operation.method))
+  const readOnlyGlobalCatalog = request.name === 'roles' && !hasMutation && !embedsGatedRelation
+  const hasPositiveScopeConstraint = whereTargets.length > 0 || versionIds.length > 0 || isFullyScopedInsertOrUpsert(request, scope)
 
-  const plan: ConsoleQueryBillingPlan = { gated: true, targets: dedupeTargets(targets), versionIds }
+  const plan: ConsoleQueryBillingPlan = { gated: true, targets: deduped.targets, versionIds }
   if (idFilters.length > 0)
     plan.idFilters = idFilters
-  if (hasWideningFilter)
-    plan.hasWideningFilter = true
+  if (hasPositiveScopeConstraint)
+    plan.hasPositiveScopeConstraint = true
+  if (targetsOverflow)
+    plan.targetsOverflow = true
   if (readOnlyGlobalCatalog)
     plan.readOnlyGlobalCatalog = true
   return plan
 }
 
-async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: RecordIdFilter[]): Promise<OrgBillingTarget[]> {
+async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: RecordIdFilter[]): Promise<{ targets: OrgBillingTarget[], overflow: boolean }> {
   return withServicePg(c, async (pg) => {
     const resolved: OrgBillingTarget[] = []
     for (const { column, values } of idFilters) {
@@ -319,32 +366,32 @@ async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: 
       if (tableName === 'channels' && column === 'id' && bigints.length > 0) {
         const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
         for (const row of rows)
-          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+          resolved.push({ appId: row.app_id })
       }
       else if (tableName === 'app_versions' && column === 'id' && bigints.length > 0) {
         const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${bigints})`).run(pg)
         for (const row of rows)
-          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+          resolved.push({ appId: row.app_id })
       }
       else if (tableName === 'apps' && column === 'id' && uuids.length > 0) {
         const rows = await appsRef.extend(where`${appsRef.$id} = ANY(${uuids})`).run(pg)
         for (const row of rows)
-          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+          resolved.push({ appId: row.app_id })
       }
       else if (tableName === 'channel_devices' && column === 'id' && bigints.length > 0) {
         const rows = await channelDevicesRef.extend(where`${channelDevicesRef.$id} = ANY(${bigints})`).run(pg)
         for (const row of rows)
-          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+          resolved.push({ appId: row.app_id })
       }
       else if ((tableName === 'channel_devices' || tableName === 'channel_permission_overrides') && column === 'channel_id' && bigints.length > 0) {
         const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
         for (const row of rows)
-          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+          resolved.push({ appId: row.app_id })
       }
       else if (tableName === 'build_requests' && column === 'id' && uuids.length > 0) {
         const rows = await buildRequestsRef.extend(where`${buildRequestsRef.$id} = ANY(${uuids})`).run(pg)
         for (const row of rows)
-          resolved.push({ orgId: row.owner_org }, { appId: row.app_id })
+          resolved.push({ appId: row.app_id })
       }
       else if (tableName === 'groups' && column === 'id' && uuids.length > 0) {
         const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${uuids})`).run(pg)
@@ -356,15 +403,6 @@ async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: 
         for (const row of rows)
           resolved.push({ orgId: row.org_id })
       }
-      else if (tableName === 'group_members' && column === 'user_id' && uuids.length > 0) {
-        const members = await groupMembersRef.extend(where`${groupMembersRef.$user_id} = ANY(${uuids})`).run(pg)
-        const groupIds = [...new Set(members.map(m => m.group_id))].slice(0, MAX_TARGETS)
-        if (groupIds.length > 0) {
-          const rows = await groupsRef.extend(where`${groupsRef.$id} = ANY(${groupIds})`).run(pg)
-          for (const row of rows)
-            resolved.push({ orgId: row.org_id })
-        }
-      }
       else if (tableName === 'role_bindings' && column === 'id' && uuids.length > 0) {
         const rows = await roleBindingsRef.extend(where`${roleBindingsRef.$id} = ANY(${uuids})`).run(pg)
         for (const row of rows) {
@@ -373,7 +411,7 @@ async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: 
         }
       }
     }
-    return dedupeTargets(resolved)
+    return dedupeTargetsWithOverflow(resolved)
   })
 }
 
@@ -395,8 +433,9 @@ export function consoleBillingRequiredResult(message: string, moreInfo: Record<s
 
 /**
  * The 402 result for a gated console query of an org without good standing, else `null`.
- * For mixed-org callers (at least one active org and one unpaid org), ID-only queries are resolved
- * to owning orgs/apps, and unscoped or widening queries (`or`, `neq`, `not`) fail closed.
+ * Top-level filters in `console_query_sql.ts` are ANDed together, so `.neq()`, `.not()`, and `.or()`
+ * alongside a verified positive scope constraint only narrow results. For mixed-org callers,
+ * ID-only queries are resolved to owning orgs/apps, and unscoped or overflowed queries fail closed.
  */
 export async function consoleQueryBillingDenial(c: Context, request: ConsoleQueryRequest, caller: ConsoleQueryCaller): Promise<ConsoleQueryResult | null> {
   if (!isStripeConfigured(c))
@@ -417,13 +456,13 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
       if (target)
         targets.push(target)
     }
-    for (const target of dedupeTargets(targets))
+    for (const target of dedupeTargetsWithOverflow(targets).targets)
       await requireOrgBillingActive(c, target)
 
-    if (targets.length > 0 && !plan.hasWideningFilter)
+    if (plan.hasPositiveScopeConstraint && !plan.targetsOverflow)
       return null
 
-    if (plan.readOnlyGlobalCatalog && !plan.hasWideningFilter) {
+    if (plan.readOnlyGlobalCatalog) {
       await requireUserHasActiveBillingOrg(c, caller.userId)
       return null
     }
@@ -443,10 +482,10 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     if (activeCount === 0)
       await throwOrgBillingRequired(c, denied[0])
 
-    if (!plan.hasWideningFilter && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
+    if (!plan.targetsOverflow && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
       const resolved = await resolveRecordIdTargets(c, request.name, plan.idFilters)
-      if (resolved.length > 0) {
-        for (const target of resolved)
+      if (!resolved.overflow && resolved.targets.length > 0) {
+        for (const target of resolved.targets)
           await requireOrgBillingActive(c, target)
         return null
       }

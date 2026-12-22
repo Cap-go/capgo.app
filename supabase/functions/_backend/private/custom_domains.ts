@@ -24,7 +24,7 @@ export const app = createHono('', version)
 app.use('*', useCors)
 app.use('*', middlewareAuth)
 
-// Paywall (no-op without Stripe). Removing a domain stays open for unpaid orgs.
+// Paywall (no-op without Stripe). Viewing and removing an existing domain stay open for unpaid orgs.
 const orgGate = orgBillingGate({ fields: { orgParam: 'orgId' } })
 
 async function authorize(c: Context<MiddlewareKeyVariables>) {
@@ -36,7 +36,7 @@ async function authorize(c: Context<MiddlewareKeyVariables>) {
   return orgId
 }
 
-app.get('/:orgId', orgGate, async (c) => {
+app.get('/:orgId', async (c) => {
   const orgId = await authorize(c)
   const pool = await getPgClient(c)
   try {
