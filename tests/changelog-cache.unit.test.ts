@@ -99,9 +99,49 @@ describe('plugin catalog', () => {
   it('rejects overlapping pages even when duplicate packages are outside the scope', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: firstPage }))
       .mockResolvedValueOnce(Response.json({ total: 251, objects: [firstPage[1]] }))
+      .mockResolvedValueOnce(Response.json({ total: 251, objects: firstPage }))
+      .mockResolvedValueOnce(Response.json({ total: 251, objects: [firstPage[1]] }))
     expect((await request()).status).toBe(502)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
     expect(shared.size).toBe(0)
     expect(edge.size).toBe(0)
+  })
+
+  it('restarts shifting pages once and caches only the consistent result', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 251, objects: firstPage }))
+      .mockResolvedValueOnce(Response.json({ total: 250, objects: [] }))
+      .mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+    expect((await request()).status).toBe(200)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).searchParams.get('from'))).toEqual(['0', '250', '0'])
+    expect(kv.put).toHaveBeenCalledOnce()
+  })
+
+  it('shares one npm deadline across all pages', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = Date.now()
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    fetchMock.mockImplementationOnce(async () => {
+      vi.setSystemTime(start + 9000)
+      return Response.json({ total: 501, objects: firstPage })
+    }).mockImplementationOnce(async () => {
+      vi.setSystemTime(start + 15000)
+      return Response.json({ total: 501, objects: page(250) })
+    })
+    expect((await request()).status).toBe(502)
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([10000, 6000])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(shared.size).toBe(0)
+  })
+
+  it('distinguishes a catalog outage from an unknown plugin without calling GitHub', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 429 }))
+      .mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+    const body = { product: 'plugin', repo: 'capacitor-unknown' }
+    expect((await digest(body)).status).toBe(502)
+    expect(lastError).toMatchObject({ cause: { error: 'changelog_plugins_failed' } })
+    expect((await digest(body)).status).toBe(400)
+    expect(lastError).toMatchObject({ cause: { error: 'invalid_changelog_repo' } })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('bounds stalled KV reads and writes for concurrent catalog requests', async () => {
@@ -160,8 +200,9 @@ describe('plugin catalog', () => {
   })
 
   it.each([2, 1001])('rejects short or oversized searches without caching (total %i)', async (total) => {
-    fetchMock.mockResolvedValueOnce(Response.json({ total, objects: [entry] }))
+    fetchMock.mockImplementation(async () => Response.json({ total, objects: [entry] }))
     expect((await request()).status).toBe(502)
+    expect(fetchMock).toHaveBeenCalledTimes(total === 2 ? 2 : 1)
     expect(shared.size).toBe(0)
     expect(edge.size).toBe(0)
   })

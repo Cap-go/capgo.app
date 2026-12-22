@@ -293,16 +293,20 @@ export async function getReleases(c: Context<MiddlewareKeyVariables>, source: Ch
 
 const NPM_PAGE_SIZE = 250
 const MAX_NPM_PAGES = 4
+const CATALOG_TIMEOUT_MS = 15_000
 
 interface NpmSearchResponse {
   total: number
   objects: Array<{ package: { keywords?: string[], name: string, version?: string, description?: string, date?: string, links?: { repository?: string } } }>
 }
 
-async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number, retry = true): Promise<NpmSearchResponse> {
+async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number, deadline: number, retry = true): Promise<NpmSearchResponse> {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0)
+    throw new Error('npm catalog deadline exceeded')
   let status: number | undefined
   try {
-    const response = await fetch(`https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent('@capgo')}&size=${NPM_PAGE_SIZE}&from=${from}`, { signal: AbortSignal.timeout(10_000) })
+    const response = await fetch(`https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent('@capgo')}&size=${NPM_PAGE_SIZE}&from=${from}`, { signal: AbortSignal.timeout(Math.min(remaining, 10_000)) })
     status = response.status
     if (!response.ok) {
       await response.body?.cancel()
@@ -314,18 +318,22 @@ async function fetchPluginPage(c: Context<MiddlewareKeyVariables>, from: number,
     return json
   }
   catch (error) {
-    const willRetry = retry && (status === undefined || status === 408 || status >= 500 || status === 200)
+    const willRetry = retry && Date.now() + TRANSIENT_RETRY_DELAY_MS < deadline && (status === undefined || status === 408 || status >= 500 || status === 200)
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog npm search failed', from, status, willRetry, errorName: error instanceof Error ? error.name : 'unknown' })
     if (!willRetry)
       throw error
     await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
-    return fetchPluginPage(c, from, false)
+    return fetchPluginPage(c, from, deadline, false)
   }
 }
 
+class InconsistentNpmPage extends Error {}
+
 function validateNpmPage(page: NpmSearchResponse, total: number, from: number) {
-  if (total > MAX_NPM_PAGES * NPM_PAGE_SIZE || total !== page.total || page.objects.length !== Math.min(NPM_PAGE_SIZE, total - from))
-    throw new Error('Incomplete npm search results')
+  if (total > MAX_NPM_PAGES * NPM_PAGE_SIZE)
+    throw new Error(`npm catalog exceeds page limit: total=${total}`)
+  if (total !== page.total || page.objects.length !== Math.min(NPM_PAGE_SIZE, total - from))
+    throw new InconsistentNpmPage(`Incomplete npm page: from=${from} expectedTotal=${total} total=${page.total} rows=${page.objects.length}`)
 }
 
 function catalogPlugin(pkg: NpmSearchResponse['objects'][number]['package']): ChangelogPlugin | null {
@@ -344,19 +352,19 @@ function catalogPlugin(pkg: NpmSearchResponse['objects'][number]['package']): Ch
 }
 
 /** Every public @capgo Capacitor plugin with a GitHub repo in the Cap-go org. */
-async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
+async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>, deadline: number): Promise<ChangelogPlugin[]> {
   const plugins: ChangelogPlugin[] = []
   const seen = new Set<string>()
   // Searching for @capgo/capacitor also matches thousands of unrelated Capacitor packages.
   let total: number | undefined
   for (let from = 0; ; from += NPM_PAGE_SIZE) {
-    const page = await fetchPluginPage(c, from) // NOSONAR: pagination depends on the first response
+    const page = await fetchPluginPage(c, from, deadline) // NOSONAR: pagination depends on the first response
     total ??= page.total
     validateNpmPage(page, total, from)
     for (const { package: pkg } of page.objects) {
       // Check all rows before filtering. Overlapping pages can hide a missing plugin.
       if (typeof pkg?.name !== 'string' || !pkg.name || seen.has(pkg.name))
-        throw new Error('Invalid or duplicate npm search result')
+        throw new InconsistentNpmPage(`Invalid or duplicate npm search result: from=${from} total=${total}`)
       seen.add(pkg.name)
       const plugin = catalogPlugin(pkg)
       if (plugin)
@@ -368,6 +376,20 @@ async function fetchPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<C
   return plugins.toSorted((a, b) => a.name.localeCompare(b.name))
 }
 
+async function loadPluginCatalog(c: Context<MiddlewareKeyVariables>) {
+  const deadline = Date.now() + CATALOG_TIMEOUT_MS
+  try {
+    return await fetchPluginCatalog(c, deadline)
+  }
+  catch (error) {
+    // Offset pagination can shift between reads. Restart once with a new set of names.
+    if (!(error instanceof InconsistentNpmPage) || Date.now() >= deadline)
+      throw error
+    cloudlog({ requestId: c.get('requestId'), message: 'Restarting inconsistent npm search', reason: error.message })
+    return fetchPluginCatalog(c, deadline)
+  }
+}
+
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   return cachedChangelog(c, {
     path: PLUGINS_CACHE_PATH,
@@ -377,7 +399,7 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
     ttl: PLUGINS_TTL_SECONDS,
     strictExpiry: true,
     shouldCache: plugins => plugins.length > 0,
-    load: () => fetchPluginCatalog(c),
+    load: () => loadPluginCatalog(c),
   })
 }
 
@@ -392,7 +414,7 @@ async function resolveSource(c: Context<MiddlewareKeyVariables>, product: unknow
   // GitHub calls may carry GITHUB_TOKEN: only repos of published @capgo npm plugins (public by definition)
   // can be read, never an arbitrary Cap-go repo the token happens to see.
   if (product === 'plugin') {
-    const plugins = await getPluginCatalog(c).catch(() => [])
+    const plugins = await requirePluginCatalog(c)
     if (!plugins.some(plugin => plugin.repo === source.repo))
       throw simpleError('invalid_changelog_repo', 'Unknown plugin repo', { repo })
   }
@@ -573,14 +595,18 @@ app.get('/', middlewareAuth, async (c) => {
 
 app.get('/dependency', middlewareAuth, async (c) => c.json(await getDependency(c, c.req.query('package'))))
 
-export async function changelogPlugins(c: Context<MiddlewareKeyVariables>) {
+async function requirePluginCatalog(c: Context<MiddlewareKeyVariables>) {
   try {
-    return c.json({ plugins: await getPluginCatalog(c) })
+    return await getPluginCatalog(c)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'changelog plugin catalog failed', error: serializeError(error) })
     throw quickError(502, 'changelog_plugins_failed', 'Could not load the plugin list')
   }
+}
+
+export async function changelogPlugins(c: Context<MiddlewareKeyVariables>) {
+  return c.json({ plugins: await requirePluginCatalog(c) })
 }
 
 app.get('/plugins', middlewareAuth, changelogPlugins)

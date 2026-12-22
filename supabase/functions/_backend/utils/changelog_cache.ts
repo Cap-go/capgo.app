@@ -75,8 +75,13 @@ async function writeSharedCache<T>(
   }
 }
 
-/** Share concurrent misses in an isolate; paid summaries also survive eviction and colo changes. */
-export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: {
+function freshEdgeValue<T>(hit: T | CachedEnvelope<T> | null, strictExpiry = false): T | null {
+  if (isCachedEnvelope<T>(hit))
+    return hit.freshUntil > Date.now() ? hit.value : null
+  return strictExpiry ? null : hit
+}
+
+interface ChangelogCacheOptions<T> {
   path: string
   params: Record<string, string>
   ttl: number | ((value: T) => number)
@@ -90,18 +95,30 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   /** Decide whether an error thrown by `load` may fall back to a stale KV entry. */
   shouldUseStaleOnError?: (error: unknown) => boolean
   load: () => Promise<T>
-}): Promise<T> {
+}
+
+async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, value: T) {
+  if (options.shouldCache && !options.shouldCache(value))
+    return value
+  const ttl = typeof options.ttl === 'function' ? options.ttl(value) : options.ttl
+  const kvTtl = options.strictExpiry ? ttl : Math.max(ttl, options.staleTtl ?? ttl)
+  const payload = options.strictExpiry || kvTtl > ttl
+    ? { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
+    : value
+  if (kv)
+    await writeSharedCache(c, kv, kvKey, payload, kvTtl)
+  await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
+  return value
+}
+
+/** Share concurrent misses in an isolate; paid summaries also survive eviction and colo changes. */
+export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
   const key = cache.buildRequest(options.path, options.params)
   const run = async () => {
-    const hit = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
-    if (isCachedEnvelope<T>(hit)) {
-      if (hit.freshUntil > Date.now())
-        return hit.value
-    }
-    else if (!options.strictExpiry && hit !== null) {
+    const hit = freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), options.strictExpiry)
+    if (hit !== null)
       return hit
-    }
     // Reuse the existing KV binding with a separate prefix. No plugin keys are read or changed.
     const kv = options.persistent ? c.env?.CHANNEL_SELF_STORE : undefined
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
@@ -131,17 +148,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       }
       throw error
     }
-    if (options.shouldCache && !options.shouldCache(value))
-      return value
-    const ttl = typeof options.ttl === 'function' ? options.ttl(value) : options.ttl
-    const kvTtl = options.strictExpiry ? ttl : Math.max(ttl, options.staleTtl ?? ttl)
-    const payload = options.strictExpiry || kvTtl > ttl
-      ? { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
-      : value
-    if (kv)
-      await writeSharedCache(c, kv, kvKey, payload, kvTtl)
-    await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
-    return value
+    return storeChangelog(c, options, cache, key, kv, kvKey, value)
   }
   // The key determines T at each call site. Only pending work is retained in memory.
   const existing = pending.get(key.url)
