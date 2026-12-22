@@ -420,6 +420,12 @@ describe('preview path normalization', () => {
     })
   })
 
+  it.concurrent('ignores encoded native confirmation parameter names', () => {
+    const encodedParam = 'capgo://preview/bundle?appId=com.example.app&versionId=1&native%43onfirmedPreview=1'
+    expect(rawUrlClaimsNativeConfirmedPreview(encodedParam)).toBe(false)
+    expect(stripNativeConfirmedPreviewParam(encodedParam)).toBe(encodedParam)
+  })
+
   it.concurrent('parses single-slash capgo preview links', () => {
     const link = 'capgo:/preview/bundle?appId=com.example.app&versionId=5&nativeConfirmedPreview=1'
     expect(parsePreviewDeepLink(link)).toEqual({

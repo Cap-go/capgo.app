@@ -71,6 +71,7 @@ const isLoadingPreviews = ref(false)
 const previewActionId = ref('')
 const previewActionName = ref('')
 const showOptions = ref(false)
+const scanPreviewGrantLink = ref<string>()
 const pendingPreviewLoad = ref<PendingPreviewLoad | null>(null)
 
 let downloadListener: Awaited<ReturnType<typeof CapacitorUpdater.addListener>> | null = null
@@ -500,6 +501,7 @@ onMounted(async () => {
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 
   const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
+  scanPreviewGrantLink.value = previewLink || undefined
   const nativeConfirmedPreview = previewLink ? takeNativePreviewConfirmed(previewLink) : false
   if (previewLink) {
     debugLog('handling preview query parameter', { nativeConfirmedPreview, previewLink })
@@ -523,9 +525,10 @@ onMounted(async () => {
 onUnmounted(async () => {
   disposed = true
   debugLog('scan page unmounting')
-  const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
-  if (previewLink && peekNativePreviewConfirmed(previewLink))
-    revokeNativePreviewConfirmed(previewLink)
+  const ownedPreviewLink = scanPreviewGrantLink.value
+  if (ownedPreviewLink && peekNativePreviewConfirmed(ownedPreviewLink))
+    revokeNativePreviewConfirmed(ownedPreviewLink)
+  scanPreviewGrantLink.value = undefined
   await stopScanner(true)
   await removeDownloadListener()
 })

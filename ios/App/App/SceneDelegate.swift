@@ -211,7 +211,11 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 return normalizePreviewPath(hostPath)
             }
 
-            let path = "/\(url.host ?? "")\(url.path)"
+            var rest = String(url.absoluteString.dropFirst((url.scheme?.count ?? 0) + 1))
+            if let end = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                rest = String(rest[..<end])
+            }
+            let path = "/\(url.host ?? "")\(rest)"
             return normalizePreviewPath(path)
         }
 

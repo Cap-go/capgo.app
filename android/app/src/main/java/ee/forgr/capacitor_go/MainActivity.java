@@ -192,17 +192,43 @@ public class MainActivity extends BridgeActivity {
     }
 
     private String stripNativeConfirmedPreviewFromUrl(String url) {
-        if (url == null || !url.contains(NATIVE_CONFIRMED_PREVIEW_PARAM)) {
+        if (url == null) {
             return url;
         }
 
-        String stripped = url
-            .replaceAll("([?&])" + NATIVE_CONFIRMED_PREVIEW_PARAM + "=[^&#]*&", "$1")
-            .replaceAll("([?&])" + NATIVE_CONFIRMED_PREVIEW_PARAM + "=[^&#]*", "")
-            .replaceAll("\\?&", "?")
-            .replaceAll("\\?$", "");
+        int queryStart = url.indexOf('?');
+        if (queryStart < 0) {
+            return url;
+        }
 
-        return stripped;
+        int hashStart = url.indexOf('#', queryStart + 1);
+        String base = url.substring(0, queryStart);
+        String query = url.substring(queryStart + 1, hashStart < 0 ? url.length() : hashStart);
+        String hash = hashStart < 0 ? "" : url.substring(hashStart);
+
+        StringBuilder rebuiltQuery = new StringBuilder();
+        for (String part : query.split("&")) {
+            if (part.isEmpty()) {
+                continue;
+            }
+
+            int equalsIndex = part.indexOf('=');
+            String rawName = equalsIndex < 0 ? part : part.substring(0, equalsIndex);
+            if (NATIVE_CONFIRMED_PREVIEW_PARAM.equals(decodePreviewPathSegment(rawName))) {
+                continue;
+            }
+
+            if (rebuiltQuery.length() > 0) {
+                rebuiltQuery.append('&');
+            }
+            rebuiltQuery.append(part);
+        }
+
+        if (rebuiltQuery.length() == 0) {
+            return base + hash;
+        }
+
+        return base + '?' + rebuiltQuery + hash;
     }
 
     private String rawHttpPathname(String value) {

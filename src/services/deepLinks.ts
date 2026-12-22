@@ -2,7 +2,7 @@ import type { Router } from 'vue-router'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { InstallReferrer } from '@capgo/capacitor-install-referrer'
-import { markNativePreviewConfirmed } from '~/services/previewConfirmation'
+import { markNativePreviewConfirmed, shouldRestoreNativePreviewGrantOnLaunchReplay } from '~/services/previewConfirmation'
 import { parsePreviewDeepLink, previewLinkFromInstallReferrer, previewLinkRawPathHasSensitiveEncoding, rawUrlClaimsNativeConfirmedPreview, stripNativeConfirmedPreviewParam } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 
@@ -165,8 +165,8 @@ function reseedNativePreviewConfirmationForReplay(rawUrl: string) {
   const previewUrl = parsePreviewDeepLink(rawUrl)
     ? stripNativeConfirmedPreviewParam(rawUrl)
     : null
-  if (previewUrl)
-    markNativePreviewConfirmed(previewUrl)
+  if (previewUrl && shouldRestoreNativePreviewGrantOnLaunchReplay(previewUrl))
+    markNativePreviewConfirmed(rawUrl)
 }
 
 export async function installDeepLinkHandler(router: Router) {

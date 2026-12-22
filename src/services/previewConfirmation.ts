@@ -1,6 +1,7 @@
 import { parsePreviewDeepLink, stripNativeConfirmedPreviewParam } from '~/services/previewLinks'
 
 const NATIVE_PREVIEW_CONFIRMATION_TTL_MS = 60_000
+const PENDING_NATIVE_PREVIEW_NAV_KEY = 'capgo.pending_preview_navigation'
 
 const confirmedNativePreviewKeys = new Map<string, number>()
 
@@ -24,6 +25,39 @@ export function markNativePreviewConfirmed(value: string) {
     confirmedNativePreviewKeys.set(key, Date.now() + NATIVE_PREVIEW_CONFIRMATION_TTL_MS)
 }
 
+export function setPendingNativePreviewNavigation(previewUrl: string) {
+  try {
+    sessionStorage.setItem(PENDING_NATIVE_PREVIEW_NAV_KEY, previewUrl)
+  }
+  catch {
+    // Ignore storage failures; the in-memory grant still gates confirmation.
+  }
+}
+
+export function clearPendingNativePreviewNavigation(previewUrl?: string) {
+  try {
+    if (previewUrl && sessionStorage.getItem(PENDING_NATIVE_PREVIEW_NAV_KEY) !== previewUrl)
+      return
+    sessionStorage.removeItem(PENDING_NATIVE_PREVIEW_NAV_KEY)
+  }
+  catch {
+    // Ignore storage failures.
+  }
+}
+
+function hasPendingNativePreviewNavigation(previewUrl: string) {
+  try {
+    return sessionStorage.getItem(PENDING_NATIVE_PREVIEW_NAV_KEY) === previewUrl
+  }
+  catch {
+    return false
+  }
+}
+
+export function shouldRestoreNativePreviewGrantOnLaunchReplay(strippedPreviewUrl: string) {
+  return hasPendingNativePreviewNavigation(strippedPreviewUrl) && !peekNativePreviewConfirmed(strippedPreviewUrl)
+}
+
 export function takeNativePreviewConfirmed(value: string) {
   purgeExpiredNativePreviewConfirmations()
   const key = previewConfirmationKey(value)
@@ -37,6 +71,7 @@ export function takeNativePreviewConfirmed(value: string) {
   }
 
   confirmedNativePreviewKeys.delete(key)
+  clearPendingNativePreviewNavigation(key)
   return true
 }
 
@@ -58,8 +93,10 @@ export function peekNativePreviewConfirmed(value: string) {
 export function revokeNativePreviewConfirmed(value: string) {
   purgeExpiredNativePreviewConfirmations()
   const key = previewConfirmationKey(value)
-  if (key)
+  if (key) {
     confirmedNativePreviewKeys.delete(key)
+    clearPendingNativePreviewNavigation(key)
+  }
 }
 
 export function resetNativePreviewConfirmationForTests() {

@@ -496,20 +496,71 @@ export function normalizeScannedPreviewValue(value: string) {
 }
 
 export function stripNativeConfirmedPreviewParam(value: string) {
-  const withoutFragment = value.split('#', 1)[0]
-  const [pathPart, ...queryParts] = withoutFragment.split('?')
-  if (queryParts.length === 0)
+  const trimmed = value.trim()
+  const queryStart = trimmed.indexOf('?')
+  if (queryStart === -1)
     return value
 
-  const params = new URLSearchParams(queryParts.join('?'))
-  params.delete(NATIVE_CONFIRMED_PREVIEW_PARAM)
-  const query = params.toString()
-  const stripped = query ? `${pathPart}?${query}` : pathPart
-  return value.includes('#') ? `${stripped}${value.slice(withoutFragment.length)}` : stripped
+  const hashStart = trimmed.indexOf('#', queryStart + 1)
+  const pathPart = trimmed.slice(0, queryStart)
+  const query = trimmed.slice(queryStart + 1, hashStart === -1 ? undefined : hashStart)
+  const hash = hashStart === -1 ? '' : trimmed.slice(hashStart)
+  const kept: string[] = []
+
+  for (const part of query.split('&')) {
+    if (!part)
+      continue
+
+    const equalsIndex = part.indexOf('=')
+    const rawName = equalsIndex === -1 ? part : part.slice(0, equalsIndex)
+    if (rawName === NATIVE_CONFIRMED_PREVIEW_PARAM)
+      continue
+
+    kept.push(part)
+  }
+
+  if (kept.length === 0)
+    return `${pathPart}${hash}`
+
+  return `${pathPart}?${kept.join('&')}${hash}`
+}
+
+function rawQueryHasLiteralParam(rawValue: string, paramName: string, expectedValue: string) {
+  const queryStart = rawValue.indexOf('?')
+  if (queryStart === -1)
+    return false
+
+  const hashStart = rawValue.indexOf('#', queryStart + 1)
+  const query = rawValue.slice(queryStart + 1, hashStart === -1 ? undefined : hashStart)
+  for (const part of query.split('&')) {
+    if (!part)
+      continue
+
+    const equalsIndex = part.indexOf('=')
+    const rawName = equalsIndex === -1 ? part : part.slice(0, equalsIndex)
+    if (rawName !== paramName)
+      continue
+
+    const rawValuePart = equalsIndex === -1 ? '' : part.slice(equalsIndex + 1)
+    try {
+      if (decodeURIComponent(rawValuePart.replace(/\+/g, ' ')) === expectedValue)
+        return true
+    }
+    catch {
+      if (rawValuePart === expectedValue)
+        return true
+    }
+  }
+
+  return false
 }
 
 export function rawUrlClaimsNativeConfirmedPreview(value: string) {
-  const url = parseUrl(value)
+  const trimmed = value.trim()
+  if (!rawQueryHasLiteralParam(trimmed, NATIVE_CONFIRMED_PREVIEW_PARAM, '1'))
+    return false
+
+  const url = parseUrl(trimmed)
   return url?.searchParams.get(NATIVE_CONFIRMED_PREVIEW_PARAM) === '1'
 }
 
