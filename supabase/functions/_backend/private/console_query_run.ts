@@ -245,6 +245,69 @@ async function executeCompiled(client: PgQueryClient, compiled: ReturnType<typeo
   return finishConsoleQuery(shapeConsoleQueryResult(compiled, rowsOf(result)))
 }
 
+async function tryWarmCatalogFromCache(cacheTarget: ReturnType<typeof catalogCacheHelper>): Promise<boolean> {
+  if (cachedCatalog)
+    return true
+  if (!cacheTarget)
+    return false
+  const cachedRow = await cacheTarget.helper.matchJson<CatalogQueryRow>(cacheTarget.request)
+  if (!isCatalogQueryRow(cachedRow))
+    return false
+  cachedCatalog ??= catalogFromPayload(cachedRow)
+  return true
+}
+
+async function persistCatalogToCache(
+  c: Context,
+  cacheTarget: ReturnType<typeof catalogCacheHelper>,
+  loadedRow: CatalogQueryRow | null,
+): Promise<void> {
+  if (!cacheTarget || !loadedRow || !isCatalogQueryRow(loadedRow))
+    return
+  await backgroundTask(
+    c,
+    cacheTarget.helper.putJson(cacheTarget.request, loadedRow, CONSOLE_CATALOG_CACHE_TTL_SECONDS, {
+      timeoutMs: CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS,
+    }),
+  )
+}
+
+async function executeWithFreshCatalog(
+  c: Context,
+  pool: Awaited<ReturnType<typeof getPgClient>>,
+  request: ConsoleQueryRequest,
+  setupSql: string,
+  cacheTarget: ReturnType<typeof catalogCacheHelper>,
+  forceRefresh: boolean,
+): Promise<ConsoleQueryResult> {
+  let loadedRow: CatalogQueryRow | null = null
+  try {
+    return await withPgTransaction(pool, async (client) => {
+      if (cachedCatalog && !forceRefresh) {
+        const compiled = compileConsoleQuery(cachedCatalog, request)
+        await client.query(setupSql)
+        return executeCompiled(client, compiled)
+      }
+      loadedRow = await readConsoleQueryCatalogRow(client)
+      lastCatalogRefreshAt = Date.now()
+      const catalog = catalogFromPayload(loadedRow)
+      cachedCatalog = catalog
+      const compiled = compileConsoleQuery(catalog, request)
+      await client.query(setupSql)
+      return executeCompiled(client, compiled)
+    })
+  }
+  finally {
+    // Persist refreshed catalog metadata even when the triggering request fails
+    // compilation against a removed column, so other isolates stop reading stale cache.
+    await persistCatalogToCache(c, cacheTarget, loadedRow)
+  }
+}
+
+function shouldRefreshCachedCatalog(error: unknown, usedCachedCatalog: boolean): boolean {
+  return usedCachedCatalog && isCatalogSchemaMismatchError(error) && canRefreshCachedCatalog()
+}
+
 export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, session: ConsoleQuerySession): Promise<ConsoleQueryResult> {
   const pool = await getPgClient(c, false)
   // Hosted Supabase does not make the postgres login a superuser, and
@@ -258,14 +321,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
     // before falling back to the database-side 10s bounded catalog transaction.
     // The catalog read must run as the login role, before SET LOCAL ROLE.
     const cacheTarget = catalogCacheHelper(c)
-    let usedCachedCatalog = cachedCatalog !== null
-    if (!cachedCatalog && cacheTarget) {
-      const cachedRow = await cacheTarget.helper.matchJson<CatalogQueryRow>(cacheTarget.request)
-      if (isCatalogQueryRow(cachedRow)) {
-        cachedCatalog ??= catalogFromPayload(cachedRow)
-        usedCachedCatalog = true
-      }
-    }
+    const usedCachedCatalog = await tryWarmCatalogFromCache(cacheTarget)
     let forceRefreshCatalog = false
     if (cachedCatalog) {
       try {
@@ -273,7 +329,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
         return await withPgTransaction(pool, client => executeCompiled(client, compiled), { appendSql: setupSql })
       }
       catch (compileError) {
-        if (!usedCachedCatalog || !isCatalogSchemaMismatchError(compileError) || !canRefreshCachedCatalog())
+        if (!shouldRefreshCachedCatalog(compileError, usedCachedCatalog))
           throw compileError
         // Reserve cooldown synchronously before awaiting Postgres so concurrent
         // schema-mismatch requests do not stampede pg_catalog.
@@ -281,37 +337,7 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
         forceRefreshCatalog = true
       }
     }
-    let loadedRow: CatalogQueryRow | null = null
-    let result: ConsoleQueryResult
-    try {
-      result = await withPgTransaction(pool, async (client) => {
-        if (cachedCatalog && !forceRefreshCatalog) {
-          const compiled = compileConsoleQuery(cachedCatalog, request)
-          await client.query(setupSql)
-          return executeCompiled(client, compiled)
-        }
-        loadedRow = await readConsoleQueryCatalogRow(client)
-        lastCatalogRefreshAt = Date.now()
-        const catalog = catalogFromPayload(loadedRow)
-        cachedCatalog = catalog
-        const compiled = compileConsoleQuery(catalog, request)
-        await client.query(setupSql)
-        return executeCompiled(client, compiled)
-      })
-    }
-    finally {
-      // Persist refreshed catalog metadata even when the triggering request fails
-      // compilation against a removed column, so other isolates stop reading stale cache.
-      if (cacheTarget && loadedRow && isCatalogQueryRow(loadedRow)) {
-        await backgroundTask(
-          c,
-          cacheTarget.helper.putJson(cacheTarget.request, loadedRow, CONSOLE_CATALOG_CACHE_TTL_SECONDS, {
-            timeoutMs: CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS,
-          }),
-        )
-      }
-    }
-    return result
+    return await executeWithFreshCatalog(c, pool, request, setupSql, cacheTarget, forceRefreshCatalog)
   }
   catch (error) {
     if (error instanceof ConsoleQueryRollback)
