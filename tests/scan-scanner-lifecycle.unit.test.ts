@@ -170,7 +170,9 @@ describe('scan page scanner lifecycle', () => {
   it('does nothing once left while the session lookup is still pending', async () => {
     const lookup = deferred<{ data: { session: null } }>()
     session.getSession.mockImplementationOnce(() => lookup.promise)
-    route.query = { preview: 'capgo://preview/channel?appId=com.example.app&channel=beta', nativeConfirmedPreview: '1' }
+    const { markNativePreviewConfirmed } = await import('../src/services/previewConfirmation.ts')
+    markNativePreviewConfirmed('capgo://preview/channel?appId=com.example.app&channel=beta')
+    route.query = { preview: 'capgo://preview/channel?appId=com.example.app&channel=beta' }
 
     const page = mountScan()
     await settle()

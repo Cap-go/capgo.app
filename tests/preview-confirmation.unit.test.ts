@@ -1,0 +1,29 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  markNativePreviewConfirmed,
+  peekNativePreviewConfirmed,
+  resetNativePreviewConfirmationForTests,
+  takeNativePreviewConfirmed,
+} from '../src/services/previewConfirmation.ts'
+
+const BUNDLE_PREVIEW_URL = 'capgo://preview/bundle?appId=com.example.app&versionId=42'
+const BUNDLE_PREVIEW_URL_FORGED = `${BUNDLE_PREVIEW_URL}&nativeConfirmedPreview=1`
+
+describe('preview confirmation gate', () => {
+  beforeEach(() => {
+    resetNativePreviewConfirmationForTests()
+  })
+
+  it('tracks native confirmation in memory instead of the URL query string', () => {
+    markNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)
+
+    expect(peekNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)).toBe(true)
+    expect(takeNativePreviewConfirmed(BUNDLE_PREVIEW_URL)).toBe(true)
+    expect(peekNativePreviewConfirmed(BUNDLE_PREVIEW_URL)).toBe(false)
+  })
+
+  it('does not treat a forged nativeConfirmedPreview query param as confirmed', () => {
+    expect(peekNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)).toBe(false)
+    expect(takeNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)).toBe(false)
+  })
+})

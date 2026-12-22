@@ -49,7 +49,10 @@ describe('installDeepLinkHandler launch URL', () => {
     await installDeepLinkHandler(router)
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
-    expect(push.mock.calls[0]?.[0]).toMatchObject({ path: '/scan', query: { nativeConfirmedPreview: '1' } })
+    expect(push.mock.calls[0]?.[0]).toMatchObject({
+      path: '/scan',
+      query: { preview: 'capgo://preview/channel?appId=com.example.app&channel=pr-1&channelId=7' },
+    })
   })
 
   it('routes the launch URL again after a cold start clears session storage', async () => {
@@ -60,6 +63,15 @@ describe('installDeepLinkHandler launch URL', () => {
     await installDeepLinkHandler(router)
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2))
+  })
+
+  it('stores native preview confirmation in memory when the launch URL includes the native flag', async () => {
+    const { installDeepLinkHandler, router } = await setup(CHANNEL_PREVIEW_URL)
+    const { peekNativePreviewConfirmed } = await import('../src/services/previewConfirmation.ts')
+
+    await installDeepLinkHandler(router)
+
+    await vi.waitFor(() => expect(peekNativePreviewConfirmed('capgo://preview/channel?appId=com.example.app&channel=pr-1&channelId=7')).toBe(true))
   })
 
   it('strips nativeConfirmedPreview from console web deep links', async () => {

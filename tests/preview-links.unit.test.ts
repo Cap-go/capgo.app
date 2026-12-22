@@ -5,8 +5,10 @@ import {
   buildChannelPreviewLatestOptions,
   buildDeferredPreviewInstallReferrerUrl,
   canonicalizePreviewLink,
-  hasNativeConfirmedPreview,
+  normalizePreviewPath,
   normalizeScannedPreviewValue,
+  rawUrlClaimsNativeConfirmedPreview,
+  stripNativeConfirmedPreviewParam,
   parseChannelPreviewDeepLink,
   parsePreviewDeepLink,
   previewLinkFromInstallReferrer,
@@ -159,11 +161,12 @@ describe('channel preview deep links', () => {
     })
   })
 
-  it.concurrent('detects native-confirmed preview links without changing parsing', () => {
+  it.concurrent('ignores nativeConfirmedPreview in the URL when stripping query params', () => {
     const previewUrl = 'capgo://preview/bundle?appId=com.example.other-user-app&versionId=42&nativeConfirmedPreview=1'
 
-    expect(hasNativeConfirmedPreview(previewUrl)).toBe(true)
-    expect(hasNativeConfirmedPreview('capgo://preview/bundle?appId=com.example.other-user-app&versionId=42')).toBe(false)
+    expect(rawUrlClaimsNativeConfirmedPreview(previewUrl)).toBe(true)
+    expect(rawUrlClaimsNativeConfirmedPreview('capgo://preview/bundle?appId=com.example.other-user-app&versionId=42')).toBe(false)
+    expect(stripNativeConfirmedPreviewParam(previewUrl)).toBe('capgo://preview/bundle?appId=com.example.other-user-app&versionId=42')
     expect(parsePreviewDeepLink(previewUrl)).toEqual({
       type: 'bundle',
       appId: 'com.example.other-user-app',
@@ -311,7 +314,7 @@ describe('channel preview deep links', () => {
         isNativePlatform: true,
         locationOrigin: 'https://localhost',
       },
-    )).toBe('https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7&nativeConfirmedPreview=1')
+    )).toBe('https://console.capgo.app/preview/channel?appId=com.example.app&channel=beta&channelId=7')
 
     expect(canonicalizePreviewLink(
       'https://evil.example/preview/bundle?appId=com.example.app&versionId=12345',
@@ -352,6 +355,38 @@ describe('channel preview deep links', () => {
 
     expect(parsePreviewDeepLink('capacitor://evil.example/preview/bundle?appId=com.example.app&versionId=12345')).toBeNull()
     expect(parsePreviewDeepLink('capacitor://localhost/app/com.example.app/bundle/12345')).toBeNull()
+  })
+})
+
+// Keep in sync with Android MainActivity and iOS SceneDelegate preview path handling.
+const PREVIEW_PATH_NORMALIZATION_FIXTURES: Array<{ input: string, output: string | null }> = [
+  { input: '/preview/bundle', output: '/preview/bundle' },
+  { input: '/preview//bundle', output: '/preview/bundle' },
+  { input: '/preview/x/../bundle', output: '/preview/bundle' },
+  { input: '/preview/./channel', output: '/preview/channel' },
+  { input: '/preview/%2e%2e/bundle', output: '/bundle' },
+  { input: '/../../preview/bundle', output: null },
+]
+
+describe('preview path normalization', () => {
+  it.concurrent.each(PREVIEW_PATH_NORMALIZATION_FIXTURES)('normalizes $input', ({ input, output }) => {
+    expect(normalizePreviewPath(input)).toBe(output)
+  })
+
+  it.concurrent('parses capgo traversal links without trusting URL dot-segment normalization', () => {
+    const traversalLink = 'capgo://preview/x/../bundle?appId=com.example.app&versionId=3'
+    expect(parsePreviewDeepLink(traversalLink)).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 3,
+    })
+    expect(parsePreviewDeepLink('capgo://preview/x/../bundle?appId=com.example.app&versionId=3&nativeConfirmedPreview=1')).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 3,
+    })
   })
 })
 

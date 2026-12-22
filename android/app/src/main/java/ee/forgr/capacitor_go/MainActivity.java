@@ -149,17 +149,72 @@ public class MainActivity extends BridgeActivity {
         }
 
         String path = previewPath(uri);
-        return PREVIEW_BUNDLE_PATH.equals(path) || PREVIEW_CHANNEL_PATH.equals(path);
+        return path != null
+            && (PREVIEW_BUNDLE_PATH.equals(path) || PREVIEW_CHANNEL_PATH.equals(path));
     }
 
     private String previewPath(Uri uri) {
         if ("capgo".equals(uri.getScheme())) {
             String host = uri.getHost() == null ? "" : uri.getHost();
             String path = uri.getPath() == null ? "" : uri.getPath();
-            return ("/" + host + path).replaceAll("/+", "/");
+            return normalizePreviewPath("/" + host + path);
         }
 
-        return uri.getPath();
+        return normalizePreviewPath(uri.getPath() == null ? "" : uri.getPath());
+    }
+
+    private String normalizePreviewPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
+            return "/";
+        }
+
+        String collapsed = rawPath.replaceAll("/+", "/");
+        boolean trailingSlash = collapsed.length() > 1 && collapsed.endsWith("/");
+        String[] parts = collapsed.split("/");
+        java.util.ArrayList<String> resolved = new java.util.ArrayList<>();
+
+        for (String part : parts) {
+            if (part.isEmpty()) {
+                continue;
+            }
+
+            String decoded = decodePreviewPathSegment(part);
+            if (".".equals(decoded) || "%2e".equalsIgnoreCase(decoded)) {
+                continue;
+            }
+
+            if ("..".equals(decoded) || "%2e%2e".equalsIgnoreCase(decoded)) {
+                if (resolved.isEmpty()) {
+                    return null;
+                }
+                resolved.remove(resolved.size() - 1);
+                continue;
+            }
+
+            resolved.add(decoded);
+        }
+
+        StringBuilder normalized = new StringBuilder("/");
+        for (int index = 0; index < resolved.size(); index++) {
+            if (index > 0) {
+                normalized.append('/');
+            }
+            normalized.append(resolved.get(index));
+        }
+
+        if (trailingSlash && normalized.length() > 1) {
+            normalized.append('/');
+        }
+
+        return normalized.length() == 0 ? "/" : normalized.toString();
+    }
+
+    private String decodePreviewPathSegment(String segment) {
+        try {
+            return java.net.URLDecoder.decode(segment, java.nio.charset.StandardCharsets.UTF_8.name());
+        } catch (IllegalArgumentException exception) {
+            return segment;
+        }
     }
 
     private String previewConfirmationMessage(Uri uri) {

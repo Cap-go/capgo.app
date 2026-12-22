@@ -27,6 +27,7 @@ import IconTrash from '~/icons/trash.svg?component'
 import IconArrowUturnLeft from '~/icons/undo.svg?component'
 import { cameraStopsSettled, queueCameraStop, setCameraPreviewOwner } from '~/services/cameraPreviewStops'
 import { useConsole } from '~/services/console'
+import { takeNativePreviewConfirmed } from '~/services/previewConfirmation'
 import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -499,7 +500,7 @@ onMounted(async () => {
   debugLog('scan page mounted', { isNativePlatform, previewQuery: route.query.preview })
 
   const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
-  const nativeConfirmedPreview = route.query.nativeConfirmedPreview === '1'
+  const nativeConfirmedPreview = previewLink ? takeNativePreviewConfirmed(previewLink) : false
   if (previewLink) {
     debugLog('handling preview query parameter', { nativeConfirmedPreview, previewLink })
     await handleBarcodeScan(previewLink, 'link', { nativeConfirmed: nativeConfirmedPreview })

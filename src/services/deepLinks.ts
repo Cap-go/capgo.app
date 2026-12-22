@@ -2,7 +2,8 @@ import type { Router } from 'vue-router'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { InstallReferrer } from '@capgo/capacitor-install-referrer'
-import { parsePreviewDeepLink, previewLinkFromInstallReferrer } from '~/services/previewLinks'
+import { markNativePreviewConfirmed } from '~/services/previewConfirmation'
+import { parsePreviewDeepLink, previewLinkFromInstallReferrer, rawUrlClaimsNativeConfirmedPreview, stripNativeConfirmedPreviewParam } from '~/services/previewLinks'
 import { routePreviewScan } from '~/services/previewNavigation'
 
 const CONSUMED_DEFERRED_PREVIEW_STORAGE_KEY = 'capgo.consumed_deferred_preview'
@@ -45,8 +46,14 @@ function handleDeepLink(router: Router, rawUrl: string) {
     return false
   }
 
-  if (parsePreviewDeepLink(rawUrl)) {
-    void routePreviewLink(router, rawUrl)
+  const previewUrl = parsePreviewDeepLink(rawUrl)
+    ? stripNativeConfirmedPreviewParam(rawUrl)
+    : null
+  if (previewUrl) {
+    if (Capacitor.isNativePlatform() && rawUrlClaimsNativeConfirmedPreview(rawUrl))
+      markNativePreviewConfirmed(previewUrl)
+
+    void routePreviewLink(router, previewUrl)
     return true
   }
 

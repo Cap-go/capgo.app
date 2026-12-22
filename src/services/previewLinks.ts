@@ -119,12 +119,76 @@ function isPreviewLinkOriginAllowed(url: URL) {
   return false
 }
 
-function getPreviewPath(url: URL) {
-  if (url.protocol !== 'capgo:')
-    return url.pathname
+function rawCapgoAuthorityPath(value: string) {
+  const trimmed = value.trim()
+  const standardMatch = trimmed.match(/^capgo:\/\/([^/?#]*)([^?#]*)?/i)
+  if (standardMatch) {
+    return {
+      host: standardMatch[1] ?? '',
+      path: standardMatch[2] ?? '',
+    }
+  }
 
-  const hostPath = url.hostname ? `/${url.hostname}${url.pathname}` : url.pathname
-  return hostPath.replace(/\/+/g, '/')
+  const slashMatch = trimmed.match(/^capgo:\/([^?#]+)/i)
+  if (!slashMatch)
+    return null
+
+  const authorityPath = slashMatch[1] ?? ''
+  const slashIndex = authorityPath.indexOf('/')
+  if (slashIndex === -1)
+    return { host: authorityPath, path: '' }
+
+  return {
+    host: authorityPath.slice(0, slashIndex),
+    path: authorityPath.slice(slashIndex),
+  }
+}
+
+function decodePreviewPathSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment)
+  }
+  catch {
+    return segment
+  }
+}
+
+export function normalizePreviewPath(rawPath: string) {
+  const collapsed = rawPath.replace(/\/+/g, '/')
+  const trailingSlash = collapsed.length > 1 && collapsed.endsWith('/') ? '/' : ''
+  const segments = collapsed.split('/').filter(Boolean)
+  const resolved: string[] = []
+
+  for (const segment of segments) {
+    const decoded = decodePreviewPathSegment(segment)
+    if (decoded === '.' || decoded.toLowerCase() === '%2e')
+      continue
+
+    if (decoded === '..' || decoded.toLowerCase() === '%2e%2e') {
+      if (resolved.length === 0)
+        return null
+      resolved.pop()
+      continue
+    }
+
+    resolved.push(decoded)
+  }
+
+  return `/${resolved.join('/')}${trailingSlash}`
+}
+
+function getPreviewPath(url: URL, rawValue?: string) {
+  if (url.protocol === 'capgo:') {
+    const authorityPath = rawCapgoAuthorityPath(rawValue ?? url.toString())
+    const hostPath = authorityPath
+      ? (authorityPath.host
+          ? `/${authorityPath.host}${authorityPath.path}`
+          : authorityPath.path || '/')
+      : (url.hostname ? `/${url.hostname}${url.pathname}` : url.pathname)
+    return normalizePreviewPath(hostPath)
+  }
+
+  return normalizePreviewPath(url.pathname)
 }
 
 function getTrimmedParam(url: URL, ...names: string[]) {
@@ -225,12 +289,6 @@ export function canonicalizePreviewLink(
         versionId: parsed.versionId,
       })
 
-  if (hasNativeConfirmedPreview(value)) {
-    const url = new URL(canonical)
-    url.searchParams.set(NATIVE_CONFIRMED_PREVIEW_PARAM, '1')
-    return url.toString()
-  }
-
   return canonical
 }
 
@@ -242,8 +300,8 @@ export function parsePreviewDeepLink(value: string): PreviewDeepLink | null {
   if (!isPreviewLinkOriginAllowed(url))
     return null
 
-  const previewPath = getPreviewPath(url)
-  if (previewPath !== CHANNEL_PREVIEW_PATH && previewPath !== BUNDLE_PREVIEW_PATH)
+  const previewPath = getPreviewPath(url, value)
+  if (!previewPath || (previewPath !== CHANNEL_PREVIEW_PATH && previewPath !== BUNDLE_PREVIEW_PATH))
     return null
 
   const payloadUrl = getHttpUrlParam(url, 'url', 'payloadUrl')
@@ -368,7 +426,16 @@ export function normalizeScannedPreviewValue(value: string) {
   }
 }
 
-export function hasNativeConfirmedPreview(value: string) {
+export function stripNativeConfirmedPreviewParam(value: string) {
+  const url = parseUrl(value)
+  if (!url)
+    return value
+
+  url.searchParams.delete(NATIVE_CONFIRMED_PREVIEW_PARAM)
+  return url.toString()
+}
+
+export function rawUrlClaimsNativeConfirmedPreview(value: string) {
   const url = parseUrl(value)
   return url?.searchParams.get(NATIVE_CONFIRMED_PREVIEW_PARAM) === '1'
 }
@@ -379,7 +446,11 @@ export function buildDeferredPreviewInstallReferrerUrl(value: string) {
   if (!previewLink || !url || (url.protocol !== 'https:' && url.protocol !== 'http:'))
     return undefined
 
-  const referrerUrl = new URL(getPreviewPath(url), url.origin)
+  const previewPath = getPreviewPath(url, value)
+  if (!previewPath)
+    return undefined
+
+  const referrerUrl = new URL(previewPath, url.origin)
   if (previewLink.type === 'channel') {
     referrerUrl.searchParams.set('appId', previewLink.appId)
     referrerUrl.searchParams.set('channel', previewLink.channelName)

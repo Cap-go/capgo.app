@@ -173,17 +173,58 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func isPreviewDeepLink(_ url: URL) -> Bool {
-        let path = previewPath(from: url)
+        guard let path = previewPath(from: url) else {
+            return false
+        }
+
         return path == previewBundlePath || path == previewChannelPath
     }
 
-    private func previewPath(from url: URL) -> String {
+    private func previewPath(from url: URL) -> String? {
         if url.scheme == "capgo" {
             let path = "/\(url.host ?? "")\(url.path)"
-            return path.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
+            return normalizePreviewPath(path)
         }
 
-        return url.path
+        return normalizePreviewPath(url.path)
+    }
+
+    private func normalizePreviewPath(_ rawPath: String) -> String? {
+        var collapsed = rawPath.replacingOccurrences(of: "/+", with: "/", options: .regularExpression)
+        if collapsed.isEmpty {
+            return "/"
+        }
+
+        let trailingSlash = collapsed.count > 1 && collapsed.hasSuffix("/")
+        let segments = collapsed.split(separator: "/", omittingEmptySubsequences: true)
+        var resolved: [String] = []
+
+        for segment in segments {
+            let decoded = decodePreviewPathSegment(String(segment))
+            if decoded == "." || decoded.lowercased() == "%2e" {
+                continue
+            }
+
+            if decoded == ".." || decoded.lowercased() == "%2e%2e" {
+                if resolved.isEmpty {
+                    return nil
+                }
+                resolved.removeLast()
+                continue
+            }
+
+            resolved.append(decoded)
+        }
+
+        var normalized = "/" + resolved.joined(separator: "/")
+        if trailingSlash && normalized.count > 1 {
+            normalized += "/"
+        }
+        return normalized
+    }
+
+    private func decodePreviewPathSegment(_ segment: String) -> String {
+        segment.removingPercentEncoding ?? segment
     }
 
     private func previewConfirmationMessage(for url: URL) -> String {
