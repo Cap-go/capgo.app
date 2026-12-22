@@ -33,8 +33,6 @@ CREATE TRIGGER guard_org_created_via_apikey_rbac_id
   EXECUTE FUNCTION public.guard_org_created_via_apikey_rbac_id();
 
 REVOKE ALL ON FUNCTION public.guard_org_created_via_apikey_rbac_id() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.guard_org_created_via_apikey_rbac_id() TO anon;
-GRANT ALL ON FUNCTION public.guard_org_created_via_apikey_rbac_id() TO authenticated;
 GRANT ALL ON FUNCTION public.guard_org_created_via_apikey_rbac_id() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.bind_creating_apikey_to_org_on_create() RETURNS trigger
