@@ -186,7 +186,7 @@ BEGIN
 
   PERFORM set_config(
     'request.headers',
-  format('{"capgkey":"%s"}', v_key),
+    format('{"capgkey":"%s"}', v_key),
     true
   );
 

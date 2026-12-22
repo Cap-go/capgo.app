@@ -714,7 +714,7 @@ describe('aPI key organization creation', () => {
   it.concurrent('rejects org.create when only a self-created org remains after origin rights are removed', async () => {
     const createKeyValue = randomUUID()
     let createdOrgId: string | undefined
-  let createKey: Awaited<ReturnType<typeof createDirectApiKeyWithBindings>> | undefined
+    let createKey: Awaited<ReturnType<typeof createDirectApiKeyWithBindings>> | undefined
     try {
       createKey = await createDirectApiKeyWithBindings({
         userId: USER_ID,
