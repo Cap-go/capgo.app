@@ -16,8 +16,12 @@ const DAY_MS = 86_400_000
 const ZERO_LENGTH_TRIAL_MAX_MS = 5 * 60 * 1000
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Cap per-call billing lookups to avoid fan-out on broad list results. */
-export const MAX_BILLING_ORGS = 3
+/** Cap per-call billing candidate inspections to avoid fan-out on broad list results. */
+export const MAX_BILLING_ORGS = 10
+/** Cap appended billing notices so paying orgs do not crowd out unpaid/trial orgs. */
+export const MAX_BILLING_NOTICES = 3
+/** Bound supplemental billing lookups so slow DB reads never delay an otherwise successful MCP call. */
+export const BILLING_NUDGE_TIMEOUT_MS = 1500
 
 /** Public docs, skills, catalog and mobile-planning tools never touch an org's billing state. */
 export const SKIP_BILLING_NUDGE_TOOLS: ReadonlySet<string> = new Set([
@@ -39,9 +43,9 @@ export const DEPLOY_OR_BUILD_TOOLS: ReadonlySet<string> = new Set([
   'capgo_prepare_bundle_upload',
   'capgo_complete_bundle_upload',
   'capgo_create_bundle_from_url',
-  'capgo_create_bundle',
+  'capgo_get_upload_command',
   'capgo_set_bundle_channel',
-  'capgo_set_channel',
+  'capgo_set_device_channel',
   'capgo_update_channel',
   'capgo_add_channel',
   'capgo_update_channel_rollout',
@@ -50,7 +54,7 @@ export const DEPLOY_OR_BUILD_TOOLS: ReadonlySet<string> = new Set([
   'capgo_get_build_upload_url',
 ])
 
-const ORG_RESULT_TOOLS: ReadonlySet<string> = new Set([
+export const ORG_RESULT_TOOLS: ReadonlySet<string> = new Set([
   'capgo_list_organizations',
   'capgo_get_organization',
   'capgo_add_organization',
@@ -59,6 +63,7 @@ const ORG_RESULT_TOOLS: ReadonlySet<string> = new Set([
 
 export interface McpBillingSummary {
   orgId: string
+  orgName?: string | null
   orgCreatedAt: string | null
   trialEndsAt: string | null
   trialProvisionedAt?: string | null
@@ -93,10 +98,20 @@ function addAppId(list: string[], value: unknown) {
     list.push(trimmed)
 }
 
+function recordOrgName(orgNames: Map<string, string>, orgId: unknown, name: unknown) {
+  if (typeof orgId !== 'string' || typeof name !== 'string')
+    return
+  const id = orgId.trim()
+  const label = name.trim()
+  if (UUID_RE.test(id) && label && !orgNames.has(id))
+    orgNames.set(id, label)
+}
+
 function collectFromRecords(
   records: unknown[],
   orgIds: string[],
   appIds: string[],
+  orgNames: Map<string, string>,
   includeBareIdAsOrg: boolean,
 ) {
   for (const item of records) {
@@ -106,8 +121,12 @@ function collectFromRecords(
     addUuid(orgIds, rec.owner_org)
     addUuid(orgIds, rec.org_id)
     addUuid(orgIds, rec.orgId)
-    if (includeBareIdAsOrg)
+    recordOrgName(orgNames, rec.org_id, rec.org_name)
+    recordOrgName(orgNames, rec.orgId, rec.orgName)
+    if (includeBareIdAsOrg) {
       addUuid(orgIds, rec.id)
+      recordOrgName(orgNames, rec.id, rec.name)
+    }
     addAppId(appIds, rec.app_id)
     addAppId(appIds, rec.appId)
     if (orgIds.length >= MAX_BILLING_ORGS && appIds.length >= MAX_BILLING_ORGS)
@@ -122,9 +141,10 @@ export function extractBillingTargets(
   toolName: string,
   args: Record<string, unknown>,
   structuredContent?: Record<string, unknown>,
-): { orgIds: string[], appIds: string[] } {
+): { orgIds: string[], appIds: string[], orgNames: Record<string, string> } {
   const orgIds: string[] = []
   const appIds: string[] = []
+  const orgNames = new Map<string, string>()
 
   addUuid(orgIds, args.orgId)
   addUuid(orgIds, args.org_id)
@@ -133,21 +153,21 @@ export function extractBillingTargets(
 
   if (structuredContent) {
     const includeBareIdAsOrg = ORG_RESULT_TOOLS.has(toolName)
-    collectFromRecords([structuredContent], orgIds, appIds, includeBareIdAsOrg)
+    collectFromRecords([structuredContent], orgIds, appIds, orgNames, includeBareIdAsOrg)
 
     const data = structuredContent.data
     if (Array.isArray(data)) {
-      collectFromRecords(data, orgIds, appIds, includeBareIdAsOrg)
+      collectFromRecords(data, orgIds, appIds, orgNames, includeBareIdAsOrg)
     }
     else {
       const dataRecord = asRecord(data)
       if (dataRecord) {
-        collectFromRecords([dataRecord], orgIds, appIds, includeBareIdAsOrg)
+        collectFromRecords([dataRecord], orgIds, appIds, orgNames, includeBareIdAsOrg)
         if (Array.isArray(dataRecord.data))
-          collectFromRecords(dataRecord.data, orgIds, appIds, includeBareIdAsOrg)
+          collectFromRecords(dataRecord.data, orgIds, appIds, orgNames, includeBareIdAsOrg)
         const nested = asRecord(dataRecord.data)
         if (nested)
-          collectFromRecords([nested], orgIds, appIds, includeBareIdAsOrg)
+          collectFromRecords([nested], orgIds, appIds, orgNames, includeBareIdAsOrg)
       }
     }
   }
@@ -155,6 +175,7 @@ export function extractBillingTargets(
   return {
     orgIds: orgIds.slice(0, MAX_BILLING_ORGS),
     appIds: appIds.slice(0, MAX_BILLING_ORGS),
+    orgNames: Object.fromEntries(orgNames),
   }
 }
 
@@ -184,28 +205,57 @@ export function formatMcpBillingNotice(
     return null
 
   const nowMs = options.now instanceof Date ? options.now.getTime() : (options.now ?? Date.now())
+  const nowDate = new Date(nowMs)
+  const nowUtcMidnight = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate())
   const trialEndMs = summary.trialEndsAt ? Date.parse(summary.trialEndsAt) : Number.NaN
   const hasValidTrialEnd = Number.isFinite(trialEndMs)
+  // Match SQL gate parity (stripe_info.trial_at::date > CURRENT_DATE): a trial expires at the start of its UTC end date.
+  const trialEndDate = hasValidTrialEnd ? new Date(trialEndMs) : null
+  const trialEndUtcMidnight = trialEndDate
+    ? Date.UTC(trialEndDate.getUTCFullYear(), trialEndDate.getUTCMonth(), trialEndDate.getUTCDate())
+    : Number.NaN
+  const trialDaysLeft = Number.isFinite(trialEndUtcMidnight)
+    ? Math.round((trialEndUtcMidnight - nowUtcMidnight) / DAY_MS)
+    : 0
   const plansUrl = buildConsolePlansUrl(summary.orgId)
   const billingUrl = buildConsoleTrialBillingUrl(summary.orgId)
+  const trimmedName = summary.orgName?.trim()
+  const orgLabel = trimmedName ? `Organization "${trimmedName}" (${summary.orgId})` : `Organization ${summary.orgId}`
 
   const requiresCardActivation = summary.requiresCardForTrial
     && !summary.hasPaid
-    && (!hasValidTrialEnd || trialEndMs <= nowMs || isUnstartedDirectOfferTrial(summary))
+    && (!hasValidTrialEnd || trialDaysLeft <= 0 || isUnstartedDirectOfferTrial(summary))
 
   if (requiresCardActivation)
-    return `Billing notice (14-day free trial not started): This organization requires a payment card to unlock its 14-day free trial (not charged today). Tell the user to activate it at ${billingUrl}.`
+    return `Billing notice (14-day free trial not started): ${orgLabel} requires a payment card to unlock its 14-day free trial (not charged today). Tell the user to activate it at ${billingUrl}.`
 
-  if (hasValidTrialEnd && trialEndMs > nowMs) {
-    const daysLeft = Math.max(1, Math.ceil((trialEndMs - nowMs) / DAY_MS))
-    const dayLabel = daysLeft === 1 ? 'day' : 'days'
-    const date = new Date(trialEndMs).toISOString().slice(0, 10)
+  if (hasValidTrialEnd && trialDaysLeft > 0) {
+    const dayLabel = trialDaysLeft === 1 ? 'day' : 'days'
+    const date = trialEndDate!.toISOString().slice(0, 10)
     if (DEPLOY_OR_BUILD_TOOLS.has(options.toolName))
-      return `Billing notice (Free trial — ${daysLeft} ${dayLabel} left, ends ${date}): Tell the user their organization is on a free trial and live updates/builds will pause when it ends unless they pick a plan at ${plansUrl}.`
-    return `Billing notice (Free trial — ${daysLeft} ${dayLabel} left, ends ${date}): Remind the user their organization is on a free trial that ends on ${date} and to choose a plan before it expires at ${plansUrl}.`
+      return `Billing notice (Free trial — ${trialDaysLeft} ${dayLabel} left, ends ${date}): ${orgLabel} is on a free trial and live updates/builds will pause when it ends unless the user picks a plan at ${plansUrl}.`
+    return `Billing notice (Free trial — ${trialDaysLeft} ${dayLabel} left, ends ${date}): Remind the user that ${orgLabel} is on a free trial ending on ${date} and to choose a plan before it expires at ${plansUrl}.`
   }
 
-  return `Billing notice (Payment required): This organization has no active subscription or trial, so operational actions are blocked. Tell the user to choose a plan or update billing at ${plansUrl}. Cleanup actions (app/org deletion, API key revocation) remain available.`
+  return `Billing notice (Payment required): ${orgLabel} has no active subscription or trial, so protected actions (uploads, native builds, channel/bundle management, and statistics) are blocked. Tell the user to choose a plan or update billing at ${plansUrl}. Cleanup actions (app/org deletion, API key revocation) remain available.`
+}
+
+async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  // Prevent unhandled rejection if the lookup fails after the timeout wins the race.
+  work.catch(() => {})
+  try {
+    return await Promise.race([
+      work,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs, null)
+      }),
+    ])
+  }
+  finally {
+    if (timer !== undefined)
+      clearTimeout(timer)
+  }
 }
 
 async function lookupBillingNotice(
@@ -217,7 +267,7 @@ async function lookupBillingNotice(
   if (!ctx.hono || !isStripeConfigured(ctx.hono))
     return null
 
-  const { orgIds: directOrgIds, appIds } = extractBillingTargets(toolName, args, result.structuredContent)
+  const { orgIds: directOrgIds, appIds, orgNames } = extractBillingTargets(toolName, args, result.structuredContent)
   if (directOrgIds.length === 0 && appIds.length === 0)
     return null
 
@@ -247,15 +297,15 @@ async function lookupBillingNotice(
     return null
 
   // Match private/onboarding_progress.ts: never expose billing state without org.read_billing.
-  const allowedOrgIds: string[] = []
-  for (const orgId of orgIds.slice(0, MAX_BILLING_ORGS)) {
-    if (await checkPermission(c, 'org.read_billing', { orgId }))
-      allowedOrgIds.push(orgId)
-  }
+  const candidates = orgIds.slice(0, MAX_BILLING_ORGS)
+  const checks = await Promise.all(
+    candidates.map(async orgId => ({ orgId, allowed: await checkPermission(c, 'org.read_billing', { orgId }) })),
+  )
+  const allowedOrgIds = checks.filter(entry => entry.allowed).map(entry => entry.orgId)
   if (allowedOrgIds.length === 0)
     return null
 
-  // Read cached Postgres billing state with the caller's RLS context (zero live Stripe calls).
+  // Read billing rows on the primary database under the caller's RLS context (zero live Stripe calls).
   const rows = await withRlsContext(c, principal, async (client) => {
     const found: Array<{ orgId: string, data: NonNullable<getOnboardingBillingSummary.Row> }> = []
     for (const orgId of allowedOrgIds) {
@@ -277,6 +327,7 @@ async function lookupBillingNotice(
     const requiresCardForTrial = await resolveCardTrialEligibility(c, row)
     const notice = formatMcpBillingNotice({
       orgId,
+      orgName: orgNames[orgId] ?? null,
       orgCreatedAt: data.created_at,
       trialEndsAt: stripeInfo.trial_at,
       ...(requiresCardForTrial && isDelayedTrialCandidate(row) ? { trialProvisionedAt: stripeInfo.provisioned_at } : {}),
@@ -285,8 +336,11 @@ async function lookupBillingNotice(
       isPaying,
       hasCredits,
     }, { toolName })
-    if (notice && !notices.includes(notice))
+    if (notice && !notices.includes(notice)) {
       notices.push(notice)
+      if (notices.length >= MAX_BILLING_NOTICES)
+        break
+    }
   }
 
   return notices.length > 0 ? notices.join('\n') : null
@@ -311,7 +365,7 @@ export async function withBillingNudge(
   try {
     notice = ctx.getBillingNotice
       ? await ctx.getBillingNotice({ toolName, args, result })
-      : await lookupBillingNotice(toolName, args, result, ctx)
+      : await withTimeout(lookupBillingNotice(toolName, args, result, ctx), BILLING_NUDGE_TIMEOUT_MS)
   }
   catch (error) {
     cloudlogErr({

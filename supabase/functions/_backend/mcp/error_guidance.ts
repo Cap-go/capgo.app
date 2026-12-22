@@ -6,6 +6,7 @@
 
 export const SUPPORT_EMAIL = 'support@capgo.app'
 export const CONSOLE_URL = 'https://console.capgo.app'
+const ALLOWED_CONSOLE_HOSTS = new Set(['console.capgo.app', 'console.capgo.com.cn'])
 
 export function buildConsolePlansUrl(orgId?: string): string {
   const normalized = orgId?.trim()
@@ -26,7 +27,7 @@ function normalizeConsoleUrl(candidate: string | undefined, fallback: string): s
     return fallback
   try {
     const url = new URL(candidate)
-    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password)
+    if (url.protocol === 'https:' && ALLOWED_CONSOLE_HOSTS.has(url.hostname) && !url.username && !url.password)
       return url.href
   }
   catch {
@@ -108,8 +109,18 @@ export function guidanceForError(input: ErrorGuidanceInput): ErrorGuidance {
     ])
   }
 
-  const isTrialCardRequired = input.requiresCardForTrial === true || input.billingState === 'trial_card_required'
+  const isTrialCardRequired = input.requiresCardForTrial === true
+    || input.billingState === 'trial_card_required'
+    || code === 'trial_card_required'
+    || (code === 'missing_payment_method' && matches(code, message, ['14-day', 'free trial', 'trial']))
   if (status === 402 || isTrialCardRequired || matches(code, message, ['need_plan', 'plan_upgrade', 'plan_permission', 'trial_plan', 'trial_card_required', 'payment_required', 'subscription_required', 'missing_payment_method', 'over_limit', 'quota', 'on_premise'])) {
+    if (matches(code, message, ['on_premise'])) {
+      return withEscape('plan_limit', [
+        'This app is configured as on-premise (self-hosted) and is not served by Capgo Cloud. Retrying or updating Capgo Cloud billing will not resolve this restriction.',
+        'Confirm with the user whether requests should target their self-hosted Capgo server instead of Capgo Cloud, or update the app hosting configuration if they intend to use Capgo Cloud.',
+      ])
+    }
+
     const orgId = input.orgId?.trim() || undefined
     const plansUrl = normalizeConsoleUrl(input.plansUrl, buildConsolePlansUrl(orgId))
     const billingUrl = normalizeConsoleUrl(input.billingUrl, buildConsoleTrialBillingUrl(orgId))

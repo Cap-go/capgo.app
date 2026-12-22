@@ -2,9 +2,12 @@ import type { McpToolContext, McpToolResult } from '../supabase/functions/_backe
 import { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  DEPLOY_OR_BUILD_TOOLS,
   extractBillingTargets,
   formatMcpBillingNotice,
   MAX_BILLING_ORGS,
+  ORG_RESULT_TOOLS,
+  SKIP_BILLING_NUDGE_TOOLS,
   withBillingNudge,
 } from '../supabase/functions/_backend/mcp/billing_nudges.ts'
 import { handleJsonRpcMessage } from '../supabase/functions/_backend/mcp/protocol.ts'
@@ -133,6 +136,92 @@ describe('MCP 402 payment-required error guidance', () => {
     }
   })
 
+  it('rejects untrusted console URLs and allows console.capgo.com.cn', async () => {
+    const evilCtx = baseContext({
+      call: async () => ({
+        ok: false,
+        status: 402,
+        data: {
+          error: 'payment_required',
+          message: 'Payment required',
+          org_id: ORG_A,
+          plans_url: 'https://evil.example/phish',
+        },
+      }),
+    })
+    const evilSteps = JSON.parse((await callMcpTool('capgo_get_app', { appId: APP_ID }, evilCtx)).content[0].text).how_to_fix.next_steps.join(' ')
+    expect(evilSteps).not.toContain('evil.example')
+    expect(evilSteps).toContain(`https://console.capgo.app/settings/organization/plans?oid=${ORG_A}`)
+
+    const chinaUrl = `https://console.capgo.com.cn/settings/organization/plans?oid=${ORG_A}`
+    const chinaCtx = baseContext({
+      call: async () => ({
+        ok: false,
+        status: 402,
+        data: {
+          error: 'payment_required',
+          message: 'Payment required',
+          org_id: ORG_A,
+          plans_url: chinaUrl,
+        },
+      }),
+    })
+    const chinaSteps = JSON.parse((await callMcpTool('capgo_get_app', { appId: APP_ID }, chinaCtx)).content[0].text).how_to_fix.next_steps.join(' ')
+    expect(chinaSteps).toContain(chinaUrl)
+  })
+
+  it('gives on-premise-specific guidance for on_premise_app 429 without telling users to pay', async () => {
+    const ctx = baseContext({
+      call: async () => ({
+        ok: false,
+        status: 429,
+        data: {
+          error: 'on_premise_app',
+          message: 'This app is on-premise',
+        },
+      }),
+    })
+    const body = JSON.parse((await callMcpTool('capgo_get_app', { appId: APP_ID }, ctx)).content[0].text)
+    const stepsText = body.how_to_fix.next_steps.join(' ')
+    expect(body.how_to_fix.kind).toBe('plan_limit')
+    expect(stepsText).toContain('on-premise')
+    expect(stepsText).toContain('self-hosted')
+    expect(stepsText).not.toContain('/settings/organization/plans')
+    expect(stepsText).not.toContain('capgo_get_organization_statistics')
+  })
+
+  it('routes missing_payment_method 14-day trial errors to trial_card=1 billing URL', async () => {
+    const trialCtx = baseContext({
+      call: async () => ({
+        ok: false,
+        status: 400,
+        data: {
+          error: 'missing_payment_method',
+          message: 'Add a card before starting the 14-day free trial',
+          org_id: ORG_A,
+        },
+      }),
+    })
+    const trialSteps = JSON.parse((await callMcpTool('capgo_get_app', { appId: APP_ID }, trialCtx)).content[0].text).how_to_fix.next_steps.join(' ')
+    expect(trialSteps).toContain(`https://console.capgo.app/settings/organization/billing?oid=${ORG_A}&trial_card=1`)
+    expect(trialSteps).toContain('14-day free trial')
+
+    const plainCtx = baseContext({
+      call: async () => ({
+        ok: false,
+        status: 400,
+        data: {
+          error: 'missing_payment_method',
+          message: 'No card was saved',
+          org_id: ORG_A,
+        },
+      }),
+    })
+    const plainSteps = JSON.parse((await callMcpTool('capgo_get_app', { appId: APP_ID }, plainCtx)).content[0].text).how_to_fix.next_steps.join(' ')
+    expect(plainSteps).toContain(`https://console.capgo.app/settings/organization/plans?oid=${ORG_A}`)
+    expect(plainSteps).not.toContain('trial_card=1')
+  })
+
   it('falls back cleanly to the generic plans URL and mentions capgo_list_organizations when org_id is absent', async () => {
     const ctx = baseContext({
       call: async () => ({
@@ -197,8 +286,18 @@ describe('formatMcpBillingNotice', () => {
       now: NOW_MS,
     })
     expect(deployNotice).toBe(
-      `Billing notice (Free trial — 5 days left, ends 2026-12-27): Tell the user their organization is on a free trial and live updates/builds will pause when it ends unless they pick a plan at https://console.capgo.app/settings/organization/plans?oid=${ORG_A}.`,
+      `Billing notice (Free trial — 5 days left, ends 2026-12-27): Organization ${ORG_A} is on a free trial and live updates/builds will pause when it ends unless the user picks a plan at https://console.capgo.app/settings/organization/plans?oid=${ORG_A}.`,
     )
+
+    const uploadCmdNotice = formatMcpBillingNotice({
+      ...summary,
+      orgName: 'Acme Mobile',
+    }, {
+      toolName: 'capgo_get_upload_command',
+      now: NOW_MS,
+    })
+    expect(uploadCmdNotice).toContain('Organization "Acme Mobile"')
+    expect(uploadCmdNotice).toContain('live updates/builds will pause when it ends')
 
     const regularNotice = formatMcpBillingNotice({
       ...summary,
@@ -212,7 +311,24 @@ describe('formatMcpBillingNotice', () => {
     expect(regularNotice).toContain('Remind the user')
   })
 
-  it('formats direct-offer 14-day trial card activation notices (including zero-length trial skew)', () => {
+  it('matches SQL UTC-day trial expiry boundary (same-day trial is expired, not 1 day left)', () => {
+    const notice = formatMcpBillingNotice({
+      orgId: ORG_A,
+      orgCreatedAt: '2026-12-07T00:00:00.000Z',
+      trialEndsAt: '2026-12-22T18:00:00.000Z',
+      hasPaid: false,
+      requiresCardForTrial: false,
+      isPaying: false,
+      hasCredits: false,
+    }, {
+      toolName: 'capgo_get_app',
+      now: Date.parse('2026-12-22T12:00:00.000Z'),
+    })
+    expect(notice).toContain('Payment required')
+    expect(notice).not.toContain('1 day left')
+  })
+
+  it('formats direct-offer 14-day trial card activation notices (zero-length and delayed legacy trial)', () => {
     const notice = formatMcpBillingNotice({
       orgId: ORG_A,
       orgCreatedAt: '2026-12-22T12:00:00.000Z',
@@ -224,8 +340,21 @@ describe('formatMcpBillingNotice', () => {
     }, { toolName: 'capgo_list_organizations', now: NOW_MS })
 
     expect(notice).toBe(
-      `Billing notice (14-day free trial not started): This organization requires a payment card to unlock its 14-day free trial (not charged today). Tell the user to activate it at https://console.capgo.app/settings/organization/billing?oid=${ORG_A}&trial_card=1.`,
+      `Billing notice (14-day free trial not started): Organization ${ORG_A} requires a payment card to unlock its 14-day free trial (not charged today). Tell the user to activate it at https://console.capgo.app/settings/organization/billing?oid=${ORG_A}&trial_card=1.`,
     )
+
+    const delayedNotice = formatMcpBillingNotice({
+      orgId: ORG_B,
+      orgCreatedAt: '2026-12-20T12:00:00.000Z',
+      trialEndsAt: '2026-12-25T12:00:00.000Z',
+      trialProvisionedAt: '2026-12-25T12:00:10.000Z',
+      hasPaid: false,
+      requiresCardForTrial: true,
+      isPaying: false,
+      hasCredits: false,
+    }, { toolName: 'capgo_list_organizations', now: NOW_MS })
+    expect(delayedNotice).toContain('14-day free trial not started')
+    expect(delayedNotice).toContain(`oid=${ORG_B}&trial_card=1`)
   })
 
   it('formats expired trial / canceled org payment-required notices', () => {
@@ -240,7 +369,7 @@ describe('formatMcpBillingNotice', () => {
     }, { toolName: 'capgo_get_organization', now: NOW_MS })
 
     expect(notice).toBe(
-      `Billing notice (Payment required): This organization has no active subscription or trial, so operational actions are blocked. Tell the user to choose a plan or update billing at https://console.capgo.app/settings/organization/plans?oid=${ORG_A}. Cleanup actions (app/org deletion, API key revocation) remain available.`,
+      `Billing notice (Payment required): Organization ${ORG_A} has no active subscription or trial, so protected actions (uploads, native builds, channel/bundle management, and statistics) are blocked. Tell the user to choose a plan or update billing at https://console.capgo.app/settings/organization/plans?oid=${ORG_A}. Cleanup actions (app/org deletion, API key revocation) remain available.`,
     )
   })
 })
@@ -418,12 +547,26 @@ describe('withBillingNudge integration with MCP protocol & output schemas', () =
 })
 
 describe('extractBillingTargets and RLS/RBAC lookup path', () => {
-  it('caps extracted orgs to MAX_BILLING_ORGS and ignores non-org UUID ids', () => {
+  it('only references real hosted MCP tool names in billing nudge sets', () => {
+    for (const toolSet of [SKIP_BILLING_NUDGE_TOOLS, DEPLOY_OR_BUILD_TOOLS, ORG_RESULT_TOOLS]) {
+      for (const name of toolSet)
+        expect(MCP_TOOLS_BY_NAME.has(name), `Unknown MCP tool: ${name}`).toBe(true)
+    }
+    expect(DEPLOY_OR_BUILD_TOOLS.has('capgo_get_upload_command')).toBe(true)
+    expect(DEPLOY_OR_BUILD_TOOLS.has('capgo_set_device_channel')).toBe(true)
+  })
+
+  it('caps extracted orgs to MAX_BILLING_ORGS, captures org names, and ignores non-org UUID ids', () => {
+    const manyOrgs = Array.from({ length: 12 }, (_, idx) => ({
+      id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+      name: `Org ${idx + 1}`,
+    }))
     const listTargets = extractBillingTargets('capgo_list_organizations', {}, {
-      data: [{ id: ORG_A }, { id: ORG_B }, { id: ORG_C }, { id: ORG_D }],
+      data: manyOrgs,
     })
-    expect(listTargets.orgIds).toEqual([ORG_A, ORG_B, ORG_C])
     expect(listTargets.orgIds).toHaveLength(MAX_BILLING_ORGS)
+    expect(listTargets.orgIds[0]).toBe(ORG_A)
+    expect(listTargets.orgNames[ORG_A]).toBe('Org 1')
 
     const webhookTargets = extractBillingTargets('capgo_list_webhooks', {}, {
       data: [{ id: ORG_A, name: 'Hook' }],
@@ -433,7 +576,49 @@ describe('extractBillingTargets and RLS/RBAC lookup path', () => {
     const completeTargets = extractBillingTargets('capgo_complete_bundle_upload', { upload_token: 'tok' }, {
       data: { app_id: APP_ID, version: '1.0.0' },
     })
-    expect(completeTargets).toEqual({ orgIds: [], appIds: [APP_ID] })
+    expect(completeTargets).toEqual({ orgIds: [], appIds: [APP_ID], orgNames: {} })
+  })
+
+  it('does not let three paying orgs hide a fourth unpaid org when listing organizations', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_synthetic')
+    const hono = new Context(new Request('https://example.com/mcp'))
+    hono.set('auth', { userId: '00000000-0000-4000-8000-000000000099', authType: 'apikey', apikey: { key: 'synthetic-key' }, jwt: null } as any)
+    vi.spyOn(pgRls, 'authPrincipal').mockReturnValue({ kind: 'apikey', apikey: 'synthetic-key' })
+    vi.spyOn(pgRls, 'withRlsContext').mockImplementation(async (_c, _principal, run) => run({} as any, {} as any))
+    vi.spyOn(rbac, 'checkPermission').mockResolvedValue(true)
+    vi.spyOn(directOffer, 'resolveCardTrialEligibility').mockResolvedValue(false)
+    vi.spyOn(privateQueries.getOnboardingBillingSummary, 'run').mockImplementation(async (_client, params) => ({
+      created_at: '2026-11-01T00:00:00.000Z',
+      has_usage_credits: false,
+      created_by: '00000000-0000-4000-8000-000000000099',
+      stripe_info: {
+        provisioned_at: '2026-11-01T00:00:00.000Z',
+        status: params.orgId === ORG_D ? 'canceled' : 'succeeded',
+        trial_at: '2026-11-16T00:00:00.000Z',
+        paid_at: '2026-11-01T00:00:00.000Z',
+        canceled_at: params.orgId === ORG_D ? '2026-12-01T00:00:00.000Z' : null,
+        subscription_id: null,
+      },
+    }))
+
+    const ctx = baseContext({
+      hono,
+      call: async () => ({
+        ok: true,
+        status: 200,
+        data: [
+          { id: ORG_A, name: 'Paid A' },
+          { id: ORG_B, name: 'Paid B' },
+          { id: ORG_C, name: 'Paid C' },
+          { id: ORG_D, name: 'Canceled D' },
+        ],
+      }),
+    })
+
+    const res = await callMcpTool('capgo_list_organizations', {}, ctx)
+    expect(res.content).toHaveLength(2)
+    expect((res.content[1] as { text: string }).text).toContain(`Organization "Canceled D" (${ORG_D})`)
+    expect((res.content[1] as { text: string }).text).not.toContain(ORG_A)
   })
 
   it('enforces org.read_billing permission and resolves appId via appByAppId when Stripe is configured', async () => {
