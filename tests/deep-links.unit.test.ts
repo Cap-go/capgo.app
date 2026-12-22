@@ -101,6 +101,17 @@ describe('installDeepLinkHandler launch URL', () => {
     expect(takeNativePreviewConfirmed('capgo://preview/x/../bundle?appId=com.example.app&versionId=3')).toBe(false)
   })
 
+  it('does not grant native confirmation for a forged flag on a non-preview console link', async () => {
+    const { installDeepLinkHandler, push, router } = await setup('https://console.capgo.app/onboarding?nativeConfirmedPreview=1')
+    const { peekNativePreviewConfirmed } = await import('../src/services/previewConfirmation.ts')
+
+    await installDeepLinkHandler(router)
+
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
+    expect(push.mock.calls[0]?.[0]).toBe('/onboarding')
+    expect(peekNativePreviewConfirmed('https://console.capgo.app/onboarding')).toBe(false)
+  })
+
   it('strips nativeConfirmedPreview from console web deep links', async () => {
     const { installDeepLinkHandler, push, router } = await setup('https://console.capgo.app/scan?preview=capgo%3A%2F%2Fpreview%2Fbundle%3FappId%3Dcom.example.app%26versionId%3D1&nativeConfirmedPreview=1')
 

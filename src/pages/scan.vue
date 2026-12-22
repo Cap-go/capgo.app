@@ -27,7 +27,7 @@ import IconTrash from '~/icons/trash.svg?component'
 import IconArrowUturnLeft from '~/icons/undo.svg?component'
 import { cameraStopsSettled, queueCameraStop, setCameraPreviewOwner } from '~/services/cameraPreviewStops'
 import { useConsole } from '~/services/console'
-import { takeNativePreviewConfirmed } from '~/services/previewConfirmation'
+import { peekNativePreviewConfirmed, revokeNativePreviewConfirmed, takeNativePreviewConfirmed } from '~/services/previewConfirmation'
 import { buildChannelPreviewLatestOptions, normalizeScannedPreviewValue, parsePreviewDeepLink } from '~/services/previewLinks'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
@@ -523,6 +523,9 @@ onMounted(async () => {
 onUnmounted(async () => {
   disposed = true
   debugLog('scan page unmounting')
+  const previewLink = Array.isArray(route.query.preview) ? route.query.preview[0] : route.query.preview
+  if (previewLink && peekNativePreviewConfirmed(previewLink))
+    revokeNativePreviewConfirmed(previewLink)
   await stopScanner(true)
   await removeDownloadListener()
 })

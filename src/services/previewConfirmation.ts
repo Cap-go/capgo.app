@@ -55,6 +55,13 @@ export function peekNativePreviewConfirmed(value: string) {
   return true
 }
 
+export function revokeNativePreviewConfirmed(value: string) {
+  purgeExpiredNativePreviewConfirmations()
+  const key = previewConfirmationKey(value)
+  if (key)
+    confirmedNativePreviewKeys.delete(key)
+}
+
 export function resetNativePreviewConfirmationForTests() {
   confirmedNativePreviewKeys.clear()
 }

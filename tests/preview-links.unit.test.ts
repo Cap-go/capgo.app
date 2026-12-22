@@ -6,6 +6,7 @@ import {
   buildDeferredPreviewInstallReferrerUrl,
   canonicalizePreviewLink,
   normalizePreviewPath,
+  previewLinkRawPathHasSensitiveEncoding,
   previewRawPathHasSensitiveEncoding,
   normalizeScannedPreviewValue,
   rawUrlClaimsNativeConfirmedPreview,
@@ -405,6 +406,27 @@ describe('preview path normalization', () => {
       appId: 'com.example.app',
       payloadUrl: undefined,
       versionId: 3,
+    })
+  })
+
+  it.concurrent('reads encoded traversal segments from the raw https pathname', () => {
+    const traversalPreview = 'https://console.capgo.app/preview%2Fx/../bundle?appId=com.example.app&versionId=3'
+    expect(previewLinkRawPathHasSensitiveEncoding(traversalPreview)).toBe(true)
+    expect(parsePreviewDeepLink(traversalPreview)).toEqual({
+      type: 'bundle',
+      appId: 'com.example.app',
+      payloadUrl: undefined,
+      versionId: 3,
+    })
+  })
+
+  it.concurrent('ignores userinfo embedded in a forged capgo authority host', () => {
+    expect(parsePreviewDeepLink('capgo://user@preview/channel?appId=com.example.app&channel=beta&channelId=7')).toEqual({
+      type: 'channel',
+      appId: 'com.example.app',
+      channelId: 7,
+      channelName: 'beta',
+      payloadUrl: undefined,
     })
   })
 })

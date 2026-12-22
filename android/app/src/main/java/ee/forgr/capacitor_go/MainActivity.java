@@ -134,7 +134,7 @@ public class MainActivity extends BridgeActivity {
 
     private Intent withNativeConfirmedPreview(Intent intent) {
         Intent confirmedIntent = new Intent(intent);
-        Uri previewUri = confirmedIntent.getData();
+        Uri previewUri = canonicalizePreviewUri(confirmedIntent.getData());
         if (previewUri != null) {
             Uri.Builder builder = previewUri.buildUpon().clearQuery();
             for (String name : previewUri.getQueryParameterNames()) {
@@ -177,7 +177,7 @@ public class MainActivity extends BridgeActivity {
                 return normalizePreviewPath("/" + host + path);
             }
 
-            String host = authorityPath.host.contains(":") && uri.getHost() != null
+            String host = (authorityPath.host.contains(":") || authorityPath.host.contains("@")) && uri.getHost() != null
                 ? uri.getHost()
                 : authorityPath.host;
             String hostPath = host.isEmpty()
@@ -186,7 +186,35 @@ public class MainActivity extends BridgeActivity {
             return normalizePreviewPath(hostPath);
         }
 
-        return normalizePreviewPath(uri.getPath() == null ? "" : uri.getPath());
+        String rawPath = rawHttpPathname(uri.toString());
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        return normalizePreviewPath(rawPath != null && !rawPath.isEmpty() ? rawPath : path);
+    }
+
+    private String rawHttpPathname(String value) {
+        if (value == null) {
+            return null;
+        }
+
+        String trimmed = value.trim();
+        java.util.regex.Matcher match = java.util.regex.Pattern
+            .compile("^[a-z][a-z\\d+.-]*://[^/?#]*", java.util.regex.Pattern.CASE_INSENSITIVE)
+            .matcher(trimmed);
+        if (!match.find()) {
+            return null;
+        }
+
+        String rest = trimmed.substring(match.end());
+        int query = rest.indexOf('?');
+        int hash = rest.indexOf('#');
+        int end = rest.length();
+        if (query >= 0) {
+            end = Math.min(end, query);
+        }
+        if (hash >= 0) {
+            end = Math.min(end, hash);
+        }
+        return rest.substring(0, end);
     }
 
     private Intent stripUntrustedNativeConfirmedPreview(Intent intent) {
@@ -195,7 +223,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         Uri data = intent.getData();
-        if (data == null || data.getQueryParameter(NATIVE_CONFIRMED_PREVIEW_PARAM) == null) {
+        if (data == null || data.isOpaque()) {
+            return intent;
+        }
+
+        if (data.getQueryParameter(NATIVE_CONFIRMED_PREVIEW_PARAM) == null) {
             return intent;
         }
 
@@ -312,10 +344,38 @@ public class MainActivity extends BridgeActivity {
         return normalized.length() == 0 ? "/" : normalized.toString();
     }
 
+    private Uri canonicalizePreviewUri(Uri uri) {
+        if (uri == null) {
+            return null;
+        }
+
+        String normalized = previewPath(uri);
+        String pathSuffix = null;
+        if (PREVIEW_BUNDLE_PATH.equals(normalized)) {
+            pathSuffix = "/bundle";
+        } else if (PREVIEW_CHANNEL_PATH.equals(normalized)) {
+            pathSuffix = "/channel";
+        }
+
+        if (pathSuffix == null) {
+            return uri;
+        }
+
+        if ("capgo".equals(uri.getScheme())) {
+            return uri.buildUpon()
+                .scheme("capgo")
+                .authority("preview")
+                .path(pathSuffix)
+                .build();
+        }
+
+        return uri.buildUpon().path(normalized).build();
+    }
+
     private String decodePreviewPathSegment(String segment) {
         try {
             return java.net.URLDecoder.decode(segment, java.nio.charset.StandardCharsets.UTF_8.name());
-        } catch (IllegalArgumentException exception) {
+        } catch (IllegalArgumentException | java.io.UnsupportedEncodingException exception) {
             return segment;
         }
     }

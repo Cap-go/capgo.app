@@ -3,6 +3,7 @@ import {
   markNativePreviewConfirmed,
   peekNativePreviewConfirmed,
   resetNativePreviewConfirmationForTests,
+  revokeNativePreviewConfirmed,
   takeNativePreviewConfirmed,
 } from '../src/services/previewConfirmation.ts'
 
@@ -33,6 +34,12 @@ describe('preview confirmation gate', () => {
     expect(peekNativePreviewConfirmed(traversalLink)).toBe(false)
     expect(takeNativePreviewConfirmed('capgo://preview/x/../bundle?appId=com.example.app&versionId=3')).toBe(false)
     expect(peekNativePreviewConfirmed('capgo://preview/bundle?appId=com.example.app&versionId=3')).toBe(true)
+  })
+
+  it('revokes an unconsumed native confirmation grant', () => {
+    markNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)
+    revokeNativePreviewConfirmed(BUNDLE_PREVIEW_URL)
+    expect(takeNativePreviewConfirmed(BUNDLE_PREVIEW_URL)).toBe(false)
   })
 
   it('expires native confirmation grants after the ttl', () => {

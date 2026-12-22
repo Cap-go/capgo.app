@@ -180,14 +180,15 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func withNativeConfirmedPreview(_ url: URL) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
+        let canonicalUrl = canonicalizePreviewURL(url)
+        guard var components = URLComponents(url: canonicalUrl, resolvingAgainstBaseURL: false) else {
+            return canonicalUrl
         }
 
         var queryItems = (components.queryItems ?? []).filter { $0.name != nativeConfirmedPreviewParam }
         queryItems.append(URLQueryItem(name: nativeConfirmedPreviewParam, value: "1"))
         components.queryItems = queryItems
-        return components.url ?? url
+        return components.url ?? canonicalUrl
     }
 
     private func isPreviewDeepLink(_ url: URL) -> Bool {
@@ -201,7 +202,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private func previewPath(from url: URL) -> String? {
         if url.scheme == "capgo" {
             if let authorityPath = rawCapgoAuthorityPath(from: url.absoluteString) {
-                let host = authorityPath.host.contains(":") ? (url.host ?? authorityPath.host) : authorityPath.host
+                let host = (authorityPath.host.contains(":") || authorityPath.host.contains("@"))
+                    ? (url.host ?? authorityPath.host)
+                    : authorityPath.host
                 let hostPath = host.isEmpty
                     ? (authorityPath.path.isEmpty ? "/" : authorityPath.path)
                     : "/\(host)\(authorityPath.path)"
@@ -212,7 +215,52 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             return normalizePreviewPath(path)
         }
 
-        return normalizePreviewPath(url.path)
+        let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? url.path
+        let rawPath = rawHttpPathname(from: url.absoluteString) ?? encodedPath
+        return normalizePreviewPath(rawPath)
+    }
+
+    private func rawHttpPathname(from value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let match = trimmed.range(of: #"^[a-z][a-z\d+.-]*://[^/?#]*"#, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+
+        let rest = String(trimmed[match.upperBound...])
+        let end = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? rest.endIndex
+        return String(rest[..<end])
+    }
+
+    private func canonicalizePreviewURL(_ url: URL) -> URL {
+        guard let normalized = previewPath(from: url) else {
+            return url
+        }
+
+        var pathSuffix: String?
+        if normalized == previewBundlePath {
+            pathSuffix = "/bundle"
+        } else if normalized == previewChannelPath {
+            pathSuffix = "/channel"
+        }
+
+        guard let pathSuffix else {
+            return url
+        }
+
+        if url.scheme == "capgo" {
+            var components = URLComponents()
+            components.scheme = "capgo"
+            components.host = "preview"
+            components.path = pathSuffix
+            components.percentEncodedQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery
+            return components.url ?? url
+        }
+
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        components.path = normalized
+        return components.url ?? url
     }
 
     private struct CapgoAuthorityPath {
@@ -280,7 +328,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         var resolved: [String] = []
 
         for segment in segments {
-            let decoded = segment.removingPercentEncoding ?? String(segment)
+            let decoded = String(segment).removingPercentEncoding ?? String(segment)
             let expanded = decoded.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
             for part in expanded where !part.isEmpty {
                 if part == "." {

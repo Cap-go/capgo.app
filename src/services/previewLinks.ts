@@ -119,6 +119,17 @@ function isPreviewLinkOriginAllowed(url: URL) {
   return false
 }
 
+function rawHttpPathname(rawValue: string) {
+  const trimmed = rawValue.trim()
+  const match = trimmed.match(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i)
+  if (!match)
+    return null
+
+  const rest = trimmed.slice(match[0].length)
+  const end = rest.search(/[?#]/)
+  return end === -1 ? rest : rest.slice(0, end)
+}
+
 function rawCapgoAuthorityPath(value: string) {
   const trimmed = value.trim()
   const standardMatch = trimmed.match(/^capgo:\/\/([^/?#]*)([^?#]*)/i)
@@ -226,16 +237,17 @@ export function previewLinkRawPathHasSensitiveEncoding(rawValue: string) {
     return rawPath ? previewRawPathHasSensitiveEncoding(rawPath) : false
   }
 
-  const rawPath = rawValue.trim().replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, '').split(/[#?]/, 1)[0]
-  return previewRawPathHasSensitiveEncoding(rawPath || url.pathname)
+  const rawPath = rawHttpPathname(rawValue) ?? url.pathname
+  return previewRawPathHasSensitiveEncoding(rawPath)
 }
 
 function getPreviewPath(url: URL, rawValue?: string) {
   if (url.protocol === 'capgo:') {
     const authorityPath = rawCapgoAuthorityPath(rawValue ?? url.toString())
-    const host = authorityPath?.host.includes(':')
+    const rawHost = authorityPath?.host ?? ''
+    const host = rawHost.includes(':') || rawHost.includes('@')
       ? url.hostname
-      : (authorityPath?.host || url.hostname)
+      : (rawHost || url.hostname)
     const hostPath = authorityPath
       ? (host
           ? `/${host}${authorityPath.path}`
@@ -244,7 +256,8 @@ function getPreviewPath(url: URL, rawValue?: string) {
     return normalizePreviewPath(hostPath)
   }
 
-  return normalizePreviewPath(url.pathname)
+  const rawPath = rawHttpPathname(rawValue ?? url.toString())
+  return normalizePreviewPath(rawPath || url.pathname)
 }
 
 function getTrimmedParam(url: URL, ...names: string[]) {
