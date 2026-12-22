@@ -41,6 +41,7 @@ LEFT JOIN LATERAL (
     (
       SELECT created_at FROM public.app_versions
       WHERE app_id = batch.app_id AND deleted = false
+        AND created_at IS NOT NULL
         AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
       ORDER BY created_at ASC
       LIMIT 1
@@ -48,6 +49,7 @@ LEFT JOIN LATERAL (
     (
       SELECT created_at FROM public.app_versions
       WHERE app_id = batch.app_id AND deleted = false
+        AND created_at IS NOT NULL
         AND name IS DISTINCT FROM 'builtin' AND name IS DISTINCT FROM 'unknown'
       ORDER BY created_at DESC
       LIMIT 1

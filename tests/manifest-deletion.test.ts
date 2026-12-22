@@ -102,7 +102,7 @@ beforeAll(async () => {
       s3_path text NOT NULL, file_name text NOT NULL, file_hash text NOT NULL, file_size bigint NOT NULL DEFAULT 0,
       path_key bytea NOT NULL, entry_key bytea NOT NULL UNIQUE, created_at timestamptz NOT NULL DEFAULT now(),
       path_org uuid, path_session bytea, path_session_id integer REFERENCES public.delta_sessions(id), path_sha bytea, file_hash_bin bytea);
-    CREATE FUNCTION public.delta_files_compact_on_insert_enabled() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$;
+    CREATE FUNCTION public.delta_files_compact_on_insert_enabled() RETURNS boolean LANGUAGE sql STABLE SET search_path TO '' AS $$ SELECT false $$;
     CREATE TABLE public.version_files (app_version_id bigint PRIMARY KEY REFERENCES public.app_versions ON DELETE CASCADE,
       file_ids bigint[] NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
     CREATE TABLE public.manifest_trash_restore_pending (app_version_id bigint REFERENCES public.app_versions ON DELETE CASCADE,

@@ -1,7 +1,7 @@
 WITH vf_meta AS MATERIALIZED (
   SELECT
     pg_catalog.cardinality(vf.file_ids) AS expected,
-    (pg_catalog.cardinality(vf.file_ids)::bigint * 160 + 4096) AS min_estimated_bytes
+    (pg_catalog.cardinality(vf.file_ids)::bigint * 128 + 4096) AS min_estimated_bytes
   FROM public.version_files AS vf
   WHERE vf.app_version_id = :versionId::bigint
 ),
@@ -27,10 +27,11 @@ est AS MATERIALIZED (
     (SELECT vf_meta.min_estimated_bytes FROM vf_meta WHERE vf_meta.min_estimated_bytes > :limitBytes),
     (
       SELECT COALESCE(SUM(
-        pg_catalog.octet_length(manifest.file_name)::bigint
-        + pg_catalog.octet_length(manifest.s3_path)::bigint
-        + 2 * pg_catalog.octet_length(manifest.file_hash)::bigint
-        + 160
+        pg_catalog.octet_length(pg_catalog.to_json(manifest.file_name)::text)::bigint
+        + pg_catalog.octet_length(pg_catalog.to_json(manifest.s3_path)::text)::bigint
+        + 2 * pg_catalog.octet_length(pg_catalog.to_json(manifest.file_hash)::text)::bigint
+        + COALESCE(pg_catalog.octet_length(pg_catalog.to_json(manifest.file_size)::text), 4)::bigint
+        + 128
       ), 0)::bigint + 4096
       FROM manifest
     )

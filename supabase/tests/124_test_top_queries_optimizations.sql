@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(35);
+SELECT plan(38);
 
 -- 1. SQL hash helpers: parity and parallel safety.
 SELECT is(
@@ -244,6 +244,27 @@ SELECT is(
   'audit_log_trigger attributes real API-key updates without calling is_allowed_capgkey three times'
 );
 
+-- Inherited permission via role_hierarchy (no direct role_permissions on parent role).
+INSERT INTO public.roles (name, scope_type, priority_rank, is_assignable)
+VALUES ('pgtap_124_inherited_parent', 'org', 999, false);
+INSERT INTO public.role_hierarchy (parent_role_id, child_role_id)
+SELECT p.id, c.id
+FROM public.roles p, public.roles c
+WHERE p.name = 'pgtap_124_inherited_parent' AND c.name = 'org_admin';
+INSERT INTO public.apikeys (id, user_id, key, name, rbac_id) VALUES
+  (124002, '6aa76066-55ef-4238-ade6-0b32334a4097', 'pgtap-124-key-inherited', 'pgtap-124-inh', '00000000-0000-4000-8000-000000124002');
+INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by)
+SELECT 'apikey', '00000000-0000-4000-8000-000000124002', r.id, 'org', gc_fx.org_id, '6aa76066-55ef-4238-ade6-0b32334a4097'
+FROM public.roles r, gc_fx WHERE r.name = 'pgtap_124_inherited_parent' LIMIT 1;
+
+SELECT set_config('request.headers', '{"capgkey":"pgtap-124-key-inherited"}', true);
+UPDATE public.apps SET name = 'pgtap-124-renamed-inherited' WHERE app_id = (SELECT app_id FROM gc_fx);
+SELECT is(
+  (SELECT count(*)::int FROM public.audit_logs WHERE record_id = (SELECT app_id FROM gc_fx) AND actor_type = 'apikey' AND actor_apikey_id = 124002),
+  1,
+  'audit_log_trigger attributes API-key updates when write permission is inherited via role_hierarchy'
+);
+
 -- 9. enqueue_app_onboarding_refreshes uses 10-min cadence for incomplete apps and 6-hour cadence for settled apps.
 CREATE TEMP TABLE onb_fx ON COMMIT DROP AS
 SELECT
@@ -315,7 +336,7 @@ SELECT org_a, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'pgtap-124-org-a', '
 UNION ALL
 SELECT org_b, '6aa76066-55ef-4238-ade6-0b32334a4097'::uuid, 'pgtap-124-org-b', 'pgtap-124-b@example.com', cust_b, false FROM cd_fx
 UNION ALL
-SELECT org_2fa, user_no_2fa, 'pgtap-124-org-2fa', 'pgtap-124-2fa@example.com', cust_2fa, true FROM cd_fx;
+SELECT org_2fa, user_no_2fa, 'pgtap-124-org-2fa', 'pgtap-124-2fa@example.com', cust_2fa, false FROM cd_fx;
 
 INSERT INTO public.apps (app_id, owner_org, name, icon_url)
 SELECT 'com.pgtap.124.a1', org_a, 'A1', '' FROM cd_fx
@@ -377,7 +398,9 @@ SET LOCAL session_replication_role = origin;
 SELECT set_config('tests.scope_a1', (SELECT c.id::text || '|' || c.owner_org::text || '|' || c.app_id::text FROM public.channels c WHERE c.app_id = 'com.pgtap.124.a1'), true);
 SELECT set_config('tests.scope_a2', (SELECT c.id::text || '|' || c.owner_org::text || '|' || c.app_id::text FROM public.channels c WHERE c.app_id = 'com.pgtap.124.a2'), true);
 SELECT set_config('tests.scope_b1', (SELECT c.id::text || '|' || c.owner_org::text || '|' || c.app_id::text FROM public.channels c WHERE c.app_id = 'com.pgtap.124.b1'), true);
+SELECT set_config('tests.scope_2fa', (SELECT c.id::text || '|' || c.owner_org::text || '|' || c.app_id::text FROM public.channels c WHERE c.app_id = 'com.pgtap.124.2fa'), true);
 SELECT set_config('tests.org_b', (SELECT org_b::text FROM cd_fx), true);
+SELECT set_config('tests.org_2fa', (SELECT org_2fa::text FROM cd_fx), true);
 SELECT set_config('tests.user_no_2fa', (SELECT user_no_2fa::text FROM cd_fx), true);
 
 SET LOCAL ROLE anon;
@@ -477,10 +500,29 @@ SELECT set_config(
   json_build_object('sub', current_setting('tests.user_no_2fa'), 'role', 'authenticated')::text,
   true
 );
+SELECT ok(
+  current_setting('tests.scope_2fa') = ANY(public.channel_forced_devices_manageable_scopes()),
+  'bound user JWT includes ch-2fa scope while org enforcing_2fa is false'
+);
+
+RESET ROLE;
+UPDATE public.orgs SET enforcing_2fa = true WHERE id = current_setting('tests.org_2fa')::uuid;
+SET LOCAL ROLE authenticated;
 SELECT is(
   public.channel_forced_devices_manageable_scopes(),
   '{}'::text[],
-  'user JWT without 2FA gets no scope in enforcing_2fa org'
+  'bound user JWT without 2FA loses scope once org enables enforcing_2fa'
+);
+
+RESET ROLE;
+SET LOCAL session_replication_role = replica;
+INSERT INTO auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret)
+VALUES (gen_random_uuid(), current_setting('tests.user_no_2fa')::uuid, 'totp', 'verified', now(), now(), 'pgtap-secret');
+SET LOCAL session_replication_role = origin;
+SET LOCAL ROLE authenticated;
+SELECT ok(
+  current_setting('tests.scope_2fa') = ANY(public.channel_forced_devices_manageable_scopes()),
+  'bound user JWT with verified MFA retains ch-2fa scope when enforcing_2fa is true'
 );
 
 RESET ROLE;

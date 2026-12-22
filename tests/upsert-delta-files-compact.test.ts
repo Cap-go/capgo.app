@@ -7,10 +7,15 @@ import { getPostgresClient } from './test-utils.ts'
 afterAll(async () => (await getPostgresClient()).end())
 
 describe('upsertDeltaFiles batch compaction parity', () => {
-  it('matches delta_files_compact_on_insert across all path/hash shapes with compaction on and off', async () => {
+  it.each([
+    { name: 'with insert trigger enabled', disableTrigger: false },
+    { name: 'with delta_files_compact_on_insert trigger disabled', disableTrigger: true },
+  ])('matches expected path/hash compaction across all shapes ($name)', async ({ disableTrigger }) => {
     const client = await (await getPostgresClient()).connect()
     try {
       await client.query('BEGIN')
+      if (disableTrigger)
+        await client.query('ALTER TABLE public.delta_files DISABLE TRIGGER delta_files_compact_on_insert')
       const app = (await client.query<{ app_id: string, owner_org: string }>(
         'SELECT app_id, owner_org FROM public.apps ORDER BY app_id LIMIT 1',
       )).rows[0]

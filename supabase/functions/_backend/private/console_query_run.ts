@@ -32,9 +32,11 @@ interface FunctionRow {
 
 // Workers can abandon pending I/O when its request ends. Only share completed metadata.
 let cachedCatalog: QueryCatalog | null = null
+let lastCatalogRefreshAt = 0
 
 export function clearConsoleQueryCatalogCache() {
   cachedCatalog = null
+  lastCatalogRefreshAt = 0
 }
 
 interface CatalogQueryRow {
@@ -62,8 +64,10 @@ export function catalogFromPayload(row: CatalogQueryRow): QueryCatalog {
 const CONSOLE_CATALOG_TABLE_NAMES = [...new Set([...CONSOLE_TABLES, ...LEGACY_CLI_REST_TABLES])].sort((a, b) => a.localeCompare(b))
 const CONSOLE_CATALOG_RPC_NAMES = [...new Set([...CONSOLE_RPCS, ...LEGACY_CLI_REST_RPCS])].sort((a, b) => a.localeCompare(b))
 const CONSOLE_CATALOG_CACHE_PATH = '/.console-query-catalog-v1'
-const CONSOLE_CATALOG_CACHE_TTL_SECONDS = 300
+const CONSOLE_CATALOG_CACHE_TTL_SECONDS = 60
 const CONSOLE_CATALOG_CACHE_PUT_TIMEOUT_MS = 200
+const CONSOLE_CATALOG_REFRESH_COOLDOWN_MS = 10_000
+const CATALOG_SCHEMA_MISMATCH_CODES = new Set(['42703', '42P01', 'PGRST200', 'PGRST201', 'PGRST202'])
 
 function catalogFingerprint(): string {
   const input = `${CONSOLE_CATALOG_TABLE_NAMES.join(',')}|${CONSOLE_CATALOG_RPC_NAMES.join(',')}`
@@ -91,11 +95,23 @@ function catalogCacheHelper(c: Context): { helper: CacheHelper, request: Request
   const url = (c as { req?: { url?: unknown } } | undefined)?.req?.url
   if (typeof url !== 'string' || url.length === 0)
     return null
+  const versionId = (c as { env?: { CF_VERSION_METADATA?: { id?: unknown } } } | undefined)?.env?.CF_VERSION_METADATA?.id
+  const cacheVersion = typeof versionId === 'string' && versionId.length > 0
+    ? `${CONSOLE_CATALOG_FINGERPRINT}-${versionId}`
+    : CONSOLE_CATALOG_FINGERPRINT
   const helper = new CacheHelper(c)
   return {
     helper,
-    request: helper.buildRequest(CONSOLE_CATALOG_CACHE_PATH, { v: CONSOLE_CATALOG_FINGERPRINT }),
+    request: helper.buildRequest(CONSOLE_CATALOG_CACHE_PATH, { v: cacheVersion }),
   }
+}
+
+function isCatalogSchemaMismatchError(error: unknown): boolean {
+  return error instanceof ConsoleQueryError && CATALOG_SCHEMA_MISMATCH_CODES.has(error.code)
+}
+
+function canRefreshCachedCatalog(): boolean {
+  return Date.now() - lastCatalogRefreshAt >= CONSOLE_CATALOG_REFRESH_COOLDOWN_MS
 }
 
 async function readConsoleQueryCatalogRow(client: PgQueryClient): Promise<CatalogQueryRow> {
@@ -237,15 +253,26 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
     // Warm isolate cache first; on cold isolate try cross-isolate Cache API
     // before falling back to the database-side 10s bounded catalog transaction.
     // The catalog read must run as the login role, before SET LOCAL ROLE.
-    const cacheTarget = cachedCatalog ? null : catalogCacheHelper(c)
+    const cacheTarget = catalogCacheHelper(c)
+    let usedCachedCatalog = cachedCatalog !== null
     if (!cachedCatalog && cacheTarget) {
       const cachedRow = await cacheTarget.helper.matchJson<CatalogQueryRow>(cacheTarget.request)
-      if (isCatalogQueryRow(cachedRow))
+      if (isCatalogQueryRow(cachedRow)) {
         cachedCatalog ??= catalogFromPayload(cachedRow)
+        usedCachedCatalog = true
+      }
     }
     if (cachedCatalog) {
-      const compiled = compileConsoleQuery(cachedCatalog, request)
-      return await withPgTransaction(pool, client => executeCompiled(client, compiled), { appendSql: setupSql })
+      try {
+        const compiled = compileConsoleQuery(cachedCatalog, request)
+        return await withPgTransaction(pool, client => executeCompiled(client, compiled), { appendSql: setupSql })
+      }
+      catch (compileError) {
+        if (!usedCachedCatalog || !isCatalogSchemaMismatchError(compileError) || !canRefreshCachedCatalog())
+          throw compileError
+        // Cached metadata may be stale after a migration; refresh once per cooldown window.
+        cachedCatalog = null
+      }
     }
     let loadedRow: CatalogQueryRow | null = null
     const result = await withPgTransaction(pool, async (client) => {
@@ -255,8 +282,9 @@ export async function runConsoleQuery(c: Context, request: ConsoleQueryRequest, 
         return executeCompiled(client, compiled)
       }
       loadedRow = await readConsoleQueryCatalogRow(client)
-      const catalog = cachedCatalog ?? catalogFromPayload(loadedRow)
-      cachedCatalog ??= catalog
+      lastCatalogRefreshAt = Date.now()
+      const catalog = catalogFromPayload(loadedRow)
+      cachedCatalog = catalog
       const compiled = compileConsoleQuery(catalog, request)
       await client.query(setupSql)
       return executeCompiled(client, compiled)

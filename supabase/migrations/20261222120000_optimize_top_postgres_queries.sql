@@ -667,35 +667,48 @@ BEGIN
       LIMIT 1;
 
       -- Reuse v_api_key.rbac_id directly instead of calling is_allowed_capgkey
-      -- three times (each of which re-ran find_apikey_by_value).
+      -- three times (each of which re-ran find_apikey_by_value), traversing
+      -- role_hierarchy so inherited permissions retain API-key attribution.
       IF v_api_key.id IS NOT NULL
         AND NOT public.is_apikey_expired(v_api_key.expires_at)
         AND EXISTS (
+          WITH RECURSIVE role_closure AS (
+            SELECT rb.role_id, rb.scope_type
+            FROM public.role_bindings rb
+            INNER JOIN public.roles r
+              ON r.id = rb.role_id
+              AND r.scope_type = rb.scope_type
+            WHERE rb.principal_type = public.rbac_principal_apikey()
+              AND rb.principal_id = v_api_key.rbac_id
+              AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
+            UNION
+            SELECT rh.child_role_id, rc.scope_type
+            FROM role_closure rc
+            INNER JOIN public.role_hierarchy rh
+              ON rh.parent_role_id = rc.role_id
+            INNER JOIN public.roles child_role
+              ON child_role.id = rh.child_role_id
+              AND child_role.scope_type = rc.scope_type
+          )
           SELECT 1
-          FROM public.role_bindings rb
-          JOIN public.roles r
-            ON r.id = rb.role_id
-            AND r.scope_type = rb.scope_type
-          JOIN public.role_permissions rp
-            ON rp.role_id = r.id
-          JOIN public.permissions p
+          FROM role_closure rc
+          INNER JOIN public.role_permissions rp
+            ON rp.role_id = rc.role_id
+          INNER JOIN public.permissions p
             ON p.id = rp.permission_id
-          WHERE rb.principal_type = public.rbac_principal_apikey()
-            AND rb.principal_id = v_api_key.rbac_id
-            AND (rb.expires_at IS NULL OR rb.expires_at > now())
-            AND p.key IN (
-              public.rbac_perm_app_upload_bundle(),
-              public.rbac_perm_channel_promote_bundle(),
-              public.rbac_perm_app_update_settings(),
-              public.rbac_perm_app_create_channel(),
-              public.rbac_perm_bundle_update(),
-              public.rbac_perm_channel_update_settings(),
-              public.rbac_perm_org_delete(),
-              public.rbac_perm_org_update_user_roles(),
-              public.rbac_perm_app_delete(),
-              public.rbac_perm_app_update_user_roles(),
-              public.rbac_perm_app_transfer()
-            )
+          WHERE p.key IN (
+            public.rbac_perm_app_upload_bundle(),
+            public.rbac_perm_channel_promote_bundle(),
+            public.rbac_perm_app_update_settings(),
+            public.rbac_perm_app_create_channel(),
+            public.rbac_perm_bundle_update(),
+            public.rbac_perm_channel_update_settings(),
+            public.rbac_perm_org_delete(),
+            public.rbac_perm_org_update_user_roles(),
+            public.rbac_perm_app_delete(),
+            public.rbac_perm_app_update_user_roles(),
+            public.rbac_perm_app_transfer()
+          )
         ) THEN
         v_actor_type := 'apikey';
         v_actor_user_id := v_api_key.user_id;
@@ -950,7 +963,13 @@ BEGIN
         AND idx.relname = v_item.index_name
         AND NOT i.indisvalid
     ) THEN
-      EXECUTE pg_catalog.format('DROP INDEX public.%I', v_item.index_name);
+      BEGIN
+        EXECUTE pg_catalog.format('DROP INDEX public.%I', v_item.index_name);
+      EXCEPTION WHEN lock_not_available THEN
+        RAISE NOTICE 'Skipping inline drop of invalid index %.% because lock acquisition timed out; handle via scripts/ops/top_queries_concurrent_indexes.sql',
+          v_item.table_name, v_item.index_name;
+        CONTINUE;
+      END;
     END IF;
 
     SELECT EXISTS (
@@ -982,7 +1001,12 @@ BEGIN
       RAISE NOTICE 'Skipping inline build of %.% (% est. rows > %). Build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
         v_item.table_name, v_item.index_name, v_rows, v_item.max_inline_rows;
     ELSE
-      EXECUTE v_item.create_sql;
+      BEGIN
+        EXECUTE v_item.create_sql;
+      EXCEPTION WHEN lock_not_available THEN
+        RAISE NOTICE 'Skipping inline build of %.% because lock acquisition timed out; build concurrently via scripts/ops/top_queries_concurrent_indexes.sql',
+          v_item.table_name, v_item.index_name;
+      END;
     END IF;
   END LOOP;
 
@@ -996,7 +1020,11 @@ BEGIN
       AND idx.relname = 'delta_files_entry_key_cover_idx'
       AND i.indisvalid
   ) THEN
-    DROP INDEX IF EXISTS public.delta_files_entry_key_idx;
+    BEGIN
+      DROP INDEX IF EXISTS public.delta_files_entry_key_idx;
+    EXCEPTION WHEN lock_not_available THEN
+      RAISE NOTICE 'Skipping inline drop of delta_files_entry_key_idx because lock acquisition timed out; drop concurrently via scripts/ops/top_queries_concurrent_indexes.sql';
+    END;
   END IF;
 
   IF EXISTS (
@@ -1008,7 +1036,11 @@ BEGIN
       AND idx.relname = 'delta_files_path_key_cover_idx'
       AND i.indisvalid
   ) THEN
-    DROP INDEX IF EXISTS public.delta_files_path_key_idx;
+    BEGIN
+      DROP INDEX IF EXISTS public.delta_files_path_key_idx;
+    EXCEPTION WHEN lock_not_available THEN
+      RAISE NOTICE 'Skipping inline drop of delta_files_path_key_idx because lock acquisition timed out; drop concurrently via scripts/ops/top_queries_concurrent_indexes.sql';
+    END;
   END IF;
 END
 $$;
@@ -1030,7 +1062,6 @@ DECLARE
   v_api_key public.apikeys%ROWTYPE;
   v_principal_type text;
   v_principal_id uuid;
-  v_use_apikey boolean := false;
   v_perm_key text := public.rbac_perm_channel_manage_forced_devices();
   v_scopes text[] := '{}'::text[];
 BEGIN
@@ -1040,7 +1071,6 @@ BEGIN
   IF v_user_id IS NOT NULL THEN
     v_principal_type := public.rbac_principal_user();
     v_principal_id := v_user_id;
-    v_use_apikey := false;
   ELSIF v_api_key_text IS NOT NULL THEN
     SELECT *
     INTO v_api_key
@@ -1051,10 +1081,8 @@ BEGIN
       RETURN v_scopes;
     END IF;
 
-    v_user_id := v_api_key.user_id;
     v_principal_type := public.rbac_principal_apikey();
     v_principal_id := v_api_key.rbac_id;
-    v_use_apikey := true;
   ELSE
     RETURN v_scopes;
   END IF;
@@ -1063,12 +1091,9 @@ BEGIN
     RETURN v_scopes;
   END IF;
 
-  WITH RECURSIVE direct_bindings AS (
-    SELECT rb.role_id, rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
+  WITH all_bindings AS (
+    SELECT rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
     FROM public.role_bindings AS rb
-    INNER JOIN public.roles AS role
-      ON role.id = rb.role_id
-      AND role.scope_type = rb.scope_type
     WHERE rb.principal_type = v_principal_type
       AND rb.principal_id = v_principal_id
       AND rb.scope_type IN (
@@ -1078,32 +1103,10 @@ BEGIN
       )
       AND rb.org_id IS NOT NULL
       AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
-      AND (
-        role.name <> 'channel_preview'
-        OR (
-          rb.principal_type = public.rbac_principal_apikey()
-          AND rb.is_direct IS FALSE
-          AND rb.parent_binding_id IS NOT NULL
-          AND EXISTS (
-            SELECT 1
-            FROM public.role_bindings AS parent_binding
-            INNER JOIN public.roles AS parent_role
-              ON parent_role.id = parent_binding.role_id
-              AND parent_role.scope_type = parent_binding.scope_type
-            WHERE parent_binding.id = rb.parent_binding_id
-              AND parent_binding.principal_type = rb.principal_type
-              AND parent_binding.principal_id = rb.principal_id
-              AND parent_binding.scope_type = public.rbac_scope_app()
-              AND parent_binding.org_id = rb.org_id
-              AND parent_binding.app_id = rb.app_id
-              AND parent_role.name = 'app_preview'
-              AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.now())
-          )
-        )
-      )
-  ),
-  group_bindings AS (
-    SELECT rb.role_id, rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
+
+    UNION
+
+    SELECT rb.scope_type, rb.org_id, rb.app_id, rb.channel_id
     FROM public.group_members AS gm
     INNER JOIN public.groups AS g
       ON g.id = gm.group_id
@@ -1111,13 +1114,8 @@ BEGIN
       ON rb.principal_type = public.rbac_principal_group()
       AND rb.principal_id = gm.group_id
       AND rb.org_id = g.org_id
-    INNER JOIN public.roles AS role
-      ON role.id = rb.role_id
-      AND role.scope_type = rb.scope_type
-    WHERE NOT v_use_apikey
-      AND v_principal_type = public.rbac_principal_user()
+    WHERE v_principal_type = public.rbac_principal_user()
       AND gm.user_id = v_principal_id
-      AND role.name <> 'channel_preview'
       AND rb.scope_type IN (
         public.rbac_scope_org(),
         public.rbac_scope_app(),
@@ -1126,78 +1124,38 @@ BEGIN
       AND rb.org_id IS NOT NULL
       AND (rb.expires_at IS NULL OR rb.expires_at > pg_catalog.now())
   ),
-  combined_bindings AS (
-    SELECT role_id, scope_type, org_id, app_id, channel_id FROM direct_bindings
-    UNION
-    SELECT role_id, scope_type, org_id, app_id, channel_id FROM group_bindings
-  ),
-  role_closure AS (
-    SELECT
-      cb.role_id AS effective_role_id,
-      cb.scope_type,
-      cb.org_id,
-      cb.app_id,
-      cb.channel_id
-    FROM combined_bindings AS cb
-    UNION
-    SELECT
-      rh.child_role_id AS effective_role_id,
-      rc.scope_type,
-      rc.org_id,
-      rc.app_id,
-      rc.channel_id
-    FROM role_closure AS rc
-    INNER JOIN public.role_hierarchy AS rh
-      ON rh.parent_role_id = rc.effective_role_id
-    INNER JOIN public.roles AS child_role
-      ON child_role.id = rh.child_role_id
-      AND child_role.scope_type = rc.scope_type
-  ),
-  perm_scopes AS (
-    SELECT DISTINCT rc.scope_type, rc.org_id, rc.app_id, rc.channel_id
-    FROM role_closure AS rc
-    INNER JOIN public.role_permissions AS rp
-      ON rp.role_id = rc.effective_role_id
-    INNER JOIN public.permissions AS p
-      ON p.id = rp.permission_id
-    WHERE p.key = v_perm_key
-  ),
-  base_channels AS (
+  candidate_channels AS (
     SELECT c.id, c.owner_org, c.app_id
-    FROM perm_scopes AS ps
+    FROM all_bindings AS ab
     INNER JOIN public.channels AS c
-      ON c.owner_org = ps.org_id
-    WHERE ps.scope_type = public.rbac_scope_org()
+      ON c.owner_org = ab.org_id
+    WHERE ab.scope_type = public.rbac_scope_org()
 
     UNION
 
     SELECT c.id, c.owner_org, c.app_id
-    FROM perm_scopes AS ps
+    FROM all_bindings AS ab
     INNER JOIN public.apps AS a
-      ON a.id = ps.app_id
-      AND a.owner_org = ps.org_id
+      ON a.id = ab.app_id
+      AND a.owner_org = ab.org_id
     INNER JOIN public.channels AS c
       ON c.app_id = a.app_id
-      AND c.owner_org = ps.org_id
-    WHERE ps.scope_type = public.rbac_scope_app()
-      AND ps.app_id IS NOT NULL
+      AND c.owner_org = ab.org_id
+    WHERE ab.scope_type = public.rbac_scope_app()
+      AND ab.app_id IS NOT NULL
 
     UNION
 
     SELECT c.id, c.owner_org, c.app_id
-    FROM perm_scopes AS ps
+    FROM all_bindings AS ab
     INNER JOIN public.channels AS c
-      ON c.rbac_id = ps.channel_id
-      AND c.owner_org = ps.org_id
-    INNER JOIN public.apps AS a
-      ON a.id = ps.app_id
-      AND a.app_id = c.app_id
-      AND a.owner_org = c.owner_org
-    WHERE ps.scope_type = public.rbac_scope_channel()
-      AND ps.app_id IS NOT NULL
-      AND ps.channel_id IS NOT NULL
-  ),
-  override_allowed AS (
+      ON c.rbac_id = ab.channel_id
+      AND c.owner_org = ab.org_id
+    WHERE ab.scope_type = public.rbac_scope_channel()
+      AND ab.channel_id IS NOT NULL
+
+    UNION
+
     SELECT c.id, c.owner_org, c.app_id
     FROM public.channel_permission_overrides AS o
     INNER JOIN public.channels AS c
@@ -1206,56 +1164,21 @@ BEGIN
       AND o.principal_id = v_principal_id
       AND o.permission_key = v_perm_key
       AND o.is_allowed = true
-      AND public.rbac_principal_has_org_binding(v_principal_type, v_principal_id, c.owner_org)
-  ),
-  override_denied AS (
-    SELECT c.id
-    FROM public.channel_permission_overrides AS o
-    INNER JOIN public.channels AS c
-      ON c.id = o.channel_id
-    WHERE o.principal_type = v_principal_type
-      AND o.principal_id = v_principal_id
-      AND o.permission_key = v_perm_key
-      AND o.is_allowed = false
-      AND public.rbac_principal_has_org_binding(v_principal_type, v_principal_id, c.owner_org)
-  ),
-  candidate_channels AS (
-    SELECT id, owner_org, app_id FROM base_channels
-    UNION
-    SELECT id, owner_org, app_id FROM override_allowed
-  ),
-  effective_channels AS (
-    SELECT cc.id, cc.owner_org, cc.app_id
-    FROM candidate_channels AS cc
-    WHERE NOT EXISTS (
-      SELECT 1
-      FROM override_denied AS od
-      WHERE od.id = cc.id
-    )
-  ),
-  allowed_orgs AS (
-    SELECT orgs.id
-    FROM (SELECT DISTINCT ec.owner_org FROM effective_channels AS ec) AS co
-    INNER JOIN public.orgs AS orgs
-      ON orgs.id = co.owner_org
-    WHERE v_use_apikey
-      OR (
-        (orgs.enforcing_2fa IS NOT TRUE OR public.has_2fa_enabled(v_user_id))
-        AND public.user_meets_password_policy(v_user_id, orgs.id) IS DISTINCT FROM false
-      )
   )
   SELECT COALESCE(
-    pg_catalog.array_agg(DISTINCT (ec.id::text || '|' || ec.owner_org::text || '|' || ec.app_id::text)),
+    pg_catalog.array_agg(DISTINCT (cc.id::text || '|' || cc.owner_org::text || '|' || cc.app_id::text)),
     '{}'::text[]
   )
   INTO v_scopes
-  FROM effective_channels AS ec
-  INNER JOIN allowed_orgs AS ao
-    ON ao.id = ec.owner_org;
+  FROM candidate_channels AS cc
+  WHERE public.rbac_check_permission_request(v_perm_key, cc.owner_org, cc.app_id, cc.id);
 
   RETURN v_scopes;
 END;
 $$;
+
+COMMENT ON FUNCTION public.channel_forced_devices_manageable_scopes() IS
+  'Internal bounded candidate evaluator for channel_devices write RLS. Gathers candidate channels once per statement and validates each through canonical rbac_check_permission_request.';
 
 ALTER FUNCTION public.channel_forced_devices_manageable_scopes() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.channel_forced_devices_manageable_scopes() FROM PUBLIC;

@@ -167,4 +167,99 @@ describe('console catalog caching and caller isolation', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('partitions Cache API keys by CF_VERSION_METADATA.id when available', async () => {
+    const store = new Map<string, Response>()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => {
+          store.set(req.url, res.clone())
+        },
+      }),
+    })
+    const ctxV1 = {
+      get: () => undefined,
+      env: { CF_VERSION_METADATA: { id: 'deploy-v1' } },
+      req: { url: 'https://api.capgo.app/private/console/query', header: () => undefined },
+    } as unknown as Context
+    const ctxV2 = {
+      get: () => undefined,
+      env: { CF_VERSION_METADATA: { id: 'deploy-v2' } },
+      req: { url: 'https://api.capgo.app/private/console/query', header: () => undefined },
+    } as unknown as Context
+    try {
+      await runConsoleQuery(ctxV1, request, session)
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+      expect([...store.keys()][0]).toContain('deploy-v1')
+
+      clearConsoleQueryCatalogCache()
+      await runConsoleQuery(ctxV2, request, session)
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+      expect([...store.keys()].some(k => k.includes('deploy-v2'))).toBe(true)
+    }
+    finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('refreshes a stale cached catalog once on schema mismatch and enforces the refresh cooldown', async () => {
+    const store = new Map<string, Response>()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (req: Request) => store.get(req.url)?.clone(),
+        put: async (req: Request, res: Response) => {
+          store.set(req.url, res.clone())
+        },
+      }),
+    })
+    const ctx = {
+      get: () => undefined,
+      req: { url: 'https://api.capgo.app/private/console/query', header: () => undefined },
+    } as unknown as Context
+    const newColRequest: ConsoleQueryRequest = {
+      kind: 'table', name: 'orgs', args: [], operations: [{ method: 'select', args: ['id, added_col'] }],
+    }
+    const stillMissingRequest: ConsoleQueryRequest = {
+      kind: 'table', name: 'orgs', args: [], operations: [{ method: 'select', args: ['id, nonexistent_col'] }],
+    }
+    const nowSpy = vi.spyOn(Date, 'now')
+    try {
+      // Seed stale catalog missing added_col at t=1000.
+      nowSpy.mockReturnValue(1000)
+      mocks.catalog.mockResolvedValueOnce({
+        rows: [{ columns: [{ table_name: 'orgs', column_name: 'id', udt: 'uuid' }], foreign_keys: [], functions: [] }],
+      })
+      await runConsoleQuery(ctx, request, session)
+      expect(mocks.catalog).toHaveBeenCalledOnce()
+
+      // After cooldown (t=15000), a new column refreshes catalog once and updates Cache API.
+      nowSpy.mockReturnValue(15_000)
+      mocks.catalog.mockResolvedValueOnce({
+        rows: [{
+          columns: [
+            { table_name: 'orgs', column_name: 'id', udt: 'uuid' },
+            { table_name: 'orgs', column_name: 'added_col', udt: 'text' },
+          ],
+          foreign_keys: [],
+          functions: [],
+        }],
+      })
+      const refreshed = await runConsoleQuery(ctx, newColRequest, session)
+      expect(refreshed.error).toBeNull()
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+      const [key] = [...store.keys()]
+      expect(await store.get(key)?.text()).toContain('added_col')
+
+      // Within the 10s cooldown (t=16000), genuinely missing columns do not re-query pg_catalog.
+      nowSpy.mockReturnValue(16_000)
+      const missing = await runConsoleQuery(ctx, stillMissingRequest, session)
+      expect(missing.error?.code).toBe('42703')
+      expect(mocks.catalog).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      nowSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
 })

@@ -74,6 +74,13 @@ describe('manifest rows cache isolation', () => {
       CF_CACHE_PURGE_TOKEN: 'test-token',
     })
     expect(warm.status).toBe(200)
+    expect(await warm.json()).toEqual([
+      {
+        file_name: 'index.html',
+        file_hash: 'aaa',
+        s3_path: 'orgs/org/apps/com.example.app/delta/index.html',
+      },
+    ])
     expect(mocks.query).toHaveBeenCalledOnce()
   })
 })

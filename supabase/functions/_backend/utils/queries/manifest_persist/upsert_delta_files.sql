@@ -155,7 +155,7 @@ sessions_inserted AS (
       AND ds.session = sn.path_session
   )
   ORDER BY sn.app_id, sn.path_session
-  ON CONFLICT (app_id, session) DO NOTHING
+  ON CONFLICT (app_id, session) DO UPDATE SET session = EXCLUDED.session
   RETURNING id, app_id, session
 ),
 sessions_all AS (
@@ -198,5 +198,6 @@ LEFT JOIN (
   ORDER BY app_id, session, id
 ) AS sa
   ON sa.app_id = p.app_id AND sa.session = p.path_session
+ORDER BY p.entry_key, p.file_size DESC
 ON CONFLICT (entry_key) DO UPDATE SET file_size = EXCLUDED.file_size
 WHERE df.file_size = 0 AND EXCLUDED.file_size > 0
