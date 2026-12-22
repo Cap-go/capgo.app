@@ -136,6 +136,9 @@ BEGIN
   INSERT INTO public.apikeys (user_id, key, name, rbac_id, expires_at)
   VALUES (v_user, gen_random_uuid()::text, 'org create expiry fixture', v_rbac_id, v_expires);
 
+  INSERT INTO public.orgs (id, name, management_email, created_by)
+  VALUES (v_org_id, 'expiry fixture org', 'test@capgo.app', v_user);
+
   SELECT id INTO v_role_id
   FROM public.roles
   WHERE name = public.rbac_role_org_super_admin()
