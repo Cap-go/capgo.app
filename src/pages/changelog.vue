@@ -85,6 +85,7 @@ const loading = ref(false)
 const loadFailed = ref(false)
 const plugins = ref<ChangelogPlugin[]>([])
 const pluginsLoading = ref(false)
+const needsCatalog = computed(() => product.value === 'plugin' && !pluginRepo.value && !plugins.value.length)
 const pluginSearch = ref('')
 
 function setQuery(patch: Record<string, string | null>) {
@@ -139,20 +140,26 @@ watch([product, pluginRepo], load, { immediate: true })
 
 // Plugins tab without a repo (first visit, or back from another tab): load the catalog once,
 // then open the most recently released plugin so the tab is never empty.
-watch([product, pluginRepo], async ([value]) => {
-  if (value !== 'plugin')
+async function loadPlugins() {
+  if (product.value !== 'plugin' || pluginsLoading.value)
     return
-  if (!plugins.value.length && !pluginsLoading.value) {
+  if (!plugins.value.length) {
     pluginsLoading.value = true
-    plugins.value = await fetchPlugins()
-    pluginsLoading.value = false
+    try {
+      plugins.value = await fetchPlugins()
+    }
+    finally {
+      pluginsLoading.value = false
+    }
   }
   if (product.value !== 'plugin' || pluginRepo.value)
     return
   const newest = plugins.value.filter(p => p.name !== UPDATER_PACKAGE).toSorted((a, b) => b.date.localeCompare(a.date))[0]
   if (newest)
     setQuery({ repo: newest.repo })
-}, { immediate: true })
+}
+
+watch([product, pluginRepo], loadPlugins, { immediate: true })
 
 watch(since, (value) => {
   sinceInput.value = value ?? ''
@@ -263,7 +270,7 @@ function clearFilters() {
         >
           <!-- Plugins: searchable catalog on the left, the picked plugin's notes on the right. -->
           <aside
-            v-if="product === 'plugin'"
+            v-if="product === 'plugin' && !needsCatalog"
             class="flex w-full shrink-0 flex-col gap-2 lg:sticky lg:top-0 lg:max-h-[calc(100vh-10rem)] lg:w-72"
             data-test="changelog-plugin-picker"
           >
@@ -350,7 +357,7 @@ function clearFilters() {
             </div>
 
             <!-- Toolbar: one search box for every release, type chips, and the "since my version" scope. -->
-            <div class="sticky top-0 z-10 -mx-1 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur dark:border-white/10 dark:bg-slate-800/95">
+            <div v-if="!needsCatalog" class="sticky top-0 z-10 -mx-1 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur dark:border-white/10 dark:bg-slate-800/95">
               <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <label class="relative block flex-1">
                   <span class="sr-only">{{ t('changelog-search') }}</span>
@@ -418,8 +425,16 @@ function clearFilters() {
               {{ t('changelog-history-truncated') }}
               <a v-if="data.repo" :href="`${githubRepoUrl(data.repo)}/releases`" target="_blank" rel="noopener noreferrer" class="font-medium text-azure-600 hover:underline dark:text-azure-300">GitHub</a>
             </p>
-            <div v-if="loading" class="flex justify-center py-16">
+            <div v-if="loading || (needsCatalog && pluginsLoading)" class="flex justify-center py-16">
               <Spinner size="w-10 h-10" />
+            </div>
+            <div v-else-if="needsCatalog" class="flex flex-col items-center gap-3 py-12 text-center text-sm text-slate-500 dark:text-slate-400" data-test="changelog-catalog-error">
+              <p role="alert">
+                {{ t('changelog-load-failed') }}
+              </p>
+              <button type="button" class="d-btn d-btn-sm d-btn-primary" @click="loadPlugins">
+                {{ t('retry') }}
+              </button>
             </div>
             <div v-else-if="loadFailed" class="flex flex-col items-center gap-2 py-12 text-center text-sm text-slate-500">
               <p>{{ t('changelog-load-failed') }}</p>
