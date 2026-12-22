@@ -44,10 +44,48 @@ export async function appendToSafeFile(filePath: string, content: string, mode: 
   await appendFile(filePath, content, { mode })
 }
 
+type KeyedQueue = <T>(key: string, operation: () => Promise<T>) => Promise<T>
+
+/** Runs operations that share a key one at a time, in call order. */
+function createKeyedQueue(): KeyedQueue {
+  const tails = new Map<string, Promise<unknown>>()
+  return (key, operation) => {
+    const previous = tails.get(key) ?? Promise.resolve()
+    const current = previous.catch(() => {}).then(operation)
+    tails.set(key, current)
+    const release = () => {
+      if (tails.get(key) === current)
+        tails.delete(key)
+    }
+    current.then(release, release)
+    return current
+  }
+}
+
+const atomicWriteQueue = createKeyedQueue()
+
+/**
+ * Run `operation` after every earlier operation queued here for `filePath` in
+ * this process has settled. Use it to keep reads, saves and wipes of one file
+ * from overlapping: Windows refuses to replace a file that another handle has
+ * open, so an overlapping read or write makes the rename fail with EPERM. The
+ * queue is separate from the one inside `writeFileAtomic`, so `operation` may
+ * call `writeFileAtomic` on the same path. Do not call `runInPathOrder` for the
+ * same path from inside `operation`.
+ */
+export const runInPathOrder: KeyedQueue = createKeyedQueue()
+
 /**
  * Write content atomically by writing a temp file and renaming.
+ *
+ * Writes to the same path are serialized in call order, so two of them never
+ * rename onto the target at the same time.
  */
-export async function writeFileAtomic(filePath: string, content: string, options: WriteOptions = {}): Promise<void> {
+export function writeFileAtomic(filePath: string, content: string, options: WriteOptions = {}): Promise<void> {
+  return atomicWriteQueue(filePath, () => writeFileAtomicNow(filePath, content, options))
+}
+
+async function writeFileAtomicNow(filePath: string, content: string, options: WriteOptions): Promise<void> {
   const mode = options.mode ?? 0o600
   await ensureNotSymlink(filePath)
 

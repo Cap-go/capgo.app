@@ -21,6 +21,15 @@ const summary = {
 }
 
 describe('client changelog caching', () => {
+  it('avoids replaying plugin catalog loads and retains normal retries for other products', async () => {
+    mocks.invoke.mockResolvedValue({ data: null, error: new Error('unavailable') })
+    await changelog.fetchPlugins()
+    await changelog.fetchReleases('plugin', 'capacitor-example')
+    await changelog.fetchReleases('capacitor')
+    expect(mocks.invoke.mock.calls.map(([, options]) => options.skipRetryOnError)).toEqual(['changelog_plugins_failed', 'changelog_plugins_failed', undefined])
+    expect(mocks.invoke.mock.calls.every(([, options]) => options.retries === undefined)).toBe(true)
+  })
+
   it('limits checks for a large dependency list to four requests and deduplicates identical packages', async () => {
     let active = 0
     let maximum = 0

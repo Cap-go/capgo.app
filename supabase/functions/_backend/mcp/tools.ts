@@ -1295,7 +1295,7 @@ const simulatorTools: McpTool[] = [
         name: z.string().min(1).max(255).optional().describe('Label the session so people can distinguish it from other cloud devices.'),
         build_job_id: z.string().min(1).optional().describe('job_id returned by capgo_request_build or CI for a successful build of this app with an unexpired saved iOS IPA. Requests installation at startup on iOS; ignored on Android. Omit to start without installing a saved build. Check install_error in the result.'),
       },
-      annotations: WRITE,
+      annotations: { ...WRITE, destructiveHint: true },
       request: input => ({ method: 'POST', path: '/build/simulator', body: compact({ app_id: input.appId, platform: input.platform, name: input.name, build_job_id: input.build_job_id }) }),
     }),
     run: async (input, ctx) => simulatorSessionResult(await ctx.call({
@@ -1349,7 +1349,7 @@ const simulatorTools: McpTool[] = [
       y: z.number().min(0).max(2000).optional().describe('Tap y. 0 to 1 is a fraction of the screen. A number above 1 is a point.'),
       bundle_id: z.string().min(1).max(200).optional().describe('Native identifier of the app already installed on this simulator, used by open. Use its iOS bundle identifier or Android applicationId, such as com.example.app; this is not a Capgo bundle version id.'),
     }),
-    annotations: { title: 'Control simulator', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    annotations: { title: 'Control simulator', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     run: async (input, ctx) => {
       const { appId: id, session_id, command, x, y, bundle_id } = input as { appId: string, session_id: string, command: string, x?: number, y?: number, bundle_id?: string }
       const response = await ctx.call({
@@ -1468,7 +1468,7 @@ const phoneInstallTools: McpTool[] = [
       + 'Requires app admin rights (app.update_settings). The link works for 7 days and for several iPhones (at most 100 per app); share it only with people who should install the app. '
       + 'Returns url, expires_at, apple_key_saved and steps. After iPhones register, run capgo_setup_ios_signing (ad_hoc), check failed_devices (resolve any failures for the intended iPhones and rerun setup), then build again and give the install link from capgo_get_build_install_link.',
     input: { appId },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/build/ios/devices/link', body: { app_id: input.appId } }),
   }),
   apiTool({
@@ -1497,7 +1497,7 @@ const phoneInstallTools: McpTool[] = [
       + 'The build needs a saved app: build_options {"outputUploadEnabled":true} (plus optional outputRetentionSeconds up to 604800 for 7 days; default 3600s = 1h), plus {"iosDistribution":"ad_hoc"} on iOS (signing: capgo_setup_ios_signing; Android keystore: capgo_setup_android_signing). '
       + 'Returns url, platform, expires_at (the build\'s output retention) and instructions to relay to the user. Errors no_saved_app and not_installable explain how to build again.',
     input: { appId, job_id: jobId },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     request: input => ({ method: 'POST', path: '/build/install/link', body: { app_id: input.appId, job_id: input.job_id } }),
   }),
 ]
@@ -1508,7 +1508,7 @@ const terminalTools: McpTool[] = [
     title: 'Start cloud terminal',
     description: `Start a cloud terminal: a sandboxed Linux development workspace (Node 24, npm and git) for an app, so you can create, install, edit and build a web or Capacitor project without the user's computer. Requires app.build_native on the app and an organization with a plan, a running trial or usage credits. Each plan includes terminal minutes; later minutes are paid from usage credits. ${TERMINAL_LIMITS} Returns data.session_id; pass it to capgo_terminal_run_command, capgo_terminal_read_file and capgo_terminal_write_file, and stop the session with capgo_stop_terminal when done. Restrict the workspace to the user's authorized development and packaging task: use dedicated Capgo MCP tools for account, app, bundle, channel, rollout, build, webhook and notification actions instead of running Capgo CLI mutations in the shell. Only calls made with the API key that started the session can use it.`,
     input: { appId },
-    annotations: WRITE,
+    annotations: { ...WRITE, destructiveHint: true },
     path: () => '/build/terminal',
     body: input => ({ app_id: input.appId }),
   }),
@@ -1605,7 +1605,7 @@ const buildTools: McpTool[] = [
       description: 'Step 3 of 3: start a requested build after its archive was uploaded. Then follow it with capgo_get_build_status and capgo_get_build_logs.'
         + ' Starts build execution and consumes build minutes; the project archive must already be uploaded. Returns data.job_id and data.status; direct log stream tokens are withheld from MCP results (use capgo_get_build_logs instead).',
       input: { appId, job_id: z.string().min(1).describe('job_id returned by capgo_request_build for this app.') },
-      annotations: WRITE,
+      annotations: { ...WRITE, destructiveHint: true },
       request: input => ({ method: 'POST', path: `/build/start/${enc(input.job_id)}`, body: { app_id: input.appId } }),
     }),
     run: async (input, ctx) => {
@@ -1790,7 +1790,7 @@ const webhookTools: McpTool[] = [
           message: 'Set confirm_no_signing_secret=true only after confirming the user does not need the one-time signing secret. Capgo returns a webhook signing secret only once at creation (later reads exclude it and updates cannot rotate it); if the receiver verifies signatures, create the webhook in the Capgo console at https://console.capgo.app/settings/organization/webhooks or via POST /webhooks directly.',
         }).describe('Must be true to confirm the user does not need the one-time signing secret. If signature verification is required, do not call this tool; direct the user to https://console.capgo.app/settings/organization/webhooks or POST /webhooks directly.'),
       },
-      annotations: EXTERNAL,
+      annotations: EXTERNAL_DESTRUCTIVE,
       request: ({ confirm_no_signing_secret: _confirmed, ...rest }) => ({ method: 'POST', path: '/webhooks', body: compact(rest) }),
     }),
     run: async (input, ctx) => {
@@ -1887,7 +1887,7 @@ const mcpEventTools: McpTool[] = [
       channel: z.string().min(1).optional().describe('Optional channel filter matching the existing subscription, from capgo_list_channels.'),
       ttlMs: z.number().int().min(60_000).max(24 * 60 * 60 * 1000).optional().describe('How long the renewed subscription remains active, in milliseconds. Omit for 24 hours. Renew before the returned refreshBefore time to avoid a delivery gap.'),
     }) as unknown as z.ZodObject<z.ZodRawShape>,
-    annotations: { title: 'Renew MCP event subscription', ...EXTERNAL },
+    annotations: { title: 'Renew MCP event subscription', ...EXTERNAL, destructiveHint: true },
     run: async (input, ctx) => {
       if (!ctx.hono)
         return textResult({ error: 'missing_context', message: 'Server context unavailable' }, true)

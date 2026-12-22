@@ -220,15 +220,6 @@ export function hasChunkReloadToastPending(): boolean {
   }
 }
 
-export function setChunkReloadToastPending(): void {
-  try {
-    sessionStorage.setItem(CHUNK_RELOAD_TOAST_KEY, 'true')
-  }
-  catch {
-    // Ignore storage access failures and still let the reload happen.
-  }
-}
-
 export function consumeChunkReloadToastPending(): boolean {
   try {
     if (sessionStorage.getItem(CHUNK_RELOAD_TOAST_KEY) !== 'true')

@@ -7,14 +7,16 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { routes } from 'vue-router/auto-routes'
 import { isGuestRoutePath } from '~/constants/guestRoutes'
 import selectChevron from '~/icons/chevron-down.svg?raw'
+import { i18n } from '~/modules/i18n'
 import { prefetchSsoEnforcement } from '~/modules/sso-enforcement'
+import { createChunkErrorRecovery, createToasterMountWaiter, isToasterMountedInDocument } from '~/services/chunkErrorRecovery'
 import { getLocalConfig } from '~/services/console'
 import { installDeepLinkHandler } from '~/services/deepLinks'
 import { isDocumentNavigationPending, replaceDocument } from '~/services/documentNavigation'
 import { getNativeExternalPurchaseRedirect, isNativeAppStoreContext, isNativeExternalPurchaseRestrictedPath } from '~/services/nativeCompliance'
 import { posthogLoader } from '~/services/posthog'
 import { captureConsoleAttributionFromLocation } from '~/services/signupAttribution'
-import { consumeChunkReloadToastPending, getErrorMessage, hasChunkReloadToastPending, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage, setChunkReloadToastPending } from '~/services/staleAssetErrors'
+import { consumeChunkReloadToastPending, getErrorMessage, hasChunkReloadToastPending, isComponentResolutionErrorMessage, isKnownCrawlerNoiseErrorMessage, isStaleAssetErrorMessage } from '~/services/staleAssetErrors'
 import { installConsoleImageFallback } from '~/services/storage'
 import { getAllowedConfirmationHosts, resolveConfirmationUrl } from '~/utils/safeRedirect'
 import App from './App.vue'
@@ -26,54 +28,59 @@ import './styles/style.css'
 
 // Handle chunk load errors (stale chunks after deployment)
 // When a new version is deployed, old chunk URLs return 404/HTML instead of JS
-const CHUNK_RELOAD_TIMESTAMP_KEY = 'capgo_chunk_reload_timestamp'
-const CHUNK_RELOAD_COOLDOWN_MS = 30_000
+let appMounted = false
 
-function getChunkReloadTimestamp(): number | null {
-  try {
-    const storedValue = sessionStorage.getItem(CHUNK_RELOAD_TIMESTAMP_KEY)
-    if (!storedValue)
-      return null
+const toasterMountWaiter = createToasterMountWaiter({
+  isToasterMounted: isToasterMountedInDocument,
+  isDocumentNavigationPending,
+})
 
-    const timestamp = Number.parseInt(storedValue, 10)
-    return Number.isFinite(timestamp) ? timestamp : null
-  }
-  catch {
-    return null
-  }
+const chunkErrorRecovery = createChunkErrorRecovery({
+  storage: () => sessionStorage,
+  now: () => Date.now(),
+  locationHref: () => window.location.href,
+  assign: path => window.location.assign(path),
+  reload: () => window.location.reload(),
+  isDocumentNavigationPending,
+  isAppMounted: () => appMounted,
+  notifyRepeatedFailure: () => {
+    // Toast.vue is async: appMounted can be true before Toaster subscribes, and
+    // vue-sonner does not replay earlier toasts, so wait for it first.
+    toasterMountWaiter.queueUntilToasterReady('chunk-load-failed', () => showChunkLoadFailedToast())
+  },
+  leaveBrokenPage: () => {
+    // Back to the console page the user came from when there is one, otherwise the dashboard.
+    const cameFromConsole = !!document.referrer && new URL(document.referrer, window.location.href).origin === window.location.origin
+    if (cameFromConsole && window.history.length > 1)
+      window.history.back()
+    else
+      window.location.replace('/dashboard')
+  },
+})
+
+// The automatic reload already ran and the chunk still fails, so the browser
+// most likely holds a broken cached copy. Tell the user how to get out.
+function showChunkLoadFailedToast() {
+  return chunkErrorRecovery.showToastSafely(async () => {
+    const { toast } = await import('vue-sonner')
+    toast.error(i18n.global.t('chunk-load-failed-clear-cache'), { id: 'chunk-load-failed', duration: 15_000 })
+  })
 }
 
-function setChunkReloadTimestamp(): void {
-  try {
-    sessionStorage.setItem(CHUNK_RELOAD_TIMESTAMP_KEY, String(Date.now()))
-  }
-  catch {
-    // Ignore storage access failures and still let the reload happen.
-  }
-}
+const { handleChunkError } = chunkErrorRecovery
 
-// `targetPath` is the route the user was navigating to when the chunk failed.
-// A bare reload restores the URL the browser is still on (the page the user is
-// leaving), so it silently throws the navigation away. When we know the target
-// we navigate there instead, so the user lands where they asked to go.
-function handleChunkError(message: string, targetPath?: string) {
-  if (isDocumentNavigationPending())
+// history.back() from a broken page can restore the previous page from the
+// back/forward cache: no new mount, and the heap still holds the latch set when
+// that page started its own recovery navigation.
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted)
     return
-
-  const previousReload = getChunkReloadTimestamp()
-  if (previousReload && Date.now() - previousReload < CHUNK_RELOAD_COOLDOWN_MS) {
-    console.warn('Chunk load error detected again after a recent reload, skipping automatic reload.', message)
-    return
+  chunkErrorRecovery.resetAfterPageRestore()
+  if (appMounted && chunkErrorRecovery.consumeFailedToastPending()) {
+    chunkErrorRecovery.clearReloadToastPending()
+    toasterMountWaiter.queueUntilToasterReady('chunk-load-failed', () => showChunkLoadFailedToast())
   }
-
-  console.warn('Chunk load error detected, reloading page...', message)
-  setChunkReloadTimestamp()
-  setChunkReloadToastPending()
-  if (targetPath)
-    window.location.assign(targetPath)
-  else
-    window.location.reload()
-}
+})
 
 window.addEventListener('error', (event) => {
   if (isStaleAssetErrorMessage(event.message)) {
@@ -266,15 +273,33 @@ const router = createRouter({
 // them as chunk errors and trigger the same reload instead of leaving the user
 // on a dead route.
 router.onError((error, to) => {
-  const message = getErrorMessage(error) ?? String(error)
-  if (isStaleAssetErrorMessage(message) || isComponentResolutionErrorMessage(message))
-    handleChunkError(message, to?.fullPath)
+  try {
+    const message = getErrorMessage(error) ?? String(error)
+    if (isStaleAssetErrorMessage(message) || isComponentResolutionErrorMessage(message))
+      handleChunkError(message, to?.fullPath)
+  }
+  finally {
+    // afterEach does not run when the navigation fails (e.g. its lazy route
+    // chunk cannot load), so forget its target here. Owner check keeps a newer
+    // navigation's target.
+    if (to)
+      chunkErrorRecovery.clearPendingNavigationTarget(to)
+  }
+})
+
+// A cancelled navigation can settle after a newer one recorded its target, even
+// one to the same path; only clear the target this navigation (same `to`) set.
+router.afterEach((to) => {
+  chunkErrorRecovery.clearPendingNavigationTarget(to)
 })
 
 // vue-router only fetches lazy route chunks after every beforeEach guard resolved, and the auth
 // guard waits on the API. Start the chunk downloads and the SSO enforcement request now so they
 // run in parallel with it; the router's own import() later reuses the same module request.
 router.beforeEach((to) => {
+  // A chunk error raised while this navigation loads its route reloads into it,
+  // not back into the page the user is leaving.
+  chunkErrorRecovery.setPendingNavigationTarget(to.fullPath, to)
   prefetchSsoEnforcement(to.path)
   for (const record of to.matched) {
     for (const component of Object.values(record.components ?? {})) {
@@ -339,32 +364,30 @@ void Promise.all([router.isReady(), moduleSetup]).then(() => {
   const chevron = selectChevron.replaceAll('currentColor', '#78889f')
   document.documentElement.style.setProperty('--select-chevron', `url("data:image/svg+xml,${encodeURIComponent(chevron)}")`)
   app.mount('#app')
+  appMounted = true
 
-  if (!hasChunkReloadToastPending())
+  // A page left because its own chunk kept failing shows the clear cache toast
+  // instead of the "App updated!" one.
+  const failedToastPending = chunkErrorRecovery.consumeFailedToastPending()
+  if (failedToastPending)
+    chunkErrorRecovery.clearReloadToastPending()
+  else if (!hasChunkReloadToastPending())
     return
 
   // Toast.vue is loaded via defineAsyncComponent; wait until vue-sonner's
-  // Toaster element is in the DOM instead of using a fixed 500ms timeout
-  // that can fire before Toaster subscribes under slow CPU/network load.
-  const deadline = Date.now() + 10_000
-  const flushChunkReloadToast = async () => {
+  // Toaster element is in the DOM instead of emitting before it subscribes.
+  toasterMountWaiter.queueUntilToasterReady('post-mount-chunk-toast', async () => {
     if (isDocumentNavigationPending())
       return
-    const toasterMounted = Boolean(
-      document.querySelector('[data-test="toast"], section[aria-label^="Notifications"]'),
-    )
-    if (!toasterMounted && Date.now() < deadline) {
-      setTimeout(() => {
-        void flushChunkReloadToast()
-      }, 100)
+    if (failedToastPending) {
+      await showChunkLoadFailedToast()
       return
     }
     if (!consumeChunkReloadToastPending())
       return
-    const { toast } = await import('vue-sonner')
-    toast.info('App updated! Page was refreshed to load the latest version.')
-  }
-  setTimeout(() => {
-    void flushChunkReloadToast()
-  }, 50)
+    await chunkErrorRecovery.showToastSafely(async () => {
+      const { toast } = await import('vue-sonner')
+      toast.info('App updated! Page was refreshed to load the latest version.')
+    })
+  })
 })
