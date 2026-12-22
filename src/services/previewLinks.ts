@@ -164,7 +164,7 @@ export function previewRawPathHasSensitiveEncoding(rawPath: string) {
   if (/\\/.test(rawPath))
     return true
 
-  if (/%2f/i.test(rawPath) || /%2e/i.test(rawPath))
+  if (/%2f/i.test(rawPath) || /%2e/i.test(rawPath) || /%5c/i.test(rawPath))
     return true
 
   if (/(?:^|\/)\.(?:\/|$)/.test(rawPath))
@@ -226,7 +226,8 @@ export function previewLinkRawPathHasSensitiveEncoding(rawValue: string) {
     return rawPath ? previewRawPathHasSensitiveEncoding(rawPath) : false
   }
 
-  return previewRawPathHasSensitiveEncoding(url.pathname)
+  const rawPath = rawValue.trim().replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i, '').split(/[#?]/, 1)[0]
+  return previewRawPathHasSensitiveEncoding(rawPath || url.pathname)
 }
 
 function getPreviewPath(url: URL, rawValue?: string) {

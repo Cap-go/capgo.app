@@ -28,9 +28,11 @@ describe('preview confirmation gate', () => {
   })
 
   it('does not treat a forged flag on a traversal-shaped preview link as confirmed', () => {
+    markNativePreviewConfirmed('capgo://preview/bundle?appId=com.example.app&versionId=3')
     const traversalLink = 'capgo://preview/x/../bundle?appId=com.example.app&versionId=3&nativeConfirmedPreview=1'
     expect(peekNativePreviewConfirmed(traversalLink)).toBe(false)
     expect(takeNativePreviewConfirmed('capgo://preview/x/../bundle?appId=com.example.app&versionId=3')).toBe(false)
+    expect(peekNativePreviewConfirmed('capgo://preview/bundle?appId=com.example.app&versionId=3')).toBe(true)
   })
 
   it('expires native confirmation grants after the ttl', () => {
