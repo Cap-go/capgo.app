@@ -279,6 +279,22 @@ describe('requireOrgBillingActive', () => {
     await expect(gate.requireOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBeUndefined()
     await expect(gate.requireOrgBillingActive(context(), { orgId: 'not-a-uuid' })).resolves.toBeUndefined()
   })
+
+  it('reports explicit checkOrgBillingActive outcomes', async () => {
+    state.stripe = false
+    await expect(gate.checkOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBe('active')
+
+    state.stripe = true
+    await expect(gate.checkOrgBillingActive(context(), { orgId: 'not-a-uuid' })).resolves.toBe('not_found')
+    await expect(gate.checkOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBe('not_found')
+
+    state.rows.set(`org:${ORG_ID}`, billingRow())
+    await expect(gate.checkOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBe('active')
+
+    state.rows.set(`org:${ORG_ID}`, canceledRow)
+    state.canRead = false
+    await expect(gate.checkOrgBillingActive(context(), { orgId: ORG_ID })).resolves.toBe('skipped_unauthorized')
+  })
 })
 
 describe('requireUserHasActiveBillingOrg', () => {

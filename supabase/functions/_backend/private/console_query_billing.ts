@@ -5,11 +5,11 @@ import type { ConsoleQueryRequest, ConsoleQueryResult } from './console_query_sq
 import { parseFilterValue, splitTop } from './console_query_sql.ts'
 import {
   billingTargetFromVersionId,
+  checkOrgBillingActive,
   evaluateOrgBillingAccess,
   isOrgBillingRequiredError,
   listUserOrgBillingRows,
   orgBillingErrorDetails,
-  requireOrgBillingActive,
   requireUserHasActiveBillingOrg,
   throwOrgBillingRequired,
   withServicePg,
@@ -46,7 +46,7 @@ const OPEN_EMBED_RELATIONS = new Set([
 /** Tables whose every operation needs an org in good standing, with the columns naming the scope. */
 const GATED_TABLES: Record<string, { app?: string, org?: string, versionId?: string, idColumns?: string[] }> = {
   app_versions: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
-  app_versions_meta: { app: 'app_id', org: 'owner_org' },
+  app_versions_meta: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
   audit_logs: { org: 'org_id' },
   build_logs: { app: 'app_id', org: 'org_id' },
   build_requests: { app: 'app_id', org: 'owner_org', idColumns: ['id'] },
@@ -213,7 +213,6 @@ const SAME_TENANT_EMBED_TARGETS: Record<string, Record<string, string>> = {
     '!owner_org_id_fkey': 'orgs',
     'app_versions_meta': 'app_versions_meta',
     '!app_versions_meta_id_fkey': 'app_versions_meta',
-    'channels': 'channels',
     '!channels_version_fkey': 'channels',
     '!channels_rollout_version_fkey': 'channels',
     'deploy_history': 'deploy_history',
@@ -628,15 +627,18 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
   const versionIds = uniqueVersionIds.slice(0, MAX_TARGETS)
   let targetsOverflow = deduped.overflow || uniqueVersionIds.length > MAX_TARGETS
 
+  const hasInsertOrUpsert = request.operations.some(operation => operation.method === 'insert' || operation.method === 'upsert')
   const idFilters: RecordIdFilter[] = []
   const writeIdFilters: RecordIdFilter[] = []
   for (const column of scope.idColumns ?? []) {
-    const uniqueWhereValues = [...new Set(whereColumnValues(request, column))]
-    if (uniqueWhereValues.length > MAX_TARGETS)
-      targetsOverflow = true
-    const whereValues = uniqueWhereValues.slice(0, MAX_TARGETS)
-    if (whereValues.length > 0)
-      idFilters.push({ column, values: whereValues })
+    if (!hasInsertOrUpsert) {
+      const uniqueWhereValues = [...new Set(whereColumnValues(request, column))]
+      if (uniqueWhereValues.length > MAX_TARGETS)
+        targetsOverflow = true
+      const whereValues = uniqueWhereValues.slice(0, MAX_TARGETS)
+      if (whereValues.length > 0)
+        idFilters.push({ column, values: whereValues })
+    }
 
     const uniqueWriteValues = [...new Set(writeColumnValues(request, column))]
     if (uniqueWriteValues.length > MAX_TARGETS)
@@ -645,17 +647,27 @@ export function classifyConsoleQueryBilling(request: ConsoleQueryRequest): Conso
     if (writeValues.length > 0)
       writeIdFilters.push({ column, values: writeValues })
   }
+  if (request.name === 'audit_logs' && !hasMutation) {
+    const tableNames = whereColumnValues(request, 'table_name')
+    if (tableNames.length > 0 && tableNames.every(v => v === 'channels')) {
+      const uniqueRecordIds = [...new Set(whereColumnValues(request, 'record_id'))]
+      if (uniqueRecordIds.length > MAX_TARGETS)
+        targetsOverflow = true
+      const recordIds = uniqueRecordIds.slice(0, MAX_TARGETS)
+      if (recordIds.length > 0)
+        idFilters.push({ column: 'record_id', values: recordIds })
+    }
+  }
   const readOnlyGlobalCatalog = request.name === 'roles' && !hasMutation && !embedsGatedRelation
   const allWhereOrgTargetsValid = whereOrgValues.every(v => UUID_RE.test(v))
   const allWhereVersionIdsValid = whereVersionIds.every(isValidVersionIdValue)
-  const hasPositiveScopeConstraint = (whereTargets.length > 0 || whereVersionIds.length > 0 || isFullyScopedInsertOrUpsert(request, scope))
-    && allWhereOrgTargetsValid
-    && allWhereVersionIdsValid
+  const hasPositiveScopeConstraint = (hasInsertOrUpsert
+    ? isFullyScopedInsertOrUpsert(request, scope)
+    : (whereTargets.length > 0 || whereVersionIds.length > 0) && allWhereOrgTargetsValid && allWhereVersionIdsValid)
     && !hasCrossTenantNestedEmbed
-  const insertParentIdScoped = !hasPositiveScopeConstraint
+  const insertParentIdScoped = hasInsertOrUpsert
+    && !hasPositiveScopeConstraint
     && !hasCrossTenantNestedEmbed
-    && allWhereOrgTargetsValid
-    && allWhereVersionIdsValid
     && isFullyScopedInsertOrUpsertByParentId(request, scope)
 
   const plan: ConsoleQueryBillingPlan = { gated: true, targets: deduped.targets, versionIds }
@@ -684,7 +696,7 @@ async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: 
       const bigints = values.filter(v => BIGINT_RE.test(v)).map(v => BigInt(v))
       const uuids = values.filter(v => UUID_RE.test(v))
 
-      if (tableName === 'channels' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
+      if (((tableName === 'channels' && column === 'id') || (tableName === 'audit_logs' && column === 'record_id')) && bigints.length === values.length && bigints.length > 0) {
         const rows = await channelsRef.extend(where`${channelsRef.$id} = ANY(${bigints})`).run(pg)
         const matched = new Set(rows.map(row => String(row.id)))
         if (bigints.some(id => !matched.has(id.toString())))
@@ -692,7 +704,7 @@ async function resolveRecordIdTargets(c: Context, tableName: string, idFilters: 
         for (const row of rows)
           resolved.push({ appId: row.app_id })
       }
-      else if (tableName === 'app_versions' && column === 'id' && bigints.length === values.length && bigints.length > 0) {
+      else if ((tableName === 'app_versions' || tableName === 'app_versions_meta') && column === 'id' && bigints.length === values.length && bigints.length > 0) {
         const rows = await appVersionsRef.extend(where`${appVersionsRef.$id} = ANY(${bigints})`).run(pg)
         const matched = new Set(rows.map(row => String(row.id)))
         if (bigints.some(id => !matched.has(id.toString())))
@@ -821,10 +833,17 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     }
     const merged = dedupeTargetsWithOverflow(targets)
     const overflow = Boolean(plan.targetsOverflow) || writeOverflow || merged.overflow
-    for (const target of merged.targets)
-      await requireOrgBillingActive(c, target)
+    let verifiedActiveCount = 0
+    let hasSkippedUnauthorized = false
+    for (const target of merged.targets) {
+      const outcome = await checkOrgBillingActive(c, target)
+      if (outcome === 'active')
+        verifiedActiveCount++
+      else if (outcome === 'skipped_unauthorized')
+        hasSkippedUnauthorized = true
+    }
 
-    if (!overflow && !plan.hasCrossTenantNestedEmbed && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeTargetCount > 0)))
+    if (!overflow && !plan.hasCrossTenantNestedEmbed && !hasSkippedUnauthorized && verifiedActiveCount > 0 && (plan.hasPositiveScopeConstraint || (plan.insertParentIdScoped && writeAllMatched && writeTargetCount > 0)))
       return null
 
     if (plan.readOnlyGlobalCatalog && !plan.hasCrossTenantNestedEmbed) {
@@ -847,12 +866,20 @@ export async function consoleQueryBillingDenial(c: Context, request: ConsoleQuer
     if (activeCount === 0)
       await throwOrgBillingRequired(c, denied[0])
 
-    if (!overflow && !plan.hasCrossTenantNestedEmbed && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
+    if (!overflow && !plan.hasCrossTenantNestedEmbed && !hasSkippedUnauthorized && plan.idFilters && plan.idFilters.length > 0 && request.kind === 'table') {
       const resolved = await resolveRecordIdTargets(c, request.name, plan.idFilters)
       if (!resolved.overflow && resolved.targets.length > 0) {
-        for (const target of resolved.targets)
-          await requireOrgBillingActive(c, target)
-        return null
+        let idVerifiedActiveCount = 0
+        let idCheckSkipped = false
+        for (const target of resolved.targets) {
+          const outcome = await checkOrgBillingActive(c, target)
+          if (outcome === 'active')
+            idVerifiedActiveCount++
+          else if (outcome === 'skipped_unauthorized')
+            idCheckSkipped = true
+        }
+        if (idVerifiedActiveCount > 0 && !idCheckSkipped)
+          return null
       }
     }
 

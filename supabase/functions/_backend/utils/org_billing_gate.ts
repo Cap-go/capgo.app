@@ -310,21 +310,34 @@ async function callerCanReadTarget(c: Context, target: OrgBillingTarget, row: Or
   return false
 }
 
+export type OrgBillingCheckOutcome = 'active' | 'not_found' | 'skipped_unauthorized'
+
+/**
+ * Checks whether the org (or the app's org) has active billing and throws 402 when an authorized
+ * caller hits an unpaid target. Returns an explicit outcome when access is allowed, the target
+ * does not exist, or the check was skipped because the caller cannot read the target.
+ */
+export async function checkOrgBillingActive(c: Context, target: OrgBillingTarget, options: OrgBillingGateOptions = {}): Promise<OrgBillingCheckOutcome> {
+  if (!isStripeConfigured(c))
+    return 'active'
+  if (!validTarget(target))
+    return 'not_found'
+  const row = await readTargetRow(c, target)
+  if (!row)
+    return 'not_found'
+  if (evaluateOrgBillingAccess(row, { mode: options.mode }).allowed)
+    return 'active'
+  if (!options.callerAuthorized && !(await callerCanReadTarget(c, target, row)))
+    return 'skipped_unauthorized'
+  return await throwOrgBillingRequired(c, row, options)
+}
+
 /**
  * Throws 402 when the org (or the app's org) has no active billing. Returns when Stripe is not
  * configured, the target does not exist (the route answers 404) or the caller cannot read it.
  */
 export async function requireOrgBillingActive(c: Context, target: OrgBillingTarget, options: OrgBillingGateOptions = {}): Promise<void> {
-  if (!isStripeConfigured(c) || !validTarget(target))
-    return
-  const row = await readTargetRow(c, target)
-  if (!row)
-    return
-  if (evaluateOrgBillingAccess(row, { mode: options.mode }).allowed)
-    return
-  if (!options.callerAuthorized && !(await callerCanReadTarget(c, target, row)))
-    return
-  await throwOrgBillingRequired(c, row, options)
+  await checkOrgBillingActive(c, target, options)
 }
 
 /**
