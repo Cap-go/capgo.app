@@ -1296,7 +1296,7 @@ export declare namespace getWebhookPublicById {
 }
 
 export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  :apikeyRbacId::uuid,\n  :roleId::uuid,\n  :orgId::uuid,\n  :grantedBy::uuid\n)\n",
+  sql: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  :apikeyRbacId::uuid,\n  :roleId::uuid,\n  :orgId::uuid,\n  :grantedBy::uuid\n)",
   params: ["apikeyRbacId","roleId","orgId","grantedBy"],
   cardinality: "none",
   text: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  $1::uuid,\n  $2::uuid,\n  $3::uuid,\n  $4::uuid\n)",
