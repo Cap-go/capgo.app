@@ -224,7 +224,9 @@ export async function findVersionsLinkedToChannel(
   appId: string,
   name: string,
 ): Promise<{ stable: ChannelLinkedVersion | null, rollout: ChannelLinkedVersion | null }> {
-  const { data } = await findChannel(client, appId, name)
+  const { data, error } = await findChannel(client, appId, name)
+  if (error)
+    throw error
   if (!data)
     return { stable: null, rollout: null }
 
@@ -239,13 +241,8 @@ export async function isVersionLinkedToOtherChannel(
   versionId: number,
   excludeChannelName: string,
 ): Promise<boolean> {
-  try {
-    const rows = await fetchCliChannels(client, appId, undefined, { linkedVersionId: versionId })
-    return rows.some(channel => channel.name !== excludeChannelName)
-  }
-  catch {
-    return true
-  }
+  const rows = await fetchCliChannels(client, appId, undefined, { linkedVersionId: versionId })
+  return rows.some(channel => channel.name !== excludeChannelName)
 }
 
 export type { Channel } from '../schemas/channel'

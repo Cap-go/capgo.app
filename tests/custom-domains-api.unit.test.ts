@@ -6,12 +6,14 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
   permission: vi.fn(),
+  billing: vi.fn(),
   enterprise: vi.fn(),
   query: vi.fn(),
   provider: vi.fn(),
 }))
 vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({ middlewareAuth: async (_c: unknown, next: () => Promise<void>) => next() }))
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
+vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', () => ({ requireOrgBillingActive: mocks.billing }))
 vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requireEnterprisePlan: mocks.enterprise }))
 vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: () => mockPgClient(mocks.query),
@@ -28,6 +30,7 @@ const orgId = randomUUID()
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.permission.mockResolvedValue(true)
+  mocks.billing.mockResolvedValue(undefined)
   mocks.enterprise.mockResolvedValue(undefined)
   mocks.query.mockResolvedValue({ rows: [] })
   mocks.provider.mockResolvedValue({ id: 'provider-id', worker_route_id: 'route-id', hostname: 'updates.example.com', status: 'pending' })
@@ -59,6 +62,21 @@ describe('private organization custom domain API', () => {
     expect((await app.request(`/${orgId}`, { method: 'POST' })).status).toBe(403)
     expect(mocks.query).not.toHaveBeenCalled()
     expect(mocks.provider).not.toHaveBeenCalled()
+  })
+
+  it('validates org ID and org.update_settings before checking billing on POST /:orgId', async () => {
+    expect((await app.request('/not-a-uuid', { method: 'POST' })).status).toBe(400)
+    expect(mocks.billing).not.toHaveBeenCalled()
+
+    mocks.permission.mockResolvedValueOnce(false)
+    expect((await app.request(`/${orgId}`, { method: 'POST' })).status).toBe(403)
+    expect(mocks.billing).not.toHaveBeenCalled()
+
+    mocks.billing.mockRejectedValueOnce(new HTTPException(402))
+    expect((await app.request(`/${orgId}`, { method: 'POST' })).status).toBe(402)
+    expect(mocks.billing).toHaveBeenCalledWith(expect.anything(), { orgId }, { callerAuthorized: true })
+    expect(mocks.enterprise).not.toHaveBeenCalled()
+    expect(mocks.query).not.toHaveBeenCalled()
   })
 
   it('keeps an existing organization domain when another add is attempted', async () => {

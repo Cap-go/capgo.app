@@ -8,6 +8,7 @@ import { cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../utils/pg.ts'
 import { requireEnterprisePlan } from '../utils/plan-gating.ts'
 import { checkPermission } from '../utils/rbac.ts'
+import { requireOrgBillingActive } from '../utils/org_billing_gate.ts'
 import { version } from '../utils/version.ts'
 import {
   deleteOrgCustomDomain,
@@ -22,6 +23,8 @@ import {
 export const app = createHono('', version)
 app.use('*', useCors)
 app.use('*', middlewareAuth)
+
+// Viewing and removing an existing domain stay open for unpaid orgs.
 
 async function authorize(c: Context<MiddlewareKeyVariables>) {
   const orgId = c.req.param('orgId')
@@ -51,6 +54,8 @@ app.get('/:orgId', async (c) => {
 
 app.post('/:orgId', async (c) => {
   const orgId = await authorize(c)
+  // Paywall (no-op without Stripe); authorize() already validated orgId and org.update_settings.
+  await requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })
   await requireEnterprisePlan(c, orgId, 'Custom domains', true)
   const body = await parseBody<{ hostname?: string }>(c)
   const parsed = hostnameSchema.safeParse(body.hostname)

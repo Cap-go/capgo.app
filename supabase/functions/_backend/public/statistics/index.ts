@@ -9,6 +9,8 @@ import { createSchema, makeIssue, safeParseSchema } from '../../utils/schema_val
 import { honoFactory, quickError, simpleError, useCors } from '../../utils/hono.ts'
 import { middlewareAuth } from '../../utils/hono_middleware.ts'
 import { cloudlog, cloudlogErr, serializeError } from '../../utils/logging.ts'
+import type { OrgBillingRow } from '../../utils/org_billing_gate.ts'
+import { evaluateOrgBillingAccess, listUserOrgBillingRows, requireOrgBillingActive, throwOrgBillingRequired } from '../../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, isBrokenPgConnectionError, isPgClientBroken, releasePgClient } from '../../utils/pg.ts'
 import { isFreshPgClientRetryError, isTransientDatabaseError } from '../../utils/pg_errors.ts'
 import { apikeyPrincipal, authPrincipal, withRlsTransaction } from '../../utils/pg_rls.ts'
@@ -372,8 +374,48 @@ async function getStatsAppOwnerOrgOrThrow(
 
   if (ownerOrg && auth.authType !== 'jwt')
     await checkOrganizationAccess(c, ownerOrg, db)
+  // Console sessions: same standing as the console paywall. Callers checked app.read first.
+  else if (ownerOrg)
+    await requireOrgBillingActive(c, { orgId: ownerOrg }, { code: 'subscription_required', callerAuthorized: true })
 
   return ownerOrg
+}
+
+async function checkOrganizationStatsAccess(c: Context, auth: AuthInfo, orgId: string, db: StatsDb) {
+  // API key / MCP callers require an active paid plan; console JWT sessions (already checked
+  // for `org.read` + RLS) keep org usage reads open so Settings -> Plans can size `bestPlan`
+  // when a trial expires or a subscription becomes unpaid.
+  if (auth.authType !== 'jwt')
+    await checkOrganizationAccess(c, orgId, db)
+}
+
+async function filterUserStatsOrgIdsByBilling(
+  c: Context,
+  userId: string | null | undefined,
+  orgIds: string[],
+): Promise<void> {
+  if (!isStripeConfigured(c) || !userId || orgIds.length === 0)
+    return
+  // `get_user_org_ids()` includes unaccepted `org_users.is_invite` rows. Only evaluate
+  // billing for orgs with a live RBAC binding so pending invitations never act as a 402 oracle.
+  const boundRows = await listUserOrgBillingRows(c, userId)
+  const boundById = new Map(boundRows.map(row => [row.org_id.toLowerCase(), row]))
+  const now = new Date()
+  const active: string[] = []
+  const denied: OrgBillingRow[] = []
+  for (const orgId of orgIds) {
+    const row = boundById.get(orgId.toLowerCase())
+    if (!row)
+      continue
+    if (evaluateOrgBillingAccess(row, { now }).allowed)
+      active.push(orgId)
+    else
+      denied.push(row)
+  }
+  if (active.length === 0 && denied.length > 0)
+    await throwOrgBillingRequired(c, denied[0], { code: 'subscription_required' })
+  if (active.length > 0)
+    orgIds.splice(0, orgIds.length, ...active)
 }
 
 function normalizeAppMetricRow(row: getAppMetricsForApp.Row): AppMetricRow {
@@ -446,6 +488,8 @@ export const statisticsTestUtils = {
   storageBytesFromByteHours,
   getApiKeyAppsNormalStats,
   getNormalStats,
+  checkOrganizationStatsAccess,
+  filterUserStatsOrgIdsByBilling,
   checkOrganizationsAccess,
   executeStatsQueryWithRetry,
   fetchAppMetricsRows,
@@ -1342,9 +1386,7 @@ app.get('/org/:org_id', async (c) => {
   const principal = getStatsPrincipal(c, auth)
 
   const { data: finalStats, error } = await withStatsDb(c, principal, async (db) => {
-    // Check organization payment status before returning stats
-    if (auth.authType !== 'jwt')
-      await checkOrganizationAccess(c, orgId, db)
+    await checkOrganizationStatsAccess(c, auth, orgId, db)
 
     return getNormalStats(c, null, orgId, body.from, body.to, db, c.get('auth')?.authType === 'jwt', body.breakdown ?? false, body.noAccumulate ?? false)
   })
@@ -1442,8 +1484,13 @@ app.get('/user', async (c) => {
     }
 
     // Check organization payment status for every organization before returning stats
-    if (auth.authType !== 'jwt')
+    if (auth.authType !== 'jwt') {
       await checkOrganizationsAccess(c, orgIds, db)
+    }
+    else {
+      // Console sessions: keep live-member orgs in good standing; 402 when none is.
+      await filterUserStatsOrgIdsByBilling(c, auth.userId, orgIds)
+    }
 
     if (auth.authType === 'apikey') {
       const { data: appRows, error: appsError } = await executeStatsQueryWithRetry<{ app_id: string | null }[]>(

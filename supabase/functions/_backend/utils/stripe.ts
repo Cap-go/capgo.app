@@ -296,6 +296,7 @@ export type SubscriptionSyncData = {
   productId: string | null
   extraMau: number
   status: Stripe.Subscription.Status
+  cancellationReason: Stripe.Subscription.CancellationDetails.Reason | null
   trialPlanFirstInvoiceUnpaid: boolean
   selfServeBankTransfer: boolean
   latestInvoiceStatus: string | null
@@ -313,6 +314,18 @@ export type SubscriptionSyncData = {
     fingerprint?: string | null
     paymentMethodId?: string | null
   } | null
+}
+
+export function isCanceledSubscriptionSyncGraceEligible(
+  subscriptionData: Pick<SubscriptionSyncData, 'status' | 'cycleEnd' | 'trialPlanFirstInvoiceUnpaid' | 'cancellationReason' | 'latestInvoiceStatus'>,
+  now = new Date(),
+): boolean {
+  return subscriptionData.status === 'canceled'
+    && subscriptionData.cancellationReason !== 'payment_failed'
+    && subscriptionData.cancellationReason !== 'payment_disputed'
+    && !subscriptionData.trialPlanFirstInvoiceUnpaid
+    && subscriptionData.latestInvoiceStatus === 'paid'
+    && !!subscriptionData.cycleEnd && new Date(subscriptionData.cycleEnd) > now
 }
 
 export type SubscriptionSyncOutcome
@@ -353,7 +366,7 @@ export function bankTransferSyncAction(
 // Cancellation grace applies only to a plan that was already paid, and only until the period ends.
 export function bankTransferSyncDbStatus(
   action: BankTransferSyncAction,
-  subscription: { status: string },
+  subscription: { status: string, cancellationReason?: string | null },
   liveStatus: 'succeeded' | 'failed' | 'created' | 'canceled',
   paidThrough: string | null,
 ) {
@@ -368,6 +381,8 @@ export function bankTransferSyncDbStatus(
   }
   if (subscription.status !== 'canceled')
     return 'succeeded'
+  if (subscription.cancellationReason === 'payment_failed' || subscription.cancellationReason === 'payment_disputed')
+    return 'canceled'
   // The live cycle can already be the next unpaid year. Grace stops at the period that was paid.
   const cycleStillOpen = !!paidThrough && new Date(paidThrough) > new Date()
   return cycleStillOpen ? 'succeeded' : 'canceled'
@@ -467,6 +482,7 @@ function subscriptionDataFromStripeSubscription(c: Context, subscription: Stripe
     productId,
     extraMau: getExtraMau(subscription.items.data),
     status: subscription.status,
+    cancellationReason: subscription.cancellation_details?.reason ?? null,
     trialPlanFirstInvoiceUnpaid,
     selfServeBankTransfer: isSelfServeBankTransfer(subscription.metadata),
     latestInvoiceStatus: latestInvoice?.status ?? null,
@@ -641,8 +657,7 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
 
     if (subscriptionData) {
       if (subscriptionData.status === 'canceled') {
-        // Paid access runs to period end, but a never-paid trial plan grants none.
-        if (subscriptionData.cycleEnd && new Date(subscriptionData.cycleEnd) > new Date() && !subscriptionData.trialPlanFirstInvoiceUnpaid)
+        if (isCanceledSubscriptionSyncGraceEligible(subscriptionData))
           dbStatus = 'succeeded'
       }
       else if (subscriptionData.trialPlanFirstInvoiceUnpaid) {
@@ -693,11 +708,13 @@ export async function syncSubscriptionData(c: Context, customerId: string, subsc
     if (subscriptionData?.subscriptionId) {
       updateData.subscription_id = subscriptionData.subscriptionId
     }
-    // An unpaid bank-transfer invoice must not move the paid-through date forward.
-    if (bankTransferAction === 'apply_live' && subscriptionData?.cycleStart)
-      updateData.subscription_anchor_start = subscriptionData.cycleStart
-    if (bankTransferAction === 'apply_live' && subscriptionData?.cycleEnd)
-      updateData.subscription_anchor_end = subscriptionData.cycleEnd
+    // The live cycle may already cover an unpaid renewal.
+    if (bankTransferAction === 'apply_live' && subscriptionData && (subscriptionData.status !== 'canceled' || dbStatus === 'succeeded')) {
+      if (subscriptionData.cycleStart)
+        updateData.subscription_anchor_start = subscriptionData.cycleStart
+      if (subscriptionData.cycleEnd)
+        updateData.subscription_anchor_end = subscriptionData.cycleEnd
+    }
     if (subscriptionData)
       updateData.canceled_at = subscriptionData.canceledAt ?? null
     // Extra MAU only counts while the subscription that bought it is live.
@@ -1853,7 +1870,7 @@ async function cancelOtherOpenSubscriptions(stripe: Stripe, customerId: string, 
   }
 }
 
-async function latestSubscriptionInvoice(stripe: Stripe, subscription: Stripe.Subscription) {
+export async function latestSubscriptionInvoice(stripe: Stripe, subscription: Stripe.Subscription) {
   const latest = subscription.latest_invoice
   if (!latest)
     return null

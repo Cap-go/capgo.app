@@ -9,6 +9,7 @@ import { closeClient, getPgExecutor, getPgClient } from '../utils/pg.ts'
 import { checkPermission } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import { getOrgNotificationOverview } from './queries.generated.ts'
+import { requireOrgBillingActive } from '../utils/org_billing_gate.ts'
 
 interface OrgNotificationStatsBody {
   org_id?: string
@@ -16,6 +17,7 @@ interface OrgNotificationStatsBody {
 }
 
 export const app = createHono('private/org_notification_stats', version)
+
 app.use('*', useCors)
 
 async function readOrgNotificationOverview(c: Parameters<typeof getPgClient>[0], orgId: string) {
@@ -47,6 +49,8 @@ app.post('/', middlewareAuth, async (c) => {
     throw simpleError('invalid_body', 'Invalid body', { field: 'org_id' })
   if (!(await checkPermission(c, 'org.read', { orgId })))
     throw quickError(403, 'org_access_denied', 'You can\'t access this organization', { org_id: orgId })
+  // Paywall (no-op without Stripe); org_id is validated and org.read is already verified above.
+  await requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })
 
   const rawDays = Number(body.days ?? 30)
   const days = Number.isFinite(rawDays) ? Math.min(Math.max(Math.trunc(rawDays), 1), 92) : 30

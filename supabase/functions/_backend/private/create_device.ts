@@ -8,6 +8,7 @@ import { checkPermission } from '../utils/rbac.ts'
 import { safeParseSchema } from '../utils/schema_validation.ts'
 import { createStatsDevices } from '../utils/stats.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 const bodySchema = z.object({
   device_id: z.uuid(),
@@ -19,6 +20,9 @@ const bodySchema = z.object({
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
 interface CreateDeviceBody {
@@ -29,7 +33,7 @@ interface CreateDeviceBody {
   version_name: string
 }
 
-app.post('/', middlewareAuth(), async (c) => {
+app.post('/', middlewareAuth(), billingGate, async (c) => {
   const auth = c.get('auth')!
 
   const body = await parseBody<CreateDeviceBody>(c)

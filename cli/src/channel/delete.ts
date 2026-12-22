@@ -37,7 +37,12 @@ export async function deleteChannelInternal(channelId: string, appId: string, op
   }
 
   const { data: channel, error: channelError } = await findChannel(client, appId, channelId)
-  if (channelError || !channel) {
+  if (channelError) {
+    if (!silent)
+      log.error(`Cannot look up channel ${channelId}: ${formatError(channelError)}`)
+    throw channelError
+  }
+  if (!channel) {
     if (!silent)
       log.error(`Channel ${channelId} not found`)
 
@@ -85,22 +90,45 @@ export async function deleteChannelInternal(channelId: string, appId: string, op
     // Do not send delete_bundle=true here — that path is preview-key only.
     const softDeletedBundleNames: string[] = []
     // Restore every bundle already soft-deleted when a later step fails.
-    const restoreSoftDeletedBundles = async () => {
-      if (softDeletedBundleNames.length)
-        await setBundlesDeleted(client, appId, softDeletedBundleNames, false).catch(() => [])
+    const restoreSoftDeletedBundles = async (): Promise<string | null> => {
+      if (!softDeletedBundleNames.length)
+        return null
+      try {
+        const restored = await setBundlesDeleted(client, appId, softDeletedBundleNames, false)
+        const restoredSet = new Set(restored)
+        const missing = softDeletedBundleNames.filter(name => !restoredSet.has(name))
+        if (missing.length) {
+          const message = `failed to restore soft-deleted bundle(s): ${missing.join(', ')}`
+          if (!silent)
+            log.error(message)
+          return message
+        }
+        return null
+      }
+      catch (restoreError) {
+        const message = `failed to restore soft-deleted bundle(s) (${softDeletedBundleNames.join(', ')}): ${formatError(restoreError)}`
+        if (!silent)
+          log.error(message)
+        return message
+      }
     }
     if (options.deleteBundle) {
+      // Complete all sharing checks before mutating any bundle so lookup errors leave state untouched.
+      const linked = await findVersionsLinkedToChannel(client, appId, channelId)
+      const candidates = [linked.stable, linked.rollout].filter((row): row is NonNullable<typeof row> => !!row?.name)
+      const uniqueByName = new Map(candidates.map(row => [row.name, row]))
+      const bundlesToDelete: Array<{ id: number, name: string }> = []
+      for (const bundle of uniqueByName.values()) {
+        const shared = await isVersionLinkedToOtherChannel(client, appId, bundle.id, channelId)
+        if (shared) {
+          if (!silent)
+            log.info(`Keeping bundle ${bundle.name}; it is still linked to another channel`)
+          continue
+        }
+        bundlesToDelete.push(bundle)
+      }
       try {
-        const linked = await findVersionsLinkedToChannel(client, appId, channelId)
-        const candidates = [linked.stable, linked.rollout].filter((row): row is NonNullable<typeof row> => !!row?.name)
-        const uniqueByName = new Map(candidates.map(row => [row.name, row]))
-        for (const bundle of uniqueByName.values()) {
-          const shared = await isVersionLinkedToOtherChannel(client, appId, bundle.id, channelId)
-          if (shared) {
-            if (!silent)
-              log.info(`Keeping bundle ${bundle.name}; it is still linked to another channel`)
-            continue
-          }
+        for (const bundle of bundlesToDelete) {
           if (!silent)
             log.info(`Deleting bundle ${bundle.name} from Capgo`)
           await deleteAppVersion(client, appId, bundle.name, {
@@ -112,7 +140,9 @@ export async function deleteChannelInternal(channelId: string, appId: string, op
         }
       }
       catch (error) {
-        await restoreSoftDeletedBundles()
+        const recovery = await restoreSoftDeletedBundles()
+        if (recovery)
+          throw new Error(`${formatError(error)} (${recovery})`, { cause: error })
         throw error
       }
     }
@@ -120,12 +150,20 @@ export async function deleteChannelInternal(channelId: string, appId: string, op
     if (!silent)
       log.info(`Deleting channel ${appId}#${channelId} from Capgo`)
 
-    const deleteStatus = await delChannel(httpOptions, channelId, appId, false)
-    if (deleteStatus.error) {
-      await restoreSoftDeletedBundles()
+    let deleteError: unknown = null
+    try {
+      const deleteStatus = await delChannel(httpOptions, channelId, appId, false)
+      deleteError = deleteStatus.error ?? null
+    }
+    catch (error) {
+      deleteError = error
+    }
+    if (deleteError) {
+      const recovery = await restoreSoftDeletedBundles()
+      const suffix = recovery ? ` (${recovery})` : ''
       if (!silent)
-        log.error(`Cannot delete Channel 🙀 ${formatError(deleteStatus.error)}`)
-      throw new Error(`Cannot delete channel: ${formatError(deleteStatus.error)}`)
+        log.error(`Cannot delete Channel 🙀 ${formatError(deleteError)}${suffix}`)
+      throw new Error(`Cannot delete channel: ${formatError(deleteError)}${suffix}`, { cause: deleteError })
     }
   }
 

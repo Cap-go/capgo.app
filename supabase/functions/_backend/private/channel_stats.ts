@@ -10,6 +10,7 @@ import { readDeviceVersionCounts, readStatsVersion } from '../utils/stats.ts'
 import { authPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { buildDailyReportedCountsByName, convertCountsToPercentagesByName, fillMissingDailyCounts } from '../utils/version_stats_helpers.ts'
 import { getChannelStatsChannel, listChannelDeployHistory } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 dayjs.extend(utc)
 
@@ -219,9 +220,12 @@ function getLatestCounts(labels: string[], countsByDate: Record<string, Record<s
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<ChannelStatsRequest>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post channel_stats body', body })
 

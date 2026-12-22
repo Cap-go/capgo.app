@@ -4,6 +4,7 @@ import type { DeviceLink } from './delete.ts'
 import { checkChannelSelfIPRateLimit, isChannelSelfRateLimited, recordChannelSelfIPRequest, recordChannelSelfRequest } from '../../utils/channelSelfRateLimit.ts'
 import { getBodyOrQuery, honoFactory, parseBody, simpleRateLimit } from '../../utils/hono.ts'
 import { middlewareKey } from '../../utils/hono_middleware.ts'
+import { orgBillingGate } from '../../utils/org_billing_gate.ts'
 import { cloudlog } from '../../utils/logging.ts'
 import { buildRateLimitInfo } from '../../utils/rateLimitInfo.ts'
 import { backgroundTask } from '../../utils/utils.ts'
@@ -80,6 +81,8 @@ async function recordDeviceRateLimitSafely(
 }
 
 export const app = honoFactory.createApp()
+// Paywall (no-op without Stripe): every device route is scoped by `app_id`.
+const appGate = orgBillingGate()
 
 async function handleDeviceOperation<TBody extends Partial<DeviceLink>>(
   c: Context,
@@ -105,19 +108,19 @@ async function handleDeviceOperation<TBody extends Partial<DeviceLink>>(
   }
 }
 
-app.post('/', middlewareKey(), async (c) => {
+app.post('/', middlewareKey(), appGate, async (c) => {
   const body = await parseBody<DeviceLink>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return await handleDeviceOperation(c, 'set', body, apikey, post)
 })
 
-app.get('/', middlewareKey(), async (c) => {
+app.get('/', middlewareKey(), appGate, async (c) => {
   const body = await getBodyOrQuery<DeviceLink>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return await handleDeviceOperation(c, 'get', body, apikey, get)
 })
 
-app.delete('/', middlewareKey(), async (c) => {
+app.delete('/', middlewareKey(), appGate, async (c) => {
   const body = await getBodyOrQuery<DeviceLink>(c)
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']
   return await handleDeviceOperation(c, 'delete', body, apikey, deleteOverride)

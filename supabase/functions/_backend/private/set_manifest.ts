@@ -14,6 +14,7 @@ import { apikeyPrincipal, withRlsContext } from '../utils/pg_rls.ts'
 import { getEnv } from '../utils/utils.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { checkVersionManifestExists, findSetManifestVersion } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataSetManifest {
   app_id: string
@@ -28,7 +29,10 @@ function singleRowError(rows: number) {
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
-app.post('/', middlewareKey(), async (c) => {
+// Paywall (no-op without Stripe); new storage needs a plan that fits (`good_plan`).
+const billingGate = orgBillingGate({ mode: 'good_plan' })
+
+app.post('/', middlewareKey(), billingGate, async (c) => {
   const body = await parseBody<DataSetManifest>(c)
   cloudlog({
     requestId: c.get('requestId'),

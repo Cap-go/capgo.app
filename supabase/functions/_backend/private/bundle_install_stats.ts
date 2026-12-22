@@ -27,6 +27,7 @@ import {
   listBundleInstallDeployVersions,
   listDailyVersionForBundleStats,
 } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 dayjs.extend(utc)
 
@@ -721,9 +722,12 @@ async function readBundleInstallStats(
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<BundleInstallStatsRequest>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post bundle_install_stats body', body })
 

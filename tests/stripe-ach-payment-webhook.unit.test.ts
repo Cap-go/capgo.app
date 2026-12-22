@@ -1,10 +1,36 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
 import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
 import { subscriptionInvoicePaymentStateFromInvoice } from '../supabase/functions/_backend/utils/stripe.ts'
+import { mockPgClient } from './support/reylo-mock-client.ts'
+
+const mocks = vi.hoisted(() => ({
+  getPgClient: vi.fn(),
+  retrieveInvoice: vi.fn(),
+}))
+
+vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+  getPgClient: mocks.getPgClient,
+  checkoutPgClient: (pg: unknown) => pg,
+  beginWriteTransaction: vi.fn(),
+  releasePgClient: vi.fn(),
+  closeClient: vi.fn(),
+}))
+vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>(),
+  getStripe: () => ({ invoices: { retrieve: mocks.retrieveInvoice } }),
+}))
+vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
+  customerToSegmentOrg: vi.fn(),
+}))
+vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: vi.fn() }))
+vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ groupIdentifyPosthog: vi.fn() }))
 
 const mockContext = {
-  get: () => 'test-request-id',
+  get: (key: string) => key === 'requestId' ? 'test-request-id' : undefined,
+  req: { header: () => undefined },
 } as any
 
 const { decideInvoicePayment, isCancellationGraceEligible, resolveActiveSubscriptionStatus } = stripeEventTestUtils
@@ -184,5 +210,145 @@ describe('cancellation grace period', () => {
   it.concurrent.each(['created', 'updated', 'failed'] as const)('gives no grace to a %s org that never had a confirmed payment', (status) => {
     const event = makeSubscriptionEvent('customer.subscription.deleted', { status: 'canceled' })
     expect(isCancellationGraceEligible(event, { status })).toBe(false)
+  })
+})
+
+describe('cancellation webhook writes', () => {
+  async function cancel(
+    latestInvoice: unknown,
+    options: {
+      type?: 'customer.subscription.deleted' | 'customer.subscription.updated'
+      reason?: string
+      metadata?: Record<string, string>
+      storedEnd?: string | null
+      periodEndInPast?: boolean
+    } = {},
+  ) {
+    const event = makeSubscriptionEvent(options.type ?? 'customer.subscription.deleted', {
+      status: 'canceled',
+      cancellation_details: { reason: options.reason ?? 'cancellation_requested' },
+      latest_invoice: latestInvoice,
+      metadata: options.metadata ?? {},
+    })
+    event.id = 'evt_test_1'
+    const item = event.data.object.items.data[0]
+    item.current_period_start = Math.floor(Date.now() / 1000)
+    item.current_period_end = options.periodEndInPast
+      ? item.current_period_start - 86400
+      : item.current_period_start + 365 * 86400
+    const customer = {
+      last_stripe_event_at: null,
+      past_due_at: null,
+      status: 'succeeded',
+      paid_at: null,
+      subscription_anchor_end: options.storedEnd === undefined ? '2000-01-01T00:00:00.000Z' : options.storedEnd,
+      subscription_id: 'sub_ach',
+    }
+    const update: Record<string, unknown> = {}
+    mocks.getPgClient.mockResolvedValue(mockPgClient((sql, values) => {
+      if (sql.includes('FOR UPDATE'))
+        return { rows: [customer] }
+      if (sql.startsWith('INSERT INTO public.processed_stripe_events'))
+        return { rows: [{ ok: 1 }] }
+      if (sql.startsWith('UPDATE public.stripe_info')) {
+        for (const [, name, index] of sql.matchAll(/"([^"]+)" = \$(\d+)/g))
+          update[name] = values?.[Number(index) - 1]
+        return { rowCount: 1 }
+      }
+      return { rows: [] }
+    }))
+    mocks.retrieveInvoice.mockClear()
+    const stripeData = extractDataEvent(mockContext, event)
+    await stripeEventTestUtils.handleCanceledSubscriptionStripeEvent(
+      mockContext, event, stripeData, { id: 'org_test_1' } as any,
+      { ...customer, product_id: 'prod_stored', price_id: 'price_stored', extra_mau: 10 } as any,
+    )
+    return { update, item }
+  }
+
+  it.each(['open', 'draft', 'void', 'uncollectible', null, undefined])('does not advance either anchor for invoice %s', async (status) => {
+    const { update } = await cancel(status ? { id: 'in_test_1', status } : status)
+    expect(update.status).toBe('deleted')
+    expect(update).not.toHaveProperty('subscription_anchor_start')
+    expect(update).not.toHaveProperty('subscription_anchor_end')
+    expect(mocks.retrieveInvoice).not.toHaveBeenCalled()
+  })
+
+  it('keeps a paid cancellation through the live cycle without refetching the invoice', async () => {
+    const { update, item } = await cancel({ id: 'in_test_1', status: 'paid' })
+    expect(update).toMatchObject({
+      status: 'succeeded',
+      subscription_anchor_start: new Date(item.current_period_start * 1000).toISOString(),
+      subscription_anchor_end: new Date(item.current_period_end * 1000).toISOString(),
+    })
+    expect(mocks.retrieveInvoice).not.toHaveBeenCalled()
+  })
+
+  it.each(['payment_failed', 'payment_disputed'])('rejects %s without looking up an invoice', async (reason) => {
+    const { update } = await cancel('in_test_1', { reason })
+    expect(update.status).toBe('deleted')
+    expect(update).not.toHaveProperty('subscription_anchor_end')
+    expect(mocks.retrieveInvoice).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['open', 'canceled'],
+    ['paid', 'succeeded'],
+  ])('checks an updated subscription with a %s invoice by ID once', async (status, expected) => {
+    mocks.retrieveInvoice.mockResolvedValueOnce({ id: 'in_test_1', status, billing_reason: 'subscription_cycle' })
+    const { update } = await cancel('in_test_1', { type: 'customer.subscription.updated' })
+    expect(update.status).toBe(expected)
+    expect(mocks.retrieveInvoice).toHaveBeenCalledTimes(1)
+    expect(mocks.retrieveInvoice.mock.calls[0][0]).toBe('in_test_1')
+  })
+
+  it('skips invoice lookup when an ordinary subscription cycle has already ended', async () => {
+    mocks.retrieveInvoice.mockRejectedValueOnce(new Error('invoice unavailable'))
+    try {
+      const { update } = await cancel('in_test_1', { periodEndInPast: true })
+      expect(update.status).toBe('deleted')
+      expect(update).not.toHaveProperty('subscription_anchor_start')
+      expect(update).not.toHaveProperty('subscription_anchor_end')
+      expect(mocks.retrieveInvoice).not.toHaveBeenCalled()
+    }
+    finally {
+      mocks.retrieveInvoice.mockReset()
+    }
+  })
+
+  it('propagates invoice lookup errors for webhook retry', async () => {
+    mocks.retrieveInvoice.mockRejectedValueOnce(new Error('invoice unavailable'))
+    await expect(cancel('in_test_1')).rejects.toThrow('invoice unavailable')
+    expect(mocks.retrieveInvoice).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts a zero-amount trial invoice marked paid', async () => {
+    const { update } = await cancel(
+      { id: 'in_test_1', status: 'paid', amount_paid: 0, billing_reason: 'subscription_create' },
+      { metadata: { capgo_trial_plan: 'true' } },
+    )
+    expect(update.status).toBe('succeeded')
+    expect(mocks.retrieveInvoice).not.toHaveBeenCalled()
+  })
+
+  it('checks a trial cancellation invoice by ID only once', async () => {
+    mocks.retrieveInvoice.mockResolvedValueOnce({ id: 'in_test_1', status: 'open', billing_reason: 'subscription_create' })
+    const { update } = await cancel('in_test_1', { type: 'customer.subscription.updated', metadata: { capgo_trial_plan: 'true' } })
+    expect(update.status).toBe('canceled')
+    expect(update).not.toHaveProperty('subscription_anchor_end')
+    expect(mocks.retrieveInvoice).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['2999-01-01T00:00:00.000Z', 'succeeded'],
+    ['2000-01-01T00:00:00.000Z', 'deleted'],
+    [null, 'deleted'],
+  ])('keeps an unpaid bank-transfer upgrade on the stored plan through %s', async (storedEnd, status) => {
+    mocks.retrieveInvoice.mockResolvedValueOnce({ id: 'in_test_1', status: 'open' })
+    const { update } = await cancel('in_test_1', { metadata: { capgo_bank_transfer: '1' }, storedEnd })
+    expect(update).toMatchObject({ status, product_id: 'prod_stored', price_id: 'price_stored', extra_mau: 10 })
+    expect(update).not.toHaveProperty('subscription_anchor_start')
+    expect(update).not.toHaveProperty('subscription_anchor_end')
+    expect(mocks.retrieveInvoice).toHaveBeenCalledTimes(1)
   })
 })

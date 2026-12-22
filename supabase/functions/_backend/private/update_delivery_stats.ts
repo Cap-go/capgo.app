@@ -18,6 +18,7 @@ import {
   getUpdateDeliveryStatsByOrg,
   listOrgAppIds as listOrgAppIdsQuery,
 } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 dayjs.extend(utc)
 
@@ -716,9 +717,12 @@ async function readUpdateDeliveryStats(
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
+// Paywall (no-op without Stripe).
+const billingGate = orgBillingGate()
+
 app.use('/', useCors)
 
-app.post('/', middlewareAuth, async (c) => {
+app.post('/', middlewareAuth, billingGate, async (c) => {
   const body = await parseBody<UpdateDeliveryStatsRequest>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post update_delivery_stats body', body })
 

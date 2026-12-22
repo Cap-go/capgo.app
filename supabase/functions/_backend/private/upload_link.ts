@@ -13,6 +13,7 @@ import { atMostOne } from '../utils/reylo_rows.ts'
 import { appByAppId } from '../utils/shared_queries/lookups.ts'
 import { appVersionsRef } from '../utils/shared_queries/tenancy.generated.ts'
 import { setAppVersionR2Path } from './queries.generated.ts'
+import { orgBillingGate } from '../utils/org_billing_gate.ts'
 
 interface DataUpload {
   name: string
@@ -27,7 +28,10 @@ function singleRowError(rows: number) {
 
 export const app = new Hono<MiddlewareKeyVariables>()
 
-app.post('/', middlewareKey(), async (c) => {
+// Paywall (no-op without Stripe); new storage needs a plan that fits (`good_plan`).
+const billingGate = orgBillingGate({ mode: 'good_plan' })
+
+app.post('/', middlewareKey(), billingGate, async (c) => {
   const body = await parseBody<DataUpload>(c)
   cloudlog({ requestId: c.get('requestId'), message: 'post upload link body', body })
   const apikey = c.get('apikey') as Database['public']['Tables']['apikeys']['Row']

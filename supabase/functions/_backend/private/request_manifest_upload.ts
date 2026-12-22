@@ -16,6 +16,7 @@ import { onPremiseAppResponse } from '../utils/rateLimitInfo.ts'
 import { checkPermissionPg } from '../utils/rbac.ts'
 import { getEnv } from '../utils/utils.ts'
 import { getManifestUploadVersion } from './queries.generated.ts'
+import { requireOrgBillingActive } from '../utils/org_billing_gate.ts'
 
 export const app = new Hono<MiddlewareKeyVariables>()
 // Bandwidth is unlimited on every plan, so it never blocks an upload.
@@ -60,6 +61,8 @@ app.post('/', middlewareKey({ usePostgres: true, readOnly: false, rateLimitScope
     const apikey = c.get('capgkey') ?? null
     if (!version || !(await checkPermissionPg(c, 'app.upload_bundle', { appId: version.appId }, pgDb, auth.userId, apikey)))
       return quickError(404, 'error_version_not_found', 'Version not found')
+    // Paywall (no-op without Stripe), after app.upload_bundle: new storage needs a fitting plan.
+    await requireOrgBillingActive(c, { appId: version.appId }, { mode: 'good_plan', callerAuthorized: true })
 
     const appPlanLookup = await getAppPlanStatePg(c, version.appId, pgClient, ATTACHMENT_PLAN_LIMIT)
     if (appPlanLookup.kind === 'db_error')
