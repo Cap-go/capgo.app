@@ -141,8 +141,12 @@ describe('batched todo evidence lookup', () => {
     expect(buildTodoSetQuery([longApp], Date.parse('2026-06-24T00:00:00Z'))).toContain(`index1 IN ('${index}')`)
 
     const database = databaseWithRows([])
-    const runQuery = vi.fn(async () => [{ app_id: index, last_event_at: new Date('2026-09-20T00:00:00Z') }])
+    const runQuery = vi.fn(async (query: string) => {
+      expect(query).toContain(`index1 IN ('${index}')`)
+      return [{ app_id: index, last_event_at: new Date('2026-09-20T00:00:00Z') }]
+    })
     const found = await gatherTodoEvidence(c, database as any, [longApp], { runQuery, now: new Date('2026-09-22T00:00:00Z') })
+    expect(runQuery).toHaveBeenCalled()
     expect(found.device.has(longAppId)).toBe(true)
     expect(found.update.has(longAppId)).toBe(true)
   })

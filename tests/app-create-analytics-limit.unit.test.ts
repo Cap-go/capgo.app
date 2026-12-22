@@ -35,12 +35,16 @@ describe('app create with app ids over the analytics index limit', () => {
   it('creates apps whose id exceeds 96 bytes (analytics maps the index)', async () => {
     const appId = oversizeReverseDomainAppId()
     const body = { app_id: appId, name: 'Legacy long', owner_org: ORG_ID }
-    mocks.query.mockResolvedValue({ rows: [{ ...body, icon_url: '' }] })
+    mocks.query.mockImplementation(async (_text: string, values?: readonly unknown[]) => ({
+      rows: [{ ...body, icon_url: '' }],
+    }))
 
     const response = await post(context, body)
 
     expect(response.status).toBe(200)
     expect(mocks.query).toHaveBeenCalled()
+    const insertCall = mocks.query.mock.calls.find(([, values]) => values?.includes(appId))
+    expect(insertCall).toBeDefined()
     await expect(response.json()).resolves.toMatchObject({ app_id: appId })
   })
 })

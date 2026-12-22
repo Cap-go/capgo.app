@@ -34,13 +34,19 @@ function context(env: Record<string, unknown>) {
 }
 
 /** Stubs the Analytics Engine SQL API: records each query and answers with `data`. */
-function stubAnalyticsEngine(data: Record<string, unknown>[]) {
+function stubAnalyticsEngine(
+  data: Record<string, unknown>[],
+  metaTypes: Partial<Record<string, string>> = {},
+) {
   const queries: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
     queries.push(String(init?.body))
+    const columns = Object.keys(data[0] ?? {})
     return new Response(JSON.stringify({
-      meta: Object.keys(data[0] ?? {}).map(name => ({ name, type: 'String' })),
-      data,
+      meta: columns.map(name => ({ name, type: metaTypes[name] ?? 'String' })),
+      data: data.map(row => Object.fromEntries(
+        Object.entries(row).map(([name, value]) => [name, value instanceof Date ? value.toISOString().replace('T', ' ').slice(0, 19) : String(value)]),
+      )),
       rows: data.length,
     }), { status: 200, headers: { 'content-type': 'application/json' } })
   }))
@@ -89,16 +95,22 @@ describe('analytics engine reads of app ids over the 96-byte index limit', () =>
   })
 
   it('reports the real app id on MAU, bandwidth and stats rows', async () => {
-    const mauQueries = stubAnalyticsEngine([{ date: '2026-09-01', app_id: LONG_INDEX, org_id: 'org-1', mau: '3' }])
+    const mauQueries = stubAnalyticsEngine(
+      [{ date: '2026-09-01', app_id: LONG_INDEX, org_id: 'org-1', mau: '3' }],
+      { mau: 'UInt64' },
+    )
     await expect(readDeviceUsageCF(context({ DEVICE_USAGE: {} }), LONG_APP_ID, '2026-09-01', '2026-10-01', { throwOnError: true }))
       .resolves
       .toEqual([{ date: '2026-09-01', app_id: LONG_APP_ID, org_id: 'org-1', mau: 3 }])
     expect(mauQueries[0]).toContain(`app_id = '${LONG_INDEX}'`)
 
-    stubAnalyticsEngine([{ date: '2026-09-01', app_id: LONG_INDEX, bandwidth: '10' }])
+    stubAnalyticsEngine(
+      [{ date: '2026-09-01', app_id: LONG_INDEX, bandwidth: '10' }],
+      { bandwidth: 'Float64' },
+    )
     await expect(readBandwidthUsageCF(context({ BANDWIDTH_USAGE: {} }), LONG_APP_ID, '2026-09-01', '2026-10-01', { throwOnError: true }))
       .resolves
-      .toEqual([{ date: '2026-09-01', app_id: LONG_APP_ID, bandwidth: '10' }])
+      .toEqual([{ date: '2026-09-01', app_id: LONG_APP_ID, bandwidth: 10 }])
 
     const statsRow = { app_id: LONG_INDEX, device_id: 'device-1', action: 'set', version_name: '1.0.0', metadata: '', created_at: '2026-09-01 00:00:00' }
     for (const read of [readStatsCF, readPluginStatsCF]) {
@@ -110,7 +122,16 @@ describe('analytics engine reads of app ids over the 96-byte index limit', () =>
   })
 
   it('restores real app ids on scoped delivery timing reads and keeps the index on platform-wide scans', async () => {
-    const row = { app_id: LONG_INDEX, device_id: 'device-1', action: 'set', version_name: '1.0.0', metadata: '', duration_ms: '0', sample_weight: '1', created_at: '2026-09-01 00:00:00' }
+    const row = {
+      app_id: LONG_INDEX,
+      device_id: 'device-1',
+      action: 'set',
+      version_name: '1.0.0',
+      metadata: '',
+      duration_ms: '0',
+      sample_weight: '1',
+      created_at: '2026-09-01 00:00:00',
+    }
     stubAnalyticsEngine([row])
     const scoped = await readUpdateDeliveryTimingEventsCF(context({ APP_LOG: {} }), { start_date: '2026-09-01', end_date: '2026-09-02', actions: ['set'], app_ids: [LONG_APP_ID, 'com.example.app'] })
     expect(scoped.map(event => event.app_id)).toEqual([LONG_APP_ID])
