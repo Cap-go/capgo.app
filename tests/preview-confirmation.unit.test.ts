@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   markNativePreviewConfirmed,
   peekNativePreviewConfirmed,
@@ -25,5 +25,15 @@ describe('preview confirmation gate', () => {
   it('does not treat a forged nativeConfirmedPreview query param as confirmed', () => {
     expect(peekNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)).toBe(false)
     expect(takeNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)).toBe(false)
+  })
+
+  it('expires native confirmation grants after the ttl', () => {
+    vi.useFakeTimers()
+    markNativePreviewConfirmed(BUNDLE_PREVIEW_URL_FORGED)
+
+    vi.advanceTimersByTime(61_000)
+
+    expect(takeNativePreviewConfirmed(BUNDLE_PREVIEW_URL)).toBe(false)
+    vi.useRealTimers()
   })
 })

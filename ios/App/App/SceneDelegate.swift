@@ -200,12 +200,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         var resolved: [String] = []
 
         for segment in segments {
-            let decoded = decodePreviewPathSegment(String(segment))
-            if decoded == "." || decoded.lowercased() == "%2e" {
+            let decoded = String(segment)
+            if decoded == "." {
                 continue
             }
 
-            if decoded == ".." || decoded.lowercased() == "%2e%2e" {
+            if decoded == ".." {
                 if resolved.isEmpty {
                     return nil
                 }
@@ -221,10 +221,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             normalized += "/"
         }
         return normalized
-    }
-
-    private func decodePreviewPathSegment(_ segment: String) -> String {
-        segment.removingPercentEncoding ?? segment
     }
 
     private func previewConfirmationMessage(for url: URL) -> String {

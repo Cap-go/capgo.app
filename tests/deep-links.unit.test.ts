@@ -49,7 +49,7 @@ describe('installDeepLinkHandler launch URL', () => {
     await installDeepLinkHandler(router)
 
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
-    expect(push.mock.calls[0]?.[0]).toMatchObject({
+    expect(push.mock.calls[0]?.[0]).toEqual({
       path: '/scan',
       query: { preview: 'capgo://preview/channel?appId=com.example.app&channel=pr-1&channelId=7' },
     })

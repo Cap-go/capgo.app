@@ -133,8 +133,17 @@ public class MainActivity extends BridgeActivity {
     private Intent withNativeConfirmedPreview(Intent intent) {
         Intent confirmedIntent = new Intent(intent);
         Uri previewUri = confirmedIntent.getData();
-        if (previewUri != null && previewUri.getQueryParameter(NATIVE_CONFIRMED_PREVIEW_PARAM) == null) {
-            confirmedIntent.setData(previewUri.buildUpon().appendQueryParameter(NATIVE_CONFIRMED_PREVIEW_PARAM, "1").build());
+        if (previewUri != null) {
+            Uri.Builder builder = previewUri.buildUpon().clearQuery();
+            for (String name : previewUri.getQueryParameterNames()) {
+                if (NATIVE_CONFIRMED_PREVIEW_PARAM.equals(name)) {
+                    continue;
+                }
+                for (String value : previewUri.getQueryParameters(name)) {
+                    builder.appendQueryParameter(name, value);
+                }
+            }
+            confirmedIntent.setData(builder.appendQueryParameter(NATIVE_CONFIRMED_PREVIEW_PARAM, "1").build());
         }
         return confirmedIntent;
     }
@@ -179,11 +188,11 @@ public class MainActivity extends BridgeActivity {
             }
 
             String decoded = decodePreviewPathSegment(part);
-            if (".".equals(decoded) || "%2e".equalsIgnoreCase(decoded)) {
+            if (".".equals(decoded)) {
                 continue;
             }
 
-            if ("..".equals(decoded) || "%2e%2e".equalsIgnoreCase(decoded)) {
+            if ("..".equals(decoded)) {
                 if (resolved.isEmpty()) {
                     return null;
                 }

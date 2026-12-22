@@ -161,10 +161,10 @@ export function normalizePreviewPath(rawPath: string) {
 
   for (const segment of segments) {
     const decoded = decodePreviewPathSegment(segment)
-    if (decoded === '.' || decoded.toLowerCase() === '%2e')
+    if (decoded === '.')
       continue
 
-    if (decoded === '..' || decoded.toLowerCase() === '%2e%2e') {
+    if (decoded === '..') {
       if (resolved.length === 0)
         return null
       resolved.pop()
@@ -180,9 +180,12 @@ export function normalizePreviewPath(rawPath: string) {
 function getPreviewPath(url: URL, rawValue?: string) {
   if (url.protocol === 'capgo:') {
     const authorityPath = rawCapgoAuthorityPath(rawValue ?? url.toString())
+    const host = authorityPath?.host.includes(':')
+      ? url.hostname
+      : (authorityPath?.host || url.hostname)
     const hostPath = authorityPath
-      ? (authorityPath.host
-          ? `/${authorityPath.host}${authorityPath.path}`
+      ? (host
+          ? `/${host}${authorityPath.path}`
           : authorityPath.path || '/')
       : (url.hostname ? `/${url.hostname}${url.pathname}` : url.pathname)
     return normalizePreviewPath(hostPath)
@@ -427,12 +430,16 @@ export function normalizeScannedPreviewValue(value: string) {
 }
 
 export function stripNativeConfirmedPreviewParam(value: string) {
-  const url = parseUrl(value)
-  if (!url)
+  const withoutFragment = value.split('#', 1)[0]
+  const [pathPart, ...queryParts] = withoutFragment.split('?')
+  if (queryParts.length === 0)
     return value
 
-  url.searchParams.delete(NATIVE_CONFIRMED_PREVIEW_PARAM)
-  return url.toString()
+  const params = new URLSearchParams(queryParts.join('?'))
+  params.delete(NATIVE_CONFIRMED_PREVIEW_PARAM)
+  const query = params.toString()
+  const stripped = query ? `${pathPart}?${query}` : pathPart
+  return value.includes('#') ? `${stripped}${value.slice(withoutFragment.length)}` : stripped
 }
 
 export function rawUrlClaimsNativeConfirmedPreview(value: string) {

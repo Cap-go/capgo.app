@@ -82,8 +82,10 @@ function mountScan() {
 }
 
 describe('scan page scanner lifecycle', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks()
+    const { resetNativePreviewConfirmationForTests } = await import('../src/services/previewConfirmation.ts')
+    resetNativePreviewConfirmationForTests()
     frameTop = 100
     route.query = {}
     session.getSession.mockResolvedValue({ data: { session: null } })
