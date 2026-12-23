@@ -55,7 +55,7 @@ app.post('/', middlewareAPISecret, triggerValidator('users', 'INSERT'), async (c
   cloudlog({ requestId: c.get('requestId'), message: 'createCustomer stripe' })
   await syncUserPreferenceTags(c, normalizeBentoEmail(record.email), record)
   await syncBentoFirstOrgOnUserCreate(c, record)
-  const ahaEmailResult = await syncUserAhaEmailTags(c, normalizeBentoEmail(record.email), record)
+  const ahaEmailResult = await syncUserAhaEmailTags(c, record.id, normalizeBentoEmail(record.email), record)
   if (ahaEmailResult === false)
     quickError(500, 'bento_aha_email_tag_failed', 'Bento Aha moment email tag delivery failed')
   // The offer lives in server-only app metadata (set by /auth/register).

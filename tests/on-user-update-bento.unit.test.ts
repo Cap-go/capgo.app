@@ -131,6 +131,7 @@ describe('user update Bento subscriber identity', () => {
     )
     expect(syncUserAhaEmailTagsMock).toHaveBeenCalledWith(
       expect.anything(),
+      USER_ID,
       'new.user@example.com',
       record,
       oldRecord,

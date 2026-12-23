@@ -34,7 +34,7 @@ app.post('/', middlewareAPISecret, triggerValidator('users', 'UPDATE'), async (c
   }
 
   await syncUserPreferenceTags(c, newEmail, record, oldRecord, oldEmail)
-  const ahaEmailResult = await syncUserAhaEmailTags(c, newEmail, record, oldRecord, oldEmail)
+  const ahaEmailResult = await syncUserAhaEmailTags(c, record.id, newEmail, record, oldRecord, oldEmail)
   if (ahaEmailResult === false)
     quickError(500, 'bento_aha_email_tag_failed', 'Bento Aha moment email tag delivery failed')
 

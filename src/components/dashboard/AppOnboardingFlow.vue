@@ -301,6 +301,10 @@ const standardIntentOptions = [
   { value: 'exploring', icon: IconCompass },
 ] as const
 const intentOptions = standardIntentOptions
+function isSelectableIntent(intent: typeof selectedIntent.value): intent is (typeof intentOptions)[number]['value'] {
+  return intent !== null && intentOptions.some(option => option.value === intent)
+}
+const hasSelectableIntent = computed(() => isSelectableIntent(selectedIntent.value))
 
 const localCommand = buildConsoleCliApiHostArg(config.apiHost)
 // TODO(2027-03-19): Remove v3 compatibility after all existing OTA checklists have migrated.
@@ -960,8 +964,11 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
   else if (progress.development_environment) {
     selectedDevelopmentEnvironment.value = progress.development_environment
   }
-  if (progress.intent)
-    selectedIntent.value = progress.intent
+  if (progress.intent) {
+    selectedIntent.value = flowStep.value === 'intent' && !isSelectableIntent(progress.intent)
+      ? null
+      : progress.intent
+  }
   if (progress.existing_app === true || progress.existing_app === false)
     existingApp.value = progress.existing_app
   if (progress.existing_app_setup === 'import' || progress.existing_app_setup === 'manual')
@@ -1922,7 +1929,7 @@ async function continueFromGoal() {
   if (isSubmitting.value)
     return
 
-  if (!selectedIntent.value) {
+  if (!hasSelectableIntent.value) {
     toast.error(t('organization-onboarding-intent-required'))
     return
   }
@@ -3241,7 +3248,7 @@ defineExpose({
               <button v-if="canReturnToProfile" type="button" class="d-btn min-h-12 sm:mr-auto" :class="whiteCardSecondaryButtonClass()" data-test="app-onboarding-back-profile" :disabled="isSubmitting" @click="backToProfile">
                 {{ t('button-back') }}
               </button>
-              <button type="button" class="d-btn min-h-12" :class="whiteCardPrimaryButtonClass()" data-test="app-onboarding-continue-intent" :disabled="!selectedIntent || isSubmitting" @click="continueFromGoal()">
+              <button type="button" class="d-btn min-h-12" :class="whiteCardPrimaryButtonClass()" data-test="app-onboarding-continue-intent" :disabled="!hasSelectableIntent || isSubmitting" @click="continueFromGoal()">
                 {{ t('unified-onboarding-continue-intent') }}<IconArrowRight class="h-4 w-4" />
               </button>
             </div>

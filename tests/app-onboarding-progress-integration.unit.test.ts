@@ -1233,4 +1233,65 @@ describe('app onboarding progress analytics integration', () => {
         Reflect.deleteProperty(window, 'matchMedia')
     }
   })
+
+  it('clears retired publish intent when resuming a legacy pre-org draft at the goal step', async () => {
+    const previousUser = writerMocks.main.user
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
+      data: { ...writerMocks.main.user, onboarding },
+      error: null,
+    }))
+    writerMocks.main.user = {
+      id: 'user-legacy-publish-resume',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        step: 'publish_app_question',
+        intent: 'publish',
+      },
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
+      const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
+      expect(continueBtn.disabled).toBe(true)
+
+      const builderOption = container.querySelector('[data-test="onboarding-intent-builder"]') as HTMLButtonElement
+      builderOption.click()
+      await nextTick()
+      expect(continueBtn.disabled).toBe(false)
+
+      continueBtn.click()
+      await vi.waitFor(() => expect(writerMocks.replaceUserOnboardingIfUnchanged.mock.calls.some(
+        call => call[2] && typeof call[2] === 'object' && (call[2] as Record<string, unknown>).intent === 'builder',
+      )).toBe(true))
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.main.user = previousUser
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
 })
