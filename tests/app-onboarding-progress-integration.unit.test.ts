@@ -1481,7 +1481,7 @@ describe('app onboarding progress analytics integration', () => {
           await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({ step: 'details', intent: 'ota' }))
         }
         else {
-          await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.foo.bar/getting-started'))
+          await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.foo.bar/getting-started?conflictResume=1'))
           expect(attempts).toBe(isRetryScenario ? 2 : 1)
         }
       }
@@ -1676,7 +1676,7 @@ describe('app onboarding progress analytics integration', () => {
         await vi.waitFor(() => expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1))
         await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(serverOnboarding))
         if (isSetup)
-          await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.other.app/getting-started'))
+          await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.other.app/getting-started?conflictResume=1'))
         else
           await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/new?mode=manual&conflictResume=1'))
         const attemptsBeforeUnmount = attempts
@@ -2399,7 +2399,7 @@ describe('app onboarding progress analytics integration', () => {
       try {
         app.mount(container)
         await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(completedOnboarding))
-        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps'))
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps?conflictResume=1'))
         const attemptsBeforeUnmount = attempts
         expect(attemptsBeforeUnmount).toBe(mode === 'retry' ? 2 : 1)
         app.unmount()
@@ -2512,7 +2512,7 @@ describe('app onboarding progress analytics integration', () => {
         expect(container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull()
         expect(container.querySelector('[data-test="onboarding-intent-ota"]')).toBeNull()
         appsButton!.click()
-        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps'))
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps?conflictResume=1'))
         expect(attempts).toBe(attemptsBeforeUnmount)
         app.unmount()
         unmounted = true
@@ -2925,7 +2925,7 @@ describe('app onboarding progress analytics integration', () => {
       try {
         app.mount(container)
         await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(legacyOnboarding))
-        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.legacy.app/getting-started'))
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.legacy.app/getting-started?conflictResume=1'))
         expect(writerMocks.router.replace).not.toHaveBeenCalledWith('/app/new?mode=manual&conflictResume=1')
         const attemptsBeforeUnmount = attempts
         expect(attemptsBeforeUnmount).toBe(1)
@@ -3010,7 +3010,7 @@ describe('app onboarding progress analytics integration', () => {
       app.config.warnHandler = () => undefined
       try {
         app.mount(container)
-        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.legacy.app/getting-started'))
+        await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.legacy.app/getting-started?conflictResume=1'))
         app.unmount()
         await nextTick()
         expect(attempts).toBe(0)
@@ -3244,7 +3244,7 @@ describe('app onboarding progress analytics integration', () => {
       const retryButton = container.querySelector('[data-test="onboarding-conflict-recovery-retry"]') as HTMLButtonElement
       writerMocks.main.user = { ...writerMocks.main.user, onboarding: updatedPreOrg }
       retryButton.click()
-      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps'))
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/apps?conflictResume=1'))
       expect(writerMocks.router.replace.mock.calls.filter(call => call[0] === '/app/new?mode=manual&conflictResume=1')).toHaveLength(1)
       expect(attempts).toBe(1)
       app.unmount()
@@ -3319,7 +3319,7 @@ describe('app onboarding progress analytics integration', () => {
     app.config.warnHandler = () => undefined
     try {
       app.mount(container)
-      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.blocked.app/getting-started'))
+      await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.blocked.app/getting-started?conflictResume=1'))
       await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull())
       expect(container.querySelector('.animate-spin')).toBeNull()
       app.unmount()

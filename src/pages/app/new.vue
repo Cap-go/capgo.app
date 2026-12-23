@@ -11,6 +11,7 @@ import { organizationAccessKey } from '~/services/organizationWatchKeys'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
+import { hasOnboardingConflictResumeQuery } from '~/utils/onboardingRedirect'
 
 const route = useRoute('/app/new')
 const capgo = useConsole()
@@ -22,7 +23,7 @@ const { currentOrganization } = storeToRefs(organizationStore)
 const isLoading = ref(true)
 const appsCount = ref<number | null>(null)
 // The user first picks their AI agent or the manual wizard, unless they already chose manual.
-const showManualFlow = ref(route.query.mode === 'manual' || route.query.conflictResume === '1')
+const showManualFlow = ref(route.query.mode === 'manual' || hasOnboardingConflictResumeQuery(route.query))
 // The AI prompt carries an organization API key: only users who own or may create one get the choice.
 const orgApiKeyAccess = ref<AgentKeyAvailability>('denied')
 const canUseAiAgent = computed(() => orgApiKeyAccess.value === 'available')

@@ -101,9 +101,11 @@ import { createOnboardingProgressPersistence, shouldInitializeOnboardingProgress
 import {
   allowOnboardingDashboardExploration,
   getAppGettingStartedPath,
+  hasOnboardingConflictResumeQuery,
   ONBOARDING_DASHBOARD_EXPLORED_EVENT,
   ONBOARDING_SETUP_HANDOFF_STATE_KEY,
   readOnboardingSetupHandoff,
+  withOnboardingConflictResumeParam,
 } from '~/utils/onboardingRedirect'
 import { openOnboardingResumeDialog } from '~/utils/onboardingResumeDialog'
 import { buildInitCliCommand, checklistTaskListMode, manualSetupCliCommand, manualSetupUsesBuilder } from '~/utils/onboardingSetupMode'
@@ -112,6 +114,7 @@ import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 import {
   buildUserOnboardingProgress,
   clampResumableOnboardingStep,
+  isPostAppOnboardingStep,
   parseUserOnboardingProgress,
   resumableOnboardingFlowStep,
   shouldPromptOnboardingResume,
@@ -457,7 +460,8 @@ const currentOrg = computed(() => organizationStore.currentOrganization)
 
 const resumeAppId = computed(() => props.setupAppId ?? '')
 const isConflictResume = computed(() => (
-  (route.query?.conflictResume ?? router.currentRoute?.value?.query?.conflictResume) === '1'
+  hasOnboardingConflictResumeQuery(route.query as Record<string, unknown>)
+  || hasOnboardingConflictResumeQuery(router.currentRoute?.value?.query as Record<string, unknown> | undefined)
 ))
 const canUseStoreImportPreview = computed(() => useImportedStoreIcon.value && !!storeIconPreview.value)
 const iconPreview = computed(() => localIconPreview.value || (canUseStoreImportPreview.value ? storeIconPreview.value : '') || '')
@@ -901,14 +905,8 @@ async function refreshOrganizationsBeforeConflictNavigation(targetRoute: string)
   }
 }
 
-const POST_APP_ONBOARDING_STEPS: ReadonlySet<UserOnboardingStep> = new Set(['channel', 'choice', 'install', 'setup'])
-
-function isPostAppOnboardingStep(step: UserOnboardingStep): boolean {
-  return POST_APP_ONBOARDING_STEPS.has(step)
-}
-
 function isAdoptableOnboardingStep(step: UserOnboardingStep, flow: 'pre_org' | 'existing_org'): boolean {
-  return flow === 'existing_org' ? step === 'details' : !POST_APP_ONBOARDING_STEPS.has(step)
+  return flow === 'existing_org' ? step === 'details' : !isPostAppOnboardingStep(step)
 }
 
 function resolveConflictFallbackRoute(
@@ -918,11 +916,11 @@ function resolveConflictFallbackRoute(
   if (fresh?.status === 'in_progress') {
     const freshStep = resumableOnboardingFlowStep(fresh, fresh.flow)
     if (fresh.app_id && isPostAppOnboardingStep(freshStep))
-      return getAppGettingStartedPath(fresh.app_id)
+      return withOnboardingConflictResumeParam(getAppGettingStartedPath(fresh.app_id))
     if (fresh.flow !== currentFlow && isAdoptableOnboardingStep(freshStep, fresh.flow))
       return fresh.flow === 'existing_org' ? '/app/new?mode=manual&conflictResume=1' : '/onboarding/app?conflictResume=1'
   }
-  return '/apps'
+  return withOnboardingConflictResumeParam('/apps')
 }
 
 async function navigateAfterOnboardingConflict(targetRoute: string): Promise<boolean> {
@@ -979,7 +977,7 @@ async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org
   if (fresh?.status === 'in_progress') {
     const freshStep = resumableOnboardingFlowStep(fresh, fresh.flow)
     if (fresh.app_id && isPostAppOnboardingStep(freshStep))
-      return navigateAfterOnboardingConflict(getAppGettingStartedPath(fresh.app_id))
+      return navigateAfterOnboardingConflict(withOnboardingConflictResumeParam(getAppGettingStartedPath(fresh.app_id)))
     if (fresh.flow === flow && isAdoptableOnboardingStep(freshStep, flow)) {
       const wasHydrating = isHydratingOnboarding.value
       isHydratingOnboarding.value = true
@@ -3290,12 +3288,11 @@ onMounted(async () => {
         && savedProgress.app_id
         && isPostAppOnboardingStep(resumableOnboardingFlowStep(savedProgress, 'pre_org'))
       ) {
-        if (isConflictResume.value) {
-          await navigateAfterOnboardingConflict(getAppGettingStartedPath(savedProgress.app_id))
-          return
-        }
-        onboardingProgressPersistence.abort()
-        await router.replace(getAppGettingStartedPath(savedProgress.app_id))
+        await navigateAfterOnboardingConflict(withOnboardingConflictResumeParam(getAppGettingStartedPath(savedProgress.app_id)))
+        return
+      }
+      if (savedProgress?.status === 'in_progress' && savedProgress.flow === 'existing_org') {
+        await navigateAfterOnboardingConflict(resolveConflictFallbackRoute(savedProgress, 'pre_org'))
         return
       }
       const resumeResult = await maybeResumeSavedOnboarding()
@@ -3304,8 +3301,7 @@ onMounted(async () => {
         return
       }
       if (createdApp.value && flowStep.value === 'setup') {
-        onboardingProgressPersistence.abort()
-        await router.replace(getAppGettingStartedPath(createdApp.value.app_id))
+        await navigateAfterOnboardingConflict(withOnboardingConflictResumeParam(getAppGettingStartedPath(createdApp.value.app_id)))
         return
       }
       resumedFlow = resumeResult
@@ -3589,7 +3585,7 @@ defineExpose({
                 :class="whiteCardSecondaryButtonClass()"
                 :disabled="isRetryingOnboardingConflictNavigation"
                 data-test="onboarding-conflict-recovery-apps"
-                @click="retryOnboardingConflictNavigation('/apps')"
+                @click="retryOnboardingConflictNavigation(withOnboardingConflictResumeParam('/apps'))"
               >
                 {{ t('app-onboarding-continue') }}
               </button>

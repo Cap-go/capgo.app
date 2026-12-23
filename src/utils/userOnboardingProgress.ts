@@ -6,6 +6,11 @@ import type {
 
 export const USER_ONBOARDING_STATUSES = ['in_progress', 'completed', 'abandoned'] as const
 export const USER_ONBOARDING_STEPS = ['intent', 'publish_app_question', 'details', 'organization', 'choice', 'channel', 'install', 'setup'] as const
+export const POST_APP_ONBOARDING_STEPS: ReadonlySet<UserOnboardingStep> = new Set(['channel', 'choice', 'install', 'setup'])
+
+export function isPostAppOnboardingStep(step: UserOnboardingStep): boolean {
+  return POST_APP_ONBOARDING_STEPS.has(step)
+}
 export const USER_ONBOARDING_FLOWS = ['pre_org', 'existing_org'] as const
 export const USER_ONBOARDING_DEVELOPMENT_ENVIRONMENTS = ['hosted_builder', 'ai_assistant', 'hand_coded', 'other', 'local_project', 'exploring', 'skipped'] as const satisfies readonly OnboardingDevelopmentEnvironment[]
 export const USER_ONBOARDING_INTENTS = ['ota', 'builder', 'both', 'exploring', 'publish'] as const

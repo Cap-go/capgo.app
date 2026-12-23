@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import Banner from '~/components/Banner.vue'
 import AppOnboardingFlow from '~/components/dashboard/AppOnboardingFlow.vue'
@@ -12,7 +13,9 @@ import { useMainStore } from '~/stores/main'
 import { shouldShowMobileOnboardingPath } from '~/utils/mobileOnboarding'
 import { clearOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { isCurrentBrowserPhone } from '~/utils/onboardingProfile'
+import { hasOnboardingConflictResumeQuery } from '~/utils/onboardingRedirect'
 import { initialOnboardingSetupScreen } from '~/utils/onboardingSetupMode'
+import { isPostAppOnboardingStep, parseUserOnboardingProgress, resumableOnboardingFlowStep } from '~/utils/userOnboardingProgress'
 
 const router = useRouter()
 const route = useRoute('/onboarding/app')
@@ -26,7 +29,21 @@ const isLoggingOut = ref(false)
 const isNewOrganization = route.query.new_org === '1'
 // Users pick AI or manual setup before the wizard, also when creating another organization.
 // A first-time user already inside the manual wizard (saved progress, resume link) keeps it.
-const explicitResume = typeof route.query.resume === 'string' || typeof route.query.step === 'string' || route.query.conflictResume === '1'
+const savedOnboarding = parseUserOnboardingProgress(main.user?.onboarding)
+const savedOnboardingRequiresConflictFlow = !isNewOrganization
+  && savedOnboarding?.status === 'in_progress'
+  && (
+    savedOnboarding.flow === 'existing_org'
+    || (
+      savedOnboarding.flow === 'pre_org'
+      && Boolean(savedOnboarding.app_id)
+      && isPostAppOnboardingStep(resumableOnboardingFlowStep(savedOnboarding, 'pre_org'))
+    )
+  )
+const explicitResume = typeof route.query.resume === 'string'
+  || typeof route.query.step === 'string'
+  || hasOnboardingConflictResumeQuery(route.query)
+  || savedOnboardingRequiresConflictFlow
 const setupScreen = ref(initialOnboardingSetupScreen({
   onboarding: main.user?.onboarding,
   newOrganization: isNewOrganization,
