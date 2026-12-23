@@ -85,12 +85,36 @@ WITH
         ),
         expires_at = EXCLUDED.expires_at,
         updated_at = now()
-    RETURNING aliases
+      WHERE public.user_aha_email_sync_leases.sweep_token IS NULL
+    RETURNING lease_key, aliases
+  ),
+  fallback_lease AS (
+    INSERT INTO public.user_aha_email_sync_leases (
+      lease_key,
+      user_id,
+      aliases,
+      expires_at,
+      updated_at
+    )
+    SELECT
+      :fallbackLeaseKey::text,
+      :userId::uuid,
+      ma.aliases,
+      :leaseExpiresAt::timestamptz,
+      now()
+    FROM merged_aliases AS ma
+    WHERE NOT EXISTS (SELECT 1 FROM upserted_lease)
+    RETURNING lease_key, aliases
+  ),
+  active_lease AS (
+    SELECT lease_key, aliases FROM upserted_lease
+    UNION ALL
+    SELECT lease_key, aliases FROM fallback_lease
   ),
   all_aliases AS (
     SELECT DISTINCT alias
-    FROM upserted_lease,
-    LATERAL unnest(upserted_lease.aliases) AS alias
+    FROM active_lease,
+    LATERAL unnest(active_lease.aliases) AS alias
     WHERE alias IS NOT NULL AND alias <> ''
   ),
   eligible_owners AS (
@@ -110,4 +134,5 @@ SELECT
   COALESCE((SELECT user_eligible FROM live_user), false) AS user_eligible,
   (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,
   (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,
-  (SELECT COALESCE(jsonb_agg(lease_key ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_keys
+  (SELECT COALESCE(jsonb_agg(lease_key ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_keys,
+  COALESCE((SELECT lease_key FROM active_lease LIMIT 1), :leaseKey::text) AS active_lease_key

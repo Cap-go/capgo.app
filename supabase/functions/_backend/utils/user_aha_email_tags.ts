@@ -57,6 +57,7 @@ interface LeaseQueryRow {
   all_aliases: unknown
   eligible_emails: unknown
   expired_lease_keys?: unknown
+  active_lease_key?: string | null
 }
 
 interface AhaEmailTagUpdate {
@@ -277,6 +278,35 @@ function computeSweepBackoffMs(sweepAttempts: number): number {
   return Math.min(SWEEP_BACKOFF_MAX_MS, SWEEP_BACKOFF_BASE_MS * (2 ** exponent))
 }
 
+async function preserveForegroundLease(
+  c: Context,
+  pg: Awaited<ReturnType<typeof getPgClient>>,
+  userId: string,
+  leaseKey: string,
+  discoveredAliases: Set<string>,
+): Promise<void> {
+  if (discoveredAliases.size === 0)
+    return
+  try {
+    const now = new Date()
+    await claimUserAhaEmailSyncLease.run(pg, {
+      userId,
+      leaseKey,
+      fallbackLeaseKey: crypto.randomUUID(),
+      aliases: [...discoveredAliases].sort(compareStrings),
+      leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
+      nowIso: now.toISOString(),
+    })
+  }
+  catch (preserveError) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'preserveForegroundLease error',
+      error: serializeError(preserveError),
+    })
+  }
+}
+
 async function sweepExpiredUserAhaEmailSyncLeases(
   c: Context,
   pg: Awaited<ReturnType<typeof getPgClient>>,
@@ -300,7 +330,12 @@ async function sweepExpiredUserAhaEmailSyncLeases(
         try {
           await backoffSweptUserAhaEmailSyncLease.run(pg, {
             leaseKey: activeLeaseKey,
+            userId: '00000000-0000-0000-0000-000000000000',
             sweepToken,
+            repairLeaseKey: crypto.randomUUID(),
+            aliases: [],
+            sweepAttempts,
+            preserveOnMissing: false,
             backoffUntil: new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString(),
           })
         }
@@ -363,7 +398,12 @@ async function sweepExpiredUserAhaEmailSyncLeases(
         try {
           await backoffSweptUserAhaEmailSyncLease.run(pg, {
             leaseKey: activeLeaseKey,
+            userId: sweptUserId,
             sweepToken,
+            repairLeaseKey: crypto.randomUUID(),
+            aliases: allAliases,
+            sweepAttempts,
+            preserveOnMissing: true,
             backoffUntil: new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString(),
           })
         }
@@ -409,7 +449,7 @@ export async function syncUserAhaEmailTags(
   collectLegacyEmails(record.onboarding, candidateEmails)
 
   const discoveredAliases = new Set<string>(candidateEmails)
-  const leaseKey = crypto.randomUUID()
+  let leaseKey: string = crypto.randomUUID()
   const pg = await getPgClient(c, false)
   try {
     for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
@@ -417,17 +457,22 @@ export async function syncUserAhaEmailTags(
       const claimed = await claimUserAhaEmailSyncLease.run(pg, {
         userId,
         leaseKey,
+        fallbackLeaseKey: crypto.randomUUID(),
         aliases: [...discoveredAliases].sort(compareStrings),
         leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
         nowIso: now.toISOString(),
       })
+      if (claimed.active_lease_key)
+        leaseKey = claimed.active_lease_key
       const state = parseLeaseSnapshot(claimed)
       for (const alias of state.allAliases)
         discoveredAliases.add(alias)
       const updates = buildAhaEmailTagUpdates(state)
 
-      if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false)
+      if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false) {
+        await preserveForegroundLease(c, pg, userId, leaseKey, discoveredAliases)
         return false
+      }
 
       const released = await releaseUserAhaEmailSyncLease.run(pg, {
         userId,
@@ -451,7 +496,12 @@ export async function syncUserAhaEmailTags(
     }
 
     // State kept changing across all passes; fail so PGMQ retries reconciliation.
+    await preserveForegroundLease(c, pg, userId, leaseKey, discoveredAliases)
     return false
+  }
+  catch (error) {
+    await preserveForegroundLease(c, pg, userId, leaseKey, discoveredAliases)
+    throw error
   }
   finally {
     await closeClient(c, pg)
