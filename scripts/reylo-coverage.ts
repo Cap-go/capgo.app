@@ -1,6 +1,6 @@
 import type { TemplateExpression } from 'typescript'
-import { BUNDLE_SUMMARY_COLUMNS } from '../supabase/functions/shared/bundle-columns.ts'
-import { webhookPublicSelect } from '../supabase/functions/_backend/public/webhooks/response.ts'
+import { BUNDLE_SUMMARY_COLUMNS } from '../backend/functions/shared/bundle-columns.ts'
+import { webhookPublicSelect } from '../backend/functions/_backend/public/webhooks/response.ts'
 
 export interface DynamicTemplate {
   location: string
@@ -49,7 +49,7 @@ export function coverTemplates(
   for (const [id, { location, node }] of templates.entries()) {
     const emitted = [...(observed.get(id) ?? [])]
     const containsSite = (sql: string) => emitted.some(value => value && sql.includes(value))
-    const file = node.getSourceFile().fileName.replace('supabase/functions/_backend/', '')
+    const file = node.getSourceFile().fileName.replace('backend/functions/_backend/', '')
     if (analytics[file]?.some(containsSite)) {
       report.push('Analytics Engine ' + location)
       cloudflare++
@@ -113,14 +113,14 @@ function usageCases(node: TemplateExpression, deviceFilters: string[]): Parts[] 
 }
 
 export async function coverageCases(queueNames: string[]) {
-  const { PUBLIC_SELECT_SQL } = await import('../supabase/functions/_backend/public/apikey/put.ts')
-  const { PROFILE_COLUMNS, UPDATABLE_COLUMNS } = await import('../supabase/functions/_backend/public/user/index.ts')
-  const { APIKEY_DELETE_TABLES, ADMIN_DELETE_TABLES } = await import('../supabase/functions/_backend/public/app/delete.ts')
-  const { UPDATABLE_PROVIDER_COLUMNS } = await import('../supabase/functions/_backend/private/sso/providers.ts')
-  const { CHANNEL_PATCH_COLUMNS } = await import('../supabase/functions/_backend/triggers/cron_rollout_auto_pause.ts')
-  const { STRIPE_INFO_SYNC_COLUMNS } = await import('../supabase/functions/_backend/utils/stripe.ts')
-  const { buildDevicesSqlWhere } = await import('../supabase/functions/_backend/utils/supabase.ts')
-  const { VERSION_COMPARE_OPS } = await import('../supabase/functions/_backend/utils/versionCompare.ts')
+  const { PUBLIC_SELECT_SQL } = await import('../backend/functions/_backend/public/apikey/put.ts')
+  const { PROFILE_COLUMNS, UPDATABLE_COLUMNS } = await import('../backend/functions/_backend/public/user/index.ts')
+  const { APIKEY_DELETE_TABLES, ADMIN_DELETE_TABLES } = await import('../backend/functions/_backend/public/app/delete.ts')
+  const { UPDATABLE_PROVIDER_COLUMNS } = await import('../backend/functions/_backend/private/sso/providers.ts')
+  const { CHANNEL_PATCH_COLUMNS } = await import('../backend/functions/_backend/triggers/cron_rollout_auto_pause.ts')
+  const { STRIPE_INFO_SYNC_COLUMNS } = await import('../backend/functions/_backend/utils/stripe.ts')
+  const { buildDevicesSqlWhere } = await import('../backend/functions/_backend/utils/supabase.ts')
+  const { VERSION_COMPARE_OPS } = await import('../backend/functions/_backend/utils/versionCompare.ts')
   const app = { app_id: 'com.example.test' }
   const filters = {
     ...app,
@@ -190,12 +190,12 @@ export async function coverageCases(queueNames: string[]) {
 }
 
 export async function builderStatements() {
-  const { dailyMauSql, dailyVersionSql } = await import('../supabase/functions/_backend/triggers/cron_stat_app.ts')
-  const { rlsContextSql } = await import('../supabase/functions/_backend/utils/pg_rls.ts')
-  const { buildInsertSql, buildUpsertSql } = await import('../supabase/functions/_backend/utils/supabase.ts')
-  const { consoleRoleSetupSql } = await import('../supabase/functions/_backend/private/console_query_run.ts')
-  const { buildOrganizationUpdateQuery, ORGANIZATION_UPDATE_COLUMNS } = await import('../supabase/functions/_backend/public/organization/put.ts')
-  const { buildStripeInfoPatch, buildStripeInfoUpdateStatement, STRIPE_INFO_TRANSACTION_COLUMNS } = await import('../supabase/functions/_backend/triggers/stripe_event.ts')
+  const { dailyMauSql, dailyVersionSql } = await import('../backend/functions/_backend/triggers/cron_stat_app.ts')
+  const { rlsContextSql } = await import('../backend/functions/_backend/utils/pg_rls.ts')
+  const { buildInsertSql, buildUpsertSql } = await import('../backend/functions/_backend/utils/supabase.ts')
+  const { consoleRoleSetupSql } = await import('../backend/functions/_backend/private/console_query_run.ts')
+  const { buildOrganizationUpdateQuery, ORGANIZATION_UPDATE_COLUMNS } = await import('../backend/functions/_backend/public/organization/put.ts')
+  const { buildStripeInfoPatch, buildStripeInfoUpdateStatement, STRIPE_INFO_TRANSACTION_COLUMNS } = await import('../backend/functions/_backend/triggers/stripe_event.ts')
   const fixture = '00000000-0000-4000-8000-000000000001'
   return {
     'triggers/cron_stat_app.ts': [dailyMauSql, dailyVersionSql],
@@ -233,12 +233,12 @@ export async function builderStatements() {
 }
 
 export async function analyticsStatements(): Promise<Record<string, string[]>> {
-  const { buildStatsInsightsCFQueries } = await import('../supabase/functions/_backend/plugin_runtime/utils/appLogSampling.ts')
-  const { releaseLiveTestUtils: release } = await import('../supabase/functions/_backend/private/release_live.ts')
-  const todo = await import('../supabase/functions/_backend/utils/app_onboarding_todo_evidence.ts')
-  const population = await import('../supabase/functions/_backend/utils/channel_impact_population.ts')
-  const rollout = await import('../supabase/functions/_backend/utils/cloudflare_rollout_stats.ts')
-  const { buildPublicLiveUpdateQueries } = await import('../supabase/functions/_backend/utils/public_live_update_metrics.ts')
+  const { buildStatsInsightsCFQueries } = await import('../backend/functions/_backend/plugin_runtime/utils/appLogSampling.ts')
+  const { releaseLiveTestUtils: release } = await import('../backend/functions/_backend/private/release_live.ts')
+  const todo = await import('../backend/functions/_backend/utils/app_onboarding_todo_evidence.ts')
+  const population = await import('../backend/functions/_backend/utils/channel_impact_population.ts')
+  const rollout = await import('../backend/functions/_backend/utils/cloudflare_rollout_stats.ts')
+  const { buildPublicLiveUpdateQueries } = await import('../backend/functions/_backend/utils/public_live_update_metrics.ts')
   const appId = 'com.example.test'
   const start = new Date('2026-01-01T00:00:00Z')
   const end = new Date('2026-01-02T00:00:00Z')

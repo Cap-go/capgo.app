@@ -1,11 +1,11 @@
-import type { PluginPgClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
+import type { PluginPgClient } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { cloudlogMock } = vi.hoisted(() => ({
   cloudlogMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: vi.fn(),
   serializeError: vi.fn(error => error),
@@ -29,7 +29,7 @@ describe('withReadOnlyPgTransientRetry', () => {
     new Error('Client has encountered a connection error and is not queryable'),
     new TypeError('This socket has been closed.'),
   ])('retries once with a fresh session when pgSession wraps %s', async (cause) => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
     let runCalls = 0
@@ -66,7 +66,7 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('retries once when hyperdrive times out creating a server connection', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
 
@@ -92,7 +92,7 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('rethrows after exactly two attempts when both fail with connection errors', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
     let runCalls = 0
@@ -119,7 +119,7 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('retries when session creation fails with a connection error', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let createCalls = 0
     const connectionError = Object.assign(new Error('Failed query: SELECT 1'), {
@@ -144,8 +144,8 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('does not retry unrelated socket errors, capacity failures, DNS failures or timeouts', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
-    const { isReadOnlyPgConnectionRetryError: isConnectionRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_errors.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { isReadOnlyPgConnectionRetryError: isConnectionRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_errors.ts')
     const cases = [
       new TypeError('This socket has been closed.'),
       Object.assign(new Error('Failed query: SELECT 1'), { name: 'DrizzleQueryError', cause: new Error('Other socket failure') }),
@@ -176,7 +176,7 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('does not retry statement timeout errors', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
 
@@ -201,7 +201,7 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('still retries when cleanup fails after a connection error on the first attempt', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
     let runCalls = 0
@@ -233,7 +233,7 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('rethrows the query error when cleanup fails on the final attempt', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     const connectionError = Object.assign(new Error('Failed query: SELECT 1'), {
       name: 'DrizzleQueryError',
@@ -252,7 +252,7 @@ describe('withReadOnlyPgTransientRetry', () => {
   })
 
   it('does not retry non-transient pgSession failures', async () => {
-    const { withReadOnlyPgTransientRetry } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { withReadOnlyPgTransientRetry } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
     let sessions = 0
 

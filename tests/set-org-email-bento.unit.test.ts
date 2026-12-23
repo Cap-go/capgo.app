@@ -17,23 +17,23 @@ const {
   syncBillingBentoTagsFromStoredStripeInfoMock: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
     c.set('auth', { userId: 'user-123' })
     await next()
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: checkPermissionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   updateCustomerEmail: updateCustomerEmailMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     authPrincipal: (_c: unknown, auth: { userId: string }) => ({ kind: 'jwt', userId: auth.userId }),
@@ -42,7 +42,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
 })
 
 // The org read runs as the caller (withRlsContext), the write on the connection role (getPgClient).
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => undefined,
   getPgClient: async () => mockPgClient(async (text, values) => {
     if (!text.includes('UPDATE public.orgs') || !text.includes('SET management_email'))
@@ -52,11 +52,11 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/triggers/stripe_event.ts', () => ({
+vi.mock('../backend/functions/_backend/triggers/stripe_event.ts', () => ({
   syncBillingBentoTagsFromStoredStripeInfo: syncBillingBentoTagsFromStoredStripeInfoMock,
 }))
 
-const { app } = await import('../supabase/functions/_backend/private/set_org_email.ts')
+const { app } = await import('../backend/functions/_backend/private/set_org_email.ts')
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111'
 const CUSTOMER_ID = 'cus_billing_email'

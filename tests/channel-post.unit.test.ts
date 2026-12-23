@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ChannelAlreadyExistsError } from '../supabase/functions/_backend/utils/channel_insert.ts'
+import { ChannelAlreadyExistsError } from '../backend/functions/_backend/utils/channel_insert.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const TEST_ORG_ID = '00000000-0000-4000-8000-000000000099'
@@ -27,7 +27,7 @@ const pgClient = Object.assign(mockPgClient(adminQuery), {
 })
 const pgSession = {}
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   quickError: (status: number, error: string, message: string, details: Record<string, unknown> = {}) => {
     const issue = new Error(message)
@@ -42,16 +42,16 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission,
   checkPermissionPg,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient,
   getPgExecutor,
@@ -59,17 +59,17 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   logPgError,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   updateOrCreateChannel,
 }))
 
-vi.mock('../supabase/functions/_backend/public/bundle/set_channel.ts', () => ({
+vi.mock('../backend/functions/_backend/public/bundle/set_channel.ts', () => ({
   assertCanPromoteChannelInTransaction,
   setChannelInTransaction,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     isInternalVersionName: (version: string) => version === 'builtin' || version === 'unknown',
@@ -200,7 +200,7 @@ describe('public channel post', () => {
   })
 
   it('rechecks update permission after a concurrent channel creation', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const conflict = Object.assign(new Error('duplicate channel'), { code: '23505', constraint: 'unique_name_app_id' })
     updateOrCreateChannel.mockRejectedValueOnce(conflict)
     const initialLookup = buildAdminChain()
@@ -218,7 +218,7 @@ describe('public channel post', () => {
   })
 
   it('updates the existing channel returned by the insert when the lookup was stale', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     // Hyperdrive served a cached "no channel"; the insert found the real row instead of failing.
     const existing = { id: 42, version: 5, rollout_version: null, public: false, paused_at: null }
     updateOrCreateChannel.mockRejectedValueOnce(new ChannelAlreadyExistsError(existing))
@@ -238,7 +238,7 @@ describe('public channel post', () => {
   })
 
   it('updates the existing channel returned by the insert when the conflict retry lookup was stale', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const conflict = Object.assign(new Error('duplicate channel'), { code: '23505', constraint: 'unique_name_app_id' })
     const existing = { id: 42, version: 5, rollout_version: null, public: false, paused_at: null }
     updateOrCreateChannel.mockRejectedValueOnce(conflict).mockRejectedValueOnce(new ChannelAlreadyExistsError(existing))
@@ -258,7 +258,7 @@ describe('public channel post', () => {
   })
 
   it('does not update the existing channel returned by the insert without update permission', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     updateOrCreateChannel.mockRejectedValueOnce(new ChannelAlreadyExistsError({ id: 42, version: null, rollout_version: null, public: false, paused_at: null }))
     checkPermission.mockImplementation(async (_c: unknown, permission: string) => permission !== 'channel.update_settings')
     await expect(post(context(), { app_id: 'com.test.channel-stale', channel: 'pr-1' }, apiKey())).rejects.toThrow('You can\'t access this app')
@@ -267,7 +267,7 @@ describe('public channel post', () => {
 
   it('rolls back create-and-promote and updates the existing channel returned by the insert', async () => {
     configureTransaction(123, 42)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
     await post(c, { app_id: 'com.test.channel-stale', channel: 'pr-1', version: '1.0.0' }, apiKey())
     expect(transactionEvents).toContain('rollback')
@@ -278,7 +278,7 @@ describe('public channel post', () => {
   })
 
   it('rejects the concurrent update when the key has only creation permission', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     updateOrCreateChannel.mockRejectedValueOnce(Object.assign(new Error('duplicate channel'), { code: '23505', constraint: 'unique_name_app_id' }))
     const initialLookup = buildAdminChain()
     const existingLookup = buildAdminChain({ existingChannelId: 42 })
@@ -294,7 +294,7 @@ describe('public channel post', () => {
   })
 
   it('does not insert when the channel lookup fails', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const failure = new Error('lookup unavailable')
     adminQuery.mockRejectedValueOnce(failure)
     await expect(post(context(), { app_id: 'com.test.channel-lookup', channel: 'preview' }, apiKey())).rejects.toBe(failure)
@@ -302,7 +302,7 @@ describe('public channel post', () => {
   })
 
   it('retries a channel conflict only once', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const conflict = Object.assign(new Error('duplicate channel'), { code: '23505', constraint: 'unique_name_app_id' })
     updateOrCreateChannel.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict)
     await expect(post(context(), { app_id: 'com.test.channel-race', channel: 'preview' }, apiKey())).rejects.toBe(conflict)
@@ -310,7 +310,7 @@ describe('public channel post', () => {
   })
 
   it('names app.update_settings when a key that can only create channels asks for a public one', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     // Write/Developer keys hold app.create_channel but not app.update_settings.
     checkPermission.mockImplementation(async (_c: unknown, permission: string) => permission !== 'app.update_settings')
 
@@ -328,7 +328,7 @@ describe('public channel post', () => {
   })
 
   it('defaults legacy public mobile channel writes to electron false', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -356,7 +356,7 @@ describe('public channel post', () => {
   })
 
   it('preserves explicit electron platform selection', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -372,7 +372,7 @@ describe('public channel post', () => {
   })
 
   it('keeps legacy all-platform public writes electron-compatible when both mobile flags are true', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -390,7 +390,7 @@ describe('public channel post', () => {
     checkPermission
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await expect(post(c, {
@@ -415,7 +415,7 @@ describe('public channel post', () => {
     checkPermission
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await expect(post(c, {
@@ -437,7 +437,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       existingChannelPublic: true,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -463,7 +463,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       existingChannelPublic: true,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -486,7 +486,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       existingChannelPublic: true,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -509,7 +509,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       existingChannelPublic: true,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await expect(post(c, {
@@ -530,7 +530,7 @@ describe('public channel post', () => {
       existingChannelPublic: true,
     }))
     updateOrCreateChannel.mockRejectedValue(new Error('CHANNEL_ZIP_REQUIRED: Channel "production" requires a zip package, but bundle "1.2.3" has no zip. Upload a full zip (omit --delta-only) or set the channel to delta only / zip and delta.'))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await expect(post(c, {
@@ -549,7 +549,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       fromCalls,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -573,7 +573,7 @@ describe('public channel post', () => {
     checkPermission
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.same-version',
@@ -595,7 +595,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       versionId: 456,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -615,7 +615,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       existingRolloutVersion: 456,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -635,7 +635,7 @@ describe('public channel post', () => {
       existingRolloutVersion: 456,
       versionId: 789,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -660,7 +660,7 @@ describe('public channel post', () => {
       existingRolloutVersion: 456,
       versionId: 789,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -686,7 +686,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       existingRolloutVersion: 456,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -712,7 +712,7 @@ describe('public channel post', () => {
       existingRolloutVersion: 456,
       versionId: 789,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -734,7 +734,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       existingRolloutVersion: null,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {
@@ -752,7 +752,7 @@ describe('public channel post', () => {
   })
 
   it('creates and promotes a new channel in one transaction after its scoped grant exists', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
     const key = apiKey()
 
@@ -791,7 +791,7 @@ describe('public channel post', () => {
       transactionEvents.push('promote')
       throw denied
     })
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.new-channel-permission-denied',
@@ -812,7 +812,7 @@ describe('public channel post', () => {
 
   it('rolls back the new channel when the requested bundle is missing', async () => {
     configureTransaction(null)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.new-channel-version-missing',
@@ -838,7 +838,7 @@ describe('public channel post', () => {
       transactionEvents.push('set')
       throw associationError
     })
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.new-channel-association-failure',
@@ -863,7 +863,7 @@ describe('public channel post', () => {
     checkPermission
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.clear-version',
@@ -884,7 +884,7 @@ describe('public channel post', () => {
       versionId: 456,
       versionQueries,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await post(context(), {
       app_id: 'com.test.rollout-id',
@@ -904,7 +904,7 @@ describe('public channel post', () => {
     checkPermission
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.rollout-auth',
@@ -919,7 +919,7 @@ describe('public channel post', () => {
 
   it('rejects rollout targets when a channel has no stable bundle', async () => {
     adminQuery.mockImplementation(buildAdminChain({ existingChannelId: 42, existingChannelVersion: null }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.rollout-no-stable',
@@ -938,7 +938,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       versionId: null,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.missing-version',
@@ -959,7 +959,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       versionId: null,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.missing-rollout-name',
@@ -990,7 +990,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       versionQueries,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.invalid-rollout-id',
@@ -1022,7 +1022,7 @@ describe('public channel post', () => {
       existingChannelVersion: 123,
       versionError: dbFailure,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await expect(post(c, {
@@ -1036,7 +1036,7 @@ describe('public channel post', () => {
   })
 
   it('rejects missing, empty, or whitespace-only channel names before touching Postgres', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     for (const channel of [undefined, null, '', '   ']) {
       await expect(post(context(), {
@@ -1054,7 +1054,7 @@ describe('public channel post', () => {
   })
 
   it('rejects non-string or NUL-containing channel names, non-string app_id, and non-object bodies before touching Postgres', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     for (const channel of [123, true, {}, ['production'], 'production\0']) {
       await expect(post(context(), {
@@ -1091,7 +1091,7 @@ describe('public channel post', () => {
       existingChannelVersion: 7,
       existingChannelPublic: true,
     }))
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await expect(post(c, {
@@ -1110,7 +1110,7 @@ describe('public channel post', () => {
   })
 
   it('rejects create_only with 409 channel_exists on concurrent insert race without retrying as an update', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const existing = { id: 42, version: 9, rollout_version: null, public: true, paused_at: null }
     updateOrCreateChannel.mockRejectedValueOnce(new ChannelAlreadyExistsError(existing))
     const c = context()
@@ -1132,7 +1132,7 @@ describe('public channel post', () => {
   })
 
   it('rejects create_only with 409 channel_exists on Postgres 23505 unique conflict without retrying as an update', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const conflict = Object.assign(new Error('duplicate channel'), { code: '23505', constraint: 'unique_name_app_id' })
     updateOrCreateChannel.mockRejectedValueOnce(conflict)
     const c = context()
@@ -1154,7 +1154,7 @@ describe('public channel post', () => {
   it('denies create_only before revealing an existing channel when app.create_channel is missing', async () => {
     adminQuery.mockImplementation(buildAdminChain({ existingChannelId: 42 }))
     checkPermission.mockResolvedValue(false)
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
 
     await expect(post(context(), {
       app_id: 'com.test.create-only-no-perm',
@@ -1168,7 +1168,7 @@ describe('public channel post', () => {
   })
 
   it('creates a missing channel normally when create_only is true and rejects non-boolean values', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/channel/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/channel/post.ts')
     const c = context()
 
     await post(c, {

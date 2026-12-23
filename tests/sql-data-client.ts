@@ -1,12 +1,12 @@
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import type { CatalogFunctionRow, CompiledConsoleQuery, ConsoleQueryOperation, ConsoleQueryRequest, ConsoleQueryResult, QueryCatalog, QueryColumn, QueryForeignKey } from '../supabase/functions/_backend/private/console_query_sql.ts'
-import type { ConsoleDataClient } from '../supabase/functions/_backend/utils/console_contract.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { CatalogFunctionRow, CompiledConsoleQuery, ConsoleQueryOperation, ConsoleQueryRequest, ConsoleQueryResult, QueryCatalog, QueryColumn, QueryForeignKey } from '../backend/functions/_backend/private/console_query_sql.ts'
+import type { ConsoleDataClient } from '../backend/functions/_backend/utils/console_contract.ts'
 import type { LocalStackHttp } from './local-stack-http'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { decodeJwt } from 'jose'
-import { escapeLiteral, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { compileConsoleQuery, ConsoleQueryError, functionFromCatalogRow, shapeConsoleQueryResult } from '../supabase/functions/_backend/private/console_query_sql.ts'
+import { escapeLiteral, Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { compileConsoleQuery, ConsoleQueryError, functionFromCatalogRow, shapeConsoleQueryResult } from '../backend/functions/_backend/private/console_query_sql.ts'
 import { createLocalStackHttp } from './local-stack-http'
 
 /**

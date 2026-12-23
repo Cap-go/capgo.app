@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { reserveCaptchaFallbackQuota } from '../supabase/functions/_backend/utils/rate_limit.ts'
+import { reserveCaptchaFallbackQuota } from '../backend/functions/_backend/utils/rate_limit.ts'
 
 const CAPTCHA_FALLBACK_EMAIL_LIMIT = 4
 

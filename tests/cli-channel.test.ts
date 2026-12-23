@@ -2,7 +2,7 @@ import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
 import { createClient } from './sql-data-client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { getCanonicalAppVersionR2Path } from '../supabase/functions/_backend/utils/app_version_r2_path.ts'
+import { getCanonicalAppVersionR2Path } from '../backend/functions/_backend/utils/app_version_r2_path.ts'
 import { createTestSDK } from './cli-sdk-utils'
 import { BASE_URL, createAppVersions, createDirectApiKeyWithBindings, createIsolatedSeedAppOptions, getSupabaseClient, resetAndSeedAppData, resetAppData, SUPABASE_ANON_KEY, SUPABASE_BASE_URL, USER_ID } from './test-utils'
 

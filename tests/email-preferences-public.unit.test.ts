@@ -43,12 +43,12 @@ const {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   unsubscribeBento: unsubscribeBentoMock,
   getBentoSubscriberEmailByUuid: getBentoSubscriberEmailByUuidMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cache.ts', () => ({
   CacheHelper: class {
     buildRequest() {
       return new Request('https://cache.local/email-preferences')
@@ -59,15 +59,15 @@ vi.mock('../supabase/functions/_backend/utils/cache.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/captcha.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/captcha.ts', () => ({
   verifyCaptchaToken: verifyCaptchaTokenMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   getClientIP: () => '203.0.113.10',
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => undefined,
   getPgClient: async () => mockPgClient(async (text: string, values: readonly unknown[] = []) => {
     const run = async (result: Promise<{ data: unknown, error: unknown }>) => {
@@ -118,12 +118,12 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_preferences.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/user_preferences.ts', () => ({
   syncUserPreferenceTags: syncUserPreferenceTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     getEnv: getEnvMock,
@@ -136,7 +136,7 @@ const {
   escapeIlikeExact,
   sanitizeOptOutPreferences,
   visitorUuidSchema,
-} = await import('../supabase/functions/_backend/private/email_preferences.ts')
+} = await import('../backend/functions/_backend/private/email_preferences.ts')
 
 const VISITOR_UUID = '11111111-1111-4111-8111-111111111111'
 const VISITOR_UUID_BENTO = '11111111111141118111111111111111'

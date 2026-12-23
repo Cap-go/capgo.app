@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isR2TransientError, RetryBucket } from '../supabase/functions/_backend/files/retry.ts'
+import { isR2TransientError, RetryBucket } from '../backend/functions/_backend/files/retry.ts'
 
 const r2InternalError = () => new Error('createMultipartUpload: We encountered an internal error. Please try again. (10001)')
 

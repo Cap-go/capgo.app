@@ -59,39 +59,39 @@ const {
   terminalSecondsMock: vi.fn((_orgId: unknown) => 0),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/card_expiry_dunning.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/card_expiry_dunning.ts', () => ({
   checkExpiringPaymentMethodForOrg: checkExpiringPaymentMethodForOrgMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/credit_auto_top_up.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/credit_auto_top_up.ts', () => ({
   maybeAutoTopUpCredits: maybeAutoTopUpCreditsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgExecutor: vi.fn(() => mockPgExecutor(async () => ({ rows: [] }))),
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   quickError: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembers: sendNotifToOrgMembersMock,
   sendNotifToOrgMembersOnce: sendNotifToOrgMembersOnceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   syncSubscriptionData: syncSubscriptionDataMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   getCurrentPlanNameOrg: getCurrentPlanNameOrgMock,
   getOrgExtraMau: vi.fn(async () => 0),
   getPlanUsageAndFit: vi.fn(),
@@ -108,11 +108,11 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   supabaseAdmin: supabaseAdminMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: sendEventToTrackingMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: vi.fn((_c: unknown, key: string) => key === 'WEBAPP_URL' ? 'https://console.capgo.app/' : undefined),
   isStripeConfigured: isStripeConfiguredMock,
   trimTrailingSlashes: (value: string) => {
@@ -179,7 +179,7 @@ async function replayOnAdminMock(text: string, values: unknown[] = []): Promise<
   throw new Error(`unexpected query ${text}`)
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(
     async (text: string, values?: readonly unknown[]) => ({ rows: (await replayOnAdminMock(text, values ? [...values] : [])) as Record<string, unknown>[] }),
@@ -216,7 +216,7 @@ function trackingCalls(orgId: string) {
 
 describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
   it.concurrent('sends the trial-expired onboarding reminder only through the one-time helper with org context', async () => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = onboardingOrgUuid(1)
 
     const result = await handleOrgNotificationsAndEvents(
@@ -268,7 +268,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
   })
 
   it.concurrent('does not re-emit User need onboarding when the once-helper finds an existing claim', async () => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = alreadyClaimedOnboardingOrgUuid(2)
 
     await handleOrgNotificationsAndEvents(
@@ -289,7 +289,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
   })
 
   it.concurrent('does not send plan usage alerts from stale total percent alone', async () => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = orgUuid(3)
 
     const result = await handleOrgNotificationsAndEvents(
@@ -329,7 +329,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
   })
 
   it.concurrent.each([50, 70, 90])('sends the %i percent alert expected by the email template', async (threshold) => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = orgUuid(100 + threshold)
 
     const result = await handleOrgNotificationsAndEvents(
@@ -406,7 +406,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
   })
 
   it.concurrent('never sends a usage alert for bandwidth (bandwidth is unlimited)', async () => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = orgUuid(4)
 
     const result = await handleOrgNotificationsAndEvents(
@@ -436,7 +436,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
   })
 
   it.concurrent('sends both the onboarding nudge and the usage alert to a paying build-only org', async () => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     // "onboarding" in the id makes the org not onboarded and onboarding-needed.
     const orgId = onboardingOrgUuid(5)
     await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, {
@@ -453,7 +453,7 @@ describe('handleOrgNotificationsAndEvents onboarding reminder', () => {
 
 describe('trial usage emails', () => {
   it.concurrent('marks the usage alert of an org in trial with its days left', async () => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = orgUuid(6)
     const trialAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString()
     await handleOrgNotificationsAndEvents(createContext(), {
@@ -487,7 +487,7 @@ describe('trial entitlement cutoff', () => {
     ['a trial with days left', 3 * 24, true],
     ['a trial on its expiry day, before trial_at', 0, false],
   ])('checks build-only usage for %s: %s', async (_label, hoursAhead, expectsAlert) => {
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     // "onboarding" in the id makes the org not onboarded, so only an active
     // plan entitlement (a running trial here) turns on plan usage checks.
     const orgId = onboardingOrgUuid(200 + hoursAhead)
@@ -523,7 +523,7 @@ describe('getTrialEmailDetails', () => {
     ['a paid subscription inside its trial dates', { status: 'succeeded', trial_at: '2026-12-08T10:00:00Z' }, { is_trial: 'false', trial_days_left: 0 }],
     ['no stripe info', null, { is_trial: 'false', trial_days_left: 0 }],
   ])('for %s', async (_label, stripeInfo, expected) => {
-    const { getTrialEmailDetails } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { getTrialEmailDetails } = await import('../backend/functions/_backend/utils/plans.ts')
     expect(getTrialEmailDetails(stripeInfo, Date.parse('2026-12-02T12:00:00Z'))).toEqual(expected)
   })
 })
@@ -534,7 +534,7 @@ describe('getExceededEmailDetails', () => {
     ['MAU and storage', { bandwidth_exceeded: false, build_time_exceeded: false, mau_exceeded: true, storage_exceeded: true, terminal_time_exceeded: true }, { mau_exceeded: 'true', storage_exceeded: 'true', build_time_exceeded: 'false' }],
     ['no flags', null, { mau_exceeded: 'false', storage_exceeded: 'false', build_time_exceeded: 'false' }],
   ])('for %s', async (_label, flags, expected) => {
-    const { getExceededEmailDetails } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { getExceededEmailDetails } = await import('../backend/functions/_backend/utils/plans.ts')
     expect(getExceededEmailDetails(flags)).toEqual(expected)
   })
 })
@@ -564,7 +564,7 @@ describe('checkPlanStatusOnly failures', () => {
       })),
     })
 
-    const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { checkPlanStatusOnly } = await import('../backend/functions/_backend/utils/plans.ts')
     const orgId = orgUuid(10)
     const querySpy = vi.fn(async () => ({ rows: [] }))
     const pgDb = mockPgExecutor(querySpy)
@@ -614,7 +614,7 @@ describe('plan status refresh after credit purchase', () => {
     maybeAutoTopUpCreditsMock.mockResolvedValueOnce(true)
     const pgDb = mockPgExecutor(vi.fn(async () => ({ rows: [] })))
 
-    const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { checkPlanStatusOnly } = await import('../backend/functions/_backend/utils/plans.ts')
     await checkPlanStatusOnly(createContext(), orgId, pgDb as any)
 
     expect(maybeAutoTopUpCreditsMock).toHaveBeenCalledTimes(1)
@@ -631,7 +631,7 @@ describe('plan status refresh after credit purchase', () => {
     supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
     const pgDb = mockPgExecutor(vi.fn(async () => ({ rows: [] })))
 
-    const { checkPlanStatusOnly } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { checkPlanStatusOnly } = await import('../backend/functions/_backend/utils/plans.ts')
     await checkPlanStatusOnly(createContext(), orgId, pgDb as any)
 
     expect(getPlanUsageAndFitUncachedMock).toHaveBeenCalledTimes(1)
@@ -647,7 +647,7 @@ describe('plan status refresh after credit purchase', () => {
     isGoodPlanAfterRefreshMock.mockReturnValueOnce(false)
     queuedCronStatOrgMock.mockClear()
 
-    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { refreshPlanStatusAfterCreditGrant } = await import('../backend/functions/_backend/utils/plans.ts')
     await refreshPlanStatusAfterCreditGrant(createContext(), orgId)
 
     expect(queuedCronStatOrgMock).toHaveBeenCalledWith(orgId)
@@ -662,7 +662,7 @@ describe('plan status refresh after credit purchase', () => {
     supabaseAdminMock.mockReturnValue(orgAdminMock(orgId))
     queuedCronStatOrgMock.mockClear()
 
-    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { refreshPlanStatusAfterCreditGrant } = await import('../backend/functions/_backend/utils/plans.ts')
     await refreshPlanStatusAfterCreditGrant(createContext(), orgId)
 
     expect(queuedCronStatOrgMock).not.toHaveBeenCalled()
@@ -675,7 +675,7 @@ describe('plan status refresh after credit purchase', () => {
     getPgClientMock.mockRejectedValueOnce(new Error('pg unavailable'))
     queuedCronStatOrgMock.mockClear()
 
-    const { refreshPlanStatusAfterCreditGrant } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { refreshPlanStatusAfterCreditGrant } = await import('../backend/functions/_backend/utils/plans.ts')
     await expect(refreshPlanStatusAfterCreditGrant(createContext(), orgId)).resolves.toBeUndefined()
 
     expect(queuedCronStatOrgMock).toHaveBeenCalledWith(orgId)
@@ -751,7 +751,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : { data: null, error: null }),
     }))
 
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
 
     const orgId = orgUuid(20)
     await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any))
@@ -790,7 +790,7 @@ describe('userAbovePlan overage billing cycle', () => {
     }))
 
     const orgId = orgUuid(21)
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
 
     expect(result.finalIsGoodPlan).toBe(true)
@@ -819,7 +819,7 @@ describe('userAbovePlan overage billing cycle', () => {
         ? { subscription_anchor_start: new Date(cycleStart).toISOString(), subscription_anchor_end: new Date(cycleStart + 30 * day).toISOString() }
         : { overage_unpaid: 0 }, error: null })),
     }))
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await handleOrgNotificationsAndEvents(createContext(), {
       customer_id: 'cus_credit_only_after_trial',
       has_usage_credits: true,
@@ -845,7 +845,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : { overage_unpaid: 0 }, error: null })),
     }))
     try {
-      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
       await expect(handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any))
         .rejects
         .toThrow('plan_unavailable')
@@ -873,7 +873,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
     }))
     const orgId = orgUuid(23)
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
 
     expect(result.finalIsGoodPlan).toBe(true)
@@ -902,7 +902,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
     }))
     try {
-      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
       const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
 
       expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time', p_overage_amount: 3_596_400, p_included_amount: 3600 }))
@@ -927,7 +927,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : { overage_unpaid: 0 }, error: null })),
     }))
     try {
-      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
       const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
 
       expect(rpcMock).toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time', p_overage_amount: 3_596_400, p_included_amount: 3600 }))
@@ -949,7 +949,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : null, error: null })),
     }))
     try {
-      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
       await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
       expect(terminalSecondsMock).toHaveBeenCalledWith(orgId)
       expect(rpcMock).not.toHaveBeenCalledWith('apply_usage_overage', expect.objectContaining({ p_metric: 'terminal_time' }))
@@ -968,7 +968,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : { overage_unpaid: 500 }, error: null })),
     }))
     try {
-      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
       const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
 
       expect(result.finalIsGoodPlan).toBe(true)
@@ -990,7 +990,7 @@ describe('userAbovePlan overage billing cycle', () => {
         : { overage_unpaid: 500 }, error: null })),
     }))
     try {
-      const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+      const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
       const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, true, ZERO_USAGE, replayPgSession as any)
 
       expect(result.exceededFlags?.terminal_time_exceeded).toBeNull()
@@ -1009,7 +1009,7 @@ describe('userAbovePlan overage billing cycle', () => {
         ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
         : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
     }))
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
     expect(sendNotifToOrgMembersMock).toHaveBeenCalledWith(
       expect.anything(), 'user:upgrade_to_maker', 'usage_limit',
@@ -1036,7 +1036,7 @@ describe('userAbovePlan overage billing cycle', () => {
       org.stripe_info.status = 'canceled' as any
       org.stripe_info.trial_at = new Date(Date.now() + 8 * 86_400_000).toISOString() as any
     }
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await handleOrgNotificationsAndEvents(createContext(), org, orgId, false, ZERO_USAGE, replayPgSession as any)
     expect(rpcMock).toHaveBeenCalledWith('find_best_plan_v3', { mau, bandwidth: 0, storage: 0, build_time_unit: 0 })
   })
@@ -1056,7 +1056,7 @@ describe('userAbovePlan overage billing cycle', () => {
     const org = payingOrg()
     org.stripe_info.status = 'canceled' as any
     org.stripe_info.trial_at = new Date(Date.now() + 8 * 86_400_000).toISOString() as any
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await handleOrgNotificationsAndEvents(createContext(), org, orgId, false, ZERO_USAGE, replayPgSession as any)
     expect(rpcMock).toHaveBeenCalledWith('find_best_plan_v3', { mau: 6000, bandwidth: 0, storage: 0, build_time_unit: 500 })
   })
@@ -1069,7 +1069,7 @@ describe('userAbovePlan overage billing cycle', () => {
         ? { subscription_anchor_start: '2026-10-01T00:00:00Z', subscription_anchor_end: '2026-11-01T00:00:00Z' }
         : name === 'find_best_plan_v3' ? 'Maker' : { overage_unpaid: 500 }, error: null })),
     }))
-    const { handleOrgNotificationsAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { handleOrgNotificationsAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     const result = await handleOrgNotificationsAndEvents(createContext(), payingOrg(), orgId, false, ZERO_USAGE, replayPgSession as any)
     expect(result.finalIsGoodPlan).toBe(false)
     expect(result.exceededFlags?.mau_exceeded).toBe(true)
@@ -1138,7 +1138,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
     setupSyncOrg(orgId)
     syncSubscriptionDataMock.mockResolvedValueOnce({ ok: false })
 
-    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { syncSubscriptionAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)
 
     expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
@@ -1161,7 +1161,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
       defaultPaymentMethodCard: null,
     })
 
-    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { syncSubscriptionAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)
 
     expect(checkExpiringPaymentMethodForOrgMock).toHaveBeenCalledWith(
@@ -1182,7 +1182,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
       defaultPaymentMethodCard: null,
     })
 
-    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { syncSubscriptionAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)
 
     expect(checkExpiringPaymentMethodForOrgMock).not.toHaveBeenCalled()
@@ -1205,7 +1205,7 @@ describe('syncSubscriptionAndEvents card expiry dunning orchestration', () => {
       error: deliveryError,
     })
 
-    const { syncSubscriptionAndEvents } = await import('../supabase/functions/_backend/utils/plans.ts')
+    const { syncSubscriptionAndEvents } = await import('../backend/functions/_backend/utils/plans.ts')
     await expect(syncSubscriptionAndEvents(createContext(), orgId, replayPgSession as any)).rejects.toThrow('bento tracking returned false')
 
     expect(checkExpiringPaymentMethodForOrgMock).toHaveBeenCalledWith(

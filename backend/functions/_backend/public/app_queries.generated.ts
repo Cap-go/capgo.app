@@ -1,0 +1,2885 @@
+// Written by `reylo generate typescript` from backend/functions/_backend/public/app_queries: edit the queries and run it again, never this file.
+import * as reylo from "reylo/module";
+import type { Json, JsonInput, Query, QueryColumns } from "reylo";
+
+export const acquireBundlesAdvisoryXactLocks = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT pg_catalog.pg_advisory_xact_lock(version_id)\nFROM unnest(:versionIds::bigint[]) AS version_id\nORDER BY version_id\n",
+  params: ["versionIds"],
+  cardinality: "many",
+  value: true,
+  text: "SELECT pg_catalog.pg_advisory_xact_lock(version_id)\nFROM unnest($1::bigint[]) AS version_id\nORDER BY version_id",
+  order: ["versionIds"],
+  marks: [[64,66]],
+  inputs: {"versionIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false}},
+  columns: [["pg_advisory_xact_lock","text"]],
+  row: (v) => ({ "pg_advisory_xact_lock": v[0] }),
+  outer: {"order":true},
+  source: "backend/functions/_backend/public/app_queries/channel/acquire_bundles_advisory_xact_locks.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<acquireBundlesAdvisoryXactLocks.Params, acquireBundlesAdvisoryXactLocks.Row, "many", "postgres", acquireBundlesAdvisoryXactLocks.QueryError> & QueryColumns<acquireBundlesAdvisoryXactLocks.Row> & {
+  readonly source: string;
+  readonly "~standard": acquireBundlesAdvisoryXactLocks.StandardQuery;
+};
+export declare namespace acquireBundlesAdvisoryXactLocks {
+  type Params = { versionIds: (number | bigint | string)[] };
+  type Row = string | null;
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "pg_advisory_xact_lock"; decode(value: string): string }] } }
+}
+
+export const checkApikeyOrgCreateCapability = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.apikey_has_current_org_create_capability(:apikeyRbacId::uuid) AS allowed\n",
+  params: ["apikeyRbacId"],
+  cardinality: "one",
+  readOnly: true,
+  text: "SELECT public.apikey_has_current_org_create_capability($1::uuid) AS allowed",
+  order: ["apikeyRbacId"],
+  marks: [[55,57]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["allowed","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "allowed": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/check_apikey_org_create_capability.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkApikeyOrgCreateCapability.Params, checkApikeyOrgCreateCapability.Row, "one", "postgres", checkApikeyOrgCreateCapability.QueryError> & QueryColumns<checkApikeyOrgCreateCapability.Row> & {
+  readonly source: string;
+  readonly "~standard": checkApikeyOrgCreateCapability.StandardQuery;
+};
+export declare namespace checkApikeyOrgCreateCapability {
+  type Params = { apikeyRbacId: string };
+  type Row = { allowed: boolean | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
+}
+
+export const checkBundleIsActive = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT 1 AS ok\nFROM public.app_versions\nWHERE id = :id::bigint AND deleted = false\n",
+  params: ["id"],
+  cardinality: "maybeOne",
+  text: "SELECT 1 AS ok\nFROM public.app_versions\nWHERE id = $1::bigint AND deleted = false",
+  order: ["id"],
+  marks: [[51,53]],
+  inputs: {"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["ok","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "ok": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/bundle/check_bundle_is_active.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkBundleIsActive.Params, checkBundleIsActive.Row, "maybeOne", "postgres", checkBundleIsActive.QueryError> & QueryColumns<checkBundleIsActive.Row> & {
+  readonly source: string;
+  readonly "~standard": checkBundleIsActive.StandardQuery;
+};
+export declare namespace checkBundleIsActive {
+  type Params = { id: number | bigint | string };
+  type Row = { ok: 1 };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ok"; decode(value: string): 1 }] } }
+}
+
+export const checkBundlesLinkedElsewhere = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT :versionIds::bigint[] AS version_ids\n)\nSELECT 1 AS ok\nFROM public.channels c\nCROSS JOIN input\nWHERE c.app_id = :appId\n  AND c.id <> :excludeChannelId::bigint\n  AND (\n    c.version = ANY(input.version_ids)\n    OR c.rollout_version = ANY(input.version_ids)\n  )\nLIMIT 1\n",
+  params: ["versionIds","appId","excludeChannelId"],
+  cardinality: "maybeOne",
+  text: "WITH input AS (\n  SELECT $1::bigint[] AS version_ids\n)\nSELECT 1 AS ok\nFROM public.channels c\nCROSS JOIN input\nWHERE c.app_id = $2\n  AND c.id <> $3::bigint\n  AND (\n    c.version = ANY(input.version_ids)\n    OR c.rollout_version = ANY(input.version_ids)\n  )\nLIMIT 1",
+  order: ["versionIds","appId","excludeChannelId"],
+  marks: [[25,27],[127,129],[144,146]],
+  inputs: {"versionIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"excludeChannelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["ok","int"]],
+  readers: { int: reylo.readNumber },
+  row: (v) => ({ "ok": v[0] }),
+  outer: {"limit":true},
+  source: "backend/functions/_backend/public/app_queries/channel/check_bundles_linked_elsewhere.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkBundlesLinkedElsewhere.Params, checkBundlesLinkedElsewhere.Row, "maybeOne", "postgres", checkBundlesLinkedElsewhere.QueryError> & QueryColumns<checkBundlesLinkedElsewhere.Row> & {
+  readonly source: string;
+  readonly "~standard": checkBundlesLinkedElsewhere.StandardQuery;
+};
+export declare namespace checkBundlesLinkedElsewhere {
+  type Params = { versionIds: (number | bigint | string)[]; appId: string; excludeChannelId: number | bigint | string };
+  type Row = { ok: 1 };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ok"; decode(value: string): 1 }] } }
+}
+
+export const checkChannelDeletePermissionDirect = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.rbac_check_permission_direct(\n  public.rbac_perm_channel_delete(),\n  :userId::uuid,\n  :ownerOrg::uuid,\n  :appId::varchar,\n  :channelId::bigint,\n  :effectiveApikey::text\n) AS allowed\n",
+  params: ["userId","ownerOrg","appId","channelId","effectiveApikey"],
+  cardinality: "one",
+  text: "SELECT public.rbac_check_permission_direct(\n  public.rbac_perm_channel_delete(),\n  $1::uuid,\n  $2::uuid,\n  $3::varchar,\n  $4::bigint,\n  $5::text\n) AS allowed",
+  order: ["userId","ownerOrg","appId","channelId","effectiveApikey"],
+  marks: [[83,85],[95,97],[107,109],[122,124],[136,138]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"effectiveApikey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["allowed","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "allowed": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/channel/check_channel_delete_permission_direct.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkChannelDeletePermissionDirect.Params, checkChannelDeletePermissionDirect.Row, "one", "postgres", checkChannelDeletePermissionDirect.QueryError> & QueryColumns<checkChannelDeletePermissionDirect.Row> & {
+  readonly source: string;
+  readonly "~standard": checkChannelDeletePermissionDirect.StandardQuery;
+};
+export declare namespace checkChannelDeletePermissionDirect {
+  type Params = { userId: string; ownerOrg: string; appId: string; channelId: number | bigint | string; effectiveApikey: string };
+  type Row = { allowed: boolean | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
+}
+
+export const claimOpenUploadSession = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.app_versions\nSET r2_path = NULL\nWHERE id = :versionId::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path = :bundlePath\nRETURNING id\n",
+  params: ["versionId","bundlePath"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.app_versions\nSET r2_path = NULL\nWHERE id = $1::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path = $2\nRETURNING id",
+  order: ["versionId","bundlePath"],
+  marks: [[57,59],[143,145]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"bundlePath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/bundle/claim_open_upload_session.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<claimOpenUploadSession.Params, claimOpenUploadSession.Row, "maybeOne", "postgres", claimOpenUploadSession.QueryError> & QueryColumns<claimOpenUploadSession.Row> & {
+  readonly source: string;
+  readonly "~standard": claimOpenUploadSession.StandardQuery;
+};
+export declare namespace claimOpenUploadSession {
+  type Params = { versionId: number | bigint | string; bundlePath: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const claimStaleUploadSession = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.app_versions\nSET r2_path = NULL\nWHERE id = :versionId::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path IS NULL\n  AND updated_at = :updatedAt::timestamptz\nRETURNING id\n",
+  params: ["versionId","updatedAt"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.app_versions\nSET r2_path = NULL\nWHERE id = $1::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path IS NULL\n  AND updated_at = $2::timestamptz\nRETURNING id",
+  order: ["versionId","updatedAt"],
+  marks: [[57,59],[168,170]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"updatedAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/public/app_queries/bundle/claim_stale_upload_session.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<claimStaleUploadSession.Params, claimStaleUploadSession.Row, "maybeOne", "postgres", claimStaleUploadSession.QueryError> & QueryColumns<claimStaleUploadSession.Row> & {
+  readonly source: string;
+  readonly "~standard": claimStaleUploadSession.StandardQuery;
+};
+export declare namespace claimStaleUploadSession {
+  type Params = { versionId: number | bigint | string; updatedAt: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const completePendingAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.apps\nSET need_onboarding = false\nWHERE app_id = :appId\n  AND need_onboarding = true\nRETURNING *\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.apps\nSET need_onboarding = false\nWHERE app_id = $1\n  AND need_onboarding = true\nRETURNING *",
+  order: ["appId"],
+  marks: [[62,64]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["created_at","timestamptz"],["app_id","text"],["icon_url","text"],["user_id","text"],["name","text"],["last_version","text"],["updated_at","timestamptz"],["id","text"],["retention","int8"],["owner_org","text"],["default_upload_channel","text"],["transfer_history","json[]"],["channel_device_count","int8"],["manifest_bundle_count","int8"],["expose_metadata","bool"],["allow_preview","bool"],["allow_device_custom_id","bool"],["need_onboarding","bool"],["existing_app","bool"],["ios_store_url","text"],["android_store_url","text"],["build_timeout_seconds","int8"],["build_timeout_updated_at","timestamptz"],["block_provider_infra_requests","bool"],["rollout_channel_count","int8"],["rollout_paused_version_names","text[]"],["created_from_onboarding","bool"],["onboarding_completed_at","timestamptz"],["onboarding","json"],["device_data_collection","json"],["bundle_incompatible_alert","text"],["serving_regions","text[]"],["serving_region_mode","text"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "created_at": v[0], "app_id": v[1], "icon_url": v[2], "user_id": v[3], "name": v[4], "last_version": v[5], "updated_at": v[6], "id": v[7], "retention": v[8], "owner_org": v[9], "default_upload_channel": v[10], "transfer_history": v[11], "channel_device_count": v[12], "manifest_bundle_count": v[13], "expose_metadata": v[14], "allow_preview": v[15], "allow_device_custom_id": v[16], "need_onboarding": v[17], "existing_app": v[18], "ios_store_url": v[19], "android_store_url": v[20], "build_timeout_seconds": v[21], "build_timeout_updated_at": v[22], "block_provider_infra_requests": v[23], "rollout_channel_count": v[24], "rollout_paused_version_names": v[25], "created_from_onboarding": v[26], "onboarding_completed_at": v[27], "onboarding": v[28], "device_data_collection": v[29], "bundle_incompatible_alert": v[30], "serving_regions": v[31], "serving_region_mode": v[32] }),
+  dimensions: reylo.arrayDimensions,
+  source: "backend/functions/_backend/public/app_queries/app/complete_pending_app_onboarding.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<completePendingAppOnboarding.Params, completePendingAppOnboarding.Row, "maybeOne", "postgres", completePendingAppOnboarding.QueryError> & QueryColumns<completePendingAppOnboarding.Row> & {
+  readonly source: string;
+  readonly "~standard": completePendingAppOnboarding.StandardQuery;
+};
+export declare namespace completePendingAppOnboarding {
+  type Params = { appId: string };
+  type Row = {
+    created_at: string | null;
+    app_id: string;
+    icon_url: string;
+    user_id: string | null;
+    name: string | null;
+    last_version: string | null;
+    updated_at: string | null;
+    /** UUID scope id for RBAC (app-level roles reference this id). */
+    id: string | null;
+    retention: bigint;
+    owner_org: string;
+    default_upload_channel: string;
+    transfer_history: Json[] | null;
+    channel_device_count: bigint;
+    manifest_bundle_count: bigint;
+    /** When true, bundle link and comment metadata are exposed to the plugin in update responses */
+    expose_metadata: boolean;
+    /** When true, bundle preview is enabled for this app */
+    allow_preview: boolean;
+    /** When true, devices can persist custom_id via unauthenticated /stats telemetry. When false, custom_id is ignored and a customIdBlocked stat is emitted. */
+    allow_device_custom_id: boolean;
+    /** True while the app is in the guided onboarding flow and may contain temporary onboarding/demo data. */
+    need_onboarding: boolean;
+    /** True when the customer already has an existing mobile app and the CLI should not scaffold a fresh Capacitor app during onboarding. */
+    existing_app: boolean;
+    /** Optional App Store URL collected during onboarding to prefill metadata for existing apps. */
+    ios_store_url: string | null;
+    /** Optional Google Play URL collected during onboarding to prefill metadata for existing apps. */
+    android_store_url: string | null;
+    /** Maximum native cloud build runtime in seconds before the job is cancelled and billable time is capped. */
+    build_timeout_seconds: bigint;
+    /** Timestamp when the native cloud build timeout setting last changed. */
+    build_timeout_updated_at: string;
+    /** When true, /updates, /stats, and /channel_self block known Google/Apple infrastructure IPs. Existing apps default to false; newly created apps default to true. */
+    block_provider_infra_requests: boolean;
+    rollout_channel_count: bigint;
+    rollout_paused_version_names: (string | null)[];
+    /** True when the app was created from the guided CLI onboarding flow. */
+    created_from_onboarding: boolean;
+    /** Timestamp when the guided onboarding flow was completed for this app. */
+    onboarding_completed_at: string | null;
+    /**
+     * Feature ledger plus setup source.
+     * Shape: {"refreshed_at": iso, "features": {...}, "setup": {
+     * "todo_list_version": positive integer (default 2),
+     * "source": manual|cli|mcp|ai,
+     * "outcome": in_progress|completed|skipped|switched_to_manual,
+     * "steps": {step_id: {"status": done|skipped, "at": iso}}}} for v1-v3.
+     * Version 1 starts with add_app; version 2 starts with login_cli_mcp.
+     * Version 3 has seven flat goals. Version 4 has independent paths.
+     * OTA v1 uses setup.ota_todo_list_version="1" and setup.steps.ota.
+     * Builder v1 uses setup.builder_todo_list_version="1" and
+     * setup.steps.builder.ios/android. Each path is present only when assigned.
+     * Manual is the default when setup.source is missing.
+     */
+    onboarding: Json;
+    /** Per-app flags for optional device telemetry persisted to stats/devices. Update routing may still use request fields when a flag is false. Missing keys default to true. */
+    device_data_collection: Json;
+    /** Default sends incompatible bundle alerts for default download channels. All includes every channel unless overridden. */
+    bundle_incompatible_alert: "default" | "all";
+    /** Requested regional plugin metadata reads. Activated by strongly consistent serving-policy publication. Does not restrict global replication or bundle storage. */
+    serving_regions: (string | null)[];
+    /** route accepts all ingress regions; block rejects trusted ingress outside serving_regions. Requested settings remain pending until published. */
+    serving_region_mode: "route" | "block";
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "icon_url"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "last_version"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "id"; decode(value: string): string }, { readonly name: "retention"; decode(value: string): bigint }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "default_upload_channel"; decode(value: string): string }, { readonly name: "transfer_history"; decode(value: string): Json[] }, { readonly name: "channel_device_count"; decode(value: string): bigint }, { readonly name: "manifest_bundle_count"; decode(value: string): bigint }, { readonly name: "expose_metadata"; decode(value: string): boolean }, { readonly name: "allow_preview"; decode(value: string): boolean }, { readonly name: "allow_device_custom_id"; decode(value: string): boolean }, { readonly name: "need_onboarding"; decode(value: string): boolean }, { readonly name: "existing_app"; decode(value: string): boolean }, { readonly name: "ios_store_url"; decode(value: string): string }, { readonly name: "android_store_url"; decode(value: string): string }, { readonly name: "build_timeout_seconds"; decode(value: string): bigint }, { readonly name: "build_timeout_updated_at"; decode(value: string): string }, { readonly name: "block_provider_infra_requests"; decode(value: string): boolean }, { readonly name: "rollout_channel_count"; decode(value: string): bigint }, { readonly name: "rollout_paused_version_names"; decode(value: string): (string | null)[] }, { readonly name: "created_from_onboarding"; decode(value: string): boolean }, { readonly name: "onboarding_completed_at"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "device_data_collection"; decode(value: string): Json }, { readonly name: "bundle_incompatible_alert"; decode(value: string): "default" | "all" }, { readonly name: "serving_regions"; decode(value: string): (string | null)[] }, { readonly name: "serving_region_mode"; decode(value: string): "route" | "block" }] } }
+}
+
+export const createAppWithCreatorBinding = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH params AS (\n  SELECT :creatorUserId::uuid AS user_id\n),\nnew_app AS (\n  INSERT INTO public.apps (\n    owner_org,\n    app_id,\n    icon_url,\n    name,\n    retention,\n    default_upload_channel,\n    need_onboarding,\n    created_from_onboarding,\n    existing_app,\n    ios_store_url,\n    android_store_url,\n    onboarding\n  )\n  VALUES (\n    :ownerOrg::uuid,\n    :appId,\n    :iconUrl,\n    :name,\n    :retention::bigint,\n    :defaultUploadChannel,\n    :needOnboarding::boolean,\n    :createdFromOnboarding::boolean,\n    :existingApp::boolean,\n    :iosStoreUrl::nullable(text),\n    :androidStoreUrl::nullable(text),\n    :onboarding::jsonb\n  )\n  RETURNING *\n),\ncreator_binding AS (\n  INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)\n  SELECT public.rbac_principal_user(), params.user_id, r.id, public.rbac_scope_app(), new_app.owner_org, new_app.id, params.user_id, 'App creator', true\n  FROM new_app\n  CROSS JOIN params\n  JOIN public.roles r ON r.name = public.rbac_role_app_admin() AND r.scope_type = public.rbac_scope_app()\n  WHERE NOT public.rbac_check_permission_direct(public.rbac_perm_app_update_settings(), params.user_id, new_app.owner_org, new_app.app_id, NULL::bigint, NULL::text)\n  ON CONFLICT DO NOTHING\n)\nSELECT * FROM new_app\n",
+  params: ["creatorUserId","ownerOrg","appId","iconUrl","name","retention","defaultUploadChannel","needOnboarding","createdFromOnboarding","existingApp","iosStoreUrl","androidStoreUrl","onboarding"],
+  cardinality: "one",
+  text: "WITH params AS (\n  SELECT $1::uuid AS user_id\n),\nnew_app AS (\n  INSERT INTO public.apps (\n    owner_org,\n    app_id,\n    icon_url,\n    name,\n    retention,\n    default_upload_channel,\n    need_onboarding,\n    created_from_onboarding,\n    existing_app,\n    ios_store_url,\n    android_store_url,\n    onboarding\n  )\n  VALUES (\n    $2::uuid,\n    $3,\n    $4,\n    $5,\n    $6::bigint,\n    $7,\n    $8::boolean,\n    $9::boolean,\n    $10::boolean,\n    $11::text,\n    $12::text,\n    $13::jsonb\n  )\n  RETURNING *\n),\ncreator_binding AS (\n  INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)\n  SELECT public.rbac_principal_user(), params.user_id, r.id, public.rbac_scope_app(), new_app.owner_org, new_app.id, params.user_id, 'App creator', true\n  FROM new_app\n  CROSS JOIN params\n  JOIN public.roles r ON r.name = public.rbac_role_app_admin() AND r.scope_type = public.rbac_scope_app()\n  WHERE NOT public.rbac_check_permission_direct(public.rbac_perm_app_update_settings(), params.user_id, new_app.owner_org, new_app.app_id, NULL::bigint, NULL::text)\n  ON CONFLICT DO NOTHING\n)\nSELECT * FROM new_app",
+  order: ["creatorUserId","ownerOrg","appId","iconUrl","name","retention","defaultUploadChannel","needOnboarding","createdFromOnboarding","existingApp","iosStoreUrl","androidStoreUrl","onboarding"],
+  marks: [[26,28],[328,330],[342,344],[350,352],[358,360],[366,368],[382,384],[390,392],[407,409],[424,427],[442,445],[457,460],[472,475]],
+  inputs: {"creatorUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"iconUrl":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"retention":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"defaultUploadChannel":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"needOnboarding":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"createdFromOnboarding":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"existingApp":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"iosStoreUrl":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"androidStoreUrl":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [["created_at","timestamptz"],["app_id","text"],["icon_url","text"],["user_id","text"],["name","text"],["last_version","text"],["updated_at","timestamptz"],["id","text"],["retention","int8"],["owner_org","text"],["default_upload_channel","text"],["transfer_history","json[]"],["channel_device_count","int8"],["manifest_bundle_count","int8"],["expose_metadata","bool"],["allow_preview","bool"],["allow_device_custom_id","bool"],["need_onboarding","bool"],["existing_app","bool"],["ios_store_url","text"],["android_store_url","text"],["build_timeout_seconds","int8"],["build_timeout_updated_at","timestamptz"],["block_provider_infra_requests","bool"],["rollout_channel_count","int8"],["rollout_paused_version_names","text[]"],["created_from_onboarding","bool"],["onboarding_completed_at","timestamptz"],["onboarding","json"],["device_data_collection","json"],["bundle_incompatible_alert","text"],["serving_regions","text[]"],["serving_region_mode","text"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "created_at": v[0], "app_id": v[1], "icon_url": v[2], "user_id": v[3], "name": v[4], "last_version": v[5], "updated_at": v[6], "id": v[7], "retention": v[8], "owner_org": v[9], "default_upload_channel": v[10], "transfer_history": v[11], "channel_device_count": v[12], "manifest_bundle_count": v[13], "expose_metadata": v[14], "allow_preview": v[15], "allow_device_custom_id": v[16], "need_onboarding": v[17], "existing_app": v[18], "ios_store_url": v[19], "android_store_url": v[20], "build_timeout_seconds": v[21], "build_timeout_updated_at": v[22], "block_provider_infra_requests": v[23], "rollout_channel_count": v[24], "rollout_paused_version_names": v[25], "created_from_onboarding": v[26], "onboarding_completed_at": v[27], "onboarding": v[28], "device_data_collection": v[29], "bundle_incompatible_alert": v[30], "serving_regions": v[31], "serving_region_mode": v[32] }),
+  jsonWriter: reylo.jsonWriter,
+  dimensions: reylo.arrayDimensions,
+  outer: {"writes":true},
+  source: "backend/functions/_backend/public/app_queries/app/create_app_with_creator_binding.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<createAppWithCreatorBinding.Params, createAppWithCreatorBinding.Row, "one", "postgres", createAppWithCreatorBinding.QueryError> & QueryColumns<createAppWithCreatorBinding.Row> & {
+  readonly source: string;
+  readonly "~standard": createAppWithCreatorBinding.StandardQuery;
+};
+export declare namespace createAppWithCreatorBinding {
+  type Params = {
+    creatorUserId: string;
+    ownerOrg: string;
+    appId: string;
+    iconUrl: string;
+    name?: string | null;
+    retention: number | bigint | string;
+    defaultUploadChannel: string;
+    /** True while the app is in the guided onboarding flow and may contain temporary onboarding/demo data. */
+    needOnboarding: boolean;
+    /** True when the app was created from the guided CLI onboarding flow. */
+    createdFromOnboarding: boolean;
+    /** True when the customer already has an existing mobile app and the CLI should not scaffold a fresh Capacitor app during onboarding. */
+    existingApp: boolean;
+    /** Optional App Store URL collected during onboarding to prefill metadata for existing apps. */
+    iosStoreUrl?: string | null;
+    /** Optional Google Play URL collected during onboarding to prefill metadata for existing apps. */
+    androidStoreUrl?: string | null;
+    /**
+     * Feature ledger plus setup source.
+     * Shape: {"refreshed_at": iso, "features": {...}, "setup": {
+     * "todo_list_version": positive integer (default 2),
+     * "source": manual|cli|mcp|ai,
+     * "outcome": in_progress|completed|skipped|switched_to_manual,
+     * "steps": {step_id: {"status": done|skipped, "at": iso}}}} for v1-v3.
+     * Version 1 starts with add_app; version 2 starts with login_cli_mcp.
+     * Version 3 has seven flat goals. Version 4 has independent paths.
+     * OTA v1 uses setup.ota_todo_list_version="1" and setup.steps.ota.
+     * Builder v1 uses setup.builder_todo_list_version="1" and
+     * setup.steps.builder.ios/android. Each path is present only when assigned.
+     * Manual is the default when setup.source is missing.
+     */
+    onboarding: JsonInput;
+  };
+  type Row = {
+    created_at: string | null;
+    app_id: string;
+    icon_url: string;
+    user_id: string | null;
+    name: string | null;
+    last_version: string | null;
+    updated_at: string | null;
+    /** UUID scope id for RBAC (app-level roles reference this id). */
+    id: string | null;
+    retention: bigint;
+    owner_org: string;
+    default_upload_channel: string;
+    transfer_history: Json[] | null;
+    channel_device_count: bigint;
+    manifest_bundle_count: bigint;
+    /** When true, bundle link and comment metadata are exposed to the plugin in update responses */
+    expose_metadata: boolean;
+    /** When true, bundle preview is enabled for this app */
+    allow_preview: boolean;
+    /** When true, devices can persist custom_id via unauthenticated /stats telemetry. When false, custom_id is ignored and a customIdBlocked stat is emitted. */
+    allow_device_custom_id: boolean;
+    /** True while the app is in the guided onboarding flow and may contain temporary onboarding/demo data. */
+    need_onboarding: boolean;
+    /** True when the customer already has an existing mobile app and the CLI should not scaffold a fresh Capacitor app during onboarding. */
+    existing_app: boolean;
+    /** Optional App Store URL collected during onboarding to prefill metadata for existing apps. */
+    ios_store_url: string | null;
+    /** Optional Google Play URL collected during onboarding to prefill metadata for existing apps. */
+    android_store_url: string | null;
+    /** Maximum native cloud build runtime in seconds before the job is cancelled and billable time is capped. */
+    build_timeout_seconds: bigint;
+    /** Timestamp when the native cloud build timeout setting last changed. */
+    build_timeout_updated_at: string;
+    /** When true, /updates, /stats, and /channel_self block known Google/Apple infrastructure IPs. Existing apps default to false; newly created apps default to true. */
+    block_provider_infra_requests: boolean;
+    rollout_channel_count: bigint;
+    rollout_paused_version_names: (string | null)[];
+    /** True when the app was created from the guided CLI onboarding flow. */
+    created_from_onboarding: boolean;
+    /** Timestamp when the guided onboarding flow was completed for this app. */
+    onboarding_completed_at: string | null;
+    /**
+     * Feature ledger plus setup source.
+     * Shape: {"refreshed_at": iso, "features": {...}, "setup": {
+     * "todo_list_version": positive integer (default 2),
+     * "source": manual|cli|mcp|ai,
+     * "outcome": in_progress|completed|skipped|switched_to_manual,
+     * "steps": {step_id: {"status": done|skipped, "at": iso}}}} for v1-v3.
+     * Version 1 starts with add_app; version 2 starts with login_cli_mcp.
+     * Version 3 has seven flat goals. Version 4 has independent paths.
+     * OTA v1 uses setup.ota_todo_list_version="1" and setup.steps.ota.
+     * Builder v1 uses setup.builder_todo_list_version="1" and
+     * setup.steps.builder.ios/android. Each path is present only when assigned.
+     * Manual is the default when setup.source is missing.
+     */
+    onboarding: Json;
+    /** Per-app flags for optional device telemetry persisted to stats/devices. Update routing may still use request fields when a flag is false. Missing keys default to true. */
+    device_data_collection: Json;
+    /** Default sends incompatible bundle alerts for default download channels. All includes every channel unless overridden. */
+    bundle_incompatible_alert: "default" | "all";
+    /** Requested regional plugin metadata reads. Activated by strongly consistent serving-policy publication. Does not restrict global replication or bundle storage. */
+    serving_regions: (string | null)[];
+    /** route accepts all ingress regions; block rejects trusted ingress outside serving_regions. Requested settings remain pending until published. */
+    serving_region_mode: "route" | "block";
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "icon_url"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "last_version"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "id"; decode(value: string): string }, { readonly name: "retention"; decode(value: string): bigint }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "default_upload_channel"; decode(value: string): string }, { readonly name: "transfer_history"; decode(value: string): Json[] }, { readonly name: "channel_device_count"; decode(value: string): bigint }, { readonly name: "manifest_bundle_count"; decode(value: string): bigint }, { readonly name: "expose_metadata"; decode(value: string): boolean }, { readonly name: "allow_preview"; decode(value: string): boolean }, { readonly name: "allow_device_custom_id"; decode(value: string): boolean }, { readonly name: "need_onboarding"; decode(value: string): boolean }, { readonly name: "existing_app"; decode(value: string): boolean }, { readonly name: "ios_store_url"; decode(value: string): string }, { readonly name: "android_store_url"; decode(value: string): string }, { readonly name: "build_timeout_seconds"; decode(value: string): bigint }, { readonly name: "build_timeout_updated_at"; decode(value: string): string }, { readonly name: "block_provider_infra_requests"; decode(value: string): boolean }, { readonly name: "rollout_channel_count"; decode(value: string): bigint }, { readonly name: "rollout_paused_version_names"; decode(value: string): (string | null)[] }, { readonly name: "created_from_onboarding"; decode(value: string): boolean }, { readonly name: "onboarding_completed_at"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "device_data_collection"; decode(value: string): Json }, { readonly name: "bundle_incompatible_alert"; decode(value: string): "default" | "all" }, { readonly name: "serving_regions"; decode(value: string): (string | null)[] }, { readonly name: "serving_region_mode"; decode(value: string): "route" | "block" }] } }
+}
+
+export const deleteApikeyGlobalPermissions = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.apikey_global_permissions\nWHERE apikey_rbac_id = :apikeyRbacId::uuid\n",
+  params: ["apikeyRbacId"],
+  cardinality: "none",
+  text: "DELETE FROM public.apikey_global_permissions\nWHERE apikey_rbac_id = $1::uuid",
+  order: ["apikeyRbacId"],
+  marks: [[68,70]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/apikey/delete_apikey_global_permissions.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteApikeyGlobalPermissions.Params, deleteApikeyGlobalPermissions.Row, "none", "postgres", deleteApikeyGlobalPermissions.QueryError> & QueryColumns<deleteApikeyGlobalPermissions.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteApikeyGlobalPermissions.StandardQuery;
+};
+export declare namespace deleteApikeyGlobalPermissions {
+  type Params = { apikeyRbacId: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "apikey_rbac_id" | "created_at" | "id" | "permission_key"; table: "apikey_global_permissions" };
+    "23503": { constraint: "apikey_global_permissions_apikey_rbac_id_fkey" | "apikey_global_permissions_granted_by_fkey"; table: "apikey_global_permissions" | "apikeys" | "users" };
+    "23505": { constraint: "apikey_global_permissions_pkey" | "apikey_global_permissions_rbac_permission_unique"; table: "apikey_global_permissions" };
+    "23514": { constraint: "apikey_global_permissions_permission_key_not_empty"; table: "apikey_global_permissions" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteApikeyRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.role_bindings\nWHERE role_bindings.principal_type = public.rbac_principal_apikey()\n  AND role_bindings.principal_id = :apikeyRbacId::uuid\n",
+  params: ["apikeyRbacId"],
+  cardinality: "none",
+  text: "DELETE FROM public.role_bindings\nWHERE role_bindings.principal_type = public.rbac_principal_apikey()\n  AND role_bindings.principal_id = $1::uuid",
+  order: ["apikeyRbacId"],
+  marks: [[136,138]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/apikey/delete_apikey_role_bindings.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteApikeyRoleBindings.Params, deleteApikeyRoleBindings.Row, "none", "postgres", deleteApikeyRoleBindings.QueryError> & QueryColumns<deleteApikeyRoleBindings.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteApikeyRoleBindings.StandardQuery;
+};
+export declare namespace deleteApikeyRoleBindings {
+  type Params = { apikeyRbacId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteAppByAppId = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.apps\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "none",
+  text: "DELETE FROM public.apps\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[39,41]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/app/delete_app_by_app_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteAppByAppId.Params, deleteAppByAppId.Row, "none", "postgres", deleteAppByAppId.QueryError> & QueryColumns<deleteAppByAppId.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteAppByAppId.StandardQuery;
+};
+export declare namespace deleteAppByAppId {
+  type Params = { appId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteAppMetricsCacheByOrg = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.app_metrics_cache\nWHERE org_id = :ownerOrg::uuid\n",
+  params: ["ownerOrg"],
+  cardinality: "none",
+  text: "DELETE FROM public.app_metrics_cache\nWHERE org_id = $1::uuid",
+  order: ["ownerOrg"],
+  marks: [[52,54]],
+  inputs: {"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/app/delete_app_metrics_cache_by_org.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteAppMetricsCacheByOrg.Params, deleteAppMetricsCacheByOrg.Row, "none", "postgres", deleteAppMetricsCacheByOrg.QueryError> & QueryColumns<deleteAppMetricsCacheByOrg.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteAppMetricsCacheByOrg.StandardQuery;
+};
+export declare namespace deleteAppMetricsCacheByOrg {
+  type Params = { ownerOrg: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "cached_at" | "end_date" | "id" | "org_id" | "response" | "start_date"; table: "app_metrics_cache" };
+    "23503": { constraint: "app_metrics_cache_org_id_fkey"; table: "app_metrics_cache" | "orgs" };
+    "23505": { constraint: "app_metrics_cache_org_id_key" | "app_metrics_cache_pkey"; table: "app_metrics_cache" };
+    "23514": { table: "app_metrics_cache" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteChannelByIdAndApp = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.channels\nWHERE id = :channelId::bigint\n  AND app_id = :appId\nRETURNING id\n",
+  params: ["channelId","appId"],
+  cardinality: "maybeOne",
+  text: "DELETE FROM public.channels\nWHERE id = $1::bigint\n  AND app_id = $2\nRETURNING id",
+  order: ["channelId","appId"],
+  marks: [[39,41],[65,67]],
+  inputs: {"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/channel/delete_channel_by_id_and_app.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteChannelByIdAndApp.Params, deleteChannelByIdAndApp.Row, "maybeOne", "postgres", deleteChannelByIdAndApp.QueryError> & QueryColumns<deleteChannelByIdAndApp.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteChannelByIdAndApp.StandardQuery;
+};
+export declare namespace deleteChannelByIdAndApp {
+  type Params = { channelId: number | bigint | string; appId: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const deleteChannelByIdAppName = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.channels\nWHERE id = :channelId::bigint AND app_id = :appId AND name = :name\nRETURNING id\n",
+  params: ["channelId","appId","name"],
+  cardinality: "maybeOne",
+  text: "DELETE FROM public.channels\nWHERE id = $1::bigint AND app_id = $2 AND name = $3\nRETURNING id",
+  order: ["channelId","appId","name"],
+  marks: [[39,41],[63,65],[77,79]],
+  inputs: {"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/channel/delete_channel_by_id_app_name.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteChannelByIdAppName.Params, deleteChannelByIdAppName.Row, "maybeOne", "postgres", deleteChannelByIdAppName.QueryError> & QueryColumns<deleteChannelByIdAppName.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteChannelByIdAppName.StandardQuery;
+};
+export declare namespace deleteChannelByIdAppName {
+  type Params = { channelId: number | bigint | string; appId: string; name: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const deleteChannelDeviceOverride = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.channel_devices\nWHERE app_id = :appId\n  AND (device_id = ANY(:candidateDeviceIds::text[]) OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = :normalizedDeviceId)\n",
+  params: ["appId","candidateDeviceIds","normalizedDeviceId"],
+  cardinality: "none",
+  text: "DELETE FROM public.channel_devices\nWHERE app_id = $1\n  AND (device_id = ANY($2::text[]) OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $3)",
+  order: ["appId","candidateDeviceIds","normalizedDeviceId"],
+  marks: [[50,52],[76,78],[129,131]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"candidateDeviceIds":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"normalizedDeviceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/device/delete_channel_device_override.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteChannelDeviceOverride.Params, deleteChannelDeviceOverride.Row, "none", "postgres", deleteChannelDeviceOverride.QueryError> & QueryColumns<deleteChannelDeviceOverride.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteChannelDeviceOverride.StandardQuery;
+};
+export declare namespace deleteChannelDeviceOverride {
+  type Params = { appId: string; candidateDeviceIds: string[]; normalizedDeviceId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const deleteOtaKeyVault = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.app_ota_key_vault v\nUSING public.apps a\nWHERE v.app_id = :appId AND a.app_id = v.app_id\nRETURNING a.owner_org, v.public_key_sha256, v.revision\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  text: "DELETE FROM public.app_ota_key_vault v\nUSING public.apps a\nWHERE v.app_id = $1 AND a.app_id = v.app_id\nRETURNING a.owner_org, v.public_key_sha256, v.revision",
+  order: ["appId"],
+  marks: [[76,78]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["owner_org","text"],["public_key_sha256","text"],["revision","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "owner_org": v[0], "public_key_sha256": v[1], "revision": v[2] }),
+  source: "backend/functions/_backend/public/app_queries/app/delete_ota_key_vault.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteOtaKeyVault.Params, deleteOtaKeyVault.Row, "maybeOne", "postgres", deleteOtaKeyVault.QueryError> & QueryColumns<deleteOtaKeyVault.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteOtaKeyVault.StandardQuery;
+};
+export declare namespace deleteOtaKeyVault {
+  type Params = { appId: string };
+  type Row = {
+    owner_org: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    public_key_sha256: string;
+    revision: bigint;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }, { readonly name: "public_key_sha256"; decode(value: string): string }, { readonly name: "revision"; decode(value: string): bigint }] } }
+}
+
+export const deleteOtaKeyVaultCas = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.app_ota_key_vault v\nUSING public.apps a\nWHERE v.app_id = :appId AND a.app_id = v.app_id AND v.revision = :expectedRevision::bigint\nRETURNING a.owner_org, v.public_key_sha256, v.revision\n",
+  params: ["appId","expectedRevision"],
+  cardinality: "maybeOne",
+  text: "DELETE FROM public.app_ota_key_vault v\nUSING public.apps a\nWHERE v.app_id = $1 AND a.app_id = v.app_id AND v.revision = $2::bigint\nRETURNING a.owner_org, v.public_key_sha256, v.revision",
+  order: ["appId","expectedRevision"],
+  marks: [[76,78],[120,122]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedRevision":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["owner_org","text"],["public_key_sha256","text"],["revision","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "owner_org": v[0], "public_key_sha256": v[1], "revision": v[2] }),
+  source: "backend/functions/_backend/public/app_queries/app/delete_ota_key_vault_cas.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteOtaKeyVaultCas.Params, deleteOtaKeyVaultCas.Row, "maybeOne", "postgres", deleteOtaKeyVaultCas.QueryError> & QueryColumns<deleteOtaKeyVaultCas.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteOtaKeyVaultCas.StandardQuery;
+};
+export declare namespace deleteOtaKeyVaultCas {
+  type Params = { appId: string; expectedRevision: number | bigint | string };
+  type Row = {
+    owner_org: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    public_key_sha256: string;
+    revision: bigint;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }, { readonly name: "public_key_sha256"; decode(value: string): string }, { readonly name: "revision"; decode(value: string): bigint }] } }
+}
+
+export const deleteOwnedApikeyById = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.apikeys\nWHERE user_id = :userId::uuid AND id = :id::bigint\nRETURNING id\n",
+  params: ["userId","id"],
+  cardinality: "maybeOne",
+  text: "DELETE FROM public.apikeys\nWHERE user_id = $1::uuid AND id = $2::bigint\nRETURNING id",
+  order: ["userId","id"],
+  marks: [[43,45],[61,63]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/apikey/delete_owned_apikey_by_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteOwnedApikeyById.Params, deleteOwnedApikeyById.Row, "maybeOne", "postgres", deleteOwnedApikeyById.QueryError> & QueryColumns<deleteOwnedApikeyById.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteOwnedApikeyById.StandardQuery;
+};
+export declare namespace deleteOwnedApikeyById {
+  type Params = { userId: string; id: number | bigint | string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const deleteOwnedApikeyByKey = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.apikeys\nWHERE user_id = :userId::uuid AND key = :key\nRETURNING id\n",
+  params: ["userId","key"],
+  cardinality: "many",
+  text: "DELETE FROM public.apikeys\nWHERE user_id = $1::uuid AND key = $2\nRETURNING id",
+  order: ["userId","key"],
+  marks: [[43,45],[62,64]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"key":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/apikey/delete_owned_apikey_by_key.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteOwnedApikeyByKey.Params, deleteOwnedApikeyByKey.Row, "many", "postgres", deleteOwnedApikeyByKey.QueryError> & QueryColumns<deleteOwnedApikeyByKey.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteOwnedApikeyByKey.StandardQuery;
+};
+export declare namespace deleteOwnedApikeyByKey {
+  type Params = { userId: string; key: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const deleteUntouchedDemoChannels = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "DELETE FROM public.channels\nWHERE app_id = :appId::text AND version IS NULL AND updated_at = created_at\n  AND name IN (SELECT channel_data.name FROM jsonb_to_recordset(:channelRows::jsonb) AS channel_data(name text))\n",
+  params: ["appId","channelRows"],
+  cardinality: "none",
+  text: "DELETE FROM public.channels\nWHERE app_id = $1::text AND version IS NULL AND updated_at = created_at\n  AND name IN (SELECT channel_data.name FROM jsonb_to_recordset($2::jsonb) AS channel_data(name text))",
+  order: ["appId","channelRows"],
+  marks: [[43,45],[164,166]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channelRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/delete_untouched_demo_channels.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<deleteUntouchedDemoChannels.Params, deleteUntouchedDemoChannels.Row, "none", "postgres", deleteUntouchedDemoChannels.QueryError> & QueryColumns<deleteUntouchedDemoChannels.Row> & {
+  readonly source: string;
+  readonly "~standard": deleteUntouchedDemoChannels.StandardQuery;
+};
+export declare namespace deleteUntouchedDemoChannels {
+  type Params = { appId: string; channelRows: JsonInput };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const fillEmptyAppStoreUrls = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT\n    :iosUrl::nullable(text) AS ios_url,\n    :androidUrl::nullable(text) AS android_url\n)\nUPDATE public.apps\nSET ios_store_url = COALESCE(NULLIF(public.apps.ios_store_url, ''), input.ios_url),\n    android_store_url = COALESCE(NULLIF(public.apps.android_store_url, ''), input.android_url)\nFROM input\nWHERE public.apps.app_id = :appId\n  AND (\n    (input.ios_url IS NOT NULL AND NULLIF(public.apps.ios_store_url, '') IS NULL)\n    OR (input.android_url IS NOT NULL AND NULLIF(public.apps.android_store_url, '') IS NULL)\n  )\nRETURNING public.apps.ios_store_url, public.apps.android_store_url\n",
+  params: ["iosUrl","androidUrl","appId"],
+  cardinality: "many",
+  text: "WITH input AS (\n  SELECT\n    $1::text AS ios_url,\n    $2::text AS android_url\n)\nUPDATE public.apps\nSET ios_store_url = COALESCE(NULLIF(public.apps.ios_store_url, ''), input.ios_url),\n    android_store_url = COALESCE(NULLIF(public.apps.android_store_url, ''), input.android_url)\nFROM input\nWHERE public.apps.app_id = $3\n  AND (\n    (input.ios_url IS NOT NULL AND NULLIF(public.apps.ios_store_url, '') IS NULL)\n    OR (input.android_url IS NOT NULL AND NULLIF(public.apps.android_store_url, '') IS NULL)\n  )\nRETURNING public.apps.ios_store_url, public.apps.android_store_url",
+  order: ["iosUrl","androidUrl","appId"],
+  marks: [[29,31],[54,56],[316,318]],
+  inputs: {"iosUrl":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"androidUrl":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["ios_store_url","text"],["android_store_url","text"]],
+  row: (v) => ({ "ios_store_url": v[0], "android_store_url": v[1] }),
+  source: "backend/functions/_backend/public/app_queries/app/fill_empty_app_store_urls.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<fillEmptyAppStoreUrls.Params, fillEmptyAppStoreUrls.Row, "many", "postgres", fillEmptyAppStoreUrls.QueryError> & QueryColumns<fillEmptyAppStoreUrls.Row> & {
+  readonly source: string;
+  readonly "~standard": fillEmptyAppStoreUrls.StandardQuery;
+};
+export declare namespace fillEmptyAppStoreUrls {
+  type Params = { iosUrl?: string | null; androidUrl?: string | null; appId: string };
+  type Row = {
+    /** Optional App Store URL collected during onboarding to prefill metadata for existing apps. */
+    ios_store_url: string | null;
+    /** Optional Google Play URL collected during onboarding to prefill metadata for existing apps. */
+    android_store_url: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "ios_store_url"; decode(value: string): string }, { readonly name: "android_store_url"; decode(value: string): string }] } }
+}
+
+export const finalizeUploadSessionVersion = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.app_versions\nSET\n  storage_provider = 'r2',\n  r2_path = :bundlePath,\n  checksum = CASE WHEN :setChecksum::boolean THEN :checksum::nullable(text) ELSE checksum END,\n  min_update_version = CASE WHEN :setMinUpdateVersion::boolean THEN :minUpdateVersion::nullable(text) ELSE min_update_version END\nWHERE id = :versionId::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path IS NULL\nRETURNING id, checksum\n",
+  params: ["bundlePath","setChecksum","checksum","setMinUpdateVersion","minUpdateVersion","versionId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.app_versions\nSET\n  storage_provider = 'r2',\n  r2_path = $1,\n  checksum = CASE WHEN $2::boolean THEN $3::text ELSE checksum END,\n  min_update_version = CASE WHEN $4::boolean THEN $5::text ELSE min_update_version END\nWHERE id = $6::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path IS NULL\nRETURNING id, checksum",
+  order: ["bundlePath","setChecksum","checksum","setMinUpdateVersion","minUpdateVersion","versionId"],
+  marks: [[70,72],[97,99],[114,116],[175,177],[192,194],[240,242]],
+  inputs: {"bundlePath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"setChecksum":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"checksum":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"setMinUpdateVersion":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"minUpdateVersion":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["checksum","text"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "checksum": v[1] }),
+  source: "backend/functions/_backend/public/app_queries/bundle/finalize_upload_session_version.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<finalizeUploadSessionVersion.Params, finalizeUploadSessionVersion.Row, "maybeOne", "postgres", finalizeUploadSessionVersion.QueryError> & QueryColumns<finalizeUploadSessionVersion.Row> & {
+  readonly source: string;
+  readonly "~standard": finalizeUploadSessionVersion.StandardQuery;
+};
+export declare namespace finalizeUploadSessionVersion {
+  type Params = { bundlePath?: string | null; setChecksum: boolean; checksum?: string | null; setMinUpdateVersion: boolean; minUpdateVersion?: string | null; versionId: number | bigint | string };
+  type Row = { id: bigint; checksum: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "checksum"; decode(value: string): string }] } }
+}
+
+export const findActiveBundleIdsByName = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.app_versions\nWHERE app_id = :appId AND name = :version AND deleted = false\n",
+  params: ["appId","version"],
+  cardinality: "maybeOne",
+  text: "SELECT id\nFROM public.app_versions\nWHERE app_id = $1 AND name = $2 AND deleted = false",
+  order: ["appId","version"],
+  marks: [[50,52],[64,66]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"version":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/bundle/find_active_bundle_ids_by_name.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<findActiveBundleIdsByName.Params, findActiveBundleIdsByName.Row, "maybeOne", "postgres", findActiveBundleIdsByName.QueryError> & QueryColumns<findActiveBundleIdsByName.Row> & {
+  readonly source: string;
+  readonly "~standard": findActiveBundleIdsByName.StandardQuery;
+};
+export declare namespace findActiveBundleIdsByName {
+  type Params = { appId: string; version: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const findLatestActiveBundleIdByName = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.app_versions\nWHERE app_id = :appId AND name = :name AND deleted = false\nORDER BY id DESC\nLIMIT 1\n",
+  params: ["appId","name"],
+  cardinality: "maybeOne",
+  text: "SELECT id\nFROM public.app_versions\nWHERE app_id = $1 AND name = $2 AND deleted = false\nORDER BY id DESC\nLIMIT 1",
+  order: ["appId","name"],
+  marks: [[50,52],[64,66]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  outer: {"order":true,"limit":true},
+  source: "backend/functions/_backend/public/app_queries/bundle/find_latest_active_bundle_id_by_name.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<findLatestActiveBundleIdByName.Params, findLatestActiveBundleIdByName.Row, "maybeOne", "postgres", findLatestActiveBundleIdByName.QueryError> & QueryColumns<findLatestActiveBundleIdByName.Row> & {
+  readonly source: string;
+  readonly "~standard": findLatestActiveBundleIdByName.StandardQuery;
+};
+export declare namespace findLatestActiveBundleIdByName {
+  type Params = { appId: string; name: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const findPreviewChannelBindingForKeyShare = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT child_binding.id\nFROM public.role_bindings AS child_binding\nINNER JOIN public.roles AS child_role\n  ON child_role.id = child_binding.role_id\n  AND child_role.scope_type = child_binding.scope_type\nINNER JOIN public.role_bindings AS parent_binding\n  ON parent_binding.id = child_binding.parent_binding_id\nINNER JOIN public.roles AS parent_role\n  ON parent_role.id = parent_binding.role_id\n  AND parent_role.scope_type = parent_binding.scope_type\nWHERE child_binding.principal_type = public.rbac_principal_apikey()\n  AND child_binding.principal_id = :apikeyRbacId::uuid\n  AND child_binding.scope_type = public.rbac_scope_channel()\n  AND child_binding.org_id = :ownerOrg::uuid\n  AND child_binding.channel_id = :channelRbacId::uuid\n  AND child_binding.is_direct IS FALSE\n  AND child_role.name = 'channel_preview'\n  AND parent_binding.principal_type = child_binding.principal_type\n  AND parent_binding.principal_id = child_binding.principal_id\n  AND parent_binding.scope_type = public.rbac_scope_app()\n  AND parent_binding.org_id = child_binding.org_id\n  AND parent_binding.app_id = child_binding.app_id\n  AND parent_role.name = 'app_preview'\n  AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.now())\nLIMIT 1\nFOR KEY SHARE OF child_binding, parent_binding\n",
+  params: ["apikeyRbacId","ownerOrg","channelRbacId"],
+  cardinality: "maybeOne",
+  text: "SELECT child_binding.id\nFROM public.role_bindings AS child_binding\nINNER JOIN public.roles AS child_role\n  ON child_role.id = child_binding.role_id\n  AND child_role.scope_type = child_binding.scope_type\nINNER JOIN public.role_bindings AS parent_binding\n  ON parent_binding.id = child_binding.parent_binding_id\nINNER JOIN public.roles AS parent_role\n  ON parent_role.id = parent_binding.role_id\n  AND parent_role.scope_type = parent_binding.scope_type\nWHERE child_binding.principal_type = public.rbac_principal_apikey()\n  AND child_binding.principal_id = $1::uuid\n  AND child_binding.scope_type = public.rbac_scope_channel()\n  AND child_binding.org_id = $2::uuid\n  AND child_binding.channel_id = $3::uuid\n  AND child_binding.is_direct IS FALSE\n  AND child_role.name = 'channel_preview'\n  AND parent_binding.principal_type = child_binding.principal_type\n  AND parent_binding.principal_id = child_binding.principal_id\n  AND parent_binding.scope_type = public.rbac_scope_app()\n  AND parent_binding.org_id = child_binding.org_id\n  AND parent_binding.app_id = child_binding.app_id\n  AND parent_role.name = 'app_preview'\n  AND (parent_binding.expires_at IS NULL OR parent_binding.expires_at > pg_catalog.now())\nLIMIT 1\nFOR KEY SHARE OF child_binding, parent_binding",
+  order: ["apikeyRbacId","ownerOrg","channelRbacId"],
+  marks: [[554,556],[653,655],[695,697]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"channelRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  outer: {"limit":true,"lock":true},
+  source: "backend/functions/_backend/public/app_queries/channel/find_preview_channel_binding_for_key_share.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<findPreviewChannelBindingForKeyShare.Params, findPreviewChannelBindingForKeyShare.Row, "maybeOne", "postgres", findPreviewChannelBindingForKeyShare.QueryError> & QueryColumns<findPreviewChannelBindingForKeyShare.Row> & {
+  readonly source: string;
+  readonly "~standard": findPreviewChannelBindingForKeyShare.StandardQuery;
+};
+export declare namespace findPreviewChannelBindingForKeyShare {
+  type Params = { apikeyRbacId: string; ownerOrg: string; channelRbacId: string };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
+export const getAppOrgEncryptionPolicy = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  a.owner_org,\n  o.enforce_encrypted_bundles,\n  o.required_encryption_key\nFROM public.apps a\nJOIN public.orgs o ON o.id = a.owner_org\nWHERE a.app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  text: "SELECT\n  a.owner_org,\n  o.enforce_encrypted_bundles,\n  o.required_encryption_key\nFROM public.apps a\nJOIN public.orgs o ON o.id = a.owner_org\nWHERE a.app_id = $1",
+  order: ["appId"],
+  marks: [[158,160]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["owner_org","text"],["enforce_encrypted_bundles","bool"],["required_encryption_key","text"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "owner_org": v[0], "enforce_encrypted_bundles": v[1], "required_encryption_key": v[2] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/bundle/get_app_org_encryption_policy.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getAppOrgEncryptionPolicy.Params, getAppOrgEncryptionPolicy.Row, "maybeOne", "postgres", getAppOrgEncryptionPolicy.QueryError> & QueryColumns<getAppOrgEncryptionPolicy.Row> & {
+  readonly source: string;
+  readonly "~standard": getAppOrgEncryptionPolicy.StandardQuery;
+};
+export declare namespace getAppOrgEncryptionPolicy {
+  type Params = { appId: string };
+  type Row = {
+    owner_org: string;
+    /** When true, all bundles uploaded to this organization must be encrypted (have session_key set). Unencrypted bundles will be rejected. */
+    enforce_encrypted_bundles: boolean;
+    /** Optional: First 21 characters of the base64-encoded public key. When set, only bundles encrypted with this specific key (matching key_id) will be accepted. */
+    required_encryption_key: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }, { readonly name: "enforce_encrypted_bundles"; decode(value: string): boolean }, { readonly name: "required_encryption_key"; decode(value: string): string }] } }
+}
+
+export const getBundleExistenceByName = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, deleted\nFROM public.app_versions\nWHERE app_id = :appId AND name = :version\n",
+  params: ["appId","version"],
+  cardinality: "maybeOne",
+  text: "SELECT id, deleted\nFROM public.app_versions\nWHERE app_id = $1 AND name = $2",
+  order: ["appId","version"],
+  marks: [[59,61],[73,75]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"version":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["deleted","bool"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "deleted": v[1] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/bundle/get_bundle_existence_by_name.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getBundleExistenceByName.Params, getBundleExistenceByName.Row, "maybeOne", "postgres", getBundleExistenceByName.QueryError> & QueryColumns<getBundleExistenceByName.Row> & {
+  readonly source: string;
+  readonly "~standard": getBundleExistenceByName.StandardQuery;
+};
+export declare namespace getBundleExistenceByName {
+  type Params = { appId: string; version: string };
+  type Row = { id: bigint; deleted: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "deleted"; decode(value: string): boolean }] } }
+}
+
+export const getBundleForUpsert = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, deleted, session_key, key_id\nFROM public.app_versions\nWHERE app_id = :appId AND name = :name\n",
+  params: ["appId","name"],
+  cardinality: "maybeOne",
+  text: "SELECT id, deleted, session_key, key_id\nFROM public.app_versions\nWHERE app_id = $1 AND name = $2",
+  order: ["appId","name"],
+  marks: [[80,82],[94,96]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["deleted","bool"],["session_key","text"],["key_id","text"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "deleted": v[1], "session_key": v[2], "key_id": v[3] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/bundle/get_bundle_for_upsert.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getBundleForUpsert.Params, getBundleForUpsert.Row, "maybeOne", "postgres", getBundleForUpsert.QueryError> & QueryColumns<getBundleForUpsert.Row> & {
+  readonly source: string;
+  readonly "~standard": getBundleForUpsert.StandardQuery;
+};
+export declare namespace getBundleForUpsert {
+  type Params = { appId: string; name: string };
+  type Row = {
+    id: bigint;
+    deleted: boolean;
+    session_key: string | null;
+    /** First 4 characters of the base64-encoded public key used to encrypt this bundle (identifies which key was used for encryption) */
+    key_id: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "deleted"; decode(value: string): boolean }, { readonly name: "session_key"; decode(value: string): string }, { readonly name: "key_id"; decode(value: string): string }] } }
+}
+
+export const getBundleLinkStatus = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, name, deleted\nFROM public.app_versions\nWHERE app_id = :appId AND id = :versionId::bigint\n",
+  params: ["appId","versionId"],
+  cardinality: "maybeOne",
+  text: "SELECT id, name, deleted\nFROM public.app_versions\nWHERE app_id = $1 AND id = $2::bigint",
+  order: ["appId","versionId"],
+  marks: [[65,67],[77,79]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["name","text"],["deleted","bool"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "name": v[1], "deleted": v[2] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/bundle/get_bundle_link_status.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getBundleLinkStatus.Params, getBundleLinkStatus.Row, "maybeOne", "postgres", getBundleLinkStatus.QueryError> & QueryColumns<getBundleLinkStatus.Row> & {
+  readonly source: string;
+  readonly "~standard": getBundleLinkStatus.StandardQuery;
+};
+export declare namespace getBundleLinkStatus {
+  type Params = { appId: string; versionId: number | bigint | string };
+  type Row = { id: bigint; name: string; deleted: boolean };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "deleted"; decode(value: string): boolean }] } }
+}
+
+export const getBundleSummaryForChannel = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, name, min_update_version, checksum, deleted, native_packages\nFROM public.app_versions\nWHERE app_id = :appId AND id = :versionId::bigint\n",
+  params: ["appId","versionId"],
+  cardinality: "maybeOne",
+  text: "SELECT id, name, min_update_version, checksum, deleted, native_packages\nFROM public.app_versions\nWHERE app_id = $1 AND id = $2::bigint",
+  order: ["appId","versionId"],
+  marks: [[112,114],[124,126]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["name","text"],["min_update_version","text"],["checksum","text"],["deleted","bool"],["native_packages","json[]"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8, json: reylo.readJson },
+  row: (v) => ({ "id": v[0], "name": v[1], "min_update_version": v[2], "checksum": v[3], "deleted": v[4], "native_packages": v[5] }),
+  dimensions: reylo.arrayDimensions,
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/channel/get_bundle_summary_for_channel.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getBundleSummaryForChannel.Params, getBundleSummaryForChannel.Row, "maybeOne", "postgres", getBundleSummaryForChannel.QueryError> & QueryColumns<getBundleSummaryForChannel.Row> & {
+  readonly source: string;
+  readonly "~standard": getBundleSummaryForChannel.StandardQuery;
+};
+export declare namespace getBundleSummaryForChannel {
+  type Params = { appId: string; versionId: number | bigint | string };
+  type Row = { id: bigint; name: string; min_update_version: string | null; checksum: string | null; deleted: boolean; native_packages: Json[] | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "min_update_version"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "deleted"; decode(value: string): boolean }, { readonly name: "native_packages"; decode(value: string): Json[] }] } }
+}
+
+export const getChannelWithVersionsByName = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  c.id,\n  c.created_at,\n  c.name,\n  c.app_id,\n  c.owner_org,\n  c.created_by,\n  c.updated_at,\n  c.public,\n  c.ios,\n  c.android,\n  c.disable_auto_update_under_native,\n  c.disable_auto_update,\n  c.update_package,\n  c.allow_device_self_set,\n  c.allow_emulator,\n  c.allow_device,\n  c.allow_dev,\n  c.allow_prod,\n  c.rollout_version,\n  c.rollout_percentage_bps,\n  c.rollout_enabled,\n  c.rollout_id,\n  c.rollout_paused_at,\n  c.rollout_pause_reason,\n  c.rollout_cache_ttl_seconds,\n  c.paused_at,\n  c.auto_pause_enabled,\n  c.auto_pause_window_minutes,\n  c.auto_pause_failure_rate_bps,\n  c.auto_pause_confidence,\n  c.auto_pause_min_attempts,\n  c.auto_pause_min_failures,\n  c.auto_pause_action,\n  c.auto_pause_cooldown_minutes,\n  c.auto_pause_last_triggered_at,\n  c.auto_pause_last_checked_at,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.rollout_version) AS rollout_version_info,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.version) AS version\nFROM public.channels c\nWHERE c.app_id = :appId AND c.name = :name\nLIMIT 2\n",
+  params: ["appId","name"],
+  cardinality: "maybeOne",
+  text: "SELECT\n  c.id,\n  c.created_at,\n  c.name,\n  c.app_id,\n  c.owner_org,\n  c.created_by,\n  c.updated_at,\n  c.public,\n  c.ios,\n  c.android,\n  c.disable_auto_update_under_native,\n  c.disable_auto_update,\n  c.update_package,\n  c.allow_device_self_set,\n  c.allow_emulator,\n  c.allow_device,\n  c.allow_dev,\n  c.allow_prod,\n  c.rollout_version,\n  c.rollout_percentage_bps,\n  c.rollout_enabled,\n  c.rollout_id,\n  c.rollout_paused_at,\n  c.rollout_pause_reason,\n  c.rollout_cache_ttl_seconds,\n  c.paused_at,\n  c.auto_pause_enabled,\n  c.auto_pause_window_minutes,\n  c.auto_pause_failure_rate_bps,\n  c.auto_pause_confidence,\n  c.auto_pause_min_attempts,\n  c.auto_pause_min_failures,\n  c.auto_pause_action,\n  c.auto_pause_cooldown_minutes,\n  c.auto_pause_last_triggered_at,\n  c.auto_pause_last_checked_at,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.rollout_version) AS rollout_version_info,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.version) AS version\nFROM public.channels c\nWHERE c.app_id = $1 AND c.name = $2\nLIMIT 2",
+  order: ["appId","name"],
+  marks: [[1109,1111],[1125,1127]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["created_at","timestamptz"],["name","text"],["app_id","text"],["owner_org","text"],["created_by","text"],["updated_at","timestamptz"],["public","bool"],["ios","bool"],["android","bool"],["disable_auto_update_under_native","bool"],["disable_auto_update","text"],["update_package","text"],["allow_device_self_set","bool"],["allow_emulator","bool"],["allow_device","bool"],["allow_dev","bool"],["allow_prod","bool"],["rollout_version","int8"],["rollout_percentage_bps","int"],["rollout_enabled","bool"],["rollout_id","text"],["rollout_paused_at","timestamptz"],["rollout_pause_reason","text"],["rollout_cache_ttl_seconds","int"],["paused_at","timestamptz"],["auto_pause_enabled","bool"],["auto_pause_window_minutes","int"],["auto_pause_failure_rate_bps","int"],["auto_pause_confidence","decimal"],["auto_pause_min_attempts","int"],["auto_pause_min_failures","int"],["auto_pause_action","text"],["auto_pause_cooldown_minutes","int"],["auto_pause_last_triggered_at","timestamptz"],["auto_pause_last_checked_at","timestamptz"],["rollout_version_info","json"],["version","json"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "created_at": v[1], "name": v[2], "app_id": v[3], "owner_org": v[4], "created_by": v[5], "updated_at": v[6], "public": v[7], "ios": v[8], "android": v[9], "disable_auto_update_under_native": v[10], "disable_auto_update": v[11], "update_package": v[12], "allow_device_self_set": v[13], "allow_emulator": v[14], "allow_device": v[15], "allow_dev": v[16], "allow_prod": v[17], "rollout_version": v[18], "rollout_percentage_bps": v[19], "rollout_enabled": v[20], "rollout_id": v[21], "rollout_paused_at": v[22], "rollout_pause_reason": v[23], "rollout_cache_ttl_seconds": v[24], "paused_at": v[25], "auto_pause_enabled": v[26], "auto_pause_window_minutes": v[27], "auto_pause_failure_rate_bps": v[28], "auto_pause_confidence": v[29], "auto_pause_min_attempts": v[30], "auto_pause_min_failures": v[31], "auto_pause_action": v[32], "auto_pause_cooldown_minutes": v[33], "auto_pause_last_triggered_at": v[34], "auto_pause_last_checked_at": v[35], "rollout_version_info": v[36], "version": v[37] }),
+  nonFinite: [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,{"keys":[["id","integer"]]},{"keys":[["id","integer"]]}],
+  jsonNumbers: reylo.jsonNumbers,
+  outer: {"limit":true},
+  source: "backend/functions/_backend/public/app_queries/channel/get_channel_with_versions_by_name.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getChannelWithVersionsByName.Params, getChannelWithVersionsByName.Row, "maybeOne", "postgres", getChannelWithVersionsByName.QueryError> & QueryColumns<getChannelWithVersionsByName.Row> & {
+  readonly source: string;
+  readonly "~standard": getChannelWithVersionsByName.StandardQuery;
+};
+export declare namespace getChannelWithVersionsByName {
+  type Params = { appId: string; name: string };
+  type Row = {
+    id: bigint;
+    created_at: string;
+    name: string;
+    app_id: string;
+    owner_org: string;
+    created_by: string;
+    updated_at: string;
+    public: boolean;
+    ios: boolean;
+    android: boolean;
+    disable_auto_update_under_native: boolean;
+    disable_auto_update: "major" | "minor" | "patch" | "version_number" | "none";
+    /** How /updates serves the channel bundle: all (zip+delta), zip, delta, or zip/delta only when the device is still on the store builtin version. */
+    update_package: "all" | "zip" | "delta" | "zip_from_builtin" | "delta_from_builtin";
+    allow_device_self_set: boolean;
+    allow_emulator: boolean;
+    allow_device: boolean;
+    allow_dev: boolean;
+    allow_prod: boolean;
+    rollout_version: bigint | null;
+    rollout_percentage_bps: number;
+    rollout_enabled: boolean;
+    rollout_id: string;
+    rollout_paused_at: string | null;
+    rollout_pause_reason: string | null;
+    rollout_cache_ttl_seconds: number;
+    /** When set, the channel is paused: /updates answers channel_paused and devices keep their current bundle. */
+    paused_at: string | null;
+    auto_pause_enabled: boolean;
+    auto_pause_window_minutes: number;
+    auto_pause_failure_rate_bps: number | null;
+    auto_pause_confidence: string;
+    auto_pause_min_attempts: number | null;
+    auto_pause_min_failures: number | null;
+    auto_pause_action: "pause" | "rollback" | "notify";
+    auto_pause_cooldown_minutes: number;
+    auto_pause_last_triggered_at: string | null;
+    auto_pause_last_checked_at: string | null;
+    rollout_version_info: { name: string; id: number } | null;
+    version: { name: string; id: number } | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "public"; decode(value: string): boolean }, { readonly name: "ios"; decode(value: string): boolean }, { readonly name: "android"; decode(value: string): boolean }, { readonly name: "disable_auto_update_under_native"; decode(value: string): boolean }, { readonly name: "disable_auto_update"; decode(value: string): "major" | "minor" | "patch" | "version_number" | "none" }, { readonly name: "update_package"; decode(value: string): "all" | "zip" | "delta" | "zip_from_builtin" | "delta_from_builtin" }, { readonly name: "allow_device_self_set"; decode(value: string): boolean }, { readonly name: "allow_emulator"; decode(value: string): boolean }, { readonly name: "allow_device"; decode(value: string): boolean }, { readonly name: "allow_dev"; decode(value: string): boolean }, { readonly name: "allow_prod"; decode(value: string): boolean }, { readonly name: "rollout_version"; decode(value: string): bigint }, { readonly name: "rollout_percentage_bps"; decode(value: string): number }, { readonly name: "rollout_enabled"; decode(value: string): boolean }, { readonly name: "rollout_id"; decode(value: string): string }, { readonly name: "rollout_paused_at"; decode(value: string): string }, { readonly name: "rollout_pause_reason"; decode(value: string): string }, { readonly name: "rollout_cache_ttl_seconds"; decode(value: string): number }, { readonly name: "paused_at"; decode(value: string): string }, { readonly name: "auto_pause_enabled"; decode(value: string): boolean }, { readonly name: "auto_pause_window_minutes"; decode(value: string): number }, { readonly name: "auto_pause_failure_rate_bps"; decode(value: string): number }, { readonly name: "auto_pause_confidence"; decode(value: string): string }, { readonly name: "auto_pause_min_attempts"; decode(value: string): number }, { readonly name: "auto_pause_min_failures"; decode(value: string): number }, { readonly name: "auto_pause_action"; decode(value: string): "pause" | "rollback" | "notify" }, { readonly name: "auto_pause_cooldown_minutes"; decode(value: string): number }, { readonly name: "auto_pause_last_triggered_at"; decode(value: string): string }, { readonly name: "auto_pause_last_checked_at"; decode(value: string): string }, { readonly name: "rollout_version_info"; decode(value: string): { name: string; id: number } }, { readonly name: "version"; decode(value: string): { name: string; id: number } }] } }
+}
+
+export const getCurrentRlsSessionSettings = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  current_user AS role,\n  pg_catalog.current_setting('request.jwt.claims', true) AS claims,\n  pg_catalog.current_setting('request.jwt.claim.sub', true) AS sub,\n  pg_catalog.current_setting('request.jwt.claim.role', true) AS \"claimRole\",\n  pg_catalog.current_setting('request.headers', true) AS headers\n",
+  params: [],
+  cardinality: "one",
+  readOnly: true,
+  text: "SELECT\n  current_user AS role,\n  pg_catalog.current_setting('request.jwt.claims', true) AS claims,\n  pg_catalog.current_setting('request.jwt.claim.sub', true) AS sub,\n  pg_catalog.current_setting('request.jwt.claim.role', true) AS \"claimRole\",\n  pg_catalog.current_setting('request.headers', true) AS headers",
+  order: [],
+  marks: [],
+  inputs: {},
+  columns: [["role","text"],["claims","text"],["sub","text"],["claimRole","text"],["headers","text"]],
+  row: (v) => ({ "role": v[0], "claims": v[1], "sub": v[2], "claimRole": v[3], "headers": v[4] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/get_current_rls_session_settings.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getCurrentRlsSessionSettings.Params, getCurrentRlsSessionSettings.Row, "one", "postgres", getCurrentRlsSessionSettings.QueryError> & QueryColumns<getCurrentRlsSessionSettings.Row> & {
+  readonly source: string;
+  readonly "~standard": getCurrentRlsSessionSettings.StandardQuery;
+};
+export declare namespace getCurrentRlsSessionSettings {
+  type Params = Record<string, never>;
+  type Row = { role: string; claims: string | null; sub: string | null; claimRole: string | null; headers: string | null };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role"; decode(value: string): string }, { readonly name: "claims"; decode(value: string): string }, { readonly name: "sub"; decode(value: string): string }, { readonly name: "claimRole"; decode(value: string): string }, { readonly name: "headers"; decode(value: string): string }] } }
+}
+
+export const getOrgForOnboardingCompletion = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT management_email, name, website, onboarding\nFROM public.orgs\nWHERE id = :orgId::uuid\n",
+  params: ["orgId"],
+  cardinality: "maybeOne",
+  text: "SELECT management_email, name, website, onboarding\nFROM public.orgs\nWHERE id = $1::uuid",
+  order: ["orgId"],
+  marks: [[79,81]],
+  inputs: {"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["management_email","text"],["name","text"],["website","text"],["onboarding","json"]],
+  readers: { json: reylo.readJson },
+  row: (v) => ({ "management_email": v[0], "name": v[1], "website": v[2], "onboarding": v[3] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/get_org_for_onboarding_completion.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getOrgForOnboardingCompletion.Params, getOrgForOnboardingCompletion.Row, "maybeOne", "postgres", getOrgForOnboardingCompletion.QueryError> & QueryColumns<getOrgForOnboardingCompletion.Row> & {
+  readonly source: string;
+  readonly "~standard": getOrgForOnboardingCompletion.StandardQuery;
+};
+export declare namespace getOrgForOnboardingCompletion {
+  type Params = { orgId: string };
+  type Row = {
+    management_email: string;
+    name: string;
+    website: string | null;
+    /** Onboarding answers (extensible JSONB). Currently: {"intent": unknown|ota|builder|both|exploring|publish, "starting_out": boolean, "development_environment": hosted_builder|ai_assistant|hand_coded|other|local_project|exploring|skipped}. Used for segmentation and to tailor the org experience. */
+    onboarding: Json;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "management_email"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "website"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }] } }
+}
+
+export const getOtaKeyVault = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at\nFROM public.app_ota_key_vault\nWHERE app_id = :appId\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at\nFROM public.app_ota_key_vault\nWHERE app_id = $1",
+  order: ["appId"],
+  marks: [[134,136]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["app_id","text"],["envelope","json"],["public_key","text"],["public_key_sha256","text"],["revision","int8"],["created_at","timestamptz"],["updated_at","timestamptz"]],
+  readers: { int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "app_id": v[0], "envelope": v[1], "public_key": v[2], "public_key_sha256": v[3], "revision": v[4], "created_at": v[5], "updated_at": v[6] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/get_ota_key_vault.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getOtaKeyVault.Params, getOtaKeyVault.Row, "maybeOne", "postgres", getOtaKeyVault.QueryError> & QueryColumns<getOtaKeyVault.Row> & {
+  readonly source: string;
+  readonly "~standard": getOtaKeyVault.StandardQuery;
+};
+export declare namespace getOtaKeyVault {
+  type Params = { appId: string };
+  type Row = {
+    app_id: string;
+    /** Client-side AES-256-GCM envelope (PBKDF2-SHA256 key from the customer vault secret), AAD bound to app_id and public_key_sha256. */
+    envelope: Json;
+    public_key: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    public_key_sha256: string;
+    revision: bigint;
+    created_at: string;
+    updated_at: string;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "envelope"; decode(value: string): Json }, { readonly name: "public_key"; decode(value: string): string }, { readonly name: "public_key_sha256"; decode(value: string): string }, { readonly name: "revision"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
+}
+
+export const getOwnedApikeyPublic = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id\nFROM public.apikeys\nWHERE id = :apikeyId::bigint AND user_id = :userId::uuid\n",
+  params: ["apikeyId","userId"],
+  cardinality: "maybeOne",
+  readOnly: true,
+  text: "SELECT created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id\nFROM public.apikeys\nWHERE id = $1::bigint AND user_id = $2::uuid",
+  order: ["apikeyId","userId"],
+  marks: [[111,113],[136,138]],
+  inputs: {"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["created_at","timestamptz"],["expires_at","timestamptz"],["id","int8"],["key_hash","text"],["name","text"],["rbac_id","text"],["updated_at","timestamptz"],["user_id","text"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "created_at": v[0], "expires_at": v[1], "id": v[2], "key_hash": v[3], "name": v[4], "rbac_id": v[5], "updated_at": v[6], "user_id": v[7] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/get_owned_apikey_public.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getOwnedApikeyPublic.Params, getOwnedApikeyPublic.Row, "maybeOne", "postgres", getOwnedApikeyPublic.QueryError> & QueryColumns<getOwnedApikeyPublic.Row> & {
+  readonly source: string;
+  readonly "~standard": getOwnedApikeyPublic.StandardQuery;
+};
+export declare namespace getOwnedApikeyPublic {
+  type Params = { apikeyId: number | bigint | string; userId: string };
+  type Row = {
+    created_at: string | null;
+    /** When this API key expires. NULL means never expires. */
+    expires_at: string | null;
+    id: bigint;
+    /** SHA-256 hash of the API key. When set, the key column is cleared to null for security. */
+    key_hash: string | null;
+    name: string;
+    /** Stable UUID to bind RBAC roles to api keys. */
+    rbac_id: string;
+    updated_at: string | null;
+    user_id: string;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "id"; decode(value: string): bigint }, { readonly name: "key_hash"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "rbac_id"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }] } }
+}
+
+export const getUploadSessionVersion = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, name, app_id, owner_org, storage_provider, deleted, r2_path, session_key, checksum, native_packages, min_update_version, updated_at\nFROM public.app_versions\nWHERE id = :versionId::bigint\n",
+  params: ["versionId"],
+  cardinality: "maybeOne",
+  text: "SELECT id, name, app_id, owner_org, storage_provider, deleted, r2_path, session_key, checksum, native_packages, min_update_version, updated_at\nFROM public.app_versions\nWHERE id = $1::bigint",
+  order: ["versionId"],
+  marks: [[179,181]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["name","text"],["app_id","text"],["owner_org","text"],["storage_provider","text"],["deleted","bool"],["r2_path","text"],["session_key","text"],["checksum","text"],["native_packages","json[]"],["min_update_version","text"],["updated_at","timestamptz"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "name": v[1], "app_id": v[2], "owner_org": v[3], "storage_provider": v[4], "deleted": v[5], "r2_path": v[6], "session_key": v[7], "checksum": v[8], "native_packages": v[9], "min_update_version": v[10], "updated_at": v[11] }),
+  dimensions: reylo.arrayDimensions,
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/bundle/get_upload_session_version.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<getUploadSessionVersion.Params, getUploadSessionVersion.Row, "maybeOne", "postgres", getUploadSessionVersion.QueryError> & QueryColumns<getUploadSessionVersion.Row> & {
+  readonly source: string;
+  readonly "~standard": getUploadSessionVersion.StandardQuery;
+};
+export declare namespace getUploadSessionVersion {
+  type Params = { versionId: number | bigint | string };
+  type Row = { id: bigint; name: string; app_id: string; owner_org: string; storage_provider: string; deleted: boolean; r2_path: string | null; session_key: string | null; checksum: string | null; native_packages: Json[] | null; min_update_version: string | null; updated_at: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "storage_provider"; decode(value: string): string }, { readonly name: "deleted"; decode(value: string): boolean }, { readonly name: "r2_path"; decode(value: string): string }, { readonly name: "session_key"; decode(value: string): string }, { readonly name: "checksum"; decode(value: string): string }, { readonly name: "native_packages"; decode(value: string): Json[] }, { readonly name: "min_update_version"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
+}
+
+export const incrementAiReleaseUsageFailures = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.ai_release_usage_daily\nSET failures = failures + 1\nWHERE day = :day::date AND org_id = :orgId::uuid AND app_id = :appId\n",
+  params: ["day","orgId","appId"],
+  cardinality: "none",
+  text: "UPDATE public.ai_release_usage_daily\nSET failures = failures + 1\nWHERE day = $1::date AND org_id = $2::uuid AND app_id = $3",
+  order: ["day","orgId","appId"],
+  marks: [[77,79],[99,101],[121,123]],
+  inputs: {"day":{"type":{"kind":"date","min":"-4713-11-24","max":"+5874897-12-31","infinity":true,"label":"date"},"kind":"date","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/public/app_queries/bundle/increment_ai_release_usage_failures.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<incrementAiReleaseUsageFailures.Params, incrementAiReleaseUsageFailures.Row, "none", "postgres", incrementAiReleaseUsageFailures.QueryError> & QueryColumns<incrementAiReleaseUsageFailures.Row> & {
+  readonly source: string;
+  readonly "~standard": incrementAiReleaseUsageFailures.StandardQuery;
+};
+export declare namespace incrementAiReleaseUsageFailures {
+  type Params = { day: string; orgId: string; appId: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "changelog_requests" | "day" | "failures" | "org_id" | "requests" | "successes"; table: "ai_release_usage_daily" };
+    "23503": { constraint: "ai_release_usage_daily_org_id_fkey"; table: "ai_release_usage_daily" | "orgs" };
+    "23505": { constraint: "ai_release_usage_daily_pkey"; table: "ai_release_usage_daily" };
+    "23514": { constraint: "ai_release_usage_daily_changelog_requests_check" | "ai_release_usage_daily_check" | "ai_release_usage_daily_check1" | "ai_release_usage_daily_failures_check" | "ai_release_usage_daily_requests_check" | "ai_release_usage_daily_successes_check"; table: "ai_release_usage_daily" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const incrementAiReleaseUsageSuccesses = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.ai_release_usage_daily\nSET successes = successes + 1\nWHERE day = :day::date AND org_id = :orgId::uuid AND app_id = :appId\n",
+  params: ["day","orgId","appId"],
+  cardinality: "none",
+  text: "UPDATE public.ai_release_usage_daily\nSET successes = successes + 1\nWHERE day = $1::date AND org_id = $2::uuid AND app_id = $3",
+  order: ["day","orgId","appId"],
+  marks: [[79,81],[101,103],[123,125]],
+  inputs: {"day":{"type":{"kind":"date","min":"-4713-11-24","max":"+5874897-12-31","infinity":true,"label":"date"},"kind":"date","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/public/app_queries/bundle/increment_ai_release_usage_successes.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<incrementAiReleaseUsageSuccesses.Params, incrementAiReleaseUsageSuccesses.Row, "none", "postgres", incrementAiReleaseUsageSuccesses.QueryError> & QueryColumns<incrementAiReleaseUsageSuccesses.Row> & {
+  readonly source: string;
+  readonly "~standard": incrementAiReleaseUsageSuccesses.StandardQuery;
+};
+export declare namespace incrementAiReleaseUsageSuccesses {
+  type Params = { day: string; orgId: string; appId: string };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "changelog_requests" | "day" | "failures" | "org_id" | "requests" | "successes"; table: "ai_release_usage_daily" };
+    "23503": { constraint: "ai_release_usage_daily_org_id_fkey"; table: "ai_release_usage_daily" | "orgs" };
+    "23505": { constraint: "ai_release_usage_daily_pkey"; table: "ai_release_usage_daily" };
+    "23514": { constraint: "ai_release_usage_daily_changelog_requests_check" | "ai_release_usage_daily_check" | "ai_release_usage_daily_check1" | "ai_release_usage_daily_failures_check" | "ai_release_usage_daily_requests_check" | "ai_release_usage_daily_successes_check"; table: "ai_release_usage_daily" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const insertApikey = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT\n    :userId::uuid AS user_id,\n    :isHashed::boolean AS is_hashed,\n    :plainKey::text AS plain_key,\n    :name::text AS name,\n    :expiresAt::nullable(timestamptz) AS expires_at\n)\nINSERT INTO public.apikeys (\n  user_id,\n  key,\n  key_hash,\n  name,\n  expires_at\n)\nSELECT\n  input.user_id,\n  CASE WHEN input.is_hashed THEN NULL ELSE input.plain_key END,\n  CASE WHEN input.is_hashed THEN encode(extensions.digest(input.plain_key, 'sha256'), 'hex') ELSE NULL END,\n  input.name,\n  input.expires_at\nFROM input\nRETURNING *\n",
+  params: ["userId","isHashed","plainKey","name","expiresAt"],
+  cardinality: "one",
+  text: "WITH input AS (\n  SELECT\n    $1::uuid AS user_id,\n    $2::boolean AS is_hashed,\n    $3::text AS plain_key,\n    $4::text AS name,\n    $5::timestamptz AS expires_at\n)\nINSERT INTO public.apikeys (\n  user_id,\n  key,\n  key_hash,\n  name,\n  expires_at\n)\nSELECT\n  input.user_id,\n  CASE WHEN input.is_hashed THEN NULL ELSE input.plain_key END,\n  CASE WHEN input.is_hashed THEN encode(extensions.digest(input.plain_key, 'sha256'), 'hex') ELSE NULL END,\n  input.name,\n  input.expires_at\nFROM input\nRETURNING *",
+  order: ["userId","isHashed","plainKey","name","expiresAt"],
+  marks: [[29,31],[54,56],[84,86],[111,113],[133,135]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"isHashed":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"plainKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true}},
+  columns: [["id","int8"],["created_at","timestamptz"],["user_id","text"],["key","text"],["updated_at","timestamptz"],["name","text"],["key_hash","text"],["expires_at","timestamptz"],["rbac_id","text"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "created_at": v[1], "user_id": v[2], "key": v[3], "updated_at": v[4], "name": v[5], "key_hash": v[6], "expires_at": v[7], "rbac_id": v[8] }),
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/public/app_queries/apikey/insert_apikey.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<insertApikey.Params, insertApikey.Row, "one", "postgres", insertApikey.QueryError> & QueryColumns<insertApikey.Row> & {
+  readonly source: string;
+  readonly "~standard": insertApikey.StandardQuery;
+};
+export declare namespace insertApikey {
+  type Params = { userId: string; isHashed: boolean; plainKey: string; name: string; expiresAt?: string | null };
+  type Row = {
+    id: bigint;
+    created_at: string | null;
+    user_id: string;
+    key: string | null;
+    updated_at: string | null;
+    name: string;
+    /** SHA-256 hash of the API key. When set, the key column is cleared to null for security. */
+    key_hash: string | null;
+    /** When this API key expires. NULL means never expires. */
+    expires_at: string | null;
+    /** Stable UUID to bind RBAC roles to api keys. */
+    rbac_id: string;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "key"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "key_hash"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "rbac_id"; decode(value: string): string }] } }
+}
+
+export const insertOtaKeyVaultAuditLog = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.audit_logs (\n  table_name, record_id, operation, org_id, user_id, actor_type, actor_user_id,\n  actor_apikey_id, actor_apikey_name, old_record, new_record, changed_fields\n) VALUES (\n  :tableName,\n  :recordId,\n  :operation,\n  :orgId::uuid,\n  :userId::uuid,\n  :actorType,\n  :actorUserId::uuid,\n  :actorApikeyId::nullable(bigint),\n  :actorApikeyName::nullable(text),\n  :oldRecord::nullable(jsonb),\n  :newRecord::nullable(jsonb),\n  :changedFields::nullable(text[])\n)\n",
+  params: ["tableName","recordId","operation","orgId","userId","actorType","actorUserId","actorApikeyId","actorApikeyName","oldRecord","newRecord","changedFields"],
+  cardinality: "none",
+  text: "INSERT INTO public.audit_logs (\n  table_name, record_id, operation, org_id, user_id, actor_type, actor_user_id,\n  actor_apikey_id, actor_apikey_name, old_record, new_record, changed_fields\n) VALUES (\n  $1,\n  $2,\n  $3,\n  $4::uuid,\n  $5::uuid,\n  $6,\n  $7::uuid,\n  $8::bigint,\n  $9::text,\n  $10::jsonb,\n  $11::jsonb,\n  $12::text[]\n)",
+  order: ["tableName","recordId","operation","orgId","userId","actorType","actorUserId","actorApikeyId","actorApikeyName","oldRecord","newRecord","changedFields"],
+  marks: [[202,204],[208,210],[214,216],[220,222],[232,234],[244,246],[250,252],[262,264],[276,278],[288,291],[302,305],[316,319]],
+  inputs: {"tableName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"recordId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"operation":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"actorType":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"actorUserId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"actorApikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":true},"actorApikeyName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"oldRecord":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"newRecord":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"changedFields":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":true}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/insert_ota_key_vault_audit_log.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<insertOtaKeyVaultAuditLog.Params, insertOtaKeyVaultAuditLog.Row, "none", "postgres", insertOtaKeyVaultAuditLog.QueryError> & QueryColumns<insertOtaKeyVaultAuditLog.Row> & {
+  readonly source: string;
+  readonly "~standard": insertOtaKeyVaultAuditLog.StandardQuery;
+};
+export declare namespace insertOtaKeyVaultAuditLog {
+  type Params = {
+    /** Name of the table that was modified (orgs, apps, channels, app_versions, org_users) */
+    tableName: string;
+    /** Primary key of the affected record */
+    recordId: string;
+    /** Type of operation: INSERT, UPDATE, or DELETE */
+    operation: string;
+    /** Organization context for filtering. Kept without a foreign key so audit history survives organization deletion. */
+    orgId: string;
+    /** Legacy actor user id. Kept without a foreign key so audit history survives user deletion. */
+    userId: string;
+    /** Source of the action: user, apikey, system, or unknown for older rows that cannot be classified. */
+    actorType: string;
+    /** Snapshot of the user id behind the action. No foreign key by design. */
+    actorUserId: string;
+    /** Snapshot of the API key id used for the action. The API key secret is never stored here. */
+    actorApikeyId?: number | bigint | string | null;
+    /** Snapshot of the API key name at audit time. */
+    actorApikeyName?: string | null;
+    /** Previous state of the record (null for INSERT) */
+    oldRecord?: JsonInput;
+    /** New state of the record (null for DELETE) */
+    newRecord?: JsonInput;
+    /** Array of field names that changed (for UPDATE operations) */
+    changedFields?: string[] | null;
+  };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const insertOtaKeyVaultOrNoop = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT\n    :appId::text AS app_id,\n    :envelope::jsonb AS envelope,\n    :publicKey::text AS public_key,\n    :publicKeySha256::text AS public_key_sha256,\n    :userId::uuid AS user_id\n)\nINSERT INTO public.app_ota_key_vault\n  (app_id, envelope, public_key, public_key_sha256, created_by, updated_by)\nSELECT\n  input.app_id, input.envelope, input.public_key, input.public_key_sha256, input.user_id, input.user_id\nFROM input\nON CONFLICT (app_id) DO UPDATE SET app_id = EXCLUDED.app_id\nRETURNING\n  app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at,\n  (xmax = 0) AS inserted,\n  (SELECT owner_org FROM public.apps WHERE app_id = public.app_ota_key_vault.app_id) AS owner_org\n",
+  params: ["appId","envelope","publicKey","publicKeySha256","userId"],
+  cardinality: "one",
+  text: "WITH input AS (\n  SELECT\n    $1::text AS app_id,\n    $2::jsonb AS envelope,\n    $3::text AS public_key,\n    $4::text AS public_key_sha256,\n    $5::uuid AS user_id\n)\nINSERT INTO public.app_ota_key_vault\n  (app_id, envelope, public_key, public_key_sha256, created_by, updated_by)\nSELECT\n  input.app_id, input.envelope, input.public_key, input.public_key_sha256, input.user_id, input.user_id\nFROM input\nON CONFLICT (app_id) DO UPDATE SET app_id = EXCLUDED.app_id\nRETURNING\n  app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at,\n  (xmax = 0) AS inserted,\n  (SELECT owner_org FROM public.apps WHERE app_id = public.app_ota_key_vault.app_id) AS owner_org",
+  order: ["appId","envelope","publicKey","publicKeySha256","userId"],
+  marks: [[29,31],[53,55],[80,82],[108,110],[143,145]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"envelope":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"publicKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"publicKeySha256":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["app_id","text"],["envelope","json"],["public_key","text"],["public_key_sha256","text"],["revision","int8"],["created_at","timestamptz"],["updated_at","timestamptz"],["inserted","bool"],["owner_org","text"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "app_id": v[0], "envelope": v[1], "public_key": v[2], "public_key_sha256": v[3], "revision": v[4], "created_at": v[5], "updated_at": v[6], "inserted": v[7], "owner_org": v[8] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/insert_ota_key_vault_or_noop.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<insertOtaKeyVaultOrNoop.Params, insertOtaKeyVaultOrNoop.Row, "one", "postgres", insertOtaKeyVaultOrNoop.QueryError> & QueryColumns<insertOtaKeyVaultOrNoop.Row> & {
+  readonly source: string;
+  readonly "~standard": insertOtaKeyVaultOrNoop.StandardQuery;
+};
+export declare namespace insertOtaKeyVaultOrNoop {
+  type Params = { appId: string; envelope: JsonInput; publicKey: string; publicKeySha256: string; userId: string };
+  type Row = {
+    app_id: string;
+    /** Client-side AES-256-GCM envelope (PBKDF2-SHA256 key from the customer vault secret), AAD bound to app_id and public_key_sha256. */
+    envelope: Json;
+    public_key: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    public_key_sha256: string;
+    revision: bigint;
+    created_at: string;
+    updated_at: string;
+    inserted: boolean;
+    owner_org: string | null;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "created_at" | "envelope" | "public_key" | "public_key_sha256" | "revision" | "updated_at"; table: "app_ota_key_vault" };
+    "23503": { constraint: "app_ota_key_vault_app_id_fkey" | "app_ota_key_vault_created_by_fkey" | "app_ota_key_vault_updated_by_fkey"; table: "app_ota_key_vault" | "apps" | "users" };
+    "23505": { constraint: "app_ota_key_vault_pkey"; table: "app_ota_key_vault" };
+    "23514": { constraint: "app_ota_key_vault_envelope_size_check" | "app_ota_key_vault_fingerprint_check" | "app_ota_key_vault_revision_check"; table: "app_ota_key_vault" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "envelope"; decode(value: string): Json }, { readonly name: "public_key"; decode(value: string): string }, { readonly name: "public_key_sha256"; decode(value: string): string }, { readonly name: "revision"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "inserted"; decode(value: string): boolean }, { readonly name: "owner_org"; decode(value: string): string }] } }
+}
+
+export const listAccessibleOrgs = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT gid\nFROM public.get_orgs_v6()\n",
+  params: [],
+  cardinality: "many",
+  text: "SELECT gid\nFROM public.get_orgs_v6()",
+  order: [],
+  marks: [],
+  inputs: {},
+  columns: [["gid","text"]],
+  row: (v) => ({ "gid": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/list_accessible_orgs.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listAccessibleOrgs.Params, listAccessibleOrgs.Row, "many", "postgres", listAccessibleOrgs.QueryError> & QueryColumns<listAccessibleOrgs.Row> & {
+  readonly source: string;
+  readonly "~standard": listAccessibleOrgs.StandardQuery;
+};
+export declare namespace listAccessibleOrgs {
+  type Params = Record<string, never>;
+  type Row = { gid: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "gid"; decode(value: string): string }] } }
+}
+
+export const listActiveBundlesForCleanup = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, name, created_at\nFROM public.app_versions\nWHERE app_id = :appId AND deleted = false\nORDER BY created_at DESC, id DESC\n",
+  params: ["appId"],
+  cardinality: "many",
+  text: "SELECT id, name, created_at\nFROM public.app_versions\nWHERE app_id = $1 AND deleted = false\nORDER BY created_at DESC, id DESC",
+  order: ["appId"],
+  marks: [[68,70]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["name","text"],["created_at","timestamptz"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "name": v[1], "created_at": v[2] }),
+  key: ["id"],
+  ordered: true,
+  outer: {"order":true},
+  source: "backend/functions/_backend/public/app_queries/bundle/list_active_bundles_for_cleanup.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listActiveBundlesForCleanup.Params, listActiveBundlesForCleanup.Row, "many", "postgres", listActiveBundlesForCleanup.QueryError> & QueryColumns<listActiveBundlesForCleanup.Row> & {
+  readonly source: string;
+  readonly "~standard": listActiveBundlesForCleanup.StandardQuery;
+};
+export declare namespace listActiveBundlesForCleanup {
+  type Params = { appId: string };
+  type Row = { id: bigint; name: string; created_at: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }]; readonly ordered: true } }
+}
+
+export const listActiveVersionByIdAndOrg = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.app_versions\nWHERE app_id = :appId\n  AND id = :versionId::bigint\n  AND owner_org = :ownerOrg::uuid\n  AND deleted = false\nLIMIT 2\n",
+  params: ["appId","versionId","ownerOrg"],
+  cardinality: "maybeOne",
+  text: "SELECT id\nFROM public.app_versions\nWHERE app_id = $1\n  AND id = $2::bigint\n  AND owner_org = $3::uuid\n  AND deleted = false\nLIMIT 2",
+  order: ["appId","versionId","ownerOrg"],
+  marks: [[50,52],[64,66],[93,95]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  outer: {"limit":true},
+  source: "backend/functions/_backend/public/app_queries/channel/list_active_version_by_id_and_org.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listActiveVersionByIdAndOrg.Params, listActiveVersionByIdAndOrg.Row, "maybeOne", "postgres", listActiveVersionByIdAndOrg.QueryError> & QueryColumns<listActiveVersionByIdAndOrg.Row> & {
+  readonly source: string;
+  readonly "~standard": listActiveVersionByIdAndOrg.StandardQuery;
+};
+export declare namespace listActiveVersionByIdAndOrg {
+  type Params = { appId: string; versionId: number | bigint | string; ownerOrg: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const listActiveVersionByNameAndOrg = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.app_versions\nWHERE app_id = :appId\n  AND name = :name\n  AND owner_org = :ownerOrg::uuid\n  AND deleted = false\nLIMIT 2\n",
+  params: ["appId","name","ownerOrg"],
+  cardinality: "maybeOne",
+  text: "SELECT id\nFROM public.app_versions\nWHERE app_id = $1\n  AND name = $2\n  AND owner_org = $3::uuid\n  AND deleted = false\nLIMIT 2",
+  order: ["appId","name","ownerOrg"],
+  marks: [[50,52],[66,68],[87,89]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  outer: {"limit":true},
+  source: "backend/functions/_backend/public/app_queries/channel/list_active_version_by_name_and_org.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listActiveVersionByNameAndOrg.Params, listActiveVersionByNameAndOrg.Row, "maybeOne", "postgres", listActiveVersionByNameAndOrg.QueryError> & QueryColumns<listActiveVersionByNameAndOrg.Row> & {
+  readonly source: string;
+  readonly "~standard": listActiveVersionByNameAndOrg.StandardQuery;
+};
+export declare namespace listActiveVersionByNameAndOrg {
+  type Params = { appId: string; name: string; ownerOrg: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const listApikeyBindingOrgIds = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT DISTINCT principal_id::text AS principal_id, org_id::text AS org_id\nFROM public.role_bindings\nWHERE principal_type = public.rbac_principal_apikey()\n  AND principal_id = ANY(:rbacIds::uuid[])\n  AND org_id IS NOT NULL\n  AND (expires_at IS NULL OR expires_at > now())\n",
+  params: ["rbacIds"],
+  cardinality: "many",
+  text: "SELECT DISTINCT principal_id::text AS principal_id, org_id::text AS org_id\nFROM public.role_bindings\nWHERE principal_type = public.rbac_principal_apikey()\n  AND principal_id = ANY($1::uuid[])\n  AND org_id IS NOT NULL\n  AND (expires_at IS NULL OR expires_at > now())",
+  order: ["rbacIds"],
+  marks: [[180,182]],
+  inputs: {"rbacIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["principal_id","text"],["org_id","text"]],
+  row: (v) => ({ "principal_id": v[0], "org_id": v[1] }),
+  key: ["principal_id","org_id"],
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_apikey_binding_org_ids.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyBindingOrgIds.Params, listApikeyBindingOrgIds.Row, "many", "postgres", listApikeyBindingOrgIds.QueryError> & QueryColumns<listApikeyBindingOrgIds.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyBindingOrgIds.StandardQuery;
+};
+export declare namespace listApikeyBindingOrgIds {
+  type Params = { rbacIds: string[] };
+  type Row = { principal_id: string; org_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "principal_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
+}
+
+export const listApikeyGlobalPermissions = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT apikey_rbac_id::text AS apikey_rbac_id, permission_key\nFROM public.apikey_global_permissions\nWHERE apikey_rbac_id = ANY(:rbacIds::uuid[])\n",
+  params: ["rbacIds"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT apikey_rbac_id::text AS apikey_rbac_id, permission_key\nFROM public.apikey_global_permissions\nWHERE apikey_rbac_id = ANY($1::uuid[])",
+  order: ["rbacIds"],
+  marks: [[127,129]],
+  inputs: {"rbacIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["apikey_rbac_id","text"],["permission_key","text"]],
+  row: (v) => ({ "apikey_rbac_id": v[0], "permission_key": v[1] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_apikey_global_permissions.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyGlobalPermissions.Params, listApikeyGlobalPermissions.Row, "many", "postgres", listApikeyGlobalPermissions.QueryError> & QueryColumns<listApikeyGlobalPermissions.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyGlobalPermissions.StandardQuery;
+};
+export declare namespace listApikeyGlobalPermissions {
+  type Params = { rbacIds: string[] };
+  type Row = { apikey_rbac_id: string; permission_key: string };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "apikey_rbac_id"; decode(value: string): string }, { readonly name: "permission_key"; decode(value: string): string }] } }
+}
+
+export const listApikeyOrgRoleBindings = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  AND rb.org_id IS NOT NULL\n  AND (rb.expires_at IS NULL OR rb.expires_at > now())\n",
+  params: ["apikeyRbacId"],
+  cardinality: "many",
+  text: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  AND rb.org_id IS NOT NULL\n  AND (rb.expires_at IS NULL OR rb.expires_at > now())",
+  order: ["apikeyRbacId"],
+  marks: [[214,216]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["role_name","text"],["org_id","text"]],
+  row: (v) => ({ "role_name": v[0], "org_id": v[1] }),
+  key: ["role_name","org_id"],
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_apikey_org_role_bindings.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyOrgRoleBindings.Params, listApikeyOrgRoleBindings.Row, "many", "postgres", listApikeyOrgRoleBindings.QueryError> & QueryColumns<listApikeyOrgRoleBindings.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyOrgRoleBindings.StandardQuery;
+};
+export declare namespace listApikeyOrgRoleBindings {
+  type Params = { apikeyRbacId: string };
+  type Row = { role_name: string; org_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_name"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }] } }
+}
+
+export const listApikeyRoleBindingGrants = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = :apikeyRbacId::uuid\n  AND rb.org_id IS NOT NULL\n  AND rb.expires_at IS NULL\n",
+  params: ["apikeyRbacId"],
+  cardinality: "many",
+  text: "SELECT DISTINCT r.name AS role_name, rb.org_id::text AS org_id, COALESCE(rb.app_id::text, '') AS app_id, COALESCE(rb.channel_id::text, '') AS channel_id\nFROM public.role_bindings rb\nJOIN public.roles r ON r.id = rb.role_id\nWHERE rb.principal_type = public.rbac_principal_apikey()\n  AND rb.principal_id = $1::uuid\n  AND rb.org_id IS NOT NULL\n  AND rb.expires_at IS NULL",
+  order: ["apikeyRbacId"],
+  marks: [[304,306]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["role_name","text"],["org_id","text"],["app_id","text"],["channel_id","text"]],
+  row: (v) => ({ "role_name": v[0], "org_id": v[1], "app_id": v[2], "channel_id": v[3] }),
+  key: ["role_name","org_id","app_id","channel_id"],
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_apikey_role_binding_grants.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listApikeyRoleBindingGrants.Params, listApikeyRoleBindingGrants.Row, "many", "postgres", listApikeyRoleBindingGrants.QueryError> & QueryColumns<listApikeyRoleBindingGrants.Row> & {
+  readonly source: string;
+  readonly "~standard": listApikeyRoleBindingGrants.StandardQuery;
+};
+export declare namespace listApikeyRoleBindingGrants {
+  type Params = { apikeyRbacId: string };
+  type Row = { role_name: string; org_id: string; app_id: string; channel_id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_name"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "channel_id"; decode(value: string): string }] } }
+}
+
+export const listAppsByUuids = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id::text AS id, app_id, owner_org::text AS owner_org\nFROM public.apps\nWHERE id = ANY(:appUuids::uuid[])\n",
+  params: ["appUuids"],
+  cardinality: "many",
+  text: "SELECT id::text AS id, app_id, owner_org::text AS owner_org\nFROM public.apps\nWHERE id = ANY($1::uuid[])",
+  order: ["appUuids"],
+  marks: [[92,94]],
+  inputs: {"appUuids":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["id","text"],["app_id","text"],["owner_org","text"]],
+  row: (v) => ({ "id": v[0], "app_id": v[1], "owner_org": v[2] }),
+  key: ["app_id"],
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_apps_by_uuids.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listAppsByUuids.Params, listAppsByUuids.Row, "many", "postgres", listAppsByUuids.QueryError> & QueryColumns<listAppsByUuids.Row> & {
+  readonly source: string;
+  readonly "~standard": listAppsByUuids.StandardQuery;
+};
+export declare namespace listAppsByUuids {
+  type Params = { appUuids: string[] };
+  type Row = { id: string; app_id: string; owner_org: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }] } }
+}
+
+export const listChannelsLinkedToBundle = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT :versionId::bigint AS version_id\n)\nSELECT c.name\nFROM public.channels c\nCROSS JOIN input\nWHERE c.app_id = :appId AND (c.version = input.version_id OR c.rollout_version = input.version_id)\nORDER BY c.name\n",
+  params: ["versionId","appId"],
+  cardinality: "many",
+  text: "WITH input AS (\n  SELECT $1::bigint AS version_id\n)\nSELECT c.name\nFROM public.channels c\nCROSS JOIN input\nWHERE c.app_id = $2 AND (c.version = input.version_id OR c.rollout_version = input.version_id)\nORDER BY c.name",
+  order: ["versionId","appId"],
+  marks: [[25,27],[123,125]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["name","text"]],
+  row: (v) => ({ "name": v[0] }),
+  key: ["name"],
+  ordered: true,
+  outer: {"order":true},
+  source: "backend/functions/_backend/public/app_queries/bundle/list_channels_linked_to_bundle.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listChannelsLinkedToBundle.Params, listChannelsLinkedToBundle.Row, "many", "postgres", listChannelsLinkedToBundle.QueryError> & QueryColumns<listChannelsLinkedToBundle.Row> & {
+  readonly source: string;
+  readonly "~standard": listChannelsLinkedToBundle.StandardQuery;
+};
+export declare namespace listChannelsLinkedToBundle {
+  type Params = { versionId: number | bigint | string; appId: string };
+  type Row = { name: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }]; readonly ordered: true } }
+}
+
+export const listChannelsWithVersions = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  c.id,\n  c.created_at,\n  c.name,\n  c.app_id,\n  c.owner_org,\n  c.created_by,\n  c.updated_at,\n  c.public,\n  c.ios,\n  c.android,\n  c.disable_auto_update_under_native,\n  c.disable_auto_update,\n  c.update_package,\n  c.allow_device_self_set,\n  c.allow_emulator,\n  c.allow_device,\n  c.allow_dev,\n  c.allow_prod,\n  c.rollout_version,\n  c.rollout_percentage_bps,\n  c.rollout_enabled,\n  c.rollout_id,\n  c.rollout_paused_at,\n  c.rollout_pause_reason,\n  c.rollout_cache_ttl_seconds,\n  c.paused_at,\n  c.auto_pause_enabled,\n  c.auto_pause_window_minutes,\n  c.auto_pause_failure_rate_bps,\n  c.auto_pause_confidence,\n  c.auto_pause_min_attempts,\n  c.auto_pause_min_failures,\n  c.auto_pause_action,\n  c.auto_pause_cooldown_minutes,\n  c.auto_pause_last_triggered_at,\n  c.auto_pause_last_checked_at,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.rollout_version) AS rollout_version_info,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.version) AS version\nFROM public.channels c\nWHERE c.app_id = :appId\nORDER BY c.created_at ASC\nLIMIT :limit::bigint OFFSET :offset::bigint\n",
+  params: ["appId","limit","offset"],
+  cardinality: "many",
+  text: "SELECT\n  c.id,\n  c.created_at,\n  c.name,\n  c.app_id,\n  c.owner_org,\n  c.created_by,\n  c.updated_at,\n  c.public,\n  c.ios,\n  c.android,\n  c.disable_auto_update_under_native,\n  c.disable_auto_update,\n  c.update_package,\n  c.allow_device_self_set,\n  c.allow_emulator,\n  c.allow_device,\n  c.allow_dev,\n  c.allow_prod,\n  c.rollout_version,\n  c.rollout_percentage_bps,\n  c.rollout_enabled,\n  c.rollout_id,\n  c.rollout_paused_at,\n  c.rollout_pause_reason,\n  c.rollout_cache_ttl_seconds,\n  c.paused_at,\n  c.auto_pause_enabled,\n  c.auto_pause_window_minutes,\n  c.auto_pause_failure_rate_bps,\n  c.auto_pause_confidence,\n  c.auto_pause_min_attempts,\n  c.auto_pause_min_failures,\n  c.auto_pause_action,\n  c.auto_pause_cooldown_minutes,\n  c.auto_pause_last_triggered_at,\n  c.auto_pause_last_checked_at,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.rollout_version) AS rollout_version_info,\n  (SELECT pg_catalog.json_build_object('name', v.name, 'id', v.id) FROM public.app_versions v WHERE v.id = c.version) AS version\nFROM public.channels c\nWHERE c.app_id = $1\nORDER BY c.created_at ASC\nLIMIT $2::bigint OFFSET $3::bigint",
+  order: ["appId","limit","offset"],
+  marks: [[1109,1111],[1144,1146],[1162,1164]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"limit":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"offset":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"],["created_at","timestamptz"],["name","text"],["app_id","text"],["owner_org","text"],["created_by","text"],["updated_at","timestamptz"],["public","bool"],["ios","bool"],["android","bool"],["disable_auto_update_under_native","bool"],["disable_auto_update","text"],["update_package","text"],["allow_device_self_set","bool"],["allow_emulator","bool"],["allow_device","bool"],["allow_dev","bool"],["allow_prod","bool"],["rollout_version","int8"],["rollout_percentage_bps","int"],["rollout_enabled","bool"],["rollout_id","text"],["rollout_paused_at","timestamptz"],["rollout_pause_reason","text"],["rollout_cache_ttl_seconds","int"],["paused_at","timestamptz"],["auto_pause_enabled","bool"],["auto_pause_window_minutes","int"],["auto_pause_failure_rate_bps","int"],["auto_pause_confidence","decimal"],["auto_pause_min_attempts","int"],["auto_pause_min_failures","int"],["auto_pause_action","text"],["auto_pause_cooldown_minutes","int"],["auto_pause_last_triggered_at","timestamptz"],["auto_pause_last_checked_at","timestamptz"],["rollout_version_info","json"],["version","json"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "created_at": v[1], "name": v[2], "app_id": v[3], "owner_org": v[4], "created_by": v[5], "updated_at": v[6], "public": v[7], "ios": v[8], "android": v[9], "disable_auto_update_under_native": v[10], "disable_auto_update": v[11], "update_package": v[12], "allow_device_self_set": v[13], "allow_emulator": v[14], "allow_device": v[15], "allow_dev": v[16], "allow_prod": v[17], "rollout_version": v[18], "rollout_percentage_bps": v[19], "rollout_enabled": v[20], "rollout_id": v[21], "rollout_paused_at": v[22], "rollout_pause_reason": v[23], "rollout_cache_ttl_seconds": v[24], "paused_at": v[25], "auto_pause_enabled": v[26], "auto_pause_window_minutes": v[27], "auto_pause_failure_rate_bps": v[28], "auto_pause_confidence": v[29], "auto_pause_min_attempts": v[30], "auto_pause_min_failures": v[31], "auto_pause_action": v[32], "auto_pause_cooldown_minutes": v[33], "auto_pause_last_triggered_at": v[34], "auto_pause_last_checked_at": v[35], "rollout_version_info": v[36], "version": v[37] }),
+  nonFinite: [null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,{"keys":[["id","integer"]]},{"keys":[["id","integer"]]}],
+  jsonNumbers: reylo.jsonNumbers,
+  key: ["id"],
+  outer: {"order":true,"limit":true},
+  source: "backend/functions/_backend/public/app_queries/channel/list_channels_with_versions.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listChannelsWithVersions.Params, listChannelsWithVersions.Row, "many", "postgres", listChannelsWithVersions.QueryError> & QueryColumns<listChannelsWithVersions.Row> & {
+  readonly source: string;
+  readonly "~standard": listChannelsWithVersions.StandardQuery;
+};
+export declare namespace listChannelsWithVersions {
+  type Params = { appId: string; limit: number | bigint | string; offset: number | bigint | string };
+  type Row = {
+    id: bigint;
+    created_at: string;
+    name: string;
+    app_id: string;
+    owner_org: string;
+    created_by: string;
+    updated_at: string;
+    public: boolean;
+    ios: boolean;
+    android: boolean;
+    disable_auto_update_under_native: boolean;
+    disable_auto_update: "major" | "minor" | "patch" | "version_number" | "none";
+    /** How /updates serves the channel bundle: all (zip+delta), zip, delta, or zip/delta only when the device is still on the store builtin version. */
+    update_package: "all" | "zip" | "delta" | "zip_from_builtin" | "delta_from_builtin";
+    allow_device_self_set: boolean;
+    allow_emulator: boolean;
+    allow_device: boolean;
+    allow_dev: boolean;
+    allow_prod: boolean;
+    rollout_version: bigint | null;
+    rollout_percentage_bps: number;
+    rollout_enabled: boolean;
+    rollout_id: string;
+    rollout_paused_at: string | null;
+    rollout_pause_reason: string | null;
+    rollout_cache_ttl_seconds: number;
+    /** When set, the channel is paused: /updates answers channel_paused and devices keep their current bundle. */
+    paused_at: string | null;
+    auto_pause_enabled: boolean;
+    auto_pause_window_minutes: number;
+    auto_pause_failure_rate_bps: number | null;
+    auto_pause_confidence: string;
+    auto_pause_min_attempts: number | null;
+    auto_pause_min_failures: number | null;
+    auto_pause_action: "pause" | "rollback" | "notify";
+    auto_pause_cooldown_minutes: number;
+    auto_pause_last_triggered_at: string | null;
+    auto_pause_last_checked_at: string | null;
+    rollout_version_info: { name: string; id: number } | null;
+    version: { name: string; id: number } | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "created_by"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "public"; decode(value: string): boolean }, { readonly name: "ios"; decode(value: string): boolean }, { readonly name: "android"; decode(value: string): boolean }, { readonly name: "disable_auto_update_under_native"; decode(value: string): boolean }, { readonly name: "disable_auto_update"; decode(value: string): "major" | "minor" | "patch" | "version_number" | "none" }, { readonly name: "update_package"; decode(value: string): "all" | "zip" | "delta" | "zip_from_builtin" | "delta_from_builtin" }, { readonly name: "allow_device_self_set"; decode(value: string): boolean }, { readonly name: "allow_emulator"; decode(value: string): boolean }, { readonly name: "allow_device"; decode(value: string): boolean }, { readonly name: "allow_dev"; decode(value: string): boolean }, { readonly name: "allow_prod"; decode(value: string): boolean }, { readonly name: "rollout_version"; decode(value: string): bigint }, { readonly name: "rollout_percentage_bps"; decode(value: string): number }, { readonly name: "rollout_enabled"; decode(value: string): boolean }, { readonly name: "rollout_id"; decode(value: string): string }, { readonly name: "rollout_paused_at"; decode(value: string): string }, { readonly name: "rollout_pause_reason"; decode(value: string): string }, { readonly name: "rollout_cache_ttl_seconds"; decode(value: string): number }, { readonly name: "paused_at"; decode(value: string): string }, { readonly name: "auto_pause_enabled"; decode(value: string): boolean }, { readonly name: "auto_pause_window_minutes"; decode(value: string): number }, { readonly name: "auto_pause_failure_rate_bps"; decode(value: string): number }, { readonly name: "auto_pause_confidence"; decode(value: string): string }, { readonly name: "auto_pause_min_attempts"; decode(value: string): number }, { readonly name: "auto_pause_min_failures"; decode(value: string): number }, { readonly name: "auto_pause_action"; decode(value: string): "pause" | "rollback" | "notify" }, { readonly name: "auto_pause_cooldown_minutes"; decode(value: string): number }, { readonly name: "auto_pause_last_triggered_at"; decode(value: string): string }, { readonly name: "auto_pause_last_checked_at"; decode(value: string): string }, { readonly name: "rollout_version_info"; decode(value: string): { name: string; id: number } }, { readonly name: "version"; decode(value: string): { name: string; id: number } }] } }
+}
+
+export const listDeviceChannelOverride = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  cd.channel_id,\n  (SELECT ch.name FROM public.channels ch WHERE ch.id = cd.channel_id) AS channel_name\nFROM public.channel_devices cd\nWHERE cd.device_id = :deviceId AND cd.app_id = :appId\nLIMIT 2\n",
+  params: ["deviceId","appId"],
+  cardinality: "maybeOne",
+  text: "SELECT\n  cd.channel_id,\n  (SELECT ch.name FROM public.channels ch WHERE ch.id = cd.channel_id) AS channel_name\nFROM public.channel_devices cd\nWHERE cd.device_id = $1 AND cd.app_id = $2\nLIMIT 2",
+  order: ["deviceId","appId"],
+  marks: [[163,165],[182,184]],
+  inputs: {"deviceId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["channel_id","int8"],["channel_name","text"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "channel_id": v[0], "channel_name": v[1] }),
+  outer: {"limit":true},
+  source: "backend/functions/_backend/public/app_queries/device/list_device_channel_override.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listDeviceChannelOverride.Params, listDeviceChannelOverride.Row, "maybeOne", "postgres", listDeviceChannelOverride.QueryError> & QueryColumns<listDeviceChannelOverride.Row> & {
+  readonly source: string;
+  readonly "~standard": listDeviceChannelOverride.StandardQuery;
+};
+export declare namespace listDeviceChannelOverride {
+  type Params = { deviceId: string; appId: string };
+  type Row = { channel_id: bigint; channel_name: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "channel_id"; decode(value: string): bigint }, { readonly name: "channel_name"; decode(value: string): string }] } }
+}
+
+export const listDevicesChannelOverrides = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  cd.device_id,\n  cd.channel_id,\n  (SELECT ch.name FROM public.channels ch WHERE ch.id = cd.channel_id) AS channel_name\nFROM public.channel_devices cd\nWHERE cd.device_id = ANY(:deviceIds::text[]) AND cd.app_id = :appId\n",
+  params: ["deviceIds","appId"],
+  cardinality: "many",
+  text: "SELECT\n  cd.device_id,\n  cd.channel_id,\n  (SELECT ch.name FROM public.channels ch WHERE ch.id = cd.channel_id) AS channel_name\nFROM public.channel_devices cd\nWHERE cd.device_id = ANY($1::text[]) AND cd.app_id = $2",
+  order: ["deviceIds","appId"],
+  marks: [[183,185],[211,213]],
+  inputs: {"deviceIds":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["device_id","text"],["channel_id","int8"],["channel_name","text"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "device_id": v[0], "channel_id": v[1], "channel_name": v[2] }),
+  key: ["device_id"],
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/device/list_devices_channel_overrides.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listDevicesChannelOverrides.Params, listDevicesChannelOverrides.Row, "many", "postgres", listDevicesChannelOverrides.QueryError> & QueryColumns<listDevicesChannelOverrides.Row> & {
+  readonly source: string;
+  readonly "~standard": listDevicesChannelOverrides.StandardQuery;
+};
+export declare namespace listDevicesChannelOverrides {
+  type Params = { deviceIds: string[]; appId: string };
+  type Row = { device_id: string; channel_id: bigint; channel_name: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "device_id"; decode(value: string): string }, { readonly name: "channel_id"; decode(value: string): bigint }, { readonly name: "channel_name"; decode(value: string): string }] } }
+}
+
+export const listOrgApikeyExpirationPolicies = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT require_apikey_expiration, max_apikey_expiration_days\nFROM public.orgs\nWHERE id = ANY(:orgIds::uuid[])\n",
+  params: ["orgIds"],
+  cardinality: "many",
+  text: "SELECT require_apikey_expiration, max_apikey_expiration_days\nFROM public.orgs\nWHERE id = ANY($1::uuid[])",
+  order: ["orgIds"],
+  marks: [[93,95]],
+  inputs: {"orgIds":{"type":{"kind":"array","element":{"type":{"kind":"uuid","label":"uuid"},"nullable":true},"label":"_uuid"},"kind":"text[]","nullable":false}},
+  columns: [["require_apikey_expiration","bool"],["max_apikey_expiration_days","int"]],
+  readers: { bool: reylo.readBool, int: reylo.readNumber },
+  row: (v) => ({ "require_apikey_expiration": v[0], "max_apikey_expiration_days": v[1] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_org_apikey_expiration_policies.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listOrgApikeyExpirationPolicies.Params, listOrgApikeyExpirationPolicies.Row, "many", "postgres", listOrgApikeyExpirationPolicies.QueryError> & QueryColumns<listOrgApikeyExpirationPolicies.Row> & {
+  readonly source: string;
+  readonly "~standard": listOrgApikeyExpirationPolicies.StandardQuery;
+};
+export declare namespace listOrgApikeyExpirationPolicies {
+  type Params = { orgIds: string[] };
+  type Row = {
+    /** When true, API keys used with this organization must have an expiration date set. */
+    require_apikey_expiration: boolean;
+    /** Maximum number of days an API key can be valid when creating/updating keys limited to this org. NULL means no maximum. */
+    max_apikey_expiration_days: number | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "require_apikey_expiration"; decode(value: string): boolean }, { readonly name: "max_apikey_expiration_days"; decode(value: string): number }] } }
+}
+
+export const listOwnedApikeys = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id\nFROM public.apikeys\nWHERE user_id = :userId::uuid\nLIMIT 1000\n",
+  params: ["userId"],
+  cardinality: "many",
+  readOnly: true,
+  text: "SELECT created_at, expires_at, id, key_hash, name, rbac_id, updated_at, user_id\nFROM public.apikeys\nWHERE user_id = $1::uuid\nLIMIT 1000",
+  order: ["userId"],
+  marks: [[116,118]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["created_at","timestamptz"],["expires_at","timestamptz"],["id","int8"],["key_hash","text"],["name","text"],["rbac_id","text"],["updated_at","timestamptz"],["user_id","text"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "created_at": v[0], "expires_at": v[1], "id": v[2], "key_hash": v[3], "name": v[4], "rbac_id": v[5], "updated_at": v[6], "user_id": v[7] }),
+  key: ["id"],
+  outer: {"limit":true},
+  source: "backend/functions/_backend/public/app_queries/apikey/list_owned_apikeys.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listOwnedApikeys.Params, listOwnedApikeys.Row, "many", "postgres", listOwnedApikeys.QueryError> & QueryColumns<listOwnedApikeys.Row> & {
+  readonly source: string;
+  readonly "~standard": listOwnedApikeys.StandardQuery;
+};
+export declare namespace listOwnedApikeys {
+  type Params = { userId: string };
+  type Row = {
+    created_at: string | null;
+    /** When this API key expires. NULL means never expires. */
+    expires_at: string | null;
+    id: bigint;
+    /** SHA-256 hash of the API key. When set, the key column is cleared to null for security. */
+    key_hash: string | null;
+    name: string;
+    /** Stable UUID to bind RBAC roles to api keys. */
+    rbac_id: string;
+    updated_at: string | null;
+    user_id: string;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "id"; decode(value: string): bigint }, { readonly name: "key_hash"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "rbac_id"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }] } }
+}
+
+export const listRecentBundlesForRecommend = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT name, left(comment, 500) AS comment, min_update_version\nFROM public.app_versions\nWHERE app_id = :appId\nORDER BY id DESC\nLIMIT 30\n",
+  params: ["appId"],
+  cardinality: "many",
+  text: "SELECT name, left(comment, 500) AS comment, min_update_version\nFROM public.app_versions\nWHERE app_id = $1\nORDER BY id DESC\nLIMIT 30",
+  order: ["appId"],
+  marks: [[103,105]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["name","text"],["comment","text"],["min_update_version","text"]],
+  row: (v) => ({ "name": v[0], "comment": v[1], "min_update_version": v[2] }),
+  key: ["name"],
+  ordered: true,
+  outer: {"order":true,"limit":true},
+  source: "backend/functions/_backend/public/app_queries/bundle/list_recent_bundles_for_recommend.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listRecentBundlesForRecommend.Params, listRecentBundlesForRecommend.Row, "many", "postgres", listRecentBundlesForRecommend.QueryError> & QueryColumns<listRecentBundlesForRecommend.Row> & {
+  readonly source: string;
+  readonly "~standard": listRecentBundlesForRecommend.StandardQuery;
+};
+export declare namespace listRecentBundlesForRecommend {
+  type Params = { appId: string };
+  type Row = { name: string; comment: string | null; min_update_version: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }, { readonly name: "comment"; decode(value: string): string }, { readonly name: "min_update_version"; decode(value: string): string }]; readonly ordered: true } }
+}
+
+export const lockActiveBundleName = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT name\nFROM public.app_versions\nWHERE id = :versionId::bigint\n  AND app_id = :appId\n  AND deleted = false\nFOR UPDATE\n",
+  params: ["versionId","appId"],
+  cardinality: "maybeOne",
+  text: "SELECT name\nFROM public.app_versions\nWHERE id = $1::bigint\n  AND app_id = $2\n  AND deleted = false\nFOR UPDATE",
+  order: ["versionId","appId"],
+  marks: [[48,50],[74,76]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["name","text"]],
+  row: (v) => ({ "name": v[0] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/public/app_queries/bundle/lock_active_bundle_name.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockActiveBundleName.Params, lockActiveBundleName.Row, "maybeOne", "postgres", lockActiveBundleName.QueryError> & QueryColumns<lockActiveBundleName.Row> & {
+  readonly source: string;
+  readonly "~standard": lockActiveBundleName.StandardQuery;
+};
+export declare namespace lockActiveBundleName {
+  type Params = { versionId: number | bigint | string; appId: string };
+  type Row = { name: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }] } }
+}
+
+export const lockActivePreviewBundles = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, created_by_apikey_rbac_id\nFROM public.app_versions\nWHERE id = ANY(:versionIds::bigint[])\n  AND app_id = :appId\n  AND owner_org = :ownerOrg::uuid\n  AND deleted = false\nORDER BY id\nFOR UPDATE\n",
+  params: ["versionIds","appId","ownerOrg"],
+  cardinality: "many",
+  text: "SELECT id, created_by_apikey_rbac_id\nFROM public.app_versions\nWHERE id = ANY($1::bigint[])\n  AND app_id = $2\n  AND owner_org = $3::uuid\n  AND deleted = false\nORDER BY id\nFOR UPDATE",
+  order: ["versionIds","appId","ownerOrg"],
+  marks: [[77,79],[106,108],[127,129]],
+  inputs: {"versionIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["created_by_apikey_rbac_id","text"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "created_by_apikey_rbac_id": v[1] }),
+  key: ["id"],
+  ordered: true,
+  outer: {"order":true,"lock":true},
+  source: "backend/functions/_backend/public/app_queries/channel/lock_active_preview_bundles.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockActivePreviewBundles.Params, lockActivePreviewBundles.Row, "many", "postgres", lockActivePreviewBundles.QueryError> & QueryColumns<lockActivePreviewBundles.Row> & {
+  readonly source: string;
+  readonly "~standard": lockActivePreviewBundles.StandardQuery;
+};
+export declare namespace lockActivePreviewBundles {
+  type Params = { versionIds: (number | bigint | string)[]; appId: string; ownerOrg: string };
+  type Row = {
+    id: bigint;
+    /** Immutable API-key RBAC principal recorded only for bundles created by an active app_preview API key. Legacy bundles remain NULL and are not preview-key manageable. */
+    created_by_apikey_rbac_id: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "created_by_apikey_rbac_id"; decode(value: string): string }]; readonly ordered: true } }
+}
+
+export const lockAppOwnerOrg = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT owner_org\nFROM public.apps\nWHERE app_id = :appId\nFOR UPDATE\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  text: "SELECT owner_org\nFROM public.apps\nWHERE app_id = $1\nFOR UPDATE",
+  order: ["appId"],
+  marks: [[49,51]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["owner_org","text"]],
+  row: (v) => ({ "owner_org": v[0] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/public/app_queries/channel/lock_app_owner_org.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockAppOwnerOrg.Params, lockAppOwnerOrg.Row, "maybeOne", "postgres", lockAppOwnerOrg.QueryError> & QueryColumns<lockAppOwnerOrg.Row> & {
+  readonly source: string;
+  readonly "~standard": lockAppOwnerOrg.StandardQuery;
+};
+export declare namespace lockAppOwnerOrg {
+  type Params = { appId: string };
+  type Row = { owner_org: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }] } }
+}
+
+export const lockBundlesForUpdateOrdered = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id\nFROM public.app_versions\nWHERE id = ANY(:versionIds::bigint[])\nORDER BY id\nFOR UPDATE\n",
+  params: ["versionIds"],
+  cardinality: "many",
+  text: "SELECT id\nFROM public.app_versions\nWHERE id = ANY($1::bigint[])\nORDER BY id\nFOR UPDATE",
+  order: ["versionIds"],
+  marks: [[50,52]],
+  inputs: {"versionIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  key: ["id"],
+  ordered: true,
+  outer: {"order":true,"lock":true},
+  source: "backend/functions/_backend/public/app_queries/channel/lock_bundles_for_update_ordered.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockBundlesForUpdateOrdered.Params, lockBundlesForUpdateOrdered.Row, "many", "postgres", lockBundlesForUpdateOrdered.QueryError> & QueryColumns<lockBundlesForUpdateOrdered.Row> & {
+  readonly source: string;
+  readonly "~standard": lockBundlesForUpdateOrdered.StandardQuery;
+};
+export declare namespace lockBundlesForUpdateOrdered {
+  type Params = { versionIds: (number | bigint | string)[] };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }]; readonly ordered: true } }
+}
+
+export const lockChannelForBundleSet = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT name, owner_org\nFROM public.channels\nWHERE id = :channelId::bigint\n  AND app_id = :appId\nFOR UPDATE\n",
+  params: ["channelId","appId"],
+  cardinality: "maybeOne",
+  text: "SELECT name, owner_org\nFROM public.channels\nWHERE id = $1::bigint\n  AND app_id = $2\nFOR UPDATE",
+  order: ["channelId","appId"],
+  marks: [[55,57],[81,83]],
+  inputs: {"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["name","text"],["owner_org","text"]],
+  row: (v) => ({ "name": v[0], "owner_org": v[1] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/public/app_queries/bundle/lock_channel_for_bundle_set.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockChannelForBundleSet.Params, lockChannelForBundleSet.Row, "maybeOne", "postgres", lockChannelForBundleSet.QueryError> & QueryColumns<lockChannelForBundleSet.Row> & {
+  readonly source: string;
+  readonly "~standard": lockChannelForBundleSet.StandardQuery;
+};
+export declare namespace lockChannelForBundleSet {
+  type Params = { channelId: number | bigint | string; appId: string };
+  type Row = { name: string; owner_org: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "name"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }] } }
+}
+
+export const lockOwnedApikeyForUpdate = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT expires_at\nFROM public.apikeys\nWHERE apikeys.id = :apikeyId::bigint AND apikeys.user_id = :userId::uuid\nFOR UPDATE",
+  params: ["apikeyId","userId"],
+  cardinality: "maybeOne",
+  text: "SELECT expires_at\nFROM public.apikeys\nWHERE apikeys.id = $1::bigint AND apikeys.user_id = $2::uuid\nFOR UPDATE",
+  order: ["apikeyId","userId"],
+  marks: [[57,59],[90,92]],
+  inputs: {"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["expires_at","timestamptz"]],
+  readers: { timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "expires_at": v[0] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/public/app_queries/apikey/lock_owned_apikey_for_update.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockOwnedApikeyForUpdate.Params, lockOwnedApikeyForUpdate.Row, "maybeOne", "postgres", lockOwnedApikeyForUpdate.QueryError> & QueryColumns<lockOwnedApikeyForUpdate.Row> & {
+  readonly source: string;
+  readonly "~standard": lockOwnedApikeyForUpdate.StandardQuery;
+};
+export declare namespace lockOwnedApikeyForUpdate {
+  type Params = { apikeyId: number | bigint | string; userId: string };
+  type Row = {
+    /** When this API key expires. NULL means never expires. */
+    expires_at: string | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "expires_at"; decode(value: string): string }] } }
+}
+
+export const lockPreviewChannelByName = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT id, app_id, owner_org, rbac_id, version, rollout_version\nFROM public.channels\nWHERE app_id = :appId\n  AND name = :channel\nFOR UPDATE\n",
+  params: ["appId","channel"],
+  cardinality: "maybeOne",
+  text: "SELECT id, app_id, owner_org, rbac_id, version, rollout_version\nFROM public.channels\nWHERE app_id = $1\n  AND name = $2\nFOR UPDATE",
+  order: ["appId","channel"],
+  marks: [[100,102],[116,118]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"channel":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["app_id","text"],["owner_org","text"],["rbac_id","text"],["version","int8"],["rollout_version","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "app_id": v[1], "owner_org": v[2], "rbac_id": v[3], "version": v[4], "rollout_version": v[5] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/public/app_queries/channel/lock_preview_channel_by_name.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockPreviewChannelByName.Params, lockPreviewChannelByName.Row, "maybeOne", "postgres", lockPreviewChannelByName.QueryError> & QueryColumns<lockPreviewChannelByName.Row> & {
+  readonly source: string;
+  readonly "~standard": lockPreviewChannelByName.StandardQuery;
+};
+export declare namespace lockPreviewChannelByName {
+  type Params = { appId: string; channel: string };
+  type Row = {
+    id: bigint;
+    app_id: string;
+    owner_org: string;
+    /** Stable UUID to bind RBAC roles to channel scope. */
+    rbac_id: string;
+    version: bigint | null;
+    rollout_version: bigint | null;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "rbac_id"; decode(value: string): string }, { readonly name: "version"; decode(value: string): bigint }, { readonly name: "rollout_version"; decode(value: string): bigint }] } }
+}
+
+export const mergeAppOnboardingSetup = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.merge_app_onboarding_setup(\n  :currentOnboarding::nullable(jsonb),\n  :patch::jsonb\n) AS onboarding\n",
+  params: ["currentOnboarding","patch"],
+  cardinality: "one",
+  readOnly: true,
+  text: "SELECT public.merge_app_onboarding_setup(\n  $1::jsonb,\n  $2::jsonb\n) AS onboarding",
+  order: ["currentOnboarding","patch"],
+  marks: [[44,46],[57,59]],
+  inputs: {"currentOnboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true},"patch":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [["onboarding","json"]],
+  readers: { json: reylo.readJson },
+  row: (v) => ({ "onboarding": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/merge_app_onboarding_setup.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<mergeAppOnboardingSetup.Params, mergeAppOnboardingSetup.Row, "one", "postgres", mergeAppOnboardingSetup.QueryError> & QueryColumns<mergeAppOnboardingSetup.Row> & {
+  readonly source: string;
+  readonly "~standard": mergeAppOnboardingSetup.StandardQuery;
+};
+export declare namespace mergeAppOnboardingSetup {
+  type Params = { currentOnboarding?: JsonInput; patch: JsonInput };
+  type Row = { onboarding: Json };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "onboarding"; decode(value: string): Json }] } }
+}
+
+export const regenerateHashedApikeyForUser = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT r.*\nFROM public.regenerate_hashed_apikey_for_user(p_apikey_id => :apikeyId::bigint, p_user_id => :userId::uuid) AS r\n",
+  params: ["apikeyId","userId"],
+  cardinality: "one",
+  text: "SELECT r.*\nFROM public.regenerate_hashed_apikey_for_user(p_apikey_id => $1::bigint, p_user_id => $2::uuid) AS r",
+  order: ["apikeyId","userId"],
+  marks: [[72,74],[97,99]],
+  inputs: {"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["created_at","timestamptz"],["user_id","text"],["key","text"],["updated_at","timestamptz"],["name","text"],["key_hash","text"],["expires_at","timestamptz"],["rbac_id","text"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "created_at": v[1], "user_id": v[2], "key": v[3], "updated_at": v[4], "name": v[5], "key_hash": v[6], "expires_at": v[7], "rbac_id": v[8] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/apikey/regenerate_hashed_apikey_for_user.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<regenerateHashedApikeyForUser.Params, regenerateHashedApikeyForUser.Row, "one", "postgres", regenerateHashedApikeyForUser.QueryError> & QueryColumns<regenerateHashedApikeyForUser.Row> & {
+  readonly source: string;
+  readonly "~standard": regenerateHashedApikeyForUser.StandardQuery;
+};
+export declare namespace regenerateHashedApikeyForUser {
+  type Params = { apikeyId: number | bigint | string; userId: string };
+  type Row = { id: bigint | null; created_at: string | null; user_id: string | null; key: string | null; updated_at: string | null; name: string | null; key_hash: string | null; expires_at: string | null; rbac_id: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "key"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "key_hash"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "rbac_id"; decode(value: string): string }] } }
+}
+
+export const regeneratePlainApikey = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.apikeys\nSET key = 'capgo_' || pg_catalog.gen_random_uuid()::text, key_hash = NULL\nWHERE id = :apikeyId::bigint AND user_id = :userId::uuid\nRETURNING *\n",
+  params: ["apikeyId","userId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.apikeys\nSET key = 'capgo_' || pg_catalog.gen_random_uuid()::text, key_hash = NULL\nWHERE id = $1::bigint AND user_id = $2::uuid\nRETURNING *",
+  order: ["apikeyId","userId"],
+  marks: [[107,109],[132,134]],
+  inputs: {"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["created_at","timestamptz"],["user_id","text"],["key","text"],["updated_at","timestamptz"],["name","text"],["key_hash","text"],["expires_at","timestamptz"],["rbac_id","text"]],
+  readers: { int8: reylo.readInt8, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "id": v[0], "created_at": v[1], "user_id": v[2], "key": v[3], "updated_at": v[4], "name": v[5], "key_hash": v[6], "expires_at": v[7], "rbac_id": v[8] }),
+  source: "backend/functions/_backend/public/app_queries/apikey/regenerate_plain_apikey.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<regeneratePlainApikey.Params, regeneratePlainApikey.Row, "maybeOne", "postgres", regeneratePlainApikey.QueryError> & QueryColumns<regeneratePlainApikey.Row> & {
+  readonly source: string;
+  readonly "~standard": regeneratePlainApikey.StandardQuery;
+};
+export declare namespace regeneratePlainApikey {
+  type Params = { apikeyId: number | bigint | string; userId: string };
+  type Row = {
+    id: bigint;
+    created_at: string | null;
+    user_id: string;
+    key: string | null;
+    updated_at: string | null;
+    name: string;
+    /** SHA-256 hash of the API key. When set, the key column is cleared to null for security. */
+    key_hash: string | null;
+    /** When this API key expires. NULL means never expires. */
+    expires_at: string | null;
+    /** Stable UUID to bind RBAC roles to api keys. */
+    rbac_id: string;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "key"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "key_hash"; decode(value: string): string }, { readonly name: "expires_at"; decode(value: string): string }, { readonly name: "rbac_id"; decode(value: string): string }] } }
+}
+
+export const releaseUploadSessionClaim = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.app_versions\nSET r2_path = :bundlePath\nWHERE id = :versionId::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path IS NULL\n",
+  params: ["bundlePath","versionId"],
+  cardinality: "none",
+  text: "UPDATE public.app_versions\nSET r2_path = $1\nWHERE id = $2::bigint\n  AND storage_provider = 'r2-direct'\n  AND deleted = false\n  AND r2_path IS NULL",
+  order: ["bundlePath","versionId"],
+  marks: [[41,43],[55,57]],
+  inputs: {"bundlePath":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/bundle/release_upload_session_claim.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<releaseUploadSessionClaim.Params, releaseUploadSessionClaim.Row, "none", "postgres", releaseUploadSessionClaim.QueryError> & QueryColumns<releaseUploadSessionClaim.Row> & {
+  readonly source: string;
+  readonly "~standard": releaseUploadSessionClaim.StandardQuery;
+};
+export declare namespace releaseUploadSessionClaim {
+  type Params = { bundlePath?: string | null; versionId: number | bigint | string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const resetOnboardingDemoAppData = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.reset_onboarding_demo_app_data(:appUuid::uuid)\n",
+  params: ["appUuid"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.reset_onboarding_demo_app_data($1::uuid)",
+  order: ["appUuid"],
+  marks: [[45,47]],
+  inputs: {"appUuid":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["reset_onboarding_demo_app_data","text"]],
+  row: (v) => ({ "reset_onboarding_demo_app_data": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/reset_onboarding_demo_app_data.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<resetOnboardingDemoAppData.Params, resetOnboardingDemoAppData.Row, "one", "postgres", resetOnboardingDemoAppData.QueryError> & QueryColumns<resetOnboardingDemoAppData.Row> & {
+  readonly source: string;
+  readonly "~standard": resetOnboardingDemoAppData.StandardQuery;
+};
+export declare namespace resetOnboardingDemoAppData {
+  type Params = { appUuid: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "reset_onboarding_demo_app_data"; decode(value: string): string }] } }
+}
+
+export const restoreRlsSessionSettings = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  pg_catalog.set_config('request.jwt.claims', :claims, true) AS request_jwt_claims,\n  pg_catalog.set_config('request.jwt.claim.sub', :sub, true) AS request_jwt_claim_sub,\n  pg_catalog.set_config('request.jwt.claim.role', :claimRole, true) AS request_jwt_claim_role,\n  pg_catalog.set_config('request.headers', :headers, true) AS request_headers\n",
+  params: ["claims","sub","claimRole","headers"],
+  cardinality: "one",
+  text: "SELECT\n  pg_catalog.set_config('request.jwt.claims', $1, true) AS request_jwt_claims,\n  pg_catalog.set_config('request.jwt.claim.sub', $2, true) AS request_jwt_claim_sub,\n  pg_catalog.set_config('request.jwt.claim.role', $3, true) AS request_jwt_claim_role,\n  pg_catalog.set_config('request.headers', $4, true) AS request_headers",
+  order: ["claims","sub","claimRole","headers"],
+  marks: [[53,55],[135,137],[221,223],[301,303]],
+  inputs: {"claims":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"sub":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"claimRole":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"headers":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["request_jwt_claims","text"],["request_jwt_claim_sub","text"],["request_jwt_claim_role","text"],["request_headers","text"]],
+  row: (v) => ({ "request_jwt_claims": v[0], "request_jwt_claim_sub": v[1], "request_jwt_claim_role": v[2], "request_headers": v[3] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/restore_rls_session_settings.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<restoreRlsSessionSettings.Params, restoreRlsSessionSettings.Row, "one", "postgres", restoreRlsSessionSettings.QueryError> & QueryColumns<restoreRlsSessionSettings.Row> & {
+  readonly source: string;
+  readonly "~standard": restoreRlsSessionSettings.StandardQuery;
+};
+export declare namespace restoreRlsSessionSettings {
+  type Params = { claims: string; sub: string; claimRole: string; headers: string };
+  type Row = { request_jwt_claims: string | null; request_jwt_claim_sub: string | null; request_jwt_claim_role: string | null; request_headers: string | null };
+  type QueryError = import("reylo").PostgresQueryError<{}>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "request_jwt_claims"; decode(value: string): string }, { readonly name: "request_jwt_claim_sub"; decode(value: string): string }, { readonly name: "request_jwt_claim_role"; decode(value: string): string }, { readonly name: "request_headers"; decode(value: string): string }] } }
+}
+
+export const seedDemoAppVersions = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH params AS (\n  SELECT\n    :appVersions::jsonb AS app_versions,\n    :ownerOrg::uuid AS owner_org,\n    :appId::text AS app_id,\n    :userId::uuid AS user_id\n),\nraw_input AS (\n  SELECT version_data.*\n  FROM params,\n  jsonb_to_recordset(params.app_versions) AS version_data(\n    name text,\n    created_at timestamptz,\n    comment text,\n    link text,\n    manifest_count int,\n    manifest jsonb,\n    native_packages jsonb\n  )\n),\ninput AS (\n  SELECT\n    raw_input.name,\n    raw_input.created_at,\n    raw_input.comment,\n    raw_input.link,\n    raw_input.manifest_count,\n    ARRAY(\n      SELECT ROW(manifest_entry.file_name, manifest_entry.s3_path, manifest_entry.file_hash)::public.manifest_entry\n      FROM jsonb_to_recordset(raw_input.manifest) AS manifest_entry(\n        file_name text,\n        s3_path text,\n        file_hash text\n      )\n    ) AS manifest,\n    ARRAY(\n      SELECT native_package.value::jsonb\n      FROM jsonb_array_elements(raw_input.native_packages) AS native_package(value)\n    ) AS native_packages\n  FROM raw_input\n),\ninserted AS (\n  INSERT INTO public.app_versions (\n    owner_org,\n    deleted,\n    name,\n    app_id,\n    created_at,\n    comment,\n    link,\n    user_id,\n    manifest,\n    manifest_count,\n    native_packages\n  )\n  SELECT\n    params.owner_org,\n    false,\n    input.name,\n    params.app_id,\n    input.created_at,\n    input.comment,\n    input.link,\n    params.user_id,\n    input.manifest,\n    input.manifest_count,\n    input.native_packages\n  FROM input\n  CROSS JOIN params\n  ON CONFLICT (name, app_id) DO NOTHING\n  RETURNING id, name\n)\nSELECT\n  app_versions.id,\n  app_versions.name,\n  (\n    app_versions.owner_org = params.owner_org\n    AND app_versions.user_id = params.user_id\n    AND app_versions.deleted IS FALSE\n    AND app_versions.storage_provider = 'r2'\n    AND app_versions.r2_path IS NULL\n    AND app_versions.checksum IS NULL\n    AND app_versions.session_key IS NULL\n    AND app_versions.external_url IS NULL\n    AND app_versions.comment IS NOT DISTINCT FROM input.comment\n    AND app_versions.link IS NOT DISTINCT FROM input.link\n    AND app_versions.manifest_count = input.manifest_count\n  ) AS is_demo_shape\nFROM input\nCROSS JOIN params\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.name\nORDER BY input.name\n",
+  params: ["appVersions","ownerOrg","appId","userId"],
+  cardinality: "many",
+  text: "WITH params AS (\n  SELECT\n    $1::jsonb AS app_versions,\n    $2::uuid AS owner_org,\n    $3::text AS app_id,\n    $4::uuid AS user_id\n),\nraw_input AS (\n  SELECT version_data.*\n  FROM params,\n  jsonb_to_recordset(params.app_versions) AS version_data(\n    name text,\n    created_at timestamptz,\n    comment text,\n    link text,\n    manifest_count int,\n    manifest jsonb,\n    native_packages jsonb\n  )\n),\ninput AS (\n  SELECT\n    raw_input.name,\n    raw_input.created_at,\n    raw_input.comment,\n    raw_input.link,\n    raw_input.manifest_count,\n    ARRAY(\n      SELECT ROW(manifest_entry.file_name, manifest_entry.s3_path, manifest_entry.file_hash)::public.manifest_entry\n      FROM jsonb_to_recordset(raw_input.manifest) AS manifest_entry(\n        file_name text,\n        s3_path text,\n        file_hash text\n      )\n    ) AS manifest,\n    ARRAY(\n      SELECT native_package.value::jsonb\n      FROM jsonb_array_elements(raw_input.native_packages) AS native_package(value)\n    ) AS native_packages\n  FROM raw_input\n),\ninserted AS (\n  INSERT INTO public.app_versions (\n    owner_org,\n    deleted,\n    name,\n    app_id,\n    created_at,\n    comment,\n    link,\n    user_id,\n    manifest,\n    manifest_count,\n    native_packages\n  )\n  SELECT\n    params.owner_org,\n    false,\n    input.name,\n    params.app_id,\n    input.created_at,\n    input.comment,\n    input.link,\n    params.user_id,\n    input.manifest,\n    input.manifest_count,\n    input.native_packages\n  FROM input\n  CROSS JOIN params\n  ON CONFLICT (name, app_id) DO NOTHING\n  RETURNING id, name\n)\nSELECT\n  app_versions.id,\n  app_versions.name,\n  (\n    app_versions.owner_org = params.owner_org\n    AND app_versions.user_id = params.user_id\n    AND app_versions.deleted IS FALSE\n    AND app_versions.storage_provider = 'r2'\n    AND app_versions.r2_path IS NULL\n    AND app_versions.checksum IS NULL\n    AND app_versions.session_key IS NULL\n    AND app_versions.external_url IS NULL\n    AND app_versions.comment IS NOT DISTINCT FROM input.comment\n    AND app_versions.link IS NOT DISTINCT FROM input.link\n    AND app_versions.manifest_count = input.manifest_count\n  ) AS is_demo_shape\nFROM input\nCROSS JOIN params\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.name\nORDER BY input.name",
+  order: ["appVersions","ownerOrg","appId","userId"],
+  marks: [[30,32],[61,63],[88,90],[112,114]],
+  inputs: {"appVersions":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["name","text"],["is_demo_shape","bool"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "name": v[1], "is_demo_shape": v[2] }),
+  jsonWriter: reylo.jsonWriter,
+  outer: {"order":true,"writes":true},
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_app_versions.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoAppVersions.Params, seedDemoAppVersions.Row, "many", "postgres", seedDemoAppVersions.QueryError> & QueryColumns<seedDemoAppVersions.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoAppVersions.StandardQuery;
+};
+export declare namespace seedDemoAppVersions {
+  type Params = { appVersions: JsonInput; ownerOrg: string; appId: string; userId: string };
+  type Row = { id: bigint; name: string; is_demo_shape: boolean | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "is_demo_shape"; decode(value: string): boolean }] } }
+}
+
+export const seedDemoBuildRequests = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT *\n  FROM jsonb_to_recordset(:buildRows::jsonb) AS build_data(\n    id uuid,\n    platform text,\n    requested_by uuid,\n    status text,\n    build_mode text,\n    build_config jsonb,\n    builder_job_id text,\n    runner_wait_seconds bigint,\n    created_at timestamptz,\n    upload_expires_at timestamptz,\n    upload_path text,\n    upload_session_key text,\n    upload_url text\n  )\n)\nINSERT INTO public.build_requests (\n  id,\n  app_id,\n  owner_org,\n  platform,\n  requested_by,\n  status,\n  build_mode,\n  build_config,\n  builder_job_id,\n  runner_wait_seconds,\n  created_at,\n  upload_expires_at,\n  upload_path,\n  upload_session_key,\n  upload_url\n)\nSELECT\n  input.id,\n  :appId::text,\n  :ownerOrg::uuid,\n  input.platform,\n  input.requested_by,\n  input.status,\n  input.build_mode,\n  input.build_config,\n  input.builder_job_id,\n  input.runner_wait_seconds,\n  input.created_at,\n  input.upload_expires_at,\n  input.upload_path,\n  input.upload_session_key,\n  input.upload_url\nFROM input\nRETURNING id\n",
+  params: ["buildRows","appId","ownerOrg"],
+  cardinality: "many",
+  text: "WITH input AS (\n  SELECT *\n  FROM jsonb_to_recordset($1::jsonb) AS build_data(\n    id uuid,\n    platform text,\n    requested_by uuid,\n    status text,\n    build_mode text,\n    build_config jsonb,\n    builder_job_id text,\n    runner_wait_seconds bigint,\n    created_at timestamptz,\n    upload_expires_at timestamptz,\n    upload_path text,\n    upload_session_key text,\n    upload_url text\n  )\n)\nINSERT INTO public.build_requests (\n  id,\n  app_id,\n  owner_org,\n  platform,\n  requested_by,\n  status,\n  build_mode,\n  build_config,\n  builder_job_id,\n  runner_wait_seconds,\n  created_at,\n  upload_expires_at,\n  upload_path,\n  upload_session_key,\n  upload_url\n)\nSELECT\n  input.id,\n  $2::text,\n  $3::uuid,\n  input.platform,\n  input.requested_by,\n  input.status,\n  input.build_mode,\n  input.build_config,\n  input.builder_job_id,\n  input.runner_wait_seconds,\n  input.created_at,\n  input.upload_expires_at,\n  input.upload_path,\n  input.upload_session_key,\n  input.upload_url\nFROM input\nRETURNING id",
+  order: ["buildRows","appId","ownerOrg"],
+  marks: [[53,55],[675,677],[687,689]],
+  inputs: {"buildRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_build_requests.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoBuildRequests.Params, seedDemoBuildRequests.Row, "many", "postgres", seedDemoBuildRequests.QueryError> & QueryColumns<seedDemoBuildRequests.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoBuildRequests.StandardQuery;
+};
+export declare namespace seedDemoBuildRequests {
+  type Params = { buildRows: JsonInput; appId: string; ownerOrg: string };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
+export const seedDemoChannels = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH params AS (\n  SELECT\n    :channelRows::jsonb AS channel_rows,\n    :userId::uuid AS user_id,\n    :appId::text AS app_id,\n    :ownerOrg::uuid AS owner_org\n),\ninput AS (\n  SELECT channel_data.*\n  FROM params,\n  jsonb_to_recordset(params.channel_rows) AS channel_data(\n    name text,\n    public boolean,\n    allow_device_self_set boolean,\n    version_name text\n  )\n),\ninserted AS (\n  INSERT INTO public.channels (\n    created_by,\n    app_id,\n    name,\n    public,\n    disable_auto_update_under_native,\n    disable_auto_update,\n    ios,\n    android,\n    electron,\n    allow_device_self_set,\n    allow_emulator,\n    allow_device,\n    allow_dev,\n    allow_prod,\n    version,\n    owner_org\n  )\n  SELECT\n    params.user_id,\n    params.app_id,\n    input.name,\n    input.public,\n    true,\n    'major'::public.disable_update,\n    true,\n    true,\n    true,\n    input.allow_device_self_set,\n    true,\n    true,\n    input.name <> 'production',\n    true,\n    app_versions.id,\n    params.owner_org\n  FROM input\n  CROSS JOIN params\n  INNER JOIN public.app_versions\n    ON app_versions.app_id = params.app_id\n    AND app_versions.name = input.version_name\n  ON CONFLICT DO NOTHING\n  RETURNING id, name\n)\nSELECT\n  channels.id,\n  channels.name,\n  (\n    channels.created_by = params.user_id\n    AND channels.owner_org = params.owner_org\n    AND channels.public = input.public\n    AND channels.disable_auto_update_under_native IS TRUE\n    AND channels.disable_auto_update = 'major'::public.disable_update\n    AND channels.ios IS TRUE\n    AND channels.android IS TRUE\n    AND channels.electron IS TRUE\n    AND channels.allow_device_self_set = input.allow_device_self_set\n    AND channels.allow_emulator IS TRUE\n    AND channels.allow_device IS TRUE\n    AND channels.allow_dev = (input.name <> 'production')\n    AND channels.allow_prod IS TRUE\n    AND app_versions.name = input.version_name\n  ) AS is_demo_shape\nFROM input\nCROSS JOIN params\nINNER JOIN public.channels\n  ON channels.app_id = params.app_id\n  AND channels.name = input.name\nINNER JOIN public.app_versions\n  ON app_versions.id = channels.version\nORDER BY input.name\n",
+  params: ["channelRows","userId","appId","ownerOrg"],
+  cardinality: "many",
+  text: "WITH params AS (\n  SELECT\n    $1::jsonb AS channel_rows,\n    $2::uuid AS user_id,\n    $3::text AS app_id,\n    $4::uuid AS owner_org\n),\ninput AS (\n  SELECT channel_data.*\n  FROM params,\n  jsonb_to_recordset(params.channel_rows) AS channel_data(\n    name text,\n    public boolean,\n    allow_device_self_set boolean,\n    version_name text\n  )\n),\ninserted AS (\n  INSERT INTO public.channels (\n    created_by,\n    app_id,\n    name,\n    public,\n    disable_auto_update_under_native,\n    disable_auto_update,\n    ios,\n    android,\n    electron,\n    allow_device_self_set,\n    allow_emulator,\n    allow_device,\n    allow_dev,\n    allow_prod,\n    version,\n    owner_org\n  )\n  SELECT\n    params.user_id,\n    params.app_id,\n    input.name,\n    input.public,\n    true,\n    'major'::public.disable_update,\n    true,\n    true,\n    true,\n    input.allow_device_self_set,\n    true,\n    true,\n    input.name <> 'production',\n    true,\n    app_versions.id,\n    params.owner_org\n  FROM input\n  CROSS JOIN params\n  INNER JOIN public.app_versions\n    ON app_versions.app_id = params.app_id\n    AND app_versions.name = input.version_name\n  ON CONFLICT DO NOTHING\n  RETURNING id, name\n)\nSELECT\n  channels.id,\n  channels.name,\n  (\n    channels.created_by = params.user_id\n    AND channels.owner_org = params.owner_org\n    AND channels.public = input.public\n    AND channels.disable_auto_update_under_native IS TRUE\n    AND channels.disable_auto_update = 'major'::public.disable_update\n    AND channels.ios IS TRUE\n    AND channels.android IS TRUE\n    AND channels.electron IS TRUE\n    AND channels.allow_device_self_set = input.allow_device_self_set\n    AND channels.allow_emulator IS TRUE\n    AND channels.allow_device IS TRUE\n    AND channels.allow_dev = (input.name <> 'production')\n    AND channels.allow_prod IS TRUE\n    AND app_versions.name = input.version_name\n  ) AS is_demo_shape\nFROM input\nCROSS JOIN params\nINNER JOIN public.channels\n  ON channels.app_id = params.app_id\n  AND channels.name = input.name\nINNER JOIN public.app_versions\n  ON app_versions.id = channels.version\nORDER BY input.name",
+  order: ["channelRows","userId","appId","ownerOrg"],
+  marks: [[30,32],[61,63],[86,88],[110,112]],
+  inputs: {"channelRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"],["name","text"],["is_demo_shape","bool"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0], "name": v[1], "is_demo_shape": v[2] }),
+  jsonWriter: reylo.jsonWriter,
+  outer: {"order":true,"writes":true},
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_channels.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoChannels.Params, seedDemoChannels.Row, "many", "postgres", seedDemoChannels.QueryError> & QueryColumns<seedDemoChannels.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoChannels.StandardQuery;
+};
+export declare namespace seedDemoChannels {
+  type Params = { channelRows: JsonInput; userId: string; appId: string; ownerOrg: string };
+  type Row = { id: bigint; name: string; is_demo_shape: boolean | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }, { readonly name: "name"; decode(value: string): string }, { readonly name: "is_demo_shape"; decode(value: string): boolean }] } }
+}
+
+export const seedDemoDailyBandwidth = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.daily_bandwidth (app_id, date, bandwidth)\nSELECT :appId::text, date, bandwidth\nFROM jsonb_to_recordset(:dailyBandwidthRows::jsonb) AS daily_data(date date, bandwidth bigint)\nON CONFLICT (app_id, date) DO NOTHING\n",
+  params: ["appId","dailyBandwidthRows"],
+  cardinality: "none",
+  text: "INSERT INTO public.daily_bandwidth (app_id, date, bandwidth)\nSELECT $1::text, date, bandwidth\nFROM jsonb_to_recordset($2::jsonb) AS daily_data(date date, bandwidth bigint)\nON CONFLICT (app_id, date) DO NOTHING",
+  order: ["appId","dailyBandwidthRows"],
+  marks: [[68,70],[118,120]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"dailyBandwidthRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_daily_bandwidth.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoDailyBandwidth.Params, seedDemoDailyBandwidth.Row, "none", "postgres", seedDemoDailyBandwidth.QueryError> & QueryColumns<seedDemoDailyBandwidth.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoDailyBandwidth.StandardQuery;
+};
+export declare namespace seedDemoDailyBandwidth {
+  type Params = { appId: string; dailyBandwidthRows: JsonInput };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const seedDemoDailyMau = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.daily_mau (app_id, date, mau)\nSELECT :appId::text, date, mau\nFROM jsonb_to_recordset(:dailyMauRows::jsonb) AS daily_data(date date, mau bigint)\nON CONFLICT (app_id, date) DO NOTHING\n",
+  params: ["appId","dailyMauRows"],
+  cardinality: "none",
+  text: "INSERT INTO public.daily_mau (app_id, date, mau)\nSELECT $1::text, date, mau\nFROM jsonb_to_recordset($2::jsonb) AS daily_data(date date, mau bigint)\nON CONFLICT (app_id, date) DO NOTHING",
+  order: ["appId","dailyMauRows"],
+  marks: [[56,58],[100,102]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"dailyMauRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_daily_mau.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoDailyMau.Params, seedDemoDailyMau.Row, "none", "postgres", seedDemoDailyMau.QueryError> & QueryColumns<seedDemoDailyMau.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoDailyMau.StandardQuery;
+};
+export declare namespace seedDemoDailyMau {
+  type Params = { appId: string; dailyMauRows: JsonInput };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const seedDemoDailyStorageHourly = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.daily_storage_hourly (app_id, owner_org, cycle_start, date, storage_byte_hours)\nSELECT :appId::text, :ownerOrg::uuid, date, date, storage_byte_hours\nFROM jsonb_to_recordset(:dailyStorageRows::jsonb) AS daily_data(date date, storage_byte_hours double precision)\nON CONFLICT DO NOTHING\n",
+  params: ["appId","ownerOrg","dailyStorageRows"],
+  cardinality: "none",
+  text: "INSERT INTO public.daily_storage_hourly (app_id, owner_org, cycle_start, date, storage_byte_hours)\nSELECT $1::text, $2::uuid, date, date, storage_byte_hours\nFROM jsonb_to_recordset($3::jsonb) AS daily_data(date date, storage_byte_hours double precision)\nON CONFLICT DO NOTHING",
+  order: ["appId","ownerOrg","dailyStorageRows"],
+  marks: [[106,108],[116,118],[181,183]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"dailyStorageRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_daily_storage_hourly.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoDailyStorageHourly.Params, seedDemoDailyStorageHourly.Row, "none", "postgres", seedDemoDailyStorageHourly.QueryError> & QueryColumns<seedDemoDailyStorageHourly.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoDailyStorageHourly.StandardQuery;
+};
+export declare namespace seedDemoDailyStorageHourly {
+  type Params = { appId: string; ownerOrg: string; dailyStorageRows: JsonInput };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const seedDemoDailyVersion = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH params AS (\n  SELECT\n    :dailyVersionRows::jsonb AS daily_version_rows,\n    :appId::text AS app_id\n),\ninput AS (\n  SELECT daily_data.*\n  FROM params,\n  jsonb_to_recordset(params.daily_version_rows) AS daily_data(\n    date date,\n    version_name text,\n    get bigint,\n    install bigint,\n    fail bigint,\n    uninstall bigint\n  )\n)\nINSERT INTO public.daily_version (\n  app_id,\n  date,\n  version_id,\n  version_name,\n  get,\n  install,\n  fail,\n  uninstall\n)\nSELECT\n  params.app_id,\n  input.date,\n  app_versions.id,\n  input.version_name,\n  input.get,\n  input.install,\n  input.fail,\n  input.uninstall\nFROM input\nCROSS JOIN params\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.version_name\nON CONFLICT (app_id, date, version_name) DO NOTHING\n",
+  params: ["dailyVersionRows","appId"],
+  cardinality: "none",
+  text: "WITH params AS (\n  SELECT\n    $1::jsonb AS daily_version_rows,\n    $2::text AS app_id\n),\ninput AS (\n  SELECT daily_data.*\n  FROM params,\n  jsonb_to_recordset(params.daily_version_rows) AS daily_data(\n    date date,\n    version_name text,\n    get bigint,\n    install bigint,\n    fail bigint,\n    uninstall bigint\n  )\n)\nINSERT INTO public.daily_version (\n  app_id,\n  date,\n  version_id,\n  version_name,\n  get,\n  install,\n  fail,\n  uninstall\n)\nSELECT\n  params.app_id,\n  input.date,\n  app_versions.id,\n  input.version_name,\n  input.get,\n  input.install,\n  input.fail,\n  input.uninstall\nFROM input\nCROSS JOIN params\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.version_name\nON CONFLICT (app_id, date, version_name) DO NOTHING",
+  order: ["dailyVersionRows","appId"],
+  marks: [[30,32],[67,69]],
+  inputs: {"dailyVersionRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_daily_version.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoDailyVersion.Params, seedDemoDailyVersion.Row, "none", "postgres", seedDemoDailyVersion.QueryError> & QueryColumns<seedDemoDailyVersion.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoDailyVersion.StandardQuery;
+};
+export declare namespace seedDemoDailyVersion {
+  type Params = { dailyVersionRows: JsonInput; appId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const seedDemoDeltaFiles = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.delta_files AS df (app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key)\nSELECT DISTINCT ON (input.entry_key)\n  input.app_id, input.s3_path, input.file_name, input.file_hash, input.file_size, input.path_key, input.entry_key\nFROM (\n  SELECT\n    app_versions.id AS version_id,\n    app_versions.app_id,\n    entry.ord,\n    data.file_name,\n    data.s3_path,\n    data.file_hash,\n    COALESCE(data.file_size, 0) AS file_size,\n    public.delta_path_key(data.s3_path) AS path_key,\n    public.delta_entry_key(data.s3_path, data.file_name, data.file_hash) AS entry_key\n  FROM jsonb_array_elements(:manifestRows::jsonb) WITH ORDINALITY AS entry(value, ord)\n  CROSS JOIN LATERAL jsonb_to_record(entry.value) AS data(\n    version_name text,\n    file_name text,\n    s3_path text,\n    file_hash text,\n    file_size bigint\n  )\n  INNER JOIN public.app_versions\n    ON app_versions.app_id = :appId::text\n    AND app_versions.name = data.version_name\n) AS input\nORDER BY input.entry_key, input.file_size DESC\nON CONFLICT (entry_key) DO UPDATE SET file_size = EXCLUDED.file_size\nWHERE df.file_size = 0 AND EXCLUDED.file_size > 0\n",
+  params: ["manifestRows","appId"],
+  cardinality: "none",
+  text: "INSERT INTO public.delta_files AS df (app_id, s3_path, file_name, file_hash, file_size, path_key, entry_key)\nSELECT DISTINCT ON (input.entry_key)\n  input.app_id, input.s3_path, input.file_name, input.file_hash, input.file_size, input.path_key, input.entry_key\nFROM (\n  SELECT\n    app_versions.id AS version_id,\n    app_versions.app_id,\n    entry.ord,\n    data.file_name,\n    data.s3_path,\n    data.file_hash,\n    COALESCE(data.file_size, 0) AS file_size,\n    public.delta_path_key(data.s3_path) AS path_key,\n    public.delta_entry_key(data.s3_path, data.file_name, data.file_hash) AS entry_key\n  FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS entry(value, ord)\n  CROSS JOIN LATERAL jsonb_to_record(entry.value) AS data(\n    version_name text,\n    file_name text,\n    s3_path text,\n    file_hash text,\n    file_size bigint\n  )\n  INNER JOIN public.app_versions\n    ON app_versions.app_id = $2::text\n    AND app_versions.name = data.version_name\n) AS input\nORDER BY input.entry_key, input.file_size DESC\nON CONFLICT (entry_key) DO UPDATE SET file_size = EXCLUDED.file_size\nWHERE df.file_size = 0 AND EXCLUDED.file_size > 0",
+  order: ["manifestRows","appId"],
+  marks: [[622,624],[897,899]],
+  inputs: {"manifestRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_delta_files.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoDeltaFiles.Params, seedDemoDeltaFiles.Row, "none", "postgres", seedDemoDeltaFiles.QueryError> & QueryColumns<seedDemoDeltaFiles.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoDeltaFiles.StandardQuery;
+};
+export declare namespace seedDemoDeltaFiles {
+  type Params = { manifestRows: JsonInput; appId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const seedDemoDeployHistory = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH params AS (\n  SELECT\n    :deployRows::jsonb AS deploy_rows,\n    :appId::text AS app_id,\n    :userId::uuid AS user_id,\n    :ownerOrg::uuid AS owner_org\n),\ninput AS (\n  SELECT deploy_data.*\n  FROM params,\n  jsonb_to_recordset(params.deploy_rows) AS deploy_data(\n    channel_name text,\n    version_name text,\n    created_at timestamptz,\n    deployed_at timestamptz\n  )\n)\nINSERT INTO public.deploy_history (\n  app_id,\n  channel_id,\n  version_id,\n  created_by,\n  owner_org,\n  created_at,\n  deployed_at\n)\nSELECT\n  params.app_id,\n  channels.id,\n  app_versions.id,\n  params.user_id,\n  params.owner_org,\n  input.created_at,\n  input.deployed_at\nFROM input\nCROSS JOIN params\nINNER JOIN public.channels\n  ON channels.app_id = params.app_id\n  AND channels.name = input.channel_name\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.version_name\nRETURNING id\n",
+  params: ["deployRows","appId","userId","ownerOrg"],
+  cardinality: "many",
+  text: "WITH params AS (\n  SELECT\n    $1::jsonb AS deploy_rows,\n    $2::text AS app_id,\n    $3::uuid AS user_id,\n    $4::uuid AS owner_org\n),\ninput AS (\n  SELECT deploy_data.*\n  FROM params,\n  jsonb_to_recordset(params.deploy_rows) AS deploy_data(\n    channel_name text,\n    version_name text,\n    created_at timestamptz,\n    deployed_at timestamptz\n  )\n)\nINSERT INTO public.deploy_history (\n  app_id,\n  channel_id,\n  version_id,\n  created_by,\n  owner_org,\n  created_at,\n  deployed_at\n)\nSELECT\n  params.app_id,\n  channels.id,\n  app_versions.id,\n  params.user_id,\n  params.owner_org,\n  input.created_at,\n  input.deployed_at\nFROM input\nCROSS JOIN params\nINNER JOIN public.channels\n  ON channels.app_id = params.app_id\n  AND channels.name = input.channel_name\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.version_name\nRETURNING id",
+  order: ["deployRows","appId","userId","ownerOrg"],
+  marks: [[30,32],[60,62],[84,86],[109,111]],
+  inputs: {"deployRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_deploy_history.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoDeployHistory.Params, seedDemoDeployHistory.Row, "many", "postgres", seedDemoDeployHistory.QueryError> & QueryColumns<seedDemoDeployHistory.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoDeployHistory.StandardQuery;
+};
+export declare namespace seedDemoDeployHistory {
+  type Params = { deployRows: JsonInput; appId: string; userId: string; ownerOrg: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const seedDemoDevices = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH params AS (\n  SELECT\n    :deviceRows::jsonb AS device_rows,\n    :appId::text AS app_id\n),\ninput AS (\n  SELECT device_data.*\n  FROM params,\n  jsonb_to_recordset(params.device_rows) AS device_data(\n    device_id text,\n    platform text,\n    plugin_version text,\n    version_name text,\n    version_build text,\n    os_version text,\n    is_emulator boolean,\n    is_prod boolean,\n    updated_at timestamptz\n  )\n)\nINSERT INTO public.devices (\n  app_id,\n  device_id,\n  platform,\n  plugin_version,\n  version,\n  version_name,\n  version_build,\n  os_version,\n  is_emulator,\n  is_prod,\n  updated_at\n)\nSELECT\n  params.app_id,\n  input.device_id,\n  input.platform::public.platform_os,\n  input.plugin_version,\n  app_versions.id,\n  input.version_name,\n  input.version_build,\n  input.os_version,\n  input.is_emulator,\n  input.is_prod,\n  input.updated_at\nFROM input\nCROSS JOIN params\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.version_name\nRETURNING id\n",
+  params: ["deviceRows","appId"],
+  cardinality: "many",
+  text: "WITH params AS (\n  SELECT\n    $1::jsonb AS device_rows,\n    $2::text AS app_id\n),\ninput AS (\n  SELECT device_data.*\n  FROM params,\n  jsonb_to_recordset(params.device_rows) AS device_data(\n    device_id text,\n    platform text,\n    plugin_version text,\n    version_name text,\n    version_build text,\n    os_version text,\n    is_emulator boolean,\n    is_prod boolean,\n    updated_at timestamptz\n  )\n)\nINSERT INTO public.devices (\n  app_id,\n  device_id,\n  platform,\n  plugin_version,\n  version,\n  version_name,\n  version_build,\n  os_version,\n  is_emulator,\n  is_prod,\n  updated_at\n)\nSELECT\n  params.app_id,\n  input.device_id,\n  input.platform::public.platform_os,\n  input.plugin_version,\n  app_versions.id,\n  input.version_name,\n  input.version_build,\n  input.os_version,\n  input.is_emulator,\n  input.is_prod,\n  input.updated_at\nFROM input\nCROSS JOIN params\nINNER JOIN public.app_versions\n  ON app_versions.app_id = params.app_id\n  AND app_versions.name = input.version_name\nRETURNING id",
+  order: ["deviceRows","appId"],
+  marks: [[30,32],[60,62]],
+  inputs: {"deviceRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_devices.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoDevices.Params, seedDemoDevices.Row, "many", "postgres", seedDemoDevices.QueryError> & QueryColumns<seedDemoDevices.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoDevices.StandardQuery;
+};
+export declare namespace seedDemoDevices {
+  type Params = { deviceRows: JsonInput; appId: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const seedDemoVersionFiles = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.version_files (app_version_id, file_ids)\nSELECT input.version_id, array_agg(df.id ORDER BY input.ord)\nFROM (\n  SELECT\n    app_versions.id AS version_id,\n    app_versions.app_id,\n    entry.ord,\n    data.file_name,\n    data.s3_path,\n    data.file_hash,\n    COALESCE(data.file_size, 0) AS file_size,\n    public.delta_path_key(data.s3_path) AS path_key,\n    public.delta_entry_key(data.s3_path, data.file_name, data.file_hash) AS entry_key\n  FROM jsonb_array_elements(:manifestRows::jsonb) WITH ORDINALITY AS entry(value, ord)\n  CROSS JOIN LATERAL jsonb_to_record(entry.value) AS data(\n    version_name text,\n    file_name text,\n    s3_path text,\n    file_hash text,\n    file_size bigint\n  )\n  INNER JOIN public.app_versions\n    ON app_versions.app_id = :appId::text\n    AND app_versions.name = data.version_name\n) AS input\nINNER JOIN public.delta_files AS df ON df.entry_key = input.entry_key\nGROUP BY input.version_id\nON CONFLICT (app_version_id) DO UPDATE SET file_ids = EXCLUDED.file_ids\n",
+  params: ["manifestRows","appId"],
+  cardinality: "none",
+  text: "INSERT INTO public.version_files (app_version_id, file_ids)\nSELECT input.version_id, array_agg(df.id ORDER BY input.ord)\nFROM (\n  SELECT\n    app_versions.id AS version_id,\n    app_versions.app_id,\n    entry.ord,\n    data.file_name,\n    data.s3_path,\n    data.file_hash,\n    COALESCE(data.file_size, 0) AS file_size,\n    public.delta_path_key(data.s3_path) AS path_key,\n    public.delta_entry_key(data.s3_path, data.file_name, data.file_hash) AS entry_key\n  FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS entry(value, ord)\n  CROSS JOIN LATERAL jsonb_to_record(entry.value) AS data(\n    version_name text,\n    file_name text,\n    s3_path text,\n    file_hash text,\n    file_size bigint\n  )\n  INNER JOIN public.app_versions\n    ON app_versions.app_id = $2::text\n    AND app_versions.name = data.version_name\n) AS input\nINNER JOIN public.delta_files AS df ON df.entry_key = input.entry_key\nGROUP BY input.version_id\nON CONFLICT (app_version_id) DO UPDATE SET file_ids = EXCLUDED.file_ids",
+  order: ["manifestRows","appId"],
+  marks: [[483,485],[758,760]],
+  inputs: {"manifestRows":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/seed_demo_version_files.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<seedDemoVersionFiles.Params, seedDemoVersionFiles.Row, "none", "postgres", seedDemoVersionFiles.QueryError> & QueryColumns<seedDemoVersionFiles.Row> & {
+  readonly source: string;
+  readonly "~standard": seedDemoVersionFiles.StandardQuery;
+};
+export declare namespace seedDemoVersionFiles {
+  type Params = { manifestRows: JsonInput; appId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const softDeleteBundleById = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.app_versions\nSET deleted = true\nWHERE id = :id::bigint\nRETURNING id\n",
+  params: ["id"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.app_versions\nSET deleted = true\nWHERE id = $1::bigint\nRETURNING id",
+  order: ["id"],
+  marks: [[57,59]],
+  inputs: {"id":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/bundle/soft_delete_bundle_by_id.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<softDeleteBundleById.Params, softDeleteBundleById.Row, "maybeOne", "postgres", softDeleteBundleById.QueryError> & QueryColumns<softDeleteBundleById.Row> & {
+  readonly source: string;
+  readonly "~standard": softDeleteBundleById.StandardQuery;
+};
+export declare namespace softDeleteBundleById {
+  type Params = { id: number | bigint | string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const softDeletePreviewBundles = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.app_versions\nSET deleted = true\nWHERE id = ANY(:versionIds::bigint[])\n  AND app_id = :appId\n  AND owner_org = :ownerOrg::uuid\n  AND deleted = false\n  AND created_by_apikey_rbac_id = :apikeyRbacId::uuid\nRETURNING id\n",
+  params: ["versionIds","appId","ownerOrg","apikeyRbacId"],
+  cardinality: "many",
+  text: "UPDATE public.app_versions\nSET deleted = true\nWHERE id = ANY($1::bigint[])\n  AND app_id = $2\n  AND owner_org = $3::uuid\n  AND deleted = false\n  AND created_by_apikey_rbac_id = $4::uuid\nRETURNING id",
+  order: ["versionIds","appId","ownerOrg","apikeyRbacId"],
+  marks: [[61,63],[90,92],[111,113],[176,178]],
+  inputs: {"versionIds":{"type":{"kind":"array","element":{"type":{"kind":"integer","bits":64,"label":"int8"},"nullable":true},"label":"_int8"},"kind":"int8[]","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/channel/soft_delete_preview_bundles.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<softDeletePreviewBundles.Params, softDeletePreviewBundles.Row, "many", "postgres", softDeletePreviewBundles.QueryError> & QueryColumns<softDeletePreviewBundles.Row> & {
+  readonly source: string;
+  readonly "~standard": softDeletePreviewBundles.StandardQuery;
+};
+export declare namespace softDeletePreviewBundles {
+  type Params = { versionIds: (number | bigint | string)[]; appId: string; ownerOrg: string; apikeyRbacId: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const touchOtaKeyVaultCurrent = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.app_ota_key_vault\nSET revision = revision\nWHERE app_id = :appId\nRETURNING app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.app_ota_key_vault\nSET revision = revision\nWHERE app_id = $1\nRETURNING app_id, envelope, public_key, public_key_sha256, revision, created_at, updated_at",
+  order: ["appId"],
+  marks: [[71,73]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["app_id","text"],["envelope","json"],["public_key","text"],["public_key_sha256","text"],["revision","int8"],["created_at","timestamptz"],["updated_at","timestamptz"]],
+  readers: { int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "app_id": v[0], "envelope": v[1], "public_key": v[2], "public_key_sha256": v[3], "revision": v[4], "created_at": v[5], "updated_at": v[6] }),
+  source: "backend/functions/_backend/public/app_queries/app/touch_ota_key_vault_current.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<touchOtaKeyVaultCurrent.Params, touchOtaKeyVaultCurrent.Row, "maybeOne", "postgres", touchOtaKeyVaultCurrent.QueryError> & QueryColumns<touchOtaKeyVaultCurrent.Row> & {
+  readonly source: string;
+  readonly "~standard": touchOtaKeyVaultCurrent.StandardQuery;
+};
+export declare namespace touchOtaKeyVaultCurrent {
+  type Params = { appId: string };
+  type Row = {
+    app_id: string;
+    /** Client-side AES-256-GCM envelope (PBKDF2-SHA256 key from the customer vault secret), AAD bound to app_id and public_key_sha256. */
+    envelope: Json;
+    public_key: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    public_key_sha256: string;
+    revision: bigint;
+    created_at: string;
+    updated_at: string;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "created_at" | "envelope" | "public_key" | "public_key_sha256" | "revision" | "updated_at"; table: "app_ota_key_vault" };
+    "23503": { constraint: "app_ota_key_vault_app_id_fkey" | "app_ota_key_vault_created_by_fkey" | "app_ota_key_vault_updated_by_fkey"; table: "app_ota_key_vault" | "apps" | "users" };
+    "23505": { constraint: "app_ota_key_vault_pkey"; table: "app_ota_key_vault" };
+    "23514": { constraint: "app_ota_key_vault_envelope_size_check" | "app_ota_key_vault_fingerprint_check" | "app_ota_key_vault_revision_check"; table: "app_ota_key_vault" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "envelope"; decode(value: string): Json }, { readonly name: "public_key"; decode(value: string): string }, { readonly name: "public_key_sha256"; decode(value: string): string }, { readonly name: "revision"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }] } }
+}
+
+export const trackOnboardingDemoData = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.track_onboarding_demo_data(:appId::text, :ownerOrg::uuid, :relationName::text, :rowKeys::text[], :seedId::uuid)\n",
+  params: ["appId","ownerOrg","relationName","rowKeys","seedId"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.track_onboarding_demo_data($1::text, $2::uuid, $3::text, $4::text[], $5::uuid)",
+  order: ["appId","ownerOrg","relationName","rowKeys","seedId"],
+  marks: [[41,43],[51,53],[61,63],[71,73],[83,85]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"relationName":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"rowKeys":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"seedId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["track_onboarding_demo_data","text"]],
+  row: (v) => ({ "track_onboarding_demo_data": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/track_onboarding_demo_data.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<trackOnboardingDemoData.Params, trackOnboardingDemoData.Row, "one", "postgres", trackOnboardingDemoData.QueryError> & QueryColumns<trackOnboardingDemoData.Row> & {
+  readonly source: string;
+  readonly "~standard": trackOnboardingDemoData.StandardQuery;
+};
+export declare namespace trackOnboardingDemoData {
+  type Params = { appId: string; ownerOrg: string; relationName: string; rowKeys: string[]; seedId: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "track_onboarding_demo_data"; decode(value: string): string }] } }
+}
+
+export const tryCompletePendingOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.try_complete_pending_onboarding_if_setup_done(:appId) AS completed\n",
+  params: ["appId"],
+  cardinality: "one",
+  text: "SELECT public.try_complete_pending_onboarding_if_setup_done($1) AS completed",
+  order: ["appId"],
+  marks: [[60,62]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false}},
+  columns: [["completed","bool"]],
+  readers: { bool: reylo.readBool },
+  row: (v) => ({ "completed": v[0] }),
+  outer: {},
+  source: "backend/functions/_backend/public/app_queries/app/try_complete_pending_onboarding.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<tryCompletePendingOnboarding.Params, tryCompletePendingOnboarding.Row, "one", "postgres", tryCompletePendingOnboarding.QueryError> & QueryColumns<tryCompletePendingOnboarding.Row> & {
+  readonly source: string;
+  readonly "~standard": tryCompletePendingOnboarding.StandardQuery;
+};
+export declare namespace tryCompletePendingOnboarding {
+  type Params = { appId: string };
+  type Row = { completed: boolean | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "completed"; decode(value: string): boolean }] } }
+}
+
+export const updateAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.apps\nSET onboarding = :onboarding::jsonb,\n    updated_at = now()\nWHERE app_id = :appId\nRETURNING *\n",
+  params: ["onboarding","appId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.apps\nSET onboarding = $1::jsonb,\n    updated_at = now()\nWHERE app_id = $2\nRETURNING *",
+  order: ["onboarding","appId"],
+  marks: [[36,38],[85,87]],
+  inputs: {"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [["created_at","timestamptz"],["app_id","text"],["icon_url","text"],["user_id","text"],["name","text"],["last_version","text"],["updated_at","timestamptz"],["id","text"],["retention","int8"],["owner_org","text"],["default_upload_channel","text"],["transfer_history","json[]"],["channel_device_count","int8"],["manifest_bundle_count","int8"],["expose_metadata","bool"],["allow_preview","bool"],["allow_device_custom_id","bool"],["need_onboarding","bool"],["existing_app","bool"],["ios_store_url","text"],["android_store_url","text"],["build_timeout_seconds","int8"],["build_timeout_updated_at","timestamptz"],["block_provider_infra_requests","bool"],["rollout_channel_count","int8"],["rollout_paused_version_names","text[]"],["created_from_onboarding","bool"],["onboarding_completed_at","timestamptz"],["onboarding","json"],["device_data_collection","json"],["bundle_incompatible_alert","text"],["serving_regions","text[]"],["serving_region_mode","text"]],
+  readers: { bool: reylo.readBool, int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "created_at": v[0], "app_id": v[1], "icon_url": v[2], "user_id": v[3], "name": v[4], "last_version": v[5], "updated_at": v[6], "id": v[7], "retention": v[8], "owner_org": v[9], "default_upload_channel": v[10], "transfer_history": v[11], "channel_device_count": v[12], "manifest_bundle_count": v[13], "expose_metadata": v[14], "allow_preview": v[15], "allow_device_custom_id": v[16], "need_onboarding": v[17], "existing_app": v[18], "ios_store_url": v[19], "android_store_url": v[20], "build_timeout_seconds": v[21], "build_timeout_updated_at": v[22], "block_provider_infra_requests": v[23], "rollout_channel_count": v[24], "rollout_paused_version_names": v[25], "created_from_onboarding": v[26], "onboarding_completed_at": v[27], "onboarding": v[28], "device_data_collection": v[29], "bundle_incompatible_alert": v[30], "serving_regions": v[31], "serving_region_mode": v[32] }),
+  jsonWriter: reylo.jsonWriter,
+  dimensions: reylo.arrayDimensions,
+  source: "backend/functions/_backend/public/app_queries/app/update_app_onboarding.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateAppOnboarding.Params, updateAppOnboarding.Row, "maybeOne", "postgres", updateAppOnboarding.QueryError> & QueryColumns<updateAppOnboarding.Row> & {
+  readonly source: string;
+  readonly "~standard": updateAppOnboarding.StandardQuery;
+};
+export declare namespace updateAppOnboarding {
+  type Params = {
+    /**
+     * Feature ledger plus setup source.
+     * Shape: {"refreshed_at": iso, "features": {...}, "setup": {
+     * "todo_list_version": positive integer (default 2),
+     * "source": manual|cli|mcp|ai,
+     * "outcome": in_progress|completed|skipped|switched_to_manual,
+     * "steps": {step_id: {"status": done|skipped, "at": iso}}}} for v1-v3.
+     * Version 1 starts with add_app; version 2 starts with login_cli_mcp.
+     * Version 3 has seven flat goals. Version 4 has independent paths.
+     * OTA v1 uses setup.ota_todo_list_version="1" and setup.steps.ota.
+     * Builder v1 uses setup.builder_todo_list_version="1" and
+     * setup.steps.builder.ios/android. Each path is present only when assigned.
+     * Manual is the default when setup.source is missing.
+     */
+    onboarding: JsonInput;
+    appId: string;
+  };
+  type Row = {
+    created_at: string | null;
+    app_id: string;
+    icon_url: string;
+    user_id: string | null;
+    name: string | null;
+    last_version: string | null;
+    updated_at: string | null;
+    /** UUID scope id for RBAC (app-level roles reference this id). */
+    id: string | null;
+    retention: bigint;
+    owner_org: string;
+    default_upload_channel: string;
+    transfer_history: Json[] | null;
+    channel_device_count: bigint;
+    manifest_bundle_count: bigint;
+    /** When true, bundle link and comment metadata are exposed to the plugin in update responses */
+    expose_metadata: boolean;
+    /** When true, bundle preview is enabled for this app */
+    allow_preview: boolean;
+    /** When true, devices can persist custom_id via unauthenticated /stats telemetry. When false, custom_id is ignored and a customIdBlocked stat is emitted. */
+    allow_device_custom_id: boolean;
+    /** True while the app is in the guided onboarding flow and may contain temporary onboarding/demo data. */
+    need_onboarding: boolean;
+    /** True when the customer already has an existing mobile app and the CLI should not scaffold a fresh Capacitor app during onboarding. */
+    existing_app: boolean;
+    /** Optional App Store URL collected during onboarding to prefill metadata for existing apps. */
+    ios_store_url: string | null;
+    /** Optional Google Play URL collected during onboarding to prefill metadata for existing apps. */
+    android_store_url: string | null;
+    /** Maximum native cloud build runtime in seconds before the job is cancelled and billable time is capped. */
+    build_timeout_seconds: bigint;
+    /** Timestamp when the native cloud build timeout setting last changed. */
+    build_timeout_updated_at: string;
+    /** When true, /updates, /stats, and /channel_self block known Google/Apple infrastructure IPs. Existing apps default to false; newly created apps default to true. */
+    block_provider_infra_requests: boolean;
+    rollout_channel_count: bigint;
+    rollout_paused_version_names: (string | null)[];
+    /** True when the app was created from the guided CLI onboarding flow. */
+    created_from_onboarding: boolean;
+    /** Timestamp when the guided onboarding flow was completed for this app. */
+    onboarding_completed_at: string | null;
+    /**
+     * Feature ledger plus setup source.
+     * Shape: {"refreshed_at": iso, "features": {...}, "setup": {
+     * "todo_list_version": positive integer (default 2),
+     * "source": manual|cli|mcp|ai,
+     * "outcome": in_progress|completed|skipped|switched_to_manual,
+     * "steps": {step_id: {"status": done|skipped, "at": iso}}}} for v1-v3.
+     * Version 1 starts with add_app; version 2 starts with login_cli_mcp.
+     * Version 3 has seven flat goals. Version 4 has independent paths.
+     * OTA v1 uses setup.ota_todo_list_version="1" and setup.steps.ota.
+     * Builder v1 uses setup.builder_todo_list_version="1" and
+     * setup.steps.builder.ios/android. Each path is present only when assigned.
+     * Manual is the default when setup.source is missing.
+     */
+    onboarding: Json;
+    /** Per-app flags for optional device telemetry persisted to stats/devices. Update routing may still use request fields when a flag is false. Missing keys default to true. */
+    device_data_collection: Json;
+    /** Default sends incompatible bundle alerts for default download channels. All includes every channel unless overridden. */
+    bundle_incompatible_alert: "default" | "all";
+    /** Requested regional plugin metadata reads. Activated by strongly consistent serving-policy publication. Does not restrict global replication or bundle storage. */
+    serving_regions: (string | null)[];
+    /** route accepts all ingress regions; block rejects trusted ingress outside serving_regions. Requested settings remain pending until published. */
+    serving_region_mode: "route" | "block";
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "created_at"; decode(value: string): string }, { readonly name: "app_id"; decode(value: string): string }, { readonly name: "icon_url"; decode(value: string): string }, { readonly name: "user_id"; decode(value: string): string }, { readonly name: "name"; decode(value: string): string }, { readonly name: "last_version"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "id"; decode(value: string): string }, { readonly name: "retention"; decode(value: string): bigint }, { readonly name: "owner_org"; decode(value: string): string }, { readonly name: "default_upload_channel"; decode(value: string): string }, { readonly name: "transfer_history"; decode(value: string): Json[] }, { readonly name: "channel_device_count"; decode(value: string): bigint }, { readonly name: "manifest_bundle_count"; decode(value: string): bigint }, { readonly name: "expose_metadata"; decode(value: string): boolean }, { readonly name: "allow_preview"; decode(value: string): boolean }, { readonly name: "allow_device_custom_id"; decode(value: string): boolean }, { readonly name: "need_onboarding"; decode(value: string): boolean }, { readonly name: "existing_app"; decode(value: string): boolean }, { readonly name: "ios_store_url"; decode(value: string): string }, { readonly name: "android_store_url"; decode(value: string): string }, { readonly name: "build_timeout_seconds"; decode(value: string): bigint }, { readonly name: "build_timeout_updated_at"; decode(value: string): string }, { readonly name: "block_provider_infra_requests"; decode(value: string): boolean }, { readonly name: "rollout_channel_count"; decode(value: string): bigint }, { readonly name: "rollout_paused_version_names"; decode(value: string): (string | null)[] }, { readonly name: "created_from_onboarding"; decode(value: string): boolean }, { readonly name: "onboarding_completed_at"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }, { readonly name: "device_data_collection"; decode(value: string): Json }, { readonly name: "bundle_incompatible_alert"; decode(value: string): "default" | "all" }, { readonly name: "serving_regions"; decode(value: string): (string | null)[] }, { readonly name: "serving_region_mode"; decode(value: string): "route" | "block" }] } }
+}
+
+export const updateAppOnboardingIfChanged = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH input AS (\n  SELECT :onboarding::jsonb AS onboarding\n)\nUPDATE public.apps\nSET onboarding = input.onboarding,\n    updated_at = now()\nFROM input\nWHERE public.apps.app_id = :appId\n  AND public.apps.onboarding IS DISTINCT FROM input.onboarding\n",
+  params: ["onboarding","appId"],
+  cardinality: "none",
+  text: "WITH input AS (\n  SELECT $1::jsonb AS onboarding\n)\nUPDATE public.apps\nSET onboarding = input.onboarding,\n    updated_at = now()\nFROM input\nWHERE public.apps.app_id = $2\n  AND public.apps.onboarding IS DISTINCT FROM input.onboarding",
+  order: ["onboarding","appId"],
+  marks: [[25,27],[166,168]],
+  inputs: {"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false}},
+  columns: [],
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/update_app_onboarding_if_changed.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateAppOnboardingIfChanged.Params, updateAppOnboardingIfChanged.Row, "none", "postgres", updateAppOnboardingIfChanged.QueryError> & QueryColumns<updateAppOnboardingIfChanged.Row> & {
+  readonly source: string;
+  readonly "~standard": updateAppOnboardingIfChanged.StandardQuery;
+};
+export declare namespace updateAppOnboardingIfChanged {
+  type Params = { onboarding: JsonInput; appId: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const updateChannelVersion = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.channels\nSET version = :versionId::bigint\nWHERE id = :channelId::bigint\n  AND app_id = :appId\n  AND owner_org = :ownerOrg::uuid\nRETURNING id\n",
+  params: ["versionId","channelId","appId","ownerOrg"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.channels\nSET version = $1::bigint\nWHERE id = $2::bigint\n  AND app_id = $3\n  AND owner_org = $4::uuid\nRETURNING id",
+  order: ["versionId","channelId","appId","ownerOrg"],
+  marks: [[37,39],[59,61],[85,87],[106,108]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"channelId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  source: "backend/functions/_backend/public/app_queries/bundle/update_channel_version.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateChannelVersion.Params, updateChannelVersion.Row, "maybeOne", "postgres", updateChannelVersion.QueryError> & QueryColumns<updateChannelVersion.Row> & {
+  readonly source: string;
+  readonly "~standard": updateChannelVersion.StandardQuery;
+};
+export declare namespace updateChannelVersion {
+  type Params = { versionId: number | bigint | string; channelId: number | bigint | string; appId: string; ownerOrg: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const updateOtaKeyVaultCas = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "WITH old AS (\n  SELECT app_id, public_key_sha256, revision\n  FROM public.app_ota_key_vault\n  WHERE app_id = :appId AND revision = :expectedRevision::bigint\n  FOR UPDATE\n)\nUPDATE public.app_ota_key_vault v\nSET\n  envelope = :envelope::jsonb,\n  public_key = :publicKey,\n  public_key_sha256 = :publicKeySha256,\n  updated_by = :userId::uuid,\n  updated_at = now(),\n  revision = nextval('public.app_ota_key_vault_revision_seq')\nFROM old\nWHERE v.app_id = old.app_id AND v.revision = old.revision\nRETURNING\n  v.app_id, v.envelope, v.public_key, v.public_key_sha256, v.revision, v.created_at, v.updated_at,\n  old.public_key_sha256 AS old_public_key_sha256,\n  (SELECT owner_org FROM public.apps WHERE app_id = v.app_id) AS owner_org\n",
+  params: ["appId","expectedRevision","envelope","publicKey","publicKeySha256","userId"],
+  cardinality: "maybeOne",
+  text: "WITH old AS (\n  SELECT app_id, public_key_sha256, revision\n  FROM public.app_ota_key_vault\n  WHERE app_id = $1 AND revision = $2::bigint\n  FOR UPDATE\n)\nUPDATE public.app_ota_key_vault v\nSET\n  envelope = $3::jsonb,\n  public_key = $4,\n  public_key_sha256 = $5,\n  updated_by = $6::uuid,\n  updated_at = now(),\n  revision = nextval('public.app_ota_key_vault_revision_seq')\nFROM old\nWHERE v.app_id = old.app_id AND v.revision = old.revision\nRETURNING\n  v.app_id, v.envelope, v.public_key, v.public_key_sha256, v.revision, v.created_at, v.updated_at,\n  old.public_key_sha256 AS old_public_key_sha256,\n  (SELECT owner_org FROM public.apps WHERE app_id = v.app_id) AS owner_org",
+  order: ["appId","expectedRevision","envelope","publicKey","publicKeySha256","userId"],
+  marks: [[108,110],[126,128],[203,205],[229,231],[255,257],[274,276]],
+  inputs: {"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedRevision":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"envelope":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"publicKey":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"publicKeySha256":{"type":{"kind":"string","code_points":[[1,1114111]],"pattern":"^[0-9a-f]{64}$","label":"text"},"kind":"text","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["app_id","text"],["envelope","json"],["public_key","text"],["public_key_sha256","text"],["revision","int8"],["created_at","timestamptz"],["updated_at","timestamptz"],["old_public_key_sha256","text"],["owner_org","text"]],
+  readers: { int8: reylo.readInt8, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
+  row: (v) => ({ "app_id": v[0], "envelope": v[1], "public_key": v[2], "public_key_sha256": v[3], "revision": v[4], "created_at": v[5], "updated_at": v[6], "old_public_key_sha256": v[7], "owner_org": v[8] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "backend/functions/_backend/public/app_queries/app/update_ota_key_vault_cas.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateOtaKeyVaultCas.Params, updateOtaKeyVaultCas.Row, "maybeOne", "postgres", updateOtaKeyVaultCas.QueryError> & QueryColumns<updateOtaKeyVaultCas.Row> & {
+  readonly source: string;
+  readonly "~standard": updateOtaKeyVaultCas.StandardQuery;
+};
+export declare namespace updateOtaKeyVaultCas {
+  type Params = {
+    appId: string;
+    expectedRevision: number | bigint | string;
+    /** Client-side AES-256-GCM envelope (PBKDF2-SHA256 key from the customer vault secret), AAD bound to app_id and public_key_sha256. */
+    envelope: JsonInput;
+    publicKey: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    publicKeySha256: string;
+    userId: string;
+  };
+  type Row = {
+    app_id: string;
+    /** Client-side AES-256-GCM envelope (PBKDF2-SHA256 key from the customer vault secret), AAD bound to app_id and public_key_sha256. */
+    envelope: Json;
+    public_key: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    public_key_sha256: string;
+    revision: bigint;
+    created_at: string;
+    updated_at: string;
+    /** SHA-256 of the PKCS#1 DER public key paired with the encrypted private key. */
+    old_public_key_sha256: string;
+    owner_org: string | null;
+  };
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "created_at" | "envelope" | "public_key" | "public_key_sha256" | "revision" | "updated_at"; table: "app_ota_key_vault" };
+    "23503": { constraint: "app_ota_key_vault_app_id_fkey" | "app_ota_key_vault_created_by_fkey" | "app_ota_key_vault_updated_by_fkey"; table: "app_ota_key_vault" | "apps" | "users" };
+    "23505": { constraint: "app_ota_key_vault_pkey"; table: "app_ota_key_vault" };
+    "23514": { constraint: "app_ota_key_vault_envelope_size_check" | "app_ota_key_vault_fingerprint_check" | "app_ota_key_vault_revision_check"; table: "app_ota_key_vault" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "app_id"; decode(value: string): string }, { readonly name: "envelope"; decode(value: string): Json }, { readonly name: "public_key"; decode(value: string): string }, { readonly name: "public_key_sha256"; decode(value: string): string }, { readonly name: "revision"; decode(value: string): bigint }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "updated_at"; decode(value: string): string }, { readonly name: "old_public_key_sha256"; decode(value: string): string }, { readonly name: "owner_org"; decode(value: string): string }] } }
+}
+
+export const updateOwnedApikeyFields = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.apikeys\nSET name = COALESCE(:name::nullable(text), name),\n    expires_at = CASE WHEN :updateExpiresAt::boolean THEN :expiresAt::nullable(timestamptz) ELSE expires_at END\nWHERE apikeys.id = :apikeyId::bigint AND apikeys.user_id = :userId::uuid\nRETURNING apikeys.id\n",
+  params: ["name","updateExpiresAt","expiresAt","apikeyId","userId"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.apikeys\nSET name = COALESCE($1::text, name),\n    expires_at = CASE WHEN $2::boolean THEN $3::timestamptz ELSE expires_at END\nWHERE apikeys.id = $4::bigint AND apikeys.user_id = $5::uuid\nRETURNING apikeys.id",
+  order: ["name","updateExpiresAt","expiresAt","apikeyId","userId"],
+  marks: [[42,44],[86,88],[103,105],[158,160],[191,193]],
+  inputs: {"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":true},"updateExpiresAt":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"expiresAt":{"type":{"kind":"instant","tick":"1/1000000","min":"-4713-11-24T00:00:00Z","max":"+294276-12-31T23:59:59.999999Z","infinity":true,"label":"timestamptz"},"kind":"timestamptz","nullable":true},"apikeyId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "id": v[0] }),
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/public/app_queries/apikey/update_owned_apikey_fields.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<updateOwnedApikeyFields.Params, updateOwnedApikeyFields.Row, "maybeOne", "postgres", updateOwnedApikeyFields.QueryError> & QueryColumns<updateOwnedApikeyFields.Row> & {
+  readonly source: string;
+  readonly "~standard": updateOwnedApikeyFields.StandardQuery;
+};
+export declare namespace updateOwnedApikeyFields {
+  type Params = { name?: string | null; updateExpiresAt: boolean; expiresAt?: string | null; apikeyId: number | bigint | string; userId: string };
+  type Row = { id: bigint };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): bigint }] } }
+}
+
+export const upsertAiReleaseUsageRequest = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.ai_release_usage_daily (day, org_id, app_id, requests, changelog_requests)\nVALUES (:day::date, :orgId::uuid, :appId, 1, :changelogRequests::int)\nON CONFLICT (day, org_id, app_id) DO UPDATE SET\n  requests = public.ai_release_usage_daily.requests + 1,\n  changelog_requests = public.ai_release_usage_daily.changelog_requests + EXCLUDED.changelog_requests\n",
+  params: ["day","orgId","appId","changelogRequests"],
+  cardinality: "none",
+  text: "INSERT INTO public.ai_release_usage_daily (day, org_id, app_id, requests, changelog_requests)\nVALUES ($1::date, $2::uuid, $3, 1, $4::int)\nON CONFLICT (day, org_id, app_id) DO UPDATE SET\n  requests = public.ai_release_usage_daily.requests + 1,\n  changelog_requests = public.ai_release_usage_daily.changelog_requests + EXCLUDED.changelog_requests",
+  order: ["day","orgId","appId","changelogRequests"],
+  marks: [[102,104],[112,114],[122,124],[129,131]],
+  inputs: {"day":{"type":{"kind":"date","min":"-4713-11-24","max":"+5874897-12-31","infinity":true,"label":"date"},"kind":"date","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"changelogRequests":{"type":{"kind":"integer","bits":32,"label":"int4"},"kind":"int","nullable":false}},
+  columns: [],
+  valueChecks: { time: reylo.timeCheck },
+  source: "backend/functions/_backend/public/app_queries/bundle/upsert_ai_release_usage_request.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<upsertAiReleaseUsageRequest.Params, upsertAiReleaseUsageRequest.Row, "none", "postgres", upsertAiReleaseUsageRequest.QueryError> & QueryColumns<upsertAiReleaseUsageRequest.Row> & {
+  readonly source: string;
+  readonly "~standard": upsertAiReleaseUsageRequest.StandardQuery;
+};
+export declare namespace upsertAiReleaseUsageRequest {
+  type Params = { day: string; orgId: string; appId: string; changelogRequests: number };
+  type Row = never;
+  type QueryError = import("reylo").PostgresQueryError<{
+    "23502": { column: "app_id" | "changelog_requests" | "day" | "failures" | "org_id" | "requests" | "successes"; table: "ai_release_usage_daily" };
+    "23503": { constraint: "ai_release_usage_daily_org_id_fkey"; table: "ai_release_usage_daily" | "orgs" };
+    "23505": { constraint: "ai_release_usage_daily_pkey"; table: "ai_release_usage_daily" };
+    "23514": { constraint: "ai_release_usage_daily_changelog_requests_check" | "ai_release_usage_daily_check" | "ai_release_usage_daily_check1" | "ai_release_usage_daily_failures_check" | "ai_release_usage_daily_requests_check" | "ai_release_usage_daily_successes_check"; table: "ai_release_usage_daily" };
+  }>;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const upsertApikeyOrgCreatePermission = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.apikey_global_permissions (\n  apikey_rbac_id,\n  permission_key,\n  granted_by,\n  reason\n)\nVALUES (\n  :apikeyRbacId::uuid,\n  public.rbac_perm_org_create(),\n  :grantedBy::uuid,\n  'Granted from API key management'\n)\nON CONFLICT (apikey_rbac_id, permission_key) DO UPDATE\nSET\n  granted_by = EXCLUDED.granted_by,\n  reason = EXCLUDED.reason\n",
+  params: ["apikeyRbacId","grantedBy"],
+  cardinality: "none",
+  text: "INSERT INTO public.apikey_global_permissions (\n  apikey_rbac_id,\n  permission_key,\n  granted_by,\n  reason\n)\nVALUES (\n  $1::uuid,\n  public.rbac_perm_org_create(),\n  $2::uuid,\n  'Granted from API key management'\n)\nON CONFLICT (apikey_rbac_id, permission_key) DO UPDATE\nSET\n  granted_by = EXCLUDED.granted_by,\n  reason = EXCLUDED.reason",
+  order: ["apikeyRbacId","grantedBy"],
+  marks: [[119,121],[164,166]],
+  inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/apikey/upsert_apikey_org_create_permission.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<upsertApikeyOrgCreatePermission.Params, upsertApikeyOrgCreatePermission.Row, "none", "postgres", upsertApikeyOrgCreatePermission.QueryError> & QueryColumns<upsertApikeyOrgCreatePermission.Row> & {
+  readonly source: string;
+  readonly "~standard": upsertApikeyOrgCreatePermission.StandardQuery;
+};
+export declare namespace upsertApikeyOrgCreatePermission {
+  type Params = { apikeyRbacId: string; grantedBy: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const upsertBundleVersionMeta = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "INSERT INTO public.app_versions_meta (id, app_id, owner_org, size, checksum)\nVALUES (:versionId::bigint, :appId, :ownerOrg::uuid, :size::bigint, :checksum)\nON CONFLICT (id) DO UPDATE SET\n  app_id = EXCLUDED.app_id,\n  owner_org = EXCLUDED.owner_org,\n  size = CASE\n    WHEN EXCLUDED.size > 0 THEN EXCLUDED.size\n    WHEN public.app_versions_meta.size > 0 THEN public.app_versions_meta.size\n    ELSE EXCLUDED.size\n  END,\n  checksum = COALESCE(NULLIF(EXCLUDED.checksum, ''), public.app_versions_meta.checksum)\n",
+  params: ["versionId","appId","ownerOrg","size","checksum"],
+  cardinality: "none",
+  text: "INSERT INTO public.app_versions_meta (id, app_id, owner_org, size, checksum)\nVALUES ($1::bigint, $2, $3::uuid, $4::bigint, $5)\nON CONFLICT (id) DO UPDATE SET\n  app_id = EXCLUDED.app_id,\n  owner_org = EXCLUDED.owner_org,\n  size = CASE\n    WHEN EXCLUDED.size > 0 THEN EXCLUDED.size\n    WHEN public.app_versions_meta.size > 0 THEN public.app_versions_meta.size\n    ELSE EXCLUDED.size\n  END,\n  checksum = COALESCE(NULLIF(EXCLUDED.checksum, ''), public.app_versions_meta.checksum)",
+  order: ["versionId","appId","ownerOrg","size","checksum"],
+  marks: [[85,87],[97,99],[101,103],[111,113],[123,125]],
+  inputs: {"versionId":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"appId":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"ownerOrg":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"size":{"type":{"kind":"integer","bits":64,"label":"int8"},"kind":"int8","nullable":false},"checksum":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false}},
+  columns: [],
+  source: "backend/functions/_backend/public/app_queries/bundle/upsert_bundle_version_meta.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<upsertBundleVersionMeta.Params, upsertBundleVersionMeta.Row, "none", "postgres", upsertBundleVersionMeta.QueryError> & QueryColumns<upsertBundleVersionMeta.Row> & {
+  readonly source: string;
+  readonly "~standard": upsertBundleVersionMeta.StandardQuery;
+};
+export declare namespace upsertBundleVersionMeta {
+  type Params = { versionId: number | bigint | string; appId: string; ownerOrg: string; size: number | bigint | string; checksum: string };
+  type Row = never;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}

@@ -1,11 +1,11 @@
 import type { Context } from 'hono'
-import type { PluginStateChannelRow } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { PluginStateChannelRow } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { createPluginStateSourceReader, createPluginStateSyncStore, drainPluginStateSync, drainServingPolicies, syncPluginStateManifestPage } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
-import { getPgClient } from '../supabase/functions/_backend/utils/pg.ts'
+import { pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { createPluginStateSourceReader, createPluginStateSyncStore, drainPluginStateSync, drainServingPolicies, syncPluginStateManifestPage } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
+import { getPgClient } from '../backend/functions/_backend/utils/pg.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -55,16 +55,16 @@ function wrapClient(client: Connection) {
   }))
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async (...args: unknown[]) => wrapClient(await provider.connect(...args)),
   getPgExecutor: (client: Connection) => wrapClient(client),
   withPgTransaction: async <T>(client: Connection, run: (client: Connection) => Promise<T>) => run(client),
   closeClient: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: provider.log, cloudlogErr: provider.log, serializeError: (error: unknown) => error,
 }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts', () => ({
   selectPluginStateOwner: provider.owner,
   selectPluginStateChannels: provider.channels,
   selectPluginStateChannelListIds: provider.channelListIds,

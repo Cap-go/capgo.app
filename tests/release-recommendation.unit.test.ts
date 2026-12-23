@@ -2,12 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ permission: vi.fn(), paid: vi.fn(), query: vi.fn(), metadata: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requirePaidPlan: mocks.paid }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => mockPgClient(mocks.query), closeClient: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({ apikeyPrincipal: vi.fn(), withRlsContext: mocks.metadata }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/plan-gating.ts', () => ({ requirePaidPlan: mocks.paid }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: async () => mockPgClient(mocks.query), closeClient: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({ apikeyPrincipal: vi.fn(), withRlsContext: mocks.metadata }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   const validAppId = (s: string) => s.includes('.')
   return {
     ...actual,
@@ -15,7 +15,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) 
     isValidAppId: validAppId,
   }
 })
-const { recommendRelease, parseRecommendation } = await import('../supabase/functions/_backend/public/bundle/recommend.ts')
+const { recommendRelease, parseRecommendation } = await import('../backend/functions/_backend/public/bundle/recommend.ts')
 const input = { appId: 'com.example.release', context: { source: 'local', commits: 'fix: typo', changes: 'index.ts', tags: '1.2.3', truncated: false } }
 const result = { nextVersion: '1.2.4', level: 'patch', reason: 'Corrects a typo', changelog: '' }
 function context(run: ReturnType<typeof vi.fn>) {

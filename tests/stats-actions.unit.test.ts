@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { actionToFilter, filterToAction, observeActionFilterKeys, statsActionFilters, updateActionFilterKeys } from '~/services/statsActions'
-import { ALLOWED_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/plugins/stats_actions.ts'
+import { ALLOWED_STATS_ACTIONS } from '../backend/functions/_backend/plugin_runtime/plugins/stats_actions.ts'
 
 const HEALTH_STATS_ACTIONS = [
   'app_crash',
@@ -81,8 +81,8 @@ describe('stats action filters', () => {
 
 describe('update check error action', () => {
   it('is accepted, filterable, and never counted as a bundle failure', async () => {
-    const { isRunningVersionAction } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats_actions.ts')
-    const { PUBLIC_FAILURE_ACTIONS } = await import('../supabase/functions/_backend/utils/cloudflare.ts')
+    const { isRunningVersionAction } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats_actions.ts')
+    const { PUBLIC_FAILURE_ACTIONS } = await import('../backend/functions/_backend/utils/cloudflare.ts')
 
     expect(ALLOWED_STATS_ACTIONS).toContain('update_check_error')
     expect(filterToAction[actionToFilter.update_check_error]).toBe('update_check_error')

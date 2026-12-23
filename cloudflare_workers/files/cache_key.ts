@@ -1,5 +1,5 @@
-import { FILE_READ_TRACKING_QUERY_PARAMS } from '../../supabase/functions/_backend/files/file_read_cache.ts'
-import { isPreviewRobotsTxtPath, isPreviewSubdomain } from '../../supabase/functions/_backend/files/preview.ts'
+import { FILE_READ_TRACKING_QUERY_PARAMS } from '../../backend/functions/_backend/files/file_read_cache.ts'
+import { isPreviewRobotsTxtPath, isPreviewSubdomain } from '../../backend/functions/_backend/files/preview.ts'
 
 function getRequestHostname(request: Request): string {
   return request.headers.get('host') || new URL(request.url).hostname

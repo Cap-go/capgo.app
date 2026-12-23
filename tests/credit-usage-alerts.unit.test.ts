@@ -1,6 +1,6 @@
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
 
 const {
   closeClientMock,
@@ -16,21 +16,21 @@ const {
   sendNotifToOrgMembersMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembers: sendNotifToOrgMembersMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: sendEventToTrackingMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => (error instanceof Error ? { message: error.message, stack: error.stack } : { message: String(error) }),
@@ -41,7 +41,7 @@ const fakePgClient = { id: 'pg-client' }
 const fakePgSession = { id: 'pgSession-client' }
 
 async function makeApp() {
-  const { app } = await import('../supabase/functions/_backend/triggers/credit_usage_alerts.ts')
+  const { app } = await import('../backend/functions/_backend/triggers/credit_usage_alerts.ts')
   const root = new Hono()
   root.onError(onError('credit_usage_alerts'))
   root.route('/', app)

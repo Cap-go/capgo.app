@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import * as receipts from '../supabase/functions/_backend/utils/manifest_size_receipt.ts'
+import * as receipts from '../backend/functions/_backend/utils/manifest_size_receipt.ts'
 
 const bucket = 'attachments'
 const path = 'orgs/org/apps/com.app/delta/hash_index.html'

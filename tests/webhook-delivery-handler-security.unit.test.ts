@@ -36,33 +36,33 @@ const {
   mockUpdateDeliveryResult: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: mockCloudlog,
   cloudlogErr: mockCloudlogErr,
   serializeError: (error: unknown) => ({ message: error instanceof Error ? error.message : String(error) }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/notifications.ts', () => ({
   sendNotifOrg: mockSendNotifOrg,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: mockCloseClient,
   getPgExecutor: mockGetPgSession,
   getPgClient: mockGetPgClient,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: mockBackgroundTask,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/webhook.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/webhook.ts')>()
+vi.mock('../backend/functions/_backend/utils/webhook.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/webhook.ts')>()
 
   return {
     ...actual,
@@ -78,7 +78,7 @@ vi.mock('../supabase/functions/_backend/utils/webhook.ts', async (importOriginal
   }
 })
 
-const { app } = await import('../supabase/functions/_backend/triggers/webhook_delivery.ts')
+const { app } = await import('../backend/functions/_backend/triggers/webhook_delivery.ts')
 
 const sensitiveUrl = 'https://example.com/hooks/capgo?token=secret-token'
 const payload = {

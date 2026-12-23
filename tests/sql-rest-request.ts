@@ -1,4 +1,4 @@
-import type { ConsoleQueryOperation, ConsoleQueryRequest } from '../supabase/functions/_backend/private/console_query_sql.ts'
+import type { ConsoleQueryOperation, ConsoleQueryRequest } from '../backend/functions/_backend/private/console_query_sql.ts'
 import type { SqlResponse } from './sql-data-client'
 import { executeDataRequest, identityFromToken, JwtRejectedError, jwtRejectedResponse } from './sql-data-client'
 

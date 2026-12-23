@@ -37,7 +37,7 @@ vi.mock('@bradenmacdonald/s3-lite-client', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: (...args: unknown[]) => mocks.cloudlogErr(...args),
   serializeError: (error: unknown) => error,
@@ -50,20 +50,20 @@ const TEST_ENV: Record<string, string> = {
   S3_SECRET_ACCESS_KEY: 'test-secret-key',
 }
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (c: { env?: Record<string, unknown> } | undefined, key: string) => {
     const fromCtx = c?.env?.[key]
     return typeof fromCtx === 'string' ? fromCtx : (TEST_ENV[key] ?? '')
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
   checkPermissionInMemberOrgs: (...args: unknown[]) => mocks.checkPermissionInMemberOrgs(...args),
 }))
 
 // mocks.app keeps the supabase-js `{ data, error }` shape of the apps lookup.
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(async (text: string) => {
     expect(text).toContain('FROM public.apps')
     const { data, error } = mocks.app as { data: unknown, error: unknown }
@@ -77,8 +77,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
 
-const storage = await import('../supabase/functions/_backend/utils/image_storage.ts')
-const { canAccessImagePath, parseImagePath } = await import('../supabase/functions/_backend/utils/image_access.ts')
+const storage = await import('../backend/functions/_backend/utils/image_storage.ts')
+const { canAccessImagePath, parseImagePath } = await import('../backend/functions/_backend/utils/image_access.ts')
 
 function context(userId: string | null = USER_ID, env: Record<string, unknown> = {}) {
   return {

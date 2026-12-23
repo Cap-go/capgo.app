@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { X_UPLOAD_HANDLER_RETRYABLE } from '../supabase/functions/_backend/files/util.ts'
-import { existInEnv, getEnv } from '../supabase/functions/_backend/utils/utils.ts'
+import { X_UPLOAD_HANDLER_RETRYABLE } from '../backend/functions/_backend/files/util.ts'
+import { existInEnv, getEnv } from '../backend/functions/_backend/utils/utils.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function createTestContext() {
@@ -17,7 +17,7 @@ function createTestContext() {
 
 describe('backend alert resilience helpers', () => {
   it('creates upload durable object stub with runtime maxRetries 0', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
     let getArgs: unknown[] | null = null
     const ns = {
       idFromName: (name: string) => ({ id: name }),
@@ -33,7 +33,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it('clears stale thrown errors after a later retry succeeds', async () => {
-    const { retryWithBackoff } = await import('../supabase/functions/_backend/utils/retry.ts')
+    const { retryWithBackoff } = await import('../backend/functions/_backend/utils/retry.ts')
 
     let attempts = 0
     const outcome = await retryWithBackoff(async () => {
@@ -56,7 +56,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it('retries retryable durable object resets for replayable upload requests', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const handler = {
       fetch: vi.fn(),
@@ -91,7 +91,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it.concurrent('retries retryable durable object responses for empty-body upload creation requests', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const handler = {
       fetch: vi.fn(),
@@ -131,7 +131,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it.concurrent('returns retryable response after exhausting replayable network upload creation failures', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const handler = {
       fetch: vi.fn(async () => {
@@ -165,7 +165,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it.concurrent('retries Cloudflare internal errors and returns a retryable response once exhausted', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const handler = {
       fetch: vi.fn(async () => {
@@ -193,7 +193,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it.concurrent('forwards a replayable zero-byte TUS creation-with-upload body', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const forwardedBodyLengths: number[] = []
     const handler = {
@@ -237,7 +237,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it.concurrent('forwards a replayable zero-byte TUS patch body', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const forwardedBodyLengths: number[] = []
     const handler = {
@@ -281,7 +281,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it.concurrent('recovers upload offset after a retryable durable object patch response', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const handler = {
       fetch: vi.fn()
@@ -322,7 +322,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it('returns retryable response for streaming upload bodies when a durable object moves', async () => {
-    const { filesTestUtils } = await import('../supabase/functions/_backend/files/files.ts')
+    const { filesTestUtils } = await import('../backend/functions/_backend/files/files.ts')
 
     const handler = {
       fetch: vi.fn(),
@@ -358,7 +358,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it('retries transient PostgREST 502 responses for cron_stat_app', async () => {
-    const { cronStatAppTestUtils } = await import('../supabase/functions/_backend/triggers/cron_stat_app.ts')
+    const { cronStatAppTestUtils } = await import('../backend/functions/_backend/triggers/cron_stat_app.ts')
 
     let attempts = 0
     const result = await cronStatAppTestUtils.runSupabaseResultWithRetry(
@@ -389,7 +389,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it('retries transient PostgREST top-level 502 statuses for cron_stat_app', async () => {
-    const { cronStatAppTestUtils } = await import('../supabase/functions/_backend/triggers/cron_stat_app.ts')
+    const { cronStatAppTestUtils } = await import('../backend/functions/_backend/triggers/cron_stat_app.ts')
 
     let attempts = 0
     const result = await cronStatAppTestUtils.runSupabaseResultWithRetry(
@@ -422,7 +422,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it.concurrent('retries transient PostgREST statuses for on_manifest_create updates', async () => {
-    const { onManifestCreateTestUtils } = await import('../supabase/functions/_backend/triggers/on_manifest_create.ts')
+    const { onManifestCreateTestUtils } = await import('../backend/functions/_backend/triggers/on_manifest_create.ts')
 
     let attempts = 0
     await onManifestCreateTestUtils.runManifestUpdateWithRetry(
@@ -463,8 +463,8 @@ describe('backend alert resilience helpers', () => {
 
   it('skips stale cron_stat_app jobs when the app no longer exists', async () => {
     vi.resetModules()
-    vi.doMock('../supabase/functions/_backend/utils/hono.ts', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/hono.ts')>()
+    vi.doMock('../backend/functions/_backend/utils/hono.ts', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/hono.ts')>()
       return {
         ...actual,
         middlewareAPISecret: async (_c: any, next: any) => {
@@ -472,8 +472,8 @@ describe('backend alert resilience helpers', () => {
         },
       }
     })
-    vi.doMock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+    vi.doMock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
       return {
         ...actual,
         closeClient: () => undefined,
@@ -481,7 +481,7 @@ describe('backend alert resilience helpers', () => {
       }
     })
 
-    const { app: cronStatApp } = await import('../supabase/functions/_backend/triggers/cron_stat_app.ts')
+    const { app: cronStatApp } = await import('../backend/functions/_backend/triggers/cron_stat_app.ts')
     const response = await cronStatApp.fetch(
       new Request('http://localhost/', {
         method: 'POST',
@@ -505,7 +505,7 @@ describe('backend alert resilience helpers', () => {
   })
 
   it('passes the queue retry budget to dispatched trigger requests', async () => {
-    const { queueTriggerHeaders, MAX_QUEUE_READS } = await import('../supabase/functions/_backend/triggers/queue_consumer.ts')
+    const { queueTriggerHeaders, MAX_QUEUE_READS } = await import('../backend/functions/_backend/triggers/queue_consumer.ts')
     const dispatchedHeaders = queueTriggerHeaders('testsecret', 'cf-id', {
       msgId: 1271329,
       queueName: 'cron_stat_app',

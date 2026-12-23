@@ -10,35 +10,33 @@ function canonicalUrl(value: string | URL) {
 
 test.use({ reducedMotion: 'reduce' })
 
-for (const channelTreatment of [false, true]) {
-  test(`starts Builder inline on the final click and retains OTA progress (channel treatment ${channelTreatment})`, async ({ page }) => {
-    const url = `${fixture}&legacyChannel=1&channelTreatment=${Number(channelTreatment)}`
-    await page.goto(url)
-    await expect(page.locator('[data-test="builder-introduction"]')).toBeVisible()
-    await expect(page.getByRole('dialog')).toHaveCount(0)
-    expect(await page.evaluate(() => document.body.style.overflow)).not.toBe('hidden')
-    for (let slide = 0; slide < 4; slide++) {
-      await page.locator('.bp-next').click()
-      await expect(page.locator('.bp-dot').nth(slide + 1)).toHaveClass('bp-dot on')
-      await expect(page.locator('.bp-slide.show')).toHaveCount(1)
-    }
-    const cta = page.getByRole('button', { name: 'Start my first build', exact: true })
-    await expect(cta).toBeVisible()
-    expect(await page.evaluate(() => (window as any).onboardingSetupPreview.state.builderActivationRequests)).toEqual([])
-    await page.evaluate(() => (window as any).onboardingSetupPreview.state.builderActivationDelayMs = 300)
-    await expect(page).toHaveURL(url => url.searchParams.get('page') === '1' && url.searchParams.get('sort_created_at') === 'desc')
-    const inlineUrl = canonicalUrl(page.url())
-    await cta.click()
-    await expect(cta).toBeDisabled()
-    await expect(page.getByRole('tab', { name: 'Builder', exact: true })).toHaveAttribute('aria-selected', 'true')
-    await expect(page).toHaveURL(url => canonicalUrl(url) === inlineUrl)
-    await expect(page.getByRole('button', { name: "Don't show this again", exact: true })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Explore dashboard', exact: true })).toHaveCount(0)
-    expect(await page.evaluate(() => (window as any).onboardingSetupPreview.state.builderActivationRequests)).toEqual([{ method: 'POST', appId: 'com.example.onboarding-preview' }])
-    await page.getByRole('tab', { name: 'Live Updates', exact: true }).click()
-    await expect(page.locator('[data-test="app-onboarding-cli-step-login_cli_mcp"]')).toHaveAttribute('data-status', 'done')
-  })
-}
+test('starts Builder inline on the final click and retains OTA progress', async ({ page }) => {
+  const url = `${fixture}&legacyChannel=1`
+  await page.goto(url)
+  await expect(page.locator('[data-test="builder-introduction"]')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await page.evaluate(() => document.body.style.overflow)).not.toBe('hidden')
+  for (let slide = 0; slide < 4; slide++) {
+    await page.locator('.bp-next').click()
+    await expect(page.locator('.bp-dot').nth(slide + 1)).toHaveClass('bp-dot on')
+    await expect(page.locator('.bp-slide.show')).toHaveCount(1)
+  }
+  const cta = page.getByRole('button', { name: 'Start my first build', exact: true })
+  await expect(cta).toBeVisible()
+  expect(await page.evaluate(() => (window as any).onboardingSetupPreview.state.builderActivationRequests)).toEqual([])
+  await page.evaluate(() => (window as any).onboardingSetupPreview.state.builderActivationDelayMs = 300)
+  await expect(page).toHaveURL(url => url.searchParams.get('page') === '1' && url.searchParams.get('sort_created_at') === 'desc')
+  const inlineUrl = canonicalUrl(page.url())
+  await cta.click()
+  await expect(cta).toBeDisabled()
+  await expect(page.getByRole('tab', { name: 'Builder', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page).toHaveURL(url => canonicalUrl(url) === inlineUrl)
+  await expect(page.getByRole('button', { name: "Don't show this again", exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Explore dashboard', exact: true })).toHaveCount(0)
+  expect(await page.evaluate(() => (window as any).onboardingSetupPreview.state.builderActivationRequests)).toEqual([{ method: 'POST', appId: 'com.example.onboarding-preview' }])
+  await page.getByRole('tab', { name: 'Live Updates', exact: true }).click()
+  await expect(page.locator('[data-test="app-onboarding-cli-step-login_cli_mcp"]')).toHaveAttribute('data-status', 'done')
+})
 
 test('keeps the presentation open and allows retry when activation fails', async ({ page }) => {
   await page.goto(fixture)

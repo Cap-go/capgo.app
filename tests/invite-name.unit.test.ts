@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { containsDomainName } from '../supabase/functions/shared/invite-name.ts'
+import { containsDomainName } from '../backend/functions/shared/invite-name.ts'
 
 describe('containsDomainName', () => {
   it.concurrent.each([

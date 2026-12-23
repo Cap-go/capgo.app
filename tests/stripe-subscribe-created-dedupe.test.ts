@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
 import { executeSQL, USER_PASSWORD_HASH } from './test-utils.ts'
 
 function createContext() {

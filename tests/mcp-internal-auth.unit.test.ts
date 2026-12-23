@@ -1,8 +1,8 @@
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createMcpApp, MAX_BATCH_CONCURRENCY, mapWithConcurrency } from '../supabase/functions/_backend/mcp/index.ts'
-import { middlewareAuth, middlewareKey } from '../supabase/functions/_backend/utils/hono_middleware.ts'
-import { markInternalRequestVerified } from '../supabase/functions/_backend/utils/internal_dispatch_auth.ts'
+import { createMcpApp, MAX_BATCH_CONCURRENCY, mapWithConcurrency } from '../backend/functions/_backend/mcp/index.ts'
+import { middlewareAuth, middlewareKey } from '../backend/functions/_backend/utils/hono_middleware.ts'
+import { markInternalRequestVerified } from '../backend/functions/_backend/utils/internal_dispatch_auth.ts'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const KEY = '11111111-2222-4333-8444-555555555555'
@@ -16,8 +16,8 @@ const mocks = vi.hoisted(() => ({
   recordFailedAuth: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/rate_limit.ts')>(),
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/rate_limit.ts')>(),
   isIPRateLimited: mocks.isIPRateLimited,
   recordFailedAuth: mocks.recordFailedAuth,
   recordAPIKeyUsage: mocks.recordAPIKeyUsage,
@@ -25,12 +25,12 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', async original => 
   setAPIKeyRateLimitHeaders: () => {},
 }))
 // Both API-key lookups (MCP entry checkKey, middleware find_apikey_by_value) go through this spy.
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/supabase.ts')>(),
   checkKey: async (_c: unknown, key: string) => mocks.lookup(key),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => ({}),
   closeClient: () => {},
   getPgExecutor: () => mockPgExecutor(async (_sql, values) => {
@@ -39,7 +39,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({
     return { rows: row ? [row] : [] }
   }),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async () => {} }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../backend/functions/_backend/utils/utils.ts')>(), backgroundTask: async () => {} }))
 
 const routeHits = { userIds: [] as unknown[] }
 

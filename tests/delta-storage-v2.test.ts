@@ -1,11 +1,11 @@
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
-import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import { pgExecutor } from '../supabase/functions/_backend/plugin_runtime/utils/pg_executor.ts'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { pgExecutor } from '../backend/functions/_backend/plugin_runtime/utils/pg_executor.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { buildManifestSizeLookupQuery, normalizeManifestSizeFiles } from '../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts'
-import { completeVersionManifest, versionManifestJsonSql, versionManifestRowsSql } from '../supabase/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
+import { buildManifestSizeLookupQuery, normalizeManifestSizeFiles } from '../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts'
+import { completeVersionManifest, versionManifestJsonSql, versionManifestRowsSql } from '../backend/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
 import { ORG_ID, POSTGRES_URL, resetAndSeedAppData, resetAppData, USER_ID } from './test-utils.ts'
 
 const id = randomUUID()

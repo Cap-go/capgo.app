@@ -1,7 +1,7 @@
 {
   "name": "capgo-app",
   "type": "module",
-  "version": "32.3.4",
+  "version": "32.3.6",
   "private": true,
   "workspaces": [
     "cli",
@@ -120,7 +120,7 @@
     "lint": "bun run lint:ox && eslint \"src/**/*.vue\" && bun run lint:css",
     "lint:css": "stylelint \"src/**/*.{css,vue}\" --max-warnings 0",
     "lint:ox": "oxlint-vize -c .oxlintrc.frontend.json src",
-    "lint:ox:backend": "oxlint supabase",
+    "lint:ox:backend": "oxlint backend",
     "fmt": "bun run lint:fix && bun run lint:sql",
     "lint:fix": "oxlint-vize -c .oxlintrc.frontend.json --fix src; oxlint-vize -c .oxlintrc.frontend.json --fix src; eslint \"src/**/*.vue\" --fix",
     "lint:backend": "bun run lint:ox:backend && bun run check:wrangler-compat-date",
@@ -195,7 +195,7 @@
     "bench:plugin-har-inspect": "bun scripts/bench_plugin_har_inspect.ts --save scripts/bench/plugin_har_inspect_results.json --har scripts/bench/plugin_endpoints.har",
     "bench:updates-manifest-path": "bun scripts/bench_updates_manifest_path.ts --files 5000 --noise-versions 40 --concurrency 50 --requests 800 --save scripts/bench/updates_manifest_path_results.json",
     "bench:plugin-all": "bun run bench:plugin-worker-runtime && bun run bench:plugin-validation-cpu && bun run bench:plugin-worker-cpu && bun run bench:plugin-har-inspect",
-    "plugin:schemas:compile": "bunx zod-compiler generate supabase/functions/_backend/plugin_runtime/utils/plugin_schemas/update_request.zod.ts -o scripts/bench/validation/update_request.zod.compiled.ts --emit bag && bunx zod-compiler generate scripts/bench/validation/plugin_schemas.zod.ts -o scripts/bench/validation/plugin_schemas.zod.compiled.ts --emit bag"
+    "plugin:schemas:compile": "bunx zod-compiler generate backend/functions/_backend/plugin_runtime/utils/plugin_schemas/update_request.zod.ts -o scripts/bench/validation/update_request.zod.compiled.ts --emit bag && bunx zod-compiler generate scripts/bench/validation/plugin_schemas.zod.ts -o scripts/bench/validation/plugin_schemas.zod.compiled.ts --emit bag"
   },
   "dependencies": {
     "@bradenmacdonald/s3-lite-client": "npm:@jsr/bradenmacdonald__s3-lite-client@0.9.6",

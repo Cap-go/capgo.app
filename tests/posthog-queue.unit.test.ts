@@ -1,9 +1,9 @@
 import type { MessageBatch } from '@cloudflare/workers-types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enqueuePostHog, parsePostHogMessage, POSTHOG_MESSAGE_MAX_BYTES, POSTHOG_RETRY_DELAYS, processPostHogQueueBatch, replayablePostHogMessage } from '../supabase/functions/_backend/utils/posthog_queue.ts'
+import { enqueuePostHog, parsePostHogMessage, POSTHOG_MESSAGE_MAX_BYTES, POSTHOG_RETRY_DELAYS, processPostHogQueueBatch, replayablePostHogMessage } from '../backend/functions/_backend/utils/posthog_queue.ts'
 
 const { log } = vi.hoisted(() => ({ log: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: log }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: log }))
 const fetchMock = vi.fn()
 const sendDlq = vi.fn()
 const body = {

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { collectPluginRouteHosts, GENERATED_PATH, renderGenerated } from '../scripts/generate-plugin-route-hosts.ts'
 import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
-import { isPluginZone } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
+import { isPluginZone } from '../backend/functions/_backend/triggers/updates_cache_purge.ts'
 
 describe('plugin route hosts', () => {
   it('is generated from the current plugin routes (run bun run generate:plugin-route-hosts)', async () => {

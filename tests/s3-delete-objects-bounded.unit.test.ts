@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseDeleteObjectsResult, s3 } from '../supabase/functions/_backend/utils/s3.ts'
-import { sha256Hex, signV4 } from '../supabase/functions/_backend/utils/s3_sign.ts'
+import { parseDeleteObjectsResult, s3 } from '../backend/functions/_backend/utils/s3.ts'
+import { sha256Hex, signV4 } from '../backend/functions/_backend/utils/s3_sign.ts'
 
 const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
 

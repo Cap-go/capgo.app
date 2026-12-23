@@ -32,16 +32,16 @@ const {
   trackBentoEventMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: isBentoConfiguredMock,
   trackBentoEvent: trackBentoEventMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/notifications.ts', () => ({
   // Tests drive the boolean claim outcome; 'failed' passes through for write errors.
   claimNotifOrgOnceWithResult: async (...args: unknown[]) => {
     const result = await claimNotifOrgOnceMock(...args)
@@ -53,8 +53,8 @@ vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({
   sendNotifOrgOnce: sendNotifOrgOnceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
-  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/pg.ts')>('../supabase/functions/_backend/utils/pg.ts')
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
+  const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/pg.ts')>('../backend/functions/_backend/utils/pg.ts')
   return {
     ...actual,
     closeClient: closeClientMock,
@@ -70,7 +70,7 @@ const {
   sendEmailToOrgMembers,
   sendNotifToOrgMembersOnce,
   sendNotifToOrgMembersOnceWithResult,
-} = await import('../supabase/functions/_backend/utils/org_email_notifications.ts')
+} = await import('../backend/functions/_backend/utils/org_email_notifications.ts')
 
 function createContext() {
   return {

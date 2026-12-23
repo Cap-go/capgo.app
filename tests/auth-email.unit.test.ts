@@ -3,7 +3,7 @@ import {
   authEmailDeliveriesFromGoTrueEvent,
   buildAuthConfirmationUrl,
   buildAuthEmailTemplateDetails,
-} from '../supabase/functions/_backend/utils/auth_email.ts'
+} from '../backend/functions/_backend/utils/auth_email.ts'
 
 describe('auth email template mapping', () => {
   it.concurrent('builds GoTrue ConfirmationURL from token_hash', () => {

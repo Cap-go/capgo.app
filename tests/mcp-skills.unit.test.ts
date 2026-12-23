@@ -1,4 +1,4 @@
-import type { McpToolContext, McpToolResult } from '../supabase/functions/_backend/mcp/tools.ts'
+import type { McpToolContext, McpToolResult } from '../backend/functions/_backend/mcp/tools.ts'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { buildMcpSkillCatalog, listMcpSkillSources, MCP_SKILL_SOURCES } from '../scripts/generate-mcp-skills.ts'
-import { LATEST_LEGACY_PROTOCOL_VERSION, LATEST_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
-import { CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META } from '../supabase/functions/_backend/mcp/modern_protocol.ts'
-import { handleJsonRpcMessage, listTools } from '../supabase/functions/_backend/mcp/protocol.ts'
+import { LATEST_LEGACY_PROTOCOL_VERSION, LATEST_PROTOCOL_VERSION } from '../backend/functions/_backend/mcp/metadata.ts'
+import { CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META } from '../backend/functions/_backend/mcp/modern_protocol.ts'
+import { handleJsonRpcMessage, listTools } from '../backend/functions/_backend/mcp/protocol.ts'
 import catalog from '../cli/src/mcp/skills.generated.json'
-import { getSkill, listLibrarySkills, listSkills, readSkillResource, skillSchema, SKILLS_EXTENSION } from '../supabase/functions/_backend/mcp/skills.ts'
-import { MCP_TOOLS_BY_NAME } from '../supabase/functions/_backend/mcp/tools.ts'
+import { getSkill, listLibrarySkills, listSkills, readSkillResource, skillSchema, SKILLS_EXTENSION } from '../backend/functions/_backend/mcp/skills.ts'
+import { MCP_TOOLS_BY_NAME } from '../backend/functions/_backend/mcp/tools.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const meta = { [PROTOCOL_VERSION_META]: LATEST_PROTOCOL_VERSION, [CLIENT_CAPABILITIES_META]: {} }

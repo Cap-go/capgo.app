@@ -1,11 +1,11 @@
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { changelogDigest, changelogPlugins, getReleases } from '../supabase/functions/_backend/private/changelog.ts'
-import { cachedChangelog } from '../supabase/functions/_backend/utils/changelog_cache.ts'
-import { dependencySource, getDependency } from '../supabase/functions/_backend/utils/changelog_dependencies.ts'
-import { fetchAnonymousGithub } from '../supabase/functions/_backend/utils/changelog_github.ts'
+import { changelogDigest, changelogPlugins, getReleases } from '../backend/functions/_backend/private/changelog.ts'
+import { cachedChangelog } from '../backend/functions/_backend/utils/changelog_cache.ts'
+import { dependencySource, getDependency } from '../backend/functions/_backend/utils/changelog_dependencies.ts'
+import { fetchAnonymousGithub } from '../backend/functions/_backend/utils/changelog_github.ts'
 
 const edge = new Map<string, { response: Response, expires: number }>()
 const shared = new Map<string, { value: string, expires: number }>()

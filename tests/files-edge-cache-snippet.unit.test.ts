@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/files_edge_cache/index.js'
-import { FILES_EDGE_MAX_BYTES, FILES_EDGE_TEE_MAX_BYTES, FILES_SNIPPET_HEADER, filesEdgeCacheKey, storeFilesEdgeFill } from '../supabase/functions/_backend/files/files_edge_fill.ts'
-import { updatesCacheTagForScope } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
+import { FILES_EDGE_MAX_BYTES, FILES_EDGE_TEE_MAX_BYTES, FILES_SNIPPET_HEADER, filesEdgeCacheKey, storeFilesEdgeFill } from '../backend/functions/_backend/files/files_edge_fill.ts'
+import { updatesCacheTagForScope } from '../backend/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 
 const FILE_ID = 'orgs/org-1/apps/com.demo.app/delta/abc_index.js'
 const READ_URL = `https://plugin.eu.capgo.app/files/read/attachments/${FILE_ID}?key=123&device_id=dev-1`

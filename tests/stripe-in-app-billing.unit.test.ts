@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: {},
   withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string) => {
     if (sql.includes('pg_advisory'))
@@ -20,8 +20,8 @@ const mocks = vi.hoisted(() => ({
   syncBillingProfile: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe.ts')>()
   return {
     ...actual,
     findLatestOpenSubscriptionInvoice: mocks.findLatestOpenSubscriptionInvoice,
@@ -33,7 +33,7 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal)
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: mocks.syncBillingProfile }))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: mocks.syncBillingProfile }))
 
 function mockActiveSubscription(subscriptionId: string | null, known = true) {
   mocks.getActiveSubscriptionId.mockResolvedValue(subscriptionId)
@@ -62,7 +62,7 @@ const {
   resumeSubscription,
   savePaymentMethodFromIntent,
   scheduleSubscriptionCancel,
-} = await import('../supabase/functions/_backend/utils/stripe_in_app.ts')
+} = await import('../backend/functions/_backend/utils/stripe_in_app.ts')
 
 function createContext() {
   return { get: (key: string) => key === 'requestId' ? 'request-id' : undefined } as any

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkWebhookPermission } from '../supabase/functions/_backend/public/webhooks/index.ts'
+import { checkWebhookPermission } from '../backend/functions/_backend/public/webhooks/index.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -11,19 +11,19 @@ const mocks = vi.hoisted(() => ({
   appScoped: false,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => mockPgClient(async () => ({ rows: [{ has_app_scope: mocks.appScoped }] })),
   closeClient: async () => {},
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/rbac.ts')>(),
+vi.mock('../backend/functions/_backend/utils/rbac.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/rbac.ts')>(),
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/supabase.ts')>(),
   apikeyHasOrgRight: (...args: unknown[]) => mocks.orgRight(...args),
   // The wrapper re-ran apikeyHasOrgRight; the webhook check must not need it any more.
   apikeyHasOrgRightWithPolicy: async () => {

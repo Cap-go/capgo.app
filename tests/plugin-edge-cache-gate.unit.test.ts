@@ -14,8 +14,8 @@ const createLazyPgClientMock = vi.fn(() => ({ client: { query: vi.fn() }, isConn
 
 ;(globalThis as any).EdgeRuntime = undefined
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')>()
   return {
     ...actual,
     closeClient: vi.fn(() => Promise.resolve()),
@@ -30,12 +30,12 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', async (impo
 
 // An on-prem app answers right after the client is chosen on every endpoint,
 // so no query or other dependency is needed to see which path ran.
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
   getAppStatus: vi.fn(async () => ({ status: 'onprem', cacheHit: true, allow_device_custom_id: true, block_provider_infra_requests: false })),
   setAppStatus: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsBandwidth: vi.fn(() => Promise.resolve()),
   createStatsMau: vi.fn(() => Promise.resolve()),
   createStatsVersion: vi.fn(() => Promise.resolve()),
@@ -44,41 +44,41 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', (
 }))
 
 const invalidIpInfoMock = vi.fn(async () => ({ blocked: false, provider: null as string | null }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/invalids_ip.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/invalids_ip.ts', () => ({
   invalidIpInfo: invalidIpInfoMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts')>()
   return { ...actual, getAppOwnerWithEdgeCache: vi.fn(actual.getAppOwnerWithEdgeCache) }
 })
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts', () => ({
   isUpdateEnumerationLimited: vi.fn(async () => ({ limited: false })),
   recordUpdateEnumerationMiss: vi.fn(async () => ({ limited: false })),
   updateEnumerationLimitedResponse: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/channelSelfRateLimit.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/channelSelfRateLimit.ts', () => ({
   checkChannelSelfIPRateLimit: vi.fn(async () => ({ limited: false })),
   isChannelSelfRateLimited: vi.fn(async () => ({ limited: false })),
   recordChannelSelfIPRequest: vi.fn(() => Promise.resolve()),
   recordChannelSelfRequest: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn((error: unknown) => error),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/discord.ts', () => ({
   sendDiscordAlert500: vi.fn(() => Promise.resolve()),
   sendDiscordAlert: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: vi.fn((_c: unknown, p: Promise<unknown>) => Promise.resolve(p).catch(() => undefined)),
@@ -112,10 +112,10 @@ function baseBody(device: string) {
 
 async function call(endpoint: Endpoint, device: string, extra: Record<string, unknown> = {}) {
   const modules = {
-    updates: () => import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts'),
-    stats: () => import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts'),
-    channel_self: () => import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts'),
-    channel_self_list: () => import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts'),
+    updates: () => import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts'),
+    stats: () => import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts'),
+    channel_self: () => import('../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts'),
+    channel_self_list: () => import('../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts'),
   }
   const { app } = await modules[endpoint]()
   if (endpoint === 'channel_self_list') {
@@ -194,16 +194,16 @@ describe('plugin edge cache gate (UPDATES_EDGE_CACHE)', () => {
     getPgClientMock.mockClear()
     const { device_id: _deviceId, ...body } = baseBody(deviceId(1))
     const query = new URLSearchParams(Object.entries(body).map(([key, value]) => [key, String(value)]))
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts')
     await app.fetch(new Request(`http://plugin.example.test/?${query}`, { method: 'GET' }), {}, { waitUntil: () => {} } as any)
     expect(createLazyPgClientMock).not.toHaveBeenCalled()
     expect(getPgClientMock).toHaveBeenCalledTimes(1)
   })
 
   it('takes the cached path for every replayed /stats while the edge cache is on', async () => {
-    const { updatesEdgeCacheBucket } = await import('../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts')
-    const { markSnippetEdgeReplay } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
+    const { updatesEdgeCacheBucket } = await import('../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts')
+    const { markSnippetEdgeReplay } = await import('../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts')
     let device = deviceId(0)
     for (let i = 0; updatesEdgeCacheBucket(APP_ID, device) < 1; i++)
       device = deviceId(i)
@@ -229,9 +229,9 @@ describe('plugin edge cache gate (UPDATES_EDGE_CACHE)', () => {
   })
 
   it('does not return 429 provider_infrastructure_request_blocked on /stats even when block_provider_infra_requests is enabled', async () => {
-    const { getAppStatus } = await import('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts')
-    const { markSnippetEdgeReplay } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
+    const { getAppStatus } = await import('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts')
+    const { markSnippetEdgeReplay } = await import('../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts')
     vi.mocked(getAppStatus).mockResolvedValueOnce({ status: 'cloud', cacheHit: true, allow_device_custom_id: true, block_provider_infra_requests: true } as any)
     invalidIpInfoMock.mockClear()
     const request = new Request('http://plugin.example.test/', {
@@ -248,10 +248,10 @@ describe('plugin edge cache gate (UPDATES_EDGE_CACHE)', () => {
 
   it('retries a replayed /stats whose owner lookup failed instead of marking the app on-prem', async () => {
     vi.stubEnv('UPDATES_EDGE_CACHE', 'on')
-    const { getAppStatus, setAppStatus } = await import('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts')
-    const { getAppOwnerWithEdgeCache } = await import('../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts')
-    const { markSnippetEdgeReplay } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
+    const { getAppStatus, setAppStatus } = await import('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts')
+    const { getAppOwnerWithEdgeCache } = await import('../backend/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts')
+    const { markSnippetEdgeReplay } = await import('../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts')
     vi.mocked(getAppStatus).mockResolvedValue({ status: 'cloud', cacheHit: false, allow_device_custom_id: true, block_provider_infra_requests: false } as any)
     vi.mocked(getAppOwnerWithEdgeCache).mockResolvedValue({ value: null, hit: false, lookupFailed: true })
     vi.mocked(setAppStatus).mockClear()
@@ -291,9 +291,9 @@ describe('plugin edge cache gate (UPDATES_EDGE_CACHE)', () => {
 
   it('retries a replayed /stats whose uncached owner read failed', async () => {
     vi.stubEnv('UPDATES_EDGE_CACHE', 'off')
-    const { getAppStatus, setAppStatus } = await import('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts')
-    const { markSnippetEdgeReplay } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
+    const { getAppStatus, setAppStatus } = await import('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts')
+    const { markSnippetEdgeReplay } = await import('../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts')
     vi.mocked(getAppStatus).mockResolvedValueOnce({ status: 'cloud', cacheHit: false, allow_device_custom_id: true, block_provider_infra_requests: false } as any)
     vi.mocked(setAppStatus).mockClear()
     eagerClient.query.mockRejectedValueOnce(new Error('replica down'))
@@ -309,7 +309,7 @@ describe('plugin edge cache gate (UPDATES_EDGE_CACHE)', () => {
   })
 
   it('applies a percentage with the same per-device decision on every endpoint', async () => {
-    const { updatesEdgeCacheBucket } = await import('../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts')
+    const { updatesEdgeCacheBucket } = await import('../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts')
     vi.stubEnv('UPDATES_EDGE_CACHE', '50%')
     const seen = new Set<string>()
     for (let i = 0; i < 16; i++) {

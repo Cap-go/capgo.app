@@ -1,4 +1,4 @@
-import type { AuthEmailTemplateDetails } from '../../../supabase/functions/_backend/utils/auth_email.ts'
+import type { AuthEmailTemplateDetails } from '../../../backend/functions/_backend/utils/auth_email.ts'
 import deleteAccountVerification from './delete_account_verification.html'
 import deleteAccountVerificationText from './delete_account_verification.txt'
 import emailChange from './email_change.html'

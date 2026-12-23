@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
@@ -8,11 +8,11 @@ const checkPermissionMock = vi.fn()
 const queryJsonMock = vi.fn()
 const withRlsContextMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => checkPermissionMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: (c: unknown, principal: unknown, run: (client: unknown) => unknown) => {
     withRlsContextMock(principal)
@@ -22,8 +22,8 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   queryJsonOne: async (_client: unknown, text: string, values: unknown[]) => (await queryJsonMock(text, values))[0] ?? null,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
-  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/utils.ts')>('../supabase/functions/_backend/utils/utils.ts')
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => {
+  const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/utils.ts')>('../backend/functions/_backend/utils/utils.ts')
   return {
     ...actual,
     isValidAppId: (appId: string) => typeof appId === 'string' && appId.includes('.'),
@@ -31,7 +31,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => {
   }
 })
 
-const { BUNDLE_SUMMARY_COLUMNS, get } = await import('../supabase/functions/_backend/public/bundle/get.ts')
+const { BUNDLE_SUMMARY_COLUMNS, get } = await import('../backend/functions/_backend/public/bundle/get.ts')
 
 const apikey = {
   key: 'test-apikey',

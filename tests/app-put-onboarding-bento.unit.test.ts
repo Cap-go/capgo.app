@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { put } from '../supabase/functions/_backend/public/app/put.ts'
+import { put } from '../backend/functions/_backend/public/app/put.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
@@ -10,30 +10,30 @@ const mocks = vi.hoisted(() => ({
   orgSelect: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: vi.fn(async () => true),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/demo.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/demo.ts', () => ({
   lockOnboardingApp: vi.fn(async () => ({})),
   unlockOnboardingApp: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/appStatus.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/appStatus.ts', () => ({
   deleteAppStatus: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare.ts', () => ({
   createIfNotExistStoreInfo: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   trackBentoEvent: mocks.trackBentoEvent,
 }))
 
 // Caller RLS context: the pending app is loaded, then the update completes onboarding.
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: vi.fn(async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => Promise<unknown>) => run(mockPgClient(async (text: string) => {
@@ -53,8 +53,8 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal)
 })
 
 // Service connection for the org lookup: return only the selected columns.
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   return {
     ...actual,
     closeClient: vi.fn(),

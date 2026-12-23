@@ -7,8 +7,8 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/snippet/index.js'
 import { MAX_SNIPPET_BYTES, PLUGIN_SNIPPET_EXTRA_SOURCES } from '../scripts/snippet/catalog.ts'
-import { COLO_REGIONS, REGION_COLOS, trustedIngressRegion } from '../supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'
-import { SERVING_REGIONS } from '../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+import { COLO_REGIONS, REGION_COLOS, trustedIngressRegion } from '../backend/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'
+import { SERVING_REGIONS } from '../backend/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
 function memoryCache() {
   const store = new Map<string, Response>()

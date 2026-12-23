@@ -53,8 +53,6 @@ it('allows inline SVG only for branding and illustrated scenes', () => {
     'CapgoLoader.vue',
     'CapgoWordtype.vue',
     'dashboard/BuilderPresentationModal.vue',
-    'dashboard/ChannelDefaultRoutingMockup.vue',
-    'dashboard/ChannelSelfAssignMockup.vue',
     'dashboard/WelcomeBanner.vue',
   ])
   const unexpected = readdirSync('src', { recursive: true, encoding: 'utf8' })

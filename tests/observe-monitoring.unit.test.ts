@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/private/observe.ts'
+import { app } from '../backend/functions/_backend/private/observe.ts'
 
 const mocks = vi.hoisted(() => ({ permission: vi.fn(), stats: vi.fn(), insights: vi.fn(), release: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({ middlewareAuth: () => async (_c: unknown, next: () => Promise<void>) => next() }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: (...args: unknown[]) => mocks.permission(...args) }))
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({ readStats: (...args: unknown[]) => mocks.stats(...args), readStatsInsights: (...args: unknown[]) => mocks.insights(...args) }))
-vi.mock('../supabase/functions/_backend/private/release_live.ts', () => ({ readReleaseLive: (...args: unknown[]) => mocks.release(...args) }))
-vi.mock('../supabase/functions/_backend/private/native_observe_stats.ts', () => ({ nativeObserveActions: ['app_crash_native', 'app_launch_ready'], issueActions: ['app_crash_native'], readNativeObserveStats: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({ middlewareAuth: () => async (_c: unknown, next: () => Promise<void>) => next() }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: (...args: unknown[]) => mocks.permission(...args) }))
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({ readStats: (...args: unknown[]) => mocks.stats(...args), readStatsInsights: (...args: unknown[]) => mocks.insights(...args) }))
+vi.mock('../backend/functions/_backend/private/release_live.ts', () => ({ readReleaseLive: (...args: unknown[]) => mocks.release(...args) }))
+vi.mock('../backend/functions/_backend/private/native_observe_stats.ts', () => ({ nativeObserveActions: ['app_crash_native', 'app_launch_ready'], issueActions: ['app_crash_native'], readNativeObserveStats: vi.fn() }))
 
 const post = (body: Record<string, unknown>) => app.request('http://local/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ appId: 'com.example.monitoring', ...body }) })
 

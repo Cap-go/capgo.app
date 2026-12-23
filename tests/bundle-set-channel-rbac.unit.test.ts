@@ -15,11 +15,11 @@ const transactionClientMock = Object.assign(
 )
 const transactionPgExecutorMock = {}
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPg: (...args: unknown[]) => checkPermissionPgMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: (...args: unknown[]) => closeClientMock(...args),
   getPgExecutor: (...args: unknown[]) => getPgExecutorMock(...args),
@@ -27,7 +27,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   logPgError: (...args: unknown[]) => logPgErrorMock(...args),
 }))
 
-const { setChannel } = await import('../supabase/functions/_backend/public/bundle/set_channel.ts')
+const { setChannel } = await import('../backend/functions/_backend/public/bundle/set_channel.ts')
 
 function context() {
   return {

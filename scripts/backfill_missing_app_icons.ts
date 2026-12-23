@@ -15,8 +15,8 @@
  *   bun run admin:backfill-missing-app-icons --apply --verify-storage
  *   bun run admin:backfill-missing-app-icons --apply --env-file=./internal/cloudflare/.env.preprod
  */
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
-import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
+import type * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir } from 'node:fs/promises'
 import type { ImageStore } from './admin_image_storage.ts'
 import { createImageStore } from './admin_image_storage.ts'

@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { env } from 'node:process'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { MIN_CLI_VERSION, MIN_CLI_VERSION_REASON } from '../supabase/functions/_backend/utils/cliMinVersion.ts'
+import { MIN_CLI_VERSION, MIN_CLI_VERSION_REASON } from '../backend/functions/_backend/utils/cliMinVersion.ts'
 import { APIKEY_TEST_ALL, CLOUDFLARE_API_URL, CLOUDFLARE_FILES_URL, getEndpointUrl } from './test-utils'
 
 const execFileAsync = promisify(execFile)

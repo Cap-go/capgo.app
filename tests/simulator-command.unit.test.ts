@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { commandSimulator, isSimulatorTimeoutError, SIMULATOR_STOPPED_MESSAGE } from '../supabase/functions/_backend/public/build/simulator.ts'
+import { commandSimulator, isSimulatorTimeoutError, SIMULATOR_STOPPED_MESSAGE } from '../backend/functions/_backend/public/build/simulator.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const {
@@ -21,19 +21,19 @@ const {
   mockSimulatorConfig: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/concurrency.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/concurrency.ts', () => ({
   expireSimulatorSessions: mockExpireSimulatorSessions,
   reserveSimulatorSlot: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/request.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/request.ts', () => ({
   ensureBuildPermission: mockEnsureBuildPermission,
   ensureBuildTimePlanAllowed: vi.fn(),
   getBuildOwnerOrg: mockGetBuildOwnerOrg,
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/simulator_host.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/public/build/simulator_host.ts')>()
+vi.mock('../backend/functions/_backend/public/build/simulator_host.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/public/build/simulator_host.ts')>()
   return {
     ...actual,
     postEmulator: mockPostEmulator,

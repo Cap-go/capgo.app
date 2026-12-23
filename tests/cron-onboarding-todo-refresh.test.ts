@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { refreshAppOnboardingTodoBatch } from '../supabase/functions/_backend/utils/app_onboarding_todo_refresh.ts'
-import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
+import { refreshAppOnboardingTodoBatch } from '../backend/functions/_backend/utils/app_onboarding_todo_refresh.ts'
+import { getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
 import { getPostgresClient } from './test-utils.ts'
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEventBatch: vi.fn(async () => true) }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEventBatch: vi.fn(async () => true) }))
 
 afterAll(async () => (await getPostgresClient()).end())
 

@@ -1,22 +1,22 @@
-import { app as updates } from '../supabase/functions/_backend/plugin_runtime/plugins/updates.ts'
-import { app as stats } from '../supabase/functions/_backend/plugin_runtime/plugins/stats.ts'
-import { app as channelSelf } from '../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts'
-import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
+import { app as updates } from '../backend/functions/_backend/plugin_runtime/plugins/updates.ts'
+import { app as stats } from '../backend/functions/_backend/plugin_runtime/plugins/stats.ts'
+import { app as channelSelf } from '../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts'
+import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../backend/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 import { Hono } from 'hono'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import plugin from '../cloudflare_workers/plugin/index.ts'
 import snippet from '../cloudflare_workers/snippet/index.js'
 import configs from '../configs.json'
-import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
-import { getDatabaseURL, getReadReplicaBinding } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { enforceServingPolicy, SERVING_POLICY_CACHE_TTL_SECONDS } from '../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
-import { updatesAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
-import { parseServingPolicy, SERVING_REGIONS } from '../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
-import { createPluginStateSyncStore } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+import { CacheHelper } from '../backend/functions/_backend/plugin_runtime/utils/cache.ts'
+import { getDatabaseURL, getReadReplicaBinding } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { enforceServingPolicy, SERVING_POLICY_CACHE_TTL_SECONDS } from '../backend/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
+import { updatesAppCacheTag } from '../backend/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
+import { parseServingPolicy, SERVING_REGIONS } from '../backend/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+import { createPluginStateSyncStore } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
 
 const rollout = vi.hoisted(() => ({ epoch: 'staging-test-epoch' as string | null }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return rollout.epoch } }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return rollout.epoch } }))
 
 vi.mock('hono/adapter', async (original) => ({ ...await original<typeof import('hono/adapter')>(), getRuntimeKey: () => 'workerd' }))
 const appId = 'com.example.serving'

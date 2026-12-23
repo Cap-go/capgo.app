@@ -2,7 +2,7 @@ import type { WorkerConfig } from 'cf/config'
 import { bindings } from 'cf/config'
 import { COMPATIBILITY_DATE, defineModes, hyperdrive } from '../shared/cloudflare-config.ts'
 
-// Dedicated hosted MCP worker: serves supabase/functions/_backend/mcp on mcp.capgo.app.
+// Dedicated hosted MCP worker: serves backend/functions/_backend/mcp on mcp.capgo.app.
 // Secrets are the capgo_api ones, pushed by hand with deploy:cloudflare_env:mcp:prod (same .env.prod file).
 // Tools replay public API calls on capgo_api through the API service binding.
 

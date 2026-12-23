@@ -1,11 +1,11 @@
 import type { Context } from 'hono'
-import type { McpDispatch } from '../../supabase/functions/_backend/mcp/index.ts'
-import type { MiddlewareKeyVariables } from '../../supabase/functions/_backend/utils/hono.ts'
-import { createMcpApp } from '../../supabase/functions/_backend/mcp/index.ts'
-import { MCP_PATH } from '../../supabase/functions/_backend/mcp/oauth_shared.ts'
-import { createAllCatch, createHono } from '../../supabase/functions/_backend/utils/hono.ts'
-import { getEnv } from '../../supabase/functions/_backend/utils/utils.ts'
-import { version } from '../../supabase/functions/_backend/utils/version.ts'
+import type { McpDispatch } from '../../backend/functions/_backend/mcp/index.ts'
+import type { MiddlewareKeyVariables } from '../../backend/functions/_backend/utils/hono.ts'
+import { createMcpApp } from '../../backend/functions/_backend/mcp/index.ts'
+import { MCP_PATH } from '../../backend/functions/_backend/mcp/oauth_shared.ts'
+import { createAllCatch, createHono } from '../../backend/functions/_backend/utils/hono.ts'
+import { getEnv } from '../../backend/functions/_backend/utils/utils.ts'
+import { version } from '../../backend/functions/_backend/utils/version.ts'
 
 /**
  * Dedicated hosted MCP worker (mcp.capgo.app). It serves only the MCP backend: the JSON-RPC

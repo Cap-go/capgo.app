@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { tusProxy } from '../supabase/functions/_backend/public/build/upload.ts'
+import { tusProxy } from '../backend/functions/_backend/public/build/upload.ts'
 
 const { mockRlsQuery, mockCheckPermission, mockGetEnv } = vi.hoisted(() => ({
   mockRlsQuery: vi.fn(),
@@ -8,19 +8,19 @@ const { mockRlsQuery, mockCheckPermission, mockGetEnv } = vi.hoisted(() => ({
   mockGetEnv: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run({ query: mockRlsQuery }),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: mockCheckPermission,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: mockGetEnv,
 }))
 

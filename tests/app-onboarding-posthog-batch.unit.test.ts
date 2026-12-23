@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { trackPosthogEventBatch } from '../supabase/functions/_backend/utils/posthog.ts'
+import { trackPosthogEventBatch } from '../backend/functions/_backend/utils/posthog.ts'
 
 afterEach(() => {
   vi.unstubAllGlobals()

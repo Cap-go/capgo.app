@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BillingCurrencyPreview, BillingCurrencyState } from '../../../supabase/functions/shared/billing-profile'
+import type { BillingCurrencyPreview, BillingCurrencyState } from '../../../backend/functions/shared/billing-profile'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { checkPermissions } from '~/services/permissions'

@@ -1,16 +1,16 @@
 import { runSqlScript } from '../scripts/run-sql-script.ts'
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 /**
  * Replays 20261201120000_solo_yearly_two_months_free.sql on a production-shaped Solo row.
  * The migration only matches the live 2026-10 yearly price, so a plain database reset never runs it.
  */
-import type { PriceTier } from '../supabase/functions/_backend/utils/country_price_tier.ts'
+import type { PriceTier } from '../backend/functions/_backend/utils/country_price_tier.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
-import { getPlanPriceId, getRegionalPlanPriceId } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
+import { getPlanPriceId, getRegionalPlanPriceId } from '../backend/functions/_backend/utils/stripe_billing.ts'
 import { POSTGRES_URL, USER_ID } from './test-utils'
 
 const MIGRATION_SQL = readFileSync(

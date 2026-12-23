@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createClient } from './sql-data-client'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { checkOrgReadAccess } from '../supabase/functions/_backend/private/validate_password_compliance.ts'
+import { checkOrgReadAccess } from '../backend/functions/_backend/private/validate_password_compliance.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 import { BASE_URL, executeSQL, getSupabaseClient, headers, TEST_EMAIL, USER_EMAIL, USER_ID, USER_ID_2, USER_PASSWORD, USER_PASSWORD_HASH } from './test-utils.ts'
 

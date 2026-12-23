@@ -4,16 +4,16 @@ import { Hono } from 'hono/tiny'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SNIPPET_EDGE_ANSWERS_TAG as SETTER_PURGE_TAG } from '../scripts/set-updates-edge-cache.ts'
 
-import { PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
-import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
-import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { simpleError } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
-import { onError } from '../supabase/functions/_backend/plugin_runtime/utils/on_error.ts'
-import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetOfferFill, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
-import { DEFAULT_DEVICE_DATA_COLLECTION } from '../supabase/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts'
-import { buildReplayRequest, chunkSnippetEdgeRecords, coalesceSnippetEdgeLogpushRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, estimateSnippetEdgeRecordPoints, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, unpackSnippetEdgeChunk } from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
-import { createPluginStateDatabase, PluginStateSession } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
-import { pluginStateImmutableKey, type PluginStateAppDoc } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { PROVIDER_INFRA_ASNS } from '../backend/functions/_backend/plugin_runtime/utils/providerAsns.ts'
+import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../backend/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
+import { markPluginStateServed } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { simpleError } from '../backend/functions/_backend/plugin_runtime/utils/hono.ts'
+import { onError } from '../backend/functions/_backend/plugin_runtime/utils/on_error.ts'
+import { isStaleSnippetEdgeReplay, markSnippetEdgeReplay, setSnippetBlockedFill, setSnippetBuiltinFill, setSnippetChannelSelfFill, setSnippetInvalidVersionHint, setSnippetIpLimitHeader, setSnippetOfferFill, setSnippetStatsFill, setSnippetUpdatesFill, SNIPPET_EDGE_ANSWERS_TAG, SNIPPET_EDGE_MAX_EXCLUDED_DEVICES, SNIPPET_EDGE_OFFER_MAX_MANIFEST_ENTRIES, snippetDeviceHash, SNIPPET_EDGE_FILL_HEADER, SNIPPET_EDGE_INVALID_HEADER, SNIPPET_EDGE_IP_LIMIT_HEADER, SNIPPET_EDGE_STATS_ACTIONS } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+import { DEFAULT_DEVICE_DATA_COLLECTION } from '../backend/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts'
+import { buildReplayRequest, chunkSnippetEdgeRecords, coalesceSnippetEdgeLogpushRecords, consumeSnippetEdgeStatsMessage, decodeSnippetEdgeStat, estimateSnippetEdgeRecordPoints, getR2NotificationObjectKey, groupForSendBatch, groupPackedChunks, groupPackedForSendBatch, handleSnippetEdgeStatsMessage, isSnippetEdgeFileResumeMessage, isSnippetEdgePackedReplayMessage, isSnippetEdgeReplayMessage, packSnippetEdgeChunk, parseLogpushLine, readLogpushRecords, recordIndexOfLegacyGroup, recordSize, replaySnippetEdgeRecords, SNIPPET_EDGE_PACKED_CHUNK_CONCURRENCY, unpackSnippetEdgeChunk } from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+import { createPluginStateDatabase, PluginStateSession } from '../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { pluginStateImmutableKey, type PluginStateAppDoc } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 
 (globalThis as any).EdgeRuntime = undefined
 
@@ -30,7 +30,7 @@ const createStatsMau = vi.fn(() => Promise.resolve())
 const createStatsVersion = vi.fn(() => Promise.resolve())
 const sendStatsAndDevice = vi.fn(() => Promise.resolve())
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsBandwidth: vi.fn(() => Promise.resolve()),
   createStatsMau,
   createStatsVersion,
@@ -43,7 +43,7 @@ const getManifestUrlMock = vi.fn((..._args: any[]): Array<{ file_name: string | 
   { file_name: 'index.html', file_hash: 'abc123', download_url: 'https://cdn.example.com/files/index.html' },
 ])
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/downloadUrl.ts', () => ({
   getBundleUrl: getBundleUrlMock,
   getManifestUrl: getManifestUrlMock,
   servingDownloadGrant: vi.fn(async () => null),
@@ -51,14 +51,14 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts', ()
 
 const getAppOwnerWithEdgeCache = vi.fn(async () => ({ value: { owner_org: 'org-1', allow_device_custom_id: false } as any, hit: true }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts', () => ({
   getAppOwnerWithEdgeCache,
   getAppVersionWithEdgeCache: vi.fn(),
   getChannelByNameWithEdgeCache: vi.fn(),
   getCompatibleChannelsWithEdgeCache: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn((error: unknown) => error),
@@ -358,7 +358,7 @@ describe('snippet edge stats replay', () => {
   })
 
   it('replays an up-to-date answer as its stats only', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts')
     const body = {
       app_id: 'com.edge.app',
       device_id: '00000000-0000-4000-8000-00000000000A',
@@ -388,7 +388,7 @@ describe('snippet edge stats replay', () => {
   })
 
   it('applies the app collection opt-outs to replayed answers, as the worker does', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts')
     const outer = new Hono()
     outer.route('/updates', app)
     const optedOut = { value: { owner_org: 'org-1', allow_device_custom_id: false, device_data_collection: { platform: false, version_build: false } } as any, hit: true }
@@ -407,7 +407,7 @@ describe('snippet edge stats replay', () => {
   })
 
   it('replays an already-on-builtin answer as its MAU only', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts')
     const outer = new Hono()
     outer.route('/updates', app)
     const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000B', platform: 'android', version_name: 'builtin', version_build: '3.1.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
@@ -420,7 +420,7 @@ describe('snippet edge stats replay', () => {
   })
 
   it('replays an auto-update strategy block as the MAU and the blocked stat', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts')
     const outer = new Hono()
     outer.route('/updates', app)
     const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000D', platform: 'ios', version_name: '1.2.0', version_build: '0.9.317-native.0.0.5', plugin_version: '7.40.0', is_emulator: false, is_prod: true }
@@ -434,7 +434,7 @@ describe('snippet edge stats replay', () => {
   })
 
   it('replays a get channel answer as the getChannel stat the worker writes', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts')
     const outer = new Hono()
     outer.route('/channel_self', app)
     const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000E', platform: 'android', version_name: '1.2.3', version_build: '2.0', plugin_version: '7.40.0', is_emulator: false, is_prod: true, channel: 'beta' }
@@ -455,7 +455,7 @@ describe('snippet edge stats replay', () => {
   })
 
   it('skips the get channel replay of a deleted app and retries a failed owner read', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/channel_self.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/channel_self.ts')
     const outer = new Hono()
     outer.route('/channel_self', app)
     const body = { app_id: 'com.edge.app', device_id: '00000000-0000-4000-8000-00000000000F', platform: 'ios', version_name: '1.2.3', version_build: '2.0', plugin_version: '8.1.0', is_emulator: false, is_prod: true }
@@ -470,7 +470,7 @@ describe('snippet edge stats replay', () => {
   })
 
   it('skips an up-to-date answer of a deleted app', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts')
     getAppOwnerWithEdgeCache.mockResolvedValueOnce({ value: null, hit: false })
     const outer = new Hono()
     outer.route('/updates', app)
@@ -975,7 +975,7 @@ describe('snippet invalid version answers', () => {
   })
 
   it('reach the snippet on the /updates 400 the worker answers', async () => {
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts')
     const outer = new Hono()
     outer.route('/updates', app)
     outer.onError(onError('plugin'))
@@ -1143,7 +1143,7 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
     envOverrides: Record<string, string> = {},
     opts: { servingRegions?: string[], storeOverrides?: Record<string, unknown> } = {},
   ) {
-    const { updateWithPG } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+    const { updateWithPG } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
     const env = {
       PLUGIN_STATE_KV: 'on',
       PLUGIN_STATE_KV_AUTHORITATIVE: 'true',
@@ -1388,7 +1388,7 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
     expect(readFill(gate12.headers)).toBeNull()
 
     // Real workerd URL builders include device_id= on main (before PR #4591 removes it), so hasDeviceDependentOfferUrl keeps v9 off cleanly.
-    const actualDownloadUrl = await vi.importActual<typeof import('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts')>('../supabase/functions/_backend/plugin_runtime/utils/downloadUrl.ts')
+    const actualDownloadUrl = await vi.importActual<typeof import('../backend/functions/_backend/plugin_runtime/utils/downloadUrl.ts')>('../backend/functions/_backend/plugin_runtime/utils/downloadUrl.ts')
     runtimeKeyOverride.current = 'workerd'
     try {
       getBundleUrlMock.mockImplementationOnce(actualDownloadUrl.getBundleUrl)
@@ -1440,7 +1440,7 @@ describe('snippet v9 offer answers, rollout gates, and offer replay', () => {
     const request = buildReplayRequest(offerRecords[0]!)
     expect(request.method).toBe('POST')
 
-    const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/updates.ts')
+    const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/updates.ts')
     const outer = new Hono()
     outer.route('/updates', app)
 

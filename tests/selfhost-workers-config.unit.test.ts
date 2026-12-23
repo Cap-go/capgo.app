@@ -9,7 +9,7 @@ import { withReadReplica } from '../cloudflare_workers/plugin/selfhost_env.ts'
 import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 import { buildPlan, bundleModules, entryModule, SELFHOST_MODE, WORKERS, workerPart } from '../scripts/selfhost/workers-plan.ts'
 import { defaultPluginRegionTargets, renderConfigTemplate, REQUIRED_ENV } from '../selfhost/capgo-workers/render-config.ts'
-import { pluginSkipsSupabaseStatsFallback } from '../supabase/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
+import { pluginSkipsSupabaseStatsFallback } from '../backend/functions/_backend/plugin_runtime/utils/supabase_write_guard.ts'
 
 const ENV = {
   DATABASE_URL: 'postgresql://postgres:secret@db:5432/postgres',

@@ -33,7 +33,7 @@ vi.mock('@bradenmacdonald/s3-lite-client', () => ({
   },
 }))
 
-const { DELETE_OBJECTS_MAX_KEYS, buildDeleteObjectsBody, parseDeleteObjectsErrors, s3 } = await import('../supabase/functions/_backend/utils/s3.ts')
+const { DELETE_OBJECTS_MAX_KEYS, buildDeleteObjectsBody, parseDeleteObjectsErrors, s3 } = await import('../backend/functions/_backend/utils/s3.ts')
 
 function keysInBody(body: string) {
   return [...body.matchAll(/<Key>(.*?)<\/Key>/g)].map(match => match[1])

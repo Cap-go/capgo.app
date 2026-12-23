@@ -10,10 +10,10 @@ function prepare(value: string, name = 'CAPGO_SERVING_REGIONS_READER_EPOCH') {
   const directory = mkdtempSync(join(tmpdir(), 'capgo-serving-epoch-'))
   try {
     const script = join(directory, 'scripts/prepare-serving-region-rollout.ts')
-    const target = join(directory, 'supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js')
+    const target = join(directory, 'backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js')
     const input = join(directory, 'reader-setting.json')
     mkdirSync(join(directory, 'scripts'), { recursive: true })
-    mkdirSync(join(directory, 'supabase/functions/_backend/plugin_runtime/utils'), { recursive: true })
+    mkdirSync(join(directory, 'backend/functions/_backend/plugin_runtime/utils'), { recursive: true })
     symlinkSync(join(process.cwd(), 'node_modules'), join(directory, 'node_modules'), 'dir')
     copyFileSync(new URL('../scripts/prepare-serving-region-rollout.ts', import.meta.url), script)
     writeFileSync(target, disabledArtifact)

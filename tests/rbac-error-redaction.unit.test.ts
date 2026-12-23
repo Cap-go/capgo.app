@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ cloudlogErr: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
   cloudlogErr: mocks.cloudlogErr,
 }))
 
-const { checkPermissionsBatchPg, sanitizePermissionCheckError } = await import('../supabase/functions/_backend/utils/rbac.ts')
+const { checkPermissionsBatchPg, sanitizePermissionCheckError } = await import('../backend/functions/_backend/utils/rbac.ts')
 
 const KEY = 'ae6e7458-c46d-4c00-aa3b-153b0b8520ea'
 const OTHER_KEY = '5f0c1d2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f'

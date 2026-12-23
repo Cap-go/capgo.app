@@ -14,7 +14,7 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: getPgClientMock,
   closeClient: vi.fn(),
 }))
@@ -24,7 +24,7 @@ const fetchMock = vi.fn()
 const cloudlogErr = vi.fn()
 const cloudlog = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog,
   cloudlogErr,
 }))
@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe('trackAffonsoSignup', () => {
   it('sends the signup with the user email, name and id', async () => {
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { trackAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID, { requireRecentAccount: true, now: NOW })).resolves.toBe('tracked')
 
@@ -85,7 +85,7 @@ describe('trackAffonsoSignup', () => {
 
   it('omits an empty name', async () => {
     userRow.mockReturnValue({ email: 'buyer@example.com', first_name: '', last_name: null, created_at: null })
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { trackAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     await trackAffonsoSignup(createContext(), 'clk_1', USER_ID)
 
@@ -94,7 +94,7 @@ describe('trackAffonsoSignup', () => {
 
   it('skips accounts older than the affiliate cookie when a recent account is required', async () => {
     userRow.mockReturnValue({ email: 'old@example.com', first_name: 'Old', last_name: 'User', created_at: '2026-09-01T00:00:00Z' })
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { trackAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID, { requireRecentAccount: true, now: NOW })).resolves.toBe('account_too_old')
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID, { now: NOW })).resolves.toBe('tracked')
@@ -102,7 +102,7 @@ describe('trackAffonsoSignup', () => {
   })
 
   it('rejects malformed click ids and missing configuration without calling Affonso', async () => {
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { trackAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     await expect(trackAffonsoSignup(createContext(), 'clk 1;<script>', USER_ID)).resolves.toBe('invalid_click')
     await expect(trackAffonsoSignup(createContext(), 42, USER_ID)).resolves.toBe('invalid_click')
@@ -113,7 +113,7 @@ describe('trackAffonsoSignup', () => {
 
   it('treats CLICK_NOT_FOUND as an invalid click without logging an error', async () => {
     fetchMock.mockResolvedValue(new Response('{"success":false,"error":{"code":"CLICK_NOT_FOUND","message":"Click not found or does not belong to your team"}}', { status: 404 }))
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { trackAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID)).resolves.toBe('invalid_click')
     expect(cloudlogErr).not.toHaveBeenCalled()
@@ -122,14 +122,14 @@ describe('trackAffonsoSignup', () => {
 
   it('still surfaces server failures', async () => {
     fetchMock.mockResolvedValue(new Response('internal error', { status: 500 }))
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { trackAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID)).rejects.toThrow('responded 500')
   })
 
   it('still errors on an unrecognized Affonso 404', async () => {
     fetchMock.mockResolvedValue(new Response('<html>not found</html>', { status: 404 }))
-    const { trackAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { trackAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     await expect(trackAffonsoSignup(createContext(), 'clk_1', USER_ID)).rejects.toThrow('responded 404')
     expect(cloudlogErr).not.toHaveBeenCalled()
@@ -139,7 +139,7 @@ describe('trackAffonsoSignup', () => {
 describe('scheduleAffonsoSignup', () => {
   it('records the signup for the authenticated user and never throws', async () => {
     fetchMock.mockRejectedValue(new Error('network down'))
-    const { scheduleAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { scheduleAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     expect(() => scheduleAffonsoSignup(createContext(USER_ID), 'clk_1')).not.toThrow()
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
@@ -148,7 +148,7 @@ describe('scheduleAffonsoSignup', () => {
 
   it('does not log an error when Affonso rejects a stale click', async () => {
     fetchMock.mockResolvedValue(new Response('{"success":false,"error":{"code":"CLICK_NOT_FOUND"}}', { status: 404 }))
-    const { scheduleAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { scheduleAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     scheduleAffonsoSignup(createContext(USER_ID), 'clk_1')
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
@@ -157,7 +157,7 @@ describe('scheduleAffonsoSignup', () => {
   })
 
   it('does nothing without a user or click id', async () => {
-    const { scheduleAffonsoSignup } = await import('../supabase/functions/_backend/utils/affonso.ts')
+    const { scheduleAffonsoSignup } = await import('../backend/functions/_backend/utils/affonso.ts')
 
     scheduleAffonsoSignup(createContext(), 'clk_1')
     scheduleAffonsoSignup(createContext(USER_ID), undefined)

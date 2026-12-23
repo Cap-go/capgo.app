@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 const { appUploadedTelemetryTags, uploadedEncryption } = await import('../cli/src/bundle/upload.ts')
-const { isPostHogSkippedEvent } = await import('../supabase/functions/_backend/utils/posthog_event_filter.ts')
+const { isPostHogSkippedEvent } = await import('../backend/functions/_backend/utils/posthog_event_filter.ts')
 
 describe('cli posthog volume guardrails', () => {
   it.concurrent('reports a full TUS upload on App Uploaded', () => {

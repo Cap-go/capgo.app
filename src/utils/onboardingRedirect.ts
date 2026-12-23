@@ -180,6 +180,35 @@ export function getAppGettingStartedPath(appId: string) {
   return `/app/${encodeURIComponent(appId)}/getting-started`
 }
 
+export function withOnboardingConflictResumeParam(path: string): string {
+  const [withoutHash, hash] = path.split('#')
+  const [pathname, search = ''] = withoutHash.split('?')
+  const params = new URLSearchParams(search)
+  params.set('conflictResume', '1')
+  const query = params.toString()
+  return `${pathname}${query ? `?${query}` : ''}${hash !== undefined ? `#${hash}` : ''}`
+}
+
+export function hasOnboardingConflictResumeQuery(query: Record<string, unknown> | null | undefined): boolean {
+  if (!query)
+    return false
+  const conflictFlag = Array.isArray(query.conflictResume) ? query.conflictResume[0] : query.conflictResume
+  if (conflictFlag === '1')
+    return true
+  let redirectTarget = Array.isArray(query.to) ? query.to[0] : query.to
+  for (let depth = 0; depth < 3 && typeof redirectTarget === 'string'; depth++) {
+    const [withoutHash] = redirectTarget.split('#')
+    const queryIndex = withoutHash.indexOf('?')
+    if (queryIndex < 0)
+      return false
+    const params = new URLSearchParams(withoutHash.slice(queryIndex + 1))
+    if (params.get('conflictResume') === '1')
+      return true
+    redirectTarget = params.get('to')
+  }
+  return false
+}
+
 export function readOnboardingSetupHandoff(state: unknown, appId: string): OnboardingSetupHandoff | null {
   if (!state || typeof state !== 'object')
     return null

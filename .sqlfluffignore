@@ -3,6 +3,6 @@ cloudflare_workers/migrations_moved/store_apps.sql
 planetscale/schema_replicate.sql
 scripts/replicate_existing_data.sql
 sql/find_foreign_key_add_cascade.sql
-supabase/schemas/prod.sql
-supabase/seed.sql
+backend/schemas/prod.sql
+backend/seed.sql
 // MIGRATIONS and test should be always linted no EXCEPTIONS

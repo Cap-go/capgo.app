@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { app } from '../supabase/functions/_backend/private/stats.ts'
+import { app } from '../backend/functions/_backend/private/stats.ts'
 
 describe('[OPTIONS] /private/stats/export', () => {
   it('responds to CORS preflight', async () => {

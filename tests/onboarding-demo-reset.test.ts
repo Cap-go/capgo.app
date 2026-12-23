@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
-import { getCanonicalAppVersionR2Path } from '../supabase/functions/_backend/utils/app_version_r2_path.ts'
+import { getCanonicalAppVersionR2Path } from '../backend/functions/_backend/utils/app_version_r2_path.ts'
 import { cleanupPostgresClient, executeSQL, ORG_ID, USER_ID } from './test-utils.ts'
 
 const RELATIONS = {

@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite'
 import { Context } from 'hono'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -13,20 +13,20 @@ const mocks = vi.hoisted(() => ({
   isOrgPlanStillValid: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgExecutor: mocks.getPgExecutor,
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
 }))
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({ trackBentoEvent: mocks.trackBentoEvent }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/notification_plan_check.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/notification_plan_check.ts')>(),
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({ trackBentoEvent: mocks.trackBentoEvent }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/notification_plan_check.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/notification_plan_check.ts')>(),
   isOrgPlanStillValid: mocks.isOrgPlanStillValid,
 }))
 
-const { sendNotifOrgWithResult } = await import('../supabase/functions/_backend/utils/notifications.ts')
+const { sendNotifOrgWithResult } = await import('../backend/functions/_backend/utils/notifications.ts')
 const orgId = '00000000-0000-4000-8000-000000000001'
 const appId = 'com.example.recheck'
 const cron = '0 0 * * 1'

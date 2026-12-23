@@ -1,7 +1,7 @@
-import type { InvoiceDocument } from '../../../supabase/functions/shared/invoice-document.ts'
+import type { InvoiceDocument } from '../../../backend/functions/shared/invoice-document.ts'
 import { Buffer } from 'node:buffer'
 import pdfMake from 'pdfmake/build/pdfmake'
-import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../../supabase/functions/shared/invoice-pdf.ts'
+import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../../backend/functions/shared/invoice-pdf.ts'
 
 export async function renderInvoiceAttachment(document: InvoiceDocument, billingUrl: string, assetOrigin: string) {
   const assets = await Promise.all(invoiceAssetFiles.map(async (name) => {

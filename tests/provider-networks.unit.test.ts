@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { APPLE_PROVIDER_ASNS, GOOGLE_PROVIDER_ASNS, PROVIDER_INFRA_ASNS } from '../supabase/functions/_backend/plugin_runtime/utils/providerAsns.ts'
-import { parseIpAddress } from '../supabase/functions/_backend/plugin_runtime/utils/providerNetworks.ts'
+import { APPLE_PROVIDER_ASNS, GOOGLE_PROVIDER_ASNS, PROVIDER_INFRA_ASNS } from '../backend/functions/_backend/plugin_runtime/utils/providerAsns.ts'
+import { parseIpAddress } from '../backend/functions/_backend/plugin_runtime/utils/providerNetworks.ts'
 
 describe('provider ASNs', () => {
   it('match the snippet list', () => {

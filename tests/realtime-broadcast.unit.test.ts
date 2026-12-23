@@ -1,12 +1,12 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { broadcastCLIEvent } from '../supabase/functions/_backend/utils/realtime_broadcast.ts'
+import { broadcastCLIEvent } from '../backend/functions/_backend/utils/realtime_broadcast.ts'
 
 const { cloudlog } = vi.hoisted(() => ({
   cloudlog: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog }))
 
 const payload = { event: 'upload', channel: 'production', org_id: 'org-1', timestamp: '2026-10-23T00:00:00.000Z' }
 

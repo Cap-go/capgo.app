@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { env } from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { pgExecutor } from '../supabase/functions/_backend/plugin_runtime/utils/pg_executor.ts'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { pgExecutor } from '../backend/functions/_backend/plugin_runtime/utils/pg_executor.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { INITIAL_MANIFEST_REQUEUE_CURSOR, requeueDeletedManifestBatch } from '../scripts/reclaim_deleted_version_manifests.ts'
 
@@ -18,19 +18,19 @@ const { getPgClient, closeClient, moveObjectToTrash, deleteObject } = vi.hoisted
   moveObjectToTrash: vi.fn(),
   deleteObject: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient,
   closeClient,
 }))
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   getPath: vi.fn(),
   s3: { moveObjectToTrash, deleteObject },
 }))
 
-const { deleteVersionManifestBatch } = await import('../supabase/functions/_backend/utils/manifest_cleanup.ts')
-const { persistVersionManifestEntries } = await import('../supabase/functions/_backend/utils/manifest_persist.ts')
-const { onVersionUpdateTestUtils } = await import('../supabase/functions/_backend/triggers/on_version_update.ts')
+const { deleteVersionManifestBatch } = await import('../backend/functions/_backend/utils/manifest_cleanup.ts')
+const { persistVersionManifestEntries } = await import('../backend/functions/_backend/utils/manifest_persist.ts')
+const { onVersionUpdateTestUtils } = await import('../backend/functions/_backend/triggers/on_version_update.ts')
 
 // A separate database preserves test isolation even when files run concurrently.
 // The fixture has the production version/manifests key paths and counter types;

@@ -5,7 +5,9 @@ export type OnboardingPersistResult = 'persisted' | 'retryable_failure' | 'confl
 export interface OnboardingPersistOptions {
   allowDisposed?: boolean
   clearIntent?: boolean
+  clearRetiredIntent?: boolean
   clearProfileDraft?: boolean
+  onlyIfUnsaved?: boolean
 }
 
 interface CreateOnboardingProgressPersistenceOptions {

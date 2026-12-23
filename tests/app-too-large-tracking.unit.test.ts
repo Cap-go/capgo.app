@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { APP_TOO_LARGE_BENTO_EVENT, APP_TOO_LARGE_EVENT, buildAppTooLargeBentoEvent } from '../supabase/functions/_backend/utils/app_too_large_tracking.ts'
+import { APP_TOO_LARGE_BENTO_EVENT, APP_TOO_LARGE_EVENT, buildAppTooLargeBentoEvent } from '../backend/functions/_backend/utils/app_too_large_tracking.ts'
 
 const base = {
   event: APP_TOO_LARGE_EVENT,
