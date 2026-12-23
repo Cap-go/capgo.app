@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -10,6 +10,7 @@ import OnboardingMobilePathChoice from '~/components/dashboard/OnboardingMobileP
 import OnboardingSetupModeChoice from '~/components/dashboard/OnboardingSetupModeChoice.vue'
 import { useDisplayStore } from '~/stores/display'
 import { useMainStore } from '~/stores/main'
+import { isPendingOrganizationInvite, useOrganizationStore } from '~/stores/organization'
 import { shouldShowMobileOnboardingPath } from '~/utils/mobileOnboarding'
 import { clearOnboardingAppDraft } from '~/utils/onboardingAppDraft'
 import { isCurrentBrowserPhone } from '~/utils/onboardingProfile'
@@ -22,15 +23,20 @@ const route = useRoute('/onboarding/app')
 const { t } = useI18n()
 const displayStore = useDisplayStore()
 const main = useMainStore()
+const organizationStore = useOrganizationStore()
 const onboardingFlow = ref<{ persistOnboardingProgress?: () => Promise<unknown> } | null>(null)
 const isReady = ref(false)
 const isLoggingOut = ref(false)
 // Existing users reach this page from "Create new organization".
-const isNewOrganization = route.query.new_org === '1'
+const isNewOrganization = computed(() => route.query.new_org === '1')
+const hasSelectableOrganization = computed(() => (
+  organizationStore.hasOrganizations === true
+  || (Array.isArray(organizationStore.organizations) && organizationStore.organizations.some(org => !isPendingOrganizationInvite(org)))
+))
 // Users pick AI or manual setup before the wizard, also when creating another organization.
 // A first-time user already inside the manual wizard (saved progress, resume link) keeps it.
 const savedOnboarding = parseUserOnboardingProgress(main.user?.onboarding)
-const savedOnboardingRequiresConflictFlow = !isNewOrganization
+const savedOnboardingRequiresConflictFlow = !isNewOrganization.value
   && savedOnboarding?.status === 'in_progress'
   && (
     savedOnboarding.flow === 'existing_org'
@@ -42,11 +48,12 @@ const savedOnboardingRequiresConflictFlow = !isNewOrganization
   )
 const explicitResume = typeof route.query.resume === 'string'
   || typeof route.query.step === 'string'
+  || (isNewOrganization.value && route.query.mode === 'manual')
   || hasOnboardingConflictResumeQuery(route.query)
   || savedOnboardingRequiresConflictFlow
 const setupScreen = ref(initialOnboardingSetupScreen({
   onboarding: main.user?.onboarding,
-  newOrganization: isNewOrganization,
+  newOrganization: isNewOrganization.value,
   resuming: explicitResume,
 }))
 // First-time users on a phone pick between finishing on a computer and the phone-only path.
@@ -55,10 +62,17 @@ const setupScreen = ref(initialOnboardingSetupScreen({
 const showMobilePath = ref(shouldShowMobileOnboardingPath({
   onboarding: main.user?.onboarding,
   explicitResume,
-  isNewOrganization,
+  isNewOrganization: isNewOrganization.value,
   setupScreen: setupScreen.value,
   isPhone: isCurrentBrowserPhone(),
 }))
+
+watch(isNewOrganization, (creatingNewOrg) => {
+  if (creatingNewOrg) {
+    showMobilePath.value = false
+    setupScreen.value = route.query.mode === 'manual' ? 'manual' : 'choice'
+  }
+})
 
 async function logoutFromOnboarding() {
   if (isLoggingOut.value)
@@ -93,7 +107,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <AppOnboardingPageFrame :can-cancel="isNewOrganization" :is-logging-out="isLoggingOut" @cancel="router.push('/dashboard')" @logout="logoutFromOnboarding">
+  <AppOnboardingPageFrame :can-cancel="isNewOrganization && hasSelectableOrganization" :is-logging-out="isLoggingOut" @cancel="router.push('/dashboard')" @logout="logoutFromOnboarding">
     <template #actions>
       <!-- Keep trial status visible on wide screens without overlapping the title. -->
       <div class="hidden xl:flex">
@@ -110,7 +124,7 @@ onMounted(async () => {
       @manual="setupScreen = 'manual'"
     />
     <div v-else class="min-h-0 flex-1">
-      <AppOnboardingFlow ref="onboardingFlow" pre-org onboarding :new-organization="isNewOrganization" />
+      <AppOnboardingFlow :key="isNewOrganization ? 'new-org' : 'onboarding'" ref="onboardingFlow" pre-org onboarding :new-organization="isNewOrganization" />
     </div>
   </AppOnboardingPageFrame>
 </template>

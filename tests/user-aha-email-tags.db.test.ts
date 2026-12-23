@@ -54,7 +54,7 @@ async function readLeaseKeys(client: PoolClient, userId: string) {
     'SELECT lease_key FROM public.user_aha_email_sync_leases WHERE user_id = $1 ORDER BY lease_key',
     [userId],
   )
-  return rows.rows.map(row => row.lease_key)
+  return rows.rows.map(row => row.lease_key).sort(compareStrings)
 }
 
 async function readLeaseAliases(client: PoolClient, leaseKey: string) {

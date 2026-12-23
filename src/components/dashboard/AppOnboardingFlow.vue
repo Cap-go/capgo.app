@@ -463,6 +463,13 @@ const isConflictResume = computed(() => (
   hasOnboardingConflictResumeQuery(route.query as Record<string, unknown>)
   || hasOnboardingConflictResumeQuery(router.currentRoute?.value?.query as Record<string, unknown> | undefined)
 ))
+const hasSelectableOrganization = computed(() => (
+  organizationStore.hasOrganizations === true
+  || (Array.isArray(organizationStore.organizations) && organizationStore.organizations.some(org => !isPendingOrganizationInvite(org)))
+))
+const canCreateOrganizationFromConflictRecovery = computed(() => (
+  props.preOrg && !props.newOrganization && !hasSelectableOrganization.value
+))
 const canUseStoreImportPreview = computed(() => useImportedStoreIcon.value && !!storeIconPreview.value)
 const iconPreview = computed(() => localIconPreview.value || (canUseStoreImportPreview.value ? storeIconPreview.value : '') || '')
 const hasImportedStoreMetadata = computed(() => existingAppSetup.value === 'import' && !!(importedStoreAppId.value || storeIconPreview.value || storeAppNamePreview.value))
@@ -966,6 +973,21 @@ async function retryOnboardingConflictNavigation(overrideRoute?: string) {
   }
   catch {
     // Keep the recovery state visible if navigation still fails.
+  }
+  finally {
+    isRetryingOnboardingConflictNavigation.value = false
+  }
+}
+
+async function startNewOrganizationFromConflictRecovery() {
+  if (isRetryingOnboardingConflictNavigation.value)
+    return
+  isRetryingOnboardingConflictNavigation.value = true
+  try {
+    await router.replace({ path: '/onboarding/app', query: { new_org: '1', mode: 'manual' } })
+  }
+  catch {
+    // Keep the recovery state visible if navigation fails.
   }
   finally {
     isRetryingOnboardingConflictNavigation.value = false
@@ -3277,6 +3299,8 @@ onMounted(async () => {
       }
       if (props.newOrganization) {
         applyDefaultPreOrgDetails()
+        skipInitialMountOnboardingPersist = true
+        recordSyncedOnboardingSnapshotAfterHydration = true
         return
       }
       // Saved setup already lives on Getting started; go there without
@@ -3579,6 +3603,17 @@ defineExpose({
                 data-test="onboarding-conflict-recovery-retry"
                 @click="retryOnboardingConflictNavigation()"
               />
+              <button
+                v-if="canCreateOrganizationFromConflictRecovery"
+                type="button"
+                class="d-btn btn-sm"
+                :class="whiteCardPrimaryButtonClass()"
+                :disabled="isRetryingOnboardingConflictNavigation"
+                data-test="onboarding-conflict-recovery-new-org"
+                @click="startNewOrganizationFromConflictRecovery()"
+              >
+                {{ t('create-new-org') }}
+              </button>
               <button
                 type="button"
                 class="d-btn btn-sm"

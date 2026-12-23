@@ -341,7 +341,7 @@ describe('onboarding conflict reload protection', () => {
   })
 
   it.each(['completed', 'abandoned'] as const)(
-    'keeps recovery intact on reloaded /onboarding/app?to=%%2Fapps%%3FconflictResume%%3D1 for %s onboarding',
+    'keeps recovery intact on reloaded bounced /apps conflict URL for %s onboarding',
     async (status) => {
       const terminalRecord = {
         version: 6,
@@ -372,4 +372,118 @@ describe('onboarding conflict reload protection', () => {
       }
     },
   )
+
+  it('allows users with no selectable organization to create a new organization from conflict recovery without overwriting the saved draft', async () => {
+    const savedDetails = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'existing_org',
+      status: 'in_progress',
+      step: 'details',
+      app_name: 'Saved App',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    mocks.main.user = {
+      ...mocks.main.user,
+      onboarding: savedDetails,
+    }
+
+    const view = await mountRouteWithNoOrgGuard('/apps')
+    try {
+      await vi.waitFor(() => expect(view.container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull())
+      expect(view.container.querySelector('.animate-spin')).toBeNull()
+      const retryButton = view.container.querySelector('[data-test="onboarding-conflict-recovery-retry"]') as HTMLButtonElement
+      const continueButton = view.container.querySelector('[data-test="onboarding-conflict-recovery-apps"]') as HTMLButtonElement
+      const newOrgButton = view.container.querySelector('[data-test="onboarding-conflict-recovery-new-org"]') as HTMLButtonElement | null
+      expect(newOrgButton).not.toBeNull()
+      expect(mocks.replaceUserOnboardingIfUnchanged).not.toHaveBeenCalled()
+
+      // While membership stays empty, Retry and Continue remain safely on recovery with zero writes.
+      retryButton.click()
+      await vi.waitFor(() => expect(view.router.currentRoute.value.fullPath).toContain('/app/new'))
+      await vi.waitFor(() => expect(newOrgButton!.disabled).toBe(false))
+      expect(view.container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull()
+      continueButton.click()
+      await vi.waitFor(() => expect(view.router.currentRoute.value.fullPath).toContain('/apps'))
+      await vi.waitFor(() => expect(newOrgButton!.disabled).toBe(false))
+      expect(view.container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull()
+      expect(mocks.replaceUserOnboardingIfUnchanged).not.toHaveBeenCalled()
+
+      // Query-only navigation reuses the mounted page and switches cleanly to the interactive wizard with zero passive writes.
+      newOrgButton!.click()
+      await vi.waitFor(() => expect(view.router.currentRoute.value.fullPath).toBe('/onboarding/app?new_org=1&mode=manual'))
+      await vi.waitFor(() => expect(view.container.querySelector('[data-test="onboarding-intent-ota"]')).not.toBeNull())
+      expect(view.container.querySelector('[data-test="onboarding-intent-builder"]')).not.toBeNull()
+      expect(view.container.querySelector('[data-test="onboarding-conflict-recovery"]')).toBeNull()
+      await new Promise(resolve => setTimeout(resolve, 600))
+      expect(mocks.replaceUserOnboardingIfUnchanged).not.toHaveBeenCalled()
+      expect(mocks.main.user.onboarding).toEqual(savedDetails)
+    }
+    finally {
+      view.cleanup()
+    }
+
+    // Reloading /onboarding/app?new_org=1&mode=manual stays interactive with zero passive writes and saves explicit selection.
+    const reloaded = await mountRouteWithNoOrgGuard('/onboarding/app?new_org=1&mode=manual')
+    try {
+      const builderOption = await vi.waitFor(() => {
+        const el = reloaded.container.querySelector('[data-test="onboarding-intent-builder"]') as HTMLButtonElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      expect(mocks.replaceUserOnboardingIfUnchanged).not.toHaveBeenCalled()
+      builderOption.click()
+      await vi.waitFor(() => expect(mocks.replaceUserOnboardingIfUnchanged).toHaveBeenCalledTimes(1))
+      expect(mocks.main.user.onboarding).toMatchObject({ flow: 'pre_org', step: 'intent', intent: 'builder' })
+    }
+    finally {
+      reloaded.cleanup()
+    }
+
+    // When an organization IS selectable, recovery must not offer the create-new-organization escape button.
+    mocks.organization.hasOrganizations = true
+    mocks.organization.organizations = [{ gid: 'org-1', name: 'Demo Org' }]
+    mocks.organization.currentOrganization = { gid: 'org-1', name: 'Demo Org' }
+    mocks.replaceUserOnboardingIfUnchanged.mockClear()
+    const setupRecord = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'pre_org',
+      status: 'in_progress',
+      step: 'setup',
+      final_step: 'setup',
+      setup_stage: 'cli',
+      app_id: 'com.blocked.app',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    mocks.main.user = { ...mocks.main.user, onboarding: setupRecord }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/onboarding/app', component: OnboardingAppPage },
+        { path: '/app/:appId/getting-started', component: { template: '<div data-test="getting-started-page" />' } },
+      ],
+    })
+    router.beforeEach(to => to.path.startsWith('/app/') ? false : true)
+    await router.push('/onboarding/app?conflictResume=1')
+    await router.isReady()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({ template: '<RouterView />' })
+    app.config.warnHandler = () => undefined
+    app.component('RouterView', RouterView)
+    app.component('PageLoader', { template: '<div class="animate-spin" data-test="page-loader" />' })
+    app.component('Spinner', { template: '<div class="animate-spin" data-test="spinner" />' })
+    app.use(router)
+    app.mount(container)
+    try {
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-conflict-recovery"]')).not.toBeNull())
+      expect(container.querySelector('[data-test="onboarding-conflict-recovery-new-org"]')).toBeNull()
+      expect(mocks.replaceUserOnboardingIfUnchanged).not.toHaveBeenCalled()
+    }
+    finally {
+      app.unmount()
+      container.remove()
+    }
+  })
 })
