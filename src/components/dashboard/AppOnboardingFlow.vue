@@ -21,7 +21,7 @@ import type {
   OnboardingStepCompletionProperties,
 } from '~/utils/onboardingProgressAnalytics'
 import type { OnboardingPersistOptions, OnboardingPersistResult } from '~/utils/onboardingProgressPersistence'
-import type { UserOnboardingStatus } from '~/utils/userOnboardingProgress'
+import type { UserOnboardingStatus, UserOnboardingStep } from '~/utils/userOnboardingProgress'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -901,6 +901,30 @@ async function refreshOrganizationsBeforeConflictNavigation(targetRoute: string)
   }
 }
 
+const POST_APP_ONBOARDING_STEPS: ReadonlySet<UserOnboardingStep> = new Set(['channel', 'choice', 'install', 'setup'])
+
+function isPostAppOnboardingStep(step: UserOnboardingStep): boolean {
+  return POST_APP_ONBOARDING_STEPS.has(step)
+}
+
+function isAdoptableOnboardingStep(step: UserOnboardingStep, flow: 'pre_org' | 'existing_org'): boolean {
+  return flow === 'existing_org' ? step === 'details' : !POST_APP_ONBOARDING_STEPS.has(step)
+}
+
+function resolveConflictFallbackRoute(
+  fresh: ReturnType<typeof parseUserOnboardingProgress>,
+  currentFlow: 'pre_org' | 'existing_org',
+): string {
+  if (fresh?.status === 'in_progress') {
+    const freshStep = resumableOnboardingFlowStep(fresh, fresh.flow)
+    if (fresh.app_id && isPostAppOnboardingStep(freshStep))
+      return getAppGettingStartedPath(fresh.app_id)
+    if (fresh.flow !== currentFlow && isAdoptableOnboardingStep(freshStep, fresh.flow))
+      return fresh.flow === 'existing_org' ? '/app/new?mode=manual&conflictResume=1' : '/onboarding/app?conflictResume=1'
+  }
+  return '/apps'
+}
+
 async function navigateAfterOnboardingConflict(targetRoute: string): Promise<boolean> {
   onboardingProgressPersistence.abort()
   await refreshOrganizationsBeforeConflictNavigation(targetRoute)
@@ -931,7 +955,11 @@ async function retryOnboardingConflictNavigation(overrideRoute?: string) {
   if (isRetryingOnboardingConflictNavigation.value)
     return
   isRetryingOnboardingConflictNavigation.value = true
-  const targetRoute = overrideRoute ?? onboardingConflictRecoveryRoute.value ?? '/apps'
+  const targetRoute = overrideRoute
+    ?? resolveConflictFallbackRoute(
+      parseUserOnboardingProgress(main.user?.onboarding),
+      props.preOrg ? 'pre_org' : 'existing_org',
+    )
   try {
     await refreshOrganizationsBeforeConflictNavigation(targetRoute)
     if (onboardingFlowDisposed)
@@ -950,9 +978,9 @@ async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org
   const fresh = parseUserOnboardingProgress(main.user?.onboarding)
   if (fresh?.status === 'in_progress') {
     const freshStep = resumableOnboardingFlowStep(fresh, fresh.flow)
-    if (fresh.app_id && ['channel', 'setup'].includes(freshStep))
+    if (fresh.app_id && isPostAppOnboardingStep(freshStep))
       return navigateAfterOnboardingConflict(getAppGettingStartedPath(fresh.app_id))
-    if (fresh.flow === flow && !['channel', 'setup'].includes(freshStep)) {
+    if (fresh.flow === flow && isAdoptableOnboardingStep(freshStep, flow)) {
       const wasHydrating = isHydratingOnboarding.value
       isHydratingOnboarding.value = true
       try {
@@ -985,10 +1013,7 @@ async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org
   // Unadoptable state: permanently abort persistence for this mount so debounce
   // and unmount can never overwrite the newer record, then route to the matching
   // destination so the user never gets stuck on a spinner.
-  const fallbackRoute = fresh?.status === 'in_progress' && fresh.flow !== flow
-    ? (fresh.flow === 'existing_org' ? '/app/new?mode=manual&conflictResume=1' : '/onboarding/app?conflictResume=1')
-    : '/apps'
-  return navigateAfterOnboardingConflict(fallbackRoute)
+  return navigateAfterOnboardingConflict(resolveConflictFallbackRoute(fresh, flow))
 }
 
 async function writeOnboardingProgress(
@@ -1260,22 +1285,26 @@ async function maybeResumeSavedOnboarding() {
   const flow = props.preOrg ? 'pre_org' : 'existing_org'
   const saved = parseUserOnboardingProgress(main.user?.onboarding)
 
-  if (isConflictResume.value && saved?.status === 'in_progress' && saved.flow === flow) {
-    const savedStep = resumableOnboardingFlowStep(saved, flow)
-    if (!['channel', 'choice', 'install', 'setup'].includes(savedStep)) {
-      if (applyOnboardingProgress(saved)) {
-        await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
-        if (pendingAdoptedOnboardingConflict) {
-          pendingAdoptedOnboardingConflict = false
-          if (await adoptFreshOnboardingAfterConflict(flow))
-            return null
+  if (isConflictResume.value) {
+    if (saved?.status === 'in_progress' && saved.flow === flow) {
+      const savedStep = resumableOnboardingFlowStep(saved, flow)
+      if (isAdoptableOnboardingStep(savedStep, flow)) {
+        if (applyOnboardingProgress(saved)) {
+          await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
+          if (pendingAdoptedOnboardingConflict) {
+            pendingAdoptedOnboardingConflict = false
+            if (await adoptFreshOnboardingAfterConflict(flow))
+              return null
+          }
+          return true
         }
+        skipInitialMountOnboardingPersist = true
+        recordSyncedOnboardingSnapshotAfterHydration = true
         return true
       }
-      skipInitialMountOnboardingPersist = true
-      recordSyncedOnboardingSnapshotAfterHydration = true
-      return true
     }
+    await navigateAfterOnboardingConflict(resolveConflictFallbackRoute(saved, flow))
+    return null
   }
 
   if (!shouldPromptOnboardingResume(saved, flow) || !saved || profileHandoff) {
@@ -3259,8 +3288,12 @@ onMounted(async () => {
         savedProgress?.status === 'in_progress'
         && savedProgress.flow === 'pre_org'
         && savedProgress.app_id
-        && ['channel', 'setup'].includes(resumableOnboardingFlowStep(savedProgress, 'pre_org'))
+        && isPostAppOnboardingStep(resumableOnboardingFlowStep(savedProgress, 'pre_org'))
       ) {
+        if (isConflictResume.value) {
+          await navigateAfterOnboardingConflict(getAppGettingStartedPath(savedProgress.app_id))
+          return
+        }
         onboardingProgressPersistence.abort()
         await router.replace(getAppGettingStartedPath(savedProgress.app_id))
         return
@@ -3304,18 +3337,18 @@ onMounted(async () => {
       }
       else if (isConflictResume.value) {
         const savedProgress = parseUserOnboardingProgress(main.user?.onboarding)
-        if (savedProgress?.status === 'in_progress' && savedProgress.flow === 'existing_org') {
-          const savedStep = resumableOnboardingFlowStep(savedProgress, 'existing_org')
-          if (savedProgress.app_id && ['channel', 'setup'].includes(savedStep)) {
-            await navigateAfterOnboardingConflict(getAppGettingStartedPath(savedProgress.app_id))
-            return
-          }
-          if (savedStep === 'details') {
-            applyOnboardingProgress(savedProgress)
-            resumedFlow = true
-            skipInitialMountOnboardingPersist = true
-            recordSyncedOnboardingSnapshotAfterHydration = true
-          }
+        const savedStep = savedProgress?.status === 'in_progress'
+          ? resumableOnboardingFlowStep(savedProgress, savedProgress.flow)
+          : null
+        if (savedProgress?.status === 'in_progress' && savedProgress.flow === 'existing_org' && savedStep === 'details') {
+          applyOnboardingProgress(savedProgress)
+          resumedFlow = true
+          skipInitialMountOnboardingPersist = true
+          recordSyncedOnboardingSnapshotAfterHydration = true
+        }
+        else {
+          await navigateAfterOnboardingConflict(resolveConflictFallbackRoute(savedProgress, 'existing_org'))
+          return
         }
       }
     }
