@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides for the app's channels.
 BEGIN;
 
-SELECT plan(7);
+SELECT plan(9);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -200,14 +200,25 @@ SELECT is(
   'app owner_org moves to the destination org'
 );
 
-SELECT ok(
-  NOT EXISTS (
-    SELECT 1
+SELECT is(
+  (
+    SELECT count(*)::integer
     FROM public.channels
     WHERE app_id = 'com.test.transfer.channel.overrides'
-      AND owner_org <> '12400000-0000-4000-8000-000000000125'::uuid
+      AND owner_org = '12400000-0000-4000-8000-000000000125'::uuid
   ),
-  'every channel owner_org moves to the destination org'
+  2,
+  'transferred app keeps its two channels under the destination org'
+);
+
+SELECT is(
+  (
+    SELECT owner_org::text
+    FROM public.channels
+    WHERE id = 1240499
+  ),
+  '12400000-0000-4000-8000-000000000124',
+  'control app channel stays in the source org'
 );
 
 SELECT is(

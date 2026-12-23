@@ -87,6 +87,10 @@ BEGIN
     END IF;
   END IF;
 
+  IF v_old_org_id = p_new_org_id THEN
+    RETURN;
+  END IF;
+
   BEGIN
     -- Allow the guarded owner_org cascade only inside the approved transfer path.
     PERFORM set_config('capgo.allow_owner_org_transfer', 'true', true);
@@ -119,6 +123,8 @@ BEGIN
     UPDATE public.channel_devices
     SET owner_org = p_new_org_id
     WHERE app_id = p_app_id;
+
+    LOCK TABLE public.channel_permission_overrides IN SHARE ROW EXCLUSIVE MODE;
 
     PERFORM 1
     FROM public.channels
