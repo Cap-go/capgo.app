@@ -1296,25 +1296,28 @@ export declare namespace getWebhookPublicById {
 }
 
 export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.role_bindings (\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  granted_by,\n  granted_at,\n  reason,\n  is_direct\n)\nVALUES (\n  public.rbac_principal_apikey(),\n  :apikeyRbacId::uuid,\n  :roleId::uuid,\n  public.rbac_scope_org(),\n  :orgId::uuid,\n  :grantedBy::uuid,\n  pg_catalog.now(),\n  'Auto-granted to API key on org creation',\n  true\n)\nON CONFLICT DO NOTHING\n",
+  sql: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  :apikeyRbacId::uuid,\n  :roleId::uuid,\n  :orgId::uuid,\n  :grantedBy::uuid\n)",
   params: ["apikeyRbacId","roleId","orgId","grantedBy"],
-  cardinality: "none",
-  text: "INSERT INTO public.role_bindings (\n  principal_type,\n  principal_id,\n  role_id,\n  scope_type,\n  org_id,\n  granted_by,\n  granted_at,\n  reason,\n  is_direct\n)\nVALUES (\n  public.rbac_principal_apikey(),\n  $1::uuid,\n  $2::uuid,\n  public.rbac_scope_org(),\n  $3::uuid,\n  $4::uuid,\n  pg_catalog.now(),\n  'Auto-granted to API key on org creation',\n  true\n)\nON CONFLICT DO NOTHING",
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.grant_apikey_org_super_admin_on_org_create(\n  $1::uuid,\n  $2::uuid,\n  $3::uuid,\n  $4::uuid\n)",
   order: ["apikeyRbacId","roleId","orgId","grantedBy"],
-  marks: [[201,203],[213,215],[252,254],[264,266]],
+  marks: [[60,62],[72,74],[84,86],[96,98]],
   inputs: {"apikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"roleId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"orgId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"grantedBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
+  columns: [["grant_apikey_org_super_admin_on_org_create","text"]],
+  row: (v) => ({ "grant_apikey_org_super_admin_on_org_create": v[0] }),
+  outer: {},
   source: "supabase/functions/_backend/public/queries/organization/grant_apikey_org_super_admin_binding.sql",
   drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<grantApikeyOrgSuperAdminBinding.Params, grantApikeyOrgSuperAdminBinding.Row, "none", "postgres", grantApikeyOrgSuperAdminBinding.QueryError> & QueryColumns<grantApikeyOrgSuperAdminBinding.Row> & {
+}) as Query<grantApikeyOrgSuperAdminBinding.Params, grantApikeyOrgSuperAdminBinding.Row, "one", "postgres", grantApikeyOrgSuperAdminBinding.QueryError> & QueryColumns<grantApikeyOrgSuperAdminBinding.Row> & {
   readonly source: string;
   readonly "~standard": grantApikeyOrgSuperAdminBinding.StandardQuery;
 };
 export declare namespace grantApikeyOrgSuperAdminBinding {
   type Params = { apikeyRbacId: string; roleId: string; orgId: string; grantedBy: string };
-  type Row = never;
+  type Row = string | null;
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "grant_apikey_org_super_admin_on_org_create"; decode(value: string): string }] } }
 }
 
 export const insertAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -1481,13 +1484,13 @@ export declare namespace insertNotificationCampaign {
 }
 
 export const insertOrganization = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "INSERT INTO public.orgs (\n  id,\n  name,\n  created_by,\n  management_email,\n  website,\n  onboarding,\n  default_channels_enabled\n)\nVALUES (\n  :id::uuid,\n  :name::varchar,\n  :createdBy::uuid,\n  :managementEmail::varchar,\n  :website::nullable(varchar),\n  :onboarding::jsonb,\n  true\n)\n",
-  params: ["id","name","createdBy","managementEmail","website","onboarding"],
+  sql: "INSERT INTO public.orgs (\n  id,\n  name,\n  created_by,\n  management_email,\n  website,\n  onboarding,\n  default_channels_enabled,\n  created_via_apikey_rbac_id\n)\nVALUES (\n  :id::uuid,\n  :name::varchar,\n  :createdBy::uuid,\n  :managementEmail::varchar,\n  :website::nullable(varchar),\n  :onboarding::jsonb,\n  true,\n  :createdViaApikeyRbacId::nullable(uuid)\n)\n",
+  params: ["id","name","createdBy","managementEmail","website","onboarding","createdViaApikeyRbacId"],
   cardinality: "none",
-  text: "INSERT INTO public.orgs (\n  id,\n  name,\n  created_by,\n  management_email,\n  website,\n  onboarding,\n  default_channels_enabled\n)\nVALUES (\n  $1::uuid,\n  $2::varchar,\n  $3::uuid,\n  $4::varchar,\n  $5::varchar,\n  $6::jsonb,\n  true\n)",
-  order: ["id","name","createdBy","managementEmail","website","onboarding"],
-  marks: [[139,141],[151,153],[166,168],[178,180],[193,195],[208,210]],
-  inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"createdBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"managementEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"website":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false}},
+  text: "INSERT INTO public.orgs (\n  id,\n  name,\n  created_by,\n  management_email,\n  website,\n  onboarding,\n  default_channels_enabled,\n  created_via_apikey_rbac_id\n)\nVALUES (\n  $1::uuid,\n  $2::varchar,\n  $3::uuid,\n  $4::varchar,\n  $5::varchar,\n  $6::jsonb,\n  true,\n  $7::uuid\n)",
+  order: ["id","name","createdBy","managementEmail","website","onboarding","createdViaApikeyRbacId"],
+  marks: [[169,171],[181,183],[196,198],[208,210],[223,225],[238,240],[259,261]],
+  inputs: {"id":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"name":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"createdBy":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"managementEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":false},"website":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"varchar"},"kind":"text","nullable":true},"onboarding":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"createdViaApikeyRbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":true}},
   columns: [],
   jsonWriter: reylo.jsonWriter,
   source: "supabase/functions/_backend/public/queries/organization/insert_organization.sql",
@@ -1505,6 +1508,8 @@ export declare namespace insertOrganization {
     website?: string | null;
     /** Onboarding answers (extensible JSONB). Currently: {"intent": unknown|ota|builder|both|exploring|publish, "starting_out": boolean, "development_environment": hosted_builder|ai_assistant|hand_coded|other|local_project|exploring|skipped}. Used for segmentation and to tailor the org experience. */
     onboarding: JsonInput;
+    /** When set, the org was created through POST /organization with this API-key rbac principal; such orgs do not count toward org.create capability. */
+    createdViaApikeyRbacId?: string | null;
   };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
@@ -2216,6 +2221,31 @@ export declare namespace lockOrgForUpdate {
   type Row = { id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
+export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)",
+  params: ["rbacId"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
+  order: ["rbacId"],
+  marks: [[41,43]],
+  inputs: {"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["lock_rbac_apikey_principal","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principal": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/public/queries/organization/lock_rbac_apikey_principal.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "one", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
+  readonly source: string;
+  readonly "~standard": lockRbacApikeyPrincipal.StandardQuery;
+};
+export declare namespace lockRbacApikeyPrincipal {
+  type Params = { rbacId: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
 }
 
 export const markBuildIosDeviceFailedById = /*#__PURE__*/ reylo.definePostgresQuery({
