@@ -209,4 +209,61 @@ exec "$REAL_GIT" "$@"
       rmSync(repoDir, { recursive: true, force: true })
     }
   })
+
+  it('fails when git ls-tree errors while checking legacy supabase/migrations in HEAD', () => {
+    const repoDir = mkdtempSync(join(tmpdir(), 'capgo-migration-legacy-ls-fail-'))
+    const fakeBinDir = join(repoDir, 'fake-bin')
+    const newDir = join(repoDir, 'backend', 'migrations')
+    const scriptPath = join(process.cwd(), 'scripts', 'check-supabase-migration-order.sh')
+    const realGit = resolveGitPath()
+
+    try {
+      mkdirSync(newDir, { recursive: true })
+      run('git', ['init', '-b', 'main'], repoDir)
+      run('git', ['config', 'user.email', 'test@example.com'], repoDir)
+      run('git', ['config', 'user.name', 'Capgo Test'], repoDir)
+      run('git', ['config', 'commit.gpgsign', 'false'], repoDir)
+
+      writeFileSync(join(newDir, '20260101000000_base.sql'), 'select 1;\n')
+      run('git', ['add', '.'], repoDir)
+      run('git', ['commit', '-m', 'base backend migration'], repoDir)
+
+      run('git', ['checkout', '-b', 'feature'], repoDir)
+      writeFileSync(join(newDir, '20260102000000_feature.sql'), 'select 2;\n')
+      run('git', ['add', '.'], repoDir)
+      run('git', ['commit', '-m', 'feature migration'], repoDir)
+
+      run('git', ['checkout', 'main'], repoDir)
+      run('git', ['merge', '--no-ff', 'feature', '-m', 'merge feature'], repoDir)
+
+      mkdirSync(fakeBinDir)
+      writeFileSync(join(fakeBinDir, 'git'), `#!/usr/bin/env bash
+if [[ "$*" == "ls-tree -r --name-only HEAD -- supabase/migrations" ]]; then
+  echo "fatal: simulated ls-tree failure" >&2
+  exit 128
+fi
+exec "$REAL_GIT" "$@"
+`)
+      chmodSync(join(fakeBinDir, 'git'), 0o755)
+
+      const result = spawnSync('bash', [scriptPath], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_BASE_REF: 'main',
+          GITHUB_EVENT_NAME: 'pull_request',
+          PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ''}`,
+          REAL_GIT: realGit,
+        },
+      })
+
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('simulated ls-tree failure')
+      expect(result.stdout).not.toContain('Supabase migration filenames are unique')
+    }
+    finally {
+      rmSync(repoDir, { recursive: true, force: true })
+    }
+  })
 })

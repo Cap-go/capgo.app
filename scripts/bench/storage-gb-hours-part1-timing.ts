@@ -126,11 +126,12 @@ try {
   `)
 
   await database.query(`
-    INSERT INTO public.apps (app_id, owner_org, name, created_at)
+    INSERT INTO public.apps (app_id, owner_org, name, icon_url, created_at)
   SELECT
       'com.bench.storage.' || gs::text,
       '${BENCH_ORG}'::uuid,
       'bench',
+      'bench.png',
       now()
     FROM generate_series(1, 50) gs
     ON CONFLICT DO NOTHING
