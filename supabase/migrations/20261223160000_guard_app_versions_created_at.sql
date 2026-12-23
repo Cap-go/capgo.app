@@ -23,9 +23,8 @@ BEGIN
 
   IF OLD.created_at IS NOT NULL
     AND NEW.created_at IS NOT NULL
-    AND pg_catalog.abs(
-      pg_catalog.date_part('epoch', NEW.created_at - OLD.created_at)
-    ) < 0.000001 THEN
+    AND pg_catalog.date_trunc('milliseconds', NEW.created_at)
+      IS NOT DISTINCT FROM pg_catalog.date_trunc('milliseconds', OLD.created_at) THEN
     NEW.created_at := OLD.created_at;
     RETURN NEW;
   END IF;
@@ -51,3 +50,5 @@ CREATE TRIGGER guard_app_versions_created_at
   BEFORE INSERT OR UPDATE ON public.app_versions
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_app_versions_created_at();
+
+REVOKE ALL ON FUNCTION public.guard_app_versions_created_at() FROM PUBLIC;

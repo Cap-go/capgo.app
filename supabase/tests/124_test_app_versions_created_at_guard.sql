@@ -14,6 +14,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION tests.guard_probe_update_app_version_created_at(bigint, timestamptz) FROM PUBLIC;
+
 SELECT plan(16);
 
 SELECT tests.authenticate_as_service_role();
