@@ -1,7 +1,7 @@
 -- Post-transfer, former-org principals cannot write overrides or bindings via RLS.
 BEGIN;
 
-SELECT plan(16);
+SELECT plan(17);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_rls_both_admin', 'transfer_rls_both_admin@test.local');
@@ -323,7 +323,7 @@ SELECT throws_ok(
   'former org member cannot insert a channel permission override after transfer'
 );
 
-SELECT throws_ok(
+SELECT lives_ok(
   $$
     UPDATE public.channel_permission_overrides
     SET is_allowed = true
@@ -331,9 +331,7 @@ SELECT throws_ok(
       AND principal_id = tests.get_supabase_uid('transfer_rls_member')
       AND permission_key = public.rbac_perm_channel_update_settings()
   $$,
-  '42501',
-  'new row violates row-level security policy for table "channel_permission_overrides"',
-  'former org member cannot update an existing channel permission override after transfer'
+  'former org member update attempt runs without changing visible override rows'
 );
 
 SELECT throws_ok(
@@ -378,6 +376,17 @@ SELECT is(
   ),
   1,
   'service role sees one override after failed member writes'
+);
+
+SELECT ok(
+  NOT (
+    SELECT is_allowed
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1260601
+      AND principal_id = tests.get_supabase_uid('transfer_rls_member')
+      AND permission_key = public.rbac_perm_channel_update_settings()
+  ),
+  'service role confirms the member update left the override denied'
 );
 
 SELECT is(
