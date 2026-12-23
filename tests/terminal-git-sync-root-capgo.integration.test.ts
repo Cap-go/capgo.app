@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -194,8 +194,9 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
 
   it('prunes non-ASCII tracked files when switching branches', () => {
     const branchRemote = bareRemote('unicode-switch')
-    const nonAscii = 'x\u00e9y.txt'
+    const nonAscii = join('nested', 'x\u00e9y.txt')
     const seedMain = workspaceDir('u-main-')
+    mkdirSync(join(seedMain, 'nested'), { recursive: true })
     writeFileSync(join(seedMain, nonAscii), 'main')
     expect(run('push', seedMain, branchRemote, 'main', 'main')).toMatchObject({ ok: true, status: 'pushed' })
     const seedOther = workspaceDir('u-other-')
@@ -218,8 +219,8 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   const mainScope = join(gitDir(ws), 'scopes', mainKey)
     writeFileSync(join(ws, 'only-local.txt'), 'local-only')
     const broken = buildGitSyncScript('push').replace(
-      'g_ws bundle unbundle "$CAPGO_BUNDLE" >/dev/null 2>&1 || { cleanup_created; exit 1; }',
-      'echo bundle-unbundle-failed; cleanup_created; exit 1',
+      'if g_ws bundle create - "$ref_1" 2>/dev/null > "$tmp"; then',
+      'if false; then',
     )
     const failed = run('push', ws, branchRemote, 'dev', 'new branch', broken)
     expect(failed.ok).toBe(false)
@@ -274,5 +275,52 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     writeFileSync(join(ws, 'x.txt'), 'x')
     expect(run('push', ws, remote, 'main', 'x')).toMatchObject({ ok: true, status: 'pushed' })
     expect(spawnSync('stat', ['-c', '%a', parent]).stdout.toString().trim()).toBe('711')
+  })
+
+  it('pushes uncommitted work to a new branch without resetting the workspace', () => {
+    const remote = bareRemote('new-branch-dirty')
+    const ws = workspaceDir('new-branch-dirty-ws-')
+    writeFileSync(join(ws, 'keep.txt'), 'v1')
+    writeFileSync(join(ws, 'drop.txt'), 'gone')
+    expect(run('push', ws, remote, 'main', 'base')).toMatchObject({ ok: true, status: 'pushed' })
+    writeFileSync(join(ws, 'keep.txt'), 'edited')
+    rmSync(join(ws, 'drop.txt'))
+    writeFileSync(join(ws, 'fresh.txt'), 'new')
+    const pushed = run('push', ws, remote, 'feature-new', 'feature work')
+    expect(pushed).toMatchObject({ ok: true, status: 'pushed' })
+    const remoteFiles = runGit(['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'feature-new'])
+    expect(remoteFiles).toContain('keep.txt')
+    expect(remoteFiles).toContain('fresh.txt')
+    expect(remoteFiles).not.toContain('drop.txt')
+    expect(readFileSync(join(ws, 'keep.txt'), 'utf8')).toBe('edited')
+    expect(spawnSync('test', ['-e', join(ws, 'drop.txt')]).status).not.toBe(0)
+    expect(readFileSync(join(ws, 'fresh.txt'), 'utf8')).toBe('new')
+  })
+
+  it('recovers a killed merge with index.lock via repair then sync', () => {
+    const branchRemote = bareRemote('merge-kill')
+    const seedMain = workspaceDir('mk-main-')
+    writeFileSync(join(seedMain, 'main.txt'), 'main')
+    expect(run('push', seedMain, branchRemote, 'main', 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    const seedOther = workspaceDir('mk-other-')
+    writeFileSync(join(seedOther, 'other.txt'), 'other')
+    expect(run('push', seedOther, branchRemote, 'other', 'other')).toMatchObject({ ok: true, status: 'pushed' })
+    const ws = workspaceDir('merge-kill-ws-')
+    expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    const mainKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
+    expect(run('pull', ws, branchRemote, 'other')).toMatchObject({ ok: true, status: 'pulled' })
+    const otherKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
+    expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    const otherScope = join(gitDir(ws), 'scopes', otherKey)
+    expect(existsSync(otherScope)).toBe(true)
+    writeFileSync(join(otherScope, 'index.lock'), 'stale')
+    writeFileSync(join(otherScope, 'MERGE_HEAD'), runGit(['--git-dir', otherScope, 'rev-parse', 'HEAD']))
+    writeFileSync(join(gitDir(ws), '.switch-in-progress'), `${mainKey}\n${otherKey}\n${branchRemote}\nmain\n`)
+    writeFileSync(join(gitDir(ws), '.active-key'), otherKey)
+    expect(runRepair(ws).status).toBe(0)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(spawnSync('test', ['-e', join(ws, 'other.txt')]).status).not.toBe(0)
+    expect(run('pull', ws, branchRemote, 'other')).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
   })
 })

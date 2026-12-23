@@ -57,6 +57,13 @@ describe('terminal git sync request', () => {
       expect(script).toContain('acquire_git_base_lock()')
       expect(script).toContain('flock -w "$lock_wait"')
       expect(script).toContain('chmod 600 "${GIT_BASE}.lock"')
+      expect(script).toContain('rm -f "$GIT_BASE"/.capgo-bundle.*')
+      expect(script).not.toContain('setsid git')
+      if (action === 'push') {
+        expect(script).toContain('update-ref "refs/heads/$CAPGO_GIT_BRANCH"')
+        expect(script).toContain('read-tree HEAD')
+        expect(script).not.toContain('reset --hard "$seed_tip"')
+      }
       if (action === 'pull')
         expect(script).toContain('read-tree -m -u')
       if (action === 'push')
@@ -84,6 +91,7 @@ describe('terminal git sync request', () => {
     expect(buildRepairWorkspaceOwnershipScript()).toContain('[ ! -L /workspace/project ]')
     expect(buildRepairWorkspaceOwnershipScript()).toContain('chown -R -h -P capgo:capgo /workspace/project')
     expect(buildRepairWorkspaceOwnershipScript()).toContain('repair_all_scopes_ownership')
+    expect(buildRepairWorkspaceOwnershipScript()).toContain('prepare_scope_gitdir "$GIT_BASE/scopes/$switch_target"')
     const env = gitSyncEnv(request)
     expect(env.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader')
     expect(env.GIT_CONFIG_VALUE_0).toBe(`AUTHORIZATION: basic ${btoa(`x-access-token:${TOKEN}`)}`)

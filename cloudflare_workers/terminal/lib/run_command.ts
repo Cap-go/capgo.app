@@ -11,7 +11,8 @@ export const TERMINAL_SANDBOX_PATH = `${TERMINAL_NODE_DIR}/bin:/usr/local/sbin:/
  *   passwordless sudo and the docker group; `capgo` has neither, so the git sync token (root
  *   only) and the VM stay out of reach of sandbox commands.
  * - Creates the root-owned `/workspace` (so `capgo` cannot swap `project` for a symlink), the
- *   `capgo`-owned workspace and the root-only git metadata folder.
+ *   `capgo`-owned workspace tree, and root-owned git metadata under `/var/lib/capgo-git` (mode 711
+ *   on the parent so `capgo` can traverse to its scope gitdirs).
  * - Copies the newest Node 24 from the image's nvm (readable only by Boat's user) to a
  *   root-owned folder on PATH; the image's system node is older.
  */
