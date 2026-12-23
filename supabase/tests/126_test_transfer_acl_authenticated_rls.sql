@@ -1,7 +1,7 @@
 -- Post-transfer, former-org principals cannot write overrides or bindings via RLS.
 BEGIN;
 
-SELECT plan(17);
+SELECT plan(14);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_rls_both_admin', 'transfer_rls_both_admin@test.local');
