@@ -55,15 +55,6 @@ vi.mock('vue-router', () => ({
   useRouter: () => writerMocks.router,
 }))
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
-vi.mock('../src/components/dashboard/ChannelDefaultRoutingOnboarding.vue', () => ({
-  default: { template: '<div data-test="resumed-channel-routing" />' },
-}))
-vi.mock('../src/components/dashboard/ChannelSelfAssignOnboarding.vue', () => ({
-  default: { template: '<div data-test="resumed-channel-self-assign" />' },
-}))
-vi.mock('../src/components/dashboard/ChannelConsoleAssignOnboarding.vue', () => ({
-  default: { template: '<div data-test="resumed-channel-console-assign" />' },
-}))
 vi.mock('../src/components/dashboard/ChannelCreateOnboarding.vue', () => ({
   default: {
     emits: ['continue'],
@@ -135,132 +126,6 @@ vi.mock('~/stores/main', () => ({ useMainStore: () => writerMocks.main }))
 vi.mock('~/stores/organization', () => ({ useOrganizationStore: () => writerMocks.organization }))
 
 describe('app onboarding progress analytics integration', () => {
-  it('automatically resumes the saved channel screen without opening a dialog in both flows', async () => {
-    const previousUser = writerMocks.main.user
-    const previousAuthGeneration = writerMocks.main.authGeneration
-    const previousRouteQuery = writerMocks.route.query
-    const previousOrganization = writerMocks.organization.currentOrganization
-    const previousAssignments = writerMocks.abTestAssignments
-    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
-    const attemptId = '7e64f484-4171-47b6-86f7-0ef5d49e0ef8'
-    const previousRunId = 'ir_6b735b41-f8ea-45b9-a46e-10c8be795276'
-    Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn(() => ({ matches: false })) })
-
-    try {
-      for (const [preOrg, openedFromGettingStarted, stage] of [
-        [true, false, 'channel-create'],
-        [true, true, 'channel-self-assign'],
-        [false, true, 'channel-console-assign'],
-      ] as const) {
-        const appId = `com.example.resume.${stage}`
-        const abtests = { new_channel: { assigned_at: '2026-09-21T00:00:00.000Z', branch: 'A' } }
-        writerMocks.abTestAssignments = abtests
-        writerMocks.route.query = {}
-        writerMocks.router.replace.mockClear()
-        writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
-        writerMocks.main.user = {
-          id: 'user-bento-retry',
-          image_url: 'avatar.png',
-          first_name: 'Example',
-          last_name: 'User',
-          onboarding: {
-            profile_completed_at: '2026-10-20T10:00:00.000Z',
-            abtests,
-            app_id: appId,
-            final_step: preOrg ? 'setup' : 'install',
-            flow: preOrg ? 'pre_org' : 'existing_org',
-            last_run_id: previousRunId,
-            onboarding_attempt_id: attemptId,
-            setup_stage: stage,
-            status: 'in_progress',
-            step: 'channel',
-            updated_at: '2026-09-21T00:00:00.000Z',
-          },
-        }
-        writerMocks.loadApp.mockResolvedValue({
-          data: {
-            android_store_url: null,
-            app_id: appId,
-            existing_app: true,
-            icon_url: null,
-            ios_store_url: null,
-            name: 'Test App',
-            onboarding: { setup: { todo_list_version: 3, steps: {} } },
-            owner_org: 'test-org',
-          },
-          error: null,
-        })
-        writerMocks.replaceUserOnboardingIfUnchanged.mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
-          data: { ...writerMocks.main.user, onboarding },
-          error: null,
-        }))
-        writerMocks.dialog.openDialog.mockClear()
-        if (!openedFromGettingStarted) {
-          // The pre-org creation page forwards a saved setup resume to Getting started.
-          vi.mocked(sendOnboardingEvent).mockClear()
-          const creationContainer = document.createElement('div')
-          const creationApp = createApp(AppOnboardingFlow, { onboarding: true, preOrg })
-          creationApp.config.warnHandler = () => undefined
-          try {
-            creationApp.mount(creationContainer)
-            await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith(`/app/${appId}/getting-started`))
-            expect(creationContainer.querySelector(`[data-test="resumed-${stage}"]`)).toBeNull()
-            expect(writerMocks.dialog.openDialog).not.toHaveBeenCalled()
-            expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_resume_dialog_viewed')).toBe(false)
-            expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed')).toBe(false)
-          }
-          finally {
-            creationApp.unmount()
-            await new Promise(resolve => setTimeout(resolve, 0))
-          }
-          writerMocks.main.authGeneration += 1
-        }
-        vi.mocked(sendOnboardingEvent).mockClear()
-        const container = document.createElement('div')
-        const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg, setupAppId: appId })
-        app.config.warnHandler = () => undefined
-        try {
-          app.mount(container)
-          await vi.waitFor(() => expect(container.querySelector(`[data-test="resumed-${stage}"]`), `Expected ${stage} in ${preOrg ? 'pre_org' : 'existing_org'} resume`).not.toBeNull())
-          await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')).toBe(true))
-          expect(writerMocks.dialog.openDialog).not.toHaveBeenCalled()
-          const skipped = vi.mocked(sendOnboardingEvent).mock.calls.filter(call => call[0] === 'onboarding_resume_dialog_skipped')
-          expect(skipped).toHaveLength(1)
-          expect(skipped[0]?.[1]).toMatchObject({
-            channel_stage: stage,
-            flow: preOrg ? 'pre_org' : 'existing_org',
-            onboarding_attempt_id: attemptId,
-            resumed_from_run_id: previousRunId,
-            saved_step: 'channel',
-          })
-          const channelView = vi.mocked(sendOnboardingEvent).mock.calls.find(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')
-          expect(channelView?.[1]).toMatchObject({
-            onboarding_attempt_id: attemptId,
-            onboarding_run_id: skipped[0]?.[1]?.onboarding_run_id,
-            resumed: true,
-          })
-          expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_resume_dialog_viewed')).toBe(false)
-        }
-        finally {
-          app.unmount()
-          await new Promise(resolve => setTimeout(resolve, 0))
-        }
-        writerMocks.main.authGeneration += 1
-      }
-    }
-    finally {
-      writerMocks.main.user = previousUser
-      writerMocks.main.authGeneration = previousAuthGeneration
-      writerMocks.route.query = previousRouteQuery
-      writerMocks.organization.currentOrganization = previousOrganization
-      writerMocks.abTestAssignments = previousAssignments
-      if (matchMediaDescriptor)
-        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
-      else
-        Reflect.deleteProperty(window, 'matchMedia')
-    }
-  })
-
   it('records a final setup view only after the saved setup screen renders', async () => {
     const previousUser = writerMocks.main.user
     const previousRouteQuery = writerMocks.route.query
@@ -431,11 +296,11 @@ describe('app onboarding progress analytics integration', () => {
 
     try {
       app.mount(container)
-      await vi.waitFor(() => expect(container.querySelector('[data-test="resumed-channel-routing"]')).not.toBeNull())
-      await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')).toBe(true))
+      await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-setup-cli"]')).not.toBeNull())
+      await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'setup')).toBe(true))
 
-      const channelView = vi.mocked(sendOnboardingEvent).mock.calls.find(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'channel')
-      expect(channelView?.[1]).toMatchObject({
+      const setupView = vi.mocked(sendOnboardingEvent).mock.calls.find(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === 'setup')
+      expect(setupView?.[1]).toMatchObject({
         flow: 'existing_org',
         onboarding_attempt_id: attemptId,
         onboarding_run_id: runId,
@@ -453,104 +318,6 @@ describe('app onboarding progress analytics integration', () => {
       window.history.replaceState(previousHistoryState, '')
       writerMocks.main.user = previousUser
       writerMocks.main.authGeneration += 1
-      writerMocks.organization.currentOrganization = previousOrganization
-      writerMocks.abTestAssignments = previousAssignments
-      if (matchMediaDescriptor)
-        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
-      else
-        Reflect.deleteProperty(window, 'matchMedia')
-    }
-  })
-
-  it('uses the explicit todo-list override when resuming either onboarding flow', async () => {
-    const previousUser = writerMocks.main.user
-    const previousAuthGeneration = writerMocks.main.authGeneration
-    const previousRouteQuery = writerMocks.route.query
-    const previousOrganization = writerMocks.organization.currentOrganization
-    const previousAssignments = writerMocks.abTestAssignments
-    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
-    Object.defineProperty(window, 'matchMedia', {
-      configurable: true,
-      value: vi.fn(() => ({ matches: false })),
-    })
-
-    try {
-      for (const preOrg of [true, false]) {
-        for (const [channelBranch, todoBranch, expectsChannel] of [
-          ['A', undefined, true],
-          ['A', 'A', false],
-          ['A', 'B', true],
-          ['B', 'A', false],
-        ] as const) {
-          const appId = `com.example.channel.${preOrg ? 'pre' : 'existing'}.${channelBranch}.${todoBranch ?? 'none'}`
-          const abtests = {
-            new_channel: { assigned_at: '2026-09-21T00:00:00.000Z', branch: channelBranch },
-            ...(todoBranch ? { ota_todo_list_v3: { assigned_at: '2026-09-21T00:00:00.000Z', branch: todoBranch } } : {}),
-          }
-          writerMocks.route.query = {}
-          writerMocks.organization.currentOrganization = { gid: 'test-org', name: 'Test Org' }
-          writerMocks.abTestAssignments = abtests
-          writerMocks.main.user = {
-            id: 'user-bento-retry',
-            image_url: 'avatar.png',
-            first_name: 'Example',
-            last_name: 'User',
-            onboarding: {
-              profile_completed_at: '2026-10-20T10:00:00.000Z',
-              abtests,
-              app_id: appId,
-              final_step: preOrg ? 'setup' : 'install',
-              flow: preOrg ? 'pre_org' : 'existing_org',
-              setup_stage: 'channel-routing',
-              status: 'in_progress',
-              step: 'channel',
-              updated_at: '2026-09-21T00:00:00.000Z',
-            },
-          }
-          writerMocks.loadApp.mockResolvedValue({
-            data: {
-              android_store_url: null,
-              app_id: appId,
-              existing_app: true,
-              icon_url: null,
-              ios_store_url: null,
-              name: 'Test App',
-              onboarding: { setup: { todo_list_version: todoBranch === 'A' ? 4 : 2, ota_todo_list_version: todoBranch === 'A' ? '1' : undefined, steps: {} } },
-              owner_org: 'test-org',
-            },
-            error: null,
-          })
-          writerMocks.replaceUserOnboardingIfUnchanged.mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
-            data: { ...writerMocks.main.user, onboarding },
-            error: null,
-          }))
-          vi.mocked(sendOnboardingEvent).mockClear()
-          const container = document.createElement('div')
-          const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg, setupAppId: appId })
-          app.config.warnHandler = () => undefined
-          try {
-            app.mount(container)
-            await vi.waitFor(() => expect(vi.mocked(sendOnboardingEvent).mock.calls.some(call => call[0] === 'onboarding_step_viewed' && call[1]?.step === (expectsChannel ? 'channel' : 'setup'))).toBe(true))
-            const viewed = vi.mocked(sendOnboardingEvent).mock.calls.filter(call => call[0] === 'onboarding_step_viewed')
-            expect(viewed.some(call => call[1]?.step === 'channel')).toBe(expectsChannel)
-            expect(viewed.some(call => call[1]?.step === 'setup')).toBe(!expectsChannel)
-            expect(viewed.some(call => call[1]?.step === 'install')).toBe(false)
-            expect(container.querySelector('[data-test="resumed-channel-routing"]') !== null).toBe(expectsChannel)
-            expect(vi.mocked(sendOnboardingEvent).mock.calls.filter(call => call[0] === 'onboarding_resume_dialog_skipped')).toHaveLength(1)
-          }
-          finally {
-            app.unmount()
-            await new Promise(resolve => setTimeout(resolve, 0))
-          }
-
-          writerMocks.main.authGeneration += 1
-        }
-      }
-    }
-    finally {
-      writerMocks.main.user = previousUser
-      writerMocks.main.authGeneration = previousAuthGeneration
-      writerMocks.route.query = previousRouteQuery
       writerMocks.organization.currentOrganization = previousOrganization
       writerMocks.abTestAssignments = previousAssignments
       if (matchMediaDescriptor)
@@ -960,14 +727,6 @@ describe('app onboarding progress analytics integration', () => {
 
     try {
       app.mount(container)
-      await vi.waitFor(() => expect(container.querySelector('[data-test="resumed-channel-create"]')).not.toBeNull())
-      await nextTick()
-
-      expect(writerMocks.sendOnboardingEvent.mock.calls.filter(([event]) => event === 'app:onboarding_ready')).toHaveLength(0)
-
-      container.querySelector<HTMLButtonElement>('[data-test="resumed-channel-create"]')!.click()
-      await nextTick()
-
       await vi.waitFor(() => expect(container.querySelector('[data-test="onboarding-setup-cli"]')).not.toBeNull())
       await vi.waitFor(() => expect(writerMocks.sendOnboardingEvent).toHaveBeenCalledWith('app:onboarding_ready', {
         app_id: pendingApp.app_id,
@@ -992,7 +751,7 @@ describe('app onboarding progress analytics integration', () => {
     }
   })
 
-  it('tracks todo_list channel dialog events under setup when new_channel treatment is inactive', async () => {
+  it('tracks todo_list channel dialog events under setup', async () => {
     const previousUser = writerMocks.main.user
     const previousRouteQuery = writerMocks.route.query
     const previousOrganization = writerMocks.organization.currentOrganization

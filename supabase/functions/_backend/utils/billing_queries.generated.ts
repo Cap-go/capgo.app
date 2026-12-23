@@ -1181,41 +1181,6 @@ export declare namespace getUnfinishedCreditSaveOffer {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "subscription_id"; decode(value: string): string }, { readonly name: "reason"; decode(value: string): string }, { readonly name: "offer_type"; decode(value: string): "discount" | "credits" }, { readonly name: "monthly_amount"; decode(value: string): bigint }, { readonly name: "currency"; decode(value: string): string }, { readonly name: "coupon_id"; decode(value: string): string }, { readonly name: "percent_off"; decode(value: string): number }, { readonly name: "duration_months"; decode(value: string): number }, { readonly name: "credits"; decode(value: string): string }] } }
 }
 
-export const getUserAbTestAssignment = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, created_at, created_via_invite,\n       email,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = :userId::uuid\nLIMIT 1\n",
-  params: ["userId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, created_at, created_via_invite,\n       email,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = $1::uuid\nLIMIT 1",
-  order: ["userId"],
-  marks: [[288,290]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["created_at","timestamptz"],["created_via_invite","bool"],["email","text"],["abtests_bento_sync","json"],["abtests_enrolled","json"],["intent","text"],["abtests","json"]],
-  readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "created_at": v[1], "created_via_invite": v[2], "email": v[3], "abtests_bento_sync": v[4], "abtests_enrolled": v[5], "intent": v[6], "abtests": v[7] }),
-  outer: {"limit":true},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/get_user_ab_test_assignment.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<getUserAbTestAssignment.Params, getUserAbTestAssignment.Row, "maybeOne", "postgres", getUserAbTestAssignment.QueryError> & QueryColumns<getUserAbTestAssignment.Row> & {
-  readonly source: string;
-  readonly "~standard": getUserAbTestAssignment.StandardQuery;
-};
-export declare namespace getUserAbTestAssignment {
-  type Params = { userId: string };
-  type Row = {
-    id: string;
-    created_at: string | null;
-    /** True when the account was created through /private/accept_invitation (invited members), false for normal self-signups. */
-    created_via_invite: boolean;
-    email: string;
-    abtests_bento_sync: Json;
-    abtests_enrolled: Json;
-    intent: string | null;
-    abtests: Json;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "created_via_invite"; decode(value: string): boolean }, { readonly name: "email"; decode(value: string): string }, { readonly name: "abtests_bento_sync"; decode(value: string): Json }, { readonly name: "abtests_enrolled"; decode(value: string): Json }, { readonly name: "intent"; decode(value: string): string }, { readonly name: "abtests"; decode(value: string): Json }] } }
-}
-
 export const getUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT email, onboarding\nFROM public.users\nWHERE id = :userId::uuid\n",
   params: ["userId"],
@@ -2064,41 +2029,6 @@ export declare namespace lockSaveOfferForCreditGrant {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "credit_grant_id"; decode(value: string): string }, { readonly name: "outcome"; decode(value: string): "offered" | "accepting" | "accepted" | "declined" }, { readonly name: "credits"; decode(value: string): string }, { readonly name: "granted"; decode(value: string): string }] } }
 }
 
-export const lockUserAbTestAssignment = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT id, created_at, created_via_invite,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       email,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = :userId::uuid\nFOR UPDATE\n",
-  params: ["userId"],
-  cardinality: "maybeOne",
-  text: "SELECT id, created_at, created_via_invite,\n       onboarding->'abtests_bento_sync' AS abtests_bento_sync,\n       onboarding->'abtests_enrolled' AS abtests_enrolled,\n       email,\n       onboarding->>'intent' AS intent,\n       onboarding->'abtests' AS abtests\nFROM public.users\nWHERE id = $1::uuid\nFOR UPDATE",
-  order: ["userId"],
-  marks: [[288,290]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["id","text"],["created_at","timestamptz"],["created_via_invite","bool"],["abtests_bento_sync","json"],["abtests_enrolled","json"],["email","text"],["intent","text"],["abtests","json"]],
-  readers: { bool: reylo.readBool, json: reylo.readJson, timestamptz: reylo.readTimestamptz },
-  row: (v) => ({ "id": v[0], "created_at": v[1], "created_via_invite": v[2], "abtests_bento_sync": v[3], "abtests_enrolled": v[4], "email": v[5], "intent": v[6], "abtests": v[7] }),
-  outer: {"lock":true},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/lock_user_ab_test_assignment.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockUserAbTestAssignment.Params, lockUserAbTestAssignment.Row, "maybeOne", "postgres", lockUserAbTestAssignment.QueryError> & QueryColumns<lockUserAbTestAssignment.Row> & {
-  readonly source: string;
-  readonly "~standard": lockUserAbTestAssignment.StandardQuery;
-};
-export declare namespace lockUserAbTestAssignment {
-  type Params = { userId: string };
-  type Row = {
-    id: string;
-    created_at: string | null;
-    /** True when the account was created through /private/accept_invitation (invited members), false for normal self-signups. */
-    created_via_invite: boolean;
-    abtests_bento_sync: Json;
-    abtests_enrolled: Json;
-    email: string;
-    intent: string | null;
-    abtests: Json;
-  };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "created_at"; decode(value: string): string }, { readonly name: "created_via_invite"; decode(value: string): boolean }, { readonly name: "abtests_bento_sync"; decode(value: string): Json }, { readonly name: "abtests_enrolled"; decode(value: string): Json }, { readonly name: "email"; decode(value: string): string }, { readonly name: "intent"; decode(value: string): string }, { readonly name: "abtests"; decode(value: string): Json }] } }
-}
-
 export const lockUserBentoEventsState = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT email, onboarding\nFROM public.users\nWHERE id = :userId::uuid\nFOR UPDATE\n",
   params: ["userId"],
@@ -2362,32 +2292,6 @@ export declare namespace readTrialScheduleRecovery {
   type Row = { activation: Json; attempt_id: string; active_product: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "activation"; decode(value: string): Json }, { readonly name: "attempt_id"; decode(value: string): string }, { readonly name: "active_product"; decode(value: string): string }] } }
-}
-
-export const reconcileDoubleIntentAppOnboarding = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.reconcile_double_intent_app_onboarding(:userId::uuid)\n",
-  params: ["userId"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT public.reconcile_double_intent_app_onboarding($1::uuid)",
-  order: ["userId"],
-  marks: [[53,55]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["reconcile_double_intent_app_onboarding","int"]],
-  readers: { int: reylo.readNumber },
-  row: (v) => ({ "reconcile_double_intent_app_onboarding": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/reconcile_double_intent_app_onboarding.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<reconcileDoubleIntentAppOnboarding.Params, reconcileDoubleIntentAppOnboarding.Row, "one", "postgres", reconcileDoubleIntentAppOnboarding.QueryError> & QueryColumns<reconcileDoubleIntentAppOnboarding.Row> & {
-  readonly source: string;
-  readonly "~standard": reconcileDoubleIntentAppOnboarding.StandardQuery;
-};
-export declare namespace reconcileDoubleIntentAppOnboarding {
-  type Params = { userId: string };
-  type Row = number | null;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "reconcile_double_intent_app_onboarding"; decode(value: string): number }] } }
 }
 
 export const recordAcceptedDiscountSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2790,30 +2694,6 @@ export declare namespace seedAppOnboardingRows {
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
-}
-
-export const setAbTestLockTimeout = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT pg_catalog.set_config('lock_timeout', '2s', true) AS lock_timeout\n",
-  params: [],
-  cardinality: "one",
-  text: "SELECT pg_catalog.set_config('lock_timeout', '2s', true) AS lock_timeout",
-  order: [],
-  marks: [],
-  inputs: {},
-  columns: [["lock_timeout","text"]],
-  row: (v) => ({ "lock_timeout": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/set_ab_test_lock_timeout.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<setAbTestLockTimeout.Params, setAbTestLockTimeout.Row, "one", "postgres", setAbTestLockTimeout.QueryError> & QueryColumns<setAbTestLockTimeout.Row> & {
-  readonly source: string;
-  readonly "~standard": setAbTestLockTimeout.StandardQuery;
-};
-export declare namespace setAbTestLockTimeout {
-  type Params = Record<string, never>;
-  type Row = { lock_timeout: string | null };
-  type QueryError = import("reylo").PostgresQueryError<{}>;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_timeout"; decode(value: string): string }] } }
 }
 
 export const setOnboardingRefreshTimeouts = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -3256,54 +3136,6 @@ export const updateStripeInfoTerminalTimeExceeded = /*#__PURE__*/ reylo.definePo
 };
 export declare namespace updateStripeInfoTerminalTimeExceeded {
   type Params = { terminalTimeExceeded: boolean; customerId: string };
-  type Row = never;
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [] } }
-}
-
-export const updateUserAbtests = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests',\n    :abtests::jsonb,\n    'abtests_enrolled',\n    :abtestsEnrolled::jsonb,\n    'abtests_bento_sync',\n    :abtestsBentoSync::jsonb\n  )\nWHERE id = :userId::uuid\nRETURNING onboarding->'abtests' AS abtests\n",
-  params: ["abtests","abtestsEnrolled","abtestsBentoSync","userId"],
-  cardinality: "maybeOne",
-  text: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests',\n    $1::jsonb,\n    'abtests_enrolled',\n    $2::jsonb,\n    'abtests_bento_sync',\n    $3::jsonb\n  )\nWHERE id = $4::uuid\nRETURNING onboarding->'abtests' AS abtests",
-  order: ["abtests","abtestsEnrolled","abtestsBentoSync","userId"],
-  marks: [[126,128],[165,167],[206,208],[231,233]],
-  inputs: {"abtests":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"abtestsEnrolled":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"abtestsBentoSync":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["abtests","json"]],
-  readers: { json: reylo.readJson },
-  row: (v) => ({ "abtests": v[0] }),
-  jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/update_user_abtests.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<updateUserAbtests.Params, updateUserAbtests.Row, "maybeOne", "postgres", updateUserAbtests.QueryError> & QueryColumns<updateUserAbtests.Row> & {
-  readonly source: string;
-  readonly "~standard": updateUserAbtests.StandardQuery;
-};
-export declare namespace updateUserAbtests {
-  type Params = { abtests: JsonInput; abtestsEnrolled: JsonInput; abtestsBentoSync: JsonInput; userId: string };
-  type Row = { abtests: Json };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "abtests"; decode(value: string): Json }] } }
-}
-
-export const updateUserAbtestsBentoSync = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests_bento_sync',\n    :state::jsonb\n  )\nWHERE id = :userId::uuid\n",
-  params: ["state","userId"],
-  cardinality: "none",
-  text: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || pg_catalog.jsonb_build_object(\n    'abtests_bento_sync',\n    $1::jsonb\n  )\nWHERE id = $2::uuid",
-  order: ["state","userId"],
-  marks: [[137,139],[162,164]],
-  inputs: {"state":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [],
-  jsonWriter: reylo.jsonWriter,
-  source: "supabase/functions/_backend/utils/billing_queries/ab_tests/update_user_abtests_bento_sync.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<updateUserAbtestsBentoSync.Params, updateUserAbtestsBentoSync.Row, "none", "postgres", updateUserAbtestsBentoSync.QueryError> & QueryColumns<updateUserAbtestsBentoSync.Row> & {
-  readonly source: string;
-  readonly "~standard": updateUserAbtestsBentoSync.StandardQuery;
-};
-export declare namespace updateUserAbtestsBentoSync {
-  type Params = { state: JsonInput; userId: string };
   type Row = never;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }

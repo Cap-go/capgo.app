@@ -82,13 +82,27 @@ describe('parseOrgOnboardingDevelopmentEnvironment', () => {
 })
 
 describe('buildOnboardingIntentBentoTags', () => {
-  it.concurrent('activates one intent tag and removes the others', () => {
+  it.concurrent('activates one intent tag, emits legacy ab:new_emails for known intents, and removes the others', () => {
     expect(buildOnboardingIntentBentoTags('both')).toEqual({
-      segments: ['onboarding_intent:both'],
+      segments: ['onboarding_intent:both', 'ab:new_emails'],
       deleteSegments: [
         'onboarding_intent:unknown',
         'onboarding_intent:ota',
         'onboarding_intent:builder',
+        'onboarding_intent:exploring',
+        'onboarding_intent:publish',
+        'ab:no_new_emails',
+      ],
+    })
+  })
+
+  it.concurrent('does not emit legacy ab:new_emails for unknown intent', () => {
+    expect(buildOnboardingIntentBentoTags('unknown')).toEqual({
+      segments: ['onboarding_intent:unknown'],
+      deleteSegments: [
+        'onboarding_intent:ota',
+        'onboarding_intent:builder',
+        'onboarding_intent:both',
         'onboarding_intent:exploring',
         'onboarding_intent:publish',
       ],
@@ -144,24 +158,26 @@ describe('syncOrgOnboardingIntentBentoTags', () => {
       [
         {
           email: 'admin@capgo.app',
-          segments: ['onboarding_intent:builder'],
+          segments: ['onboarding_intent:builder', 'ab:new_emails'],
           deleteSegments: [
             'onboarding_intent:unknown',
             'onboarding_intent:ota',
             'onboarding_intent:both',
             'onboarding_intent:exploring',
             'onboarding_intent:publish',
+            'ab:no_new_emails',
           ],
         },
         {
           email: 'other@capgo.app',
-          segments: ['onboarding_intent:builder'],
+          segments: ['onboarding_intent:builder', 'ab:new_emails'],
           deleteSegments: [
             'onboarding_intent:unknown',
             'onboarding_intent:ota',
             'onboarding_intent:both',
             'onboarding_intent:exploring',
             'onboarding_intent:publish',
+            'ab:no_new_emails',
           ],
         },
       ],
@@ -196,8 +212,8 @@ describe('syncOrgOnboardingIntentForOrg', () => {
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.arrayContaining([
-        expect.objectContaining({ email: 'admin@capgo.app', segments: ['onboarding_intent:ota'] }),
-        expect.objectContaining({ email: 'billing@capgo.app', segments: ['onboarding_intent:ota'] }),
+        expect.objectContaining({ email: 'admin@capgo.app', segments: ['onboarding_intent:ota', 'ab:new_emails'] }),
+        expect.objectContaining({ email: 'billing@capgo.app', segments: ['onboarding_intent:ota', 'ab:new_emails'] }),
       ]),
     )
   })

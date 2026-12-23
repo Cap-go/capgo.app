@@ -6,8 +6,7 @@ import type { DialogV2Button } from '~/stores/dialogv2'
 import type { OrganizationApp } from '~/stores/organization'
 import type { Database, Json } from '~/types/database.types'
 import type { ChecklistPath } from '~/utils/dualOnboardingChecklists'
-import type { OnboardingABTestAssignment } from '~/utils/onboardingABTests'
-import type { OnboardingChannelEvent, OnboardingChannelEventProperties, OnboardingChannelStage } from '~/utils/onboardingChannelAnalytics'
+import type { OnboardingChannelEvent, OnboardingChannelEventProperties } from '~/utils/onboardingChannelAnalytics'
 import type { OnboardingPlanStop } from '~/utils/onboardingPlanStops'
 import type {
   OnboardingAnalyticsStep,
@@ -22,7 +21,7 @@ import type {
   OnboardingStepCompletionProperties,
 } from '~/utils/onboardingProgressAnalytics'
 import type { OnboardingPersistOptions, OnboardingPersistResult } from '~/utils/onboardingProgressPersistence'
-import type { UserOnboardingProgress, UserOnboardingSetupStage, UserOnboardingStatus } from '~/utils/userOnboardingProgress'
+import type { UserOnboardingStatus } from '~/utils/userOnboardingProgress'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -77,15 +76,6 @@ import { decodeImageDataUrlToFile } from '~/utils/imageDataUrl'
 import { getImageExtension } from '~/utils/imageMime'
 import { handleNavigationClick, resolveRouterHref } from '~/utils/navigationLink'
 import {
-  hasNewChannelTreatment,
-  hasWebNativeDevelopmentEnvironmentTreatment,
-  parseOnboardingABTestAssignments,
-  reconcileOnboardingABTestAssignments,
-  resolveOnboardingAnalyticsVersion,
-  shouldShowWebNativePublishIntent,
-  shouldShowWebNativeRecommendation,
-} from '~/utils/onboardingABTests'
-import {
   buildAlternativeAppIds,
   createOnboardingAppWithFallbackIds,
 } from '~/utils/onboardingAppCreateHelpers'
@@ -103,6 +93,7 @@ import {
   createOnboardingDetailsFieldDebouncer,
   createOnboardingProgressTracker,
   createOnboardingTelemetryIdentity,
+  ONBOARDING_ANALYTICS_VERSION,
   PROFILE_ONBOARDING_ANALYTICS_VERSION,
   resolveOnboardingAppIconSource,
 } from '~/utils/onboardingProgressAnalytics'
@@ -121,8 +112,6 @@ import { isSafeImageFetchUrl } from '~/utils/urlSafety'
 import {
   buildUserOnboardingProgress,
   clampResumableOnboardingStep,
-  fallbackUsersOnboardingProgressForLegacyConstraint,
-  isUsersOnboardingCheckConstraintError,
   parseUserOnboardingProgress,
   resumableOnboardingFlowStep,
   shouldPromptOnboardingResume,
@@ -134,13 +123,6 @@ import AppOnboardingHeader from './AppOnboardingHeader.vue'
 import AppOnboardingIconInput from './AppOnboardingIconInput.vue'
 import AppOnboardingSetupChecklist from './AppOnboardingSetupChecklist.vue'
 import BillingRegionChoice from './BillingRegionChoice.vue'
-import ChannelConsoleAssignOnboarding from './ChannelConsoleAssignOnboarding.vue'
-import ChannelCreateOnboarding from './ChannelCreateOnboarding.vue'
-import ChannelDefaultRoutingOnboarding from './ChannelDefaultRoutingOnboarding.vue'
-import ChannelSelfAssignOnboarding from './ChannelSelfAssignOnboarding.vue'
-import { developmentEnvironmentOptions } from './onboardingDevelopmentEnvironmentOptions'
-import OnboardingPublishIntentIcon from './OnboardingPublishIntentIcon.vue'
-import OnboardingToolPattern from './OnboardingToolPattern.vue'
 import OrganizationOnboardingInvite from './OrganizationOnboardingInvite.vue'
 import TechnicalTeammateInviteCard from './TechnicalTeammateInviteCard.vue'
 
@@ -173,39 +155,20 @@ const main = useMainStore()
 const organizationStore = useOrganizationStore()
 const dashboardAppsStore = useDashboardAppsStore()
 const onboardingUserId = computed(() => main.user?.id ?? main.auth?.id ?? null)
-const onboardingABTestAssignments = ref<Record<string, OnboardingABTestAssignment>>({})
-const onboardingABTestsPending = ref(false)
-const onboardingForABTests = computed(() => {
-  const currentOnboarding = isRecord(main.user?.onboarding) ? main.user.onboarding : {}
-  const currentABTests = isRecord(currentOnboarding.abtests) ? currentOnboarding.abtests : {}
-  return {
-    ...currentOnboarding,
-    abtests: {
-      ...currentABTests,
-      ...onboardingABTestAssignments.value,
-    },
-  }
-})
 const config = getLocalConfig()
-const webNativePublishIntentTreatment = computed(() => shouldShowWebNativePublishIntent(onboardingForABTests.value))
-const webNativeDevelopmentEnvironmentTreatment = computed(() => hasWebNativeDevelopmentEnvironmentTreatment(onboardingForABTests.value))
-const newChannelTreatment = computed(() => hasNewChannelTreatment(onboardingForABTests.value))
 const APPLE_LOOKUP_TIMEOUT_MS = 5_000
 const STORE_ICON_FETCH_TIMEOUT_MS = 10_000
-const ONBOARDING_AB_TEST_WAIT_TIMEOUT_MS = 3_000
-const WEBNATIVE_APP_URL = 'https://webnativeapp.com/?ref=capgo'
 const removeBeforeUnloadWarning = useBeforeUnloadWarning(Boolean(props.preOrg && !props.setupAppId))
 
 type AppRow = Omit<Database['public']['Tables']['apps']['Row'], 'onboarding'> & {
   onboarding?: unknown
 }
-type StandardFlowStep = 'details' | 'channel' | 'setup'
-type PreOrgFlowStep = 'intent' | 'publish_app_question' | 'details' | 'organization' | 'channel' | 'setup'
+type StandardFlowStep = 'details' | 'setup'
+type PreOrgFlowStep = 'intent' | 'details' | 'organization' | 'setup'
 type OnboardingFlowStep = StandardFlowStep | PreOrgFlowStep
 type OnboardingProgressStepId = OnboardingFlowStep | 'name'
 type AppDetailsStep = 'name' | 'icon'
 type AppDetailsAnalyticsStep = 'app_name' | 'app_icon'
-type SetupStage = UserOnboardingSetupStage
 
 const APP_DETAILS_ANALYTICS_STEPS: Record<AppDetailsStep, AppDetailsAnalyticsStep> = {
   name: 'app_name',
@@ -219,10 +182,6 @@ interface OrganizationWebsitePreview {
   icon: string | null
   name: string
   website: string
-}
-
-interface OnboardingABTestsResponse {
-  assignments: unknown
 }
 
 const isLoading = ref(true)
@@ -274,8 +233,6 @@ const preOrgShouldInvite = ref(false)
 const reportedSetupSource = ref<'manual' | 'cli' | 'mcp' | 'ai' | null>(null)
 const flowStep = ref<OnboardingFlowStep>('details')
 const appDetailsStep = ref<AppDetailsStep>('name')
-const setupStage = ref<SetupStage>('channel-routing')
-const showSetupBackButton = computed(() => flowStep.value === 'channel' && setupStage.value !== 'channel-routing')
 const showLanguageSelector = computed(() => props.preOrg && !createdApp.value)
 const selectedIconFile = ref<File | null>(null)
 const localIconPreview = ref('')
@@ -295,7 +252,6 @@ const appIdFeedback = ref('')
 const hasEditedAppId = ref(false)
 const storeAppIdLookupFailed = ref(false)
 const selectedDevelopmentEnvironment = ref<OnboardingDevelopmentEnvironment | null>(readProfileDevelopmentEnvironment(main.user?.onboarding))
-const skippedPublishAppQuestion = ref(false)
 const billingAccount = ref<'ee' | 'us' | undefined>()
 const selectedIntent = ref<OnboardingIntent | null>(null)
 const initialProfileOnboarding = computed(() => props.preOrg && !props.newOrganization && !props.setupAppId)
@@ -305,7 +261,7 @@ const intentStepLabel = computed(() => t('unified-onboarding-step-intent'))
 function onboardingAnalyticsVersion() {
   return props.preOrg && !props.newOrganization
     ? PROFILE_ONBOARDING_ANALYTICS_VERSION
-    : resolveOnboardingAnalyticsVersion(onboardingForABTests.value, selectedIntent.value)
+    : ONBOARDING_ANALYTICS_VERSION
 }
 const setupHandoff = props.setupAppId ? consumeSetupHandoff(props.setupAppId) : null
 const profileHandoff = props.preOrg && !props.newOrganization ? consumeProfileOnboardingHandoff(window.history) : null
@@ -315,7 +271,6 @@ const onboardingTelemetry = createOnboardingTelemetryIdentity({
   onboardingVersion: onboardingAnalyticsVersion,
   apiHost: config.apiHost,
 })
-const webNativeRecommendationDismissed = ref(false)
 const profileCompanyName = computed(() => initialProfileOnboarding.value ? readOnboardingCompanyName(main.user?.onboarding) : '')
 const orgNameInput = ref(profileCompanyName.value)
 const hasEditedOrgName = ref(!!profileCompanyName.value)
@@ -345,18 +300,7 @@ const standardIntentOptions = [
   { value: 'both', icon: IconLayers },
   { value: 'exploring', icon: IconCompass },
 ] as const
-const publishIntentOption = { value: 'publish', icon: OnboardingPublishIntentIcon } as const
-const intentOptions = computed(() => webNativePublishIntentTreatment.value
-  ? [publishIntentOption, ...standardIntentOptions]
-  : standardIntentOptions)
-const showDevelopmentEnvironmentQuestion = computed(() => flowStep.value === 'publish_app_question')
-const hasSelectedDevelopmentEnvironment = computed(() => Boolean(
-  selectedDevelopmentEnvironment.value
-  && selectedDevelopmentEnvironment.value !== 'skipped',
-))
-const publishAppQuestionPrimaryActionLabel = computed(() => hasSelectedDevelopmentEnvironment.value
-  ? t('unified-onboarding-continue-intent')
-  : t('organization-onboarding-development-environment-skip'))
+const intentOptions = standardIntentOptions
 
 const localCommand = buildConsoleCliApiHostArg(config.apiHost)
 // TODO(2027-03-19): Remove v3 compatibility after all existing OTA checklists have migrated.
@@ -371,7 +315,6 @@ const checklistTaskList = computed(() => organizationStore.organizations.filter(
   ? checklistTaskListMode(main.user?.onboarding)
   : 'default')
 const markedOnboardingFeatures = new Set<string>()
-let onboardingABTestsRequest: Promise<void> | null = null
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -386,81 +329,6 @@ function consumeSetupHandoff(appId: string) {
     window.history.replaceState(rest, '')
   }
   return handoff
-}
-
-function applyOnboardingABTestAssignments(assignments: Record<string, OnboardingABTestAssignment>) {
-  onboardingABTestAssignments.value = reconcileOnboardingABTestAssignments(
-    onboardingABTestAssignments.value,
-    assignments,
-  )
-  if (!main.user)
-    return
-
-  const currentOnboarding = isRecord(main.user.onboarding) ? main.user.onboarding : {}
-  const currentABTests = parseOnboardingABTestAssignments(currentOnboarding.abtests) ?? {}
-  main.user = {
-    ...main.user,
-    onboarding: {
-      ...currentOnboarding,
-      abtests: reconcileOnboardingABTestAssignments(currentABTests, assignments),
-    } as unknown as NonNullable<Json>,
-  }
-}
-
-function refreshOnboardingABTests(options: { force?: boolean } = {}): Promise<void> {
-  if (!props.preOrg || !onboardingUserId.value)
-    return Promise.resolve()
-  if (onboardingABTestsRequest) {
-    if (!options.force)
-      return onboardingABTestsRequest
-    return onboardingABTestsRequest.then(() => refreshOnboardingABTests({ force: true }))
-  }
-
-  if (options.force)
-    applyOnboardingABTestAssignments({})
-
-  const request = (async () => {
-    const { data, error } = await invokeCapgoApi<OnboardingABTestsResponse>('private/onboarding_ab_tests', {
-      method: 'POST',
-      retries: 1,
-    })
-    if (error) {
-      console.error('Cannot load onboarding A/B tests', error)
-      return
-    }
-
-    const assignments = parseOnboardingABTestAssignments(data?.assignments)
-    if (!assignments)
-      return
-
-    applyOnboardingABTestAssignments(assignments)
-  })().catch((error) => {
-    console.error('Cannot load onboarding A/B tests', error)
-  })
-  onboardingABTestsRequest = request
-  onboardingABTestsPending.value = true
-  void request.finally(() => {
-    if (onboardingABTestsRequest === request) {
-      onboardingABTestsRequest = null
-      onboardingABTestsPending.value = false
-    }
-  })
-
-  return request
-}
-
-async function waitForOnboardingABTests(options: { force?: boolean } = {}) {
-  let timeoutId: number | undefined
-  const timeout = new Promise<void>((resolve) => {
-    timeoutId = window.setTimeout(resolve, ONBOARDING_AB_TEST_WAIT_TIMEOUT_MS)
-  })
-
-  try {
-    await Promise.race([refreshOnboardingABTests(options), timeout])
-  }
-  finally {
-    window.clearTimeout(timeoutId)
-  }
 }
 
 function publishChecklistSnapshot(value: unknown) {
@@ -498,24 +366,22 @@ async function markOnboardingFeatureStarted(featureKey: 'cli_install' | 'ota' | 
   }
 }
 
-watch([flowStep, createdApp, setupStage, usesBuilderSetupCommand, activeChecklistPath], () => {
+watch([flowStep, createdApp, usesBuilderSetupCommand, activeChecklistPath], () => {
   if (!createdApp.value || props.showChecklist)
     return
   if (usesDualTodoList.value && !activeChecklistPath.value)
     return
-  if (flowStep.value === 'setup' && setupStage.value === 'cli' && !usesBuilderSetupCommand.value)
+  if (flowStep.value === 'setup' && !usesBuilderSetupCommand.value)
     void markOnboardingFeatureStarted('cli_install')
-  if (flowStep.value === 'setup' && setupStage.value === 'cli')
+  if (flowStep.value === 'setup')
     void markOnboardingFeatureStarted(usesBuilderSetupCommand.value ? 'builder' : 'ota')
 })
 
 const cliSubcommand = computed(() => usesBuilderSetupCommand.value ? 'build init' : 'i')
 
 watch(() => props.initialChecklistPath, (path) => {
-  if (path && createdApp.value) {
+  if (path && createdApp.value)
     flowStep.value = 'setup'
-    setupStage.value = 'cli'
-  }
 })
 const builderCliCommand = computed(() => apiKey.value ? buildInitCliCommand(apiKey.value, localCommand) : '')
 const cliCommand = computed(() => {
@@ -677,44 +543,31 @@ function createAiHelpPrompt() {
   }, promptIntent)
 }
 const appOnboardingSteps = computed<Array<{ id: OnboardingFlowStep, label: string }>>(() => {
-  const channelStep: Array<{ id: OnboardingFlowStep, label: string }> = newChannelTreatment.value
-    ? [{ id: 'channel', label: t('unified-onboarding-step-channel') }]
-    : []
   if (props.preOrg) {
     return [
       { id: 'intent', label: intentStepLabel.value },
       { id: 'details', label: t('app-onboarding-step-details') },
       { id: 'organization', label: t('unified-onboarding-step-organization') },
-      ...channelStep,
       { id: 'setup', label: t('unified-onboarding-step-setup') },
     ]
   }
   return [
     { id: 'details', label: t('app-onboarding-step-details') },
-    ...channelStep,
     { id: 'setup', label: t('unified-onboarding-step-setup') },
   ]
 })
-const stepperStepId = computed(() => flowStep.value === 'publish_app_question' ? 'intent' : flowStep.value)
 const onboardingProgressSteps = computed<Array<{ id: OnboardingProgressStepId, label: string }>>(() => initialProfileOnboarding.value
-  ? filterInitialProfileProgressSteps(onboardingForABTests.value, isCurrentBrowserPhone())
+  ? filterInitialProfileProgressSteps(main.user?.onboarding, isCurrentBrowserPhone())
       .map(step => ({ id: step.id, label: t(step.labelKey) }))
   : appOnboardingSteps.value)
-const currentProgressStepId = computed<OnboardingProgressStepId>(() => stepperStepId.value)
+const currentProgressStepId = computed<OnboardingProgressStepId>(() => flowStep.value)
 // Shared with AI onboarding so both paths offer the same plan tiers.
 const userCountStops = computed<UserCountStop[]>(() => onboardingPlanStops(main.plans))
 const selectedUserCountStop = computed<UserCountStop | null>(() => estimatedUsersIndex.value === null ? null : userCountStops.value[Math.min(estimatedUsersIndex.value, userCountStops.value.length - 1)] ?? null)
-const showWebNativeRecommendation = computed(() => shouldShowWebNativeRecommendation({
-  developmentEnvironment: selectedDevelopmentEnvironment.value,
-  dismissed: webNativeRecommendationDismissed.value,
-  intent: selectedIntent.value,
-  onboarding: onboardingForABTests.value,
-  startingOut: selectedUserCountStop.value?.startingOut === true,
-}))
 const canCreatePreOrgOrganization = computed(() => {
   if (!orgNameInput.value.trim() || isImportingOrganizationWebsite.value)
     return false
-  return selectedUserCountStop.value !== null && !showWebNativeRecommendation.value
+  return selectedUserCountStop.value !== null
 })
 const setupTitle = computed(() => usesBuilderSetupCommand.value ? t('unified-onboarding-setup-builder-title') : t('unified-onboarding-setup-ota-title'))
 const setupSubtitle = computed(() => usesBuilderSetupCommand.value ? t('unified-onboarding-setup-builder-subtitle') : t('unified-onboarding-setup-ota-subtitle'))
@@ -727,7 +580,7 @@ function emitPendingAppOnboardingReady() {
   const orgId = currentOrg.value?.gid
   const isFinalSetupScreen = showBuilderChecklist.value
     || showSetupChecklist.value
-    || (flowStep.value === 'setup' && setupStage.value === 'cli')
+    || flowStep.value === 'setup'
   if (
     !app
     || props.showChecklist
@@ -746,7 +599,7 @@ function emitPendingAppOnboardingReady() {
 }
 
 watch(
-  [flowStep, createdApp, () => currentOrg.value?.gid, setupStage, showBuilderChecklist, showSetupChecklist],
+  [flowStep, createdApp, () => currentOrg.value?.gid, showBuilderChecklist, showSetupChecklist],
   emitPendingAppOnboardingReady,
   { flush: 'post' },
 )
@@ -765,28 +618,15 @@ const onboardingProgressPersistence = createOnboardingProgressPersistence({
   onError: error => console.error('Failed to persist onboarding progress', error),
 })
 
-function ensurePublishAppQuestionStepTracked(steps: OnboardingAnalyticsStep[] = trackedAnalyticsSteps) {
-  if (!webNativeDevelopmentEnvironmentTreatment.value)
-    return
-  if (steps.includes('publish_app_question'))
-    return
-  const intentIndex = steps.indexOf('intent')
-  if (intentIndex < 0)
-    return
-  steps.splice(intentIndex + 1, 0, 'publish_app_question')
-}
-
 function computeTrackedAnalyticsSteps(): OnboardingAnalyticsStep[] {
   if (props.preOrg && !props.newOrganization)
-    return initialProfileOnboardingSteps(onboardingForABTests.value, false)
+    return initialProfileOnboardingSteps(main.user?.onboarding, false)
 
-  const steps = appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
+  return appOnboardingSteps.value.flatMap<OnboardingAnalyticsStep>((step) => {
     if (step.id === 'details')
       return Object.values(APP_DETAILS_ANALYTICS_STEPS)
     return [step.id]
   })
-  ensurePublishAppQuestionStepTracked(steps)
-  return steps
 }
 
 function emitStandaloneEvent(
@@ -943,9 +783,7 @@ function persistedDevelopmentEnvironment(): OnboardingDevelopmentEnvironment | n
   const selected = selectedDevelopmentEnvironment.value
   if (selected && selected !== 'skipped')
     return selected
-  if (skippedPublishAppQuestion.value)
-    return 'skipped'
-  if (!webNativeDevelopmentEnvironmentTreatment.value && flowStep.value !== 'intent' && flowStep.value !== 'publish_app_question')
+  if (flowStep.value !== 'intent')
     return 'skipped'
   return null
 }
@@ -958,11 +796,10 @@ function snapshotOnboardingProgress(status: UserOnboardingStatus = 'in_progress'
     step: clampResumableOnboardingStep(flowStep.value, flow),
     flow,
     developmentEnvironment: persistedDevelopmentEnvironment(),
-    publishAppQuestion: flowStep.value === 'publish_app_question',
     intent: selectedIntent.value,
     detailsStep: appDetailsStep.value,
     finalStep: 'setup',
-    setupStage: flowStep.value === 'channel' ? setupStage.value : flowStep.value === 'setup' ? 'cli' : undefined,
+    setupStage: flowStep.value === 'setup' ? 'cli' : undefined,
     appName: appName.value,
     appId: createdApp.value?.app_id ?? (selectedAppIdSource.value === 'generated' ? '' : generatedAppId.value),
     generatedAppId: !createdApp.value && selectedAppIdSource.value === 'generated' ? confirmedGeneratedAppId.value : '',
@@ -1041,7 +878,6 @@ async function writeOnboardingProgress(
       delete persistableProgress.existing_app
       delete persistableProgress.existing_app_setup
     }
-    let usedConstraintFallback = false
     const result = await replaceUserOnboardingWithRetry(
       userId,
       main.user.onboarding,
@@ -1050,14 +886,6 @@ async function writeOnboardingProgress(
         && main.authGeneration === authGeneration
         && (!onboardingFlowDisposed || !!options.allowDisposed)
         && !(parseUserOnboardingProgress(current)?.status === 'completed' && status !== 'completed'),
-      (error) => {
-        if (!usedConstraintFallback && isUsersOnboardingCheckConstraintError(error) && persistableProgress.step === 'publish_app_question') {
-          usedConstraintFallback = true
-          persistableProgress = fallbackUsersOnboardingProgressForLegacyConstraint(persistableProgress)
-          return true
-        }
-        return false
-      },
     )
     if (result.status === 'persisted' && main.user?.id === userId && main.authGeneration === authGeneration)
       main.user = { ...main.user, onboarding: result.onboarding }
@@ -1074,12 +902,8 @@ async function resetOnboardingForm() {
   resetManualCliBaseline()
   flowStep.value = props.preOrg ? 'intent' : 'details'
   appDetailsStep.value = 'name'
-  setupStage.value = 'channel-routing'
   selectedDevelopmentEnvironment.value = null
-  skippedPublishAppQuestion.value = false
   selectedIntent.value = null
-  applyOnboardingABTestAssignments({})
-  webNativeRecommendationDismissed.value = false
   existingApp.value = true
   existingAppSetup.value = 'manual'
   appName.value = ''
@@ -1119,10 +943,11 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
 
   const flow = props.preOrg ? 'pre_org' : 'existing_org'
   const resumableStep = resumableOnboardingFlowStep(progress, flow)
-  flowStep.value = (resumableStep === 'channel' && !newChannelTreatment.value) || resumableStep === 'choice' || resumableStep === 'install'
-    ? 'setup'
-    : resumableStep
-  setupStage.value = resolveSetupStage(progress)
+  flowStep.value = resumableStep === 'publish_app_question'
+    ? 'intent'
+    : resumableStep === 'channel' || resumableStep === 'choice' || resumableStep === 'install'
+      ? 'setup'
+      : resumableStep
   if (progress.details_step === 'app_id') {
     appDetailsStep.value = 'name'
   }
@@ -1130,11 +955,9 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
     appDetailsStep.value = progress.details_step
   }
   if (progress.development_environment === 'skipped') {
-    skippedPublishAppQuestion.value = true
     selectedDevelopmentEnvironment.value = null
   }
   else if (progress.development_environment) {
-    skippedPublishAppQuestion.value = false
     selectedDevelopmentEnvironment.value = progress.development_environment
   }
   if (progress.intent)
@@ -1174,45 +997,6 @@ function applyDefaultPreOrgDetails() {
   flowStep.value = 'intent'
 }
 
-function nextStepAfterChannelEligibility(): 'channel' | 'setup' {
-  return newChannelTreatment.value ? 'channel' : 'setup'
-}
-
-function resumeCandidateSteps(savedStep: UserOnboardingProgress['step']): Array<UserOnboardingProgress['step']> {
-  const steps: Array<UserOnboardingProgress['step']> = appOnboardingSteps.value.map(step => step.id)
-  if (savedStep !== 'channel' || steps.includes('channel'))
-    return steps
-
-  // A todo-list treatment can disable channel after it was already persisted.
-  // Keep the saved channel in resume telemetry so its step index stays valid.
-  const finalStepIndex = steps.indexOf('setup')
-  steps.splice(finalStepIndex < 0 ? steps.length : finalStepIndex, 0, 'channel')
-  return steps
-}
-
-function recordSkippedChannelResumeDialog(saved: UserOnboardingProgress | null) {
-  const flow = props.preOrg ? 'pre_org' : 'existing_org'
-  if (
-    saved?.status !== 'in_progress'
-    || saved.flow !== flow
-    || resumableOnboardingFlowStep(saved, flow) !== 'channel'
-    || saved.app_id !== createdApp.value?.app_id
-    || !saved.setup_stage
-    || saved.setup_stage === 'cli'
-  ) {
-    return false
-  }
-
-  onboardingTelemetry.prepareResumeCandidate({
-    onboardingAttemptId: saved.onboarding_attempt_id,
-    lastRunId: saved.last_run_id,
-    savedStep: 'channel',
-    steps: resumeCandidateSteps('channel'),
-  })
-  onboardingTelemetry.recordResumeDialogSkipped(saved.setup_stage)
-  return true
-}
-
 async function maybeResumeSavedOnboarding() {
   const flow = props.preOrg ? 'pre_org' : 'existing_org'
   const saved = parseUserOnboardingProgress(main.user?.onboarding)
@@ -1229,10 +1013,8 @@ async function maybeResumeSavedOnboarding() {
 
   const resumableStep = resumableOnboardingFlowStep(saved, flow)
   if (resumableStep === 'channel' && saved.app_id) {
-    if (await loadResumeApp(saved.app_id)) {
-      recordSkippedChannelResumeDialog(saved)
+    if (await loadResumeApp(saved.app_id))
       return true
-    }
     await resetOnboardingForm()
     if (props.preOrg)
       applyDefaultPreOrgDetails()
@@ -1243,7 +1025,7 @@ async function maybeResumeSavedOnboarding() {
     onboardingAttemptId: saved.onboarding_attempt_id,
     lastRunId: saved.last_run_id,
     savedStep: resumableStep,
-    steps: resumeCandidateSteps(resumableStep),
+    steps: appOnboardingSteps.value.map(step => step.id),
   })
   const dismissal = openOnboardingResumeDialog(dialogStore, t)
   onboardingTelemetry.recordResumeDialogViewed()
@@ -1265,7 +1047,7 @@ async function maybeResumeSavedOnboarding() {
 
   onboardingTelemetry.recordResumeContinued()
   applyOnboardingProgress(saved)
-  if (flowStep.value === 'channel' || flowStep.value === 'setup') {
+  if (flowStep.value === 'setup') {
     if (!saved.app_id || !await loadResumeApp(saved.app_id)) {
       await resetOnboardingForm()
       return false
@@ -1479,12 +1261,7 @@ async function loadResumeApp(appId = resumeAppId.value) {
   const iconLoadRun = ++resumeIconLoadRun
   localIconPreview.value = getImmediateImageUrl(data.icon_url) || ''
   void loadResumeIconPreview(data.icon_url, data.app_id, iconLoadRun)
-  const hasChecklistTarget = props.showChecklist || !!props.initialChecklistPath
-  const resumeFinalStep = hasChecklistTarget || !newChannelTreatment.value
-    || Boolean(savedProgress && savedProgress.app_id === data.app_id && savedProgress.final_step && savedProgress.setup_stage === 'cli')
-  flowStep.value = resumeFinalStep ? 'setup' : 'channel'
-  if (hasChecklistTarget)
-    setupStage.value = 'cli'
+  flowStep.value = 'setup'
   if (!savedProgress?.intent)
     hydrateIntentFromCurrentOrg()
   return true
@@ -2098,7 +1875,7 @@ function hydrateIntentFromCurrentOrg() {
   if (typeof intent !== 'string')
     return
 
-  const supportedIntent = intentOptions.value.find(option => option.value === intent)?.value
+  const supportedIntent = intentOptions.find(option => option.value === intent)?.value
   if (supportedIntent)
     selectedIntent.value = supportedIntent
 }
@@ -2108,13 +1885,9 @@ function continueFromIntent() {
     toast.error(t('organization-onboarding-intent-required'))
     return
   }
-  if (webNativeDevelopmentEnvironmentTreatment.value && !selectedDevelopmentEnvironment.value) {
-    toast.error(t('organization-onboarding-development-environment-required'))
-    return
-  }
 
   completeAndViewStep('details', {
-    developmentEnvironment: selectedDevelopmentEnvironment.value ?? (webNativeDevelopmentEnvironmentTreatment.value ? undefined : 'skipped'),
+    developmentEnvironment: selectedDevelopmentEnvironment.value ?? 'skipped',
     intent: selectedIntent.value,
   })
 }
@@ -2156,84 +1929,11 @@ async function continueFromGoal() {
   isSubmitting.value = true
   try {
     await persistOnboardingProgress()
-    await waitForOnboardingABTests({ force: true })
-    if (webNativeDevelopmentEnvironmentTreatment.value) {
-      ensurePublishAppQuestionStepTracked()
-      completeAndViewStep('publish_app_question', {
-        intent: selectedIntent.value,
-      })
-      return
-    }
     continueFromIntent()
   }
   finally {
     isSubmitting.value = false
   }
-}
-
-function continueFromDevelopmentEnvironment() {
-  if (!selectedDevelopmentEnvironment.value || selectedDevelopmentEnvironment.value === 'skipped') {
-    toast.error(t('organization-onboarding-development-environment-required'))
-    return
-  }
-  skippedPublishAppQuestion.value = false
-  continueFromIntent()
-}
-
-function skipPublishAppQuestion() {
-  if (!selectedIntent.value) {
-    toast.error(t('organization-onboarding-intent-required'))
-    return
-  }
-  skippedPublishAppQuestion.value = true
-  selectedDevelopmentEnvironment.value = null
-  completeAndViewStep('details', {
-    developmentEnvironment: 'skipped',
-    intent: selectedIntent.value,
-  })
-}
-
-function continueFromCurrentPublishAppQuestion() {
-  if (hasSelectedDevelopmentEnvironment.value)
-    continueFromDevelopmentEnvironment()
-  else
-    skipPublishAppQuestion()
-}
-
-function backToIntentGoal() {
-  viewPreviousStep('intent')
-}
-
-function selectDevelopmentEnvironment(environment: OnboardingDevelopmentEnvironment) {
-  if (environment === 'skipped')
-    return
-  if (selectedDevelopmentEnvironment.value === environment)
-    return
-
-  skippedPublishAppQuestion.value = false
-  selectedDevelopmentEnvironment.value = environment
-  webNativeRecommendationDismissed.value = false
-  progressTracker?.trackStepEvent('onboarding_development_environment_selected', 'publish_app_question', {
-    development_environment: environment,
-  })
-  schedulePersistOnboardingProgress()
-}
-
-function continueWithCapgoFromWebNativeRecommendation() {
-  webNativeRecommendationDismissed.value = true
-  trackOrganizationEvent('onboarding_webnative_continue_with_capgo', {
-    development_environment: selectedDevelopmentEnvironment.value ?? undefined,
-    intent: 'publish',
-    starting_out: true,
-  })
-}
-
-function trackWebNativeRecommendationClick() {
-  trackOrganizationEvent('onboarding_webnative_recommendation_clicked', {
-    development_environment: selectedDevelopmentEnvironment.value ?? undefined,
-    intent: 'publish',
-    starting_out: true,
-  })
 }
 
 function continuePreOrgDetails() {
@@ -2375,74 +2075,6 @@ function continueFromOrganizationInvite(invitationCount: number) {
     invitation_count: invitationCount,
   })
   void handOffToGettingStarted({ appId: createdApp.value.app_id })
-}
-
-function resolveSetupStage(
-  progress = parseUserOnboardingProgress(main.user?.onboarding),
-): SetupStage {
-  if (!newChannelTreatment.value)
-    return 'cli'
-  if (!progress || progress.app_id !== createdApp.value?.app_id || !progress.setup_stage || progress.setup_stage === 'cli')
-    return 'channel-routing'
-  return progress.setup_stage
-}
-
-function setSetupStage(nextStage: SetupStage) {
-  if (setupStage.value === nextStage)
-    return
-  setupStage.value = nextStage
-  void persistOnboardingProgress()
-}
-
-function continueFromChannelDefaultRouting() {
-  trackChannelStageTransition('channel-self-assign', 'forward')
-  setSetupStage('channel-self-assign')
-}
-
-function continueFromChannelSelfAssign() {
-  trackChannelStageTransition('channel-console-assign', 'forward')
-  setSetupStage('channel-console-assign')
-}
-
-function continueFromChannelConsoleAssign() {
-  trackChannelStageTransition('channel-create', 'forward')
-  setSetupStage('channel-create')
-}
-
-function continueFromChannelCreate() {
-  if (flowStep.value !== 'channel' || setupStage.value !== 'channel-create' || !createdApp.value)
-    return
-  trackChannelStageTransition('setup', 'forward')
-  setSetupStage('cli')
-  completeAndViewStep('setup', { appId: createdApp.value.app_id })
-}
-
-function trackChannelStageTransition(nextStage: OnboardingChannelStage | 'setup' | 'install', direction: 'backward' | 'forward') {
-  const currentStage = setupStage.value
-  if (currentStage === 'cli')
-    return
-  trackChannelEvent(
-    direction === 'forward' ? 'onboarding_channel_stage_continued' : 'onboarding_channel_stage_backed',
-    {
-      channel_stage: currentStage,
-      navigation_direction: direction,
-      next_channel_stage: nextStage,
-    },
-  )
-}
-
-const previousSetupStage: Partial<Record<SetupStage, Exclude<OnboardingChannelStage, 'channel-select'>>> = {
-  'channel-self-assign': 'channel-routing',
-  'channel-console-assign': 'channel-self-assign',
-  'channel-create': 'channel-console-assign',
-}
-
-function goBackFromSetupStage() {
-  const previousStage = previousSetupStage[setupStage.value]
-  if (previousStage) {
-    trackChannelStageTransition(previousStage, 'backward')
-    setSetupStage(previousStage)
-  }
 }
 
 function onTechnicalInviteOpened() {
@@ -2627,13 +2259,12 @@ async function handOffToGettingStarted(completionProperties: OnboardingStepCompl
   isHandingOff.value = true
   // Flush pending field events before abort disables standalone analytics.
   detailsFieldTracker.dispose()
-  const nextStep = nextStepAfterChannelEligibility()
+  const nextStep = 'setup'
   const previousAnalyticsStep = analyticsStepFor(flowStep.value)
   progressTracker?.completeStep(previousAnalyticsStep, {
     ...completionProperties,
     nextStep,
   })
-  setupStage.value = nextStep === 'channel' ? resolveSetupStage() : 'cli'
   flowStep.value = nextStep
   await persistOnboardingProgress()
   removeBeforeUnloadWarning()
@@ -3305,13 +2936,11 @@ onMounted(async () => {
   isHydratingOnboarding.value = true
   try {
     if (props.preOrg) {
-      void refreshOnboardingABTests()
       if (await redirectToRequiredInitialName())
         return
       await ensureProfileSkippedNameGateRecorded()
       if (resumeAppId.value) {
         await organizationStore.awaitInitialLoad()
-        await waitForOnboardingABTests()
         const resumed = await loadResumeApp()
         if (resumed) {
           resumedFlow = true
@@ -3319,8 +2948,6 @@ onMounted(async () => {
             onboardingProgressPersistence.abort()
             return
           }
-          if (!setupHandoff)
-            recordSkippedChannelResumeDialog(parseUserOnboardingProgress(main.user?.onboarding))
           startApiKeyLoading()
           return
         }
@@ -3351,7 +2978,7 @@ onMounted(async () => {
         onboardingProgressPersistence.abort()
         return
       }
-      if (createdApp.value && (flowStep.value === 'channel' || flowStep.value === 'setup')) {
+      if (createdApp.value && flowStep.value === 'setup') {
         onboardingProgressPersistence.abort()
         await router.replace(getAppGettingStartedPath(createdApp.value.app_id))
         return
@@ -3388,8 +3015,6 @@ onMounted(async () => {
       onboardingProgressPersistence.abort()
       return
     }
-    if (resumed && !setupHandoff)
-      recordSkippedChannelResumeDialog(parseUserOnboardingProgress(main.user?.onboarding))
 
     if (resumed || resolvedOrgApiKeyAccess.value === 'available')
       startApiKeyLoading({ silent: !resumed })
@@ -3421,8 +3046,6 @@ onMounted(async () => {
       else
         pendingVisibilityChanges = []
     }
-    if (props.preOrg)
-      await waitForOnboardingABTests()
     finishOnboardingMount()
   }
 })
@@ -3494,10 +3117,6 @@ watch(appName, (value) => {
 
 watch([orgNameInput, storeUrl, selectedDevelopmentEnvironment, selectedIntent, existingAppSetup, estimatedUsersIndex, manualAppId, confirmedGeneratedAppId, importedStoreAppId], () => {
   schedulePersistOnboardingProgress()
-})
-
-watch([selectedDevelopmentEnvironment, selectedIntent], () => {
-  webNativeRecommendationDismissed.value = false
 })
 
 watch(() => props.orgApiKeyAccess, (value) => {
@@ -3575,94 +3194,57 @@ defineExpose({
     :class="{
       'h-full min-h-0 overflow-y-auto bg-slate-50 px-4 py-6 sm:px-6 lg:px-8 dark:bg-slate-950': !props.setupAppId,
       'px-4 pb-6 sm:px-0': props.setupAppId,
-      'onboarding-flow-app-creation': props.preOrg && (flowStep === 'intent' || flowStep === 'publish_app_question' || flowStep === 'details'),
-      'onboarding-flow-intent': props.preOrg && (flowStep === 'intent' || flowStep === 'publish_app_question'),
+      'onboarding-flow-app-creation': props.preOrg && (flowStep === 'intent' || flowStep === 'details'),
+      'onboarding-flow-intent': props.preOrg && flowStep === 'intent',
       'onboarding-flow-details-name': flowStep === 'details' && appDetailsStep === 'name',
       'onboarding-flow-details-icon': flowStep === 'details' && appDetailsStep === 'icon',
     }"
   >
-    <div class="mx-auto w-full" :class="showDualChecklist || showSetupChecklist || showBuilderChecklist || flowStep === 'channel' ? 'max-w-6xl' : 'max-w-3xl'">
+    <div class="mx-auto w-full" :class="showDualChecklist || showSetupChecklist || showBuilderChecklist ? 'max-w-6xl' : 'max-w-3xl'">
       <div v-if="isLoading || isHandingOff" class="flex min-h-[50vh] items-center justify-center">
         <Spinner size="w-32 h-32" />
       </div>
 
       <div v-else class="onboarding-flow-content space-y-6">
         <AppOnboardingHeader
-          v-if="!showDualChecklist && !showSetupChecklist && !showBuilderChecklist && (!props.setupAppId || showSetupBackButton)"
+          v-if="!showDualChecklist && !showSetupChecklist && !showBuilderChecklist && !props.setupAppId"
           :title="initialProfileOnboarding ? t('onboarding-welcome-title') : props.onboarding ? t('app-onboarding-title-first') : t('app-onboarding-title-return')"
           :steps="onboardingProgressSteps"
           :current-step-id="currentProgressStepId"
           :show-intro="!props.setupAppId"
-          :show-back="showSetupBackButton"
-          @back="goBackFromSetupStage"
         />
 
-        <div v-if="props.preOrg && (flowStep === 'intent' || flowStep === 'publish_app_question')" class="onboarding-intent-card rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95">
+        <div v-if="props.preOrg && flowStep === 'intent'" class="onboarding-intent-card rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95">
           <div class="onboarding-intent-card-content space-y-6">
-            <template v-if="showDevelopmentEnvironmentQuestion">
-              <div class="onboarding-intent-heading">
-                <p class="onboarding-intent-eyebrow text-sm font-semibold text-primary-500 dark:text-slate-300">
-                  {{ intentStepLabel }}
-                </p>
-                <h2 class="mt-2 text-2xl font-semibold text-slate-950 dark:text-white">
-                  {{ t('organization-onboarding-development-environment-question') }}
-                </h2>
-              </div>
-              <div class="onboarding-development-environment-options grid gap-3 sm:grid-cols-2">
-                <button v-for="option in developmentEnvironmentOptions" :key="option.value" type="button" class="d-btn d-btn-ghost onboarding-development-environment-option group relative h-auto min-h-[8.5rem] w-full items-end justify-start overflow-hidden whitespace-normal rounded-xl border p-4 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white sm:min-h-[9.5rem] dark:focus-visible:ring-offset-slate-900" :class="whiteCardToggleButtonClass(selectedDevelopmentEnvironment === option.value)" :data-test="`onboarding-development-environment-${option.value}`" :aria-pressed="selectedDevelopmentEnvironment === option.value" @click="selectDevelopmentEnvironment(option.value)">
-                  <OnboardingToolPattern v-if="option.icons.length" :icons="option.icons" :muted="option.muted" />
-                  <span class="relative z-10 min-w-0">
-                    <span class="block text-sm font-semibold text-slate-950 dark:text-white">{{ t(`organization-onboarding-development-environment-option-${option.value}-label`) }}</span>
-                    <span v-if="option.hasDescription" class="mt-1 block text-xs leading-5 text-slate-600 dark:text-slate-300">{{ t(`organization-onboarding-development-environment-option-${option.value}-desc`) }}</span>
-                  </span>
-                </button>
-              </div>
-              <div class="onboarding-intent-actions flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between dark:border-white/15">
-                <button type="button" class="d-btn min-h-12" :class="whiteCardSecondaryButtonClass()" data-test="app-onboarding-back-intent-goal" @click="backToIntentGoal()">
-                  {{ t('button-back') }}
-                </button>
-                <button type="button" class="d-btn min-h-12" :class="whiteCardPrimaryButtonClass()" :data-test="hasSelectedDevelopmentEnvironment ? 'app-onboarding-continue-development-environment' : 'app-onboarding-skip-development-environment'" @click="continueFromCurrentPublishAppQuestion()">
-                  {{ publishAppQuestionPrimaryActionLabel }}<IconArrowRight class="h-4 w-4" />
-                </button>
-              </div>
-            </template>
-
-            <template v-else>
-              <div>
-                <h3 class="text-xl font-semibold text-slate-950 dark:text-white">
-                  {{ t('unified-onboarding-profile-goal-question') }}
-                </h3>
-                <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                  {{ t('organization-onboarding-intent-hint') }}
-                </p>
-              </div>
-
-              <div class="onboarding-intent-options grid gap-3 sm:grid-cols-2">
-                <button v-for="option in intentOptions" :key="option.value" type="button" class="d-btn onboarding-intent-option group h-auto min-h-20 w-full items-center justify-start gap-3 whitespace-normal rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-900" :class="[whiteCardToggleButtonClass(selectedIntent === option.value), { 'sm:col-span-2': option.value === 'publish' }]" :data-test="`onboarding-intent-${option.value}`" @click="selectedIntent = option.value">
-                  <!-- I am a human. I am doing manual handling for the "publish" (webnativeapp) intent. Fuck every AI reviewer who doesnt like my code -->
-                  <!-- eslint-disable-next-line vue/eqeqeq -- keep the human publish check as written -->
-                  <span v-if="option.value == 'publish'" class="flex shrink-0 items-center justify-center rounded-lg bg-primary-500/10 px-2 text-primary-500" style="height: calc(var(--spacing) * 14.4);">
-                    <OnboardingPublishIntentIcon class="h-8" />
-                  </span>
-                  <span v-else class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-500/10 text-primary-500"><component :is="option.icon" class="h-5 w-5" /></span>
-                  <span class="min-w-0">
-                    <span class="block text-sm font-semibold text-slate-950 dark:text-white">{{ t(`organization-onboarding-intent-option-${option.value}-label`) }}</span>
-                    <span class="onboarding-intent-option-description mt-1 block text-xs leading-5 text-slate-600 dark:text-slate-300">{{ t(`organization-onboarding-intent-option-${option.value}-desc`) }}</span>
-                  </span>
-                </button>
-              </div>
-              <p class="-mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-goal-decision-hint">
-                {{ t('onboarding-goal-decision-hint') }}
+            <div>
+              <h3 class="text-xl font-semibold text-slate-950 dark:text-white">
+                {{ t('unified-onboarding-profile-goal-question') }}
+              </h3>
+              <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
+                {{ t('organization-onboarding-intent-hint') }}
               </p>
-              <div class="onboarding-intent-actions flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:justify-end dark:border-white/15">
-                <button v-if="canReturnToProfile" type="button" class="d-btn min-h-12 sm:mr-auto" :class="whiteCardSecondaryButtonClass()" data-test="app-onboarding-back-profile" :disabled="isSubmitting" @click="backToProfile">
-                  {{ t('button-back') }}
-                </button>
-                <button type="button" class="d-btn min-h-12" :class="whiteCardPrimaryButtonClass()" data-test="app-onboarding-continue-intent" :disabled="!selectedIntent || isSubmitting" @click="continueFromGoal()">
-                  {{ t('unified-onboarding-continue-intent') }}<IconArrowRight class="h-4 w-4" />
-                </button>
-              </div>
-            </template>
+            </div>
+
+            <div class="onboarding-intent-options grid gap-3 sm:grid-cols-2">
+              <button v-for="option in intentOptions" :key="option.value" type="button" class="d-btn onboarding-intent-option group h-auto min-h-20 w-full items-center justify-start gap-3 whitespace-normal rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-900" :class="whiteCardToggleButtonClass(selectedIntent === option.value)" :data-test="`onboarding-intent-${option.value}`" @click="selectedIntent = option.value">
+                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-500/10 text-primary-500"><component :is="option.icon" class="h-5 w-5" /></span>
+                <span class="min-w-0">
+                  <span class="block text-sm font-semibold text-slate-950 dark:text-white">{{ t(`organization-onboarding-intent-option-${option.value}-label`) }}</span>
+                  <span class="onboarding-intent-option-description mt-1 block text-xs leading-5 text-slate-600 dark:text-slate-300">{{ t(`organization-onboarding-intent-option-${option.value}-desc`) }}</span>
+                </span>
+              </button>
+            </div>
+            <p class="-mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-goal-decision-hint">
+              {{ t('onboarding-goal-decision-hint') }}
+            </p>
+            <div class="onboarding-intent-actions flex flex-col-reverse gap-3 border-t border-slate-200 pt-6 sm:flex-row sm:justify-end dark:border-white/15">
+              <button v-if="canReturnToProfile" type="button" class="d-btn min-h-12 sm:mr-auto" :class="whiteCardSecondaryButtonClass()" data-test="app-onboarding-back-profile" :disabled="isSubmitting" @click="backToProfile">
+                {{ t('button-back') }}
+              </button>
+              <button type="button" class="d-btn min-h-12" :class="whiteCardPrimaryButtonClass()" data-test="app-onboarding-continue-intent" :disabled="!selectedIntent || isSubmitting" @click="continueFromGoal()">
+                {{ t('unified-onboarding-continue-intent') }}<IconArrowRight class="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -4007,7 +3589,7 @@ defineExpose({
                     class="d-btn min-h-12"
                     :class="whiteCardSecondaryButtonClass()"
                     :disabled="isAppDetailsNavigationPending"
-                    @click="appDetailsStep === 'name' ? (props.preOrg ? viewPreviousStep(webNativeDevelopmentEnvironmentTreatment ? 'publish_app_question' : 'intent') : router.push('/apps')) : viewPreviousAppDetailsStep()"
+                    @click="appDetailsStep === 'name' ? (props.preOrg ? viewPreviousStep('intent') : router.push('/apps')) : viewPreviousAppDetailsStep()"
                   >
                     {{ appDetailsStep === 'name' && !props.preOrg ? t('button-cancel') : t('button-back') }}
                   </button>
@@ -4337,28 +3919,6 @@ defineExpose({
 
               <BillingRegionChoice v-model="billingAccount" />
 
-              <div v-if="showWebNativeRecommendation" class="rounded-2xl border border-primary-500/30 bg-primary-500/5 p-5 dark:border-primary-500/30 dark:bg-primary-500/10" data-test="onboarding-webnative-recommendation">
-                <div class="flex gap-3">
-                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-500 text-white"><IconSparkles class="h-5 w-5" /></span>
-                  <div>
-                    <h3 class="text-lg font-semibold text-slate-950 dark:text-white">
-                      {{ t('organization-onboarding-webnative-title') }}
-                    </h3>
-                    <p class="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                      {{ t('organization-onboarding-webnative-description') }}
-                    </p>
-                  </div>
-                </div>
-                <div class="mt-5 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-                  <button type="button" class="d-btn min-h-12" :class="whiteCardSecondaryButtonClass()" data-test="onboarding-webnative-continue-capgo" @click="continueWithCapgoFromWebNativeRecommendation()">
-                    {{ t('organization-onboarding-webnative-continue-capgo') }}
-                  </button>
-                  <a :href="WEBNATIVE_APP_URL" target="_blank" rel="noopener noreferrer" class="d-btn min-h-12" :class="whiteCardPrimaryButtonClass()" data-test="onboarding-webnative-check-website" @click="trackWebNativeRecommendationClick()">
-                    {{ t('organization-onboarding-webnative-check-website') }}<IconArrowRight class="h-4 w-4" />
-                  </a>
-                </div>
-              </div>
-
               <p class="text-xs leading-5 text-slate-500 dark:text-slate-400" data-test="onboarding-required-legend">
                 <span class="text-red-500" aria-hidden="true">*</span> {{ t('onboarding-required-legend') }}
               </p>
@@ -4368,7 +3928,6 @@ defineExpose({
                   {{ t('button-back') }}
                 </button>
                 <button
-                  v-if="!showWebNativeRecommendation"
                   type="button"
                   class="d-btn min-h-12"
                   :class="whiteCardPrimaryButtonClass()"
@@ -4497,35 +4056,6 @@ defineExpose({
           @channel-analytics="trackChannelEvent"
           @snapshot="publishChecklistSnapshot"
         />
-
-        <div v-else-if="flowStep === 'channel' && newChannelTreatment && createdApp">
-          <ChannelDefaultRoutingOnboarding
-            v-if="setupStage === 'channel-routing'"
-            @analytics="trackChannelEvent"
-            @continue="continueFromChannelDefaultRouting"
-          />
-
-          <ChannelSelfAssignOnboarding
-            v-else-if="setupStage === 'channel-self-assign'"
-            @analytics="trackChannelEvent"
-            @back="goBackFromSetupStage"
-            @continue="continueFromChannelSelfAssign"
-          />
-
-          <ChannelConsoleAssignOnboarding
-            v-else-if="setupStage === 'channel-console-assign'"
-            @analytics="trackChannelEvent"
-            @back="goBackFromSetupStage"
-            @continue="continueFromChannelConsoleAssign"
-          />
-
-          <ChannelCreateOnboarding
-            v-else-if="setupStage === 'channel-create'"
-            :app-id="createdApp.app_id"
-            @analytics="trackChannelEvent"
-            @continue="continueFromChannelCreate"
-          />
-        </div>
 
         <div v-else-if="flowStep === 'setup' && createdApp">
           <div data-test="onboarding-setup-cli" class="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/15 dark:bg-slate-900/95">

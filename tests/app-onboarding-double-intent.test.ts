@@ -2,9 +2,8 @@ import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/u
 import { randomUUID } from 'node:crypto'
 import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, describe, expect, it } from 'vitest'
-import { getOrCreateUserABTests } from '../supabase/functions/_backend/utils/ab_tests.ts'
 import { APP_ONBOARDING_OTA_V1_STEP_IDS, parseAppOnboarding } from '../supabase/functions/_backend/utils/appOnboarding.ts'
-import { POSTGRES_URL, requestDirectDatabaseRoute } from './test-utils.ts'
+import { POSTGRES_URL } from './test-utils.ts'
 
 const pool = new Pool({ connectionString: POSTGRES_URL, max: 4 })
 const experiment = 'todo_list_v4_double_intent'
@@ -79,9 +78,6 @@ describe('persisted double intent checklist lifecycle', () => {
   }))
 
   it.concurrent.each([
-    { branch: 'B' },
-    { branch: null },
-    { branch: 'C' },
     { invited: true },
     { intent: 'ota' },
     { intent: 'builder' },
@@ -208,7 +204,7 @@ describe('persisted double intent checklist lifecycle', () => {
     }
   }))
 
-  it('upgrades a pre-existing app through the real assignment endpoint service even when A was already persisted', async () => {
+  it('upgrades a pre-existing app through reconcile_double_intent_app_onboarding even under concurrency', async () => {
     const client = await pool.connect()
     let f: Awaited<ReturnType<typeof fixture>> | undefined
     try {
@@ -216,26 +212,18 @@ describe('persisted double intent checklist lifecycle', () => {
       const progress = (await f.read()).onboarding
       progress.setup.steps.ota.add_code = { status: 'done', at }
       await client.query('UPDATE public.apps SET onboarding = $2 WHERE app_id = $1', [f.appId, progress])
-      await client.query('UPDATE public.users SET onboarding = $2 WHERE id = $1', [f.userId, { ...f.onboarding, abtests: { [experiment]: assignment() } }])
       const userId = f.userId
-      const assignments = await requestDirectDatabaseRoute<Record<string, unknown>>((app) => {
-        app.get('/', async c => c.json(await getOrCreateUserABTests(c as any, userId)))
-      })
-      expect(assignments[experiment]).toEqual(assignment())
-      const { onboarding } = await f.read()
-      expectBoth(onboarding)
-      expect(onboarding.setup.steps.ota.add_code).toEqual({ status: 'done', at })
-      // Exercise eight concurrent callers through a bounded pool, leaving room
-      // for the unrelated read and other parallel test files.
       const parallel = new Pool({ connectionString: POSTGRES_URL, max: 3 })
       try {
         const results = await Promise.all([
           ...Array.from({ length: 8 }, () => parallel.query('SELECT public.reconcile_double_intent_app_onboarding($1) AS changed', [userId])),
           parallel.query('SELECT id FROM public.orgs LIMIT 1'),
         ])
-        expect(results.slice(0, 8).map(result => result.rows[0].changed)).toEqual(Array.from({ length: 8 }).fill(0))
+        expect(results.slice(0, 8).map(result => Number(result.rows[0].changed)).reduce((sum, n) => sum + n, 0)).toBe(1)
         expect(results[8].rows).toHaveLength(1)
-        expect((await f.read()).onboarding).toEqual(onboarding)
+        const { onboarding } = await f.read()
+        expectBoth(onboarding)
+        expect(onboarding.setup.steps.ota.add_code).toEqual({ status: 'done', at })
       }
       finally {
         await parallel.end()

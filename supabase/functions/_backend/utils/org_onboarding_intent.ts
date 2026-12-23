@@ -35,12 +35,21 @@ export function parseOrgOnboardingDevelopmentEnvironment(onboarding: unknown): O
 
 export function buildOnboardingIntentBentoTags(intent: OrgOnboardingIntent): { segments: string[], deleteSegments: string[] } {
   const activeTag = `onboarding_intent:${intent}`
+  // Keep syncing the legacy ab:new_emails tag for known intents so Bento's live
+  // "Aha moment" workflow keeps routing subscribers to the new email sequence.
+  const hasKnownIntent = intent !== 'unknown'
 
   return {
-    segments: [activeTag],
-    deleteSegments: ORG_ONBOARDING_INTENTS
-      .filter(value => value !== intent)
-      .map(value => `onboarding_intent:${value}`),
+    segments: [
+      activeTag,
+      ...(hasKnownIntent ? ['ab:new_emails'] : []),
+    ],
+    deleteSegments: [
+      ...ORG_ONBOARDING_INTENTS
+        .filter(value => value !== intent)
+        .map(value => `onboarding_intent:${value}`),
+      ...(hasKnownIntent ? ['ab:no_new_emails'] : []),
+    ],
   }
 }
 

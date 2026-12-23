@@ -119,9 +119,7 @@ async function prepareOrgWebhooksMcpScreenshot(
 }
 
 async function prepareProfileGoalScreenshot(page: Page, completed = false) {
-  const assignments = {}
   let profile: Record<string, unknown> | undefined
-  await page.route('**/private/onboarding_ab_tests', route => route.fulfill({ json: { assignments } }))
   await routeConsoleQuery(page, 'get_orgs_v7', route => route.fulfill(consoleQueryJson([])))
   await routeConsoleQuery(page, 'users', async (route, query) => {
     // Welcome persists a draft before opening About you. Keep those writes local
@@ -145,7 +143,6 @@ async function prepareProfileGoalScreenshot(page: Page, completed = false) {
       first_name: completed ? 'Example' : '',
       last_name: completed ? 'User' : '',
       onboarding: {
-        abtests: assignments,
         setup_mode: 'manual',
         version: 6,
         ...(completed ? { profile_completed_at: '2026-10-20T11:00:00.000Z', org_name: 'Example Company' } : {}),
