@@ -186,8 +186,8 @@ SELECT throws_ok(
       true
     FROM transfer_rls_channel_binding_target AS target
   $$,
-  '42501',
-  'new row violates row-level security policy for table "role_bindings"',
+  'P0001',
+  'Admins cannot elevate privileges!',
   'former org member cannot insert a channel role_binding after transfer'
 );
 
