@@ -163,7 +163,7 @@ SELECT throws_ok(
       tests.get_supabase_uid('transfer_rls_member'),
       roles.id,
       public.rbac_scope_channel(),
-      '12600000-0000-4000-8000-000000000124'::uuid,
+      '12600000-0000-4000-8000-000000000125'::uuid,
       apps.id,
       channels.rbac_id,
       tests.get_supabase_uid('transfer_rls_member'),
