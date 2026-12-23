@@ -45,7 +45,8 @@ describe('terminal git sync request', () => {
       expect(script).toContain(`runuser -u capgo -g capgo`)
       expect(script).toContain('unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0')
       expect(script).not.toMatch(/\bg add\b/)
-      expect(script).not.toMatch(/\bg_ws add\b.*GIT_CONFIG_VALUE_0/)
+      expect(script).toContain('g_ws() {\n  prep_ws_git')
+      expect(script).toContain('strip_git_auth')
       expect(script).toContain('g_net ls-remote')
       expect(script).toContain('g_net fetch')
       if (action === 'push') {
