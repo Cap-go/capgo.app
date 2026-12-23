@@ -68,8 +68,11 @@ describe('terminal git sync request', () => {
       }
       if (action === 'pull')
         expect(script).toContain('read-tree -m -u')
-      if (action === 'push')
-        expect(script).toContain('MIRROR_COMMIT')
+      if (action === 'push') {
+        expect(script).toContain('CAPGO_PREPARED_COMMIT')
+        expect(script).toContain('MIRROR_COMMIT="$CAPGO_PREPARED_COMMIT"')
+        expect(script).toContain('Prepared commit does not match mirror tip')
+      }
       expect(script).toContain(`runuser -u capgo -g capgo`)
       expect(script).toContain('unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0')
       expect(script).toContain('env -i PATH="$PATH" runuser')
@@ -162,6 +165,22 @@ describe.runIf(hasGit)('terminal git sync script', () => {
   function runRepair(workspace: string) {
     const env = { ...sanitizedGitEnv(), CAPGO_GIT_DIR: gitDir(workspace) }
     const script = buildRepairWorkspaceOwnershipScript().replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
+    return spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
+  }
+  function runPruneNulOnScope(workspace: string, scopeDir: string) {
+    const pull = buildGitSyncScript('pull')
+    const blockStart = pull.indexOf('g_ws() {')
+    const blockEnd = pull.indexOf('clear_scope_index_lock()')
+    const gitAndPrune = pull.slice(blockStart, blockEnd)
+    const env = { ...sanitizedGitEnv(), CAPGO_GIT_DIR: gitDir(workspace) }
+    const script = [
+      `GIT_BASE='${gitDir(workspace)}'`,
+      `GIT_WORK_TREE='${workspace}'`,
+      'export GIT_WORK_TREE',
+      `cd '${workspace}'`,
+      gitAndPrune,
+      `scope_ws '${scopeDir}' ls-files -z | prune_nul`,
+    ].join('\n')
     return spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
   }
 
@@ -641,12 +660,12 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(run('push', spSeedB, 'b', symPruneRemote, 'other')).toMatchObject({ ok: true, status: 'pushed' })
     const spWs = mkdtempSync(join(root, 'sp-ws-'))
     expect(run('pull', spWs, undefined, symPruneRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
-    // Replace tracked directory `sub` with a symlink to `outsideDir`, simulate interrupted switch pruning `main`.
+    const mainScope = activeScopeDir(spWs)
     rmSync(join(spWs, 'sub'), { recursive: true, force: true })
     symlinkSync(outsideDir, join(spWs, 'sub'))
-    const spActive = readFileSync(join(gitDir(spWs), '.active-key'), 'utf8').trim()
-    writeFileSync(join(gitDir(spWs), '.switch-in-progress'), `nonexistent-prev\n${spActive}\n${symPruneRemote}\nother\n`)
-    runRepair(spWs)
+    const pruneFailed = runPruneNulOnScope(spWs, mainScope)
+    expect(pruneFailed.status).not.toBe(0)
+    expect(`${pruneFailed.stdout}${pruneFailed.stderr}`).toContain('CAPGO_PRUNE_FAILED')
     expect(readFileSync(outsideFile, 'utf8')).toBe('DO_NOT_DELETE')
   })
 })

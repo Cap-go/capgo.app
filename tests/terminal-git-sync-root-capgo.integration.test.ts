@@ -75,7 +75,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   }
 
   function scopeKey(repository: string, branch: string) {
-    return createHash('sha256').update(`${repository}\n${branch}`).digest('hex')
+    return createHash('sha256').update(`${repository}\n${branch}\n`).digest('hex')
   }
 
   function runRepair(workspace: string) {
@@ -212,11 +212,17 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
 
   it('does not delete the previous scope when seeding a new branch fails mid-bundle', () => {
     const branchRemote = bareRemote('bundle-fail')
+    const devKey = scopeKey(branchRemote, 'dev')
+    const probe = workspaceDir('bundle-ok-')
+    writeFileSync(join(probe, 'seed.txt'), 'seed')
+    expect(run('push', probe, branchRemote, 'dev', 'seed dev')).toMatchObject({ ok: true, status: 'pushed' })
+    expect(existsSync(join(gitDir(probe), 'scopes', devKey))).toBe(true)
     const ws = workspaceDir('bundle-fail-ws-')
     writeFileSync(join(ws, 'keep-main.txt'), 'keep')
     expect(run('push', ws, branchRemote, 'main', 'main')).toMatchObject({ ok: true, status: 'pushed' })
     const mainKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
-  const mainScope = join(gitDir(ws), 'scopes', mainKey)
+    const mainScope = join(gitDir(ws), 'scopes', mainKey)
+    expect(existsSync(mainScope)).toBe(true)
     writeFileSync(join(ws, 'only-local.txt'), 'local-only')
     const broken = buildGitSyncScript('push').replace(
       'if g_ws bundle create - "$ref_1" 2>/dev/null > "$tmp"; then',
@@ -225,7 +231,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     const failed = run('push', ws, branchRemote, 'dev', 'new branch', broken)
     expect(failed.ok).toBe(false)
     expect(spawnSync('test', ['-e', join(mainScope, 'HEAD')]).status).toBe(0)
-    expect(spawnSync('test', ['-d', join(gitDir(ws), 'scopes', scopeKey(branchRemote, 'dev'))]).status).not.toBe(0)
+    expect(existsSync(join(gitDir(ws), 'scopes', devKey))).toBe(false)
     expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
   })
 
