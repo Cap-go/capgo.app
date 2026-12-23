@@ -4,12 +4,14 @@ const {
   cleanStoredImageMetadataMock,
   createApiKeyMock,
   syncBentoFirstOrgOnEmailChangeMock,
+  syncUserAhaEmailTagsMock,
   syncUserDisplayNameIntegrationsMock,
   syncUserPreferenceTagsMock,
 } = vi.hoisted(() => ({
   cleanStoredImageMetadataMock: vi.fn(async () => undefined),
   createApiKeyMock: vi.fn(async () => undefined),
   syncBentoFirstOrgOnEmailChangeMock: vi.fn(async () => true as boolean | undefined),
+  syncUserAhaEmailTagsMock: vi.fn(async () => undefined as boolean | undefined),
   syncUserDisplayNameIntegrationsMock: vi.fn(async () => true),
   syncUserPreferenceTagsMock: vi.fn(async () => undefined),
 }))
@@ -33,6 +35,10 @@ vi.mock('../supabase/functions/_backend/utils/image.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   createApiKey: createApiKeyMock,
+}))
+
+vi.mock('../supabase/functions/_backend/utils/user_aha_email_tags.ts', () => ({
+  syncUserAhaEmailTags: syncUserAhaEmailTagsMock,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/user_preferences.ts', () => ({
@@ -123,6 +129,25 @@ describe('user update Bento subscriber identity', () => {
       oldRecord,
       'old.user@example.com',
     )
+    expect(syncUserAhaEmailTagsMock).toHaveBeenCalledWith(
+      expect.anything(),
+      'new.user@example.com',
+      record,
+      oldRecord,
+      'old.user@example.com',
+    )
+  })
+
+  it('returns 5xx before display name sync and API key creation when Aha email tag sync fails', async () => {
+    syncUserAhaEmailTagsMock.mockResolvedValueOnce(false)
+    const oldRecord = userRecord('same@example.com', { onboarding: {} })
+    const record = userRecord('same@example.com', { onboarding: { intent: 'ota' } })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(500)
+    expect(syncUserDisplayNameIntegrationsMock).not.toHaveBeenCalled()
+    expect(createApiKeyMock).not.toHaveBeenCalled()
   })
 
   it('syncs display names after preferences when first or last name changes', async () => {

@@ -6,6 +6,7 @@ import { BRES, middlewareAPISecret, quickError, simpleError, triggerValidator } 
 import { cleanStoredImageMetadata } from '../utils/image.ts'
 import { cloudlog } from '../utils/logging.ts'
 import { createApiKey } from '../utils/supabase.ts'
+import { syncUserAhaEmailTags } from '../utils/user_aha_email_tags.ts'
 import { syncUserDisplayNameIntegrations, userDisplayNameChanged } from '../utils/user_display_name_sync.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 
@@ -33,6 +34,9 @@ app.post('/', middlewareAPISecret, triggerValidator('users', 'UPDATE'), async (c
   }
 
   await syncUserPreferenceTags(c, newEmail, record, oldRecord, oldEmail)
+  const ahaEmailResult = await syncUserAhaEmailTags(c, newEmail, record, oldRecord, oldEmail)
+  if (ahaEmailResult === false)
+    quickError(500, 'bento_aha_email_tag_failed', 'Bento Aha moment email tag delivery failed')
 
   if (userDisplayNameChanged(oldRecord, record)) {
     const synced = await syncUserDisplayNameIntegrations(c, record)

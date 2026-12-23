@@ -92,3 +92,120 @@ BEGIN
   RETURN v_changed;
 END;
 $$;
+
+-- Automatically upgrade pre-existing unfinished apps when a self-signup user
+-- later selects a double intent (both / exploring). Uses the same users -> apps
+-- lock order as assign_app_onboarding_todo_list_version and reconcile_double_intent_app_onboarding.
+CREATE OR REPLACE FUNCTION "public"."reconcile_double_intent_on_user_update"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  PERFORM public.reconcile_double_intent_app_onboarding(NEW.id);
+  RETURN NEW;
+END;
+$$;
+
+ALTER FUNCTION "public"."reconcile_double_intent_on_user_update"() OWNER TO "postgres";
+REVOKE ALL ON FUNCTION "public"."reconcile_double_intent_on_user_update"() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS "reconcile_double_intent_on_user_update" ON "public"."users";
+CREATE TRIGGER "reconcile_double_intent_on_user_update"
+  AFTER UPDATE OF "onboarding" ON "public"."users"
+  FOR EACH ROW
+  WHEN (
+    NEW.created_via_invite IS FALSE
+    AND COALESCE(NEW.onboarding ->> 'intent', '') IN ('both', 'exploring')
+    AND COALESCE(OLD.onboarding ->> 'intent', '') IS DISTINCT FROM COALESCE(NEW.onboarding ->> 'intent', '')
+  )
+  EXECUTE FUNCTION "public"."reconcile_double_intent_on_user_update"();
+
+-- Synchronously reconcile an eligible unfinished app when onboarding resumes
+-- (e.g., if org intent became eligible after app creation). Reads orgs/users
+-- via MVCC SELECT while holding the apps FOR UPDATE lock to avoid lock-order inversion.
+CREATE OR REPLACE FUNCTION "public"."verify_getting_started"("p_app_id" character varying) RETURNS "jsonb"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_owner_org uuid;
+  v_onboarding jsonb;
+BEGIN
+  IF p_app_id IS NULL OR btrim(p_app_id) = '' THEN
+    RAISE EXCEPTION 'APP_NOT_FOUND';
+  END IF;
+
+  SELECT apps.owner_org
+  INTO v_owner_org
+  FROM public.apps
+  WHERE apps.app_id = p_app_id
+  FOR UPDATE;
+
+  IF v_owner_org IS NULL THEN
+    RAISE EXCEPTION 'NO_PERMISSION';
+  END IF;
+
+  IF NOT public.rbac_check_permission_request(
+    public.rbac_perm_app_read(),
+    v_owner_org,
+    p_app_id,
+    NULL::bigint
+  ) THEN
+    RAISE EXCEPTION 'NO_PERMISSION';
+  END IF;
+
+  v_onboarding := public.refresh_one_app_onboarding_progress(p_app_id);
+
+  -- Completing pending onboarding fires cleanup_onboarding_app_data_on_complete.
+  -- Keep that write behind app.update_settings so app readers cannot wipe demo data.
+  IF public.rbac_check_permission_request(
+    public.rbac_perm_app_update_settings(),
+    v_owner_org,
+    p_app_id,
+    NULL::bigint
+  ) THEN
+    UPDATE public.apps AS a
+    SET onboarding = public.add_double_intent_onboarding_paths(a.onboarding)
+    FROM public.orgs AS o
+    JOIN public.users AS u ON u.id = o.created_by
+    WHERE a.app_id = p_app_id
+      AND a.owner_org = o.id
+      AND u.created_via_invite IS FALSE
+      AND u.onboarding ->> 'intent' IN ('both', 'exploring')
+      AND o.onboarding ->> 'intent' IN ('both', 'exploring')
+      AND a.onboarding ->> 'created_by_user_id' = u.id::text
+      AND a.need_onboarding IS TRUE
+      AND NOT a.onboarding ? 'getting_started_dismissed_at'
+      AND COALESCE(a.onboarding #>> '{setup,outcome}', '') NOT IN ('completed', 'skipped')
+      AND a.onboarding IS DISTINCT FROM public.add_double_intent_onboarding_paths(a.onboarding);
+
+    IF public.app_has_real_bundle(p_app_id)
+      AND NOT public.has_seeded_demo_data(p_app_id)
+    THEN
+      PERFORM public.try_complete_pending_onboarding(p_app_id);
+    END IF;
+  END IF;
+
+  SELECT apps.onboarding
+  INTO v_onboarding
+  FROM public.apps
+  WHERE apps.app_id = p_app_id;
+
+  RETURN v_onboarding;
+END;
+$$;
+
+-- One-time idempotent backfill for already-eligible unfinished apps.
+UPDATE public.apps AS a
+SET onboarding = public.add_double_intent_onboarding_paths(a.onboarding)
+FROM public.orgs AS o
+JOIN public.users AS u ON u.id = o.created_by
+WHERE a.owner_org = o.id
+  AND u.created_via_invite IS FALSE
+  AND u.onboarding ->> 'intent' IN ('both', 'exploring')
+  AND o.onboarding ->> 'intent' IN ('both', 'exploring')
+  AND a.onboarding ->> 'created_by_user_id' = u.id::text
+  AND a.need_onboarding IS TRUE
+  AND NOT a.onboarding ? 'getting_started_dismissed_at'
+  AND COALESCE(a.onboarding #>> '{setup,outcome}', '') NOT IN ('completed', 'skipped')
+  AND a.onboarding IS DISTINCT FROM public.add_double_intent_onboarding_paths(a.onboarding);

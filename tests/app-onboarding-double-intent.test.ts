@@ -192,30 +192,66 @@ describe('persisted double intent checklist lifecycle', () => {
 
   it.concurrent('keeps reconciliation and its merge helper service-only with empty search paths', async () => inTransaction(async (client) => {
     for (const role of ['anon', 'authenticated']) {
-      for (const signature of ['public.reconcile_double_intent_app_onboarding(uuid)', 'public.add_double_intent_onboarding_paths(jsonb)']) {
+      for (const signature of [
+        'public.reconcile_double_intent_app_onboarding(uuid)',
+        'public.reconcile_double_intent_on_user_update()',
+        'public.add_double_intent_onboarding_paths(jsonb)',
+      ]) {
         expect((await client.query('SELECT pg_catalog.has_function_privilege($1, $2, \'EXECUTE\') AS allowed', [role, signature])).rows[0].allowed).toBe(false)
       }
     }
     const rows = (await client.query(`SELECT p.proname, p.proconfig, r.rolname FROM pg_catalog.pg_proc p
       JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
-      WHERE p.oid IN ('public.reconcile_double_intent_app_onboarding(uuid)'::regprocedure, 'public.add_double_intent_onboarding_paths(jsonb)'::regprocedure)`)).rows
-    expect(rows).toHaveLength(2)
+      WHERE p.oid IN (
+        'public.reconcile_double_intent_app_onboarding(uuid)'::regprocedure,
+        'public.reconcile_double_intent_on_user_update()'::regprocedure,
+        'public.add_double_intent_onboarding_paths(jsonb)'::regprocedure
+      )`)).rows
+    expect(rows).toHaveLength(3)
     for (const row of rows) {
       expect(row.rolname).toBe('postgres')
       expect(row.proconfig).toContain('search_path=""')
     }
   }))
 
+  it.concurrent('reconciles pre-existing unfinished apps automatically when user intent updates to both or exploring', async () => inTransaction(async (client) => {
+    const f = await fixture(client, { intent: 'ota', orgIntent: 'both' })
+    expect((await f.read()).onboarding.setup.paths).toEqual(['ota'])
+    await client.query('UPDATE public.users SET onboarding = $2 WHERE id = $1', [f.userId, { intent: 'both' }])
+    const { onboarding } = await f.read()
+    expectBoth(onboarding)
+    expect(onboarding.setup.selected_path).toBe('ota')
+  }))
+
+  it.concurrent('reconciles a pre-existing unfinished app synchronously in verify_getting_started when org intent becomes eligible', async () => inTransaction(async (client) => {
+    const f = await fixture(client, { intent: 'both', orgIntent: 'ota' })
+    expect((await f.read()).onboarding.setup.paths).toEqual(['ota'])
+    await client.query('UPDATE public.orgs SET onboarding = $2 WHERE id = $1', [f.orgId, { intent: 'both' }])
+    await client.query('SELECT pg_catalog.set_config(\'request.jwt.claims\', $1, true)', [JSON.stringify({ sub: f.userId, role: 'authenticated' })])
+    await client.query('SET LOCAL ROLE authenticated')
+    const verified = (await client.query('SELECT public.verify_getting_started($1) AS onboarding', [f.appId])).rows[0].onboarding
+    await client.query('RESET ROLE')
+    expectBoth(verified)
+    expectBoth((await f.read()).onboarding)
+  }))
+
   it('upgrades a pre-existing app through reconcile_double_intent_app_onboarding even under concurrency', async () => {
     const client = await pool.connect()
     let f: Awaited<ReturnType<typeof fixture>> | undefined
     try {
-      f = await fixture(client, { intent: 'ota', orgIntent: 'ota' })
+      // Write a single-path OTA setup onto an already-eligible user/org app so
+      // the users trigger does not pre-upgrade it before the concurrent calls run.
+      f = await fixture(client)
       const progress = (await f.read()).onboarding
-      progress.setup.steps.ota.add_code = { status: 'done', at }
+      progress.setup = {
+        todo_list_version: 4,
+        ota_todo_list_version: '1',
+        paths: ['ota'],
+        selected_path: 'ota',
+        outcome: 'in_progress',
+        steps: { ota: { add_code: { status: 'done', at } } },
+      }
       await client.query('UPDATE public.apps SET onboarding = $2 WHERE app_id = $1', [f.appId, progress])
-      await client.query('UPDATE public.users SET onboarding = \'{"intent":"both"}\'::jsonb WHERE id = $1', [f.userId])
-      await client.query('UPDATE public.orgs SET onboarding = \'{"intent":"both"}\'::jsonb WHERE id = $1', [f.orgId])
       const userId = f.userId
       const parallel = new Pool({ connectionString: POSTGRES_URL, max: 3 })
       try {

@@ -13,6 +13,7 @@ import { trackOpenAIRegistration } from '../utils/openai_ads.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { createApiKey } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
+import { syncUserAhaEmailTags } from '../utils/user_aha_email_tags.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { listPlanNames } from './queries.generated.ts'
@@ -54,6 +55,9 @@ app.post('/', middlewareAPISecret, triggerValidator('users', 'INSERT'), async (c
   cloudlog({ requestId: c.get('requestId'), message: 'createCustomer stripe' })
   await syncUserPreferenceTags(c, normalizeBentoEmail(record.email), record)
   await syncBentoFirstOrgOnUserCreate(c, record)
+  const ahaEmailResult = await syncUserAhaEmailTags(c, normalizeBentoEmail(record.email), record)
+  if (ahaEmailResult === false)
+    quickError(500, 'bento_aha_email_tag_failed', 'Bento Aha moment email tag delivery failed')
   // The offer lives in server-only app metadata (set by /auth/register).
   // Skip when Bento is off so the plans lookup can never fail provisioning for nothing.
   if (isBentoConfigured(c) && isDirectOfferMetadata(authUser.app_metadata)) {
