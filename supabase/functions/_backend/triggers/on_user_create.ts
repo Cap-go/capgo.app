@@ -2,7 +2,6 @@ import type { Context } from 'hono'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { Database } from '../utils/supabase.types.ts'
 import { Hono } from 'hono/tiny'
-import { syncNewUserABTests } from '../utils/ab_tests.ts'
 import { isBentoConfigured, syncBentoSubscriberTags, trackBentoEvent } from '../utils/bento.ts'
 import { normalizeBentoEmail, prepareNewUserProvisioning, syncBentoFirstOrgOnUserCreate } from '../utils/bento_first_org.ts'
 import { directOfferTrialTagsToRemove, hasProvisionedCardTrial } from '../utils/billing_bento_tags.ts'
@@ -14,6 +13,7 @@ import { trackOpenAIRegistration } from '../utils/openai_ads.ts'
 import { closeClient, getPgClient } from '../utils/pg.ts'
 import { createApiKey } from '../utils/supabase.ts'
 import { sendEventToTracking } from '../utils/tracking.ts'
+import { syncUserAhaEmailTags } from '../utils/user_aha_email_tags.ts'
 import { syncUserPreferenceTags } from '../utils/user_preferences.ts'
 import { backgroundTask } from '../utils/utils.ts'
 import { listPlanNames } from './queries.generated.ts'
@@ -52,10 +52,12 @@ app.post('/', middlewareAPISecret, triggerValidator('users', 'INSERT'), async (c
   const authUser = await getAuthUser(c, record.id)
   const registrationMetadata = authUser.user_metadata ?? {}
   await createApiKey(c, record.id)
-  await syncNewUserABTests(c, normalizeBentoEmail(record.email), record)
   cloudlog({ requestId: c.get('requestId'), message: 'createCustomer stripe' })
   await syncUserPreferenceTags(c, normalizeBentoEmail(record.email), record)
   await syncBentoFirstOrgOnUserCreate(c, record)
+  const ahaEmailResult = await syncUserAhaEmailTags(c, record.id, normalizeBentoEmail(record.email), record)
+  if (ahaEmailResult === false)
+    quickError(500, 'bento_aha_email_tag_failed', 'Bento Aha moment email tag delivery failed')
   // The offer lives in server-only app metadata (set by /auth/register).
   // Skip when Bento is off so the plans lookup can never fail provisioning for nothing.
   if (isBentoConfigured(c) && isDirectOfferMetadata(authUser.app_metadata)) {

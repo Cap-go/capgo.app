@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   deliverWebhook: vi.fn(),
   updateDeliveryResult: vi.fn(async () => undefined),
   checkPermission: vi.fn(async () => true),
-  getOrCreateUserABTests: vi.fn(async () => undefined),
   cloudlogErr: vi.fn(),
   logPgError: vi.fn(),
 }))
@@ -56,10 +55,6 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: mocks.checkPermission,
-}))
-
-vi.mock('../supabase/functions/_backend/utils/ab_tests.ts', () => ({
-  getOrCreateUserABTests: mocks.getOrCreateUserABTests,
 }))
 
 vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({
