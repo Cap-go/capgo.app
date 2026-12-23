@@ -26,7 +26,7 @@ const isLoggingOut = ref(false)
 const isNewOrganization = route.query.new_org === '1'
 // Users pick AI or manual setup before the wizard, also when creating another organization.
 // A first-time user already inside the manual wizard (saved progress, resume link) keeps it.
-const explicitResume = typeof route.query.resume === 'string' || typeof route.query.step === 'string'
+const explicitResume = typeof route.query.resume === 'string' || typeof route.query.step === 'string' || route.query.conflictResume === '1'
 const setupScreen = ref(initialOnboardingSetupScreen({
   onboarding: main.user?.onboarding,
   newOrganization: isNewOrganization,

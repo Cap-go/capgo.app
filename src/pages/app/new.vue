@@ -22,7 +22,7 @@ const { currentOrganization } = storeToRefs(organizationStore)
 const isLoading = ref(true)
 const appsCount = ref<number | null>(null)
 // The user first picks their AI agent or the manual wizard, unless they already chose manual.
-const showManualFlow = ref(route.query.mode === 'manual')
+const showManualFlow = ref(route.query.mode === 'manual' || route.query.conflictResume === '1')
 // The AI prompt carries an organization API key: only users who own or may create one get the choice.
 const orgApiKeyAccess = ref<AgentKeyAvailability>('denied')
 const canUseAiAgent = computed(() => orgApiKeyAccess.value === 'available')

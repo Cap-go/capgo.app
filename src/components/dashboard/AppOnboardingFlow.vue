@@ -456,6 +456,9 @@ const detectedManualCliAppLabel = computed(() => {
 const currentOrg = computed(() => organizationStore.currentOrganization)
 
 const resumeAppId = computed(() => props.setupAppId ?? '')
+const isConflictResume = computed(() => (
+  (route.query?.conflictResume ?? router.currentRoute?.value?.query?.conflictResume) === '1'
+))
 const canUseStoreImportPreview = computed(() => useImportedStoreIcon.value && !!storeIconPreview.value)
 const iconPreview = computed(() => localIconPreview.value || (canUseStoreImportPreview.value ? storeIconPreview.value : '') || '')
 const hasImportedStoreMetadata = computed(() => existingAppSetup.value === 'import' && !!(importedStoreAppId.value || storeIconPreview.value || storeAppNamePreview.value))
@@ -620,6 +623,7 @@ let onboardingFlowDisposed = false
 let onboardingInitialPersistInFlight = false
 let pendingClearRetiredIntent = false
 let skipInitialMountOnboardingPersist = false
+let recordSyncedOnboardingSnapshotAfterHydration = false
 let pendingAdoptedOnboardingConflict = false
 let lastSyncedOnboardingSnapshotKey: string | null = null
 const onboardingConflictRecoveryRoute = ref<string | null>(null)
@@ -982,7 +986,7 @@ async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org
   // and unmount can never overwrite the newer record, then route to the matching
   // destination so the user never gets stuck on a spinner.
   const fallbackRoute = fresh?.status === 'in_progress' && fresh.flow !== flow
-    ? (fresh.flow === 'existing_org' ? '/app/new' : '/onboarding/app')
+    ? (fresh.flow === 'existing_org' ? '/app/new?mode=manual&conflictResume=1' : '/onboarding/app?conflictResume=1')
     : '/apps'
   return navigateAfterOnboardingConflict(fallbackRoute)
 }
@@ -1129,6 +1133,8 @@ async function writeOnboardingProgress(
       }
       else if (inProgressSnapshotKey !== null) {
         lastSyncedOnboardingSnapshotKey = inProgressSnapshotKey
+        if (clearRetiredIntent && !options.clearIntent && !selectedIntent.value)
+          skipInitialMountOnboardingPersist = true
       }
     }
     if (result.status === 'error') {
@@ -1253,6 +1259,24 @@ function applyDefaultPreOrgDetails() {
 async function maybeResumeSavedOnboarding() {
   const flow = props.preOrg ? 'pre_org' : 'existing_org'
   const saved = parseUserOnboardingProgress(main.user?.onboarding)
+
+  if (isConflictResume.value && saved?.status === 'in_progress' && saved.flow === flow) {
+    const savedStep = resumableOnboardingFlowStep(saved, flow)
+    if (!['channel', 'choice', 'install', 'setup'].includes(savedStep)) {
+      if (applyOnboardingProgress(saved)) {
+        await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
+        if (pendingAdoptedOnboardingConflict) {
+          pendingAdoptedOnboardingConflict = false
+          if (await adoptFreshOnboardingAfterConflict(flow))
+            return null
+        }
+        return true
+      }
+      skipInitialMountOnboardingPersist = true
+      recordSyncedOnboardingSnapshotAfterHydration = true
+      return true
+    }
+  }
 
   if (!shouldPromptOnboardingResume(saved, flow) || !saved || profileHandoff) {
     if (saved?.status === 'in_progress' && saved.flow === flow) {
@@ -3278,6 +3302,22 @@ onMounted(async () => {
         appIdFeedback.value = t('app-onboarding-appid-taken-pick-another', { appId: manualAppId.value.trim() })
         appIdSuggestions.value = buildAlternativeAppIds(manualAppId.value.trim(), { orgName: currentOrg.value?.name })
       }
+      else if (isConflictResume.value) {
+        const savedProgress = parseUserOnboardingProgress(main.user?.onboarding)
+        if (savedProgress?.status === 'in_progress' && savedProgress.flow === 'existing_org') {
+          const savedStep = resumableOnboardingFlowStep(savedProgress, 'existing_org')
+          if (savedProgress.app_id && ['channel', 'setup'].includes(savedStep)) {
+            await navigateAfterOnboardingConflict(getAppGettingStartedPath(savedProgress.app_id))
+            return
+          }
+          if (savedStep === 'details') {
+            applyOnboardingProgress(savedProgress)
+            resumedFlow = true
+            skipInitialMountOnboardingPersist = true
+            recordSyncedOnboardingSnapshotAfterHydration = true
+          }
+        }
+      }
     }
     else if (await leaveSplashIfAlreadySetup()) {
       onboardingProgressPersistence.abort()
@@ -3289,6 +3329,11 @@ onMounted(async () => {
   }
   finally {
     await nextTick()
+    clearScheduledOnboardingProgress()
+    if (recordSyncedOnboardingSnapshotAfterHydration) {
+      recordSyncedOnboardingSnapshotAfterHydration = false
+      lastSyncedOnboardingSnapshotKey = comparableOnboardingSnapshotKey(snapshotOnboardingProgress('in_progress'))
+    }
     isHydratingOnboarding.value = false
     let onboardingPersistResult: OnboardingPersistResult = 'skipped'
     if (!onboardingFlowDisposed && !onboardingProgressPersistence.isAborted()) {
@@ -3302,9 +3347,9 @@ onMounted(async () => {
         if (onboardingPersistResult === 'retryable_failure' && !onboardingFlowDisposed)
           onboardingPersistResult = await persistOnboardingProgress()
         onboardingInitialPersistInFlight = false
+        skipInitialMountOnboardingPersist = false
         if (pendingAdoptedOnboardingConflict) {
           pendingAdoptedOnboardingConflict = false
-          skipInitialMountOnboardingPersist = false
           const redirected = await adoptFreshOnboardingAfterConflict(props.preOrg ? 'pre_org' : 'existing_org')
           if (!redirected && !onboardingProgressPersistence.isAborted())
             onboardingPersistResult = 'persisted'
