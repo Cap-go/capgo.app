@@ -100,6 +100,19 @@ VALUES (
   tests.get_supabase_uid('transfer_rls_admin')
 );
 
+CREATE TEMP TABLE transfer_rls_channel_binding_target AS
+SELECT
+  roles.id AS role_id,
+  apps.id AS app_id,
+  channels.rbac_id AS channel_rbac_id
+FROM public.roles
+CROSS JOIN public.apps
+CROSS JOIN public.channels
+WHERE roles.name = public.rbac_role_channel_reader()
+  AND roles.scope_type = public.rbac_scope_channel()
+  AND apps.app_id = 'com.test.transfer.rls.authenticated'
+  AND channels.id = 1260601;
+
 SELECT tests.authenticate_as('transfer_rls_admin');
 SELECT lives_ok(
   $$
@@ -161,21 +174,15 @@ SELECT throws_ok(
     SELECT
       public.rbac_principal_user(),
       tests.get_supabase_uid('transfer_rls_member'),
-      roles.id,
+      target.role_id,
       public.rbac_scope_channel(),
       '12600000-0000-4000-8000-000000000125'::uuid,
-      apps.id,
-      channels.rbac_id,
+      target.app_id,
+      target.channel_rbac_id,
       tests.get_supabase_uid('transfer_rls_member'),
       'pgTAP transfer RLS member binding attempt',
       true
-    FROM public.roles
-    CROSS JOIN public.apps
-    CROSS JOIN public.channels
-    WHERE roles.name = public.rbac_role_channel_reader()
-      AND roles.scope_type = public.rbac_scope_channel()
-      AND apps.app_id = 'com.test.transfer.rls.authenticated'
-      AND channels.id = 1260601
+    FROM transfer_rls_channel_binding_target AS target
   $$,
   '42501',
   'new row violates row-level security policy for table "role_bindings"',
