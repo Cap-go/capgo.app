@@ -1,18 +1,20 @@
 -- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
 BEGIN;
 
-SELECT plan(26);
+SELECT plan(31);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
 SELECT tests.create_supabase_user('transfer_override_member', 'transfer_override_member@test.local');
 SELECT tests.create_supabase_user('transfer_override_only', 'transfer_override_only@test.local');
+SELECT tests.create_supabase_user('transfer_override_dual', 'transfer_override_dual@test.local');
 
 INSERT INTO public.users (id, email, created_at, updated_at)
 VALUES
   (tests.get_supabase_uid('transfer_override_admin'), 'transfer_override_admin@test.local', NOW(), NOW()),
   (tests.get_supabase_uid('transfer_override_member'), 'transfer_override_member@test.local', NOW(), NOW()),
-  (tests.get_supabase_uid('transfer_override_only'), 'transfer_override_only@test.local', NOW(), NOW())
+  (tests.get_supabase_uid('transfer_override_only'), 'transfer_override_only@test.local', NOW(), NOW()),
+  (tests.get_supabase_uid('transfer_override_dual'), 'transfer_override_dual@test.local', NOW(), NOW())
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.orgs (id, created_by, name, management_email)
@@ -104,6 +106,35 @@ SELECT
   'pgTAP transfer override-only principal',
   true
 FROM public.roles
+WHERE roles.name = public.rbac_role_org_member()
+  AND roles.scope_type = public.rbac_scope_org()
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('transfer_override_dual'),
+  roles.id,
+  public.rbac_scope_org(),
+  orgs.id,
+  tests.get_supabase_uid('transfer_override_admin'),
+  'pgTAP transfer dual-org member',
+  true
+FROM public.roles
+CROSS JOIN (
+  VALUES
+    ('12400000-0000-4000-8000-000000000124'::uuid),
+    ('12400000-0000-4000-8000-000000000125'::uuid)
+) AS orgs(id)
 WHERE roles.name = public.rbac_role_org_member()
   AND roles.scope_type = public.rbac_scope_org()
 ON CONFLICT DO NOTHING;
@@ -236,6 +267,62 @@ WHERE roles.name = public.rbac_role_app_reader()
   AND apps.app_id = 'com.test.transfer.channel.overrides'
 ON CONFLICT DO NOTHING;
 
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  app_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('transfer_override_member'),
+  roles.id,
+  public.rbac_scope_app(),
+  '12400000-0000-4000-8000-000000000124'::uuid,
+  apps.id,
+  tests.get_supabase_uid('transfer_override_admin'),
+  'pgTAP transfer old-org app-scoped binding',
+  true
+FROM public.roles
+CROSS JOIN public.apps
+WHERE roles.name = public.rbac_role_app_reader()
+  AND roles.scope_type = public.rbac_scope_app()
+  AND apps.app_id = 'com.test.transfer.channel.overrides'
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  app_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('transfer_override_admin'),
+  roles.id,
+  public.rbac_scope_app(),
+  '12499999-0000-4000-8000-000000000098'::uuid,
+  apps.id,
+  tests.get_supabase_uid('transfer_override_admin'),
+  'pgTAP transfer prior-owner org app binding',
+  true
+FROM public.roles
+CROSS JOIN public.apps
+WHERE roles.name = public.rbac_role_app_reader()
+  AND roles.scope_type = public.rbac_scope_app()
+  AND apps.app_id = 'com.test.transfer.channel.overrides'
+ON CONFLICT DO NOTHING;
+
 INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
 VALUES (
   'com.test.transfer.channel.overrides.control',
@@ -322,6 +409,13 @@ VALUES
     public.rbac_principal_user(),
     tests.get_supabase_uid('transfer_override_only'),
     1240401,
+    public.rbac_perm_channel_update_settings(),
+    true
+  ),
+  (
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('transfer_override_dual'),
+    1240402,
     public.rbac_perm_channel_update_settings(),
     true
   );
@@ -417,6 +511,43 @@ SELECT ok(
     NULL::text
   ),
   'member has channel update_settings on the channel under test before transfer'
+);
+
+SELECT ok(
+  public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_admin'),
+    '12400000-0000-4000-8000-000000000124'::uuid,
+    'com.test.transfer.channel.overrides',
+    1240402,
+    NULL::text
+  ),
+  'org admin has channel access when the permission check uses the source org id before transfer'
+);
+
+SELECT ok(
+  public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_dual'),
+    '12400000-0000-4000-8000-000000000124'::uuid,
+    'com.test.transfer.channel.overrides',
+    1240402,
+    NULL::text
+  ),
+  'dual-org member keeps source-org allow override access before transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides'
+      AND bindings.org_id = '12400000-0000-4000-8000-000000000124'::uuid
+      AND bindings.scope_type = public.rbac_scope_app()
+  ),
+  1,
+  'fixture has one old-org app-scoped role_binding before transfer'
 );
 
 SELECT tests.authenticate_as('transfer_override_member');
@@ -566,6 +697,8 @@ SELECT ok(
   'override-only principal loses channel update_settings after transfer'
 );
 
+SELECT tests.authenticate_as_service_role();
+
 SELECT ok(
   NOT public.rbac_check_permission_direct(
     public.rbac_perm_channel_update_settings(),
@@ -575,7 +708,36 @@ SELECT ok(
     1240402,
     NULL::text
   ),
-  'org admin has no channel access when the permission check uses the old org id'
+  'service role sees org admin denied when the permission check uses the old org id after transfer'
+);
+
+SELECT ok(
+  NOT public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_dual'),
+    '12400000-0000-4000-8000-000000000125'::uuid,
+    'com.test.transfer.channel.overrides',
+    1240402,
+    NULL::text
+  ),
+  'dual-org member loses prior allow override access after transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides'
+      AND bindings.org_id IS DISTINCT FROM '12400000-0000-4000-8000-000000000125'::uuid
+      AND bindings.scope_type IN (
+        public.rbac_scope_app(),
+        public.rbac_scope_channel(),
+        public.rbac_scope_bundle()
+      )
+  ),
+  0,
+  'no non-destination app-scoped role_bindings remain after transfer'
 );
 
 SELECT tests.authenticate_as('transfer_override_admin');

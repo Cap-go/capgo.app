@@ -1,7 +1,7 @@
 -- Post-transfer, former-org principals cannot write overrides or bindings via RLS.
 BEGIN;
 
-SELECT plan(14);
+SELECT plan(16);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_rls_both_admin', 'transfer_rls_both_admin@test.local');
@@ -152,6 +152,18 @@ GRANT SELECT ON transfer_rls_app_binding_target TO authenticated;
 
 SELECT tests.authenticate_as('transfer_rls_source_admin');
 
+SELECT ok(
+  public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_rls_source_admin'),
+    '12600000-0000-4000-8000-000000000124'::uuid,
+    'com.test.transfer.rls.authenticated',
+    1260601,
+    NULL::text
+  ),
+  'source-org admin has channel access on the source org before transfer'
+);
+
 SELECT lives_ok(
   $$
     INSERT INTO public.channel_permission_overrides (
@@ -197,6 +209,18 @@ SELECT lives_ok(
 );
 
 SELECT tests.authenticate_as('transfer_rls_source_admin');
+
+SELECT ok(
+  NOT public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_rls_source_admin'),
+    '12600000-0000-4000-8000-000000000124'::uuid,
+    'com.test.transfer.rls.authenticated',
+    1260601,
+    NULL::text
+  ),
+  'source-org admin loses source-org channel access after transfer'
+);
 
 SELECT throws_ok(
   $$
@@ -389,6 +413,11 @@ SELECT ok(
   'service role confirms the member update left the override denied'
 );
 
+DELETE FROM public.channel_permission_overrides
+WHERE channel_id = 1260601
+  AND principal_id = tests.get_supabase_uid('transfer_rls_member')
+  AND permission_key = public.rbac_perm_channel_update_settings();
+
 SELECT is(
   (
     SELECT count(*)::integer
@@ -402,8 +431,6 @@ SELECT is(
   'service role sees no new channel role_bindings for the member on the moved app'
 );
 
-SELECT tests.authenticate_as('transfer_rls_member');
-
 SELECT ok(
   NOT public.rbac_check_permission_direct(
     public.rbac_perm_channel_update_settings(),
@@ -413,7 +440,7 @@ SELECT ok(
     1260601,
     NULL::text
   ),
-  'former org member has no channel access when checked against the destination org'
+  'service role sees member denied without any channel permission override row'
 );
 
 SELECT ok(
@@ -425,7 +452,7 @@ SELECT ok(
     1260601,
     NULL::text
   ),
-  'former source-org admin has no channel access when checked against the old org id'
+  'service role sees source-org admin denied with the old org id after transfer'
 );
 
 SELECT tests.clear_authentication();

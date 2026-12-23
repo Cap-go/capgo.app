@@ -17,17 +17,10 @@ DECLARE
     v_new_org_id_key constant text := 'new_org_id';
     v_uid_key constant text := 'uid';
 BEGIN
-  -- Lock the app before reading its owner and last transfer: a concurrent
-  -- transfer then waits, and this one checks permissions and the cooldown
-  -- against the committed owner (else A->B and A->C could both pass and
-  -- record A->C, attributing B's storage hours to A). A running storage
-  -- refresh of the owner holds a share lock on the app until it commits, so
-  -- the transfer time, taken after this lock, follows every hour it wrote.
   SELECT owner_org, transfer_history[array_length(transfer_history, 1)], apps.id
   INTO v_old_org_id, v_last_transfer, v_app_uuid
   FROM public.apps
-  WHERE app_id = p_app_id
-  FOR UPDATE;
+  WHERE app_id = p_app_id;
 
   IF v_old_org_id IS NULL THEN
     RAISE EXCEPTION '%', v_transfer_error;
@@ -93,13 +86,25 @@ BEGIN
     END IF;
   END IF;
 
+  PERFORM public.lock_rbac_orgs(v_old_org_id, p_new_org_id);
+
+  -- Lock the app before mutating owner and transfer_history: a concurrent
+  -- transfer then waits, and this one checks the cooldown against the
+  -- committed owner. Advisory org locks above serialize with role_bindings
+  -- writes that take the same locks before row locks.
+  SELECT owner_org, transfer_history[array_length(transfer_history, 1)], apps.id
+  INTO v_old_org_id, v_last_transfer, v_app_uuid
+  FROM public.apps
+  WHERE app_id = p_app_id
+  FOR UPDATE;
+
+  IF v_old_org_id IS NULL OR v_old_org_id = p_new_org_id THEN
+    RAISE EXCEPTION '%', v_transfer_error;
+  END IF;
+
   BEGIN
-    -- Allow the guarded owner_org cascade only inside the approved transfer path.
     PERFORM set_config('capgo.allow_owner_org_transfer', 'true', true);
 
-    -- Storage is billed per owner up to transferred_at: taken after the lock
-    -- above (now() is the transaction start, which could precede a refresh
-    -- the transfer waited for).
     v_transferred_at := pg_catalog.clock_timestamp();
 
     UPDATE public.apps
@@ -126,15 +131,13 @@ BEGIN
     SET owner_org = p_new_org_id
     WHERE app_id = p_app_id;
 
-    -- Override and binding writers are authorized against the owner org at
-    -- write time only. An override insert that already passed policy checks can
-    -- still commit after owner_org changes once the channel lock is released;
-    -- it is removed on a later transfer that clears overrides for this app.
-    -- role_bindings cleanup in this transfer matches v_old_org_id only; if the
-    -- app moves back to that org, a later transfer away deletes bindings for
-    -- that org again. Channel row locks run after the app FOR UPDATE above and in
-    -- ascending channel id order, so this path does not wait on FK-check locks from
-    -- concurrent writers; those writers wait until channel cleanup finishes.
+    -- Override writers authorize against apps.owner_org at write time. An
+    -- override insert that already passed policy can commit after owner_org
+    -- changes; it is removed on a later transfer that clears overrides for
+    -- this app. role_bindings cleanup drops every app-scoped row whose org_id
+    -- is not the new owner, including bindings left by earlier owners.
+    -- Channel row locks can still deadlock with concurrent FK checks on
+    -- channels or apps; PostgreSQL aborts one session and the caller may retry.
     PERFORM channels.id
     FROM public.channels AS channels
     WHERE channels.app_id = p_app_id
@@ -146,10 +149,9 @@ BEGIN
     WHERE overrides.channel_id = channels.id
       AND channels.app_id = p_app_id;
 
-    -- role_bindings CHECK requires app_id for app, channel, and bundle scopes.
     DELETE FROM public.role_bindings AS bindings
-    WHERE bindings.org_id = v_old_org_id
-      AND bindings.app_id = v_app_uuid
+    WHERE bindings.app_id = v_app_uuid
+      AND bindings.org_id IS DISTINCT FROM p_new_org_id
       AND bindings.scope_type IN (
         public.rbac_scope_app(),
         public.rbac_scope_channel(),
@@ -171,12 +173,6 @@ BEGIN
       RAISE;
   END;
 
-  -- The former owner's storage hours up to the transfer are recorded by a
-  -- refresh under the new owner (it finalizes former owners). stats_jobs may
-  -- never schedule an idle app of an org without billing, and jobs queued for
-  -- the former owner are skipped once it no longer owns the app: queue one
-  -- now (delivered at commit). A refresh is idempotent, so a duplicate is
-  -- harmless.
   PERFORM pgmq.send(
     'cron_stat_app',
     pg_catalog.jsonb_build_object(
