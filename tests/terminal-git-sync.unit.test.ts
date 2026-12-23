@@ -57,7 +57,9 @@ describe('terminal git sync request', () => {
       expect(script).toContain('acquire_git_base_lock()')
       expect(script).toContain('flock -w "$lock_wait"')
       expect(script).toContain('chmod 600 "${GIT_BASE}.lock"')
-      expect(script).toContain('rm -f "$GIT_BASE"/.capgo-bundle.*')
+      expect(script).toContain('rm -f "$GIT_BASE"/.capgo-bundle*')
+      expect(script).toContain('gc.autoDetach=false')
+      expect(script).toContain('maintenance.autoDetach=false')
       expect(script).not.toContain('setsid git')
       if (action === 'push') {
         expect(script).toContain('update-ref "refs/heads/$CAPGO_GIT_BRANCH"')
