@@ -44,7 +44,11 @@ describe('terminal git sync request', () => {
       expect(script).toContain('store_git_auth')
       expect(script).toContain('assert_mirror_clean()')
       expect(script).toContain('GIT_BASE/mirrors')
-      expect(script).toContain('mirror_sync_ws')
+      expect(script).toContain('scope_to_mirror()')
+      expect(script).toContain('mirror_to_scope()')
+      expect(script).toContain('chmod 711 "$GIT_BASE" "$GIT_BASE/scopes"')
+      expect(script).toContain('repair_scopes_ownership()')
+      expect(script).toContain('bundle create')
       expect(script).toContain(`runuser -u capgo -g capgo`)
       expect(script).toContain('unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0')
       expect(script).toContain('env -i PATH="$PATH" runuser')
@@ -52,7 +56,10 @@ describe('terminal git sync request', () => {
       expect(script).not.toMatch(/\bg add\b/)
       expect(script).not.toContain('prep_ws_git')
       expect(script).toContain('g_net ls-remote')
-      expect(script).toContain('g_net fetch')
+      if (action === 'pull')
+        expect(script).toContain('g_net fetch')
+      else
+        expect(script).toContain('g_net bundle')
       if (action === 'push') {
         expect(script).toContain('g_net push')
         expect(script).toContain('g_ws add -A')
@@ -68,6 +75,7 @@ describe('terminal git sync request', () => {
     expect(env.GIT_CONFIG_KEY_0).toBe('http.https://github.com/.extraheader')
     expect(env.GIT_CONFIG_VALUE_0).toBe(`AUTHORIZATION: basic ${btoa(`x-access-token:${TOKEN}`)}`)
     expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null')
+    expect(env.GIT_CONFIG_COUNT).toBe('1')
     expect(env.CAPGO_GIT_REPOSITORY_URL).toBe('https://github.com/octo/app.git')
   })
 
@@ -617,5 +625,41 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     writeFileSync(join(gitDir(spWs), '.switch-in-progress'), `nonexistent-prev\n${spActive}\n${symPruneRemote}\nother\n`)
     runRepair(spWs)
     expect(readFileSync(outsideFile, 'utf8')).toBe('DO_NOT_DELETE')
+  })
+})
+
+const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
+const hasCapgoUser = spawnSync('id', ['-u', 'capgo']).status === 0
+describe.runIf(hasGit && isRoot && hasCapgoUser)('terminal git sync root and capgo separation', () => {
+  let root = ''
+  let remote = ''
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'capgo-git-sync-root-'))
+    remote = join(root, 'remote.git')
+    runGit(['init', '-q', '--bare', '-b', 'main', remote])
+  })
+  afterAll(() => {
+    if (root)
+      rmSync(root, { recursive: true, force: true })
+  })
+  const gitDir = (workspace: string) => `${workspace}.gitdir`
+  const activeScopeDir = (workspace: string) => join(gitDir(workspace), 'scopes', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
+  const activeMirrorDir = (workspace: string) => join(gitDir(workspace), 'mirrors', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
+  function run(action: 'push' | 'pull', workspace: string, message?: string) {
+    const env = { ...sanitizedGitEnv(), ...gitSyncEnv({ action, repository: 'octo/app', branch: 'main', token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: remote, CAPGO_GIT_DIR: gitDir(workspace) }
+    const script = buildGitSyncScript(action).replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
+    const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
+    return summarizeGitSync(action, result.status ?? -1, `${result.stdout}${result.stderr}`, TOKEN)
+  }
+  it('keeps the mirror root-owned and the scope capgo-owned through push and pull', () => {
+    const capgoUid = spawnSync('id', ['-u', 'capgo']).stdout.toString().trim()
+    const ws = mkdtempSync(join(root, 'ws-'))
+    writeFileSync(join(ws, 'a.txt'), 'a')
+    expect(run('push', ws, 'init')).toMatchObject({ ok: true, status: 'pushed' })
+    expect(spawnSync('stat', ['-c', '%u', activeMirrorDir(ws)]).stdout.toString().trim()).toBe('0')
+    expect(spawnSync('stat', ['-c', '%u', activeScopeDir(ws)]).stdout.toString().trim()).toBe(capgoUid)
+    const ws2 = mkdtempSync(join(root, 'ws2-'))
+    expect(run('pull', ws2, undefined)).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(ws2, 'a.txt'), 'utf8')).toBe('a')
   })
 })
