@@ -142,7 +142,7 @@ describe('user update Bento subscriber identity', () => {
   it('returns 5xx before display name sync and API key creation when Aha email tag sync fails', async () => {
     syncUserAhaEmailTagsMock.mockResolvedValueOnce(false)
     const oldRecord = userRecord('same@example.com', { onboarding: {} })
-    const record = userRecord('same@example.com', { onboarding: { intent: 'ota' } })
+    const record = userRecord('same@example.com', { first_name: 'New', onboarding: { intent: 'ota' } })
 
     const response = await postUpdate(record, oldRecord)
 

@@ -1236,7 +1236,10 @@ describe('app onboarding progress analytics integration', () => {
 
   it('clears retired publish intent when resuming a legacy pre-org draft at the goal step', async () => {
     const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
     const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
     writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
       data: { ...writerMocks.main.user, onboarding },
       error: null,
@@ -1250,8 +1253,10 @@ describe('app onboarding progress analytics integration', () => {
         version: 6,
         profile_completed_at: '2026-12-14T12:00:00Z',
         flow: 'pre_org',
+        status: 'in_progress',
         step: 'publish_app_question',
         intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
       },
     }
     Object.defineProperty(window, 'matchMedia', {
@@ -1270,6 +1275,12 @@ describe('app onboarding progress analytics integration', () => {
     app.config.warnHandler = () => undefined
     try {
       app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(writerMocks.replaceUserOnboardingIfUnchanged.mock.calls.some(
+        call => call[2] && typeof call[2] === 'object'
+          && (call[2] as Record<string, unknown>).step === 'intent'
+          && (call[2] as Record<string, unknown>).intent === undefined,
+      )).toBe(true))
       await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
       const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
       expect(continueBtn.disabled).toBe(true)
@@ -1288,6 +1299,7 @@ describe('app onboarding progress analytics integration', () => {
       app.unmount()
       container.remove()
       writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
       if (matchMediaDescriptor)
         Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
       else

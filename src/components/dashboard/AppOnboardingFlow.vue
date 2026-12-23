@@ -941,9 +941,9 @@ async function resetOnboardingForm() {
   await redirectToRequiredInitialName()
 }
 
-function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboardingProgress>) {
+function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboardingProgress>): boolean {
   if (!progress)
-    return
+    return false
 
   const flow = props.preOrg ? 'pre_org' : 'existing_org'
   const resumableStep = resumableOnboardingFlowStep(progress, flow)
@@ -964,10 +964,15 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
   else if (progress.development_environment) {
     selectedDevelopmentEnvironment.value = progress.development_environment
   }
+  let clearedRetiredIntent = false
   if (progress.intent) {
-    selectedIntent.value = flowStep.value === 'intent' && !isSelectableIntent(progress.intent)
-      ? null
-      : progress.intent
+    if (flowStep.value === 'intent' && !isSelectableIntent(progress.intent)) {
+      selectedIntent.value = null
+      clearedRetiredIntent = true
+    }
+    else {
+      selectedIntent.value = progress.intent
+    }
   }
   if (progress.existing_app === true || progress.existing_app === false)
     existingApp.value = progress.existing_app
@@ -993,6 +998,7 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
   }
   if (typeof progress.estimated_users_index === 'number')
     estimatedUsersIndex.value = progress.estimated_users_index
+  return clearedRetiredIntent
 }
 
 function applyDefaultPreOrgDetails() {
@@ -1010,7 +1016,8 @@ async function maybeResumeSavedOnboarding() {
 
   if (!shouldPromptOnboardingResume(saved, flow) || !saved || profileHandoff) {
     if (saved?.status === 'in_progress' && saved.flow === flow) {
-      applyOnboardingProgress(saved)
+      if (applyOnboardingProgress(saved))
+        await persistOnboardingProgress('in_progress', { clearIntent: true })
     }
     else {
       applyDefaultPreOrgDetails()
@@ -1053,7 +1060,8 @@ async function maybeResumeSavedOnboarding() {
     return null
 
   onboardingTelemetry.recordResumeContinued()
-  applyOnboardingProgress(saved)
+  if (applyOnboardingProgress(saved))
+    await persistOnboardingProgress('in_progress', { clearIntent: true })
   if (flowStep.value === 'setup') {
     if (!saved.app_id || !await loadResumeApp(saved.app_id)) {
       await resetOnboardingForm()

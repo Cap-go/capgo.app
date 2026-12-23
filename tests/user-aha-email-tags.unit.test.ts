@@ -296,6 +296,31 @@ describe('syncUserAhaEmailTags', () => {
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['legacy non-A new_emails branch', { intent: 'ota', abtests: { new_emails: { branch: 'C' } } }],
+    ['pending legacy Bento sync', { intent: 'ota', abtests_bento_sync: { pending: true } }],
+  ])('reconciles known-intent users on unrelated updates when %s is present', async (_label, onboarding) => {
+    getUserBentoEventsStateRunMock.mockResolvedValue({ email: 'user@example.com', onboarding })
+
+    const result = await syncUserAhaEmailTags(
+      ctx,
+      USER_ID,
+      'user@example.com',
+      { onboarding },
+      { onboarding },
+      'user@example.com',
+    )
+
+    expect(result).toBe(true)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
+      {
+        email: 'user@example.com',
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+      },
+    ])
+  })
+
   it('propagates false when Bento rejects the tag batch so PGMQ retries', async () => {
     getUserBentoEventsStateRunMock.mockResolvedValue({ email: 'user@example.com', onboarding: { intent: 'publish' } })
     syncBentoSubscriberTagsMock.mockResolvedValueOnce(false)

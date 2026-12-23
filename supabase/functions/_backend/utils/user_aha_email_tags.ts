@@ -23,6 +23,25 @@ export function hasAhaEmailEligibleIntent(onboarding: unknown): boolean {
   return parseOrgOnboardingIntent(onboarding) !== 'unknown'
 }
 
+function hasPendingLegacyNewEmailsSync(onboarding: unknown): boolean {
+  if (!onboarding || typeof onboarding !== 'object')
+    return false
+  const record = onboarding as Record<string, unknown>
+  const abtests = record.abtests
+  if (abtests && typeof abtests === 'object') {
+    const newEmails = (abtests as Record<string, unknown>).new_emails
+    if (newEmails && typeof newEmails === 'object') {
+      const branch = (newEmails as Record<string, unknown>).branch
+      if (typeof branch === 'string' && branch !== 'A')
+        return true
+    }
+  }
+  const bentoSync = record.abtests_bento_sync
+  if (bentoSync && typeof bentoSync === 'object' && (bentoSync as Record<string, unknown>).pending === true)
+    return true
+  return false
+}
+
 export async function syncUserAhaEmailTags(
   c: Context,
   userId: string,
@@ -45,9 +64,10 @@ export async function syncUserAhaEmailTags(
   else {
     const oldEligible = hasAhaEmailEligibleIntent(oldRecord.onboarding)
     const emailChanged = Boolean(normalizedOldEmail && normalizedOldEmail !== normalizedSnapshotEmail)
-    if (!emailChanged && oldEligible === snapshotEligible)
+    const legacySyncNeeded = hasPendingLegacyNewEmailsSync(record.onboarding)
+    if (!emailChanged && oldEligible === snapshotEligible && !legacySyncNeeded)
       return undefined
-    if (!oldEligible && !snapshotEligible)
+    if (!oldEligible && !snapshotEligible && !legacySyncNeeded)
       return undefined
   }
 
