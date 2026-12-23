@@ -11,6 +11,7 @@ WITH
     UPDATE public.user_aha_email_sync_leases AS l
     SET
       sweep_token = :sweepToken::text,
+      last_backoff_token = NULL,
       expires_at = :leaseExpiresAt::timestamptz,
       updated_at = now()
     FROM candidate

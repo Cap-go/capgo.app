@@ -302,7 +302,12 @@ async function runWithFreshPrimaryRetry<T>(
       throw firstError
     }
     session.pg = freshPg
-    await closeClient(c, stalePg).catch(() => {})
+    try {
+      await closeClient(c, stalePg)
+    }
+    catch {
+      // Best-effort cleanup of stale client; proceed with fresh client retry.
+    }
     return await operation(freshPg)
   }
 }
@@ -389,9 +394,11 @@ async function sweepExpiredUserAhaEmailSyncLeases(
       let eligibleEmails = new Set<string>(parseEmailArray(claimed.eligible_emails))
       let completed = false
       let bentoAttempted = false
+      let attemptRepairLeaseKey: string = crypto.randomUUID()
 
       try {
         for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
+          attemptRepairLeaseKey = crypto.randomUUID()
           const updates = buildAhaEmailTagUpdates({
             userExists: false,
             userEmail: '',
@@ -410,7 +417,7 @@ async function sweepExpiredUserAhaEmailSyncLeases(
             leaseKey: activeLeaseKey,
             userId: sweptUserId,
             sweepToken,
-            repairLeaseKey: crypto.randomUUID(),
+            repairLeaseKey: attemptRepairLeaseKey,
             aliases: allAliases,
             expectedAliases: allAliases,
             expectedEligibleEmails: [...eligibleEmails].sort(compareStrings),
@@ -436,7 +443,7 @@ async function sweepExpiredUserAhaEmailSyncLeases(
       }
 
       if (!completed) {
-        const repairLeaseKey = crypto.randomUUID()
+        const repairLeaseKey = attemptRepairLeaseKey
         const backoffUntil = new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString()
         try {
           await runWithFreshPrimaryRetry(c, session, pg =>

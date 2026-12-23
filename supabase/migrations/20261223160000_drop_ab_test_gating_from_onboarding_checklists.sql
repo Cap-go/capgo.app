@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS "public"."user_aha_email_sync_leases" (
   "aliases" text[] NOT NULL DEFAULT '{}'::text[],
   "expires_at" timestamp with time zone NOT NULL,
   "sweep_token" text,
+  "last_backoff_token" text,
   "sweep_attempts" integer NOT NULL DEFAULT 0,
   "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
   CONSTRAINT "user_aha_email_sync_leases_pkey" PRIMARY KEY ("lease_key"),
@@ -238,6 +239,10 @@ CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_user_id"
 
 CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_expires_at"
   ON "public"."user_aha_email_sync_leases" ("expires_at", "lease_key");
+
+CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_last_backoff_token"
+  ON "public"."user_aha_email_sync_leases" ("last_backoff_token")
+  WHERE "last_backoff_token" IS NOT NULL;
 
 ALTER TABLE "public"."user_aha_email_sync_leases" ENABLE ROW LEVEL SECURITY;
 

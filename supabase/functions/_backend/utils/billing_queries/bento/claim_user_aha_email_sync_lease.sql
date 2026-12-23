@@ -61,6 +61,12 @@ WITH
     ) AS raw_aliases
     WHERE alias IS NOT NULL AND alias <> ''
   ),
+  existing_fallback AS (
+    SELECT l.lease_key
+    FROM public.user_aha_email_sync_leases AS l
+    WHERE l.lease_key = :fallbackLeaseKey::text
+      AND l.sweep_token IS NULL
+  ),
   upserted_lease AS (
     INSERT INTO public.user_aha_email_sync_leases (
       lease_key,
@@ -76,6 +82,7 @@ WITH
       :leaseExpiresAt::timestamptz,
       now()
     FROM merged_aliases AS ma
+    WHERE NOT EXISTS (SELECT 1 FROM existing_fallback)
     ON CONFLICT (lease_key) DO UPDATE
       SET
         aliases = (

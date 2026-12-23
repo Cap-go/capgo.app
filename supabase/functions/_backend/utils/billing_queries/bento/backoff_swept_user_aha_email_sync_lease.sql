@@ -11,21 +11,22 @@ WITH
     UPDATE public.user_aha_email_sync_leases AS l
     SET
       sweep_token = NULL,
+      last_backoff_token = :repairLeaseKey::text,
       sweep_attempts = LEAST(l.sweep_attempts + 1, 1000000),
       expires_at = :backoffUntil::timestamptz,
       updated_at = now()
-    WHERE l.lease_key = :leaseKey::text
+    WHERE (
+      l.lease_key = :leaseKey::text
+      OR l.lease_key = :repairLeaseKey::text
+    )
       AND l.sweep_token = :sweepToken::text
     RETURNING l.lease_key, l.sweep_attempts, l.expires_at
   ),
   already_backed_off AS (
     SELECT l.lease_key, l.sweep_attempts, l.expires_at
     FROM public.user_aha_email_sync_leases AS l
-    JOIN normalized_aliases AS na ON true
     WHERE NOT EXISTS (SELECT 1 FROM backed_off)
-      AND l.lease_key = :leaseKey::text
-      AND l.sweep_token IS NULL
-      AND l.aliases @> na.aliases
+      AND l.last_backoff_token = :repairLeaseKey::text
   ),
   recreated_repair_lease AS (
     INSERT INTO public.user_aha_email_sync_leases (
@@ -34,6 +35,7 @@ WITH
       aliases,
       expires_at,
       sweep_token,
+      last_backoff_token,
       sweep_attempts,
       updated_at
     )
@@ -43,6 +45,7 @@ WITH
       na.aliases,
       :backoffUntil::timestamptz,
       NULL,
+      :repairLeaseKey::text,
       LEAST(GREATEST(:sweepAttempts::integer, 0) + 1, 1000000),
       now()
     FROM normalized_aliases AS na

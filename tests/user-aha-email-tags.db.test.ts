@@ -72,9 +72,10 @@ async function readLeaseRow(client: PoolClient, leaseKey: string) {
     aliases: string[]
     expires_at: Date
     sweep_token: string | null
+    last_backoff_token: string | null
     sweep_attempts: number
   }>(
-    'SELECT lease_key, user_id, aliases, expires_at, sweep_token, sweep_attempts FROM public.user_aha_email_sync_leases WHERE lease_key = $1',
+    'SELECT lease_key, user_id, aliases, expires_at, sweep_token, last_backoff_token, sweep_attempts FROM public.user_aha_email_sync_leases WHERE lease_key = $1',
     [leaseKey],
   )).rows[0]
 }
@@ -840,7 +841,8 @@ describe('user Aha email tag lease CTE queries', () => {
         preserveOnMissing: true,
         backoffUntil: '2026-12-23T18:10:00.000Z',
       })
-      expect(boRepairReplay).toBeNull()
+      expect(boRepairReplay?.lease_key).toBe(boRepairKey)
+      expect(boRepairReplay?.sweep_attempts).toBe(3)
       expect(await readLeaseKeys(client, user1)).toEqual([lease1, boRepairKey].sort(compareStrings))
       await client.query('DELETE FROM public.user_aha_email_sync_leases WHERE lease_key = $1', [boRepairKey])
 
@@ -936,6 +938,153 @@ describe('user Aha email tag lease CTE queries', () => {
       expect(repairRow?.aliases).toEqual([email1])
       expect(repairRow?.sweep_token).toBe(`tok-stale-owner-${suffix}`)
       expect(repairRow?.sweep_attempts).toBe(1)
+
+      // Calling backoffSwept with the same repairLeaseKey backs off the reserved repair row in place (0 duplicates).
+      const inPlaceRepair = await backoffSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        userId: user1,
+        sweepToken: `tok-stale-owner-${suffix}`,
+        repairLeaseKey: repairKey,
+        aliases: [email1],
+        sweepAttempts: 1,
+        preserveOnMissing: true,
+        backoffUntil: '2026-12-23T18:15:00.000Z',
+      })
+      expect(inPlaceRepair?.lease_key).toBe(repairKey)
+      const inPlaceRow = await readLeaseRow(client, repairKey)
+      expect(inPlaceRow?.sweep_token).toBeNull()
+      expect(inPlaceRow?.last_backoff_token).toBe(repairKey)
+      expect(inPlaceRow?.sweep_attempts).toBe(2)
+      expect(await readLeaseKeys(client, user1)).toEqual([repairKey])
+    })
+  })
+
+  it('prefers an already-committed unreserved fallback lease even after the sweeper deletes the original key', async () => {
+    await inTransaction(async (client) => {
+      const suffix = randomUUID()
+      const emailA = `fb-del-${suffix}@example.com`
+      const userA = await seedUser(client, emailA, { intent: 'ota' })
+      const origKey = `l_fb_orig_${suffix}`
+      const fbKey = `l_fb_alt_${suffix}`
+      const nowIso = '2026-12-23T18:00:00.000Z'
+
+      await seedLease(client, origKey, userA, [emailA], '2026-12-23T19:00:00.000Z')
+      await client.query(
+        'UPDATE public.user_aha_email_sync_leases SET sweep_token = $2 WHERE lease_key = $1',
+        [origKey, `tok-${suffix}`],
+      )
+
+      const first = await claimUserAhaEmailSyncLease.run(client, {
+        userId: userA,
+        leaseKey: origKey,
+        fallbackLeaseKey: fbKey,
+        aliases: [emailA],
+        leaseExpiresAt: '2026-12-23T19:30:00.000Z',
+        nowIso,
+      })
+      expect(first.active_lease_key).toBe(fbKey)
+
+      // Sweeper finishes and deletes origKey before a lost-ACK replay of claim arrives.
+      await client.query('DELETE FROM public.user_aha_email_sync_leases WHERE lease_key = $1', [origKey])
+
+      const replay = await claimUserAhaEmailSyncLease.run(client, {
+        userId: userA,
+        leaseKey: origKey,
+        fallbackLeaseKey: fbKey,
+        aliases: [emailA],
+        leaseExpiresAt: '2026-12-23T19:35:00.000Z',
+        nowIso,
+      })
+      expect(replay.active_lease_key).toBe(fbKey)
+      expect(await readLeaseKeys(client, userA)).toEqual([fbKey])
+    })
+  })
+
+  it('does not let another worker backoff suppress Sweep A repair during an in-flight foreground release', async () => {
+    await inTransaction(async (client) => {
+      const suffix = randomUUID()
+      const email1 = `ab-rev-${suffix}@example.com`
+      const user1 = await seedUser(client, email1, { intent: 'ota' })
+      const leaseE = `l_ab_e_${suffix}`
+      const repairA = `l_ab_rep_a_${suffix}`
+      const repairB = `l_ab_rep_b_${suffix}`
+      const nowIso = '2026-12-23T18:00:00.000Z'
+
+      await seedLease(client, leaseE, user1, [email1], '2026-12-23T16:00:00.000Z')
+
+      // Sweep A claims E and stalls.
+      const claimA = await claimExpiredUserAhaEmailSyncLease.run(client, {
+        sweepToken: `tok-a-${suffix}`,
+        leaseExpiresAt: '2026-12-23T17:00:00.000Z',
+        nowIso: '2026-12-23T16:01:00.000Z',
+      })
+      expect(claimA?.lease_key).toBe(leaseE)
+
+      // E expires, user revokes intent, Sweep B claims E and backs off (setting last_backoff_token = repairB).
+      await client.query('UPDATE public.users SET onboarding = $2::jsonb WHERE id = $1', [user1, JSON.stringify({})])
+      await client.query('UPDATE public.user_aha_email_sync_leases SET expires_at = $2::timestamptz WHERE lease_key = $1', [leaseE, '2026-12-23T17:05:00.000Z'])
+      const claimB = await claimExpiredUserAhaEmailSyncLease.run(client, {
+        sweepToken: `tok-b-${suffix}`,
+        leaseExpiresAt: '2026-12-23T17:30:00.000Z',
+        nowIso: '2026-12-23T17:10:00.000Z',
+      })
+      expect(claimB?.lease_key).toBe(leaseE)
+      await backoffSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: leaseE,
+        userId: user1,
+        sweepToken: `tok-b-${suffix}`,
+        repairLeaseKey: repairB,
+        aliases: [email1],
+        sweepAttempts: 0,
+        preserveOnMissing: true,
+        backoffUntil: '2026-12-23T17:20:00.000Z',
+      })
+      expect((await readLeaseRow(client, leaseE))?.last_backoff_token).toBe(repairB)
+
+      // B's backoff expires; foreground F claims E (putting E in expired_lease_keys).
+      const fgKey = `l_ab_fg_${suffix}`
+      const claimF = await claimUserAhaEmailSyncLease.run(client, {
+        userId: user1,
+        leaseKey: fgKey,
+        fallbackLeaseKey: `${fgKey}_fb`,
+        aliases: [email1],
+        leaseExpiresAt: '2026-12-23T19:00:00.000Z',
+        nowIso,
+      })
+      expect(claimF.expired_lease_keys).toEqual([leaseE])
+
+      // Before F releases, Sweep A backs off after ambiguous Bento failure: MUST create repairA (NOT match repairB!).
+      const backoffA = await backoffSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: leaseE,
+        userId: user1,
+        sweepToken: `tok-a-${suffix}`,
+        repairLeaseKey: repairA,
+        aliases: [email1],
+        sweepAttempts: 0,
+        preserveOnMissing: true,
+        backoffUntil: '2026-12-23T18:05:00.000Z',
+      })
+      expect(backoffA?.lease_key).toBe(repairA)
+      const repairARow = await readLeaseRow(client, repairA)
+      expect(repairARow?.sweep_token).toBeNull()
+      expect(repairARow?.last_backoff_token).toBe(repairA)
+      expect(repairARow?.expires_at.toISOString()).toBe('2026-12-23T18:05:00.000Z')
+
+      // F finishes and releases both fgKey and expired leaseE; repairA MUST survive!
+      const relF = await releaseUserAhaEmailSyncLease.run(client, {
+        userId: user1,
+        leaseKey: fgKey,
+        aliases: [email1],
+        expiredLeaseKeys: [leaseE],
+        expectedUserExists: claimF.user_exists,
+        expectedEmail: claimF.user_email,
+        expectedEligible: claimF.user_eligible,
+        expectedAliases: claimF.all_aliases.filter((v): v is string => v !== null),
+        expectedEligibleEmails: [],
+        nowIso,
+      })
+      expect(relF.released).toBe(true)
+      expect(await readLeaseKeys(client, user1)).toEqual([repairA])
     })
   })
 })

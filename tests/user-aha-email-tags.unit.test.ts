@@ -117,7 +117,7 @@ const {
     eligible_emails: [],
     active_lease_key: _params.leaseKey,
   })),
-  closeClientMock: vi.fn(async (_c: unknown, _pg: unknown) => undefined),
+  closeClientMock: vi.fn((_c: unknown, _pg: unknown): void => undefined),
   getPgClientMock: vi.fn(async () => ({ id: 'pg' })),
   releaseSweptUserAhaEmailSyncLeaseRunMock: vi.fn(async (_pg: unknown, _params: ReleaseSweptParams): Promise<ReleaseSweptRow> => ({
     released: true,
@@ -213,6 +213,7 @@ interface SimLease {
   aliases: string[]
   expiresAt: string
   sweepToken?: string | null
+  lastBackoffToken?: string | null
   sweepAttempts?: number
 }
 
@@ -300,23 +301,24 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
     const existing = leases.get(params.leaseKey)
     let activeLeaseKey = params.leaseKey
     let storedAliases: string[]
-    if (existing && (existing.sweepToken ?? null) !== null) {
+    const existingFallback = leases.get(params.fallbackLeaseKey)
+    if (existingFallback && (existingFallback.sweepToken ?? null) === null) {
       activeLeaseKey = params.fallbackLeaseKey
-      const existingFallback = leases.get(activeLeaseKey)
-      if (!existingFallback || (existingFallback.sweepToken ?? null) === null) {
-        storedAliases = [...new Set([...(existingFallback?.aliases ?? []), ...mergedAliases].map(normalize).filter(Boolean))].sort(compareStrings)
-        leases.set(activeLeaseKey, {
-          leaseKey: activeLeaseKey,
-          userId: params.userId,
-          aliases: storedAliases,
-          expiresAt: params.leaseExpiresAt,
-          sweepToken: null,
-          sweepAttempts: existingFallback?.sweepAttempts ?? 0,
-        })
-      }
-      else {
-        storedAliases = [...new Set(mergedAliases.map(normalize).filter(Boolean))].sort(compareStrings)
-      }
+      storedAliases = [...new Set([...existingFallback.aliases, ...mergedAliases].map(normalize).filter(Boolean))].sort(compareStrings)
+      existingFallback.aliases = storedAliases
+      existingFallback.expiresAt = params.leaseExpiresAt
+    }
+    else if (existing && (existing.sweepToken ?? null) !== null) {
+      activeLeaseKey = params.fallbackLeaseKey
+      storedAliases = [...new Set(mergedAliases.map(normalize).filter(Boolean))].sort(compareStrings)
+      leases.set(activeLeaseKey, {
+        leaseKey: activeLeaseKey,
+        userId: params.userId,
+        aliases: storedAliases,
+        expiresAt: params.leaseExpiresAt,
+        sweepToken: null,
+        sweepAttempts: 0,
+      })
     }
     else {
       storedAliases = [...new Set([...(existing?.aliases ?? []), ...mergedAliases].map(normalize).filter(Boolean))].sort(compareStrings)
@@ -403,6 +405,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       return null
 
     due.sweepToken = params.sweepToken
+    due.lastBackoffToken = null
     due.expiresAt = params.leaseExpiresAt
     const allAliases = [...new Set(due.aliases.map(normalize).filter(Boolean))].sort(compareStrings)
     return {
@@ -457,6 +460,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       sweepToken: params.sweepToken,
       sweepAttempts: params.sweepAttempts,
     })
+    maybeDropAfterCommit(pg)
     return {
       released: false,
       active_lease_key: params.repairLeaseKey,
@@ -467,27 +471,30 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
 
   backoffSweptUserAhaEmailSyncLeaseRunMock.mockImplementation(async (pg, params) => {
     assertAlive(pg)
-    const lease = leases.get(params.leaseKey)
-    if (lease && (lease.sweepToken ?? null) === params.sweepToken) {
-      lease.sweepToken = null
-      lease.sweepAttempts = Math.min((lease.sweepAttempts ?? 0) + 1, 1000000)
-      lease.expiresAt = params.backoffUntil
+    const ownedCandidate = [leases.get(params.leaseKey), leases.get(params.repairLeaseKey)]
+      .find(lease => lease && (lease.sweepToken ?? null) === params.sweepToken)
+    if (ownedCandidate) {
+      ownedCandidate.sweepToken = null
+      ownedCandidate.lastBackoffToken = params.repairLeaseKey
+      ownedCandidate.sweepAttempts = Math.min((ownedCandidate.sweepAttempts ?? 0) + 1, 1000000)
+      ownedCandidate.expiresAt = params.backoffUntil
       maybeDropAfterCommit(pg)
       return {
-        lease_key: lease.leaseKey,
-        sweep_attempts: lease.sweepAttempts,
+        lease_key: ownedCandidate.leaseKey,
+        sweep_attempts: ownedCandidate.sweepAttempts,
         expires_at: params.backoffUntil,
       }
     }
-    const normalizedAliases = [...new Set(params.aliases.map(normalize).filter(Boolean))].sort(compareStrings)
-    if (lease && (lease.sweepToken ?? null) === null && normalizedAliases.every(alias => lease.aliases.includes(alias))) {
+    const existingByBackoffToken = [...leases.values()].find(lease => lease.lastBackoffToken === params.repairLeaseKey)
+    if (existingByBackoffToken) {
       maybeDropAfterCommit(pg)
       return {
-        lease_key: lease.leaseKey,
-        sweep_attempts: lease.sweepAttempts ?? 0,
-        expires_at: lease.expiresAt,
+        lease_key: existingByBackoffToken.leaseKey,
+        sweep_attempts: existingByBackoffToken.sweepAttempts ?? 0,
+        expires_at: existingByBackoffToken.expiresAt,
       }
     }
+    const normalizedAliases = [...new Set(params.aliases.map(normalize).filter(Boolean))].sort(compareStrings)
     if (!params.preserveOnMissing || normalizedAliases.length === 0) {
       maybeDropAfterCommit(pg)
       return null
@@ -503,6 +510,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       aliases: normalizedAliases,
       expiresAt: params.backoffUntil,
       sweepToken: null,
+      lastBackoffToken: params.repairLeaseKey,
       sweepAttempts: nextAttempts,
     })
     maybeDropAfterCommit(pg)
@@ -1692,7 +1700,8 @@ describe('syncUserAhaEmailTags', () => {
           return freshHandle
         return { id: `pg-${clientSeq}` }
       })
-      closeClientMock.mockImplementation(async (_c, pg) => {
+      // Hyperdrive's closeClient returns undefined synchronously; verify recovery works without .catch().
+      closeClientMock.mockImplementation((_c, pg) => {
         closedHandles.push(pg)
       })
 
@@ -1838,7 +1847,8 @@ describe('syncUserAhaEmailTags', () => {
         clientSeq++
         return clientSeq === 1 ? deadHandle : freshHandle
       })
-      closeClientMock.mockImplementation(async (_c, pg) => {
+      // Hyperdrive's closeClient returns undefined synchronously; verify recovery works without .catch().
+      closeClientMock.mockImplementation((_c, pg) => {
         closedHandles.push(pg)
       })
 
@@ -1911,4 +1921,336 @@ describe('syncUserAhaEmailTags', () => {
       }
     },
   )
+
+  it('rethrows the original error and closes the stale handle once when replacement checkout fails', async () => {
+    const deadHandle = { id: 'dead-checkout-pg' }
+    const origGetPg = getPgClientMock.getMockImplementation()!
+    const origClose = closeClientMock.getMockImplementation()!
+    const closedHandles: unknown[] = []
+    let checkoutCount = 0
+
+    const harness = createLeaseHarness(
+      [{ id: USER_ID, email: 'a@example.com', onboarding: { intent: 'ota' } }],
+    )
+    getPgClientMock.mockImplementation(async () => {
+      checkoutCount++
+      if (checkoutCount === 1)
+        return deadHandle
+      throw new Error('replacement pool exhausted')
+    })
+    closeClientMock.mockImplementation((_c, pg) => {
+      closedHandles.push(pg)
+    })
+    syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      harness.applyBentoBatch(updates)
+      harness.deadHandles.add(deadHandle)
+      return true
+    })
+
+    try {
+      await expect(syncUserAhaEmailTags(
+        ctx,
+        USER_ID,
+        'a@example.com',
+        { onboarding: { intent: 'ota' } },
+        { onboarding: {} },
+        'a@example.com',
+      )).rejects.toThrow('connection closed')
+      expect(closedHandles).toEqual([deadHandle])
+    }
+    finally {
+      getPgClientMock.mockImplementation(origGetPg)
+      closeClientMock.mockImplementation(origClose)
+    }
+  })
+
+  it('converts an already-committed releaseSwept repair lease to backed-off in place after a lost ACK', async () => {
+    const deadHandle = { id: 'rel-ack-dead-pg' }
+    const freshHandle = { id: 'rel-ack-fresh-pg' }
+    const origGetPg = getPgClientMock.getMockImplementation()!
+    const origClose = closeClientMock.getMockImplementation()!
+    const closedHandles: unknown[] = []
+    let clientSeq = 0
+
+    const ownerId = '33333333-3333-4333-8333-333333333333'
+    const harness = createLeaseHarness(
+      [
+        { id: ownerId, email: 'b@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, email: 'other@example.com', onboarding: { intent: 'ota' } },
+      ],
+      { 'b@example.com': [AHA_EMAIL_ACTIVE_TAG] },
+    )
+    harness.leases.set('l_rel_ack', {
+      leaseKey: 'l_rel_ack',
+      userId: ownerId,
+      aliases: ['b@example.com'],
+      expiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      sweepToken: null,
+      sweepAttempts: 0,
+    })
+
+    getPgClientMock.mockImplementation(async () => {
+      clientSeq++
+      return clientSeq === 1 ? deadHandle : freshHandle
+    })
+    closeClientMock.mockImplementation((_c, pg) => {
+      closedHandles.push(pg)
+    })
+
+    let paused = false
+    syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      if (!paused && updates.some(u => u.email === 'b@example.com')) {
+        paused = true
+        // Owner revokes intent and lease row disappears before releaseSwept runs, so releaseSwept creates a reserved repair row and drops its ACK.
+        harness.users.get(ownerId)!.onboarding = { intent: 'unknown' }
+        harness.leases.delete('l_rel_ack')
+        harness.applyBentoBatch(updates)
+        harness.commitThenDropHandles.add(deadHandle)
+        return true
+      }
+      harness.applyBentoBatch(updates)
+      return true
+    })
+
+    try {
+      expect(await syncUserAhaEmailTags(
+        ctx,
+        OTHER_USER_ID,
+        'other@example.com',
+        { onboarding: { intent: 'ota' } },
+        { onboarding: {} },
+        'other@example.com',
+      )).toBe(true)
+
+      // Exactly ONE repair row (converted in place from reserved to backed-off, no duplicate!).
+      expect(harness.leases.size).toBe(1)
+      const [repair] = [...harness.leases.values()]
+      expect(repair!.sweepToken).toBeNull()
+      expect(repair!.lastBackoffToken).toBe(repair!.leaseKey)
+      expect(repair!.sweepAttempts).toBe(1)
+      expect(closedHandles).toContain(deadHandle)
+      expect(closedHandles).toContain(freshHandle)
+    }
+    finally {
+      getPgClientMock.mockImplementation(origGetPg)
+      closeClientMock.mockImplementation(origClose)
+    }
+  })
+
+  it('keeps Sweep A repair alive when Sweep B previously backed off the row and foreground F releases it', async () => {
+    const ownerId = '33333333-3333-4333-8333-333333333333'
+    const harness = createLeaseHarness(
+      [
+        { id: ownerId, email: 'b@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, email: 'other@example.com', onboarding: { intent: 'ota' } },
+      ],
+      { 'b@example.com': [AHA_EMAIL_ACTIVE_TAG] },
+    )
+    const expiredAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+    harness.leases.set('l_shared_exp', {
+      leaseKey: 'l_shared_exp',
+      userId: ownerId,
+      aliases: ['b@example.com'],
+      expiresAt: expiredAt,
+      sweepToken: null,
+      lastBackoffToken: null,
+      sweepAttempts: 0,
+    })
+
+    const origReleaseFg = releaseUserAhaEmailSyncLeaseRunMock.getMockImplementation()!
+    let pausedSweepA = false
+    let sweepBBackedOff = false
+
+    syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      const addingB = updates.some(u => u.email === 'b@example.com' && u.segments.includes(AHA_EMAIL_ACTIVE_TAG))
+      if (addingB && !pausedSweepA) {
+        pausedSweepA = true
+        // Sweep A stalls past expiry; owner revokes intent; Sweep B claims and backs off the row.
+        harness.users.get(ownerId)!.onboarding = {}
+        const row = harness.leases.get('l_shared_exp')!
+        row.expiresAt = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+        const claimB = await claimExpiredUserAhaEmailSyncLeaseRunMock(
+          { id: 'pg' },
+          {
+            sweepToken: 'tok-sweep-b',
+            leaseExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+            nowIso: new Date().toISOString(),
+          },
+        )
+        expect(claimB?.lease_key).toBe('l_shared_exp')
+        await backoffSweptUserAhaEmailSyncLeaseRunMock(
+          { id: 'pg' },
+          {
+            leaseKey: 'l_shared_exp',
+            userId: ownerId,
+            sweepToken: 'tok-sweep-b',
+            repairLeaseKey: 'l_repair_b',
+            aliases: ['b@example.com'],
+            sweepAttempts: 0,
+            preserveOnMissing: true,
+            backoffUntil: new Date(Date.now() - 1000).toISOString(),
+          },
+        )
+        sweepBBackedOff = true
+        expect(harness.leases.get('l_shared_exp')?.lastBackoffToken).toBe('l_repair_b')
+
+        // Foreground F claims the expired row and removes b@example.com; right before F releases,
+        // Sweep A's delayed stale add lands and returns false.
+        let sweepAFailedOnce = false
+        releaseUserAhaEmailSyncLeaseRunMock.mockImplementationOnce(async (pg, params) => {
+          if (!sweepAFailedOnce) {
+            sweepAFailedOnce = true
+            harness.applyBentoBatch(updates)
+            expect(harness.tagsFor('b@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+          }
+          return origReleaseFg(pg, params)
+        })
+        await syncUserAhaEmailTags(
+          ctx,
+          ownerId,
+          'b@example.com',
+          { onboarding: {} },
+          { onboarding: { intent: 'ota' } },
+          'b@example.com',
+        )
+        return false
+      }
+      harness.applyBentoBatch(updates)
+      return true
+    })
+
+    try {
+      expect(await syncUserAhaEmailTags(
+        ctx,
+        OTHER_USER_ID,
+        'other@example.com',
+        { onboarding: { intent: 'ota' } },
+        { onboarding: {} },
+        'other@example.com',
+      )).toBe(true)
+      expect(sweepBBackedOff).toBe(true)
+
+      // Sweep A's repair lease MUST survive Foreground F's release even though Sweep B previously backed off l_shared_exp.
+      const repairs = [...harness.leases.values()]
+      expect(repairs).toHaveLength(1)
+      expect(repairs[0]!.lastBackoffToken).toBe(repairs[0]!.leaseKey)
+      expect(repairs[0]!.lastBackoffToken).not.toBe('l_repair_b')
+      expect(repairs[0]!.sweepToken).toBeNull()
+
+      repairs[0]!.expiresAt = new Date(Date.now() - 1000).toISOString()
+      expect(await syncUserAhaEmailTags(
+        ctx,
+        OTHER_USER_ID,
+        'other@example.com',
+        { onboarding: { intent: 'ota' } },
+        { onboarding: {} },
+        'other@example.com',
+      )).toBe(true)
+      expect(harness.tagsFor('b@example.com')).toEqual([])
+      expect(harness.leases.size).toBe(0)
+    }
+    finally {
+      releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(origReleaseFg)
+    }
+  })
+
+  it('reuses an already-committed foreground fallback lease on lost-ACK retry even after the sweeper deletes the original key', async () => {
+    const deadHandle = { id: 'fg-fb-dead-pg' }
+    const freshHandle = { id: 'fg-fb-fresh-pg' }
+    const origGetPg = getPgClientMock.getMockImplementation()!
+    const origClose = closeClientMock.getMockImplementation()!
+    const closedHandles: unknown[] = []
+    let clientSeq = 0
+    let originalKey = ''
+    let deletedRetryKey = ''
+    let step = 0
+
+    const harness = createLeaseHarness(
+      [
+        { id: USER_ID, email: 'a@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, email: 'x@example.com', onboarding: { intent: 'ota' } },
+      ],
+      { 'x@example.com': [AHA_EMAIL_ACTIVE_TAG] },
+    )
+    const origClaim = claimUserAhaEmailSyncLeaseRunMock.getMockImplementation()!
+    harness.leases.set('l_own_exp_fb', {
+      leaseKey: 'l_own_exp_fb',
+      userId: USER_ID,
+      aliases: ['x@example.com'],
+      expiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      sweepToken: null,
+      sweepAttempts: 0,
+    })
+
+    getPgClientMock.mockImplementation(async () => {
+      clientSeq++
+      return clientSeq === 1 ? deadHandle : freshHandle
+    })
+    closeClientMock.mockImplementation((_c, pg) => {
+      closedHandles.push(pg)
+    })
+    claimUserAhaEmailSyncLeaseRunMock.mockImplementation(async (pg, params) => {
+      if (!originalKey && params.userId === USER_ID)
+        originalKey = params.leaseKey
+      const row = await origClaim(pg, params)
+      // Simulate preserveForegroundLease committing fallbackLeaseKey and dropping the ACK,
+      // then the sweeper deleting originalKey before the fresh-client retry runs.
+      if (step === 2) {
+        step = 3
+        deletedRetryKey = params.leaseKey
+        harness.leases.delete(deletedRetryKey)
+        harness.deadHandles.add(deadHandle)
+        throw new Error('connection closed')
+      }
+      return row
+    })
+
+    syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      if (step === 0 && updates.some(u => u.email === 'x@example.com')) {
+        step = 1
+        harness.leases.delete('l_own_exp_fb')
+        harness.users.get(USER_ID)!.onboarding = { intent: 'unknown' }
+        const firstLease = harness.leases.get(originalKey)!
+        firstLease.sweepToken = 'tok-sweep-del'
+        firstLease.expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+        return true
+      }
+      if (step === 1 && updates.some(u => u.email === 'x@example.com')) {
+        step = 2
+        // Take over the retry key right before preserveForegroundLease runs so it allocates a fallback key.
+        for (const lease of harness.leases.values()) {
+          if (lease.userId === USER_ID)
+            lease.sweepToken = 'tok-sweep-takeover-2'
+        }
+        harness.applyBentoBatch(updates)
+        return false
+      }
+      harness.applyBentoBatch(updates)
+      return true
+    })
+
+    try {
+      expect(await syncUserAhaEmailTags(
+        ctx,
+        USER_ID,
+        'a@example.com',
+        { onboarding: { intent: 'ota' } },
+        { onboarding: {} },
+        'a@example.com',
+      )).toBe(false)
+      expect(closedHandles).toContain(deadHandle)
+      expect(closedHandles).toContain(freshHandle)
+      // Exactly ONE unreserved fallback lease (the taken-over retry key was NOT re-inserted!).
+      expect(deletedRetryKey).toBeTruthy()
+      expect(harness.leases.has(deletedRetryKey)).toBe(false)
+      const remaining = [...harness.leases.values()].filter(l => (l.sweepToken ?? null) === null)
+      expect(remaining).toHaveLength(1)
+      expect(remaining[0]!.aliases).toContain('x@example.com')
+    }
+    finally {
+      claimUserAhaEmailSyncLeaseRunMock.mockImplementation(origClaim)
+      getPgClientMock.mockImplementation(origGetPg)
+      closeClientMock.mockImplementation(origClose)
+    }
+  })
 })
