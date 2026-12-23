@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changelogDigest, changelogPlugins, getReleases } from '../supabase/functions/_backend/private/changelog.ts'
+import { cachedChangelog } from '../supabase/functions/_backend/utils/changelog_cache.ts'
 import { dependencySource, getDependency } from '../supabase/functions/_backend/utils/changelog_dependencies.ts'
 import { fetchAnonymousGithub } from '../supabase/functions/_backend/utils/changelog_github.ts'
 
@@ -35,6 +36,14 @@ app.use('*', async (c, next) => {
   await next()
 })
 app.post('/digest', async c => c.json(await changelogDigest(c, await c.req.json())))
+app.get('/parallel-plugins', async (c) => {
+  const responses = await Promise.all([changelogPlugins(c), changelogPlugins(c)])
+  return c.json(responses.map(response => response.status))
+})
+app.post('/parallel-digest', async (c) => {
+  const body = { product: 'capacitor', fromVersion: '8.0.0', toVersion: '8.1.0' }
+  return c.json(await Promise.all([changelogDigest(c, body), changelogDigest(c, body), changelogDigest(c, body)]))
+})
 app.get('/plugins', changelogPlugins)
 app.get('/dependency', async c => c.json(await getDependency(c, c.req.query('name'))))
 app.get('/releases', async c => c.json(await getReleases(c, { owner: 'ionic-team', repo: 'capacitor', tagPrefix: '' })))
@@ -165,11 +174,10 @@ describe('plugin catalog', () => {
     })
     kv.put.mockImplementationOnce(() => write.promise)
     fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
-    const requests = Promise.all([request(), request()])
+    const requests = app.request('https://api.example.com/parallel-plugins', {}, { CHANNEL_SELF_STORE: kv })
     await started.promise
     await vi.advanceTimersByTimeAsync(2000)
-    const responses = await requests
-    expect(responses.map(response => response.status)).toEqual([200, 200])
+    expect(await (await requests).json()).toEqual([200, 200])
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(kv.get).toHaveBeenCalledOnce()
     expect(kv.put).toHaveBeenCalledOnce()
@@ -258,10 +266,39 @@ describe('plugin catalog', () => {
 })
 
 describe('shared changelog caching', () => {
-  it('shares concurrent release and AI misses, then reuses the summary for another user and colo', async () => {
-    const responses = await Promise.all([digest(), digest(), digest()])
-    for (const response of responses)
-      expect(await response.json()).toMatchObject({ aiGenerated: true })
+  it('lets a second request finish while the first cache miss is still pending', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<string>()
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    isolated.get('/:id', async (c) => {
+      const id = c.req.param('id')
+      return c.text(await cachedChangelog(c, {
+        path: '/same-key',
+        params: {},
+        ttl: 60,
+        load: async () => {
+          if (id === 'first') {
+            started.resolve()
+            return release.promise
+          }
+          return id
+        },
+      }))
+    })
+    const first = isolated.request('/first')
+    await started.promise
+    try {
+      expect(await (await isolated.request('/second')).text()).toBe('second')
+    }
+    finally {
+      release.resolve('first')
+      await first
+    }
+  })
+
+  it('shares concurrent release and AI misses within one request, then reuses the summary for another user and colo', async () => {
+    const response = await app.request('https://api.example.com/parallel-digest', { method: 'POST' }, { AI: ai, CHANNEL_SELF_STORE: kv })
+    expect(await response.json()).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ aiGenerated: true })))
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(ai.run).toHaveBeenCalledOnce()
     expect(kv.put).toHaveBeenCalledWith(expect.stringMatching(/^changelog:digest:/), expect.any(String), { expirationTtl: 604800 })

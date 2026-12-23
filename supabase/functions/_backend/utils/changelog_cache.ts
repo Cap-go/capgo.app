@@ -4,7 +4,7 @@ import { CacheHelper, withCacheDeadline } from './cache.ts'
 import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 
 const KV_TIMEOUT_MS = 1000
-const pending = new Map<string, Promise<unknown>>()
+const pendingByRequest = new WeakMap<Context<MiddlewareKeyVariables>, Map<string, Promise<unknown>>>()
 const STALE_ERROR_EDGE_TTL_SECONDS = 60
 
 interface CachedEnvelope<T> {
@@ -110,7 +110,7 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
 }
 
-/** Share concurrent misses in an isolate; paid summaries also survive eviction and colo changes. */
+/** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
 export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
   const key = cache.buildRequest(options.path, options.params)
@@ -150,7 +150,11 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     await storeChangelog(c, options, cache, key, kv, kvKey, value)
     return value
   }
-  // The key determines T at each call site. Only pending work is retained in memory.
+  let pending = pendingByRequest.get(c)
+  if (!pending) {
+    pending = new Map()
+    pendingByRequest.set(c, pending)
+  }
   const existing = pending.get(key.url)
   if (existing)
     return await existing as T
