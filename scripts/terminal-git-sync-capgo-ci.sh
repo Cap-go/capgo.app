@@ -16,4 +16,9 @@ else
 fi
 cd "$(dirname "$0")/.."
 command -v bun >/dev/null 2>&1 || { echo "bun not found (install via scripts/setup-bun.sh)" >&2; exit 127; }
+if [ -z "${CAPGO_PRUNE_NODE:-}" ]; then
+  CAPGO_PRUNE_NODE=$(command -v node 2>/dev/null || true)
+  [ -n "$CAPGO_PRUNE_NODE" ] || CAPGO_PRUNE_NODE=/exec-daemon/node
+  export CAPGO_PRUNE_NODE
+fi
 bun vitest run tests/terminal-git-sync-root-capgo.integration.test.ts

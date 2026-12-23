@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, chownSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -25,15 +25,24 @@ const hasGit = spawnSync('git', ['--version']).status === 0
 const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
 const hasCapgoUser = spawnSync('id', ['-u', 'capgo']).status === 0
 
-describe.runIf(hasGit && isRoot && hasCapgoUser)('terminal git sync as root with capgo user', () => {
+describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync as root with capgo user', () => {
   let root = ''
-  let remote = ''
   beforeAll(() => {
+    if (!process.env.CAPGO_PRUNE_NODE) {
+      if (existsSync('/exec-daemon/node'))
+        process.env.CAPGO_PRUNE_NODE = '/exec-daemon/node'
+      else if (existsSync('/usr/bin/node'))
+        process.env.CAPGO_PRUNE_NODE = '/usr/bin/node'
+    }
     root = mkdtempSync(join(tmpdir(), 'capgo-git-sync-ci-'))
     chmodSync(root, 0o755)
-    remote = join(root, 'remote.git')
-    runGit(['init', '-q', '--bare', '-b', 'main', remote])
   })
+  function bareRemote(name: string) {
+    const remote = join(root, `${name}.git`)
+    if (spawnSync('test', ['-e', remote]).status !== 0)
+      runGit(['init', '-q', '--bare', '-b', 'main', remote])
+    return remote
+  }
   afterAll(() => {
     if (root)
       rmSync(root, { recursive: true, force: true })
@@ -57,7 +66,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser)('terminal git sync as root with
   const activeScopeDir = (workspace: string) => join(gitDir(workspace), 'scopes', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
   const activeMirrorDir = (workspace: string) => join(gitDir(workspace), 'mirrors', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
 
-  function run(action: 'push' | 'pull', workspace: string, message?: string, repository = remote, branch = 'main') {
+  function run(action: 'push' | 'pull', workspace: string, repository: string, branch = 'main', message?: string) {
     const env = { ...sanitizedGitEnv(), ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace) }
     const script = buildGitSyncScript(action).replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
     const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
@@ -71,45 +80,110 @@ describe.runIf(hasGit && isRoot && hasCapgoUser)('terminal git sync as root with
   }
 
   it('keeps mirror root-owned and scope capgo-owned through push and pull', () => {
+    const remote = bareRemote('smoke')
     const capgoUid = spawnSync('id', ['-u', 'capgo']).stdout.toString().trim()
     const ws = workspaceDir('ws-')
     writeFileSync(join(ws, 'a.txt'), 'a')
-    const pushed = run('push', ws, 'first push')
+    const pushed = run('push', ws, remote, 'main', 'first push')
     expect(pushed).toMatchObject({ ok: true, status: 'pushed' })
     expect(spawnSync('stat', ['-c', '%u', activeMirrorDir(ws)]).stdout.toString().trim()).toBe('0')
     expect(spawnSync('stat', ['-c', '%u', activeScopeDir(ws)]).stdout.toString().trim()).toBe(capgoUid)
     const ws2 = workspaceDir('ws2-')
-    expect(run('pull', ws2)).toMatchObject({ ok: true, status: 'pulled', commit: pushed.commit })
+    expect(run('pull', ws2, remote)).toMatchObject({ ok: true, status: 'pulled', commit: pushed.commit })
     expect(readFileSync(join(ws2, 'a.txt'), 'utf8')).toBe('a')
     writeFileSync(join(ws2, 'a.txt'), 'b')
-    const pushed2 = run('push', ws2, 'second push')
+    const pushed2 = run('push', ws2, remote, 'main', 'second push')
     expect(pushed2).toMatchObject({ ok: true, status: 'pushed' })
-    expect(run('pull', ws)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
     expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('b')
     writeFileSync(join(ws, 'local-only.txt'), 'dirty')
-    expect(run('pull', ws)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
     expect(readFileSync(join(ws, 'local-only.txt'), 'utf8')).toBe('dirty')
-    expect(run('pull', ws)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
   })
 
-  it('switches branches and repairs an interrupted switch', () => {
-    const branchRemote = join(root, 'branch.git')
-    runGit(['init', '-q', '--bare', '-b', 'main', branchRemote])
+  it('pull succeeds when commits match but a tracked file was edited locally', () => {
+    const remote = bareRemote('edit')
+    const ws = workspaceDir('edit-')
+    writeFileSync(join(ws, 'a.txt'), 'v1')
+    expect(run('push', ws, remote, 'main', 'v1')).toMatchObject({ ok: true, status: 'pushed' })
+    writeFileSync(join(ws, 'a.txt'), 'local-edit')
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('local-edit')
+  })
+
+  it('pulls again immediately after push without requiring a new remote tip', () => {
+    const remote = bareRemote('backtoback')
+    const ws = workspaceDir('backtoback-')
+    writeFileSync(join(ws, 'a.txt'), 'once')
+    const pushed = run('push', ws, remote, 'main', 'once')
+    expect(pushed).toMatchObject({ ok: true, status: 'pushed' })
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled', commit: pushed.commit })
+    execFileSync('sleep', ['2'])
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled', commit: pushed.commit })
+  })
+
+  it('returns to a cached branch scope and pulls cleanly', () => {
+    const branchRemote = bareRemote('cached-ret')
+    const seedA = workspaceDir('seed-a-')
+    writeFileSync(join(seedA, 'a.txt'), 'a')
+    expect(run('push', seedA, branchRemote, 'main', 'a')).toMatchObject({ ok: true, status: 'pushed' })
+    const seedB = workspaceDir('seed-b-')
+    writeFileSync(join(seedB, 'b.txt'), 'b')
+    expect(run('push', seedB, branchRemote, 'other', 'b')).toMatchObject({ ok: true, status: 'pushed' })
+    const ws = workspaceDir('cached-ws-')
+    expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    const mainKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
+    expect(run('pull', ws, branchRemote, 'other')).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(ws, 'b.txt'), 'utf8')).toBe('b')
+    expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('a')
+    expect(readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()).toBe(mainKey)
+  })
+
+  it('switches branches and repairs an interrupted switch with real scope keys', () => {
+    const branchRemote = bareRemote('branch-switch')
     const seedMain = workspaceDir('sm-')
     writeFileSync(join(seedMain, 'main.txt'), 'main')
-    expect(run('push', seedMain, 'main', branchRemote, 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    expect(run('push', seedMain, branchRemote, 'main', 'main')).toMatchObject({ ok: true, status: 'pushed' })
     const seedRelease = workspaceDir('sr-')
     writeFileSync(join(seedRelease, 'rel.txt'), 'rel')
-    expect(run('push', seedRelease, 'rel', branchRemote, 'release')).toMatchObject({ ok: true, status: 'pushed' })
+    expect(run('push', seedRelease, branchRemote, 'release', 'rel')).toMatchObject({ ok: true, status: 'pushed' })
     const ws = workspaceDir('branch-ws-')
-    expect(run('pull', ws, undefined, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
-    expect(run('pull', ws, undefined, branchRemote, 'release')).toMatchObject({ ok: true, status: 'pulled' })
-    expect(readFileSync(join(ws, 'rel.txt'), 'utf8')).toBe('rel')
-    const key = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
-    rmSync(join(ws, 'rel.txt'))
-    writeFileSync(join(gitDir(ws), '.switch-in-progress'), `${key}\nnonexistent\n${branchRemote}\nrelease\n`)
-    expect(runRepair(ws).status).toBe(0)
-    expect(readFileSync(join(ws, 'rel.txt'), 'utf8')).toBe('rel')
-    expect(readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()).toBe(key)
+    expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    const mainKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
+    expect(run('pull', ws, branchRemote, 'release')).toMatchObject({ ok: true, status: 'pulled' })
+    const releaseKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
+    writeFileSync(join(gitDir(ws), '.switch-in-progress'), `${mainKey}\n${releaseKey}\n${branchRemote}\nmain\n`)
+    writeFileSync(join(gitDir(ws), '.active-key'), releaseKey)
+    const repair = runRepair(ws)
+    expect(repair.status, `${repair.stdout}${repair.stderr}`).toBe(0)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(spawnSync('test', ['-e', join(ws, 'rel.txt')]).status).not.toBe(0)
+    expect(readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()).toBe(mainKey)
+  })
+
+  it('rejects push to branch A after a switch journal names B while active metadata is stale', () => {
+    const branchRemote = bareRemote('journal')
+    const seedMain = workspaceDir('jm-')
+    writeFileSync(join(seedMain, 'only-main.txt'), 'main')
+    expect(run('push', seedMain, branchRemote, 'main', 'main')).toMatchObject({ ok: true, status: 'pushed' })
+    const seedRelease = workspaceDir('jr-')
+    writeFileSync(join(seedRelease, 'only-rel.txt'), 'rel')
+    expect(run('push', seedRelease, branchRemote, 'release', 'rel')).toMatchObject({ ok: true, status: 'pushed' })
+    const ws = workspaceDir('journal-ws-')
+    expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
+    const mainKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
+    expect(run('pull', ws, branchRemote, 'release')).toMatchObject({ ok: true, status: 'pulled' })
+    const releaseKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
+    writeFileSync(join(gitDir(ws), '.switch-committed'), `${releaseKey}\n${branchRemote}\nrelease\n`)
+    writeFileSync(join(gitDir(ws), '.active-key'), mainKey)
+    const blocked = run('push', ws, branchRemote, 'main', 'must not land on main')
+    expect(blocked.ok).toBe(false)
+    const mainTip = runGit(['--git-dir', branchRemote, 'rev-parse', 'main'])
+    const files = runGit(['--git-dir', branchRemote, 'ls-tree', '-r', '--name-only', 'main'])
+    expect(files).toContain('only-main.txt')
+    expect(files).not.toContain('only-rel.txt')
+    expect(mainTip).toBeTruthy()
   })
 })

@@ -25,7 +25,8 @@ export function buildSandboxBootstrapScript(): string {
     `gpasswd -d ${TERMINAL_SANDBOX_USER} sudo >/dev/null 2>&1 || true`,
     'install -d -o root -g root -m 755 /workspace',
     `install -d -o ${TERMINAL_SANDBOX_USER} -g ${TERMINAL_SANDBOX_USER} -m 755 ${TERMINAL_WORKSPACE_ROOT}`,
-    `install -d -o root -g root -m 700 ${gitBase}`,
+    // 0711 so the capgo user can traverse to GIT_BASE/repo/scopes (scopes stay 0700 capgo-owned).
+    `install -d -o root -g root -m 711 ${gitBase}`,
     `if [ ! -x ${TERMINAL_NODE_DIR}/bin/node ]; then`,
     '  src=$(ls -d /home/*/.nvm/versions/node/v24.* 2>/dev/null | sort -V | tail -n 1 || true)',
     '  if [ -n "$src" ]; then',
