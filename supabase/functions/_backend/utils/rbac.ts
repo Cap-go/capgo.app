@@ -802,18 +802,17 @@ export async function callerHoldsAllGroupRolePermissions(
   pgDb: ReturnType<typeof getPgExecutor>,
   callerUserId: string,
   groupId: string,
+  orgId: string,
   callerApikey: string | null = null,
 ): Promise<boolean> {
-  const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId })
+  const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId, orgId })
   for (const binding of bindings) {
-    if (!binding.org_id)
-      continue
     const holdsAll = await callerHoldsAllRolePermissions(
       pgDb,
       callerUserId,
       binding.role_id,
       {
-        orgId: binding.org_id,
+        orgId,
         publicAppId: binding.public_app_id,
         channelId: binding.legacy_channel_id == null ? null : Number(binding.legacy_channel_id),
       },

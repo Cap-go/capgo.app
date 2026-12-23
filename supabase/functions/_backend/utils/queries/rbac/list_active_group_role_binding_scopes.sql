@@ -1,6 +1,7 @@
 SELECT
   role_bindings.role_id,
   role_bindings.org_id,
+  role_bindings.scope_type,
   apps.app_id AS public_app_id,
   channels.id AS legacy_channel_id
 FROM public.role_bindings
@@ -13,4 +14,5 @@ LEFT JOIN public.channels
   AND (apps.app_id IS NULL OR channels.app_id = apps.app_id)
 WHERE role_bindings.principal_type = public.rbac_principal_group()
   AND role_bindings.principal_id = :groupId::uuid
+  AND role_bindings.org_id = :orgId::uuid
   AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())

@@ -302,6 +302,21 @@ const containmentPermissionError = 'Cannot assign a role whose permissions excee
 
 let containmentBillingGroupId: string
 let containmentMemberGroupId: string
+let containmentAppScopedGroupId: string
+
+async function getAppRoleId(roleName: string) {
+  const { data: role, error } = await getSupabaseClient()
+    .from('roles')
+    .select('id')
+    .eq('name', roleName)
+    .eq('scope_type', 'app')
+    .single()
+
+  if (error || !role)
+    throw error ?? new Error(`Unable to resolve app role ${roleName}`)
+
+  return role.id
+}
 
 async function expectPermissionContainment(response: Response) {
   expect(response.status).toBe(403)
@@ -353,7 +368,7 @@ describe('/private/groups member permission containment', () => {
       reason: 'Private groups containment org admin',
       is_direct: true,
     })
-    if (orgAdminBindingError)
+    if (orgAdminBindingError && orgAdminBindingError.code !== '23505')
       throw orgAdminBindingError
 
     const { data: billingGroup, error: billingGroupError } = await supabase
@@ -409,10 +424,54 @@ describe('/private/groups member permission containment', () => {
     })
     if (memberGroupBindingError)
       throw memberGroupBindingError
+
+    const containmentAppPublicId = `com.containment.${containmentFixtureId}`
+    const { data: containmentApp, error: containmentAppError } = await supabase
+      .from('apps')
+      .insert({
+        app_id: containmentAppPublicId,
+        owner_org: containmentOrgId,
+        name: 'Containment scoped app',
+        user_id: USER_ID,
+      })
+      .select('id')
+      .single()
+    if (containmentAppError)
+      throw containmentAppError
+
+    const { data: appScopedGroup, error: appScopedGroupError } = await supabase
+      .from('groups')
+      .insert({
+        org_id: containmentOrgId,
+        name: `App scoped group ${containmentFixtureId}`,
+        created_by: USER_ID,
+      })
+      .select('id')
+      .single()
+    if (appScopedGroupError)
+      throw appScopedGroupError
+
+    containmentAppScopedGroupId = appScopedGroup.id
+
+    const { error: appScopedBindingError } = await supabase.from('role_bindings').insert({
+      principal_type: 'group',
+      principal_id: containmentAppScopedGroupId,
+      role_id: await getAppRoleId('app_admin'),
+      scope_type: 'app',
+      org_id: containmentOrgId,
+      app_id: containmentApp.id,
+      granted_by: USER_ID,
+      reason: 'Private groups app scope containment',
+      is_direct: true,
+    })
+    if (appScopedBindingError)
+      throw appScopedBindingError
   })
 
   afterAll(async () => {
-    await getSupabaseClient().from('orgs').delete().eq('id', containmentOrgId)
+    const { error } = await getSupabaseClient().from('orgs').delete().eq('id', containmentOrgId)
+    if (error)
+      throw error
   })
 
   it('blocks org_admin from joining a billing-admin group or adding someone else to it', async () => {
@@ -443,6 +502,18 @@ describe('/private/groups member permission containment', () => {
     })
 
     expect(response.status).toBe(200)
+  })
+
+  it('blocks org_admin from joining a group with an app-scoped role binding', async () => {
+    const headers = { ...memberAuthHeaders, 'Content-Type': 'application/json' }
+
+    const response = await fetch(getEndpointUrl(`/private/groups/${containmentAppScopedGroupId}/members`), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ user_id: USER_ID_2 }),
+    })
+
+    await expectPermissionContainment(response)
   })
 
   it('allows org_admin to join a group that only grants org_member permissions', async () => {
@@ -478,14 +549,37 @@ describe('/private/groups member permission containment', () => {
   it('allows idempotent private API re-add when the user is already in the group', async () => {
     const headers = { ...adminAuthHeaders, 'Content-Type': 'application/json' }
 
-    const response = await fetch(getEndpointUrl(`/private/groups/${containmentBillingGroupId}/members`), {
+    const first = await fetch(getEndpointUrl(`/private/groups/${containmentMemberGroupId}/members`), {
       method: 'POST',
       headers,
       body: JSON.stringify({ user_id: USER_ID }),
     })
+    expect(first.status).toBe(200)
 
-    expect(response.status).toBe(200)
-    const body = await response.json() as { message?: string }
+    const second = await fetch(getEndpointUrl(`/private/groups/${containmentMemberGroupId}/members`), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ user_id: USER_ID }),
+    })
+    expect(second.status).toBe(200)
+    const body = await second.json() as { message?: string }
     expect(body.message).toBe('User already in group')
+  })
+
+  it('denies PostgREST group_members update when user_id changes and caller lacks group permissions', async () => {
+    const response = await sqlRestRequest(
+      `group_members?group_id=eq.${containmentBillingGroupId}&user_id=eq.${USER_ID}`,
+      {
+        method: 'PATCH',
+        headers: {
+          ...memberAuthHeaders,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ user_id: USER_ID_2 }),
+      },
+    )
+
+    expect(response.ok).toBe(false)
   })
 })

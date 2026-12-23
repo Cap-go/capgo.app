@@ -490,7 +490,11 @@ app.post(
         }
 
         const [existingMember] = await groupMember(groupId, targetUserId).run(txPgSession)
-        if (!existingMember && !(await callerHoldsAllGroupRolePermissions(txPgSession, userId, groupId, getRequestApikeyString(c)))) {
+        if (existingMember) {
+          return { ok: true as const, data: { message: 'User already in group' } }
+        }
+
+        if (!(await callerHoldsAllGroupRolePermissions(txPgSession, userId, groupId, group.org_id, getRequestApikeyString(c)))) {
           return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
         }
 
@@ -500,7 +504,16 @@ app.post(
           addedBy: userId,
         })
 
-        return { ok: true as const, data: member || { message: 'User already in group' } }
+        if (member) {
+          return { ok: true as const, data: member }
+        }
+
+        const [memberAfterInsert] = await groupMember(groupId, targetUserId).run(txPgSession)
+        if (memberAfterInsert) {
+          return { ok: true as const, data: { message: 'User already in group' } }
+        }
+
+        return { ok: false as const, response: c.json({ error: 'Failed to add group member' }, 500) }
       })
 
       if (!result) {

@@ -157,6 +157,11 @@ BEGIN
       public.group_max_role_priority(NEW.group_id),
       'group_member_update_new'
     );
+  END IF;
+
+  IF NEW.group_id IS DISTINCT FROM OLD.group_id
+    OR NEW.user_id IS DISTINCT FROM OLD.user_id
+  THEN
     PERFORM public.assert_request_principal_holds_group_role_permissions(NEW.group_id, v_new_org_id);
   END IF;
 
