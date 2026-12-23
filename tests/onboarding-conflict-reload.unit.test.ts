@@ -62,7 +62,13 @@ vi.mock('vue-i18n', () => ({
 vi.mock('vue-sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 vi.mock('~/components/Banner.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('~/components/dashboard/AddAppSetupChoice.vue', () => ({ default: { template: '<div data-test="add-app-setup-choice" />' } }))
-vi.mock('~/components/dashboard/AppOnboardingPageFrame.vue', () => ({ default: { template: '<div><slot /></div>' } }))
+vi.mock('~/components/dashboard/AppOnboardingPageFrame.vue', () => ({
+  default: {
+    props: ['canCancel', 'isLoggingOut'],
+    emits: ['cancel', 'logout'],
+    template: '<div><button v-if="canCancel" type="button" data-test="onboarding-frame-cancel" @click="$emit(\'cancel\')" /><button type="button" data-test="onboarding-frame-logout" @click="$emit(\'logout\')" /><slot /></div>',
+  },
+}))
 vi.mock('~/components/dashboard/ChannelCreateOnboarding.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('~/components/dashboard/OnboardingMobilePathChoice.vue', () => ({ default: { template: '<div data-test="mobile-path-choice" />' } }))
 vi.mock('~/components/dashboard/OnboardingSetupModeChoice.vue', () => ({ default: { template: '<div data-test="setup-mode-choice" />' } }))
@@ -140,12 +146,13 @@ async function mountRouteWithNoOrgGuard(initialFullPath: string) {
       { path: '/onboarding/app', component: OnboardingAppPage },
       { path: '/app/new', component: AppNewPage },
       { path: '/apps', component: { template: '<div data-test="apps-page" />' } },
+      { path: '/login', component: { template: '<div data-test="login-page" />' } },
       { path: '/app/:appId/getting-started', component: { template: '<div data-test="getting-started-page" />' } },
     ],
   })
   // Mirror auth.ts: users without a selectable organization are redirected to /onboarding/app?to=<fullPath>.
   router.beforeEach((to) => {
-    if (!mocks.organization.hasOrganizations && !mocks.main.isAdmin && !to.path.startsWith('/onboarding/app')) {
+    if (!mocks.organization.hasOrganizations && !mocks.main.isAdmin && !to.path.startsWith('/onboarding/app') && to.path !== '/login') {
       return {
         path: '/onboarding/app',
         query: { to: to.fullPath },
@@ -199,6 +206,7 @@ describe('onboarding conflict reload protection', () => {
     mocks.organization.currentOrganization = null
     mocks.organization.fetchOrganizations.mockClear()
     mocks.replaceUserOnboardingIfUnchanged.mockClear()
+    mocks.main.logout.mockClear()
     mocks.dialog.openDialog.mockClear()
     mocks.refreshUser.mockClear()
   })
@@ -484,6 +492,88 @@ describe('onboarding conflict reload protection', () => {
     finally {
       app.unmount()
       container.remove()
+    }
+  })
+
+  it('preserves the untouched draft when logging out of the recovery-launched new-org wizard', async () => {
+    const savedDetails = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'existing_org',
+      status: 'in_progress',
+      step: 'details',
+      app_name: 'Saved App',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    mocks.main.user = {
+      ...mocks.main.user,
+      onboarding: savedDetails,
+    }
+
+    const view = await mountRouteWithNoOrgGuard('/apps')
+    try {
+      const newOrgButton = await vi.waitFor(() => {
+        const el = view.container.querySelector('[data-test="onboarding-conflict-recovery-new-org"]') as HTMLButtonElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      newOrgButton.click()
+      await vi.waitFor(() => expect(view.container.querySelector('[data-test="onboarding-intent-builder"]')).not.toBeNull())
+      await nextTick()
+      expect(view.container.querySelector('[data-test="onboarding-frame-cancel"]')).toBeNull()
+
+      const logoutButton = view.container.querySelector('[data-test="onboarding-frame-logout"]') as HTMLButtonElement
+      logoutButton.click()
+      await vi.waitFor(() => expect(view.router.currentRoute.value.path).toBe('/login'))
+      expect(mocks.main.logout).toHaveBeenCalledTimes(1)
+      expect(mocks.replaceUserOnboardingIfUnchanged).not.toHaveBeenCalled()
+      expect(mocks.main.user.onboarding).toEqual(savedDetails)
+    }
+    finally {
+      view.cleanup()
+    }
+  })
+
+  it('flushes an explicitly selected intent when logging out before debounce completes', async () => {
+    const savedDetails = {
+      version: 6,
+      profile_completed_at: '2026-12-14T12:00:00Z',
+      flow: 'existing_org',
+      status: 'in_progress',
+      step: 'details',
+      app_name: 'Saved App',
+      updated_at: '2026-12-14T12:01:00Z',
+    }
+    mocks.main.user = {
+      ...mocks.main.user,
+      onboarding: savedDetails,
+    }
+
+    const view = await mountRouteWithNoOrgGuard('/apps')
+    try {
+      const newOrgButton = await vi.waitFor(() => {
+        const el = view.container.querySelector('[data-test="onboarding-conflict-recovery-new-org"]') as HTMLButtonElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      newOrgButton.click()
+      const builderOption = await vi.waitFor(() => {
+        const el = view.container.querySelector('[data-test="onboarding-intent-builder"]') as HTMLButtonElement | null
+        expect(el).not.toBeNull()
+        return el!
+      })
+      builderOption.click()
+      await nextTick()
+
+      const logoutButton = view.container.querySelector('[data-test="onboarding-frame-logout"]') as HTMLButtonElement
+      logoutButton.click()
+      await vi.waitFor(() => expect(view.router.currentRoute.value.path).toBe('/login'))
+      expect(mocks.main.logout).toHaveBeenCalledTimes(1)
+      expect(mocks.replaceUserOnboardingIfUnchanged).toHaveBeenCalledTimes(1)
+      expect(mocks.main.user.onboarding).toMatchObject({ flow: 'pre_org', step: 'intent', intent: 'builder' })
+    }
+    finally {
+      view.cleanup()
     }
   })
 })

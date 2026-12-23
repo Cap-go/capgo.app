@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { OnboardingPersistOptions } from '~/utils/onboardingProgressPersistence'
+import type { UserOnboardingStatus } from '~/utils/userOnboardingProgress'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -24,7 +26,9 @@ const { t } = useI18n()
 const displayStore = useDisplayStore()
 const main = useMainStore()
 const organizationStore = useOrganizationStore()
-const onboardingFlow = ref<{ persistOnboardingProgress?: () => Promise<unknown> } | null>(null)
+const onboardingFlow = ref<{
+  persistOnboardingProgress?: (status?: UserOnboardingStatus, options?: OnboardingPersistOptions) => Promise<unknown>
+} | null>(null)
 const isReady = ref(false)
 const isLoggingOut = ref(false)
 // Existing users reach this page from "Create new organization".
@@ -80,7 +84,7 @@ async function logoutFromOnboarding() {
 
   isLoggingOut.value = true
   try {
-    await onboardingFlow.value?.persistOnboardingProgress?.()
+    await onboardingFlow.value?.persistOnboardingProgress?.('in_progress', { onlyIfUnsaved: true })
     clearOnboardingAppDraft(main.user?.id ?? main.auth?.id)
     await main.logout()
     await router.replace('/login')
