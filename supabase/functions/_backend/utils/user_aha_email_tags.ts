@@ -10,9 +10,11 @@ import { closeClient, getPgClient } from './pg.ts'
 
 // Keep syncing the legacy ab:new_emails tag for users with a known onboarding
 // intent so Bento's live "Aha moment" workflow keeps routing them properly.
-// Uses two atomic, uncached data-modifying CTEs with per-message leases so
-// Hyperdrive can never serve stale reads, out-of-order retries cannot undo
-// newer changes, and competing workers cannot retire another delivery's aliases.
+// Uses two atomic, uncached data-modifying CTEs backed by the dedicated
+// public.user_aha_email_sync_leases table so Hyperdrive can never serve stale
+// reads, out-of-order retries cannot undo newer changes, competing workers
+// cannot retire another delivery's aliases, and aliases remain recoverable
+// even if the source user row is deleted mid-flight.
 export const AHA_EMAIL_ACTIVE_TAG = 'ab:new_emails'
 export const AHA_EMAIL_REMOVED_TAG = 'ab:no_new_emails'
 const MAX_RECONCILIATION_ATTEMPTS = 4
@@ -183,6 +185,22 @@ function isBentoSyncOnlyUpdate(
   if (canonicalJson(oldBentoSync) === canonicalJson(newBentoSync))
     return false
   return canonicalJson(stripBentoSync(oldOnboarding)) === canonicalJson(stripBentoSync(recordOnboarding))
+}
+
+export function isInternalAhaBentoSyncOnlyUserUpdate(
+  record: Record<string, unknown>,
+  oldRecord: Record<string, unknown> | undefined,
+): boolean {
+  if (!oldRecord)
+    return false
+  const keys = new Set([...Object.keys(record), ...Object.keys(oldRecord)])
+  for (const key of keys) {
+    if (key === 'updated_at' || key === 'onboarding')
+      continue
+    if (canonicalJson(record[key] ?? null) !== canonicalJson(oldRecord[key] ?? null))
+      return false
+  }
+  return isBentoSyncOnlyUpdate(false, record.onboarding, oldRecord.onboarding)
 }
 
 function shouldSkipAhaEmailSync(

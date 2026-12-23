@@ -37,9 +37,15 @@ vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
   createApiKey: createApiKeyMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_aha_email_tags.ts', () => ({
-  syncUserAhaEmailTags: syncUserAhaEmailTagsMock,
-}))
+vi.mock('../supabase/functions/_backend/utils/user_aha_email_tags.ts', async () => {
+  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/user_aha_email_tags.ts')>(
+    '../supabase/functions/_backend/utils/user_aha_email_tags.ts',
+  )
+  return {
+    ...actual,
+    syncUserAhaEmailTags: syncUserAhaEmailTagsMock,
+  }
+})
 
 vi.mock('../supabase/functions/_backend/utils/user_preferences.ts', () => ({
   syncUserPreferenceTags: syncUserPreferenceTagsMock,
@@ -307,5 +313,45 @@ describe('user update Bento subscriber identity', () => {
       oldRecord,
       'old@example.com',
     )
+  })
+
+  it('short-circuits internal abtests_bento_sync-only updates before Bento, Aha, display-name, API key, and image work', async () => {
+    const oldRecord = userRecord('same@example.com', {
+      onboarding: { intent: 'ota', abtests_bento_sync: { pending: true } },
+      updated_at: '2026-08-03T09:00:00.000Z',
+    })
+    const record = userRecord('same@example.com', {
+      onboarding: { intent: 'ota' },
+      updated_at: '2026-08-03T09:01:00.000Z',
+    })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(200)
+    expect(syncBentoFirstOrgOnEmailChangeMock).not.toHaveBeenCalled()
+    expect(syncUserPreferenceTagsMock).not.toHaveBeenCalled()
+    expect(syncUserAhaEmailTagsMock).not.toHaveBeenCalled()
+    expect(syncUserDisplayNameIntegrationsMock).not.toHaveBeenCalled()
+    expect(createApiKeyMock).not.toHaveBeenCalled()
+    expect(cleanStoredImageMetadataMock).not.toHaveBeenCalled()
+  })
+
+  it('still processes profile updates on legacy rows when abtests_bento_sync is unchanged', async () => {
+    const oldRecord = userRecord('same@example.com', {
+      first_name: 'Old',
+      onboarding: { intent: 'ota', abtests_bento_sync: { pending: true } },
+    })
+    const record = userRecord('same@example.com', {
+      first_name: 'New',
+      onboarding: { intent: 'ota', abtests_bento_sync: { pending: true } },
+    })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(200)
+    expect(syncUserPreferenceTagsMock).toHaveBeenCalledTimes(1)
+    expect(syncUserAhaEmailTagsMock).toHaveBeenCalledTimes(1)
+    expect(syncUserDisplayNameIntegrationsMock).toHaveBeenCalledTimes(1)
+    expect(createApiKeyMock).toHaveBeenCalledTimes(1)
   })
 })

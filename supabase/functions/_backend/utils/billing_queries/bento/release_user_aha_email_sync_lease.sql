@@ -34,30 +34,17 @@ WITH
         END
       ) AS elem
       UNION ALL
-      SELECT lease_elem AS alias
-      FROM live_user,
-      LATERAL jsonb_each(
-        CASE
-          WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync' -> 'leases') = 'object'
-          THEN onboarding -> 'abtests_bento_sync' -> 'leases'
-          ELSE '{}'::jsonb
-        END
-      ) AS lease_entry(k, v),
-      LATERAL jsonb_array_elements_text(
-        CASE
-          WHEN jsonb_typeof(lease_entry.v) = 'object'
-            AND jsonb_typeof(lease_entry.v -> 'emails') = 'array'
-          THEN lease_entry.v -> 'emails'
-          ELSE '[]'::jsonb
-        END
-      ) AS lease_elem
+      SELECT lease_alias AS alias
+      FROM public.user_aha_email_sync_leases AS l,
+      LATERAL unnest(l.aliases) AS lease_alias
+      WHERE (l.user_id = :userId::uuid OR l.lease_key = :leaseKey::text)
     ) AS raw_aliases
     WHERE alias IS NOT NULL AND btrim(alias) <> ''
   ),
   eligible_owners AS (
     SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) AS eligible_emails
     FROM (
-      SELECT lower(btrim(u.email)) AS alias
+      SELECT DISTINCT lower(btrim(u.email)) AS alias
       FROM public.users AS u
       JOIN all_aliases AS a ON lower(btrim(u.email)) = a.alias
       WHERE u.email IS NOT NULL
@@ -94,53 +81,34 @@ WITH
               WHERE btrim(x) <> ''
             ) AS norm_expected_eligible
           )
-      ) AS state_matches
-  ),
-  updated_user AS (
-    UPDATE public.users AS u
-    SET onboarding = CASE
-      WHEN (
-        SELECT COALESCE(jsonb_object_agg(k, v), '{}'::jsonb)
-        FROM jsonb_each(
-          CASE
-            WHEN jsonb_typeof(u.onboarding -> 'abtests_bento_sync' -> 'leases') = 'object'
-            THEN (u.onboarding -> 'abtests_bento_sync' -> 'leases') - :leaseKey::text
-            ELSE '{}'::jsonb
-          END
-        ) AS remaining(k, v)
-        WHERE jsonb_typeof(v) = 'object'
-          AND (v ->> 'expires_at') IS NOT NULL
-          AND jsonb_typeof(v -> 'expires_at') = 'string'
-          AND (v ->> 'expires_at')::timestamptz > :nowIso::timestamptz
-      ) <> '{}'::jsonb
-      THEN COALESCE(u.onboarding, '{}'::jsonb)
-        || jsonb_build_object(
-          'abtests_bento_sync',
-          (
-            CASE
-              WHEN jsonb_typeof(u.onboarding -> 'abtests_bento_sync') = 'object'
-              THEN (u.onboarding -> 'abtests_bento_sync') - 'pending' - 'cleanup_emails' - 'email'
-              ELSE '{}'::jsonb
-            END
-          )
-          || jsonb_build_object(
-            'leases',
-            (
-              SELECT COALESCE(jsonb_object_agg(k, v), '{}'::jsonb)
-              FROM jsonb_each(
-                CASE
-                  WHEN jsonb_typeof(u.onboarding -> 'abtests_bento_sync' -> 'leases') = 'object'
-                  THEN (u.onboarding -> 'abtests_bento_sync' -> 'leases') - :leaseKey::text
-                  ELSE '{}'::jsonb
-                END
-              ) AS remaining(k, v)
-              WHERE jsonb_typeof(v) = 'object'
-                AND (v ->> 'expires_at') IS NOT NULL
-                AND jsonb_typeof(v -> 'expires_at') = 'string'
-                AND (v ->> 'expires_at')::timestamptz > :nowIso::timestamptz
+      ) AS state_matches,
+      (
+        EXISTS (SELECT 1 FROM live_user)
+        AND NOT EXISTS (
+          SELECT 1 FROM public.user_aha_email_sync_leases AS l
+          WHERE l.user_id = :userId::uuid
+            AND l.lease_key <> :leaseKey::text
+            AND l.expires_at > :nowIso::timestamptz
+        )
+        AND EXISTS (
+          SELECT 1 FROM live_user AS lu
+          WHERE (
+            jsonb_typeof(lu.onboarding -> 'abtests' -> 'new_emails') = 'object'
+            AND COALESCE(lu.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'
+            AND (lu.onboarding -> 'abtests_bento_sync') IS DISTINCT FROM '{"retired":true}'::jsonb
+          ) OR (
+            NOT (
+              jsonb_typeof(lu.onboarding -> 'abtests' -> 'new_emails') = 'object'
+              AND COALESCE(lu.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'
             )
+            AND COALESCE(lu.onboarding, '{}'::jsonb) ? 'abtests_bento_sync'
           )
         )
+      ) AS needs_legacy_user_update
+  ),
+  updated_legacy_user AS (
+    UPDATE public.users AS u
+    SET onboarding = CASE
       WHEN jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'
         AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'
       THEN COALESCE(u.onboarding, '{}'::jsonb) || '{"abtests_bento_sync":{"retired":true}}'::jsonb
@@ -149,6 +117,7 @@ WITH
     FROM expected_check AS ec
     WHERE u.id = :userId::uuid
       AND ec.state_matches IS TRUE
+      AND ec.needs_legacy_user_update IS TRUE
       AND lower(btrim(COALESCE(u.email, ''))) = :expectedEmail::text
       AND COALESCE(
         jsonb_typeof(u.onboarding -> 'intent') = 'string'
@@ -156,11 +125,24 @@ WITH
         false
       ) = :expectedEligible::boolean
     RETURNING u.id
+  ),
+  deleted_leases AS (
+    DELETE FROM public.user_aha_email_sync_leases AS l
+    WHERE (SELECT state_matches FROM expected_check) IS TRUE
+      AND (
+        NOT (SELECT needs_legacy_user_update FROM expected_check)
+        OR EXISTS (SELECT 1 FROM updated_legacy_user)
+      )
+      AND (
+        l.lease_key = :leaseKey::text
+        OR (l.user_id = :userId::uuid AND l.expires_at <= :nowIso::timestamptz)
+      )
+    RETURNING l.lease_key
   )
 SELECT
   (
     ec.state_matches
-    AND (NOT ec.user_exists OR EXISTS (SELECT 1 FROM updated_user))
+    AND (NOT ec.needs_legacy_user_update OR EXISTS (SELECT 1 FROM updated_legacy_user))
   ) AS released,
   ec.user_exists,
   ec.user_email,

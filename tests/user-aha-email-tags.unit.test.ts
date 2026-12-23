@@ -118,36 +118,6 @@ function hasNonANewEmailsBranch(onboarding: Record<string, unknown>): boolean {
   return isPlainObject(newEmails) && typeof newEmails.branch === 'string' && newEmails.branch !== 'A'
 }
 
-function collectRowAliases(user: SimUser | undefined, seedAliases: string[]): string[] {
-  const out = new Set<string>(seedAliases.map(normalize).filter(Boolean))
-  if (!user)
-    return [...out].sort(compareStrings)
-  if (user.email)
-    out.add(normalize(user.email))
-  const sync = user.onboarding.abtests_bento_sync
-  if (isPlainObject(sync)) {
-    if (typeof sync.email === 'string' && sync.email.trim())
-      out.add(normalize(sync.email))
-    if (Array.isArray(sync.cleanup_emails)) {
-      for (const alias of sync.cleanup_emails) {
-        if (typeof alias === 'string' && alias.trim())
-          out.add(normalize(alias))
-      }
-    }
-    if (isPlainObject(sync.leases)) {
-      for (const entry of Object.values(sync.leases)) {
-        if (isPlainObject(entry) && Array.isArray(entry.emails)) {
-          for (const alias of entry.emails) {
-            if (typeof alias === 'string' && alias.trim())
-              out.add(normalize(alias))
-          }
-        }
-      }
-    }
-  }
-  return [...out].sort(compareStrings)
-}
-
 function computeEligibleEmails(users: Map<string, SimUser>, allAliases: string[]): string[] {
   const wanted = new Set(allAliases)
   const eligible = new Set<string>()
@@ -161,9 +131,46 @@ function computeEligibleEmails(users: Map<string, SimUser>, allAliases: string[]
   return [...eligible].sort(compareStrings)
 }
 
+interface SimLease {
+  leaseKey: string
+  userId: string
+  aliases: string[]
+  expiresAt: string
+}
+
 function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string, string[]> = {}) {
   const users = new Map<string, SimUser>(initialUsers.map(u => [u.id, { ...u, onboarding: structuredClone(u.onboarding) }]))
+  const leases = new Map<string, SimLease>()
   const bentoTags = new Map<string, Set<string>>(Object.entries(initialTags).map(([email, tags]) => [normalize(email), new Set(tags)]))
+
+  const collectRowAliasesForUser = (userId: string, leaseKey: string, seedAliases: string[]): string[] => {
+    const out = new Set<string>(seedAliases.map(normalize).filter(Boolean))
+    const user = users.get(userId)
+    if (user) {
+      if (user.email)
+        out.add(normalize(user.email))
+      const sync = user.onboarding.abtests_bento_sync
+      if (isPlainObject(sync)) {
+        if (typeof sync.email === 'string' && sync.email.trim())
+          out.add(normalize(sync.email))
+        if (Array.isArray(sync.cleanup_emails)) {
+          for (const alias of sync.cleanup_emails) {
+            if (typeof alias === 'string' && alias.trim())
+              out.add(normalize(alias))
+          }
+        }
+      }
+    }
+    for (const lease of leases.values()) {
+      if (lease.userId === userId || lease.leaseKey === leaseKey) {
+        for (const alias of lease.aliases) {
+          if (alias.trim())
+            out.add(normalize(alias))
+        }
+      }
+    }
+    return [...out].sort(compareStrings)
+  }
 
   const applyBentoBatch = (updates: SimUpdate[]) => {
     for (const update of updates) {
@@ -179,25 +186,21 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
 
   claimUserAhaEmailSyncLeaseRunMock.mockImplementation(async (_pg, params) => {
     const user = users.get(params.userId)
-    const allAliases = collectRowAliases(user, params.aliases)
-    if (user) {
-      const currentSync = isPlainObject(user.onboarding.abtests_bento_sync)
-        ? structuredClone(user.onboarding.abtests_bento_sync)
-        : {}
-      const currentLeases = isPlainObject(currentSync.leases) ? { ...currentSync.leases } : {}
-      currentLeases[params.leaseKey] = {
-        emails: allAliases,
-        expires_at: params.leaseExpiresAt,
-      }
-      currentSync.leases = currentLeases
-      user.onboarding = { ...user.onboarding, abtests_bento_sync: currentSync }
-    }
+    const allAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases)
+    const existing = leases.get(params.leaseKey)
+    const merged = [...new Set([...(existing?.aliases ?? []), ...allAliases].map(normalize).filter(Boolean))].sort(compareStrings)
+    leases.set(params.leaseKey, {
+      leaseKey: params.leaseKey,
+      userId: params.userId,
+      aliases: merged,
+      expiresAt: params.leaseExpiresAt,
+    })
     return {
       user_exists: Boolean(user),
       user_email: user?.email ? normalize(user.email) : '',
       user_eligible: Boolean(user && hasAhaEmailEligibleIntent(user.onboarding)),
-      all_aliases: allAliases,
-      eligible_emails: computeEligibleEmails(users, allAliases),
+      all_aliases: merged,
+      eligible_emails: computeEligibleEmails(users, merged),
     }
   })
 
@@ -206,7 +209,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
     const userExists = Boolean(user)
     const userEmail = user?.email ? normalize(user.email) : ''
     const userEligible = Boolean(user && hasAhaEmailEligibleIntent(user.onboarding))
-    const allAliases = collectRowAliases(user, params.aliases)
+    const allAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases)
     const eligibleEmails = computeEligibleEmails(users, allAliases)
     const normExpAliases = [...new Set(params.expectedAliases.map(normalize).filter(Boolean))].sort(compareStrings)
     const normExpEligible = [...new Set(params.expectedEligibleEmails.map(normalize).filter(Boolean))].sort(compareStrings)
@@ -216,33 +219,26 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       && JSON.stringify(allAliases) === JSON.stringify(normExpAliases)
       && JSON.stringify(eligibleEmails) === JSON.stringify(normExpEligible)
 
-    if (stateMatches && user) {
-      const currentSync = isPlainObject(user.onboarding.abtests_bento_sync)
-        ? structuredClone(user.onboarding.abtests_bento_sync)
-        : {}
-      const rawLeases = isPlainObject(currentSync.leases) ? { ...currentSync.leases } : {}
-      delete rawLeases[params.leaseKey]
-      const activeLeases: Record<string, unknown> = {}
+    if (stateMatches) {
       const nowMs = Date.parse(params.nowIso)
-      for (const [key, entry] of Object.entries(rawLeases)) {
-        if (isPlainObject(entry) && typeof entry.expires_at === 'string' && Date.parse(entry.expires_at) > nowMs)
-          activeLeases[key] = entry
+      const hasActiveSibling = [...leases.values()].some(
+        lease => lease.userId === params.userId && lease.leaseKey !== params.leaseKey && Date.parse(lease.expiresAt) > nowMs,
+      )
+      if (user && !hasActiveSibling) {
+        const nextOnboarding = { ...user.onboarding }
+        if (hasNonANewEmailsBranch(nextOnboarding)) {
+          nextOnboarding.abtests_bento_sync = { retired: true }
+        }
+        else {
+          delete nextOnboarding.abtests_bento_sync
+        }
+        user.onboarding = nextOnboarding
       }
-      const nextOnboarding = { ...user.onboarding }
-      if (Object.keys(activeLeases).length > 0) {
-        delete currentSync.pending
-        delete currentSync.cleanup_emails
-        delete currentSync.email
-        currentSync.leases = activeLeases
-        nextOnboarding.abtests_bento_sync = currentSync
+      leases.delete(params.leaseKey)
+      for (const [key, lease] of leases.entries()) {
+        if (lease.userId === params.userId && Date.parse(lease.expiresAt) <= nowMs)
+          leases.delete(key)
       }
-      else if (hasNonANewEmailsBranch(nextOnboarding)) {
-        nextOnboarding.abtests_bento_sync = { retired: true }
-      }
-      else {
-        delete nextOnboarding.abtests_bento_sync
-      }
-      user.onboarding = nextOnboarding
     }
 
     return {
@@ -257,12 +253,17 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
 
   return {
     users,
+    leases,
     bentoTags,
     applyBentoBatch,
     tagsFor: (email: string) => [...(bentoTags.get(normalize(email)) ?? [])].sort(compareStrings),
-    leasesFor: (id = USER_ID): Record<string, unknown> => {
-      const sync = users.get(id)?.onboarding.abtests_bento_sync
-      return isPlainObject(sync) && isPlainObject(sync.leases) ? sync.leases : {}
+    leasesFor: (id = USER_ID): Record<string, SimLease> => {
+      const out: Record<string, SimLease> = {}
+      for (const [key, lease] of leases.entries()) {
+        if (lease.userId === id)
+          out[key] = lease
+      }
+      return out
     },
   }
 }
@@ -593,22 +594,17 @@ describe('syncUserAhaEmailTags', () => {
   it('recovers cross-lease alias on retry after sibling lease retires and owner revokes intent', async () => {
     const harness = createLeaseHarness(
       [
-        {
-          id: USER_ID,
-          email: 'a@example.com',
-          onboarding: {
-            intent: 'ota',
-            abtests_bento_sync: {
-              leases: {
-                l_sib: { emails: ['x@example.com'], expires_at: '2099-01-01T00:00:00.000Z' },
-              },
-            },
-          },
-        },
+        { id: USER_ID, email: 'a@example.com', onboarding: { intent: 'ota' } },
         { id: OTHER_USER_ID, email: 'x@example.com', onboarding: { intent: 'ota' } },
       ],
       { 'x@example.com': [AHA_EMAIL_ACTIVE_TAG] },
     )
+    harness.leases.set('l_sib', {
+      leaseKey: 'l_sib',
+      userId: USER_ID,
+      aliases: ['x@example.com'],
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    })
     const w1Record = { onboarding: { intent: 'ota' }, updated_at: '2026-12-23T12:00:00.000Z' }
     const w1OldRecord = { onboarding: {}, updated_at: '2026-12-23T11:59:00.000Z' }
     const origRelease = releaseUserAhaEmailSyncLeaseRunMock.getMockImplementation()!
@@ -619,10 +615,7 @@ describe('syncUserAhaEmailTags', () => {
         w1FirstCall = false
         // Sibling lease retires and OTHER_USER_ID revokes intent before W1's delayed enrollment lands.
         harness.users.get(OTHER_USER_ID)!.onboarding = {}
-        const sync = harness.users.get(USER_ID)!.onboarding.abtests_bento_sync as Record<string, unknown>
-        const leases = { ...(sync.leases as Record<string, unknown>) }
-        delete leases.l_sib
-        sync.leases = leases
+        harness.leases.delete('l_sib')
         harness.applyBentoBatch(updates)
         expect(harness.tagsFor('x@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
         releaseUserAhaEmailSyncLeaseRunMock.mockImplementationOnce(async () => {
@@ -641,20 +634,68 @@ describe('syncUserAhaEmailTags', () => {
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', w1Record, w1OldRecord, 'a@example.com')).toBe(true)
     expect(harness.tagsFor('x@example.com')).toEqual([])
     expect(harness.tagsFor('a@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
-    expect(harness.users.get(USER_ID)?.onboarding.abtests_bento_sync).toBeUndefined()
+    expect(Object.keys(harness.leasesFor())).toHaveLength(0)
+  })
+
+  it('recovers discovered alias on replay even when the source user is deleted mid-flight', async () => {
+    const harness = createLeaseHarness(
+      [
+        { id: USER_ID, email: 'a@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, email: 'x@example.com', onboarding: { intent: 'ota' } },
+      ],
+      { 'x@example.com': [AHA_EMAIL_ACTIVE_TAG] },
+    )
+    harness.leases.set('l_sib', {
+      leaseKey: 'l_sib',
+      userId: USER_ID,
+      aliases: ['x@example.com'],
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    })
+    const w1Record = { onboarding: { intent: 'ota' }, updated_at: '2026-12-23T12:30:00.000Z' }
+    const w1OldRecord = { onboarding: {}, updated_at: '2026-12-23T12:29:00.000Z' }
+    const origRelease = releaseUserAhaEmailSyncLeaseRunMock.getMockImplementation()!
+    let w1FirstCall = true
+
+    syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      if (w1FirstCall) {
+        w1FirstCall = false
+        // Source user deleted, sibling lease gone, and X's owner revoked intent before delayed batch lands.
+        harness.users.delete(USER_ID)
+        harness.leases.delete('l_sib')
+        harness.users.get(OTHER_USER_ID)!.onboarding = {}
+        harness.applyBentoBatch(updates)
+        expect(harness.tagsFor('x@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+        releaseUserAhaEmailSyncLeaseRunMock.mockImplementationOnce(async () => {
+          throw new Error('release DB failure')
+        })
+        return true
+      }
+      harness.applyBentoBatch(updates)
+      return true
+    })
+
+    await expect(syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', w1Record, w1OldRecord, 'a@example.com')).rejects.toThrow('release DB failure')
+    releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(origRelease)
+
+    // Replay A-only webhook: survives source-user deletion via dedicated lease table, strips X, deletes lease.
+    expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', w1Record, w1OldRecord, 'a@example.com')).toBe(true)
+    expect(harness.tagsFor('x@example.com')).toEqual([])
+    expect(harness.tagsFor('a@example.com')).toEqual([])
+    expect(Object.keys(harness.leasesFor())).toHaveLength(0)
   })
 
   it('prunes expired poisoned leases when a subsequent sync releases cleanly', async () => {
     const harness = createLeaseHarness([{
       id: USER_ID,
       email: 'u@example.com',
-      onboarding: {
-        intent: 'ota',
-        abtests_bento_sync: {
-          leases: { l_dead: { emails: ['dead@example.com'], expires_at: '2020-01-01T00:00:00.000Z' } },
-        },
-      },
+      onboarding: { intent: 'ota' },
     }])
+    harness.leases.set('l_dead', {
+      leaseKey: 'l_dead',
+      userId: USER_ID,
+      aliases: ['dead@example.com'],
+      expiresAt: '2020-01-01T00:00:00.000Z',
+    })
     syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
       harness.applyBentoBatch(updates)
       return true
@@ -663,6 +704,6 @@ describe('syncUserAhaEmailTags', () => {
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'u@example.com', { onboarding: { intent: 'ota' } }, { onboarding: {} }, 'u@example.com')).toBe(true)
     expect(harness.tagsFor('u@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
     expect(harness.tagsFor('dead@example.com')).toEqual([])
-    expect(harness.users.get(USER_ID)?.onboarding.abtests_bento_sync).toBeUndefined()
+    expect(Object.keys(harness.leasesFor())).toHaveLength(0)
   })
 })

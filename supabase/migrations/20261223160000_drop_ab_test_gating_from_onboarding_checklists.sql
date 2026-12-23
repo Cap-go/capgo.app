@@ -213,3 +213,38 @@ WHERE a.owner_org = o.id
 CREATE INDEX IF NOT EXISTS idx_users_lower_trim_email
   ON public.users (lower(btrim(email)))
   WHERE email IS NOT NULL;
+
+-- Dedicated service-role-only lease table for Bento Aha email tag sync.
+-- Deliberately omits a foreign key to public.users so discovered aliases
+-- remain recoverable on retry even if the source user is deleted mid-flight.
+CREATE TABLE IF NOT EXISTS "public"."user_aha_email_sync_leases" (
+  "lease_key" text NOT NULL,
+  "user_id" uuid NOT NULL,
+  "aliases" text[] NOT NULL DEFAULT '{}'::text[],
+  "expires_at" timestamp with time zone NOT NULL,
+  "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
+  CONSTRAINT "user_aha_email_sync_leases_pkey" PRIMARY KEY ("lease_key")
+);
+
+ALTER TABLE "public"."user_aha_email_sync_leases" OWNER TO "postgres";
+
+COMMENT ON TABLE "public"."user_aha_email_sync_leases" IS 'Short-lived per-message Bento Aha email tag sync leases. Service role only; survives user deletion so retries still reconcile discovered aliases.';
+
+CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_user_id"
+  ON "public"."user_aha_email_sync_leases" ("user_id", "expires_at");
+
+ALTER TABLE "public"."user_aha_email_sync_leases" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE "public"."user_aha_email_sync_leases" FROM PUBLIC;
+REVOKE ALL ON TABLE "public"."user_aha_email_sync_leases" FROM "anon";
+REVOKE ALL ON TABLE "public"."user_aha_email_sync_leases" FROM "authenticated";
+GRANT ALL ON TABLE "public"."user_aha_email_sync_leases" TO "service_role";
+
+DROP POLICY IF EXISTS "Deny all direct access" ON "public"."user_aha_email_sync_leases";
+CREATE POLICY "Deny all direct access"
+ON "public"."user_aha_email_sync_leases"
+AS RESTRICTIVE
+FOR ALL
+TO PUBLIC
+USING (false)
+WITH CHECK (false);
