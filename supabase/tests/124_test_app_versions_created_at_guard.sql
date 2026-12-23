@@ -523,7 +523,7 @@ SELECT is(
 RESET ROLE;
 SELECT set_config('request.jwt.claims', '', true);
 SELECT set_config('request.jwt.claim.role', '', true);
-SELECT set_config('role', '', true);
+SELECT set_config('role', 'none', true);
 
 SELECT lives_ok(
   $$
