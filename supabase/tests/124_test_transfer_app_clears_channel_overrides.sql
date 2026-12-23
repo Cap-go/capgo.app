@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
 BEGIN;
 
-SELECT plan(14);
+SELECT plan(15);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
