@@ -1,4 +1,5 @@
 import { execFile as execFileCb } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import util from 'node:util'
 import { LOCAL_DB_HINT, resolveSchemaDbUrl } from './schema-db.mjs'
@@ -9,6 +10,18 @@ const execFile = util.promisify(execFileCb)
 // runs Postgres 18, and pg_dump refuses servers newer than itself, so the image is pinned to 18.
 export const PG_DUMP_IMAGE = 'postgres:18'
 export const SCHEMA_FILE = 'backend/schemas/prod.sql'
+
+// The postgres image ships no CA roots, so libpq can't verify a server certificate inside it
+// (`root.crt does not exist`; `sslrootcert=system` finds nothing either). The host's Debian/Ubuntu
+// bundle (the GitHub runner has one) is mounted read-only and given to libpq as PGSSLROOTCERT.
+// A `sslrootcert` in the URL still takes precedence over the environment variable.
+export const HOST_CA_BUNDLE = '/etc/ssl/certs/ca-certificates.crt'
+export const CONTAINER_CA_BUNDLE = '/etc/ssl/certs/ca-certificates.crt'
+
+/** @returns {string | undefined} */
+export function findHostCaBundle() {
+  return existsSync(HOST_CA_BUNDLE) ? HOST_CA_BUNDLE : undefined
+}
 
 // Same output as `supabase db dump` (Supabase CLI v2.109.1, apps/cli-go/pkg/migration/dump.go
 // InternalSchemas and pkg/migration/scripts/dump_schema.sh): the same schemas are excluded and the
@@ -87,9 +100,10 @@ pg_dump \\
 
 /**
  * @param {string} databaseUrl
+ * @param {string} [caBundle] host path of a PEM CA bundle for verifying the server certificate
  * @returns {{ file: string, args: string[], options: import('node:child_process').ExecFileOptions }}
  */
-export function getPgDumpCommand(databaseUrl) {
+export function getPgDumpCommand(databaseUrl, caBundle) {
   const url = new URL(databaseUrl)
   // libpq takes the password from the userinfo or a `password` query parameter; the last query value
   // wins. The query is handled as raw text: URLSearchParams would read `+` as a space and re-encode
@@ -101,6 +115,9 @@ export function getPgDumpCommand(databaseUrl) {
   url.password = ''
   if (queryPassword !== undefined)
     url.search = pairs.filter(pair => !isPassword(pair)).join('&')
+  const caArgs = caBundle
+    ? ['-v', `${caBundle}:${CONTAINER_CA_BUNDLE}:ro`, '-e', `PGSSLROOTCERT=${CONTAINER_CA_BUNDLE}`]
+    : []
   return {
     file: 'docker',
     args: [
@@ -114,6 +131,7 @@ export function getPgDumpCommand(databaseUrl) {
       'PGPASSWORD',
       '-e',
       `EXCLUDED_SCHEMAS=${EXCLUDED_SCHEMAS}`,
+      ...caArgs,
       PG_DUMP_IMAGE,
       'bash',
       '-c',
@@ -128,6 +146,7 @@ export function getPgDumpCommand(databaseUrl) {
  * @property {(file: string, args: string[], options?: import('node:child_process').ExecFileOptions) => Promise<{ stdout: string, stderr: string }>} [execute]
  * @property {() => Promise<{ url: string, local: boolean }>} [resolveDatabase]
  * @property {(file: string, contents: string) => Promise<void>} [write]
+ * @property {() => string | undefined} [findCaBundle]
  */
 
 /**
@@ -135,9 +154,9 @@ export function getPgDumpCommand(databaseUrl) {
  * @param {SchemaDumpDependencies} [dependencies]
  */
 export async function dumpSchema(dependencies = {}) {
-  const { execute = execFile, resolveDatabase = resolveSchemaDbUrl, write = writeFile } = dependencies
+  const { execute = execFile, resolveDatabase = resolveSchemaDbUrl, write = writeFile, findCaBundle = findHostCaBundle } = dependencies
   const { url, local } = await resolveDatabase()
-  const { file, args, options } = getPgDumpCommand(url)
+  const { file, args, options } = getPgDumpCommand(url, findCaBundle())
   const { stdout, stderr } = await execute(file, args, options)
   if (!stdout.trim())
     throw new Error(`pg_dump produced no output${stderr ? `: ${stderr}` : ''}${local ? `\n${LOCAL_DB_HINT}` : ''}`)

@@ -37,7 +37,6 @@ import { app as mcp_oauth } from '../../backend/functions/_backend/private/mcp_o
 import { app as native_observe_stats } from '../../backend/functions/_backend/private/native_observe_stats.ts'
 import { app as notification_self_proof } from '../../backend/functions/_backend/private/notification_self_proof.ts'
 import { app as observe } from '../../backend/functions/_backend/private/observe.ts'
-import { app as onboarding_ab_tests } from '../../backend/functions/_backend/private/onboarding_ab_tests.ts'
 import { app as onboarding_progress } from '../../backend/functions/_backend/private/onboarding_progress.ts'
 import { app as org_notification_stats } from '../../backend/functions/_backend/private/org_notification_stats.ts'
 import { app as organization_invitation } from '../../backend/functions/_backend/private/organization_invitation.ts'
@@ -207,7 +206,6 @@ appPrivate.route('/channel_impact', channel_impact)
 appPrivate.route('/channel_stats', channel_stats)
 appPrivate.route('/native_observe_stats', native_observe_stats)
 appPrivate.route('/observe', observe)
-appPrivate.route('/onboarding_ab_tests', onboarding_ab_tests)
 appPrivate.route('/onboarding_progress', onboarding_progress)
 appPrivate.route('/notification_self_proof', notification_self_proof)
 appPrivate.route('/org_notification_stats', org_notification_stats)

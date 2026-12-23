@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, isProxy, nextTick, reactive } from 'vue'
 import OnboardingProfile from '../src/components/OnboardingProfile.vue'
 import { mergeUserOnboardingProgress, serializeUserOnboardingWrite } from '../src/services/userOnboardingWriteQueue'
-import { resolveOnboardingAnalyticsVersion } from '../src/utils/onboardingABTests'
 import { isCurrentBrowserPhone, isPhoneOnboarding } from '../src/utils/onboardingProfile'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
 
@@ -62,10 +61,7 @@ afterEach(async () => {
 })
 
 describe('profile onboarding', () => {
-  it('always requires both names and keeps legacy experiment analytics versions', () => {
-    expect(resolveOnboardingAnalyticsVersion({})).toBe(4)
-    const abtests = { webnativeapp_publish_intent: { assigned_at: '2026-01-01', branch: 'A' } }
-    expect(resolveOnboardingAnalyticsVersion({ abtests })).toBe('5.A')
+  it('always requires both names', () => {
     state.user.onboarding = { version: 4 }
     const { container, profile } = mount()
     expect(container.querySelectorAll('input')).toHaveLength(2)
@@ -385,9 +381,6 @@ it('enables single-field fast profile mode when fastMode prop is passed for cont
     first_name: '',
     last_name: '',
     onboarding: {
-      abtests: {
-        fast_first_app_onboarding: { branch: 'B', assigned_at: '2026-12-13T10:00:00.000Z' },
-      },
       version: 6,
     } as Json,
     image_url: null,
@@ -438,15 +431,11 @@ it('reconciles resolved fast-profile draft before user update so retry succeeds 
     first_name: '',
     last_name: '',
     onboarding: {
-      abtests_enrolled: ['fast_first_app_onboarding'],
-      abtests: {
-        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
-      },
       version: 6,
     } as Json,
     image_url: null,
   }
-  const { container, profile } = mount(true)
+  const { container, profile } = mount(true, true)
   await enter(container, 'first-name', 'Ada Lovelace')
   await vi.advanceTimersByTimeAsync(500)
   expect(state.user.onboarding).toMatchObject({
@@ -469,7 +458,7 @@ it('reconciles resolved fast-profile draft before user update so retry succeeds 
   })
 
   app?.unmount()
-  const remounted = mount(true)
+  const remounted = mount(true, true)
   expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada')
   expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-last-name"]')?.value).toBe('Lovelace')
   expect(remounted.container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('Ada\'s Workspace')
@@ -487,15 +476,11 @@ it('preserves full-name fast-mode editing state when user update fails after dra
     first_name: '',
     last_name: '',
     onboarding: {
-      abtests_enrolled: ['fast_first_app_onboarding'],
-      abtests: {
-        fast_first_app_onboarding: { branch: 'A', assigned_at: '2026-12-07T00:00:00.000Z' },
-      },
       version: 6,
     } as Json,
     image_url: null,
   }
-  const { container, profile } = mount(true)
+  const { container, profile } = mount(true, true)
   await enter(container, 'first-name', 'Ada Lovelace')
 
   mocks.single
@@ -514,7 +499,7 @@ it('preserves full-name fast-mode editing state when user update fails after dra
   expect(container.querySelector<HTMLInputElement>('[data-test="onboarding-company-name"]')?.value).toBe('')
 
   const reloadContainer = document.createElement('div')
-  const reloadApp = createApp(OnboardingProfile, { initial: true })
+  const reloadApp = createApp(OnboardingProfile, { initial: true, fastMode: true })
   try {
     reloadApp.mount(reloadContainer)
     expect(reloadContainer.querySelector<HTMLInputElement>('[data-test="onboarding-first-name"]')?.value).toBe('Ada Lovelace')

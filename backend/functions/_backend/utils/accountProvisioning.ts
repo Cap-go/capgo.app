@@ -1,7 +1,6 @@
 import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
 import type { PgClient } from './pg.ts'
-import { buildInitialSignupABTestOnboarding } from './ab_tests.ts'
 import { checkEmailNotDeleted, deleteUserProfile as deleteUserProfileQuery, upsertUserProfile } from './billing_queries.generated.ts'
 import { closeClient, getPgClient } from './pg.ts'
 import { getRequestCountry } from './request_country.ts'
@@ -75,10 +74,6 @@ export interface ProfileInput {
 // Insert the real profile so on_user_create runs exactly once.
 export function provisionUserProfile(c: Context, profile: ProfileInput) {
   return adminQuery(c, async (pg) => {
-    const onboarding = buildInitialSignupABTestOnboarding({
-      id: profile.id,
-      email: profile.email,
-    })
     await upsertUserProfile.run(pg, {
       id: profile.id,
       email: profile.email,
@@ -86,7 +81,7 @@ export function provisionUserProfile(c: Context, profile: ProfileInput) {
       lastName: profile.last_name,
       optForNewsletters: profile.opt_for_newsletters ?? false,
       country: getRequestCountry(c) ?? null,
-      onboarding: onboarding as unknown as JsonInput,
+      onboarding: {} as unknown as JsonInput,
     })
   })
 }

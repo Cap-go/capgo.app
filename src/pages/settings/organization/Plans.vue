@@ -39,7 +39,6 @@ import { useDialogV2Store } from '~/stores/dialogv2'
 import { useMainStore } from '~/stores/main'
 import { useOrganizationStore } from '~/stores/organization'
 import { PLAN_CHECKOUT_PARAM, readPlanCheckoutParam } from '~/utils/billingDeepLinks'
-import { hasPlansAnnualPaygClarityTreatment } from '~/utils/onboardingABTests'
 import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
 import { BANK_TRANSFER_DAYS_UNTIL_DUE, isBankTransferCurrency } from '../../../../backend/functions/shared/bank-transfer'
 
@@ -75,7 +74,6 @@ const trialCardCheckout = ref<{
 
 const { checkoutIndex, checkoutBusy, runCheckout } = usePlanCheckout(() => !!trialCardCheckout.value)
 const { currentOrganization } = storeToRefs(organizationStore)
-const annualPaygTreatment = computed(() => hasPlansAnnualPaygClarityTreatment(main.user))
 // The org can already be loaded before this page mounts. Honor its interval when paying;
 // non-paying orgs default to yearly globally (matching capgo.app/pricing) while keeping 1-click monthly switch.
 const segmentVal = ref<'m' | 'y'>('y')
@@ -105,9 +103,6 @@ function trackPaygStripClick() {
     event: 'plans_payg_strip_clicked',
     org_id: orgId,
     tracking_version: 2,
-    tags: {
-      ab_plans_annual_payg_clarity: annualPaygTreatment.value ? 'A' : 'B',
-    },
   })
 }
 const billingOrgId = computed(() => currentOrganization.value?.gid)
@@ -377,7 +372,6 @@ function trackPlanCheckoutStarted(plan: Plan, isYear: boolean, checkoutSource: s
       product_id: plan.stripe_id,
       plan_name: plan.name,
       recurrence: isYear ? 'year' : 'month',
-      ab_plans_annual_payg_clarity: annualPaygTreatment.value ? 'A' : 'B',
       checkout_source: checkoutSource,
       current_plan_name: currentPlan.value?.name ?? '',
       plan_price: isYear ? plan.price_y : plan.price_m,
@@ -1134,9 +1128,9 @@ function buttonStyle(p: Plan) {
         {{ t('plan-failed') }}
       </div>
 
-      <!-- Exp P3: Above-the-fold Pay-As-You-Go escape hatch for hesitant non-paying visitors -->
+      <!-- Above-the-fold Pay-As-You-Go escape hatch for hesitant non-paying visitors -->
       <div
-        v-if="annualPaygTreatment && !currentOrganization?.paying && !isCreditsOnly && !isMobile"
+        v-if="!currentOrganization?.paying && !isCreditsOnly && !isMobile"
         data-test="plans-payg-fast-strip"
         class="mb-4 flex shrink-0 flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-white/10 dark:bg-white/[0.03] sm:flex-row sm:items-center sm:justify-between"
       >

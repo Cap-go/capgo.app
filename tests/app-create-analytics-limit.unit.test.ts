@@ -6,7 +6,6 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 
 const mocks = vi.hoisted(() => ({ connect: vi.fn(), query: vi.fn() }))
-vi.mock('../backend/functions/_backend/utils/ab_tests.ts', () => ({ getOrCreateUserABTests: vi.fn() }))
 vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.connect, closeClient: vi.fn(), logPgError: vi.fn() }))
 vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: async () => true }))
 vi.mock('../backend/functions/_backend/utils/app_creator.ts', () => ({ addAppCreatorToOnboarding: () => ({}), resolveAppCreatorEmail: () => 'test@example.com' }))
