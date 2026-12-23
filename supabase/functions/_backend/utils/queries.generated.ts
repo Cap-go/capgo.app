@@ -151,31 +151,6 @@ export declare namespace checkCallerMissingRolePermission {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "missing_permission"; decode(value: string): boolean }] } }
 }
 
-export const listActiveGroupRoleBindingScopes = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT\n  role_bindings.role_id,\n  role_bindings.org_id,\n  apps.app_id AS public_app_id,\n  channels.id AS legacy_channel_id\nFROM public.role_bindings\nLEFT JOIN public.apps\n  ON apps.id = role_bindings.app_id\n  AND apps.owner_org = role_bindings.org_id\nLEFT JOIN public.channels\n  ON channels.rbac_id = role_bindings.channel_id\n  AND channels.owner_org = role_bindings.org_id\n  AND (apps.app_id IS NULL OR channels.app_id = apps.app_id)\nWHERE role_bindings.principal_type = public.rbac_principal_group()\n  AND role_bindings.principal_id = :groupId::uuid\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\n",
-  params: ["groupId"],
-  cardinality: "many",
-  text: "SELECT\n  role_bindings.role_id,\n  role_bindings.org_id,\n  apps.app_id AS public_app_id,\n  channels.id AS legacy_channel_id\nFROM public.role_bindings\nLEFT JOIN public.apps\n  ON apps.id = role_bindings.app_id\n  AND apps.owner_org = role_bindings.org_id\nLEFT JOIN public.channels\n  ON channels.rbac_id = role_bindings.channel_id\n  AND channels.owner_org = role_bindings.org_id\n  AND (apps.app_id IS NULL OR channels.app_id = apps.app_id)\nWHERE role_bindings.principal_type = public.rbac_principal_group()\n  AND role_bindings.principal_id = $1::uuid\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())",
-  order: ["groupId"],
-  marks: [[548,550]],
-  inputs: {"groupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["role_id","text"],["org_id","text"],["public_app_id","text"],["legacy_channel_id","int8"]],
-  readers: { int8: reylo.readInt8 },
-  row: (v) => ({ "role_id": v[0], "org_id": v[1], "public_app_id": v[2], "legacy_channel_id": v[3] }),
-  outer: {},
-  source: "supabase/functions/_backend/utils/queries/rbac/list_active_group_role_binding_scopes.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<listActiveGroupRoleBindingScopes.Params, listActiveGroupRoleBindingScopes.Row, "many", "postgres", listActiveGroupRoleBindingScopes.QueryError> & QueryColumns<listActiveGroupRoleBindingScopes.Row> & {
-  readonly source: string;
-  readonly "~standard": listActiveGroupRoleBindingScopes.StandardQuery;
-};
-export declare namespace listActiveGroupRoleBindingScopes {
-  type Params = { groupId: string };
-  type Row = { role_id: string; org_id: string; public_app_id: string | null; legacy_channel_id: number | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "public_app_id"; decode(value: string): string }, { readonly name: "legacy_channel_id"; decode(value: string): number }] } }
-}
-
 export const checkCanCallerAssignOrgRole = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "WITH input AS (\n  SELECT\n    :principalType::text AS principal_type,\n    :principalId::uuid AS principal_id,\n    :orgId::uuid AS org_id,\n    :targetRoleName::text AS target_role_name\n),\ntarget_role AS (\n  SELECT r.priority_rank\n  FROM public.roles r\n  CROSS JOIN input\n  WHERE r.name = input.target_role_name\n    AND r.scope_type = public.rbac_scope_org()\n    AND r.is_assignable = true\n  LIMIT 1\n),\nactive_caller_bindings AS (\n  SELECT rb.role_id\n  FROM public.role_bindings rb\n  CROSS JOIN input\n  WHERE rb.principal_type = input.principal_type\n    AND rb.principal_id = input.principal_id\n    AND rb.org_id = input.org_id\n    AND rb.scope_type = public.rbac_scope_org()\n    AND (rb.expires_at IS NULL OR rb.expires_at > now())\n\n  UNION ALL\n\n  SELECT rb.role_id\n  FROM public.group_members gm\n  CROSS JOIN input\n  INNER JOIN public.groups g\n    ON g.id = gm.group_id\n    AND g.org_id = input.org_id\n  INNER JOIN public.role_bindings rb\n    ON rb.principal_type = public.rbac_principal_group()\n    AND rb.principal_id = gm.group_id\n    AND rb.org_id = g.org_id\n    AND rb.scope_type = public.rbac_scope_org()\n  WHERE input.principal_type = public.rbac_principal_user()\n    AND gm.user_id = input.principal_id\n    AND (rb.expires_at IS NULL OR rb.expires_at > now())\n),\ncaller_priority AS (\n  SELECT COALESCE(MAX(r.priority_rank), 0) AS max_priority\n  FROM active_caller_bindings acb\n  INNER JOIN public.roles r\n    ON r.id = acb.role_id\n    AND r.scope_type = public.rbac_scope_org()\n)\nSELECT\n  (SELECT max_priority FROM caller_priority) >= COALESCE(\n    (SELECT priority_rank FROM target_role),\n    2147483647\n  ) AS allowed\n",
   params: ["principalType","principalId","orgId","targetRoleName"],
@@ -2023,6 +1998,31 @@ export declare namespace isTrialOrg {
   type Row = { result: number | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "result"; decode(value: string): number }] } }
+}
+
+export const listActiveGroupRoleBindingScopes = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  role_bindings.role_id,\n  role_bindings.org_id,\n  apps.app_id AS public_app_id,\n  channels.id AS legacy_channel_id\nFROM public.role_bindings\nLEFT JOIN public.apps\n  ON apps.id = role_bindings.app_id\n  AND apps.owner_org = role_bindings.org_id\nLEFT JOIN public.channels\n  ON channels.rbac_id = role_bindings.channel_id\n  AND channels.owner_org = role_bindings.org_id\n  AND (apps.app_id IS NULL OR channels.app_id = apps.app_id)\nWHERE role_bindings.principal_type = public.rbac_principal_group()\n  AND role_bindings.principal_id = :groupId::uuid\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())\n",
+  params: ["groupId"],
+  cardinality: "many",
+  text: "SELECT\n  role_bindings.role_id,\n  role_bindings.org_id,\n  apps.app_id AS public_app_id,\n  channels.id AS legacy_channel_id\nFROM public.role_bindings\nLEFT JOIN public.apps\n  ON apps.id = role_bindings.app_id\n  AND apps.owner_org = role_bindings.org_id\nLEFT JOIN public.channels\n  ON channels.rbac_id = role_bindings.channel_id\n  AND channels.owner_org = role_bindings.org_id\n  AND (apps.app_id IS NULL OR channels.app_id = apps.app_id)\nWHERE role_bindings.principal_type = public.rbac_principal_group()\n  AND role_bindings.principal_id = $1::uuid\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())",
+  order: ["groupId"],
+  marks: [[548,550]],
+  inputs: {"groupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["role_id","text"],["org_id","text"],["public_app_id","text"],["legacy_channel_id","int8"]],
+  readers: { int8: reylo.readInt8 },
+  row: (v) => ({ "role_id": v[0], "org_id": v[1], "public_app_id": v[2], "legacy_channel_id": v[3] }),
+  outer: {},
+  source: "supabase/functions/_backend/utils/queries/rbac/list_active_group_role_binding_scopes.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listActiveGroupRoleBindingScopes.Params, listActiveGroupRoleBindingScopes.Row, "many", "postgres", listActiveGroupRoleBindingScopes.QueryError> & QueryColumns<listActiveGroupRoleBindingScopes.Row> & {
+  readonly source: string;
+  readonly "~standard": listActiveGroupRoleBindingScopes.StandardQuery;
+};
+export declare namespace listActiveGroupRoleBindingScopes {
+  type Params = { groupId: string };
+  type Row = { role_id: string; org_id: string; public_app_id: string | null; legacy_channel_id: number | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "public_app_id"; decode(value: string): string }, { readonly name: "legacy_channel_id"; decode(value: string): number }] } }
 }
 
 export const listAllApps = /*#__PURE__*/ reylo.definePostgresQuery({
