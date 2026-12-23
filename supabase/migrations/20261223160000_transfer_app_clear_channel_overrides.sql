@@ -132,7 +132,9 @@ BEGIN
     -- it is removed on a later transfer that clears overrides for this app.
     -- role_bindings cleanup in this transfer matches v_old_org_id only; if the
     -- app moves back to that org, a later transfer away deletes bindings for
-    -- that org again. Channel row locks serialize cleanup with channel delete.
+    -- that org again. Channel row locks run after the app FOR UPDATE above and in
+    -- ascending channel id order, so this path does not wait on FK-check locks from
+    -- concurrent writers; those writers wait until channel cleanup finishes.
     PERFORM channels.id
     FROM public.channels AS channels
     WHERE channels.app_id = p_app_id

@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
 BEGIN;
 
-SELECT plan(21);
+SELECT plan(26);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -444,6 +444,17 @@ SELECT is(
   'failed transfer_app keeps channel permission overrides'
 );
 
+SELECT tests.authenticate_as_service_role();
+SELECT is(
+  (
+    SELECT coalesce(array_length(transfer_history, 1), 0)
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides.sameorg'
+  ),
+  0,
+  'same-org fixture app starts with empty transfer_history'
+);
+
 SELECT tests.authenticate_as('transfer_override_admin');
 SELECT lives_ok(
   $$
@@ -456,6 +467,16 @@ SELECT lives_ok(
 );
 
 SELECT tests.authenticate_as_service_role();
+SELECT is(
+  (
+    SELECT coalesce(array_length(transfer_history, 1), 0)
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides.sameorg'
+  ),
+  0,
+  'same-org transfer leaves transfer_history length unchanged'
+);
+
 SELECT is(
   (
     SELECT count(*)::integer
@@ -545,7 +566,30 @@ SELECT ok(
   'override-only principal loses channel update_settings after transfer'
 );
 
+SELECT ok(
+  NOT public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_admin'),
+    '12400000-0000-4000-8000-000000000124'::uuid,
+    'com.test.transfer.channel.overrides',
+    1240402,
+    NULL::text
+  ),
+  'org admin has no channel access when the permission check uses the old org id'
+);
+
 SELECT tests.authenticate_as('transfer_override_admin');
+
+SELECT is(
+  (
+    SELECT array_length(transfer_history, 1)
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides'
+  ),
+  1,
+  'transferred app has one transfer_history entry before cooldown same-org call'
+);
+
 SELECT lives_ok(
   $$
     SELECT public.transfer_app(
@@ -554,6 +598,18 @@ SELECT lives_ok(
     )
   $$,
   'same-org transfer succeeds during cooldown window'
+);
+
+SELECT tests.authenticate_as_service_role();
+
+SELECT is(
+  (
+    SELECT array_length(transfer_history, 1)
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides'
+  ),
+  1,
+  'cooldown-window same-org transfer does not append transfer_history'
 );
 
 SELECT tests.authenticate_as_service_role();
