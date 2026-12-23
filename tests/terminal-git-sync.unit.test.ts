@@ -39,6 +39,23 @@ describe('terminal git sync request', () => {
       expect(script).toContain('core.hooksPath=/dev/null')
       expect(script).toContain('GIT_BASE="${CAPGO_GIT_DIR:-/var/lib/capgo-git/repo}"')
       expect(script).toContain('chown -R -h -P capgo:capgo .')
+      expect(script).toContain('g_net()')
+      expect(script).toContain('g_ws()')
+      expect(script).toContain('strip_git_auth()')
+      expect(script).toContain(`runuser -u capgo -g capgo`)
+      expect(script).toContain('unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0')
+      expect(script).not.toMatch(/\bg add\b/)
+      expect(script).not.toMatch(/\bg_ws add\b.*GIT_CONFIG_VALUE_0/)
+      expect(script).toContain('g_net ls-remote')
+      expect(script).toContain('g_net fetch')
+      if (action === 'push') {
+        expect(script).toContain('g_net push')
+        expect(script).toContain('g_ws add -A')
+        expect(script).toContain('g_ws commit')
+      }
+      else {
+        expect(script).toContain('g_ws merge')
+      }
     }
     expect(buildRepairWorkspaceOwnershipScript()).toContain('[ ! -L /workspace/project ]')
     expect(buildRepairWorkspaceOwnershipScript()).toContain('chown -R -h -P capgo:capgo /workspace/project')
@@ -552,7 +569,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     writeFileSync(join(qWs, '.git/config'), `[core]\n\trepositoryformatversion = 0\n[credential]\n\thelper = !touch '${plantedMarker}'\n`)
     expect(run('push', qWs, 'branch with planted git', quoteRemote, 'feature-from-release')).toMatchObject({ ok: true, status: 'pushed' })
     expect(spawnSync('test', ['-e', plantedMarker]).status).not.toBe(0)
-    expect(buildGitSyncScript('push')).toContain('cd "$GIT_BASE" && unset GIT_DIR GIT_WORK_TREE && g ls-remote')
+    expect(buildGitSyncScript('push')).toContain('cd "$GIT_BASE" && unset GIT_DIR GIT_WORK_TREE && g_net ls-remote')
     expect(buildGitSyncScript('push')).toContain('--force-with-lease=refs/heads/$CAPGO_GIT_BRANCH:')
     expect(buildGitSyncScript('pull')).toContain('echo "CAPGO_GIT_MERGE_CONFLICT"; else restore_prev; fi; exit 1')
 

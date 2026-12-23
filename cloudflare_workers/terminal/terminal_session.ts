@@ -483,8 +483,9 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
   }
 
   /**
-   * Pushes the workspace to, or restores it from, the app's GitHub repository. Runs as root
-   * so the repository token, only in git's environment, is unreadable by sandbox commands.
+   * Pushes the workspace to, or restores it from, the app's GitHub repository. The wrapper runs
+   * as root; the generated script runs network git with the token in git's environment and
+   * workspace git as the sandbox user with auth config stripped.
    */
   async runGitSync(request: GitSyncRequest, callerKeyId?: string): Promise<GitSyncResult> {
     await this.assertCaller(callerKeyId)
