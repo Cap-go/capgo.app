@@ -521,24 +521,9 @@ SELECT is(
 );
 
 RESET ROLE;
-SELECT tests.clear_authentication();
 SELECT set_config('request.jwt.claims', '', true);
 SELECT set_config('request.jwt.claim.role', '', true);
-SET LOCAL ROLE postgres;
-
-SELECT lives_ok(
-  $$
-    UPDATE public.app_versions
-    SET created_at = TIMESTAMPTZ '2026-04-01 00:00:00+00'
-    WHERE id = 74007401
-  $$,
-  'internal postgres role session can adjust created_at'
-);
-
-RESET ROLE;
-SELECT tests.clear_authentication();
-SELECT set_config('request.jwt.claims', '', true);
-SELECT set_config('request.jwt.claim.role', '', true);
+SELECT set_config('role', '', true);
 
 SELECT lives_ok(
   $$
@@ -557,6 +542,20 @@ SELECT is(
   ),
   TIMESTAMPTZ '2026-03-01 00:00:00+00',
   'session_user fallback persists created_at changes'
+);
+
+RESET ROLE;
+SELECT set_config('request.jwt.claims', '', true);
+SELECT set_config('request.jwt.claim.role', '', true);
+SET LOCAL ROLE postgres;
+
+SELECT lives_ok(
+  $$
+    UPDATE public.app_versions
+    SET created_at = TIMESTAMPTZ '2026-04-01 00:00:00+00'
+    WHERE id = 74007401
+  $$,
+  'internal postgres role session can adjust created_at'
 );
 
 RESET ROLE;
