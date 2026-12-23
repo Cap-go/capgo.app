@@ -2020,9 +2020,9 @@ export const listActiveGroupRoleBindingScopes = /*#__PURE__*/ reylo.definePostgr
 };
 export declare namespace listActiveGroupRoleBindingScopes {
   type Params = { groupId: string };
-  type Row = { role_id: string; org_id: string; public_app_id: string | null; legacy_channel_id: number | null };
+  type Row = { role_id: string; org_id: string | null; public_app_id: string | null; legacy_channel_id: bigint | null };
   type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "public_app_id"; decode(value: string): string }, { readonly name: "legacy_channel_id"; decode(value: string): number }] } }
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "role_id"; decode(value: string): string }, { readonly name: "org_id"; decode(value: string): string }, { readonly name: "public_app_id"; decode(value: string): string }, { readonly name: "legacy_channel_id"; decode(value: string): bigint }] } }
 }
 
 export const listAllApps = /*#__PURE__*/ reylo.definePostgresQuery({
