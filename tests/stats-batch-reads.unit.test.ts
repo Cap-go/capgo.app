@@ -132,6 +132,24 @@ describe('stats batch reads', () => {
     vi.clearAllMocks()
   })
 
+  it('keeps MAU without recording an absent action or attributing a running version', async () => {
+    const response = await postStats(statsEvent({ action: undefined }))
+    expect(await response.json()).toEqual({ status: 'ok' })
+    expect(createStatsMauMock).toHaveBeenCalledTimes(1)
+    expect(lookupAppVersionPostgresMock).not.toHaveBeenCalled()
+    expect(createStatsVersionMock).not.toHaveBeenCalled()
+    expect(sendStatsAndDeviceMock.mock.calls[0]?.slice(2, 4)).toEqual([[], true])
+  })
+
+  it('processes the next install when the first event omits its action', async () => {
+    const response = await postStats([statsEvent({ action: undefined, version_name: '5.5.4' }), statsEvent()])
+    const body = await response.json() as { results: Array<{ status: string }> }
+    expect(body.results.map(result => result.status)).toEqual(['ok', 'ok'])
+    expect(lookupAppVersionPostgresMock).toHaveBeenCalledTimes(1)
+    expect(createStatsVersionMock).toHaveBeenCalledTimes(1)
+    expect(sendStatsAndDeviceMock.mock.calls[1]?.[3]).toBe(false)
+  })
+
   it('reads the owner, bundle and channel once for a batch of one app and device', async () => {
     const events = Array.from({ length: 50 }, () => statsEvent({ old_version_name: '5.5.5' }))
     const response = await postStats(events)
