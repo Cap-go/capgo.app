@@ -8,7 +8,7 @@ import {
 } from '../supabase/functions/_backend/utils/billing_queries.generated.ts'
 import { POSTGRES_URL } from './test-utils.ts'
 
-const pool = new Pool({ connectionString: POSTGRES_URL, max: 2 })
+const pool = new Pool({ connectionString: POSTGRES_URL, max: 3 })
 
 afterAll(async () => pool.end())
 
@@ -375,5 +375,131 @@ describe('user Aha email tag lease CTE queries', () => {
       ).rejects.toMatchObject({ code: '22007' })
       await client.query('ROLLBACK TO SAVEPOINT bad_expiry')
     })
+  })
+
+  it.each([
+    {
+      label: 'branch A key removal',
+      onboarding: {
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'A' } },
+        abtests_bento_sync: { pending: true },
+      },
+      expectedFinal: {
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'A' } },
+      },
+    },
+    {
+      label: 'non-A branch retirement',
+      onboarding: {
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'C' } },
+        abtests_bento_sync: { pending: true },
+      },
+      expectedFinal: {
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'C' } },
+        abtests_bento_sync: { retired: true },
+      },
+    },
+  ])('performs only one legacy retirement UPDATE under concurrent releases ($label)', async ({ onboarding, expectedFinal }) => {
+    const suffix = randomUUID()
+    const email = `epq-${suffix}@example.com`
+    const nowIso = '2026-12-23T18:00:00.000Z'
+    const lease1 = `l_epq_1_${suffix}`
+    const lease2 = `l_epq_2_${suffix}`
+    const setupClient = await pool.connect()
+    const client1 = await pool.connect()
+    const client2 = await pool.connect()
+    let userId: string | undefined
+
+    try {
+      userId = await seedUser(setupClient, email, onboarding)
+      await seedLease(setupClient, lease1, userId, [email], '2099-01-01T00:00:00.000Z')
+      await seedLease(setupClient, lease2, userId, [email], '2099-01-01T00:00:00.000Z')
+      const client2Pid = (await client2.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid
+
+      // Session 1 performs the legacy retirement UPDATE and holds the row lock uncommitted.
+      await client1.query('BEGIN')
+      const release1 = await releaseUserAhaEmailSyncLease.run(client1, {
+        userId,
+        leaseKey: lease1,
+        aliases: [email],
+        expectedUserExists: true,
+        expectedEmail: email,
+        expectedEligible: true,
+        expectedAliases: [email],
+        expectedEligibleEmails: [email],
+        nowIso,
+      })
+      expect(release1.released).toBe(true)
+
+      // Session 2 starts concurrently on a pre-commit snapshot and blocks on session 1's row lock.
+      const release2Promise = releaseUserAhaEmailSyncLease.run(client2, {
+        userId,
+        leaseKey: lease2,
+        aliases: [email],
+        expectedUserExists: true,
+        expectedEmail: email,
+        expectedEligible: true,
+        expectedAliases: [email],
+        expectedEligibleEmails: [email],
+        nowIso,
+      })
+
+      let blocked = false
+      for (let i = 0; i < 100; i++) {
+        const res = await setupClient.query<{ blocked: boolean }>(
+          'SELECT (wait_event_type = \'Lock\') AS blocked FROM pg_stat_activity WHERE pid = $1',
+          [client2Pid],
+        )
+        if (res.rows[0]?.blocked) {
+          blocked = true
+          break
+        }
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(blocked).toBe(true)
+
+      await client1.query('COMMIT')
+      const xminAfterFirst = (await setupClient.query<{ xmin: string }>('SELECT xmin::text AS xmin FROM public.users WHERE id = $1', [userId])).rows[0]!.xmin
+
+      // EPQ must skip the redundant UPDATE and keep lease2 until a fresh-snapshot retry.
+      const release2First = await release2Promise
+      expect(release2First.released).toBe(false)
+      expect(await readLeaseKeys(setupClient, userId)).toEqual([lease2])
+      const xminAfterSecondAttempt = (await setupClient.query<{ xmin: string }>('SELECT xmin::text AS xmin FROM public.users WHERE id = $1', [userId])).rows[0]!.xmin
+      expect(xminAfterSecondAttempt).toBe(xminAfterFirst)
+
+      // Fresh-snapshot retry releases lease2 cleanly without touching public.users again.
+      const release2Retry = await releaseUserAhaEmailSyncLease.run(client2, {
+        userId,
+        leaseKey: lease2,
+        aliases: [email],
+        expectedUserExists: true,
+        expectedEmail: email,
+        expectedEligible: true,
+        expectedAliases: [email],
+        expectedEligibleEmails: [email],
+        nowIso,
+      })
+      expect(release2Retry.released).toBe(true)
+      expect(await readLeaseKeys(setupClient, userId)).toEqual([])
+      expect(await readOnboarding(setupClient, userId)).toEqual(expectedFinal)
+      const xminAfterRetry = (await setupClient.query<{ xmin: string }>('SELECT xmin::text AS xmin FROM public.users WHERE id = $1', [userId])).rows[0]!.xmin
+      expect(xminAfterRetry).toBe(xminAfterFirst)
+    }
+    finally {
+      await client1.query('ROLLBACK').catch(() => {})
+      if (userId) {
+        await setupClient.query('DELETE FROM public.user_aha_email_sync_leases WHERE user_id = $1', [userId]).catch(() => {})
+        await setupClient.query('DELETE FROM public.users WHERE id = $1', [userId]).catch(() => {})
+        await setupClient.query('DELETE FROM auth.users WHERE id = $1', [userId]).catch(() => {})
+      }
+      client1.release()
+      client2.release()
+      setupClient.release()
+    }
   })
 })

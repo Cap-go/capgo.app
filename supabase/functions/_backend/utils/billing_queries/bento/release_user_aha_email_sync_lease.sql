@@ -121,6 +121,19 @@ WITH
         AND (u.onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),
         false
       ) = :expectedEligible::boolean
+      AND (
+        (
+          jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'
+          AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'
+          AND (u.onboarding -> 'abtests_bento_sync') IS DISTINCT FROM '{"retired":true}'::jsonb
+        ) OR (
+          NOT (
+            jsonb_typeof(u.onboarding -> 'abtests' -> 'new_emails') = 'object'
+            AND COALESCE(u.onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'
+          )
+          AND COALESCE(u.onboarding, '{}'::jsonb) ? 'abtests_bento_sync'
+        )
+      )
     RETURNING u.id
   ),
   deleted_leases AS (
