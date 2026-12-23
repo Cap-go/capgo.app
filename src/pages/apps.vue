@@ -20,7 +20,11 @@ const main = useMainStore()
 const capgo = useConsole()
 const { t } = useI18n()
 const displayStore = useDisplayStore()
-type AppRow = Database['public']['Tables']['apps']['Row']
+type AppRow = Omit<Database['public']['Tables']['apps']['Row'], 'onboarding' | 'device_data_collection' | 'transfer_history'> & {
+  onboarding?: unknown
+  device_data_collection?: unknown
+  transfer_history?: unknown
+}
 type AppIconSource = AppRow | Database['public']['Functions']['get_org_apps_with_last_upload']['Returns'][number]
 type AppRowWithIconState = AppRow & { icon_url_loading?: boolean, last_upload_at?: string | null }
 const apps = ref<AppRowWithIconState[]>([])
