@@ -52,21 +52,13 @@ WITH
     ) AS raw_aliases
     WHERE alias IS NOT NULL AND alias <> ''
   ),
-  pruned_expired_leases AS (
-    DELETE FROM public.user_aha_email_sync_leases AS target
-    WHERE target.user_id <> :userId::uuid
-      AND target.expires_at <= :nowIso::timestamptz - interval '7 days'
-      AND target.lease_key <> :leaseKey::text
-      AND target.lease_key IN (
-        SELECT l.lease_key
-        FROM public.user_aha_email_sync_leases AS l
-        WHERE l.user_id <> :userId::uuid
-          AND l.expires_at <= :nowIso::timestamptz - interval '7 days'
-          AND l.lease_key <> :leaseKey::text
-        ORDER BY l.expires_at ASC
-        LIMIT 50
-        FOR UPDATE SKIP LOCKED
-      )
+  expired_leases AS (
+    SELECT l.lease_key, l.aliases
+    FROM public.user_aha_email_sync_leases AS l
+    WHERE l.expires_at <= :nowIso::timestamptz
+      AND l.lease_key <> :leaseKey::text
+    ORDER BY (l.user_id = :userId::uuid) DESC, l.expires_at ASC
+    LIMIT 10
   ),
   upserted_lease AS (
     INSERT INTO public.user_aha_email_sync_leases (
@@ -102,12 +94,9 @@ WITH
       LATERAL unnest(upserted_lease.aliases) AS alias
       UNION ALL
       SELECT lower(btrim(lease_alias)) AS alias
-      FROM public.user_aha_email_sync_leases AS l,
-      LATERAL unnest(l.aliases) AS lease_alias
-      WHERE l.user_id = :userId::uuid
-        AND l.expires_at <= :nowIso::timestamptz
-        AND l.lease_key <> :leaseKey::text
-        AND lease_alias IS NOT NULL
+      FROM expired_leases,
+      LATERAL unnest(expired_leases.aliases) AS lease_alias
+      WHERE lease_alias IS NOT NULL
         AND btrim(lease_alias) <> ''
     ) AS raw_all_aliases
     WHERE alias IS NOT NULL AND alias <> ''
@@ -128,4 +117,5 @@ SELECT
   COALESCE((SELECT user_email FROM live_user), '') AS user_email,
   COALESCE((SELECT user_eligible FROM live_user), false) AS user_eligible,
   (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,
-  (SELECT eligible_emails FROM eligible_owners) AS eligible_emails
+  (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,
+  (SELECT COALESCE(jsonb_agg(lease_key ORDER BY lease_key), '[]'::jsonb) FROM expired_leases) AS expired_lease_keys

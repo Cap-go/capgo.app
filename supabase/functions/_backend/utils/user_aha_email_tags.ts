@@ -14,8 +14,8 @@ import { closeClient, getPgClient } from './pg.ts'
 // public.user_aha_email_sync_leases table with per-invocation lease keys so
 // Hyperdrive can never serve stale reads, out-of-order or overlapping duplicate
 // deliveries cannot erase another attempt's aliases, aliases remain recoverable
-// even if the source user row is deleted mid-flight, and abandoned expired
-// leases are pruned in bounded batches.
+// even if the source user row is deleted mid-flight, and expired leases are
+// reconciled in Bento before deletion on release.
 export const AHA_EMAIL_ACTIVE_TAG = 'ab:new_emails'
 export const AHA_EMAIL_REMOVED_TAG = 'ab:no_new_emails'
 const MAX_RECONCILIATION_ATTEMPTS = 4
@@ -38,6 +38,7 @@ interface LeaseSnapshot {
   userEligible: boolean
   allAliases: string[]
   eligibleEmails: Set<string>
+  expiredLeaseKeys: string[]
 }
 
 interface LeaseQueryRow {
@@ -46,6 +47,7 @@ interface LeaseQueryRow {
   user_eligible: boolean
   all_aliases: unknown
   eligible_emails: unknown
+  expired_lease_keys?: unknown
 }
 
 interface AhaEmailTagUpdate {
@@ -214,11 +216,17 @@ function parseEmailArray(value: unknown): string[] {
   return [...new Set(normalized)].sort(compareStrings)
 }
 
-function parseLeaseSnapshot(row: LeaseQueryRow, candidateEmails: Set<string>): LeaseSnapshot {
+function parseStringArray(value: unknown): string[] {
+  if (!Array.isArray(value))
+    return []
+  const strings = value.filter((item): item is string => typeof item === 'string' && item.length > 0)
+  return [...new Set(strings)].sort(compareStrings)
+}
+
+function parseLeaseSnapshot(row: LeaseQueryRow): LeaseSnapshot {
   const allAliases = parseEmailArray(row.all_aliases)
-  for (const alias of allAliases)
-    candidateEmails.add(alias)
   const eligibleEmails = new Set<string>(parseEmailArray(row.eligible_emails))
+  const expiredLeaseKeys = parseStringArray(row.expired_lease_keys)
   const userEmail = normalizeEmail(row.user_email) ?? ''
   return {
     userExists: row.user_exists,
@@ -226,6 +234,7 @@ function parseLeaseSnapshot(row: LeaseQueryRow, candidateEmails: Set<string>): L
     userEligible: row.user_eligible,
     allAliases,
     eligibleEmails,
+    expiredLeaseKeys,
   }
 }
 
@@ -276,20 +285,20 @@ export async function syncUserAhaEmailTags(
   collectLegacyEmails(oldRecord?.onboarding, candidateEmails)
   collectLegacyEmails(record.onboarding, candidateEmails)
 
+  const initialAliases = [...candidateEmails].sort(compareStrings)
   const leaseKey = crypto.randomUUID()
   const pg = await getPgClient(c, false)
   try {
     for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
-      const sortedAliases = [...candidateEmails].sort(compareStrings)
       const now = new Date()
       const claimed = await claimUserAhaEmailSyncLease.run(pg, {
         userId,
         leaseKey,
-        aliases: sortedAliases,
+        aliases: initialAliases,
         leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
         nowIso: now.toISOString(),
       })
-      const state = parseLeaseSnapshot(claimed, candidateEmails)
+      const state = parseLeaseSnapshot(claimed)
       const updates = buildAhaEmailTagUpdates(state)
 
       if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false)
@@ -298,7 +307,8 @@ export async function syncUserAhaEmailTags(
       const released = await releaseUserAhaEmailSyncLease.run(pg, {
         userId,
         leaseKey,
-        aliases: [...candidateEmails].sort(compareStrings),
+        aliases: state.allAliases,
+        expiredLeaseKeys: state.expiredLeaseKeys,
         expectedUserExists: state.userExists,
         expectedEmail: state.userEmail,
         expectedEligible: state.userEligible,
@@ -308,8 +318,6 @@ export async function syncUserAhaEmailTags(
       })
       if (released.released === true)
         return true
-
-      parseLeaseSnapshot(released, candidateEmails)
     }
 
     // State kept changing across all passes; fail so PGMQ retries reconciliation.

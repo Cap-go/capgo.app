@@ -38,8 +38,9 @@ WITH
       FROM public.user_aha_email_sync_leases AS l,
       LATERAL unnest(l.aliases) AS lease_alias
       WHERE (
-        l.user_id = :userId::uuid
+        (l.user_id = :userId::uuid AND l.expires_at > :nowIso::timestamptz)
         OR l.lease_key = :leaseKey::text
+        OR l.lease_key = ANY(:expiredLeaseKeys::text[])
       )
     ) AS raw_aliases
     WHERE alias IS NOT NULL AND btrim(alias) <> ''
@@ -145,25 +146,12 @@ WITH
       )
       AND (
         l.lease_key = :leaseKey::text
-        OR (l.user_id = :userId::uuid AND l.expires_at <= :nowIso::timestamptz)
+        OR (
+          l.lease_key = ANY(:expiredLeaseKeys::text[])
+          AND l.expires_at <= :nowIso::timestamptz
+        )
       )
     RETURNING l.lease_key
-  ),
-  pruned_expired_leases AS (
-    DELETE FROM public.user_aha_email_sync_leases AS target
-    WHERE target.user_id <> :userId::uuid
-      AND target.expires_at <= :nowIso::timestamptz - interval '7 days'
-      AND target.lease_key <> :leaseKey::text
-      AND target.lease_key IN (
-        SELECT l.lease_key
-        FROM public.user_aha_email_sync_leases AS l
-        WHERE l.user_id <> :userId::uuid
-          AND l.expires_at <= :nowIso::timestamptz - interval '7 days'
-          AND l.lease_key <> :leaseKey::text
-        ORDER BY l.expires_at ASC
-        LIMIT 50
-        FOR UPDATE SKIP LOCKED
-      )
   )
 SELECT
   (
