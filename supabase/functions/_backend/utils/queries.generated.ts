@@ -2006,7 +2006,7 @@ export const listActiveGroupRoleBindingScopes = /*#__PURE__*/ reylo.definePostgr
   cardinality: "many",
   text: "SELECT\n  role_bindings.role_id,\n  role_bindings.org_id,\n  apps.app_id AS public_app_id,\n  channels.id AS legacy_channel_id\nFROM public.role_bindings\nLEFT JOIN public.apps\n  ON apps.id = role_bindings.app_id\n  AND apps.owner_org = role_bindings.org_id\nLEFT JOIN public.channels\n  ON channels.rbac_id = role_bindings.channel_id\n  AND channels.owner_org = role_bindings.org_id\n  AND (apps.app_id IS NULL OR channels.app_id = apps.app_id)\nWHERE role_bindings.principal_type = public.rbac_principal_group()\n  AND role_bindings.principal_id = $1::uuid\n  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())",
   order: ["groupId"],
-  marks: [[548,550]],
+  marks: [[537,539]],
   inputs: {"groupId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["role_id","text"],["org_id","text"],["public_app_id","text"],["legacy_channel_id","int8"]],
   readers: { int8: reylo.readInt8 },
