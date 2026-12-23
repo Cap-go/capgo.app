@@ -621,6 +621,7 @@ let onboardingInitialPersistInFlight = false
 let pendingClearRetiredIntent = false
 let skipInitialMountOnboardingPersist = false
 let pendingAdoptedOnboardingConflict = false
+let suppressPassiveOnboardingPersist = false
 const onboardingProgressPersistence = createOnboardingProgressPersistence({
   write: writeOnboardingProgress,
   onError: error => console.error('Failed to persist onboarding progress', error),
@@ -835,6 +836,14 @@ async function persistOnboardingProgress(
   clearScheduledOnboardingProgress()
   if (props.showChecklist)
     return 'skipped' as const
+  if (
+    !options.clearRetiredIntent
+    && !options.allowDisposed
+    && !onboardingInitialPersistInFlight
+    && !isHydratingOnboarding.value
+  ) {
+    suppressPassiveOnboardingPersist = false
+  }
   return onboardingProgressPersistence.persist(status, options)
 }
 
@@ -847,6 +856,7 @@ function schedulePersistOnboardingProgress() {
   ) {
     return
   }
+  suppressPassiveOnboardingPersist = false
   const now = Date.now()
   persistFieldsQueuedAt ??= now
   const wait = Math.max(0, ONBOARDING_PROGRESS_PERSIST_DEBOUNCE_MS - (now - persistFieldsQueuedAt))
@@ -866,31 +876,46 @@ function readRawOnboardingIntent(value: Json | undefined): OnboardingIntent | nu
 
 async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org'): Promise<boolean> {
   const fresh = parseUserOnboardingProgress(main.user?.onboarding)
-  if (!fresh || fresh.status !== 'in_progress' || fresh.flow !== flow)
-    return false
-  const resumableStep = resumableOnboardingFlowStep(fresh, flow)
-  if (fresh.app_id && ['channel', 'setup'].includes(resumableStep)) {
-    onboardingProgressPersistence.abort()
-    await router.replace(getAppGettingStartedPath(fresh.app_id))
-    return true
+  if (fresh?.status === 'in_progress') {
+    const freshStep = resumableOnboardingFlowStep(fresh, fresh.flow)
+    if (fresh.app_id && ['channel', 'setup'].includes(freshStep)) {
+      onboardingProgressPersistence.abort()
+      await router.replace(getAppGettingStartedPath(fresh.app_id))
+      return true
+    }
+    if (fresh.flow === flow && !['channel', 'setup'].includes(freshStep)) {
+      const wasHydrating = isHydratingOnboarding.value
+      isHydratingOnboarding.value = true
+      try {
+        selectedIntent.value = null
+        appDetailsStep.value = 'name'
+        selectedDevelopmentEnvironment.value = null
+        existingApp.value = true
+        existingAppSetup.value = 'manual'
+        appName.value = ''
+        manualAppId.value = ''
+        hasEditedAppId.value = false
+        confirmedGeneratedAppId.value = ''
+        storeUrl.value = ''
+        importedStoreAppId.value = ''
+        orgNameInput.value = ''
+        hasEditedOrgName.value = false
+        estimatedUsersIndex.value = null
+        applyOnboardingProgress(fresh)
+        clearScheduledOnboardingProgress()
+        await nextTick()
+        clearScheduledOnboardingProgress()
+      }
+      finally {
+        isHydratingOnboarding.value = wasHydrating
+      }
+      return false
+    }
   }
-  if (!['channel', 'setup'].includes(resumableStep)) {
-    selectedIntent.value = null
-    appDetailsStep.value = 'name'
-    selectedDevelopmentEnvironment.value = null
-    existingApp.value = true
-    existingAppSetup.value = 'manual'
-    appName.value = ''
-    manualAppId.value = ''
-    hasEditedAppId.value = false
-    confirmedGeneratedAppId.value = ''
-    storeUrl.value = ''
-    importedStoreAppId.value = ''
-    orgNameInput.value = ''
-    hasEditedOrgName.value = false
-    estimatedUsersIndex.value = null
-    applyOnboardingProgress(fresh)
-  }
+  // Unadoptable state (different flow without redirectable setup app, completed,
+  // abandoned, or invalid): permanently abort persistence for this mount so
+  // debounce and unmount can never overwrite the newer record.
+  onboardingProgressPersistence.abort()
   return false
 }
 
@@ -927,14 +952,27 @@ async function writeOnboardingProgress(
       delete persistableProgress.existing_app
       delete persistableProgress.existing_app_setup
     }
-    const initialParsedAppId = parseUserOnboardingProgress(main.user.onboarding)?.app_id
+    const expectedFlow = props.preOrg ? 'pre_org' : 'existing_org'
     let casCheckCount = 0
+    let lastCheckWasCasRetry = false
+    let cleanedRefreshedServerDraft = false
     let adoptedFreshOnboarding: NonNullable<Json> | undefined
     let completedOnboardingFromServer: NonNullable<Json> | undefined
     const result = await replaceUserOnboardingWithRetry(
       userId,
       main.user.onboarding,
       (current) => {
+        if (clearRetiredIntent && !options.clearIntent && !selectedIntent.value && lastCheckWasCasRetry) {
+          cleanedRefreshedServerDraft = true
+          const refreshed = typeof current === 'object' && current !== null && !Array.isArray(current)
+            ? { ...current }
+            : {}
+          delete refreshed.intent
+          if (refreshed.step === 'publish_app_question')
+            refreshed.step = 'intent'
+          refreshed.updated_at = new Date().toISOString()
+          return refreshed
+        }
         const currentIntent = readRawOnboardingIntent(current)
         const clearIntent = Boolean(
           options.clearIntent
@@ -949,6 +987,7 @@ async function writeOnboardingProgress(
       (current) => {
         const isCasRetry = casCheckCount > 0
         casCheckCount += 1
+        lastCheckWasCasRetry = isCasRetry
         if (
           onboardingUserId.value !== userId
           || main.authGeneration !== authGeneration
@@ -972,11 +1011,11 @@ async function writeOnboardingProgress(
             }
             return true
           }
-          const currentStep = parsedCurrent?.step
-          const stillAtRetiredIntentStep = hasRetiredIntent
-            && (!currentStep || currentStep === 'intent' || currentStep === 'publish_app_question')
-            && (!parsedCurrent?.app_id || parsedCurrent.app_id === initialParsedAppId)
-          if (!stillAtRetiredIntentStep) {
+          const stillAtSameFlowRetiredIntentStep = hasRetiredIntent
+            && parsedCurrent?.status === 'in_progress'
+            && parsedCurrent.flow === expectedFlow
+            && (parsedCurrent.step === 'intent' || parsedCurrent.step === 'publish_app_question')
+          if (!stillAtSameFlowRetiredIntentStep) {
             adoptedFreshOnboarding = current ?? {}
             return false
           }
@@ -994,6 +1033,7 @@ async function writeOnboardingProgress(
       pendingClearRetiredIntent = false
       skipInitialMountOnboardingPersist = true
       pendingAdoptedOnboardingConflict = true
+      suppressPassiveOnboardingPersist = true
       return 'skipped'
     }
     if (result.status === 'persisted' && main.user?.id === userId && main.authGeneration === authGeneration) {
@@ -1001,6 +1041,11 @@ async function writeOnboardingProgress(
       const persistedIntent = readRawOnboardingIntent(result.onboarding)
       if (options.clearIntent || selectedIntent.value || persistedIntent === null || isSelectableIntent(persistedIntent))
         pendingClearRetiredIntent = false
+      if (cleanedRefreshedServerDraft) {
+        skipInitialMountOnboardingPersist = true
+        pendingAdoptedOnboardingConflict = true
+        suppressPassiveOnboardingPersist = true
+      }
     }
     if (result.status === 'error') {
       console.error('Failed to persist onboarding progress', result.error)
@@ -3177,7 +3222,7 @@ onMounted(async () => {
           pendingAdoptedOnboardingConflict = false
           skipInitialMountOnboardingPersist = false
           const redirected = await adoptFreshOnboardingAfterConflict(props.preOrg ? 'pre_org' : 'existing_org')
-          if (!redirected)
+          if (!redirected && !onboardingProgressPersistence.isAborted())
             onboardingPersistResult = 'persisted'
         }
       }
@@ -3218,6 +3263,7 @@ onBeforeUnmount(() => {
   if (
     !isHydratingOnboarding.value
     && !onboardingInitialPersistInFlight
+    && !suppressPassiveOnboardingPersist
     && !onboardingProgressPersistence.isBlocked()
     && !onboardingProgressPersistence.isSuspended()
     && !onboardingProgressPersistence.isAborted()
