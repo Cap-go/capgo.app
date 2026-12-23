@@ -194,7 +194,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
 
   it('prunes non-ASCII tracked files when switching branches', () => {
     const branchRemote = bareRemote('unicode-switch')
-    const nonAscii = 'caf\u00e9.txt'
+    const nonAscii = 'x\u00e9y.txt'
     const seedMain = workspaceDir('u-main-')
     writeFileSync(join(seedMain, nonAscii), 'main')
     expect(run('push', seedMain, branchRemote, 'main', 'main')).toMatchObject({ ok: true, status: 'pushed' })
