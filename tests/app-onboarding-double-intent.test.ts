@@ -32,8 +32,11 @@ async function fixture(client: PoolClient, scenario: Scenario = {}) {
     await client.query('INSERT INTO public.users(id, email) VALUES ($1, $2)', [id, email])
   }
   const intent = scenario.intent === undefined ? 'both' : scenario.intent
-  const branch = scenario.branch === undefined ? 'A' : scenario.branch
-  const onboarding = { ...(intent === null ? {} : { intent }), abtests: branch ? { [experiment]: assignment(branch) } : {} }
+  const branch = scenario.branch ?? null
+  const onboarding = {
+    ...(intent === null ? {} : { intent }),
+    ...(branch ? { abtests: { [experiment]: assignment(branch) } } : {}),
+  }
   await client.query('UPDATE public.users SET created_via_invite = $2, onboarding = $3 WHERE id = $1', [userId, scenario.invited ?? false, onboarding])
   await client.query(`INSERT INTO public.orgs(id, created_by, name, management_email, onboarding)
     VALUES ($1, $2, 'Double intent test', 'double-intent@example.com', $3)`, [orgId, scenario.ownOrg === false ? otherId : userId, { intent: scenario.orgIntent ?? intent }])
@@ -80,24 +83,23 @@ describe('persisted double intent checklist lifecycle', () => {
   it.concurrent.each([
     { invited: true },
     { intent: 'ota' },
-    { intent: 'builder' },
+    { intent: 'builder', expectedPaths: ['builder'] },
     { intent: null },
     { ownOrg: false },
     { creator: 'other' },
     { creator: 'missing' },
     { orgIntent: 'ota' },
     { orgIntent: 'builder' },
-  ] satisfies Scenario[])('keeps the normal OTA checklist for ineligible fixture %j', async scenario => inTransaction(async (client) => {
+  ] satisfies Array<Scenario & { expectedPaths?: string[] }>)('keeps the normal single-path checklist for ineligible fixture %j', async ({ expectedPaths = ['ota'], ...scenario }) => inTransaction(async (client) => {
     const f = await fixture(client, scenario)
     const before = await f.read()
-    expect(before.onboarding.setup.paths).toEqual(['ota'])
+    expect(before.onboarding.setup.paths).toEqual(expectedPaths)
     expect(await f.reconcile()).toBe(0)
     expect(await f.read()).toEqual(before)
   }))
 
   it.concurrent.each(['ota', 'builder'])('keeps existing pure %s behavior', async intent => inTransaction(async (client) => {
     const f = await fixture(client, { intent, branch: null })
-    await client.query('UPDATE public.users SET onboarding = $2 WHERE id = $1', [f.userId, { intent, abtests: { builder_todo_list_v4: assignment() } }])
     const appId = `${f.appId}.pure`
     await client.query(`INSERT INTO public.apps(app_id, owner_org, name, icon_url, onboarding)
       VALUES ($1, $2, 'Pure checklist', '', $3)`, [appId, f.orgId, { created_by_user_id: f.userId }])
@@ -107,14 +109,13 @@ describe('persisted double intent checklist lifecycle', () => {
   }))
 
   it.concurrent.each(['ota', 'builder'])('additively upgrades existing %s progress and remains byte-for-byte idempotent', async path => inTransaction(async (client) => {
-    const f = await fixture(client, { branch: null })
+    const f = await fixture(client)
     const steps = path === 'ota'
       ? { ota: { add_code: { status: 'done', at, source: 'cli' }, upload_bundle: { status: 'skipped', at } } }
       : { builder: { ios: { prepare_certificate: { status: 'warning', at, annotation: 'keep' } }, android: { prepare_keystore: { status: 'done', at } } } }
     const setup = { todo_list_version: 4, [`${path}_todo_list_version`]: '1', paths: [path], selected_path: path, selected_builder_platform: 'android', source: 'mcp', outcome: 'in_progress', started_at: at, updated_at: at, steps }
     const original = { created_by_user_id: f.userId, setup, features: { ota: { stage: 'local_only', at } }, custom: 'keep' }
     await client.query('UPDATE public.apps SET onboarding = $2 WHERE app_id = $1', [f.appId, original])
-    await client.query('UPDATE public.users SET onboarding = $2 WHERE id = $1', [f.userId, { ...f.onboarding, abtests: { [experiment]: assignment() } }])
     expect(await f.reconcile()).toBe(1)
     const upgraded = (await f.read()).onboarding
     expectBoth(upgraded)
@@ -125,7 +126,7 @@ describe('persisted double intent checklist lifecycle', () => {
   }))
 
   it.concurrent.each(['dismissed', 'completed', 'skipped', 'inactive'])('does not resurrect %s onboarding', async state => inTransaction(async (client) => {
-    const f = await fixture(client, { branch: null })
+    const f = await fixture(client, { intent: 'ota', orgIntent: 'ota' })
     const original = (await f.read()).onboarding
     if (state === 'dismissed')
       original.getting_started_dismissed_at = at
@@ -133,7 +134,8 @@ describe('persisted double intent checklist lifecycle', () => {
       original.setup = { ...original.setup, outcome: state, completed_at: at }
     await client.query('UPDATE public.apps SET onboarding = $2, need_onboarding = $3 WHERE app_id = $1', [f.appId, original, state !== 'inactive'])
     const before = await f.read()
-    await client.query('UPDATE public.users SET onboarding = $2 WHERE id = $1', [f.userId, { ...f.onboarding, abtests: { [experiment]: assignment() } }])
+    await client.query('UPDATE public.users SET onboarding = $2 WHERE id = $1', [f.userId, { intent: 'both' }])
+    await client.query('UPDATE public.orgs SET onboarding = $2 WHERE id = $1', [f.orgId, { intent: 'both' }])
     expect(await f.reconcile()).toBe(0)
     expect(await f.read()).toEqual(before)
   }))
@@ -208,10 +210,12 @@ describe('persisted double intent checklist lifecycle', () => {
     const client = await pool.connect()
     let f: Awaited<ReturnType<typeof fixture>> | undefined
     try {
-      f = await fixture(client, { branch: null })
+      f = await fixture(client, { intent: 'ota', orgIntent: 'ota' })
       const progress = (await f.read()).onboarding
       progress.setup.steps.ota.add_code = { status: 'done', at }
       await client.query('UPDATE public.apps SET onboarding = $2 WHERE app_id = $1', [f.appId, progress])
+      await client.query('UPDATE public.users SET onboarding = \'{"intent":"both"}\'::jsonb WHERE id = $1', [f.userId])
+      await client.query('UPDATE public.orgs SET onboarding = \'{"intent":"both"}\'::jsonb WHERE id = $1', [f.orgId])
       const userId = f.userId
       const parallel = new Pool({ connectionString: POSTGRES_URL, max: 3 })
       try {
