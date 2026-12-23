@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides for the app's channels.
 BEGIN;
 
-SELECT plan(6);
+SELECT plan(7);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -109,6 +109,22 @@ VALUES
     true
   );
 
+INSERT INTO public.channel_permission_overrides (
+  principal_type,
+  principal_id,
+  channel_id,
+  permission_key,
+  is_allowed
+)
+VALUES
+  (
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('transfer_override_member'),
+    1,
+    public.rbac_perm_channel_read_history(),
+    false
+  );
+
 SELECT is(
   (
     SELECT count(*)::integer
@@ -141,6 +157,17 @@ SELECT is(
   ),
   0,
   'channel permission overrides are removed after transfer'
+);
+
+SELECT ok(
+  EXISTS (
+    SELECT 1
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1
+      AND principal_id = tests.get_supabase_uid('transfer_override_member')
+      AND permission_key = public.rbac_perm_channel_read_history()
+  ),
+  'channel permission overrides on other apps are kept'
 );
 
 SELECT is(
