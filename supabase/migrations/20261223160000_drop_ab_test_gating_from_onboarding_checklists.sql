@@ -217,6 +217,16 @@ CREATE INDEX IF NOT EXISTS idx_users_lower_trim_email
 -- Dedicated service-role-only lease table for Bento Aha email tag sync.
 -- Deliberately omits a foreign key to public.users so discovered aliases
 -- remain recoverable on retry even if the source user is deleted mid-flight.
+CREATE SEQUENCE IF NOT EXISTS "public"."user_aha_email_sync_leases_revision_seq"
+  AS bigint
+  START WITH 1
+  INCREMENT BY 1
+  MINVALUE 1
+  NO MAXVALUE
+  CACHE 1;
+
+ALTER SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" OWNER TO "postgres";
+
 CREATE TABLE IF NOT EXISTS "public"."user_aha_email_sync_leases" (
   "lease_key" text NOT NULL,
   "user_id" uuid NOT NULL,
@@ -225,7 +235,7 @@ CREATE TABLE IF NOT EXISTS "public"."user_aha_email_sync_leases" (
   "sweep_token" text,
   "last_backoff_token" text,
   "sweep_attempts" integer NOT NULL DEFAULT 0,
-  "revision" integer NOT NULL DEFAULT 1,
+  "revision" bigint NOT NULL DEFAULT nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),
   "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
   CONSTRAINT "user_aha_email_sync_leases_pkey" PRIMARY KEY ("lease_key"),
   CONSTRAINT "user_aha_email_sync_leases_sweep_attempts_nonnegative" CHECK ("sweep_attempts" >= 0),
@@ -233,6 +243,13 @@ CREATE TABLE IF NOT EXISTS "public"."user_aha_email_sync_leases" (
 );
 
 ALTER TABLE "public"."user_aha_email_sync_leases" OWNER TO "postgres";
+
+ALTER SEQUENCE "public"."user_aha_email_sync_leases_revision_seq"
+  OWNED BY "public"."user_aha_email_sync_leases"."revision";
+REVOKE ALL ON SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" FROM PUBLIC;
+REVOKE ALL ON SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" FROM "anon";
+REVOKE ALL ON SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" FROM "authenticated";
+GRANT ALL ON SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" TO "service_role";
 
 COMMENT ON TABLE "public"."user_aha_email_sync_leases" IS 'Short-lived per-message Bento Aha email tag sync leases. Service role only; survives user deletion so retries still reconcile discovered aliases.';
 

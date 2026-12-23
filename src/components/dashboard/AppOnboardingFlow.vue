@@ -862,6 +862,21 @@ function readRawOnboardingIntent(value: Json | undefined): OnboardingIntent | nu
   return USER_ONBOARDING_INTENTS.find(intent => value.intent === intent) ?? null
 }
 
+async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org'): Promise<boolean> {
+  const fresh = parseUserOnboardingProgress(main.user?.onboarding)
+  if (!fresh || fresh.status !== 'in_progress' || fresh.flow !== flow)
+    return false
+  const resumableStep = resumableOnboardingFlowStep(fresh, flow)
+  if (fresh.app_id && ['channel', 'setup'].includes(resumableStep)) {
+    onboardingProgressPersistence.abort()
+    await router.replace(getAppGettingStartedPath(fresh.app_id))
+    return true
+  }
+  if (!['channel', 'setup'].includes(resumableStep))
+    applyOnboardingProgress(fresh)
+  return false
+}
+
 async function writeOnboardingProgress(
   status: UserOnboardingStatus,
   options: OnboardingPersistOptions,
@@ -895,6 +910,7 @@ async function writeOnboardingProgress(
       delete persistableProgress.existing_app
       delete persistableProgress.existing_app_setup
     }
+    let conflictedWithFreshOnboarding: NonNullable<Json> | undefined
     const result = await replaceUserOnboardingWithRetry(
       userId,
       main.user.onboarding,
@@ -910,11 +926,36 @@ async function writeOnboardingProgress(
           clearIntent ? { ...options, clearIntent: true } : options,
         )
       },
-      current => onboardingUserId.value === userId
-        && main.authGeneration === authGeneration
-        && (!onboardingFlowDisposed || !!options.allowDisposed)
-        && !(parseUserOnboardingProgress(current)?.status === 'completed' && status !== 'completed'),
+      (current) => {
+        if (
+          onboardingUserId.value !== userId
+          || main.authGeneration !== authGeneration
+          || (onboardingFlowDisposed && !options.allowDisposed)
+          || (parseUserOnboardingProgress(current)?.status === 'completed' && status !== 'completed')
+        ) {
+          return false
+        }
+        if (clearRetiredIntent && !options.clearIntent && !selectedIntent.value) {
+          const currentIntent = readRawOnboardingIntent(current)
+          const parsedCurrent = parseUserOnboardingProgress(current)
+          const currentStep = parsedCurrent?.step
+          const stillAtRetiredIntentStep = currentIntent !== null
+            && !isSelectableIntent(currentIntent)
+            && (!currentStep || currentStep === 'intent' || currentStep === 'publish_app_question')
+            && !parsedCurrent?.app_id
+          if (!stillAtRetiredIntentStep) {
+            conflictedWithFreshOnboarding = current ?? {}
+            return false
+          }
+        }
+        return true
+      },
     )
+    if (conflictedWithFreshOnboarding !== undefined && main.user?.id === userId && main.authGeneration === authGeneration) {
+      main.user = { ...main.user, onboarding: conflictedWithFreshOnboarding }
+      pendingClearRetiredIntent = false
+      return 'conflict'
+    }
     if (result.status === 'persisted' && main.user?.id === userId && main.authGeneration === authGeneration) {
       main.user = { ...main.user, onboarding: result.onboarding }
       const persistedIntent = readRawOnboardingIntent(result.onboarding)
@@ -1046,8 +1087,11 @@ async function maybeResumeSavedOnboarding() {
 
   if (!shouldPromptOnboardingResume(saved, flow) || !saved || profileHandoff) {
     if (saved?.status === 'in_progress' && saved.flow === flow) {
-      if (applyOnboardingProgress(saved))
-        await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
+      if (applyOnboardingProgress(saved)) {
+        const clearResult = await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
+        if (clearResult === 'conflict' && await adoptFreshOnboardingAfterConflict(flow))
+          return null
+      }
     }
     else {
       applyDefaultPreOrgDetails()
@@ -1090,8 +1134,14 @@ async function maybeResumeSavedOnboarding() {
     return null
 
   onboardingTelemetry.recordResumeContinued()
-  if (applyOnboardingProgress(saved))
-    await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
+  if (applyOnboardingProgress(saved)) {
+    const clearResult = await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
+    if (clearResult === 'conflict') {
+      if (await adoptFreshOnboardingAfterConflict(flow))
+        return null
+      return true
+    }
+  }
   if (flowStep.value === 'setup') {
     if (!saved.app_id || !await loadResumeApp(saved.app_id)) {
       await resetOnboardingForm()
@@ -3074,6 +3124,8 @@ onMounted(async () => {
       if (onboardingPersistResult === 'retryable_failure' && !onboardingFlowDisposed)
         onboardingPersistResult = await persistOnboardingProgress()
       onboardingInitialPersistInFlight = false
+      if (onboardingPersistResult === 'conflict')
+        await adoptFreshOnboardingAfterConflict(props.preOrg ? 'pre_org' : 'existing_org')
     }
     function finishOnboardingMount() {
       if (onboardingFlowDisposed || onboardingProgressPersistence.isAborted())

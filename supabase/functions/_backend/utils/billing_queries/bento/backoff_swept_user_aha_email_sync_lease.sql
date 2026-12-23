@@ -14,7 +14,7 @@ WITH
       last_backoff_token = :repairLeaseKey::text,
       sweep_attempts = LEAST(l.sweep_attempts + 1, 1000000),
       expires_at = :backoffUntil::timestamptz,
-      revision = l.revision + 1,
+      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),
       updated_at = now()
     WHERE (
       l.lease_key = :leaseKey::text

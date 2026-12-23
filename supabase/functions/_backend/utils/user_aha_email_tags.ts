@@ -49,8 +49,8 @@ interface LeaseSnapshot {
   allAliases: string[]
   eligibleEmails: Set<string>
   expiredLeaseKeys: string[]
-  expiredLeaseRevisions: number[]
-  activeLeaseRevision: number
+  expiredLeaseRevisions: string[]
+  activeLeaseRevision: string
 }
 
 interface LeaseQueryRow {
@@ -62,7 +62,7 @@ interface LeaseQueryRow {
   expired_lease_keys?: unknown
   expired_lease_revisions?: unknown
   active_lease_key?: string | null
-  active_lease_revision?: number | null
+  active_lease_revision?: string | number | null
 }
 
 interface AhaEmailTagUpdate {
@@ -231,18 +231,26 @@ function parseEmailArray(value: unknown): string[] {
   return [...new Set(normalized)].sort(compareStrings)
 }
 
+function parseRevision(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1)
+    return String(value)
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value))
+    return value
+  return null
+}
+
 function parseExpiredLeaseEntries(
   keysValue: unknown,
   revisionsValue: unknown,
-): { expiredLeaseKeys: string[], expiredLeaseRevisions: number[] } {
+): { expiredLeaseKeys: string[], expiredLeaseRevisions: string[] } {
   if (!Array.isArray(keysValue) || !Array.isArray(revisionsValue))
     return { expiredLeaseKeys: [], expiredLeaseRevisions: [] }
-  const entries = new Map<string, number>()
+  const entries = new Map<string, string>()
   const len = Math.min(keysValue.length, revisionsValue.length)
   for (let i = 0; i < len; i++) {
     const key = keysValue[i]
-    const rev = revisionsValue[i]
-    if (typeof key === 'string' && key.length > 0 && typeof rev === 'number' && Number.isInteger(rev) && rev >= 1)
+    const rev = parseRevision(revisionsValue[i])
+    if (typeof key === 'string' && key.length > 0 && rev !== null)
       entries.set(key, rev)
   }
   const sorted = [...entries.entries()].sort((a, b) => compareStrings(a[0], b[0]))
@@ -259,11 +267,7 @@ function parseLeaseSnapshot(row: LeaseQueryRow): LeaseSnapshot {
     row.expired_lease_keys,
     row.expired_lease_revisions,
   )
-  const activeLeaseRevision = typeof row.active_lease_revision === 'number'
-    && Number.isInteger(row.active_lease_revision)
-    && row.active_lease_revision >= 1
-    ? row.active_lease_revision
-    : 1
+  const activeLeaseRevision = parseRevision(row.active_lease_revision) ?? '0'
   const userEmail = normalizeEmail(row.user_email) ?? ''
   return {
     userExists: row.user_exists,
@@ -467,7 +471,7 @@ async function sweepExpiredUserAhaEmailSyncLeases(
             eligibleEmails,
             expiredLeaseKeys: [],
             expiredLeaseRevisions: [],
-            activeLeaseRevision: 1,
+            activeLeaseRevision: '0',
           })
           if (updates.length > 0) {
             bentoAttempted = true

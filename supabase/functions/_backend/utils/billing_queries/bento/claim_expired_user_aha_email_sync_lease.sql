@@ -13,7 +13,7 @@ WITH
       sweep_token = :sweepToken::text,
       last_backoff_token = NULL,
       expires_at = :leaseExpiresAt::timestamptz,
-      revision = l.revision + 1,
+      revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),
       updated_at = now()
     FROM candidate
     WHERE l.lease_key = candidate.lease_key

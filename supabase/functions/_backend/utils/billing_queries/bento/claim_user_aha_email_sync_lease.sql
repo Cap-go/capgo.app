@@ -91,7 +91,7 @@ WITH
           WHERE alias IS NOT NULL AND btrim(alias) <> ''
         ),
         expires_at = EXCLUDED.expires_at,
-        revision = public.user_aha_email_sync_leases.revision + 1,
+        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),
         updated_at = now()
       WHERE public.user_aha_email_sync_leases.sweep_token IS NULL
     RETURNING lease_key, aliases, revision
@@ -120,7 +120,7 @@ WITH
           WHERE alias IS NOT NULL AND btrim(alias) <> ''
         ),
         expires_at = EXCLUDED.expires_at,
-        revision = public.user_aha_email_sync_leases.revision + 1,
+        revision = nextval('public.user_aha_email_sync_leases_revision_seq'::regclass),
         updated_at = now()
       WHERE public.user_aha_email_sync_leases.sweep_token IS NULL
     RETURNING lease_key, aliases, revision
@@ -154,6 +154,6 @@ SELECT
   (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,
   (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,
   (SELECT COALESCE(jsonb_agg(lease_key ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_keys,
-  (SELECT COALESCE(jsonb_agg(revision ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_revisions,
+  (SELECT COALESCE(jsonb_agg(revision::text ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_revisions,
   COALESCE((SELECT lease_key FROM active_lease LIMIT 1), :leaseKey::text) AS active_lease_key,
-  COALESCE((SELECT revision FROM active_lease LIMIT 1), 1) AS active_lease_revision
+  COALESCE((SELECT revision::text FROM active_lease LIMIT 1), '0') AS active_lease_revision

@@ -147,11 +147,11 @@ WITH
         (
           l.lease_key = :leaseKey::text
           AND l.sweep_token IS NULL
-          AND l.revision = :expectedLeaseRevision::integer
+          AND l.revision = :expectedLeaseRevision::bigint
         )
         OR EXISTS (
           SELECT 1
-          FROM unnest(:expiredLeaseKeys::text[], :expiredLeaseRevisions::integer[]) AS exp(lease_key, revision)
+          FROM unnest(:expiredLeaseKeys::text[], :expiredLeaseRevisions::bigint[]) AS exp(lease_key, revision)
           WHERE exp.lease_key = l.lease_key
             AND exp.revision = l.revision
             AND l.user_id = :userId::uuid

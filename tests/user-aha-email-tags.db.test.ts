@@ -74,9 +74,9 @@ async function readLeaseRow(client: PoolClient, leaseKey: string) {
     sweep_token: string | null
     last_backoff_token: string | null
     sweep_attempts: number
-    revision: number
+    revision: string
   }>(
-    'SELECT lease_key, user_id, aliases, expires_at, sweep_token, last_backoff_token, sweep_attempts, revision FROM public.user_aha_email_sync_leases WHERE lease_key = $1',
+    'SELECT lease_key, user_id, aliases, expires_at, sweep_token, last_backoff_token, sweep_attempts, revision::text AS revision FROM public.user_aha_email_sync_leases WHERE lease_key = $1',
     [leaseKey],
   )).rows[0]
 }
@@ -131,7 +131,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [emailA],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: claimed.active_lease_revision ?? 1,
+        expectedLeaseRevision: claimed.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailB,
         expectedEligible: false,
@@ -166,7 +166,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [emailOld, emailA],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: deletedClaim.active_lease_revision ?? 1,
+        expectedLeaseRevision: deletedClaim.active_lease_revision ?? '0',
         expectedUserExists: false,
         expectedEmail: '',
         expectedEligible: false,
@@ -224,7 +224,7 @@ describe('user Aha email tag lease CTE queries', () => {
       expect(c1.all_aliases).toEqual(expectedOwn)
       expect(await readLeaseAliases(client, `l_one_${suffix}`)).toEqual(expectedOwn)
 
-      await claimUserAhaEmailSyncLease.run(client, {
+      const c2 = await claimUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_two_${suffix}`,
         fallbackLeaseKey: `l_two_fb_${suffix}`,
@@ -242,8 +242,8 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_two_${suffix}`,
         aliases: [emailB],
         expiredLeaseKeys: [abandonedLeaseKey],
-        expiredLeaseRevisions: [1],
-        expectedLeaseRevision: 1,
+        expiredLeaseRevisions: ['1'],
+        expectedLeaseRevision: c2.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailA,
         expectedEligible: true,
@@ -262,8 +262,8 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_two_${suffix}`,
         aliases: [emailB],
         expiredLeaseKeys: [abandonedLeaseKey],
-        expiredLeaseRevisions: [1],
-        expectedLeaseRevision: 1,
+        expiredLeaseRevisions: ['1'],
+        expectedLeaseRevision: c2.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailA,
         expectedEligible: true,
@@ -320,7 +320,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [emailA],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: c1.active_lease_revision ?? 1,
+        expectedLeaseRevision: c1.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailA,
         expectedEligible: true,
@@ -342,7 +342,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [emailA],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: c1.active_lease_revision ?? 1,
+        expectedLeaseRevision: c1.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailA,
         expectedEligible: true,
@@ -373,7 +373,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [emailC],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: claimedC.active_lease_revision ?? 1,
+        expectedLeaseRevision: claimedC.active_lease_revision ?? '0',
         expectedUserExists: claimedC.user_exists,
         expectedEmail: claimedC.user_email,
         expectedEligible: claimedC.user_eligible,
@@ -419,8 +419,8 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_late_retry_${suffix}`,
         aliases: expectedLate,
         expiredLeaseKeys: [`l_late_exp_${suffix}`],
-        expiredLeaseRevisions: [1],
-        expectedLeaseRevision: lateClaim.active_lease_revision ?? 1,
+        expiredLeaseRevisions: [(lateClaim.expired_lease_revisions as string[])[0]!],
+        expectedLeaseRevision: lateClaim.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailLateA,
         expectedEligible: true,
@@ -436,7 +436,7 @@ describe('user Aha email tag lease CTE queries', () => {
         'UPDATE public.user_aha_email_sync_leases SET expires_at = $2::timestamptz, sweep_token = NULL WHERE lease_key = $1',
         [`l_late_exp_${suffix}`, '2026-12-23T17:00:00.000Z'],
       )
-      await claimUserAhaEmailSyncLease.run(client, {
+      const lateClaim2 = await claimUserAhaEmailSyncLease.run(client, {
         userId: lateUser,
         leaseKey: `l_late_retry2_${suffix}`,
         fallbackLeaseKey: `l_late_retry2_fb_${suffix}`,
@@ -449,8 +449,8 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_late_retry2_${suffix}`,
         aliases: expectedLate,
         expiredLeaseKeys: [`l_late_exp_${suffix}`],
-        expiredLeaseRevisions: [1],
-        expectedLeaseRevision: 1,
+        expiredLeaseRevisions: [(lateClaim2.expired_lease_revisions as string[])[0]!],
+        expectedLeaseRevision: lateClaim2.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailLateA,
         expectedEligible: true,
@@ -510,7 +510,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [emailA],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: replayClaim.active_lease_revision ?? 1,
+        expectedLeaseRevision: replayClaim.active_lease_revision ?? '0',
         expectedUserExists: false,
         expectedEmail: '',
         expectedEligible: false,
@@ -604,6 +604,8 @@ describe('user Aha email tag lease CTE queries', () => {
         await setupClient.query('ROLLBACK').catch(() => {})
         throw err
       }
+      const lease1Rev = (await readLeaseRow(setupClient, lease1))!.revision
+      const lease2Rev = (await readLeaseRow(setupClient, lease2))!.revision
       const client2Pid = (await client2.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid
 
       // Session 1 performs the legacy retirement UPDATE and holds the row lock uncommitted.
@@ -614,7 +616,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [email],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: 1,
+        expectedLeaseRevision: lease1Rev,
         expectedUserExists: true,
         expectedEmail: email,
         expectedEligible: true,
@@ -633,7 +635,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [email],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: 1,
+        expectedLeaseRevision: lease2Rev,
         expectedUserExists: true,
         expectedEmail: email,
         expectedEligible: true,
@@ -677,7 +679,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [email],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: 1,
+        expectedLeaseRevision: lease2Rev,
         expectedUserExists: true,
         expectedEmail: email,
         expectedEligible: true,
@@ -1103,8 +1105,8 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: fgKey,
         aliases: [email1],
         expiredLeaseKeys: [leaseE],
-        expiredLeaseRevisions: [Number((claimF.expired_lease_revisions as number[])[0])],
-        expectedLeaseRevision: claimF.active_lease_revision ?? 1,
+        expiredLeaseRevisions: [(claimF.expired_lease_revisions as string[])[0]!],
+        expectedLeaseRevision: claimF.active_lease_revision ?? '0',
         expectedUserExists: claimF.user_exists,
         expectedEmail: claimF.user_email,
         expectedEligible: claimF.user_eligible,
@@ -1126,7 +1128,7 @@ describe('user Aha email tag lease CTE queries', () => {
       const repairA = `l_rev_rep_a_${suffix}`
       const nowIso = '2026-12-23T18:00:00.000Z'
 
-      // Variant 1: F claims E (rev 1) while ineligible and stalls; E expires, Sweep A claims (rev 2) & backs off in place (rev 3).
+      // Variant 1: F claims E while ineligible and stalls; E expires, Sweep A claims & backs off in place (advancing sequence revision).
       const claimF1 = await claimUserAhaEmailSyncLease.run(client, {
         userId: user1,
         leaseKey: leaseE,
@@ -1135,7 +1137,8 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseExpiresAt: '2026-12-23T17:00:00.000Z',
         nowIso: '2026-12-23T16:00:00.000Z',
       })
-      expect(claimF1.active_lease_revision).toBe(1)
+      const revF1 = claimF1.active_lease_revision ?? '0'
+      expect(BigInt(revF1)).toBeGreaterThanOrEqual(1n)
 
       const claimA1 = await claimExpiredUserAhaEmailSyncLease.run(client, {
         sweepToken: `tok-a1-${suffix}`,
@@ -1154,7 +1157,8 @@ describe('user Aha email tag lease CTE queries', () => {
         backoffUntil: '2026-12-23T18:20:00.000Z',
       })
       const rowAfterA1 = await readLeaseRow(client, leaseE)
-      expect(rowAfterA1?.revision).toBe(3)
+      const revAfterA1 = rowAfterA1!.revision
+      expect(BigInt(revAfterA1)).toBeGreaterThan(BigInt(revF1))
       expect(rowAfterA1?.last_backoff_token).toBe(repairA)
 
       const relF1 = await releaseUserAhaEmailSyncLease.run(client, {
@@ -1163,7 +1167,7 @@ describe('user Aha email tag lease CTE queries', () => {
         aliases: [email1],
         expiredLeaseKeys: [],
         expiredLeaseRevisions: [],
-        expectedLeaseRevision: claimF1.active_lease_revision ?? 1,
+        expectedLeaseRevision: revF1,
         expectedUserExists: true,
         expectedEmail: email1,
         expectedEligible: false,
@@ -1172,9 +1176,9 @@ describe('user Aha email tag lease CTE queries', () => {
         nowIso,
       })
       expect(relF1.released).toBe(true)
-      expect((await readLeaseRow(client, leaseE))?.revision).toBe(3)
+      expect((await readLeaseRow(client, leaseE))?.revision).toBe(revAfterA1)
 
-      // Variant 2: F2 collects expired E at rev 3; Sweep A2 claims E (rev 4) & backs off E (rev 5); backoff expires; F2 releases.
+      // Variant 2: F2 collects expired E at revAfterA1; Sweep A2 claims & backs off E; backoff expires; F2 releases.
       await client.query('UPDATE public.user_aha_email_sync_leases SET expires_at = $2::timestamptz WHERE lease_key = $1', [leaseE, '2026-12-23T17:00:00.000Z'])
       const fgKey2 = `l_rev_fg2_${suffix}`
       const claimF2 = await claimUserAhaEmailSyncLease.run(client, {
@@ -1186,7 +1190,7 @@ describe('user Aha email tag lease CTE queries', () => {
         nowIso,
       })
       expect(claimF2.expired_lease_keys).toEqual([leaseE])
-      expect(claimF2.expired_lease_revisions).toEqual([3])
+      expect(claimF2.expired_lease_revisions).toEqual([revAfterA1])
 
       const claimA2 = await claimExpiredUserAhaEmailSyncLease.run(client, {
         sweepToken: `tok-a2-${suffix}`,
@@ -1204,16 +1208,17 @@ describe('user Aha email tag lease CTE queries', () => {
         preserveOnMissing: true,
         backoffUntil: '2026-12-23T18:05:00.000Z',
       })
-      expect((await readLeaseRow(client, leaseE))?.revision).toBe(5)
+      const revAfterA2 = (await readLeaseRow(client, leaseE))!.revision
+      expect(BigInt(revAfterA2)).toBeGreaterThan(BigInt(revAfterA1))
 
-      // F2 releases AFTER A2's backoff expires: fgKey2 is deleted, while E (rev 5) survives!
+      // F2 releases AFTER A2's backoff expires: fgKey2 is deleted, while E (revAfterA2) survives!
       const relF2 = await releaseUserAhaEmailSyncLease.run(client, {
         userId: user1,
         leaseKey: fgKey2,
         aliases: [email1],
         expiredLeaseKeys: [leaseE],
-        expiredLeaseRevisions: [3],
-        expectedLeaseRevision: claimF2.active_lease_revision ?? 1,
+        expiredLeaseRevisions: [revAfterA1],
+        expectedLeaseRevision: claimF2.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: email1,
         expectedEligible: false,
@@ -1223,7 +1228,135 @@ describe('user Aha email tag lease CTE queries', () => {
       })
       expect(relF2.released).toBe(true)
       expect(await readLeaseRow(client, fgKey2)).toBeUndefined()
-      expect((await readLeaseRow(client, leaseE))?.revision).toBe(5)
+      expect((await readLeaseRow(client, leaseE))?.revision).toBe(revAfterA2)
+    })
+  })
+
+  it('never reuses revision after a lease is deleted and reinserted with the same key', async () => {
+    await inTransaction(async (client) => {
+      const suffix = randomUUID()
+      const email1 = `reinsert-a-${suffix}@example.com`
+      const emailOld = `reinsert-old-${suffix}@example.com`
+      const user1 = await seedUser(client, email1, { intent: 'ota' })
+      const leaseE = `l_reinsert_e_${suffix}`
+      const fgKey = `l_reinsert_f_${suffix}`
+
+      // 1. Eligible foreground delivery claims E at rev1; later eligibility turns off and E expires.
+      const claimE1 = await claimUserAhaEmailSyncLease.run(client, {
+        userId: user1,
+        leaseKey: leaseE,
+        fallbackLeaseKey: `${leaseE}_fb`,
+        aliases: [email1],
+        leaseExpiresAt: '2026-12-23T11:00:00.000Z',
+        nowIso: '2026-12-23T10:00:00.000Z',
+      })
+      const rev1 = claimE1.active_lease_revision ?? '0'
+      await client.query('UPDATE public.users SET onboarding = $2::jsonb WHERE id = $1', [user1, JSON.stringify({})])
+
+      // 2. Foreground F observes expired E at rev1.
+      const claimF = await claimUserAhaEmailSyncLease.run(client, {
+        userId: user1,
+        leaseKey: fgKey,
+        fallbackLeaseKey: `${fgKey}_fb`,
+        aliases: [email1],
+        leaseExpiresAt: '2026-12-23T12:00:00.000Z',
+        nowIso: '2026-12-23T11:01:00.000Z',
+      })
+      expect(claimF.expired_lease_keys).toEqual([leaseE])
+      expect(claimF.expired_lease_revisions).toEqual([rev1])
+
+      // 3. Sweeper claims and successfully deletes E.
+      const sweep1 = await claimExpiredUserAhaEmailSyncLease.run(client, {
+        sweepToken: `tok-reinsert-1-${suffix}`,
+        leaseExpiresAt: '2026-12-23T12:02:00.000Z',
+        nowIso: '2026-12-23T11:02:00.000Z',
+      })
+      expect(sweep1?.lease_key).toBe(leaseE)
+      const relSweep1 = await releaseSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: leaseE,
+        userId: user1,
+        sweepToken: `tok-reinsert-1-${suffix}`,
+        repairLeaseKey: `l_reinsert_rep_${suffix}`,
+        aliases: [email1],
+        expectedAliases: [email1],
+        expectedEligibleEmails: [],
+        leaseExpiresAt: '2026-12-23T12:02:00.000Z',
+        sweepAttempts: 0,
+      })
+      expect(relSweep1.released).toBe(true)
+      expect(await readLeaseRow(client, leaseE)).toBeUndefined()
+
+      // 4. Delayed E preservation claim recreates E with the same key and both aliases -> must get rev2 > rev1.
+      const recreated = await claimUserAhaEmailSyncLease.run(client, {
+        userId: user1,
+        leaseKey: leaseE,
+        fallbackLeaseKey: `${leaseE}_fb`,
+        aliases: [email1, emailOld],
+        leaseExpiresAt: '2026-12-23T12:03:00.000Z',
+        nowIso: '2026-12-23T11:03:00.000Z',
+      })
+      const rev2 = recreated.active_lease_revision ?? '0'
+      expect(BigInt(rev2)).toBeGreaterThan(BigInt(rev1))
+
+      // 5. F releases after recreated E expires using stale pair (E, rev1) -> recreated E MUST survive!
+      const relF = await releaseUserAhaEmailSyncLease.run(client, {
+        userId: user1,
+        leaseKey: fgKey,
+        aliases: [email1],
+        expiredLeaseKeys: [leaseE],
+        expiredLeaseRevisions: [rev1],
+        expectedLeaseRevision: claimF.active_lease_revision ?? '0',
+        expectedUserExists: true,
+        expectedEmail: email1,
+        expectedEligible: false,
+        expectedAliases: [email1],
+        expectedEligibleEmails: [],
+        nowIso: '2026-12-23T12:04:00.000Z',
+      })
+      expect(relF.released).toBe(false)
+      const survived = await readLeaseRow(client, leaseE)
+      expect(survived?.revision).toBe(rev2)
+      expect(survived?.aliases).toEqual([email1, emailOld].sort(compareStrings))
+
+      // Even if state matches (both aliases passed as expected), stale rev1 still cannot delete E.
+      const relFMatching = await releaseUserAhaEmailSyncLease.run(client, {
+        userId: user1,
+        leaseKey: fgKey,
+        aliases: [email1, emailOld],
+        expiredLeaseKeys: [leaseE],
+        expiredLeaseRevisions: [rev1],
+        expectedLeaseRevision: claimF.active_lease_revision ?? '0',
+        expectedUserExists: true,
+        expectedEmail: email1,
+        expectedEligible: false,
+        expectedAliases: [email1, emailOld].sort(compareStrings),
+        expectedEligibleEmails: [],
+        nowIso: '2026-12-23T12:04:00.000Z',
+      })
+      expect(relFMatching.released).toBe(true)
+      expect((await readLeaseRow(client, leaseE))?.revision).toBe(rev2)
+      expect(await readLeaseKeys(client, user1)).toEqual([leaseE])
+
+      // 6. A later sweep claims and removes recreated E cleanly.
+      const sweep2 = await claimExpiredUserAhaEmailSyncLease.run(client, {
+        sweepToken: `tok-reinsert-2-${suffix}`,
+        leaseExpiresAt: '2026-12-23T13:05:00.000Z',
+        nowIso: '2026-12-23T12:05:00.000Z',
+      })
+      expect(sweep2?.lease_key).toBe(leaseE)
+      const relSweep2 = await releaseSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: leaseE,
+        userId: user1,
+        sweepToken: `tok-reinsert-2-${suffix}`,
+        repairLeaseKey: `l_reinsert_rep2_${suffix}`,
+        aliases: [email1, emailOld],
+        expectedAliases: [email1, emailOld].sort(compareStrings),
+        expectedEligibleEmails: [],
+        leaseExpiresAt: '2026-12-23T13:05:00.000Z',
+        sweepAttempts: 0,
+      })
+      expect(relSweep2.released).toBe(true)
+      expect(await readLeaseKeys(client, user1)).toEqual([])
     })
   })
 
