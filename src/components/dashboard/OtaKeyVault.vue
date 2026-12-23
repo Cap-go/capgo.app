@@ -213,7 +213,11 @@ async function remove() {
       :title="t('ota-key-vault')"
       :help="t('ota-key-vault-description')"
       docs-url="https://capgo.app/docs/live-updates/encryption/#setting-up-encryption"
-    />
+    >
+      <template #badges>
+        <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+      </template>
+    </PageHeader>
     <p v-if="status?.configured" class="mt-3 text-sm break-all">
       {{ t('ota-key-vault-stored', { revision: status.revision }) }}
       <code>{{ status.public_key_sha256 }}</code>

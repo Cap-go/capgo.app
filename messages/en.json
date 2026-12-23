@@ -4061,7 +4061,6 @@
   "legacy-channel-self-body": "Some production devices pick their own channel and still run a plugin from before the current channel store. That old path is being turned off. After it goes away, those devices can no longer change channel until the plugin is updated.",
   "legacy-channel-self-channels": "Self-set channels",
   "legacy-channel-self-close": "Close for now",
-  "legacy-channel-self-dont-show-again": "Don't show again",
   "legacy-channel-self-copied": "Copied",
   "legacy-channel-self-copy": "Copy command",
   "legacy-channel-self-same-major": "The update stays on the same major. A Capacitor 5 app does not have to move to 6, 7, or 8. Run this in the app project:",

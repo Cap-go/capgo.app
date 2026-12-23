@@ -5,7 +5,7 @@ interface RegistrationResult {
   session: { access_token: string, refresh_token: string }
 }
 
-export async function registerAccount(email: string, password: string, captchaToken?: string, optForNewsletters = false): Promise<RegistrationResult> {
+export async function registerAccount(email: string, password: string, captchaToken?: string, optForNewsletters = true): Promise<RegistrationResult> {
   const { data, error } = await invokeCapgoApi<RegistrationResult>('auth/register', {
     method: 'POST',
     allowAnonymous: true,

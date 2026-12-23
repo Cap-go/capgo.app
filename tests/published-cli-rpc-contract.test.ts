@@ -116,7 +116,7 @@ function createAnonymousApiKeyClient(apikey: string) {
   })
 }
 
-describe('cRITICAL published CLI RPC contract', () => {
+describe('CRITICAL published CLI RPC contract', () => {
   let pool: Pool
   let contract: PublishedCliContractContext
 

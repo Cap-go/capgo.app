@@ -10,6 +10,7 @@ import BillingModal from '~/components/billing/BillingModal.vue'
 import CardFormModal from '~/components/billing/CardFormModal.vue'
 import EmbeddedCheckoutModal from '~/components/billing/EmbeddedCheckoutModal.vue'
 import TrialPlanOfferModal from '~/components/billing/TrialPlanOfferModal.vue'
+import CreditsOnlyTip from '~/components/CreditsOnlyTip.vue'
 import FormField from '~/components/forms/FormField.vue'
 import PageHeader from '~/components/PageHeader.vue'
 import RbacPermissionOnlyModal from '~/components/RbacPermissionOnlyModal.vue'
@@ -30,6 +31,7 @@ import { completeCreditTopUp, getCreditAutoTopUp, getCreditQuote, saveCreditAuto
 import { useDisplayStore } from '~/stores/display'
 import { useOrganizationStore } from '~/stores/organization'
 import { rules, validateField } from '~/utils/formValidation'
+import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
 
 interface UsageCreditLedgerRow {
   id: number
@@ -71,6 +73,7 @@ const { t } = useI18n()
 const capgo = useConsole()
 const organizationStore = useOrganizationStore()
 const { currentOrganization } = storeToRefs(organizationStore)
+const isCreditsOnly = computed(() => isCreditsOnlyOrg(currentOrganization.value))
 const displayStore = useDisplayStore()
 const isMobile = isNativeAppStoreContext()
 
@@ -956,6 +959,8 @@ async function loadCredits(newOrgId?: string) {
       :inert="showAdminModal && adminModalPermission === 'org.update_billing'"
       :class="{ 'blur-sm pointer-events-none select-none': showAdminModal && adminModalPermission === 'org.update_billing' }"
     >
+      <CreditsOnlyTip v-if="!isMobile && !isCreditsOnly" />
+
       <!-- Compact Balance Strip -->
       <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-white/10 dark:bg-slate-800/60">
         <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">

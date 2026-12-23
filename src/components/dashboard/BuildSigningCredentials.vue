@@ -590,7 +590,11 @@ watch(() => props.appId, init)
       :title="t('signing-credentials')"
       :help="t('signing-credentials-description')"
       docs-url="https://capgo.app/docs/builder/credentials/"
-    />
+    >
+      <template #badges>
+        <span class="px-2 py-0.5 text-[10px] font-semibold uppercase rounded border border-azure-500/40 bg-azure-500/10 text-azure-700 dark:text-azure-200">{{ t('beta') }}</span>
+      </template>
+    </PageHeader>
 
     <div class="flex flex-col overflow-hidden bg-white border shadow-sm md:rounded-xl border-slate-200 dark:bg-slate-800/60 dark:border-white/10" data-test="signing-credentials-table">
       <DataTable
