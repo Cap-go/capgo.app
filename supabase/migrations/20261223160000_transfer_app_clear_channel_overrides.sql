@@ -78,7 +78,7 @@ BEGIN
     RAISE EXCEPTION '%', v_transfer_error;
   END IF;
 
-  IF v_old_org_id IS NOT DISTINCT FROM p_new_org_id THEN
+  IF v_old_org_id = p_new_org_id THEN
     RETURN;
   END IF;
 
@@ -126,10 +126,9 @@ BEGIN
     WHERE app_id = p_app_id;
 
     -- Override and binding writers are authorized against the owner org at
-    -- write time; they do not re-check inside this transaction. Channel row
-    -- locks serialize cleanup with channel delete; rows committed after the
-    -- permission check but before these locks are still removed when the
-    -- owner org changes.
+    -- write time only. A row can commit after this transfer changes owner_org
+    -- if its write was approved before that change; it is removed on the next
+    -- owner change. Channel row locks serialize cleanup with channel delete.
     PERFORM channels.id
     FROM public.channels AS channels
     WHERE channels.app_id = p_app_id
@@ -143,8 +142,8 @@ BEGIN
 
     -- role_bindings CHECK requires app_id for app, channel, and bundle scopes.
     DELETE FROM public.role_bindings AS bindings
-    WHERE bindings.org_id IS NOT DISTINCT FROM v_old_org_id
-      AND bindings.app_id IS NOT DISTINCT FROM v_app_uuid
+    WHERE bindings.org_id = v_old_org_id
+      AND bindings.app_id = v_app_uuid
       AND bindings.scope_type IN (
         public.rbac_scope_app(),
         public.rbac_scope_channel(),

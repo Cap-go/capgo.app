@@ -1,16 +1,18 @@
 -- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
 BEGIN;
 
-SELECT plan(16);
+SELECT plan(21);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
 SELECT tests.create_supabase_user('transfer_override_member', 'transfer_override_member@test.local');
+SELECT tests.create_supabase_user('transfer_override_only', 'transfer_override_only@test.local');
 
 INSERT INTO public.users (id, email, created_at, updated_at)
 VALUES
   (tests.get_supabase_uid('transfer_override_admin'), 'transfer_override_admin@test.local', NOW(), NOW()),
-  (tests.get_supabase_uid('transfer_override_member'), 'transfer_override_member@test.local', NOW(), NOW())
+  (tests.get_supabase_uid('transfer_override_member'), 'transfer_override_member@test.local', NOW(), NOW()),
+  (tests.get_supabase_uid('transfer_override_only'), 'transfer_override_only@test.local', NOW(), NOW())
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.orgs (id, created_by, name, management_email)
@@ -76,6 +78,30 @@ SELECT
   '12400000-0000-4000-8000-000000000124'::uuid,
   tests.get_supabase_uid('transfer_override_admin'),
   'pgTAP transfer channel overrides member',
+  true
+FROM public.roles
+WHERE roles.name = public.rbac_role_org_member()
+  AND roles.scope_type = public.rbac_scope_org()
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('transfer_override_only'),
+  roles.id,
+  public.rbac_scope_org(),
+  '12400000-0000-4000-8000-000000000124'::uuid,
+  tests.get_supabase_uid('transfer_override_admin'),
+  'pgTAP transfer override-only principal',
   true
 FROM public.roles
 WHERE roles.name = public.rbac_role_org_member()
@@ -291,6 +317,13 @@ VALUES
     1240402,
     public.rbac_perm_channel_update_settings(),
     true
+  ),
+  (
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('transfer_override_only'),
+    1240401,
+    public.rbac_perm_channel_update_settings(),
+    true
   );
 
 INSERT INTO public.channel_permission_overrides (
@@ -330,8 +363,48 @@ SELECT is(
     INNER JOIN public.channels AS channels ON channels.id = overrides.channel_id
     WHERE channels.app_id = 'com.test.transfer.channel.overrides'
   ),
-  2,
-  'fixture has channel permission overrides on both channels'
+  3,
+  'fixture has channel permission overrides on the transfer app'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    INNER JOIN public.channels AS channels ON channels.rbac_id = bindings.channel_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides'
+      AND bindings.principal_id = tests.get_supabase_uid('transfer_override_member')
+      AND bindings.scope_type = public.rbac_scope_channel()
+      AND channels.id = 1240402
+  ),
+  1,
+  'fixture inserted one channel-scoped role_binding'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides'
+      AND bindings.principal_id = tests.get_supabase_uid('transfer_override_member')
+      AND bindings.scope_type = public.rbac_scope_bundle()
+  ),
+  1,
+  'fixture inserted one bundle-scoped role_binding'
+);
+
+SELECT ok(
+  public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_only'),
+    '12400000-0000-4000-8000-000000000124'::uuid,
+    'com.test.transfer.channel.overrides',
+    1240401,
+    NULL::text
+  ),
+  'override-only principal has channel update_settings before transfer'
 );
 
 SELECT ok(
@@ -460,6 +533,30 @@ SELECT ok(
   'former org member loses channel update_settings after transfer'
 );
 
+SELECT ok(
+  NOT public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_only'),
+    '12400000-0000-4000-8000-000000000125'::uuid,
+    'com.test.transfer.channel.overrides',
+    1240401,
+    NULL::text
+  ),
+  'override-only principal loses channel update_settings after transfer'
+);
+
+SELECT tests.authenticate_as('transfer_override_admin');
+SELECT lives_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides',
+      '12400000-0000-4000-8000-000000000125'::uuid
+    )
+  $$,
+  'same-org transfer succeeds during cooldown window'
+);
+
+SELECT tests.authenticate_as_service_role();
 SELECT is(
   (
     SELECT count(*)::integer

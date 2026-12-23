@@ -1,7 +1,7 @@
 -- Backfill migration pattern for apps with transfer_history.
 BEGIN;
 
-SELECT plan(10);
+SELECT plan(12);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('backfill_transfer_admin', 'backfill_transfer_admin@test.local');
@@ -246,6 +246,70 @@ INSERT INTO public.role_bindings (
   scope_type,
   org_id,
   app_id,
+  channel_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('backfill_transfer_member'),
+  roles.id,
+  public.rbac_scope_channel(),
+  '12500000-0000-4000-8000-000000000124'::uuid,
+  apps.id,
+  channels.rbac_id,
+  tests.get_supabase_uid('backfill_transfer_admin'),
+  'pgTAP stale source channel binding',
+  true
+FROM public.roles
+CROSS JOIN public.apps
+CROSS JOIN public.channels
+WHERE roles.name = public.rbac_role_channel_reader()
+  AND roles.scope_type = public.rbac_scope_channel()
+  AND apps.app_id = 'com.test.backfill.transfer.acl'
+  AND channels.id = 1250501
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  app_id,
+  channel_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('backfill_transfer_member'),
+  roles.id,
+  public.rbac_scope_channel(),
+  '12500000-0000-4000-8000-000000000124'::uuid,
+  apps.id,
+  channels.rbac_id,
+  tests.get_supabase_uid('backfill_transfer_admin'),
+  'pgTAP stale source channel binding on control app',
+  true
+FROM public.roles
+CROSS JOIN public.apps
+CROSS JOIN public.channels
+WHERE roles.name = public.rbac_role_channel_reader()
+  AND roles.scope_type = public.rbac_scope_channel()
+  AND apps.app_id = 'com.test.backfill.transfer.acl.control'
+  AND channels.id = 1250599
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  app_id,
   granted_by,
   reason,
   is_direct
@@ -319,7 +383,7 @@ WHERE bindings.app_id = apps.id
     public.rbac_scope_channel(),
     public.rbac_scope_bundle()
   )
-  AND bindings.org_id IS DISTINCT FROM apps.owner_org
+  AND bindings.org_id <> apps.owner_org
   AND COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0;
 
 DELETE FROM public.channel_permission_overrides AS overrides
@@ -343,6 +407,19 @@ SELECT is(
   ),
   0,
   'backfill removes stale source-org role_bindings on transferred app'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.backfill.transfer.acl'
+      AND bindings.scope_type = public.rbac_scope_channel()
+      AND bindings.org_id = '12500000-0000-4000-8000-000000000124'::uuid
+  ),
+  0,
+  'backfill removes stale source-org channel role_bindings on transferred app'
 );
 
 SELECT is(
@@ -412,6 +489,19 @@ SELECT is(
   ),
   1,
   'backfill does not touch control app without transfer_history'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.backfill.transfer.acl.control'
+      AND bindings.scope_type = public.rbac_scope_channel()
+      AND bindings.org_id = '12500000-0000-4000-8000-000000000124'::uuid
+  ),
+  1,
+  'backfill keeps stale channel role_bindings on control app without transfer_history'
 );
 
 SELECT ok(

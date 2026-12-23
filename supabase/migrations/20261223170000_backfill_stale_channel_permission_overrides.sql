@@ -8,7 +8,7 @@ WHERE bindings.app_id = apps.id
     public.rbac_scope_channel(),
     public.rbac_scope_bundle()
   )
-  AND bindings.org_id IS DISTINCT FROM apps.owner_org
+  AND bindings.org_id <> apps.owner_org
   AND COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0;
 
 DELETE FROM public.channel_permission_overrides AS overrides
