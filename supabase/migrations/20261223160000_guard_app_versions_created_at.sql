@@ -6,11 +6,29 @@ AS $$
 DECLARE
   v_request_role text := public.current_request_role();
 BEGIN
-  IF NEW.created_at IS NOT DISTINCT FROM OLD.created_at THEN
+  IF public.is_internal_request_role(v_request_role) THEN
     RETURN NEW;
   END IF;
 
-  IF public.is_internal_request_role(v_request_role) THEN
+  IF TG_OP = 'INSERT' THEN
+    NEW.created_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+
+  IF NEW.created_at IS NULL AND OLD.created_at IS NOT NULL THEN
+    RAISE EXCEPTION 'APP_VERSION_CREATED_AT_CLIENT_WRITE_DENIED'
+      USING ERRCODE = '42501',
+        DETAIL = 'app_versions.created_at cannot be cleared by API clients.';
+  END IF;
+
+  IF OLD.created_at IS NOT NULL
+    AND NEW.created_at IS NOT NULL
+    AND pg_catalog.abs(pg_catalog.extract(epoch FROM (NEW.created_at - OLD.created_at))) < 0.000001 THEN
+    NEW.created_at := OLD.created_at;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.created_at IS NOT DISTINCT FROM OLD.created_at THEN
     RETURN NEW;
   END IF;
 
@@ -23,12 +41,11 @@ $$;
 ALTER FUNCTION public.guard_app_versions_created_at() OWNER TO postgres;
 
 COMMENT ON FUNCTION public.guard_app_versions_created_at() IS
-  'Rejects client-context updates to app_versions.created_at (anon/authenticated, including API keys).';
+  'For API clients, sets app_versions.created_at on insert and rejects updates that change it.';
+
+DROP TRIGGER IF EXISTS guard_app_versions_created_at ON public.app_versions;
 
 CREATE TRIGGER guard_app_versions_created_at
-  BEFORE UPDATE OF created_at ON public.app_versions
+  BEFORE INSERT OR UPDATE ON public.app_versions
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_app_versions_created_at();
-
-REVOKE ALL ON FUNCTION public.guard_app_versions_created_at() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.guard_app_versions_created_at() TO service_role;
