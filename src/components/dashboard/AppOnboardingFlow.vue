@@ -622,6 +622,8 @@ let pendingClearRetiredIntent = false
 let skipInitialMountOnboardingPersist = false
 let pendingAdoptedOnboardingConflict = false
 let lastSyncedOnboardingSnapshotKey: string | null = null
+const onboardingConflictRecoveryRoute = ref<string | null>(null)
+const isRetryingOnboardingConflictNavigation = ref(false)
 const onboardingProgressPersistence = createOnboardingProgressPersistence({
   write: writeOnboardingProgress,
   onError: error => console.error('Failed to persist onboarding progress', error),
@@ -879,15 +881,73 @@ function readRawOnboardingIntent(value: Json | undefined): OnboardingIntent | nu
   return USER_ONBOARDING_INTENTS.find(intent => value.intent === intent) ?? null
 }
 
+function normalizeRoutePath(routePath: string): string {
+  return routePath.split('?')[0]?.split('#')[0] ?? routePath
+}
+
+async function refreshOrganizationsBeforeConflictNavigation(targetRoute: string) {
+  if (normalizeRoutePath(targetRoute) === '/onboarding/app')
+    return
+  try {
+    if (typeof organizationStore.fetchOrganizations === 'function')
+      await organizationStore.fetchOrganizations()
+  }
+  catch {
+    // Best-effort refresh so stale empty organization state does not bounce /app/new or /apps.
+  }
+}
+
+async function navigateAfterOnboardingConflict(targetRoute: string): Promise<boolean> {
+  onboardingProgressPersistence.abort()
+  await refreshOrganizationsBeforeConflictNavigation(targetRoute)
+  if (onboardingFlowDisposed)
+    return true
+  let navigationFailed = false
+  try {
+    const failure = await router.replace(targetRoute)
+    if (failure)
+      navigationFailed = true
+  }
+  catch {
+    navigationFailed = true
+  }
+  await nextTick()
+  if (!onboardingFlowDisposed) {
+    const currentPath = router.currentRoute?.value?.path
+    const stayedOffTarget = currentPath !== undefined && currentPath !== normalizeRoutePath(targetRoute)
+    if (navigationFailed || stayedOffTarget) {
+      onboardingConflictRecoveryRoute.value = targetRoute
+      isLoading.value = false
+    }
+  }
+  return true
+}
+
+async function retryOnboardingConflictNavigation(overrideRoute?: string) {
+  if (isRetryingOnboardingConflictNavigation.value)
+    return
+  isRetryingOnboardingConflictNavigation.value = true
+  const targetRoute = overrideRoute ?? onboardingConflictRecoveryRoute.value ?? '/apps'
+  try {
+    await refreshOrganizationsBeforeConflictNavigation(targetRoute)
+    if (onboardingFlowDisposed)
+      return
+    await router.replace(targetRoute)
+  }
+  catch {
+    // Keep the recovery state visible if navigation still fails.
+  }
+  finally {
+    isRetryingOnboardingConflictNavigation.value = false
+  }
+}
+
 async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org'): Promise<boolean> {
   const fresh = parseUserOnboardingProgress(main.user?.onboarding)
   if (fresh?.status === 'in_progress') {
     const freshStep = resumableOnboardingFlowStep(fresh, fresh.flow)
-    if (fresh.app_id && ['channel', 'setup'].includes(freshStep)) {
-      onboardingProgressPersistence.abort()
-      await router.replace(getAppGettingStartedPath(fresh.app_id))
-      return true
-    }
+    if (fresh.app_id && ['channel', 'setup'].includes(freshStep))
+      return navigateAfterOnboardingConflict(getAppGettingStartedPath(fresh.app_id))
     if (fresh.flow === flow && !['channel', 'setup'].includes(freshStep)) {
       const wasHydrating = isHydratingOnboarding.value
       isHydratingOnboarding.value = true
@@ -921,12 +981,10 @@ async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org
   // Unadoptable state: permanently abort persistence for this mount so debounce
   // and unmount can never overwrite the newer record, then route to the matching
   // destination so the user never gets stuck on a spinner.
-  onboardingProgressPersistence.abort()
   const fallbackRoute = fresh?.status === 'in_progress' && fresh.flow !== flow
     ? (fresh.flow === 'existing_org' ? '/app/new' : '/onboarding/app')
     : '/apps'
-  await router.replace(fallbackRoute)
-  return true
+  return navigateAfterOnboardingConflict(fallbackRoute)
 }
 
 async function writeOnboardingProgress(
@@ -960,6 +1018,14 @@ async function writeOnboardingProgress(
     const inProgressSnapshotKey = status === 'in_progress'
       ? comparableOnboardingSnapshotKey(persistableProgress)
       : null
+    if (
+      options.onlyIfUnsaved
+      && inProgressSnapshotKey !== null
+      && lastSyncedOnboardingSnapshotKey !== null
+      && inProgressSnapshotKey === lastSyncedOnboardingSnapshotKey
+    ) {
+      return 'skipped'
+    }
     if (options.clearProfileDraft) {
       // A restart must stay pristine when the required name step remounts the wizard.
       delete persistableProgress.existing_app
@@ -1010,7 +1076,7 @@ async function writeOnboardingProgress(
         }
         const parsedCurrent = parseUserOnboardingProgress(current)
         if (parsedCurrent?.status === 'completed' && status !== 'completed') {
-          if (isCasRetry)
+          if (isCasRetry || (clearRetiredIntent && !options.clearIntent && !selectedIntent.value))
             completedOnboardingFromServer = current ?? {}
           return false
         }
@@ -1039,6 +1105,10 @@ async function writeOnboardingProgress(
     if (completedOnboardingFromServer !== undefined && main.user?.id === userId && main.authGeneration === authGeneration) {
       main.user = { ...main.user, onboarding: completedOnboardingFromServer }
       pendingClearRetiredIntent = false
+      if (clearRetiredIntent && !options.clearIntent && !selectedIntent.value) {
+        skipInitialMountOnboardingPersist = true
+        pendingAdoptedOnboardingConflict = true
+      }
       return 'conflict'
     }
     if (adoptedFreshOnboarding !== undefined && main.user?.id === userId && main.authGeneration === authGeneration) {
@@ -3274,17 +3344,14 @@ onBeforeUnmount(() => {
   window.removeEventListener(ONBOARDING_DASHBOARD_EXPLORED_EVENT, trackDashboardExplored)
   document.removeEventListener('visibilitychange', trackOnboardingVisibilityChange)
   detailsFieldTracker.dispose()
-  const hasUnsavedOnboardingSnapshot = lastSyncedOnboardingSnapshotKey === null
-    || comparableOnboardingSnapshotKey(snapshotOnboardingProgress('in_progress')) !== lastSyncedOnboardingSnapshotKey
   if (
     !isHydratingOnboarding.value
     && !onboardingInitialPersistInFlight
-    && hasUnsavedOnboardingSnapshot
     && !onboardingProgressPersistence.isBlocked()
     && !onboardingProgressPersistence.isSuspended()
     && !onboardingProgressPersistence.isAborted()
   ) {
-    void persistOnboardingProgress('in_progress', { allowDisposed: true })
+    void persistOnboardingProgress('in_progress', { allowDisposed: true, onlyIfUnsaved: true })
   }
 
   if (localIconPreview.value.startsWith('blob:'))
@@ -3417,6 +3484,40 @@ defineExpose({
     <div class="mx-auto w-full" :class="showDualChecklist || showSetupChecklist || showBuilderChecklist ? 'max-w-6xl' : 'max-w-3xl'">
       <div v-if="isLoading || isHandingOff" class="flex min-h-[50vh] items-center justify-center">
         <Spinner size="w-32 h-32" />
+      </div>
+
+      <div
+        v-else-if="onboardingConflictRecoveryRoute"
+        data-test="onboarding-conflict-recovery"
+        class="onboarding-flow-content flex min-h-[40vh] items-center justify-center"
+      >
+        <EmptyState
+          :title="t('account-error')"
+          data-test="onboarding-conflict-recovery-state"
+        >
+          <template #action>
+            <div class="mt-3 flex flex-wrap items-center justify-center gap-3">
+              <RefreshButton
+                size="sm"
+                :loading="isRetryingOnboardingConflictNavigation"
+                :disabled="isRetryingOnboardingConflictNavigation"
+                :label="t('retry')"
+                data-test="onboarding-conflict-recovery-retry"
+                @click="retryOnboardingConflictNavigation()"
+              />
+              <button
+                type="button"
+                class="d-btn btn-sm"
+                :class="whiteCardSecondaryButtonClass()"
+                :disabled="isRetryingOnboardingConflictNavigation"
+                data-test="onboarding-conflict-recovery-apps"
+                @click="retryOnboardingConflictNavigation('/apps')"
+              >
+                {{ t('app-onboarding-continue') }}
+              </button>
+            </div>
+          </template>
+        </EmptyState>
       </div>
 
       <div v-else class="onboarding-flow-content space-y-6">

@@ -7,6 +7,7 @@ export interface OnboardingPersistOptions {
   clearIntent?: boolean
   clearRetiredIntent?: boolean
   clearProfileDraft?: boolean
+  onlyIfUnsaved?: boolean
 }
 
 interface CreateOnboardingProgressPersistenceOptions {
