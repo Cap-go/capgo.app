@@ -457,7 +457,7 @@ SELECT is(
     INNER JOIN public.channels AS channels ON channels.id = overrides.channel_id
     WHERE channels.app_id = 'com.test.transfer.channel.overrides'
   ),
-  3,
+  4,
   'fixture has channel permission overrides on the transfer app'
 );
 
