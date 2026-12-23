@@ -27,7 +27,9 @@ import {
   insertInvitedUser,
   insertInvitedUserLegacy,
   lockInvitedUserForRollback,
+  lockInvitedUserRollback,
   lockPendingInvitationForUser,
+  markInvitedUserRollbackPending,
 } from './auth_queries.generated.ts'
 import { orgById } from './identity_queries.ts'
 
@@ -114,6 +116,7 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
   try {
     owned = await withPgTransaction(pg, async (tx) => {
       await lockRbacOrgsForInvitation(tx, [invitation.org_id])
+      await lockInvitedUserRollback.run(tx, { userId })
       await lockInvitedUserForRollback.run(tx, { userId })
       const pending = await lockPendingInvitationForUser.run(tx, {
         magicInviteString: invitation.invite_magic_string,
@@ -126,6 +129,9 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
       const { adopted } = await checkInvitedUserAdopted.run(tx, { userId })
       if (adopted)
         return false
+      // Persist a tombstone before committing so concurrent retries cannot adopt
+      // the GoTrue account in the window before deleteUser completes.
+      await markInvitedUserRollbackPending.run(tx, { userId })
       await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
       await deleteOrgUsersForUser.run(tx, { userId })
       await deleteUserById.run(tx, { userId })
@@ -135,9 +141,8 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
   catch {}
   if (!owned)
     return
-  // DB row is gone before GoTrue cleanup; a concurrent retry may recreate auth
-  // until deleteUser finishes. checkInvitedUserAdopted prevents deleting adopted
-  // public.users rows when the invitation was consumed elsewhere.
+  // GoTrue deletion cascades to invited_user_rollbacks and clears the tombstone
+  // atomically once auth.users is removed.
   try {
     await gotrueAdmin(c).deleteUser(userId)
   }
@@ -163,6 +168,28 @@ async function insertUserRow(pg: PgClient, payload: { id: string, email: string,
   return insertInvitedUserLegacy.run(pg, baseParams)
 }
 
+type EnsurePublicUserOutcome
+  = | { status: 'ready' }
+    | { status: 'rollback_in_progress', stale: boolean }
+
+async function tryEnsurePublicUserRowInTransaction(
+  pg: PgClient,
+  userId: string,
+  payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean },
+): Promise<EnsurePublicUserOutcome> {
+  return withPgTransaction(pg, async (tx) => {
+    const { lock_invited_user_rollback: rollbackState } = await lockInvitedUserRollback.run(tx, { userId })
+    if (rollbackState && rollbackState !== 'NONE') {
+      return { status: 'rollback_in_progress', stale: rollbackState === 'STALE' }
+    }
+    const existingRow = (await userById(userId).run(tx))[0] ?? null
+    if (existingRow)
+      return { status: 'ready' }
+    await insertUserRow(tx, payload)
+    return { status: 'ready' }
+  })
+}
+
 async function ensurePublicUserRowExists(
   c: Context,
   pg: PgClient,
@@ -170,17 +197,6 @@ async function ensurePublicUserRowExists(
   invitation: InvitationRow,
   optForNewsletters: boolean,
 ) {
-  let existingRow: { id: string } | null
-  try {
-    existingRow = (await userById(userId).run(pg))[0] ?? null
-  }
-  catch (existingError) {
-    return quickError(500, 'failed_to_accept_invitation', 'Failed to check existing user row', { error: (existingError as Error).message })
-  }
-
-  if (existingRow)
-    return
-
   const insertPayload = {
     id: userId,
     email: invitation.email,
@@ -192,9 +208,10 @@ async function ensurePublicUserRowExists(
     created_via_invite: true,
   }
 
+  let outcome: EnsurePublicUserOutcome | null = null
   let insertError: { message: string } | null = null
   try {
-    await insertUserRow(pg, insertPayload)
+    outcome = await tryEnsurePublicUserRowInTransaction(pg, userId, insertPayload)
   }
   catch (error) {
     insertError = error as Error
@@ -218,7 +235,7 @@ async function ensurePublicUserRowExists(
     const { created_via_invite: _createdViaInvite, ...fallbackPayload } = insertPayload
     insertError = null
     try {
-      await insertUserRow(pg, fallbackPayload)
+      outcome = await tryEnsurePublicUserRowInTransaction(pg, userId, fallbackPayload)
     }
     catch (error) {
       insertError = error as Error
@@ -227,6 +244,18 @@ async function ensurePublicUserRowExists(
 
   if (insertError) {
     return quickError(500, 'failed_to_accept_invitation', 'Failed to create user row', { error: insertError.message })
+  }
+
+  if (outcome?.status === 'rollback_in_progress') {
+    if (outcome.stale) {
+      try {
+        await gotrueAdmin(c).deleteUser(userId)
+      }
+      catch {}
+    }
+    return quickError(409, 'account_rollback_in_progress', 'Account setup is still being cleaned up, please retry', {
+      error: 'User rollback in progress',
+    })
   }
 }
 
@@ -262,6 +291,12 @@ async function ensureOrgMembership(
 
   if (status === 'OK')
     return
+
+  if (status === 'USER_ROLLBACK_IN_PROGRESS') {
+    return quickError(409, 'account_rollback_in_progress', 'Account setup is still being cleaned up, please retry', {
+      error: 'User rollback in progress',
+    })
+  }
 
   if (status === 'NO_INVITE') {
     return quickError(404, 'failed_to_accept_invitation', 'Invitation not found', { error: 'Invitation not found' })

@@ -2235,6 +2235,30 @@ export declare namespace lockInvitedUserForRollback {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
+export const lockInvitedUserRollback = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_invited_user_rollback(:userId::uuid) AS lock_invited_user_rollback\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "SELECT public.lock_invited_user_rollback($1::uuid) AS lock_invited_user_rollback",
+  order: ["userId"],
+  marks: [[41,43]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["lock_invited_user_rollback","text"]],
+  row: (v) => ({ "lock_invited_user_rollback": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/lock_invited_user_rollback.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockInvitedUserRollback.Params, lockInvitedUserRollback.Row, "one", "postgres", lockInvitedUserRollback.QueryError> & QueryColumns<lockInvitedUserRollback.Row> & {
+  readonly source: string;
+  readonly "~standard": lockInvitedUserRollback.StandardQuery;
+};
+export declare namespace lockInvitedUserRollback {
+  type Params = { userId: string };
+  type Row = { lock_invited_user_rollback: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_invited_user_rollback"; decode(value: string): string }] } }
+}
+
 export const lockOrgUserMembership = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT id, is_invite, rbac_role_name\nFROM public.org_users\nWHERE user_id = :userId\n  AND org_id = :orgId\nFOR UPDATE\n",
   params: ["userId","orgId"],
@@ -2415,6 +2439,30 @@ export declare namespace markAgentIdentityCodeVerified {
     "23514": { constraint: "agent_identity_registrations_status_check" | "agent_identity_registrations_type_check"; table: "agent_identity_registrations" };
   }>;
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
+}
+
+export const markInvitedUserRollbackPending = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.mark_invited_user_rollback_pending(:userId::uuid) AS mark_invited_user_rollback_pending\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "SELECT public.mark_invited_user_rollback_pending($1::uuid) AS mark_invited_user_rollback_pending",
+  order: ["userId"],
+  marks: [[49,51]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["mark_invited_user_rollback_pending","text"]],
+  row: (v) => ({ "mark_invited_user_rollback_pending": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/mark_invited_user_rollback_pending.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<markInvitedUserRollbackPending.Params, markInvitedUserRollbackPending.Row, "one", "postgres", markInvitedUserRollbackPending.QueryError> & QueryColumns<markInvitedUserRollbackPending.Row> & {
+  readonly source: string;
+  readonly "~standard": markInvitedUserRollbackPending.StandardQuery;
+};
+export declare namespace markInvitedUserRollbackPending {
+  type Params = { userId: string };
+  type Row = { mark_invited_user_rollback_pending: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "mark_invited_user_rollback_pending"; decode(value: string): string }] } }
 }
 
 export const markSsoProviderDnsVerified = /*#__PURE__*/ reylo.definePostgresQuery({
