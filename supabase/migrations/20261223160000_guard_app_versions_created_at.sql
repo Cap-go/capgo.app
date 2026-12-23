@@ -21,28 +21,15 @@ BEGIN
         DETAIL = 'app_versions.created_at cannot be cleared by API clients.';
   END IF;
 
-  IF OLD.created_at IS NOT NULL
-    AND NEW.created_at IS NOT NULL
-    AND pg_catalog.date_trunc('milliseconds', NEW.created_at)
-      IS NOT DISTINCT FROM pg_catalog.date_trunc('milliseconds', OLD.created_at) THEN
-    NEW.created_at := OLD.created_at;
-    RETURN NEW;
-  END IF;
-
-  IF NEW.created_at IS NOT DISTINCT FROM OLD.created_at THEN
-    RETURN NEW;
-  END IF;
-
-  RAISE EXCEPTION 'APP_VERSION_CREATED_AT_CLIENT_WRITE_DENIED'
-    USING ERRCODE = '42501',
-      DETAIL = 'app_versions.created_at is set at insert time and cannot be changed by API clients.';
+  NEW.created_at := OLD.created_at;
+  RETURN NEW;
 END;
 $$;
 
 ALTER FUNCTION public.guard_app_versions_created_at() OWNER TO postgres;
 
 COMMENT ON FUNCTION public.guard_app_versions_created_at() IS
-  'For API clients, sets app_versions.created_at on insert and rejects updates that change it.';
+  'For API clients, sets app_versions.created_at on insert and ignores client-supplied changes on update.';
 
 DROP TRIGGER IF EXISTS guard_app_versions_created_at ON public.app_versions;
 

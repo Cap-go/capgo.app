@@ -16,7 +16,7 @@ $$;
 
 REVOKE ALL ON FUNCTION tests.guard_probe_update_app_version_created_at(bigint, timestamptz) FROM PUBLIC;
 
-SELECT plan(16);
+SELECT plan(30);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user(
@@ -136,15 +136,13 @@ SELECT set_config(
 );
 SET LOCAL ROLE authenticated;
 
-SELECT throws_ok(
+SELECT lives_ok(
   $$
     UPDATE public.app_versions
     SET created_at = TIMESTAMPTZ '2020-01-01 00:00:00+00'
     WHERE id = 74007401
   $$,
-  '42501',
-  'APP_VERSION_CREATED_AT_CLIENT_WRITE_DENIED',
-  'authenticated uploader cannot backdate created_at'
+  'authenticated uploader client backdate attempt does not error'
 );
 
 SELECT tests.clear_authentication();
@@ -160,15 +158,23 @@ SELECT set_config(
 );
 SET LOCAL ROLE anon;
 
-SELECT throws_ok(
+SELECT lives_ok(
   $$
     UPDATE public.app_versions
     SET created_at = TIMESTAMPTZ '2020-01-01 00:00:00+00'
     WHERE id = 74007401
   $$,
-  '42501',
-  'APP_VERSION_CREATED_AT_CLIENT_WRITE_DENIED',
-  'API key uploader cannot backdate created_at'
+  'API key uploader client backdate attempt does not error'
+);
+
+SELECT is(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE id = 74007401
+  ),
+  TIMESTAMPTZ '2026-06-01 12:00:00+00',
+  'client backdate attempts keep the existing created_at'
 );
 
 SELECT set_config(
@@ -209,7 +215,7 @@ SELECT is(
     WHERE id = 74007401
   ),
   TIMESTAMPTZ '2026-06-01 12:00:00+00',
-  'created_at unchanged after rejected backdate and comment update'
+  'created_at unchanged after comment update'
 );
 
 SELECT set_config(
@@ -241,7 +247,7 @@ SELECT lives_ok(
       TIMESTAMPTZ '2099-01-01 00:00:00+00'
     )
   $$,
-  'client insert with chosen created_at succeeds'
+  'client insert with future created_at succeeds'
 );
 
 SELECT cmp_ok(
@@ -265,7 +271,78 @@ SELECT cmp_ok(
   ),
   '<=',
   pg_catalog.now() + interval '1 minute',
-  'client insert created_at is not far in the future'
+  'client insert created_at is not in the future'
+);
+
+SELECT lives_ok(
+  $$
+    INSERT INTO public.app_versions (
+      app_id,
+      name,
+      owner_org,
+      user_id,
+      created_at
+    )
+    VALUES (
+      'com.test.appversions.createdat.guard',
+      '1.0.1-past-client-insert-guard',
+      '74000000-0000-4000-8000-000000000074'::uuid,
+      tests.get_supabase_uid('app_versions_created_at_guard_owner'),
+      TIMESTAMPTZ '2010-01-01 00:00:00+00'
+    )
+  $$,
+  'client insert with past created_at succeeds'
+);
+
+SELECT cmp_ok(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE name = '1.0.1-past-client-insert-guard'
+  ),
+  '>=',
+  pg_catalog.now() - interval '2 minutes',
+  'client insert with past chosen value still stores near now'
+);
+
+SELECT cmp_ok(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE name = '1.0.1-past-client-insert-guard'
+  ),
+  '<=',
+  pg_catalog.now() + interval '1 minute',
+  'client insert with past chosen value is not backdated'
+);
+
+SELECT lives_ok(
+  $$
+    INSERT INTO public.app_versions (
+      app_id,
+      name,
+      owner_org,
+      user_id,
+      created_at
+    )
+    VALUES (
+      'com.test.appversions.createdat.guard',
+      '1.0.1-null-client-insert-guard',
+      '74000000-0000-4000-8000-000000000074'::uuid,
+      tests.get_supabase_uid('app_versions_created_at_guard_owner'),
+      NULL
+    )
+  $$,
+  'client insert with null created_at succeeds'
+);
+
+SELECT ok(
+  (
+    SELECT created_at IS NOT NULL
+    FROM public.app_versions
+    WHERE name = '1.0.1-null-client-insert-guard'
+  ),
+  'client insert with null created_at stores a timestamp'
 );
 
 SELECT lives_ok(
@@ -301,6 +378,75 @@ SELECT cmp_ok(
   'client upsert insert branch forces created_at near now'
 );
 
+SELECT cmp_ok(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE name = '1.0.2-client-upsert-guard'
+  ),
+  '<=',
+  pg_catalog.now() + interval '1 minute',
+  'client upsert insert branch created_at is not in the future'
+);
+
+SELECT set_config(
+  'request.jwt.claims',
+  '{"role":"anon"}',
+  true
+);
+SELECT set_config(
+  'request.headers',
+  '{"capgkey":"app-versions-created-at-upload-key"}',
+  true
+);
+SET LOCAL ROLE anon;
+
+SELECT lives_ok(
+  $$
+    INSERT INTO public.app_versions (
+      app_id,
+      name,
+      owner_org,
+      user_id,
+      created_at,
+      comment
+    )
+    VALUES (
+      'com.test.appversions.createdat.guard',
+      '1.0.0-created-at-guard',
+      '74000000-0000-4000-8000-000000000074'::uuid,
+      tests.get_supabase_uid('app_versions_created_at_guard_owner'),
+      TIMESTAMPTZ '2020-01-01 00:00:00+00',
+      'upsert conflict touch'
+    )
+    ON CONFLICT (name, app_id) DO UPDATE
+    SET
+      comment = EXCLUDED.comment,
+      created_at = EXCLUDED.created_at
+  $$,
+  'client upsert conflict update with backdated created_at succeeds'
+);
+
+SELECT is(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE id = 74007401
+  ),
+  TIMESTAMPTZ '2026-06-01 12:00:00+00',
+  'client upsert conflict update keeps existing created_at'
+);
+
+SELECT is(
+  (
+    SELECT comment
+    FROM public.app_versions
+    WHERE id = 74007401
+  ),
+  'upsert conflict touch',
+  'client upsert conflict still updates allowed columns'
+);
+
 RESET ROLE;
 SELECT tests.authenticate_as_service_role();
 SET LOCAL ROLE service_role;
@@ -330,7 +476,17 @@ SELECT lives_ok(
     SET created_at = TIMESTAMPTZ '2026-06-01 12:00:00.123+00'
     WHERE id = 74007401
   $$,
-  'sub-microsecond created_at rewrite is treated as unchanged for clients'
+  'finer-precision client created_at rewrite is ignored without error'
+);
+
+SELECT is(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE id = 74007401
+  ),
+  TIMESTAMPTZ '2026-06-01 12:00:00.123456+00',
+  'client created_at change is not persisted on update'
 );
 
 SELECT throws_ok(
@@ -344,16 +500,24 @@ SELECT throws_ok(
   'client cannot null out created_at'
 );
 
-SELECT throws_ok(
+SELECT lives_ok(
   $$
     SELECT tests.guard_probe_update_app_version_created_at(
       74007401,
       TIMESTAMPTZ '2019-01-01 00:00:00+00'
     )
   $$,
-  '42501',
-  'APP_VERSION_CREATED_AT_CLIENT_WRITE_DENIED',
-  'security definer wrapper still hits created_at guard for client context'
+  'security definer wrapper update in client context does not error'
+);
+
+SELECT is(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE id = 74007401
+  ),
+  TIMESTAMPTZ '2026-06-01 12:00:00.123456+00',
+  'security definer wrapper does not persist client created_at changes'
 );
 
 RESET ROLE;
@@ -368,7 +532,31 @@ SELECT lives_ok(
     SET created_at = TIMESTAMPTZ '2026-04-01 00:00:00+00'
     WHERE id = 74007401
   $$,
-  'internal postgres session without JWT claims can adjust created_at'
+  'internal postgres role session can adjust created_at'
+);
+
+RESET ROLE;
+SELECT tests.clear_authentication();
+SELECT set_config('request.jwt.claims', '', true);
+SELECT set_config('request.jwt.claim.role', '', true);
+
+SELECT lives_ok(
+  $$
+    UPDATE public.app_versions
+    SET created_at = TIMESTAMPTZ '2026-03-01 00:00:00+00'
+    WHERE id = 74007401
+  $$,
+  'internal session_user fallback without JWT can adjust created_at'
+);
+
+SELECT is(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE id = 74007401
+  ),
+  TIMESTAMPTZ '2026-03-01 00:00:00+00',
+  'session_user fallback persists created_at changes'
 );
 
 RESET ROLE;
