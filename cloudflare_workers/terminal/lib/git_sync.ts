@@ -3,16 +3,12 @@ import { TERMINAL_SANDBOX_HOME, TERMINAL_SANDBOX_USER, TERMINAL_WORKSPACE_ROOT }
 /**
  * Code sync between the cloud terminal workspace and the app's GitHub repository.
  *
- * The API worker loads the repository token (stored encrypted, never sent by the agent) and
- * passes it here. Network git (fetch, push, ls-remote) runs as root with the token only in its
- * environment (GIT_CONFIG_* sets an Authorization header for github.com). Steps that read or
- * write the workspace work tree run as the sandbox user (`capgo`) with auth config stripped, so
- * filters or nested git metadata in the workspace cannot run with the token. The token is
- * scrubbed from the output.
- *
- * The repository metadata (GIT_DIR) lives outside the workspace, in a folder only root can
- * write (TERMINAL_GIT_DIR), with the workspace as its work tree. Root reclaims GIT_DIR after
- * each workspace git phase so hooks stay root-owned.
+ * The API worker passes a saved GitHub token through process environment variables that the
+ * shell script copies once, then unsets before any sandbox command runs. Network git (fetch,
+ * push, ls-remote) touches only a root-owned bare mirror under GIT_BASE/mirrors. Workspace
+ * git (add, commit, checkout, merge) uses a separate capgo-owned gitdir under GIT_BASE/scopes
+ * with GIT_WORK_TREE in the workspace. Objects move between mirror and workspace through
+ * local git fetch only after the workspace phase finishes.
  */
 
 export type GitSyncAction = 'push' | 'pull'
@@ -150,52 +146,73 @@ const PRUNE_NUL_HELPER = [
   '}',
 ].join('\n')
 
-const GIT_CLI_HARDEN = '-c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false -c protocol.ext.allow=never -c credential.helper='
-const GIT_USER_CFG = '-c user.name="$CAPGO_GIT_AUTHOR_NAME" -c user.email="$CAPGO_GIT_AUTHOR_EMAIL"'
+const GIT_CLI_COMMON = '-c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false -c protocol.ext.allow=never -c credential.helper= -c user.name="$CAPGO_GIT_AUTHOR_NAME" -c user.email="$CAPGO_GIT_AUTHOR_EMAIL"'
 
-/** Root git for network and root-owned metadata only. Inherits the saved token through GIT_CONFIG_*. */
-const GIT_NET_HELPER = `g_net() { git ${GIT_CLI_HARDEN} ${GIT_USER_CFG} "$@"; }`
-
-/**
- * Git that reads or writes the workspace work tree runs as the sandbox user with auth config stripped
- * from the environment so workspace-planted filters cannot run with the token.
- */
-const GIT_WS_HELPER = [
-  'strip_git_auth() {',
-  '  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1 GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL || true',
+const GIT_HELPERS = [
+  'store_git_auth() {',
+  '  CAPGO_GIT_AUTH_HEADER="${GIT_CONFIG_VALUE_0:-}"',
+  '  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1',
   '}',
-  'prep_ws_git() {',
-  '  [ "$(id -u)" -eq 0 ] || return 0',
-  '  chmod 711 "$GIT_BASE" "$GIT_BASE/scopes"',
-  `  chown -R ${TERMINAL_SANDBOX_USER}:${TERMINAL_SANDBOX_USER} "$GIT_DIR"`,
-  '  install -d -o root -g root -m 755 "$GIT_DIR/hooks"',
+  'assert_mirror_clean() {',
+  '  [ -d "$GIT_MIRROR" ] || return 0',
+  '  mirror_uid=$(stat -c \'%u\' "$GIT_MIRROR") || return 1',
+  '  if [ "$(id -u)" -eq 0 ]; then',
+  '    [ "$mirror_uid" = "0" ] || return 1',
+  `    if id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then`,
+  `      capgo_uid=$(id -u ${TERMINAL_SANDBOX_USER})`,
+  '      [ "$mirror_uid" != "$capgo_uid" ] || return 1',
+  '    fi',
+  '    [ ! -e "$GIT_MIRROR/config" ] || [ "$(stat -c \'%u\' "$GIT_MIRROR/config")" = "0" ] || return 1',
+  '    [ ! -d "$GIT_MIRROR/hooks" ] || [ "$(stat -c \'%u\' "$GIT_MIRROR/hooks")" = "0" ] || return 1',
+  `  elif id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then`,
+  `    capgo_uid=$(id -u ${TERMINAL_SANDBOX_USER})`,
+  '    [ "$mirror_uid" != "$capgo_uid" ] || return 1',
+  '    [ ! -e "$GIT_MIRROR/config" ] || [ "$(stat -c \'%u\' "$GIT_MIRROR/config")" != "$capgo_uid" ] || return 1',
+  '  fi',
   '}',
-  'done_ws_git() {',
-  '  [ "$(id -u)" -eq 0 ] || return 0',
-  '  chown -R root:root "$GIT_DIR"',
-  '  chmod 700 "$GIT_DIR" "$GIT_BASE/scopes" "$GIT_BASE"',
+  'g_net() {',
+  '  assert_mirror_clean || { echo "Git mirror metadata is not root-owned." >&2; return 1; }',
+  '  (',
+  '    unset GIT_WORK_TREE',
+  '    export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null',
+  '    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader',
+  '    export GIT_CONFIG_VALUE_0="$CAPGO_GIT_AUTH_HEADER"',
+  `    git ${GIT_CLI_COMMON} --git-dir="$GIT_MIRROR" "$@"`,
+  '  )',
   '}',
-  GIT_NET_HELPER,
   'g_ws() {',
-  '  prep_ws_git',
   '  rc=1',
   `  if [ "$(id -u)" -eq 0 ] && command -v runuser >/dev/null 2>&1 && id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then`,
-  `    runuser -u ${TERMINAL_SANDBOX_USER} -g ${TERMINAL_SANDBOX_USER} -- env -i \\`,
+  `    env -i PATH="$PATH" runuser -u ${TERMINAL_SANDBOX_USER} -g ${TERMINAL_SANDBOX_USER} -- env -i \\`,
   `      HOME=${TERMINAL_SANDBOX_HOME} PATH="$PATH" USER=${TERMINAL_SANDBOX_USER} LOGNAME=${TERMINAL_SANDBOX_USER} \\`,
-  '      GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$GIT_WORK_TREE" \\',
+  '      GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$GIT_WORK_TREE" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \\',
   '      CAPGO_GIT_AUTHOR_NAME="$CAPGO_GIT_AUTHOR_NAME" CAPGO_GIT_AUTHOR_EMAIL="$CAPGO_GIT_AUTHOR_EMAIL" \\',
-  `      git ${GIT_CLI_HARDEN} ${GIT_USER_CFG} "$@"`,
+  `      git ${GIT_CLI_COMMON} "$@"`,
   '    rc=$?',
   '  elif [ "$(id -u)" -eq 0 ]; then',
   '    echo "Workspace git requires the capgo sandbox user." >&2',
   '  else',
-  '    ( strip_git_auth',
-  `    git ${GIT_CLI_HARDEN} ${GIT_USER_CFG} "$@"`,
-  '    )',
+  `    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git ${GIT_CLI_COMMON} "$@"`,
   '    rc=$?',
   '  fi',
-  '  done_ws_git',
   '  return $rc',
+  '}',
+  'run_as_capgo() {',
+  '  cmd="$1"',
+  `  if [ "$(id -u)" -eq 0 ] && command -v runuser >/dev/null 2>&1 && id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then`,
+  `    env -i PATH="$PATH" runuser -u ${TERMINAL_SANDBOX_USER} -g ${TERMINAL_SANDBOX_USER} -- env -i \\`,
+  `      HOME=${TERMINAL_SANDBOX_HOME} PATH="$PATH" USER=${TERMINAL_SANDBOX_USER} LOGNAME=${TERMINAL_SANDBOX_USER} \\`,
+  '      GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$GIT_WORK_TREE" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \\',
+  '      sh -c "exec 9<&-; $cmd"',
+  `  elif [ "$(id -u)" -eq 0 ]; then`,
+  '    return 1',
+  '  else',
+  '    sh -c "exec 9<&-; $cmd"',
+  '  fi',
+  '}',
+  'mirror_sync_ws() {',
+  '  assert_mirror_clean || return 1',
+  `  g_net fetch --no-tags "$GIT_DIR" "refs/heads/$CAPGO_GIT_BRANCH:refs/heads/$CAPGO_GIT_BRANCH"`,
   '}',
 ].join('\n')
 
@@ -252,22 +269,24 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
 export function buildGitSyncScript(action: GitSyncAction): string {
   const common = [
     `[ ! -L ${TERMINAL_WORKSPACE_ROOT} ] && [ -d ${TERMINAL_WORKSPACE_ROOT} ] && cd ${TERMINAL_WORKSPACE_ROOT} || exit 1`,
-    `finish() { rc=$?; chown -R -h -P ${TERMINAL_SANDBOX_USER}:${TERMINAL_SANDBOX_USER} . 2>/dev/null; exit $rc; }`,
+    `finish() { rc=$?; if id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then chown -R -h -P ${TERMINAL_SANDBOX_USER}:${TERMINAL_SANDBOX_USER} . || rc=1; fi; exit $rc; }`,
     'trap finish EXIT',
-    // Metadata outside the workspace: the sandbox user cannot write it, so no hook, config key,
-    // commondir or gitdir file it plants is ever read by this root git process. A `.git` the
-    // sandbox user creates in the workspace is ignored by git (paths named .git are never added).
-    // Each (repository, branch) pair gets its own isolated root-owned gitdir under GIT_BASE/scopes
+    // Metadata outside the workspace: mirror gitdirs under GIT_BASE/mirrors stay root-owned for
+    // network steps; capgo-owned scope gitdirs under GIT_BASE/scopes hold workspace history only.
+    // A `.git` the sandbox user creates in the workspace is ignored by git (paths named .git are never added).
+    // Each (repository, branch) pair gets its own mirror and scope gitdir
     // so switching repositories or branches never mixes history and never deletes unpublished commits
     // from a previous repository if the new target is unreachable.
     `GIT_BASE="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_WORK_TREE`,
-    'mkdir -p "$(dirname "$GIT_BASE")" "$GIT_BASE/scopes" && chmod 700 "$GIT_BASE" "$GIT_BASE/scopes" || exit 1',
+    'mkdir -p "$(dirname "$GIT_BASE")" "$GIT_BASE/scopes" "$GIT_BASE/mirrors" && chmod 700 "$GIT_BASE" "$GIT_BASE/scopes" "$GIT_BASE/mirrors" || exit 1',
     // Serialize git sync operations on this workspace (kernel releases fd 9 on exit or SIGKILL).
     'if command -v flock >/dev/null 2>&1; then exec 9>"${GIT_BASE}.lock" && flock 9 || exit 1; fi',
     'SCOPE_KEY=$(printf "%s\\n%s\\n" "$CAPGO_GIT_REPOSITORY_URL" "$CAPGO_GIT_BRANCH" | (sha256sum 2>/dev/null || shasum -a 256) | awk \'{print $1}\')',
     '[ -n "$SCOPE_KEY" ] || exit 1',
     'GIT_DIR="$GIT_BASE/scopes/$SCOPE_KEY"; export GIT_DIR',
-    GIT_WS_HELPER,
+    'GIT_MIRROR="$GIT_BASE/mirrors/$SCOPE_KEY"; export GIT_MIRROR',
+    GIT_HELPERS,
+    'store_git_auth',
     PRUNE_NUL_HELPER,
     ...RECOVER_INTERRUPTED_SWITCH_LINES,
     'PREV_KEY=$(cat "$GIT_BASE/.active-key" 2>/dev/null || true)',
@@ -279,16 +298,25 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  PREV_DIR="$GIT_BASE/scopes/$PREV_KEY"',
     '  if [ -f "$PREV_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress on $PREV_BRANCH. Finish resolving the conflicted files and push before switching."; echo "CAPGO_GIT_PENDING_MERGE"; exit 1; fi',
     '  if [ -f "$PREV_DIR/HEAD" ]; then',
-    '    PREV_DIRTY=$(GIT_DIR="$PREV_DIR" g_ws status --porcelain 2>/dev/null || true)',
+    '    if ! PREV_DIRTY=$(GIT_DIR="$PREV_DIR" g_ws status --porcelain 2>/dev/null); then echo "Could not read workspace git status."; exit 1; fi',
     ...(action === 'pull'
       ? ['    if [ -n "$PREV_DIRTY" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi']
       : []),
     '  fi',
     'fi',
-    'ensure_repo() {',
-    '  mkdir -p "$GIT_DIR" && chmod 700 "$GIT_DIR" || return 1',
-    '  [ -f "$GIT_DIR/HEAD" ] || g_net init -q -b "$CAPGO_GIT_BRANCH" || return 1',
+    'ensure_mirror() {',
+    '  mkdir -p "$GIT_MIRROR" && chmod 700 "$GIT_MIRROR" || return 1',
+    '  [ -f "$GIT_MIRROR/HEAD" ] || env -u GIT_WORK_TREE GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q --bare -b "$CAPGO_GIT_BRANCH" "$GIT_MIRROR" || return 1',
+    '  assert_mirror_clean || return 1',
     '  if g_net remote get-url origin >/dev/null 2>&1; then g_net remote set-url origin "$CAPGO_GIT_REPOSITORY_URL"; else g_net remote add origin "$CAPGO_GIT_REPOSITORY_URL"; fi',
+    '}',
+    'ensure_ws_repo() {',
+    '  if [ ! -d "$GIT_DIR" ]; then',
+    '    mkdir -p "$GIT_DIR" && chmod 700 "$GIT_DIR" || return 1',
+    `    if [ "$(id -u)" -eq 0 ]; then chown ${TERMINAL_SANDBOX_USER}:${TERMINAL_SANDBOX_USER} "$GIT_DIR" || return 1; fi`,
+    '    g_ws init -q -b "$CAPGO_GIT_BRANCH" || return 1',
+    '  fi',
+    '  [ -f "$GIT_DIR/HEAD" ] || return 1',
     '}',
     'mark_active() {',
     // Atomically commit the switch journal first so a crash before cleanup rolls forward instead of rolling back.
@@ -299,10 +327,8 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  rm -f "$GIT_BASE/.switch-in-progress" "$GIT_BASE/.switch-committed"',
     '}',
     'sync_local_exclude() {',
-    // Seed default ignores in root-owned GIT_DIR/info/exclude (never writing .gitignore as root
-    // inside the writable workspace) while respecting any existing project .gitignore.
-    '  mkdir -p "$GIT_DIR/info" || return 1',
-    String.raw`  if [ -e .gitignore ] || [ -L .gitignore ]; then : > "$GIT_DIR/info/exclude"; else printf 'node_modules/\n.DS_Store\n' > "$GIT_DIR/info/exclude"; fi`,
+    // Seed default ignores in the capgo-owned GIT_DIR/info/exclude without root reading workspace paths.
+    String.raw`  run_as_capgo 'mkdir -p "$GIT_DIR/info" && if [ -e .gitignore ] || [ -L .gitignore ]; then : > "$GIT_DIR/info/exclude"; else printf "node_modules/\n.DS_Store\n" > "$GIT_DIR/info/exclude"; fi' || return 1`,
     '}',
   ]
   if (action === 'push') {
@@ -318,24 +344,26 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       '    if [ -n "$PREV_DIRTY" ]; then echo "The workspace has uncommitted changes from branch $PREV_BRANCH. Push or clean them before switching to $CAPGO_GIT_BRANCH."; exit 1; fi',
       '    echo "The workspace is currently on branch $PREV_BRANCH. Pull $CAPGO_GIT_BRANCH first before pushing to it."; exit 1',
       '  fi',
-      '  if [ -f "$GIT_DIR/HEAD" ] && g_net rev-parse -q --verify HEAD >/dev/null 2>&1; then',
+      '  if [ -f "$GIT_DIR/HEAD" ] && g_ws rev-parse -q --verify HEAD >/dev/null 2>&1; then',
       '    echo "The workspace is currently on branch $PREV_BRANCH and this session already has local history for $CAPGO_GIT_BRANCH. Choose a new branch name or restore $CAPGO_GIT_BRANCH on the remote first."; exit 1',
       '  fi',
       '  CREATED_FROM_PREV=1',
-      'elif [ -n "$PREV_DIR" ] && [ -f "$GIT_DIR/HEAD" ] && g_net rev-parse -q --verify HEAD >/dev/null 2>&1; then',
+      'elif [ -n "$PREV_DIR" ] && [ -f "$GIT_DIR/HEAD" ] && g_ws rev-parse -q --verify HEAD >/dev/null 2>&1; then',
       // Returning to a previously synced repository requires pulling it first so files from another
       // repository are never committed onto this repository's cached HEAD.
       '  echo "The workspace currently holds files from another repository. Pull $CAPGO_GIT_BRANCH first before pushing to this cached repository."; exit 1',
       'fi',
-      'cleanup_created() { if [ "$CREATED_FROM_PREV" = "1" ]; then rm -rf "$GIT_DIR"; fi; }',
-      'ensure_repo || { cleanup_created; exit 1; }',
-      'if [ "$CREATED_FROM_PREV" = "1" ] && [ -f "$PREV_DIR/HEAD" ] && (GIT_DIR="$PREV_DIR" g_net rev-parse -q --verify HEAD >/dev/null 2>&1); then',
+      'cleanup_created() { if [ "$CREATED_FROM_PREV" = "1" ]; then rm -rf "$GIT_DIR" "$GIT_MIRROR"; fi; }',
+      'ensure_mirror || { cleanup_created; exit 1; }',
+      'ensure_ws_repo || { cleanup_created; exit 1; }',
+      'if [ "$CREATED_FROM_PREV" = "1" ] && [ -f "$PREV_DIR/HEAD" ] && (GIT_DIR="$PREV_DIR" g_ws rev-parse -q --verify HEAD >/dev/null 2>&1); then',
       // Seed the new branch from the active branch's HEAD so it shares history instead of creating an orphan commit.
-      '  g_net fetch -q --no-tags "$PREV_DIR" HEAD && g_net update-ref "refs/heads/$CAPGO_GIT_BRANCH" FETCH_HEAD && g_ws read-tree HEAD || { cleanup_created; exit 1; }',
+      '  g_ws fetch -q --no-tags "$PREV_DIR" HEAD && g_ws update-ref "refs/heads/$CAPGO_GIT_BRANCH" FETCH_HEAD && g_ws read-tree HEAD || { cleanup_created; exit 1; }',
       'fi',
       'sync_local_exclude || { cleanup_created; exit 1; }',
       'g_ws add -A || { cleanup_created; exit 1; }',
-      'if [ ! -f "$GIT_DIR/MERGE_HEAD" ] && g_ws diff --cached --quiet 2>/dev/null && g_net rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g_ws commit -q -m "$CAPGO_GIT_MESSAGE" || { cleanup_created; exit 1; }; fi',
+      'if [ ! -f "$GIT_DIR/MERGE_HEAD" ] && g_ws diff --cached --quiet 2>/dev/null && g_ws rev-parse -q --verify HEAD >/dev/null; then echo "No changes to commit."; else g_ws commit -q -m "$CAPGO_GIT_MESSAGE" || { cleanup_created; exit 1; }; fi',
+      'mirror_sync_ws || { cleanup_created; exit 1; }',
       // When creating a new branch from an active workspace, require the remote ref to still be absent
       // (empty expected lease value) so a concurrent branch creation is rejected instead of overwritten.
       'if [ "$CREATED_FROM_PREV" = "1" ]; then',
@@ -345,12 +373,13 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'fi',
       'mark_active',
       'printf "%s\\n" "$push_out"',
-      'echo "CAPGO_GIT_COMMIT=$(g_net rev-parse HEAD)"',
+      'echo "CAPGO_GIT_COMMIT=$(g_ws rev-parse HEAD)"',
     ].join('\n')
   }
   return [
     ...common,
-    'ensure_repo || exit 1',
+    'ensure_mirror || exit 1',
+    'ensure_ws_repo || exit 1',
     'sync_local_exclude || exit 1',
     'if [ -f "$GIT_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress. Finish resolving the conflicted files and push to commit the merge."; echo "CAPGO_GIT_PENDING_MERGE"; exit 1; fi',
     // ls-remote tells an unreachable or unauthorized repository (failure) from a repository with
@@ -360,16 +389,18 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { echo "CAPGO_GIT_BRANCH_MISSING"; exit 1; }',
     // Fetch the exact branch ref verified above (never a same-named tag).
     'g_net fetch -q --no-tags origin "+refs/heads/$CAPGO_GIT_BRANCH:refs/remotes/origin/$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
+    'g_ws fetch -q --no-tags "$GIT_MIRROR" "+refs/remotes/origin/$CAPGO_GIT_BRANCH:refs/remotes/origin/$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
     // Never overwrite untracked ignored local files (including file/directory ancestor/descendant collisions
     // and filenames with quotes or non-UTF-8 bytes) by comparing raw NUL-delimited Git path lists.
-    '{ g_ws ls-files -z --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then (GIT_DIR="$PREV_DIR" g_ws ls-files -z --others --ignored --exclude-standard 2>/dev/null || true); fi; } > "$GIT_DIR/.capgo-ignored"',
-    'if [ -s "$GIT_DIR/.capgo-ignored" ]; then',
-    '  { g_net ls-tree -z -r --name-only FETCH_HEAD 2>/dev/null || true; if g_net rev-parse -q --verify HEAD >/dev/null 2>&1; then g_net ls-tree -z -r --name-only HEAD 2>/dev/null || true; fi; } > "$GIT_DIR/.capgo-target-files"',
-    `  collisions=$(node -e '${IGNORED_COLLISION_NODE}' "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files" || true)`,
-    '  rm -f "$GIT_DIR/.capgo-ignored" "$GIT_DIR/.capgo-target-files"',
+    'CAPGO_IGNORED="$GIT_BASE/.capgo-ignored-$SCOPE_KEY"; CAPGO_TARGETS="$GIT_BASE/.capgo-target-files-$SCOPE_KEY"',
+    '{ g_ws ls-files -z --others --ignored --exclude-standard 2>/dev/null || true; if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then (GIT_DIR="$PREV_DIR" g_ws ls-files -z --others --ignored --exclude-standard 2>/dev/null || true); fi; } > "$CAPGO_IGNORED"',
+    'if [ -s "$CAPGO_IGNORED" ]; then',
+    '  { g_ws ls-tree -z -r --name-only FETCH_HEAD 2>/dev/null || true; if g_ws rev-parse -q --verify HEAD >/dev/null 2>&1; then g_ws ls-tree -z -r --name-only HEAD 2>/dev/null || true; fi; } > "$CAPGO_TARGETS"',
+    `  collisions=$(node -e '${IGNORED_COLLISION_NODE}' "$CAPGO_IGNORED" "$CAPGO_TARGETS") || exit 1`,
+    '  rm -f "$CAPGO_IGNORED" "$CAPGO_TARGETS"',
     '  if [ -n "$collisions" ]; then echo "Pull aborted to avoid overwriting ignored local files:"; printf "%s\\n" "$collisions"; exit 1; fi',
     'else',
-    '  rm -f "$GIT_DIR/.capgo-ignored"',
+    '  rm -f "$CAPGO_IGNORED"',
     'fi',
     // Transitioning cleanly from a previously active scope: persist a switch journal first so even
     // a SIGKILL mid-switch can restore both the previous scope's files and active metadata.
@@ -392,7 +423,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '    rm -f "$GIT_BASE/.switch-in-progress"',
     '  fi',
     '}',
-    'if g_net rev-parse -q --verify HEAD >/dev/null; then',
+    'if g_ws rev-parse -q --verify HEAD >/dev/null; then',
     '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g_ws read-tree HEAD && g_ws checkout-index -a || { restore_prev; exit 1; }; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
     '  g_ws merge --no-edit --allow-unrelated-histories FETCH_HEAD 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g_ws diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
@@ -402,7 +433,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'fi',
     'mark_active',
     'g_ws branch -q --set-upstream-to="origin/$CAPGO_GIT_BRANCH" 2>/dev/null',
-    'echo "CAPGO_GIT_COMMIT=$(g_net rev-parse HEAD)"',
+    'echo "CAPGO_GIT_COMMIT=$(g_ws rev-parse HEAD)"',
   ].join('\n')
 }
 
@@ -418,7 +449,9 @@ export function buildRepairWorkspaceOwnershipScript(): string {
     `GIT_BASE="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_WORK_TREE`,
     'if [ -f "$GIT_BASE/.switch-committed" ] || [ -f "$GIT_BASE/.switch-in-progress" ]; then',
     '  if command -v flock >/dev/null 2>&1; then exec 9>"${GIT_BASE}.lock" && flock 9 || exit 1; fi',
-    GIT_WS_HELPER,
+    '  GIT_MIRROR="$GIT_BASE/mirrors/$(cat "$GIT_BASE/.active-key" 2>/dev/null || true)"; export GIT_MIRROR',
+    GIT_HELPERS,
+    '  store_git_auth',
     PRUNE_NUL_HELPER,
     ...RECOVER_INTERRUPTED_SWITCH_LINES,
     'fi',

@@ -41,12 +41,16 @@ describe('terminal git sync request', () => {
       expect(script).toContain('chown -R -h -P capgo:capgo .')
       expect(script).toContain('g_net()')
       expect(script).toContain('g_ws()')
-      expect(script).toContain('strip_git_auth()')
+      expect(script).toContain('store_git_auth')
+      expect(script).toContain('assert_mirror_clean()')
+      expect(script).toContain('GIT_BASE/mirrors')
+      expect(script).toContain('mirror_sync_ws')
       expect(script).toContain(`runuser -u capgo -g capgo`)
       expect(script).toContain('unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0')
+      expect(script).toContain('env -i PATH="$PATH" runuser')
+      expect(script).toContain('GIT_CONFIG_GLOBAL=/dev/null')
       expect(script).not.toMatch(/\bg add\b/)
-      expect(script).toContain('g_ws() {\n  prep_ws_git')
-      expect(script).toContain('strip_git_auth')
+      expect(script).not.toContain('prep_ws_git')
       expect(script).toContain('g_net ls-remote')
       expect(script).toContain('g_net fetch')
       if (action === 'push') {
@@ -117,6 +121,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
   // Stands in for the root-only metadata folder of each sandbox (TERMINAL_GIT_DIR).
   const gitDir = (workspace: string) => `${workspace}.gitdir`
   const activeScopeDir = (workspace: string) => join(gitDir(workspace), 'scopes', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
+  const activeMirrorDir = (workspace: string) => join(gitDir(workspace), 'mirrors', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
   function run(action: 'push' | 'pull', workspace: string, message?: string, repository = remote, branch = 'main') {
     const env = { ...sanitizedGitEnv(), ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace) }
     const script = buildGitSyncScript(action).replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
@@ -265,6 +270,22 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     const files = runGit(['--git-dir', plantedRemote, 'ls-tree', '-r', '--name-only', 'main'])
     expect(files).not.toContain('.git/')
     expect(files).toContain('b.txt')
+  })
+
+  it('keeps network git on the root mirror when scope gitdir config is poisoned', () => {
+    const mirrorRemote = join(root, 'mirror-remote.git')
+    runGit(['init', '-q', '--bare', '-b', 'main', mirrorRemote])
+    const workspace = mkdtempSync(join(root, 'mirror-poison-'))
+    writeFileSync(join(workspace, 'a.txt'), 'a')
+    expect(run('push', workspace, 'a', mirrorRemote)).toMatchObject({ ok: true, status: 'pushed' })
+    const scope = activeScopeDir(workspace)
+    writeFileSync(join(scope, 'config'), '[remote "evil"]\n\turl = https://example.com/\n')
+    execFileSync('mkdir', ['-p', join(scope, 'hooks')])
+    writeFileSync(join(scope, 'hooks', 'pre-push'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    const mirror = activeMirrorDir(workspace)
+    expect(readFileSync(join(mirror, 'config'), 'utf8')).not.toContain('evil')
+    writeFileSync(join(workspace, 'b.txt'), 'b')
+    expect(run('push', workspace, 'b', mirrorRemote)).toMatchObject({ ok: true, status: 'pushed' })
   })
 
   it('fetches refs/heads/<branch> even when a same-named tag points to a different commit', () => {
