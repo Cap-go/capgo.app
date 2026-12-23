@@ -86,6 +86,26 @@ VALUES
   )
 ON CONFLICT (id) DO NOTHING;
 
+INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+VALUES (
+  'com.test.transfer.channel.overrides.control',
+  '',
+  tests.get_supabase_uid('transfer_override_admin'),
+  'Transfer channel overrides control app',
+  '12400000-0000-4000-8000-000000000124'
+)
+ON CONFLICT (app_id) DO NOTHING;
+
+INSERT INTO public.channels (id, name, app_id, owner_org, created_by)
+VALUES (
+  1240499,
+  'transfer-overrides-control',
+  'com.test.transfer.channel.overrides.control',
+  '12400000-0000-4000-8000-000000000124',
+  tests.get_supabase_uid('transfer_override_admin')
+)
+ON CONFLICT (id) DO NOTHING;
+
 INSERT INTO public.channel_permission_overrides (
   principal_type,
   principal_id,
@@ -120,7 +140,7 @@ VALUES
   (
     public.rbac_principal_user(),
     tests.get_supabase_uid('transfer_override_member'),
-    1,
+    1240499,
     public.rbac_perm_channel_read_history(),
     false
   );
@@ -159,14 +179,14 @@ SELECT is(
   'channel permission overrides are removed after transfer'
 );
 
-SELECT ok(
-  EXISTS (
-    SELECT 1
-    FROM public.channel_permission_overrides
-    WHERE channel_id = 1
-      AND principal_id = tests.get_supabase_uid('transfer_override_member')
-      AND permission_key = public.rbac_perm_channel_read_history()
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides AS overrides
+    INNER JOIN public.channels AS channels ON channels.id = overrides.channel_id
+    WHERE channels.app_id = 'com.test.transfer.channel.overrides.control'
   ),
+  1,
   'channel permission overrides on other apps are kept'
 );
 
