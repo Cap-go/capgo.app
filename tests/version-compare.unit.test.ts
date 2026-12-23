@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildVersionCompareSql, compareVersionPrefix, parseVersionParts } from '../supabase/functions/_backend/utils/versionCompare.ts'
+import { buildVersionCompareSql, compareVersionPrefix, parseVersionParts } from '../backend/functions/_backend/utils/versionCompare.ts'
 
 describe('parseVersionParts', () => {
   it.concurrent('parses android and ios versions', () => {

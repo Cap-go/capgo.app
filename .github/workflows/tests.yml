@@ -196,27 +196,27 @@ jobs:
               - 'scripts/quiesce-test-scheduler.ts'
               - 'scripts/visual-diff*.ts'
               - 'shared/**'
-              - 'supabase/functions/shared/**'
-              - 'supabase/functions/_backend/utils/**'
-              - 'supabase/functions/_backend/plugin_runtime/utils/**'
+              - 'backend/functions/shared/**'
+              - 'backend/functions/_backend/utils/**'
+              - 'backend/functions/_backend/plugin_runtime/utils/**'
               - 'cli/src/key/vault-envelope.ts'
             console_api:
-              - 'supabase/functions/**'
+              - 'backend/functions/**'
               - 'cloudflare_workers/api/**'
               - 'cloudflare_workers/console/**'
               - 'cloudflare_workers/.env.local'
             db:
               - '.reylo.yaml'
-              - 'supabase/migrations/**'
-              - 'supabase/bootstrap.sql'
-              - 'supabase/seed.sql'
-              - 'supabase/config.toml'
-              - 'supabase/local-db.compose.yml'
-              - 'supabase/local-db/**'
-              - 'supabase/schemas/**'
-              - 'supabase/templates/**'
-              - 'supabase/tests/**'
-              - 'supabase/functions/_backend/**/*.sql'
+              - 'backend/migrations/**'
+              - 'backend/bootstrap.sql'
+              - 'backend/seed.sql'
+              - 'backend/config.toml'
+              - 'backend/local-db.compose.yml'
+              - 'backend/local-db/**'
+              - 'backend/schemas/**'
+              - 'backend/templates/**'
+              - 'backend/tests/**'
+              - 'backend/functions/_backend/**/*.sql'
               - 'cloudflare_workers/**/*.sql'
               - 'sql/**'
               - 'scripts/local-db.ts'
@@ -229,9 +229,9 @@ jobs:
               - 'cloudflare_workers/snippet/**'
               - 'cloudflare_workers/files/**'
               - 'cloudflare_workers/files_edge_cache/**'
-              - 'supabase/functions/_backend/plugin_runtime/**'
-              - 'supabase/functions/_backend/plugins/**'
-              - 'supabase/functions/_backend/files/**'
+              - 'backend/functions/_backend/plugin_runtime/**'
+              - 'backend/functions/_backend/plugins/**'
+              - 'backend/functions/_backend/files/**'
               - 'scripts/benchmark-plugin-state.ts'
               - 'tests/updates*.test.ts'
               - 'tests/stats*.test.ts'
@@ -239,7 +239,7 @@ jobs:
               - 'tests/channel-rate-limit.test.ts'
               - 'tests/plugin-kv-state*'
             backend:
-              - 'supabase/functions/**'
+              - 'backend/functions/**'
               - 'cloudflare_workers/**'
               - 'aliproxy/**'
               - 'shared/**'
@@ -645,11 +645,11 @@ jobs:
           - name: Check for console statements
             if: needs.changes.outputs.run_capgo == 'true'
             run: |
-              if grep -rE --exclude="logging.ts" --exclude=".env" --exclude=".env.*" "console\.[A-Za-z]+[[:space:]]*\(" supabase/functions/; then
-                echo "Found console statements in supabase/functions directory, use cloudlog instead"
+              if grep -rE --exclude="logging.ts" --exclude=".env" --exclude=".env.*" "console\.[A-Za-z]+[[:space:]]*\(" backend/functions/; then
+                echo "Found console statements in backend/functions directory, use cloudlog instead"
                 exit 1
               else
-                echo "No console statements found in supabase/functions directory"
+                echo "No console statements found in backend/functions directory"
               fi
           - name: Install dependencies
             run: bun install
@@ -699,9 +699,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/capgo-pglite-snapshots
-          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
+          key: pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('backend/migrations/*.sql', 'backend/config.toml', 'bun.lock') }}-${{ strategy.job-index }}
           restore-keys: |
-            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('supabase/migrations/*.sql', 'supabase/config.toml', 'bun.lock') }}-
+            pglite-migrations-v2-${{ runner.os }}-${{ hashFiles('backend/migrations/*.sql', 'backend/config.toml', 'bun.lock') }}-
       - name: Run unit tests
         # vitest.config.unit.ts splits stateless Node, mocked Node, stateless Vue/DOM, and
         # mocked Vue/DOM projects so non-mocked files skip module isolation and DOM setup.
@@ -746,12 +746,12 @@ jobs:
         uses: actions/cache@v5
         with:
           path: reylo/.cache
-          key: reylo-v1-${{ runner.os }}-${{ hashFiles('supabase/migrations/**', '.reylo.yaml', 'bun.lock') }}-${{ hashFiles('package.json', 'supabase/functions/**/*.sql', 'cloudflare_workers/**/*.sql') }}
+          key: reylo-v1-${{ runner.os }}-${{ hashFiles('backend/migrations/**', '.reylo.yaml', 'bun.lock') }}-${{ hashFiles('package.json', 'backend/functions/**/*.sql', 'cloudflare_workers/**/*.sql') }}
           restore-keys: |
-            reylo-v1-${{ runner.os }}-${{ hashFiles('supabase/migrations/**', '.reylo.yaml', 'bun.lock') }}-
+            reylo-v1-${{ runner.os }}-${{ hashFiles('backend/migrations/**', '.reylo.yaml', 'bun.lock') }}-
       - name: Check raw PostgreSQL queries with Reylo
         run: bun run db:check-queries
-      - name: Run pgTAP tests (supabase/tests)
+      - name: Run pgTAP tests (backend/tests)
         run: bun run db:test
       - name: Lint SQL (plpgsql_check)
         run: bun run db:lint

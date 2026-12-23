@@ -1,5 +1,5 @@
 import { useConsole } from '~/services/console'
-import { hasSameNativeCode, versionsIntersect } from '../../supabase/functions/_backend/utils/bundle_compatibility.ts'
+import { hasSameNativeCode, versionsIntersect } from '../../backend/functions/_backend/utils/bundle_compatibility.ts'
 
 interface ConsoleNativePackage {
   name: string

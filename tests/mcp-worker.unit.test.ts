@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
 import mcpWorker, { dispatchToApi } from '../cloudflare_workers/mcp/index.ts'

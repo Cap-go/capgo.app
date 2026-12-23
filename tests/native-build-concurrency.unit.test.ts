@@ -6,7 +6,7 @@ import {
   occupiedBuilderSlotsSql,
   reserveNativeBuildSlot,
   reserveSimulatorSlot,
-} from '../supabase/functions/_backend/public/build/concurrency.ts'
+} from '../backend/functions/_backend/public/build/concurrency.ts'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 const { mockCloseClient, mockGetPgClient, mockLogPgError, mockGetEnv, mockSendEventToTracking } = vi.hoisted(() => ({
@@ -17,14 +17,14 @@ const { mockCloseClient, mockGetPgClient, mockLogPgError, mockGetEnv, mockSendEv
   mockSendEventToTracking: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: mockCloseClient,
   getPgClient: mockGetPgClient,
   logPgError: mockLogPgError,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: mockGetEnv,
   trimTrailingSlashes: (value: string) => {
     let end = value.length
@@ -34,7 +34,7 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: mockSendEventToTracking,
 }))
 

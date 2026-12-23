@@ -17,8 +17,8 @@ describe('lookupActiveSubscriptionId', () => {
   })
 
   it('marks known false when stripe_info read fails', async () => {
-    const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
-    const stripeModule = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const pgRlsModule = await import('../backend/functions/_backend/utils/pg_rls.ts')
+    const stripeModule = await import('../backend/functions/_backend/utils/stripe.ts')
     const spy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(mockStripeInfo({
       data: null,
       error: { message: 'connection refused' },
@@ -34,8 +34,8 @@ describe('lookupActiveSubscriptionId', () => {
   })
 
   it('marks known true when there is no active subscription row', async () => {
-    const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
-    const stripeModule = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const pgRlsModule = await import('../backend/functions/_backend/utils/pg_rls.ts')
+    const stripeModule = await import('../backend/functions/_backend/utils/stripe.ts')
     const spy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(mockStripeInfo({ data: null, error: null }))
 
     try {
@@ -48,8 +48,8 @@ describe('lookupActiveSubscriptionId', () => {
   })
 
   it('returns the active subscription id when the row is live', async () => {
-    const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
-    const stripeModule = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const pgRlsModule = await import('../backend/functions/_backend/utils/pg_rls.ts')
+    const stripeModule = await import('../backend/functions/_backend/utils/stripe.ts')
     const spy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(mockStripeInfo({
       data: { subscription_id: 'sub_live', status: 'active' },
       error: null,
@@ -65,8 +65,8 @@ describe('lookupActiveSubscriptionId', () => {
   })
 
   it.each(['canceled', 'deleted'] as const)('marks known true with no id when status is %s', async (status) => {
-    const pgRlsModule = await import('../supabase/functions/_backend/utils/pg_rls.ts')
-    const stripeModule = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const pgRlsModule = await import('../backend/functions/_backend/utils/pg_rls.ts')
+    const stripeModule = await import('../backend/functions/_backend/utils/stripe.ts')
     const spy = vi.spyOn(pgRlsModule, 'withRlsContext').mockImplementation(mockStripeInfo({
       data: { subscription_id: 'sub_old', status },
       error: null,

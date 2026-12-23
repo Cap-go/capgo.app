@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { CONSOLE_CONTENT_SECURITY_POLICY } from '../scripts/console-security-policy.ts'
 import apiWorker from '../cloudflare_workers/api/index.ts'
 import pluginWorker from '../cloudflare_workers/plugin/index.ts'
-import { API_CONTENT_SECURITY_POLICY, createAllCatch, createHono, getAllowedCorsOrigin, useCors } from '../supabase/functions/_backend/utils/hono.ts'
-import { createHono as createPluginHono, getAllowedCorsOrigin as getPluginAllowedCorsOrigin, useCors as usePluginCors } from '../supabase/functions/_backend/plugin_runtime/utils/hono.ts'
-import { PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse } from '../supabase/functions/_backend/public/build/phone_page.ts'
-import { createSignedLinkToken } from '../supabase/functions/_backend/utils/signed_link.ts'
+import { API_CONTENT_SECURITY_POLICY, createAllCatch, createHono, getAllowedCorsOrigin, useCors } from '../backend/functions/_backend/utils/hono.ts'
+import { createHono as createPluginHono, getAllowedCorsOrigin as getPluginAllowedCorsOrigin, useCors as usePluginCors } from '../backend/functions/_backend/plugin_runtime/utils/hono.ts'
+import { PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse } from '../backend/functions/_backend/public/build/phone_page.ts'
+import { createSignedLinkToken } from '../backend/functions/_backend/utils/signed_link.ts'
 
 const consoleHeaders = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
 

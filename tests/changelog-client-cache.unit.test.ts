@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildFallbackDigest } from '../supabase/functions/_backend/utils/changelog.ts'
+import { buildFallbackDigest } from '../backend/functions/_backend/utils/changelog.ts'
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('../src/services/capgoApi', () => ({ invokeCapgoApi: mocks.invoke }))

@@ -1,7 +1,7 @@
-import type { ABTestBranch, ABTestConfig } from '../supabase/functions/_backend/utils/ab_tests.ts'
+import type { ABTestBranch, ABTestConfig } from '../backend/functions/_backend/utils/ab_tests.ts'
 import { readFile } from 'node:fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import rawConfig from '../supabase/functions/_backend/utils/ab_tests.json'
+import rawConfig from '../backend/functions/_backend/utils/ab_tests.json'
 import { PROSPECTIVE_COHORT_FIXTURE } from './helpers/ab-test-prospective-cohort.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -44,25 +44,25 @@ const {
     ) => Promise<boolean | undefined>>(async () => true),
   }
 })
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: closeClientMock,
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: backgroundTaskMock,
 }))
 
 type ABTestsConfig = Record<string, ABTestConfig>
-type ABTestsModule = typeof import('../supabase/functions/_backend/utils/ab_tests.ts')
+type ABTestsModule = typeof import('../backend/functions/_backend/utils/ab_tests.ts')
 
-const modulePath = '../supabase/functions/_backend/utils/ab_tests.ts'
+const modulePath = '../backend/functions/_backend/utils/ab_tests.ts'
 const FIXED_DATE = new Date('2026-08-23T12:34:56.000Z')
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const INTENT_TEST_NAME = 'intent_targeted'
@@ -205,7 +205,7 @@ describe('new-user A/B test assignment', () => {
   })
 
   it('declares the JSON import attribute on the A/B test config import', async () => {
-    const source = await readFile(new URL('../supabase/functions/_backend/utils/ab_tests.ts', import.meta.url), 'utf8')
+    const source = await readFile(new URL('../backend/functions/_backend/utils/ab_tests.ts', import.meta.url), 'utf8')
 
     expect(source).toContain('from \'./ab_tests.json\' with { type: \'json\' }')
   })

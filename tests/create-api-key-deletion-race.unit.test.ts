@@ -25,13 +25,13 @@ pgConnectMock.mockImplementation(async () => Object.assign(
   { release: pgReleaseMock },
 ))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
 }))
 
-const { createApiKey } = await import('../supabase/functions/_backend/utils/supabase.ts')
+const { createApiKey } = await import('../backend/functions/_backend/utils/supabase.ts')
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 

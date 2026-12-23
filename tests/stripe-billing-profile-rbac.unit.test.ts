@@ -7,14 +7,14 @@ const mocks = vi.hoisted(() => ({
   previewCurrency: vi.fn(), currency: vi.fn(), changeCurrency: vi.fn(),
   emailPreferences: vi.fn(), saveEmailPreferences: vi.fn(), invoice: vi.fn(), discounts: vi.fn(), profile: vi.fn(), update: vi.fn(), add: vi.fn(), remove: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({
   middlewareAuth: async (c: any, next: () => Promise<void>) => {
     c.set('authorization', 'Bearer test')
     c.set('auth', { userId: mocks.userId })
     await next()
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: vi.fn(),
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
     mockPgClient(async () => {
@@ -23,19 +23,19 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
     }),
   ),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({ getInAppBillingContext: mocks.context }))
-vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/cancel_save_offer.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/stripe_in_app.ts', () => ({ getInAppBillingContext: mocks.context }))
+vi.mock('../backend/functions/_backend/utils/stripe_trial_plan.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/cancel_save_offer.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile.ts', () => ({
   getBillingProfile: mocks.profile, updateBillingDetails: mocks.update, addBillingTaxId: mocks.add, removeBillingTaxId: mocks.remove,
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_currency.ts', () => ({ getCurrencyTransitionPreview: mocks.previewCurrency, getBillingCurrencyState: mocks.currency, changeBillingCurrency: mocks.changeCurrency }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_discounts.ts', () => ({ getBillingDiscounts: mocks.discounts }))
-vi.mock('../supabase/functions/_backend/utils/invoice_document.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../supabase/functions/_backend/utils/invoice_document.ts')>(), getInvoiceDocument: mocks.invoice }))
-vi.mock('../supabase/functions/_backend/utils/invoice_email.ts', () => ({ getInvoiceEmailPreferences: mocks.emailPreferences, updateInvoiceEmailPreferences: mocks.saveEmailPreferences }))
-const { app } = await import('../supabase/functions/_backend/private/stripe_billing')
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_currency.ts', () => ({ getCurrencyTransitionPreview: mocks.previewCurrency, getBillingCurrencyState: mocks.currency, changeBillingCurrency: mocks.changeCurrency }))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_discounts.ts', () => ({ getBillingDiscounts: mocks.discounts }))
+vi.mock('../backend/functions/_backend/utils/invoice_document.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('../backend/functions/_backend/utils/invoice_document.ts')>(), getInvoiceDocument: mocks.invoice }))
+vi.mock('../backend/functions/_backend/utils/invoice_email.ts', () => ({ getInvoiceEmailPreferences: mocks.emailPreferences, updateInvoiceEmailPreferences: mocks.saveEmailPreferences }))
+const { app } = await import('../backend/functions/_backend/private/stripe_billing')
 app.onError((_err, c) => c.json({ error: 'rejected' }, 400))
 const operations = [
   { path: 'invoice-email', permission: 'org.read_billing', action: mocks.emailPreferences },

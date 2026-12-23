@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getBuildStatus } from '../supabase/functions/_backend/public/build/status.ts'
+import { getBuildStatus } from '../backend/functions/_backend/public/build/status.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -11,24 +11,24 @@ const mocks = vi.hoisted(() => ({
   recordBuildTime: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({ persistBuilderBuildOutcome: mocks.checklist }))
-vi.mock('../supabase/functions/_backend/utils/build_tracking.ts', () => ({ emitBuildTransitionEvent: mocks.emit }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/builder_onboarding_checklist.ts', () => ({ persistBuilderBuildOutcome: mocks.checklist }))
+vi.mock('../backend/functions/_backend/utils/build_tracking.ts', () => ({ emitBuildTransitionEvent: mocks.emit }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   recordBuildTime: mocks.recordBuildTime,
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(mocks.adminQuery),
   closeClient: () => {},
 }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => unknown) => run(mockPgClient(mocks.rlsQuery)),
   }
 })
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_c: unknown, key: string) => key === 'BUILDER_URL' ? 'https://builder.test' : key === 'BUILDER_API_KEY' ? 'builder-key' : '',
 }))
 

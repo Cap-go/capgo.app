@@ -1,11 +1,11 @@
-import type { PluginStateAppDoc, PluginStateChannelRow } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { PluginStateAppDoc, PluginStateChannelRow } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { publicationProviders } from './plugin-state-publication-fixture.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
-import { pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { createPluginStateSyncStore, drainPluginStateSync } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+import { pluginStateAppKey, pluginStateDeviceKey, pluginStateManifestKey, pluginStateVersionKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { createPluginStateSyncStore, drainPluginStateSync } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 
 type SQL = Statement
 
@@ -62,18 +62,18 @@ function createMockPg() {
 
 // The SQL and KV services are external boundaries. The real drain, app
 // dispatch, per-invocation key deduplication and ACK construction all run.
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => createMockPg(),
   getPgExecutor: () => createMockPg(),
   closeClient: provider.close,
   withPgTransaction: async <T>(client: unknown, run: (client: unknown) => Promise<T>) => run(client),
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: provider.log,
   cloudlogErr: provider.log,
   serializeError: (error: unknown) => error,
 }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts', () => ({
   selectPluginStateOwner: provider.owner,
   selectPluginStateChannels: provider.channels,
   selectPluginStateChannelListIds: provider.channelListIds,

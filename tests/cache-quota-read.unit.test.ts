@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CACHE_QUOTA_READ_UNAVAILABLE, CacheHelper } from '../supabase/functions/_backend/utils/cache.ts'
+import { CACHE_QUOTA_READ_UNAVAILABLE, CacheHelper } from '../backend/functions/_backend/utils/cache.ts'
 
 function makeContext() {
   return {

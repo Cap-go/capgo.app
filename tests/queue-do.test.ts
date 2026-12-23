@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createQueueMessage, QueueConsumer } from '../cloudflare_workers/api/queue_do.ts'
-import { middlewareAPISecret } from '../supabase/functions/_backend/utils/hono.ts'
+import { middlewareAPISecret } from '../backend/functions/_backend/utils/hono.ts'
 import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
 
 // Run pg.ts, getEnv and backgroundTask as on Cloudflare: Hyperdrive Clients, c.env, waitUntil.

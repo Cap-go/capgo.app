@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { APP_ONBOARDING_OTA_V1_STEP_IDS, APP_ONBOARDING_V2_STEP_IDS, mergeAppOnboarding } from '../supabase/functions/_backend/utils/appOnboarding.ts'
-import { getMissedStepIds, isOpenOnboardingStepStatus } from '../supabase/functions/_backend/utils/onboardingMissedSteps.ts'
+import { APP_ONBOARDING_OTA_V1_STEP_IDS, APP_ONBOARDING_V2_STEP_IDS, mergeAppOnboarding } from '../backend/functions/_backend/utils/appOnboarding.ts'
+import { getMissedStepIds, isOpenOnboardingStepStatus } from '../backend/functions/_backend/utils/onboardingMissedSteps.ts'
 
 describe('getMissedStepIds', () => {
   it('returns open steps that sit before the last done step', () => {

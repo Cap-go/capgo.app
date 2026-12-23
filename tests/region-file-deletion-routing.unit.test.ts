@@ -1,10 +1,10 @@
 import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { app as files } from '../supabase/functions/_backend/files/files.ts'
-import { buildFileReadCacheRequest } from '../supabase/functions/_backend/files/file_read_cache.ts'
-import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
-import { SERVING_REGIONS } from '../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+import { app as files } from '../backend/functions/_backend/files/files.ts'
+import { buildFileReadCacheRequest } from '../backend/functions/_backend/files/file_read_cache.ts'
+import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../backend/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
+import { SERVING_REGIONS } from '../backend/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
 const fixture = vi.hoisted(() => ({
   epoch: 'test-deletion-routing' as string | null,
@@ -13,14 +13,14 @@ const fixture = vi.hoisted(() => ({
   clients: [] as { connectionString: string }[],
   queries: [] as { text: string, values: unknown[] | undefined }[],
 }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return fixture.epoch } }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return fixture.epoch } }))
 vi.mock('hono/adapter', async (original) => ({
   ...await original<typeof import('hono/adapter')>(), getRuntimeKey: () => 'workerd', env: (c: { env: unknown }) => c.env,
 }))
 // Only the network driver is replaced. Policy admission, getPgClient,
 // getDatabaseURL, replica selection and deletion/cache handlers are real.
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg_client.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pg_client.ts')>()
   const { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } = await import('./support/reylo-mock-client.ts')
   class Client {
     readonly [DRIZZLE_CONNECTION_SYMBOL] = true
@@ -38,12 +38,12 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', asyn
   }
   return { ...actual, Client }
 })
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')>()
-  const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')>()
+  const { Client } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_client.ts')
   return { ...actual, Client, Pool: Client, default: { Client, Pool: Client } }
 })
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({ sendDiscordAlert: vi.fn(), sendDiscordAlert500: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({ sendDiscordAlert: vi.fn(), sendDiscordAlert500: vi.fn() }))
 const appId = 'com.example.deleted'
 const key = `orgs/example/apps/${appId}/bundle.zip`
 const cacheEntries = new Map<string, Response>()

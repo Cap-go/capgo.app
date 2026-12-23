@@ -1,6 +1,6 @@
-import { BUILDER_STEP_IDS } from '../../supabase/functions/_backend/utils/onboardingMissedSteps.ts'
+import { BUILDER_STEP_IDS } from '../../backend/functions/_backend/utils/onboardingMissedSteps.ts'
 
-export { BUILDER_STEP_IDS } from '../../supabase/functions/_backend/utils/onboardingMissedSteps.ts'
+export { BUILDER_STEP_IDS } from '../../backend/functions/_backend/utils/onboardingMissedSteps.ts'
 
 export const BUILDER_TODO_LIST_VERSION = '1'
 

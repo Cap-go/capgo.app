@@ -8,7 +8,7 @@ import {
   normalizeObserveDays,
   sortObserveSamples,
   toObserveSample,
-} from '../supabase/functions/_backend/utils/observeQuery.ts'
+} from '../backend/functions/_backend/utils/observeQuery.ts'
 
 describe('observe query helpers', () => {
   it.concurrent('flags slow launch and the top crash as actionable findings', () => {

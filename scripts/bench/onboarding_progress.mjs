@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
-import * as pg from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import * as pg from '../../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { getAuthHeaders, getSupabaseClient, ORG_ID } from '../../tests/test-utils.ts'
 
 // Runs the real Hono handler, JWT middleware and Postgres/RLS paths locally.
@@ -14,7 +14,7 @@ for (const key of ['SUPABASE_URL', 'SUPABASE_DB_URL']) {
   assert(process.env[key], `Missing ${key}`)
   assert(['localhost', '127.0.0.1', '[::1]'].includes(new URL(process.env[key]).hostname), 'Local services only')
 }
-const sourcePath = 'supabase/functions/_backend/private/onboarding_progress.ts'
+const sourcePath = 'backend/functions/_backend/private/onboarding_progress.ts'
 const source = readFileSync(sourcePath, 'utf8')
 const beforeSource = execFileSync('git', ['show', `${base}:${sourcePath}`], { encoding: 'utf8' })
 assert.notEqual(source, beforeSource, 'Baseline and working tree handlers must differ')

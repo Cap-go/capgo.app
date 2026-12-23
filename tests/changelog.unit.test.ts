@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { aiDigest, parseAiDigest, releasesFingerprint } from '../supabase/functions/_backend/private/changelog.ts'
+import { aiDigest, parseAiDigest, releasesFingerprint } from '../backend/functions/_backend/private/changelog.ts'
 import {
   buildFallbackDigest,
   changelogSource,
@@ -11,7 +11,7 @@ import {
   releasesToPromptText,
   requiredActions,
   sanitizeDigestContext,
-} from '../supabase/functions/_backend/utils/changelog.ts'
+} from '../backend/functions/_backend/utils/changelog.ts'
 
 vi.mock('../src/services/capgoApi', () => ({ invokeCapgoApi: vi.fn() }))
 

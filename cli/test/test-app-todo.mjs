@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defaultAgents } from 'agent-cli-detector'
 import { formatAppTodoList, getAppTodoSteps, readAppTodoProgress, waitForTodoBackgroundChecks } from '../src/app/todo.ts'
-import { getAppOnboardingStepIds, parseAppOnboarding } from '../../supabase/functions/_backend/utils/appOnboarding.ts'
+import { getAppOnboardingStepIds, parseAppOnboarding } from '../../backend/functions/_backend/utils/appOnboarding.ts'
 import messages from '../../messages/en.json'
 
 process.env.TZ = 'UTC'

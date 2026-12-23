@@ -7,10 +7,10 @@ const keys = (files: string[]) => [...imagesForFiles(files)].sort()
 
 // One file per kind of path each image's rules match, used to check the workflow's rough filter.
 const REPRESENTATIVE_FILES = [
-  'supabase/migrations/20261203000000_example.sql',
-  'supabase/bootstrap.sql',
-  'supabase/reference/rbac.sql',
-  'supabase/seed.sql',
+  'backend/migrations/20261203000000_example.sql',
+  'backend/bootstrap.sql',
+  'backend/reference/rbac.sql',
+  'backend/seed.sql',
   'scripts/selfhost-setup.ts',
   'selfhost/capgo-setup/Dockerfile',
   'selfhost/capgo-workers/render-config.ts',
@@ -21,13 +21,13 @@ const REPRESENTATIVE_FILES = [
   'cloudflare_workers/api/index.ts',
   'cloudflare_workers/files/index.ts',
   'cloudflare_workers/plugin/selfhost.ts',
-  'supabase/functions/_backend/public/app/get.ts',
-  'supabase/functions/_backend/plugin_runtime/utils/update.ts',
-  'supabase/functions/shared/plugin_stats_fallbacks.ts',
+  'backend/functions/_backend/public/app/get.ts',
+  'backend/functions/_backend/plugin_runtime/utils/update.ts',
+  'backend/functions/shared/plugin_stats_fallbacks.ts',
   'cli/src/mcp/skill-catalog.ts',
   'messages/en.json',
   'messages/en.context.json',
-  'supabase/functions/_backend/auth/register.ts',
+  'backend/functions/_backend/auth/register.ts',
   'package.json',
   'bun.lock',
   'patches/emulate@0.9.0.patch',
@@ -54,16 +54,16 @@ function globToRegExp(glob: string): RegExp {
 
 describe('self-host images scope', () => {
   it('picks only the images a pull request can affect', () => {
-    expect(keys(['supabase/functions/_backend/public/app/get.ts'])).toEqual(['workers'])
+    expect(keys(['backend/functions/_backend/public/app/get.ts'])).toEqual(['workers'])
     expect(keys(['cloudflare_workers/plugin/index.ts'])).toEqual(['workers'])
     expect(keys(['selfhost/capgo-setup/Dockerfile'])).toEqual(['setup'])
     // The smoke test applies the migrations too.
-    expect(keys(['supabase/migrations/20261203000000_example.sql'])).toEqual(['setup', 'workers'])
+    expect(keys(['backend/migrations/20261203000000_example.sql'])).toEqual(['setup', 'workers'])
     expect(keys(['selfhost/capgo-proxy/Caddyfile'])).toEqual(['proxy'])
     // The proxy image builds the console (and owns messages/*; api worker no longer bundles them).
     expect(keys(['src/pages/index.vue'])).toEqual(['proxy'])
     expect(keys(['messages/en.json', 'messages/en.context.json'])).toEqual(['proxy'])
-    expect(keys(['supabase/functions/_backend/utils/appOnboarding.ts'])).toEqual(['proxy', 'workers'])
+    expect(keys(['backend/functions/_backend/utils/appOnboarding.ts'])).toEqual(['proxy', 'workers'])
     expect(keys(['README.md', 'docs/selfhost-workers.md'])).toEqual([])
     expect(keys([])).toEqual([])
   })

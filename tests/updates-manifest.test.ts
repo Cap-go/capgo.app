@@ -1,9 +1,9 @@
-import type { ManifestEntry } from '../supabase/functions/_backend/utils/downloadUrl.ts'
+import type { ManifestEntry } from '../backend/functions/_backend/utils/downloadUrl.ts'
 
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createAppVersions, getBaseData, getSupabaseClient, ORG_ID, PLUGIN_BASE_URL, postUpdate, resetAndSeedAppData, resetAppData, resetAppDataStats, warmEdgeEndpoint,   deleteVersionManifests,   insertManifestRows, } from './test-utils.ts'
-import { getCanonicalAppVersionR2Path } from '../supabase/functions/_backend/utils/app_version_r2_path.ts'
+import { getCanonicalAppVersionR2Path } from '../backend/functions/_backend/utils/app_version_r2_path.ts'
 
 const id = randomUUID()
 const APPNAME = `com.demo.app.updates.${id}`

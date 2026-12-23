@@ -1,6 +1,6 @@
 import Stripe from 'stripe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { CHECKOUT_SESSION_LOOKBACK_SECONDS, resolveCheckoutSession } from '../supabase/functions/_backend/private/credits.ts'
+import { CHECKOUT_SESSION_LOOKBACK_SECONDS, resolveCheckoutSession } from '../backend/functions/_backend/private/credits.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function parsePgTextArray(value: unknown): string[] {
@@ -21,8 +21,8 @@ const mocks = vi.hoisted(() => ({
   processedRows: [] as { session_id: string | null, payment_intent_id: string | null }[],
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(),
   withRlsTransaction: async (_pg: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text, values = []) => {
     mocks.queries.push({ text, values: [...values] })
     return { rows: mocks.processedRows }

@@ -9,13 +9,13 @@ const mocks = vi.hoisted(() => ({
   closeClient: vi.fn(async () => {}),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({ checkKey: mocks.checkKey }))
-vi.mock('../supabase/functions/_backend/utils/notifications.ts', () => ({ sendNotifOrgCached: mocks.sendNotifOrgCached }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => {
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({ checkKey: mocks.checkKey }))
+vi.mock('../backend/functions/_backend/utils/notifications.ts', () => ({ sendNotifOrgCached: mocks.sendNotifOrgCached }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => {
   return { getPgClient: mocks.getPgClient, closeClient: mocks.closeClient, getPgExecutor: () => mockPgExecutor(async () => ({ rows: mocks.rows })) }
 })
 
-const { FIRST_API_ONLY_CLI, isLegacySdkCli, LEGACY_CLI_UPGRADE_EVENT, notifyLegacyCliUpgrade } = await import('../supabase/functions/_backend/utils/legacy_cli_notice.ts')
+const { FIRST_API_ONLY_CLI, isLegacySdkCli, LEGACY_CLI_UPGRADE_EVENT, notifyLegacyCliUpgrade } = await import('../backend/functions/_backend/utils/legacy_cli_notice.ts')
 
 const context = { get: () => 'request-id', env: {} } as any
 

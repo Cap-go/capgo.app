@@ -28,7 +28,7 @@ COPY cli/package.json cli/
 COPY packages/ packages/
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY cloudflare_workers/ cloudflare_workers/
-COPY supabase/functions/ supabase/functions/
+COPY backend/functions/ backend/functions/
 COPY cli/src/ cli/src/
 COPY scripts/cloudflare.ts scripts/
 COPY scripts/lib/cloudflare-config.ts scripts/lib/

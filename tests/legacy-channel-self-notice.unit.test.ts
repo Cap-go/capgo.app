@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pickLegacyChannelSelfApps, readableLegacyChannels } from '../supabase/functions/_backend/private/legacy_channel_self.ts'
+import { pickLegacyChannelSelfApps, readableLegacyChannels } from '../backend/functions/_backend/private/legacy_channel_self.ts'
 
 describe('legacy channel self notice', () => {
   it('keeps apps that still have a self-set channel and an old plugin', () => {

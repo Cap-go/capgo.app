@@ -10,7 +10,7 @@
 //
 // Started by scripts/start-cloudflare-workers.sh unless LOCAL_QUEUE_DISPATCHER=false.
 import process from 'node:process'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { z } from 'zod'
 
 export const LOCAL_API_WORKER = 'capgo_api-local'

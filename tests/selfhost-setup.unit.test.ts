@@ -102,7 +102,7 @@ describe('INIT_SQL', () => {
 
 describe('setup-db before GoTrue', () => {
   it('bootstrap.sql creates the role gotrue_cf and the schema auth_cf', () => {
-    const bootstrap = readFileSync(resolve(import.meta.dirname, '../supabase/bootstrap.sql'), 'utf8')
+    const bootstrap = readFileSync(resolve(import.meta.dirname, '../backend/bootstrap.sql'), 'utf8')
     expect(bootstrap).toContain('CREATE ROLE gotrue_cf WITH LOGIN PASSWORD')
     expect(bootstrap).toContain('CREATE SCHEMA auth_cf AUTHORIZATION gotrue_cf')
   })

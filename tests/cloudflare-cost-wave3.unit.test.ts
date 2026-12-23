@@ -11,24 +11,24 @@ import {
   VERSION_USAGE_GET_COUNT_SQL,
   VERSION_USAGE_GET_SAMPLE_RATE,
   writeVersionUsageDataPoint,
-} from '../supabase/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
-import { getAppStatus, setAppStatus } from '../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts'
-import { DEFAULT_DEVICE_DATA_COLLECTION } from '../supabase/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
+import { getAppStatus, setAppStatus } from '../backend/functions/_backend/plugin_runtime/utils/appStatus.ts'
+import { DEFAULT_DEVICE_DATA_COLLECTION } from '../backend/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts'
 import {
   queuePluginOrgMembersNotification,
   resetPluginNotificationQueueMemoryForTests,
-} from '../supabase/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
-import { markPluginStateServed } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/plugin_notification_queue.ts'
+import { markPluginStateServed } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import {
   decodeSnippetEdgeStat,
   SNIPPET_EDGE_STAT_HEADER,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import {
   setSnippetBlockedFill,
   SNIPPET_EDGE_ANSWERS_TAG,
   SNIPPET_EDGE_BLOCKED_ACTIONS,
   SNIPPET_EDGE_FILL_HEADER,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 
 function createMemoryCache() {
   const store = new Map<string, Response>()

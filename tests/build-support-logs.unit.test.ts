@@ -7,21 +7,21 @@ const { checkPermissionMock, pgQueryMock, pgExecuteMock } = vi.hoisted(() => ({
   pgExecuteMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: checkPermissionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(() => ({ id: 'pg-client', ...mockPgClient(pgQueryMock) })),
   getPgExecutor: vi.fn(() => mockPgExecutor(pgExecuteMock)),
   closeClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: vi.fn(),
 }))
 
-const { hasSupportLogUploadPermission, uploadSupportLogs } = await import('../supabase/functions/_backend/public/build/support_logs.ts')
+const { hasSupportLogUploadPermission, uploadSupportLogs } = await import('../backend/functions/_backend/public/build/support_logs.ts')
 
 const USER_ID = '00000000-0000-4000-8000-000000000001'
 const apikey = { user_id: USER_ID } as any

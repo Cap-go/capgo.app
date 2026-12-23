@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
 import { PACKAGE_ENTRIES, PLUGIN_ASSETS_DIR, PLUGIN_DIR, validateOpenAiPlugin } from '../scripts/build-openai-plugin.ts'
-import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
+import { MCP_TOOLS } from '../backend/functions/_backend/mcp/tools.ts'
 
 describe('plugin package for OpenAI', () => {
   it('passes the submission manifest checks', () => {

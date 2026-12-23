@@ -15,19 +15,19 @@ const {
   sendDiscordAlert500Mock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: backgroundTaskMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   capturePosthogException: capturePosthogExceptionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: cloudlogErrMock,
   serializeError: (error: unknown) => ({
@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe('onError PostHog capture', () => {
   it('redacts sensitive JSON request body fields before Discord alerts', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const error = new HTTPException(500, {
       cause: {
@@ -121,7 +121,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('never copies build secrets or assistant conversations into alerts and redacts tokens in URLs', async () => {
-    const { onError, SECRET_ROUTE_BODY_PLACEHOLDER } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError, SECRET_ROUTE_BODY_PLACEHOLDER } = await import('../backend/functions/_backend/utils/on_error.ts')
     const secretBody = JSON.stringify({ P12_PASSWORD: 'p12-secret', APPLE_KEY_CONTENT: 'p8-secret', ANDROID_KEYSTORE_FILE: 'keystore-secret' })
     const urls = [
       'https://api.capgo.app/build/credentials/upload/payload.signature-secret',
@@ -151,7 +151,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('redacts secret-looking keys in alert bodies on any route', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     await onError('private')(new HTTPException(500, { cause: { error: 'internal_error', message: 'boom', moreInfo: {} } }), createContext(new Request('https://example.com/functions/v1/private/something', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -169,7 +169,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('logs 4xx HTTP exceptions without console.error or stack so they stay out of Workers Issues', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const error = new HTTPException(400, {
       message: 'App ID must be a reverse domain string',
@@ -203,7 +203,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('logs 5xx HTTP exceptions with console.error and stack', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const error = new HTTPException(500, {
       cause: { error: 'internal_error', message: 'Something broke', moreInfo: {} },
@@ -220,8 +220,8 @@ describe('onError PostHog capture', () => {
   })
 
   it('logs upstreamCause from quickError on 503 http_exception', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
-    const { CloudflareAnalyticsHttpError } = await import('../supabase/functions/_backend/utils/cloudflare.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
+    const { CloudflareAnalyticsHttpError } = await import('../backend/functions/_backend/utils/cloudflare.ts')
 
     const upstream = new CloudflareAnalyticsHttpError(503, 'upstream unavailable')
     const error = new HTTPException(503, {
@@ -247,7 +247,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('captures backend HTTP exceptions in PostHog', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const error = new HTTPException(500, {
       cause: {
@@ -280,7 +280,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('skips crash reporting for expected operational HTTP exceptions', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const error = new HTTPException(503, {
       cause: {
@@ -307,7 +307,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('suppresses backend alerts for queue retries before the retry budget is exhausted', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('api')(new HTTPException(500, {
       cause: {
@@ -333,7 +333,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('keeps backend alerts for queue retries that exhausted the retry budget', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('api')(new HTTPException(500, {
       cause: {
@@ -363,7 +363,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('skips PostHog capture for client HTTP exceptions', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('app')(new HTTPException(400, {
       cause: {
@@ -387,7 +387,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('captures Drizzle-style errors in PostHog', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('app')({
       cause: new Error('query failed'),
@@ -415,7 +415,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('suppresses Drizzle backend alerts on intermediate queue retries and alerts on the final attempt', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
     const drizzleErr = Object.assign(new Error('Failed query: UPDATE public.stripe_info'), {
       name: 'DrizzleQueryError',
       cause: Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' }),
@@ -502,7 +502,7 @@ describe('onError PostHog capture', () => {
       makeRequest: () => undefined,
     },
   ])('returns 503 without PostHog capture for $name', async ({ error, makeRequest, logsPgCode }) => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('api')(error() as any, createContext(makeRequest()))
 
@@ -526,7 +526,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('does not treat unrelated transient network errors as database outages', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('api')(Object.assign(new Error('fetch failed'), {
       code: 'ECONNREFUSED',
@@ -546,7 +546,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('keeps 500 alerts for pgbouncer cached authentication failures', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('api')(Object.assign(new Error('server login has been failing, cached error: password authentication failed for user "postgres" (server_login_retry)'), {
       code: '08P01',
@@ -570,7 +570,7 @@ describe('onError PostHog capture', () => {
     { name: 'expected TUS handler Durable Object storage timeouts', functionName: 'TUS handler', error: () => new Error(doTimeoutMessage), backgroundCalls: 1 },
     { name: 'Cloudflare internal errors on the files upload path', functionName: 'files', error: () => new Error('internal error; reference = 0123abcd-4567-89ef') },
   ])('skips Discord for $name', async ({ functionName, error, backgroundCalls }) => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError(functionName)(error(), createContext())
 
@@ -595,7 +595,7 @@ describe('onError PostHog capture', () => {
   })
 
   it('captures generic unhandled errors in PostHog', async () => {
-    const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
     const response = await onError('app')(new Error('boom'), createContext())
 

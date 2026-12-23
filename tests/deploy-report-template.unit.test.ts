@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { Liquid } from 'liquidjs'
 import { describe, expect, it } from 'vitest'
 
-const html = readFileSync(new URL('../supabase/templates/bento/deploy_report_24h.html', import.meta.url), 'utf8')
+const html = readFileSync(new URL('../backend/templates/bento/deploy_report_24h.html', import.meta.url), 'utf8')
 const engine = new Liquid()
 const details = {
   app_id: 'com.example.app', app_name: 'Example App', version_name: '1.2.3',

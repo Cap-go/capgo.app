@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { releaseLiveTestUtils } from '../supabase/functions/_backend/private/release_live.ts'
-import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { NOT_LEGACY_DOWNLOAD_FAIL_CF } from '../supabase/functions/_backend/utils/legacyDownloadFail.ts'
+import { releaseLiveTestUtils } from '../backend/functions/_backend/private/release_live.ts'
+import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import { NOT_LEGACY_DOWNLOAD_FAIL_CF } from '../backend/functions/_backend/utils/legacyDownloadFail.ts'
 
 describe('release live helpers', () => {
   it.concurrent('picks the smallest bucket that keeps the series bounded', () => {

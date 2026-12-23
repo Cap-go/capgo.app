@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createOnboardingDetailsFieldDebouncer } from '../src/utils/onboardingProgressAnalytics'
-import { deleteVersionManifestBatch } from '../supabase/functions/_backend/utils/manifest_cleanup'
+import { deleteVersionManifestBatch } from '../backend/functions/_backend/utils/manifest_cleanup'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 

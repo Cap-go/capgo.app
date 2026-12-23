@@ -28,7 +28,7 @@ In prod, preprod and local development, `QUEUE_DO_ROUTING=on` routes cache
 purges and plugin state sync through `API_SELF`. Self-hosted Compose uses
 `capgo-proxy`. Capgo Cloud no longer deploys Supabase Edge Functions.
 
-Code lives in `supabase/functions/_backend/`. Workers are split:
+Code lives in `backend/functions/_backend/`. Workers are split:
 - **API Worker** (8787): `/bundle`, `/app`, `/device`, `/channel`, `/private/*`, `/triggers`
 - **Plugin Worker** (8788): `/updates`, `/channel_self`, `/stats` 
 - **Files Worker** (8789): File upload/download operations
@@ -41,7 +41,7 @@ Primary data stays in PostgreSQL, with read paths using region replicas and Clou
 - **functions**: `pg.ts` - `getPgClient()`, `getPgExecutor()` using Drizzle's standalone PostgreSQL driver (`plugin_runtime/utils/pg_driver.ts`, `pg_sql.ts`, `pg_executor.ts`)
 - Static PostgreSQL queries live in `.sql` files compiled with Reylo (`bun run db:generate-queries`, `bun run db:check-queries`; see `docs/reylo.md`)
 
-**Never edit committed migrations** in `supabase/migrations/`. Create new migrations with `supabase migration new <feature_slug>`.
+**Never edit committed migrations** in `backend/migrations/`. Create new migrations with `supabase migration new <feature_slug>`.
 
 ### Request Context Flow
 
@@ -113,7 +113,7 @@ bun test:front  # E2E tests in playwright/e2e/
 ```bash
 bun lint          # oxlint (+ oxlint-plugin-vize) and ESLint for .vue templates, frontend (src/**/*.{vue,ts,js})
 bun lint:fix      # Auto-fix linting issues
-bun lint:backend  # ESLint for backend (supabase/**/*.{ts,js})
+bun lint:backend  # ESLint for backend (backend/**/*.{ts,js})
 bun typecheck     # Vue + TypeScript type checking
 bun types         # Generate Supabase types (after migrations)
 ```
@@ -127,7 +127,7 @@ bun types         # Generate Supabase types (after migrations)
 1. Create migration: `supabase migration new <feature_slug>`
 2. Edit the **single migration file** until feature ships
 3. Test locally: `bun run reset` (applies all migrations + seed)
-4. Update `supabase/seed.sql` for new/changed test fixtures
+4. Update `backend/seed.sql` for new/changed test fixtures
 5. The release workflow applies migrations to the configured database.
 
 **Critical rules:**
@@ -200,16 +200,16 @@ bun deploy:cloudflare:plugins:prod
 
 | Path | Purpose |
 |------|---------|
-| `supabase/functions/_backend/` | Shared backend code for all platforms |
+| `backend/functions/_backend/` | Shared backend code for all platforms |
 | `cloudflare_workers/{api,plugin,files}/index.ts` | Platform-specific entry points |
-| `supabase/functions/_backend/utils/hono.ts` | Hono app factory, middleware, error handling |
-| `supabase/functions/_backend/utils/pg.ts` | Postgres database layer |
+| `backend/functions/_backend/utils/hono.ts` | Hono app factory, middleware, error handling |
+| `backend/functions/_backend/utils/pg.ts` | Postgres database layer |
 | `tests/test-utils.ts` | Test helpers, endpoint routing, seeding |
 | `scripts/utils.mjs` | Environment config, branch detection |
 | `src/services/supabase.ts` | Frontend Supabase client setup |
 
 ## Common Pitfalls
-1. **Mixing backend platforms**: Use shared code in `supabase/functions/_backend/`
+1. **Mixing backend platforms**: Use shared code in `backend/functions/_backend/`
 2. **Editing old migrations**: Always create new migration files
 3. **Forgetting lint before commit**: `bun lint:fix` is required
 4. **Hard-coding URLs**: Use `getRightKey()` from `scripts/utils.mjs` for environment-specific config

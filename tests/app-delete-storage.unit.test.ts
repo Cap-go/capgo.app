@@ -10,24 +10,24 @@ const mocks = vi.hoisted(() => ({
   removeImageFolder: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_storage.ts', () => ({
   removeImageFolder: (...args: unknown[]) => mocks.removeImageFolder(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/public/build/concurrency.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/concurrency.ts', () => ({
   expireSimulatorSessions: (...args: unknown[]) => mocks.expireSimulatorSessions(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: (...args: unknown[]) => mocks.cloudlog(...args),
   cloudlogErr: (...args: unknown[]) => mocks.cloudlogErr(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   s3: {
     deleteObjectsWithPrefix: (...args: unknown[]) => mocks.deleteObjectsWithPrefix(...args),
   },
@@ -41,15 +41,15 @@ const APP_ID = 'com.example.app'
 const pgQuery = vi.fn(async (_text: string, _values?: readonly unknown[]): Promise<{ rows: Record<string, unknown>[] }> => ({ rows: [] }))
 const pgClient = mockPgClient(pgQuery)
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgExecutor: vi.fn(),
   getPgClient: vi.fn(async () => pgClient),
   withPgTransaction: async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => run(pgClient),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   getEnv: () => '',
 }))
 
@@ -59,7 +59,7 @@ const fetchMock = vi.fn(async (url: string) => {
 })
 vi.stubGlobal('fetch', fetchMock)
 
-const { deleteApp } = await import('../supabase/functions/_backend/public/app/delete.ts')
+const { deleteApp } = await import('../backend/functions/_backend/public/app/delete.ts')
 
 function createContext() {
   return {

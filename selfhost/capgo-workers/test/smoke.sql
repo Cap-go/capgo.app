@@ -1,4 +1,4 @@
--- Data for the capgo-workers smoke test (smoke.sh), on top of supabase/seed.sql: one app in
+-- Data for the capgo-workers smoke test (smoke.sh), on top of backend/seed.sql: one app in
 -- the seed's test org, a bundle stored in S3 by the test, and a public channel serving it.
 \set ON_ERROR_STOP 1
 BEGIN;

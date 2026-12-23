@@ -6,8 +6,8 @@ import {
   MAX_ACTIVE_MCP_SUBSCRIPTIONS_PER_ORG,
   MCP_EVENT_DEFAULT_TTL_MS,
   resolveSubscriptionSecret,
-} from '../supabase/functions/_backend/utils/mcp_events.ts'
-import type { AuditLogData } from '../supabase/functions/_backend/utils/webhook.ts'
+} from '../backend/functions/_backend/utils/mcp_events.ts'
+import type { AuditLogData } from '../backend/functions/_backend/utils/webhook.ts'
 
 describe('mcp events mapping', () => {
   it('maps bundle.uploaded from app_versions insert', () => {

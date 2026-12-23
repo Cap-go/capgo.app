@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
-import { getAppStatus, setAppStatus } from '../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts'
-import { getDatabaseURL, getPgClient, getReadReplicaBinding, missingAppReadSource, queryAppOwnerPostgres, recordMissingAppRead } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { markPluginStateCohort, readsUseEUReplica } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
+import { getAppStatus, setAppStatus } from '../backend/functions/_backend/plugin_runtime/utils/appStatus.ts'
+import { getDatabaseURL, getPgClient, getReadReplicaBinding, missingAppReadSource, queryAppOwnerPostgres, recordMissingAppRead } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { markPluginStateCohort, readsUseEUReplica } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../backend/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
 
 /** A plugin worker request in the SA region (SB_REGION outside workerd) with the EU replica bound, plus the SA binding of an older deploy (retired: never read). */
 function saContext(env: Record<string, unknown> = {}) {

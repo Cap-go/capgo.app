@@ -14,7 +14,7 @@ import {
   SNIPPET_EDGE_STATS_CONSUME_PATH,
   snippetEdgeQueueMaxAttempts,
   unpackSnippetEdgeChunk,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as any
 const notification = (key: string) => ({ action: 'PutObject', object: { key } })

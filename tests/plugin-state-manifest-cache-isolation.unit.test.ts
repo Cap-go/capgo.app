@@ -1,18 +1,18 @@
 import { Hono } from 'hono'
 import { afterEach, expect, it, vi } from 'vitest'
-import { getManifestDownloadSize, MAX_MANIFEST_SIZE_VERSIONS } from '../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts'
-import { pluginStateAppKey, pluginStateManifestKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { getManifestDownloadSize, MAX_MANIFEST_SIZE_VERSIONS } from '../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts'
+import { pluginStateAppKey, pluginStateManifestKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { pluginStateBucket } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 
 const database = vi.hoisted(() => ({ query: vi.fn() }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')>(),
   getPgClient: async () => ({ query: database.query }),
   closeClient: async () => undefined,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginStateStore.ts', () => ({
   // Pointer re-check after a cache write: unchanged, like the unversioned reads below.
   readPublishedGeneration: async () => null,
   readPublishedPluginState: async (_context: unknown, store: { get: (key: string) => unknown }, key: string) => ({ value: await store.get(key), revision: null }),

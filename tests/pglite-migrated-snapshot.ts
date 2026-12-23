@@ -1,7 +1,7 @@
 import type { createPgliteEngine, MigrationFile } from 'tinbase'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -15,7 +15,6 @@ import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp'
 import { Database } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 
 type PgliteDbEngine = Awaited<ReturnType<typeof createPgliteEngine>>
 
@@ -256,8 +255,19 @@ interface MigratedPgliteOptions {
   beforeVersion?: string
 }
 
+function loadBackendMigrations(projectDir: string): MigrationFile[] {
+  const migrationsDir = join(projectDir, 'backend', 'migrations')
+  const entries = readdirSync(migrationsDir).filter(entry => entry.endsWith('.sql')).sort()
+  if (entries.length === 0)
+    throw new Error(`No SQL migrations found in ${migrationsDir}`)
+  return entries.map(entry => ({
+    name: entry.replace(/\.sql$/, ''),
+    sql: readFileSync(join(migrationsDir, entry), 'utf8'),
+  }))
+}
+
 /**
- * Returns an isolated PGlite `Database` with Supabase migrations already applied,
+ * Returns an isolated PGlite `Database` with backend migrations already applied,
  * restored from a content-addressed on-disk tar snapshot (~70ms vs ~8-10s).
  */
 export async function createMigratedPgliteDatabase(options: MigratedPgliteOptions = {}): Promise<{
@@ -265,20 +275,20 @@ export async function createMigratedPgliteDatabase(options: MigratedPgliteOption
   migrations: MigrationFile[]
   targetMigration?: MigrationFile
 }> {
-  const project = await loadSupabaseProject(process.cwd())
+  const migrations = loadBackendMigrations(process.cwd())
   let targetMigration: MigrationFile | undefined
-  let selected = project.migrations
+  let selected = migrations
 
   if (options.beforeVersion) {
-    targetMigration = project.migrations.find(migration => migration.name.startsWith(options.beforeVersion!))
+    targetMigration = migrations.find(migration => migration.name.startsWith(options.beforeVersion!))
     if (!targetMigration)
       throw new Error(`migration ${options.beforeVersion} not found`)
-    selected = project.migrations.filter(migration => migration.name < targetMigration!.name)
+    selected = migrations.filter(migration => migration.name < targetMigration!.name)
   }
 
-  const { snapshotPath, baseSnapshotPath, baseMigrationsCount } = await resolveSnapshotPlan(project.migrations, selected)
+  const { snapshotPath, baseSnapshotPath, baseMigrationsCount } = await resolveSnapshotPlan(migrations, selected)
   const pg = await openOrRecoverSnapshot(snapshotPath, selected, baseSnapshotPath, baseMigrationsCount)
   await pg.exec('set search_path to "$user", public, extensions')
   const database = attachRestoredDatabase(pg)
-  return { database, migrations: project.migrations, targetMigration }
+  return { database, migrations, targetMigration }
 }

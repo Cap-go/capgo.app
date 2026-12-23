@@ -1,7 +1,7 @@
 /**
  * DEPRECATED — do not run.
  *
- * `supabase/functions/_backend/plugin_runtime/` is now the source of truth for
+ * `backend/functions/_backend/plugin_runtime/` is now the source of truth for
  * plugin request-path code. Re-running a closure copy would delete the isolate
  * and overwrite hand-tuned files.
  *

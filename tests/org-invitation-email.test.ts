@@ -1,12 +1,12 @@
 import type { Context } from 'hono'
 import { randomUUID } from 'node:crypto'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { executeSQL, POSTGRES_URL, USER_ID } from './test-utils.ts'
 
 // Use Worker bindings in this Node test; database operations remain real.
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
-  ...await vi.importActual('../supabase/functions/_backend/utils/utils.ts'),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => ({
+  ...await vi.importActual('../backend/functions/_backend/utils/utils.ts'),
   getEnv: (c: Context, key: string) => c.env[key] ?? '',
   existInEnv: (c: Context, key: string) => c.env[key] !== undefined,
 }))
@@ -14,8 +14,8 @@ vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
 let activeTransactionIdleOverrideMs: number | null = null
 let activeTransactionClient: { query: (sql: string) => Promise<{ rows: Array<Record<string, string>> }> } | null = null
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
-  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/pg.ts')>('../supabase/functions/_backend/utils/pg.ts')
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
+  const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/pg.ts')>('../backend/functions/_backend/utils/pg.ts')
   return {
     ...actual,
     withPgTransaction: async <T>(

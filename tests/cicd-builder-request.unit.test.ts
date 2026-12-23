@@ -1,7 +1,7 @@
 import type { Context, Next } from 'hono'
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app as buildApp } from '../supabase/functions/_backend/public/build/index.ts'
+import { app as buildApp } from '../backend/functions/_backend/public/build/index.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { requestBuild, query } = vi.hoisted(() => ({
@@ -10,8 +10,8 @@ const { requestBuild, query } = vi.hoisted(() => ({
 }))
 
 // Build submission is stubbed; endpoint routing, parsing and CI detection are real.
-vi.mock('../supabase/functions/_backend/public/build/request.ts', () => ({ requestBuild }))
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/public/build/request.ts', () => ({ requestBuild }))
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareKey: () => async (c: Context, next: Next) => {
     c.set('apikey', { key: 'test-build-key', user_id: 'test-user', rbac_id: '00000000-0000-0000-0000-000000000001' })
     await next()
@@ -19,8 +19,8 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   // Only /build/logs_token uses it; this test never calls that route.
   middlewareAuth: () => async (_c: Context, next: Next) => next(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => mockPgClient(query),
   closeClient: vi.fn(),
   withPgTransaction: async (pg: unknown, run: (client: unknown) => unknown) => run(pg),

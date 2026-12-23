@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn(error => error),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: vi.fn(() => Promise.resolve()),
@@ -49,7 +49,7 @@ function mockRandomUint32(value: number) {
 }
 
 afterEach(async () => {
-  const { resetAnalyticsWriteDedupForTests } = await import('../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
+  const { resetAnalyticsWriteDedupForTests } = await import('../backend/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
   resetAnalyticsWriteDedupForTests()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -57,14 +57,14 @@ afterEach(async () => {
 
 describe('analytics engine write volume', () => {
   it.each(['download_10', 'download_50', 'download_90'])('drops %s progress from APP_LOG', async (action) => {
-    const { createStatsLogs } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { createStatsLogs } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
     const writeDataPoint = vi.fn()
     await createStatsLogs(createContext({ APP_LOG: { writeDataPoint } }), 'com.example.app', 'device-1', action as any, '1.0.0')
     expect(writeDataPoint).not.toHaveBeenCalled()
   })
 
   it('retains every milestone for a sampled attempt and independently samples retries', async () => {
-    const { createStatsLogs } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { createStatsLogs } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
     const writeDataPoint = vi.fn()
     const context = createContext({ APP_LOG: { writeDataPoint } })
     for (const attempt of ['1469', '1470']) {
@@ -77,7 +77,7 @@ describe('analytics engine write volume', () => {
   })
 
   it.each(['download_complete', 'download_fail', 'get', 'set'])('keeps %s in APP_LOG', async (action) => {
-    const { createStatsLogs } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { createStatsLogs } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
     const writeDataPoint = vi.fn()
     await createStatsLogs(createContext({ APP_LOG: { writeDataPoint } }), 'com.example.app', 'device-1', action as any, '1.0.0')
     expect(writeDataPoint).toHaveBeenCalledTimes(1)
@@ -91,7 +91,7 @@ describe('analytics engine write volume', () => {
       APP_LOG_VOLUME_SAMPLE_RATE,
       appLogDeviceKept,
       trackLogsCF,
-    } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG: { writeDataPoint } })
     let kept50 = ''
@@ -198,7 +198,7 @@ describe('analytics engine write volume', () => {
   })
 
   it('keeps crashes, installs, checks, and update failures out of the volume sample', async () => {
-    const { appLogDeviceKept, trackLogsCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { appLogDeviceKept, trackLogsCF } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG: { writeDataPoint } })
     let skipped = 'device-0'
@@ -217,7 +217,7 @@ describe('analytics engine write volume', () => {
   })
 
   it('rate-limits download_manifest_file_fail bursts to 3 files per device/version per 5-minute window', async () => {
-    const { trackLogsCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { trackLogsCF } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG: { writeDataPoint } })
 
@@ -236,9 +236,9 @@ describe('analytics engine write volume', () => {
   })
 
   it('uses the same app_log volume sample on the plugin and API paths', async () => {
-    const plugin = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
-    const api = await import('../supabase/functions/_backend/utils/cloudflare.ts')
-    const { resetAnalyticsWriteDedupForTests } = await import('../supabase/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
+    const plugin = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const api = await import('../backend/functions/_backend/utils/cloudflare.ts')
+    const { resetAnalyticsWriteDedupForTests } = await import('../backend/functions/_backend/plugin_runtime/utils/analyticsWriteDedup.ts')
     expect(plugin.APP_LOG_VOLUME_SAMPLE_RATE).toBe(api.APP_LOG_VOLUME_SAMPLE_RATE)
     expect(plugin.APP_LOG_TELEMETRY_SAMPLE_RATE).toBe(api.APP_LOG_TELEMETRY_SAMPLE_RATE)
     expect(plugin.APP_LOG_HIGH_VOLUME_SAMPLE_RATE).toBe(api.APP_LOG_HIGH_VOLUME_SAMPLE_RATE)
@@ -278,8 +278,8 @@ describe('analytics engine write volume', () => {
   })
 
   it('scales population totals and aggregates cohort device counts per device before combining', async () => {
-    const { readStatsInsightsCF } = await import('../supabase/functions/_backend/utils/cloudflare.ts')
-    const { lintAnalyticsEngineSql } = await import('../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts')
+    const { readStatsInsightsCF } = await import('../backend/functions/_backend/utils/cloudflare.ts')
+    const { lintAnalyticsEngineSql } = await import('../backend/functions/_backend/utils/analyticsEngineSqlLint.ts')
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       const body = String(init?.body ?? '')
       if (body.includes('sum(device_weight) AS device_count') && !body.includes('GROUP BY action'))
@@ -312,7 +312,7 @@ describe('analytics engine write volume', () => {
   })
 
   it('samples APP_LOG_EXTERNAL and stores the sample rate in double2', async () => {
-    const { APP_LOG_EXTERNAL_SAMPLE_RATE, trackLogsCFExternal } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { APP_LOG_EXTERNAL_SAMPLE_RATE, trackLogsCFExternal } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG_EXTERNAL: { writeDataPoint } })
 
@@ -329,7 +329,7 @@ describe('analytics engine write volume', () => {
   })
 
   it('logs both /updates (get) and /stats (stats) from on-prem apps to APP_LOG_EXTERNAL', async () => {
-    const { onPremStats } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { onPremStats } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
     mockRandomUint32(0)
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG_EXTERNAL: { writeDataPoint } })
@@ -346,8 +346,8 @@ describe('analytics engine write volume', () => {
   })
 
   it('omits APP_LOG dimension blobs when device data collection flags are off', async () => {
-    const { sendStatsAndDevice } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
-    const { DEFAULT_DEVICE_DATA_COLLECTION } = await import('../supabase/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts')
+    const { sendStatsAndDevice } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { DEFAULT_DEVICE_DATA_COLLECTION } = await import('../backend/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts')
     const writeDataPoint = vi.fn()
     const collection = {
       ...DEFAULT_DEVICE_DATA_COLLECTION,
@@ -381,8 +381,8 @@ describe('analytics engine write volume', () => {
   })
 
   it('flags a failure log that was not counted as a version fail in blob10', async () => {
-    const { sendStatsAndDevice } = await import('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
-    const { DEFAULT_DEVICE_DATA_COLLECTION } = await import('../supabase/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts')
+    const { sendStatsAndDevice } = await import('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts')
+    const { DEFAULT_DEVICE_DATA_COLLECTION } = await import('../backend/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts')
     const writeDataPoint = vi.fn()
     await sendStatsAndDevice(
       createContext({ APP_LOG: { writeDataPoint } }),
@@ -411,8 +411,8 @@ describe('analytics engine write volume', () => {
   })
 
   it('omits DEVICE_INFO blobs for disabled collection fields', async () => {
-    const { trackDevicesCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
-    const { applyDeviceDataCollectionToDevice, DEFAULT_DEVICE_DATA_COLLECTION } = await import('../supabase/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts')
+    const { trackDevicesCF } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { applyDeviceDataCollectionToDevice, DEFAULT_DEVICE_DATA_COLLECTION } = await import('../backend/functions/_backend/plugin_runtime/utils/deviceDataCollection.ts')
     const writeDataPoint = vi.fn()
     const source = {
       app_id: 'com.example.app',
@@ -451,7 +451,7 @@ describe('analytics engine write volume', () => {
   })
 
   it('scales the external update count by the stored sample rate', async () => {
-    const { countUpdatesFromLogsExternalCF } = await import('../supabase/functions/_backend/utils/cloudflare.ts')
+    const { countUpdatesFromLogsExternalCF } = await import('../backend/functions/_backend/utils/cloudflare.ts')
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ meta: [{ name: 'count', type: 'Float64' }], data: [{ count: 1236.7 }] })))
     const c = createContext({ CF_ACCOUNT_ANALYTICS_ID: 'account', CF_ANALYTICS_TOKEN: 'token' })
 
@@ -462,7 +462,7 @@ describe('analytics engine write volume', () => {
   })
 
   it('coalesces concurrent trackDeviceUsageCF calls and skips repeat writes in isolate memory', async () => {
-    const { trackDeviceUsageCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { trackDeviceUsageCF } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const store = new Map<string, Response>()
     const match = vi.fn(async (req: Request) => {
       await new Promise(resolve => setTimeout(resolve, 35))
@@ -496,7 +496,7 @@ describe('analytics engine write volume', () => {
   })
 
   it('coalesces identical concurrent trackDevicesCF calls while preserving concurrent state changes', async () => {
-    const { trackDevicesCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { trackDevicesCF } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const store = new Map<string, Response>()
     const match = vi.fn(async (req: Request) => {
       await new Promise(resolve => setTimeout(resolve, 35))
@@ -550,8 +550,8 @@ describe('analytics engine write volume', () => {
   })
 
   it('skips stale snippet edge replay writes in trackDevicesCF when replay eventTime predates cached_at', async () => {
-    const { trackDevicesCF } = await import('../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts')
-    const { markSnippetEdgeReplay } = await import('../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
+    const { trackDevicesCF } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
+    const { markSnippetEdgeReplay } = await import('../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts')
     const store = new Map<string, Response>()
     vi.stubGlobal('caches', {
       open: async () => ({

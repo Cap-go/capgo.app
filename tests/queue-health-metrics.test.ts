@@ -1,4 +1,4 @@
-import type { QueueHealthThresholds } from '../supabase/functions/_backend/public/queue_health.ts'
+import type { QueueHealthThresholds } from '../backend/functions/_backend/public/queue_health.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
@@ -11,7 +11,7 @@ import {
   MIN_NEVER_READ_STALE_SECONDS,
   NEVER_READ_INTERVAL_MULTIPLIER,
   STUCK_READ_CT_THRESHOLD,
-} from '../supabase/functions/_backend/public/queue_health.ts'
+} from '../backend/functions/_backend/public/queue_health.ts'
 import { cleanupPostgresClient, executeSQL, getPostgresClient } from './test-utils.ts'
 
 const thresholds: QueueHealthThresholds = {

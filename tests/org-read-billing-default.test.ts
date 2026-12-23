@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { retryTransientSqlError } from './sql-retry.ts'
 import { POSTGRES_URL, USER_ID, USER_PASSWORD_HASH, withAuthenticatedUser } from './test-utils.ts'

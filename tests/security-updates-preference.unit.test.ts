@@ -1,7 +1,7 @@
-import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql, type SQL } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
-import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledBackend, orgEmailNotificationTestUtils as backendOrgEmailTestUtils } from '../supabase/functions/_backend/utils/org_email_notifications.ts'
+import { isUserEmailPreferenceEnabled as isUserEmailPreferenceEnabledBackend, orgEmailNotificationTestUtils as backendOrgEmailTestUtils } from '../backend/functions/_backend/utils/org_email_notifications.ts'
 
 const { isBentoConfiguredMock, trackBentoEventMock, closeClientMock, getPgClientMock } = vi.hoisted(() => ({
   isBentoConfiguredMock: vi.fn(),
@@ -10,13 +10,13 @@ const { isBentoConfiguredMock, trackBentoEventMock, closeClientMock, getPgClient
   getPgClientMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: isBentoConfiguredMock,
   trackBentoEvent: trackBentoEventMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
-  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/pg.ts')>('../supabase/functions/_backend/utils/pg.ts')
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
+  const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/pg.ts')>('../backend/functions/_backend/utils/pg.ts')
   return {
     ...actual,
     closeClient: closeClientMock,
@@ -24,7 +24,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
   }
 })
 
-const { sendEmailToOrgMembers: sendEmailToOrgMembersBackend } = await import('../supabase/functions/_backend/utils/org_email_notifications.ts')
+const { sendEmailToOrgMembers: sendEmailToOrgMembersBackend } = await import('../backend/functions/_backend/utils/org_email_notifications.ts')
 
 const helpers = [
   { name: 'backend', fn: isUserEmailPreferenceEnabledBackend },

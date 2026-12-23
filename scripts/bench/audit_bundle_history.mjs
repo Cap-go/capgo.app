@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
-import * as pg from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { compileConsoleQuery } from '../../supabase/functions/_backend/private/console_query_sql.ts'
+import * as pg from '../../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { compileConsoleQuery } from '../../backend/functions/_backend/private/console_query_sql.ts'
 
 // Run with Bun against a seeded local database. Only isolated schema copies
 // are committed for concurrent readers, then dropped. Public fixtures roll back.
@@ -16,7 +16,7 @@ const schema = `audit_bundle_history_bench_${randomUUID().replaceAll('-', '').sl
 const owner = 'c591b04e-cf29-4945-b9a0-776d0672061a'
 const org = '046a36ac-e03c-4590-9257-bd6c9dba9ee8'
 const otherOrg = '34a8c55d-2d0f-4652-a43f-684c7a9403ac'
-const migration = readFileSync(new URL('../../supabase/migrations/20261029003622_audit_bundle_history_index.sql', import.meta.url), 'utf8')
+const migration = readFileSync(new URL('../../backend/migrations/20261029003622_audit_bundle_history_index.sql', import.meta.url), 'utf8')
 const results = { rows: 360000, runs: {}, plans: {}, errors: 0 }
 
 await client.connect()

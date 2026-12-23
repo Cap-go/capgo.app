@@ -14,32 +14,32 @@ const {
   syncUserPreferenceTagsMock: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento_first_org.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento_first_org.ts', () => ({
   normalizeBentoEmail: (email: string) => email.trim().toLowerCase(),
   syncBentoFirstOrgOnEmailChange: syncBentoFirstOrgOnEmailChangeMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/image.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image.ts', () => ({
   cleanStoredImageMetadata: cleanStoredImageMetadataMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   createApiKey: createApiKeyMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_preferences.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/user_preferences.ts', () => ({
   syncUserPreferenceTags: syncUserPreferenceTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_display_name_sync.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/user_display_name_sync.ts', () => ({
   userDisplayNameChanged: (oldRecord: { first_name: string, last_name: string } | undefined, record: { first_name: string, last_name: string }) => {
     if (!oldRecord)
       return false
@@ -48,7 +48,7 @@ vi.mock('../supabase/functions/_backend/utils/user_display_name_sync.ts', () => 
   syncUserDisplayNameIntegrations: syncUserDisplayNameIntegrationsMock,
 }))
 
-const { app } = await import('../supabase/functions/_backend/triggers/on_user_update.ts')
+const { app } = await import('../backend/functions/_backend/triggers/on_user_update.ts')
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 

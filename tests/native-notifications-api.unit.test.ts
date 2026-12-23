@@ -4,7 +4,7 @@ import {
   createNotificationIdentityProof,
   decryptProviderSecretWithSecretKey,
   deriveNativeNotificationIdentity,
-} from '../supabase/functions/_backend/utils/nativeNotifications.ts'
+} from '../backend/functions/_backend/utils/nativeNotifications.ts'
 import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const textEncoder = new TextEncoder()
@@ -34,22 +34,22 @@ const {
   getPgClientMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (_c: unknown, next: () => Promise<void>) => next(),
   middlewareKey: () => async (_c: unknown, next: () => Promise<void>) => next(),
   middlewareV2: () => async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/rbac.ts')>()
+vi.mock('../backend/functions/_backend/utils/rbac.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/rbac.ts')>()
   return {
     ...actual,
     checkPermission: checkPermissionMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   return {
     ...actual,
     closeClient: closeClientMock,
@@ -120,7 +120,7 @@ describe('native notifications API', () => {
       }],
     })
 
-    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const { app } = await import('../backend/functions/_backend/public/notifications/index.ts')
     const response = await app.fetch(
       new Request('http://local/providers?app_id=com.demo.app'),
       { NOTIFICATIONS_TOKEN_SECRET: 'api-secret' },
@@ -138,7 +138,7 @@ describe('native notifications API', () => {
       .mockResolvedValueOnce({ rows: [{ provider: 'fcm', status: 'configured', config: { projectId: 'demo-project' }, secret_ref: 'FCM_SECRET' }] })
       .mockResolvedValueOnce({ rows: [{ owner_org: '00000000-0000-4000-8000-000000000001' }] })
       .mockResolvedValue({ rows: [{ id: 'campaign-background' }] })
-    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const { app } = await import('../backend/functions/_backend/public/notifications/index.ts')
     const queueSend = vi.fn().mockResolvedValue(undefined)
 
     const response = await app.fetch(
@@ -180,7 +180,7 @@ describe('native notifications API', () => {
   })
 
   it.each([null, '', true, false, -1, 1.5, '2'])('rejects invalid badge value %j on POST /badge', async (invalidBadge) => {
-    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const { app } = await import('../backend/functions/_backend/public/notifications/index.ts')
     const response = await app.fetch(
       new Request('http://local/badge', {
         method: 'POST',
@@ -203,7 +203,7 @@ describe('native notifications API', () => {
     executeMock.mockResolvedValueOnce({
       rows: [{ provider: 'fcm', status: 'configured', config: { projectId: 'demo-project' }, secret_ref: 'FCM_SECRET' }],
     })
-    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const { app } = await import('../backend/functions/_backend/public/notifications/index.ts')
     const queueSend = vi.fn().mockResolvedValue(undefined)
 
     const response = await app.fetch(
@@ -238,7 +238,7 @@ describe('native notifications API', () => {
     { broadcast: 1 },
     { broadcast: false },
   ])('rejects invalid target %j on POST /send', async (invalidTarget) => {
-    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const { app } = await import('../backend/functions/_backend/public/notifications/index.ts')
     const response = await app.fetch(
       new Request('http://local/send', {
         method: 'POST',
@@ -270,7 +270,7 @@ describe('native notifications API', () => {
       expect(nextIdentity.deviceKey).not.toBe(previousDeviceKey)
 
       const registryWrites: string[] = []
-      const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+      const { app } = await import('../backend/functions/_backend/public/notifications/index.ts')
       const response = await app.fetch(
         new Request('http://local/register', {
           method: 'POST',
@@ -312,7 +312,7 @@ describe('native notifications API', () => {
   })
 
   it('rejects invalid pushUpdateInstallMode on PUT /settings and invalid installMode on POST /update-check', async () => {
-    const { app } = await import('../supabase/functions/_backend/public/notifications/index.ts')
+    const { app } = await import('../backend/functions/_backend/public/notifications/index.ts')
 
     const settingsRes = await app.fetch(
       new Request('http://local/settings', {

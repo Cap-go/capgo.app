@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite'
-import { compileSql, type SQL } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql, type SQL } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Context } from 'hono'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
@@ -13,17 +13,17 @@ const mocks = vi.hoisted(() => ({
   trackBentoEvent: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgExecutor: mocks.getPgExecutor,
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   logPgError: mocks.logPgError,
 }))
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({ trackBentoEvent: mocks.trackBentoEvent }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({ trackBentoEvent: mocks.trackBentoEvent }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
 
-const { getPgExecutor } = await import('../supabase/functions/_backend/utils/pg.ts')
-const api = await import('../supabase/functions/_backend/utils/notifications.ts')
+const { getPgExecutor } = await import('../backend/functions/_backend/utils/pg.ts')
+const api = await import('../backend/functions/_backend/utils/notifications.ts')
 const orgId = '00000000-0000-4000-8000-000000000001'
 const eventName = 'org:test_notification'
 const uniqId = 'precision-regression'

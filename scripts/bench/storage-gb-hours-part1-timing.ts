@@ -4,8 +4,9 @@
  * backfill_missing_storage_lifetimes has representative work. Timing excludes
  * that backfill until app_versions rows are seeded (see seed_app_versions).
  */
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Database, createPgliteEngine } from 'tinbase'
-import { loadSupabaseProject } from 'tinbase/node'
 
 const BENCH_USER = '00000000-0000-4000-8000-000000000002'
 const BENCH_ORG = '00000000-0000-4000-8000-000000000001'
@@ -21,16 +22,22 @@ const SEED_DSH = Math.max(1, Math.round(PROD.daily_storage_hourly * SCALE))
 const SEED_VM = Math.max(1, Math.round(PROD.version_meta * SCALE))
 const SEED_LIVE_VERSIONS = Math.min(200, SEED_VM)
 
+const migrationsDir = join(process.cwd(), 'backend', 'migrations')
+const migrations = readdirSync(migrationsDir)
+  .filter(entry => entry.endsWith('.sql'))
+  .sort()
+  .map(entry => ({ name: entry.replace(/\.sql$/, ''), sql: readFileSync(join(migrationsDir, entry), 'utf8') }))
+if (migrations.length === 0)
+  throw new Error(`No SQL migrations found in ${migrationsDir}`)
 const database = await Database.create(await createPgliteEngine())
-const project = await loadSupabaseProject(process.cwd())
-const migration = project.migrations.find((m) =>
+const migration = migrations.find((m) =>
   m.name.startsWith('20261117152120_storage_gb_hours_billing'),
 )
 if (!migration)
   throw new Error('migration 20261117152120 not found')
 
 try {
-  const prior = project.migrations.filter((m) => {
+  const prior = migrations.filter((m) => {
     const ts = Number(m.name.match(/^(\d+)/)?.[1] ?? 0)
     return ts > 0 && ts < MIGRATION_TS
   })

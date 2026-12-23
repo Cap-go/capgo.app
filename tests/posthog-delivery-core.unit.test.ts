@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { deliverPosthogCapture } from '../supabase/functions/_backend/utils/posthog_delivery.ts'
+import { deliverPosthogCapture } from '../backend/functions/_backend/utils/posthog_delivery.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 it('delivers provider-ready snapshots without any Hono context or database', async () => {

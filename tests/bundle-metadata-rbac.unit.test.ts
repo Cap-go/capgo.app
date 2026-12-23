@@ -5,7 +5,7 @@ const checkPermissionMock = vi.fn()
 const queryMock = vi.fn()
 const withRlsContextMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareKey: () => async (c: any, next: () => Promise<void>) => {
     c.set('apikey', { key: 'test-apikey', user_id: 'user-1' })
     c.set('auth', { userId: 'user-1', authType: 'apikey', apikey: { key: 'test-apikey', user_id: 'user-1' }, jwt: null })
@@ -13,11 +13,11 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => checkPermissionMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: (_c: unknown, principal: unknown, run: (client: unknown) => unknown) => {
     withRlsContextMock(principal)
@@ -25,7 +25,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   },
 }))
 
-const { app } = await import('../supabase/functions/_backend/public/bundle/update_metadata.ts')
+const { app } = await import('../backend/functions/_backend/public/bundle/update_metadata.ts')
 
 function postJson(body: unknown) {
   return new Request('http://local/', {

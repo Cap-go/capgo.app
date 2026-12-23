@@ -10,23 +10,23 @@ const mocks = vi.hoisted(() => ({
   serializeError: vi.fn(error => error),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: mocks.cloudlog,
   cloudlogErr: mocks.cloudlogErr,
   serializeError: mocks.serializeError,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({
   countAllApps: mocks.countAllApps,
   countAllUpdates: mocks.countAllUpdates,
   countAllUpdatesExternal: mocks.countAllUpdatesExternal,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/public_live_update_metrics.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/public_live_update_metrics.ts', () => ({
   getPublicLiveUpdateMetricsCF: mocks.getPublicLiveUpdateMetricsCF,
 }))
 
-const { app, sanitizePublicLiveUpdateMetrics, WEBSITE_STATS_FALLBACK } = await import('../supabase/functions/_backend/private/public_stats.ts')
+const { app, sanitizePublicLiveUpdateMetrics, WEBSITE_STATS_FALLBACK } = await import('../backend/functions/_backend/private/public_stats.ts')
 
 describe('public stats endpoint', () => {
   beforeEach(() => {

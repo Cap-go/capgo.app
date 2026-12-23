@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, expect, it } from 'vitest'
-import { buildWeeklyEmailMetadata, computeWeeklyInstallStats, getWeeklyReportRange, WEEKLY_REPORT_SQL } from '../supabase/functions/_backend/utils/cron_email_stats.ts'
+import { buildWeeklyEmailMetadata, computeWeeklyInstallStats, getWeeklyReportRange, WEEKLY_REPORT_SQL } from '../backend/functions/_backend/utils/cron_email_stats.ts'
 import { POSTGRES_URL } from './test-utils.ts'
 
 const pool = new Pool({ connectionString: POSTGRES_URL, max: 2 })

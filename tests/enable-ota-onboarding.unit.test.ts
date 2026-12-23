@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { APP_ONBOARDING_OTA_V1_STEP_IDS } from '../supabase/functions/_backend/utils/appOnboarding.ts'
-import { enableOtaChecklist, UnsupportedOnboardingVersion } from '../supabase/functions/_backend/utils/enableAppOnboarding.ts'
+import { APP_ONBOARDING_OTA_V1_STEP_IDS } from '../backend/functions/_backend/utils/appOnboarding.ts'
+import { enableOtaChecklist, UnsupportedOnboardingVersion } from '../backend/functions/_backend/utils/enableAppOnboarding.ts'
 
 const at = '2026-10-24T10:00:00.000Z'
 const builder = { ios: { prepare_certificate: { status: 'done', at } }, android: { prepare_keystore: { status: 'warning', annotation: 'keep', at } } }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { syncPluginStateManifestPage } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+import { syncPluginStateManifestPage } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 
 /** The provider binding is external to Vitest. Exercise the real continuation
  * helper with a lightweight writer that enforces the production operation cap. */

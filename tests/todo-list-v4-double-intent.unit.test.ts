@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { createABTestAssignments, resolveABTestAssignments, validateABTestsConfig } from '../supabase/functions/_backend/utils/ab_test_allocation.ts'
-import rawConfig from '../supabase/functions/_backend/utils/ab_tests.json'
+import { createABTestAssignments, resolveABTestAssignments, validateABTestsConfig } from '../backend/functions/_backend/utils/ab_test_allocation.ts'
+import rawConfig from '../backend/functions/_backend/utils/ab_tests.json'
 
 const name = 'todo_list_v4_double_intent'
 const at = '2026-10-18T00:00:00.000Z'

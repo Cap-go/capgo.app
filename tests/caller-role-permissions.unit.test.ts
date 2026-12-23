@@ -5,13 +5,13 @@ const { executeMock } = vi.hoisted(() => ({
   executeMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgClient: vi.fn(),
   getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
 }))
 
-const { callerHoldsAllRolePermissions } = await import('../supabase/functions/_backend/utils/rbac.ts')
+const { callerHoldsAllRolePermissions } = await import('../backend/functions/_backend/utils/rbac.ts')
 
 describe('callerHoldsAllRolePermissions', () => {
   it('returns false when any target role permission is missing', async () => {

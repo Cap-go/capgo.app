@@ -1,9 +1,9 @@
-import type { ManifestUploadObjectReader, StoredManifestObject } from '../supabase/functions/_backend/utils/manifest_upload_reuse.ts'
+import type { ManifestUploadObjectReader, StoredManifestObject } from '../backend/functions/_backend/utils/manifest_upload_reuse.ts'
 import { describe, expect, it } from 'vitest'
 import { resolveManifestUploadResponse } from '../cli/src/bundle/manifest-upload.ts'
-import { verifyManifestSizeReceipts } from '../supabase/functions/_backend/utils/manifest_size_receipt.ts'
-import { createManifestUploadResponse, validateManifestUploadRequest } from '../supabase/functions/_backend/utils/manifest_upload.ts'
-import { createManifestReuseReceipts, createR2ManifestObjectReader, describeStorageFailure, findExistingManifestObjects, MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES } from '../supabase/functions/_backend/utils/manifest_upload_reuse.ts'
+import { verifyManifestSizeReceipts } from '../backend/functions/_backend/utils/manifest_size_receipt.ts'
+import { createManifestUploadResponse, validateManifestUploadRequest } from '../backend/functions/_backend/utils/manifest_upload.ts'
+import { createManifestReuseReceipts, createR2ManifestObjectReader, describeStorageFailure, findExistingManifestObjects, MANIFEST_REUSE_HEAD_ONLY_MAX_ENTRIES } from '../backend/functions/_backend/utils/manifest_upload_reuse.ts'
 
 const CAPABILITY_SECRET = '0123456789abcdef0123456789abcdef'
 const RECEIPT_SECRET = 'receipt-secret-receipt-secret-32b'

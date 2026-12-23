@@ -3,7 +3,7 @@ import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const pgQuery = vi.fn()
 const pgClient = mockPgClient((sql, values) => pgQuery(sql, values ? [...values] : []))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(async () => {}),
   getPgClient: vi.fn(async () => pgClient),
   withPgTransaction: async (_pg: unknown, run: (tx: typeof pgClient) => Promise<unknown>) => run(pgClient),
@@ -13,7 +13,7 @@ const cacheStore = new Map<string, unknown>()
 const cachePuts: Array<{ key: string, payload: unknown, ttlSeconds: number, timeoutMs?: number }> = []
 const quotaCacheUnavailable = { active: false }
 const quotaCacheWriteFails = { active: false }
-vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
+vi.mock('../backend/functions/_backend/utils/cache.ts', () => {
   const CACHE_QUOTA_READ_UNAVAILABLE = Symbol('cache-quota-read-unavailable')
   return {
     CACHE_QUOTA_READ_UNAVAILABLE,
@@ -48,18 +48,18 @@ vi.mock('../supabase/functions/_backend/utils/cache.ts', () => {
 const VALID_KEY = 'capgo_11111111-1111-4111-8111-111111111111'
 const ALLOWED_ORG = '22222222-2222-4222-8222-222222222222'
 const OTHER_ORG = '33333333-3333-4333-8333-333333333333'
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async importOriginal => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   checkKey: vi.fn(async (_c: unknown, key: string) => key === VALID_KEY ? { id: 7, user_id: 'user-7', key, rbac_id: null } : null),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', async importOriginal => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   checkPermission: vi.fn(async (_c: unknown, permission: string, scope: { orgId?: string }) => permission === 'org.read' && scope.orgId === ALLOWED_ORG),
 }))
 
-import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
-import { sha256Hex } from '../supabase/functions/_backend/mcp/oauth_utils.ts'
-import { app } from '../supabase/functions/_backend/private/doc_feedback.ts'
+import { MCP_TOOLS } from '../backend/functions/_backend/mcp/tools.ts'
+import { sha256Hex } from '../backend/functions/_backend/mcp/oauth_utils.ts'
+import { app } from '../backend/functions/_backend/private/doc_feedback.ts'
 import {
   docFeedbackInputSchema,
   hashDocFeedbackMessage,
@@ -68,8 +68,8 @@ import {
   bumpDocFeedbackRateLimit,
   isDocFeedbackRateLimited,
   scrubDocFeedbackText,
-} from '../supabase/functions/_backend/utils/doc_agent_feedback.ts'
-import { isSecretBodyRoute } from '../supabase/functions/_backend/utils/sensitive_url.ts'
+} from '../backend/functions/_backend/utils/doc_agent_feedback.ts'
+import { isSecretBodyRoute } from '../backend/functions/_backend/utils/sensitive_url.ts'
 
 function fakeContext(headers: Record<string, string> = {}) {
   return { req: { url: 'https://api.capgo.app/private/docs/feedback', header: (name: string) => headers[name.toLowerCase()] } } as never
@@ -693,7 +693,7 @@ describe('POST /private/docs/feedback identity and errors', () => {
   })
 
   it('throttles API key lookups per IP before checkKey runs', async () => {
-    const { checkKey } = await import('../supabase/functions/_backend/utils/supabase.ts')
+    const { checkKey } = await import('../backend/functions/_backend/utils/supabase.ts')
     const ipHash = await sha256Hex('doc-feedback-ip:198.51.100.20')
     const lookupKey = `https://example.com/rate-limit/doc-feedback/key-lookup?${new URLSearchParams({ ip: ipHash })}`
     cacheStore.set(lookupKey, { count: 240, resetAt: Date.now() + 60_000 })

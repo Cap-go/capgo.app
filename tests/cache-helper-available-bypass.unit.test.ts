@@ -8,18 +8,18 @@ const pgMocks = vi.hoisted(() => ({
   logPgError: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: pgMocks.getPgClient,
   closeClient: pgMocks.closeClient,
   getPgExecutor: pgMocks.getPgExecutor,
   logPgError: pgMocks.logPgError,
 }))
 
-import { generateChannelPreviewUrl, generatePreviewUrl, handlePreviewRequest } from '../supabase/functions/_backend/files/preview.ts'
-import { deleteAppStatus, getAppStatus, setAppStatus } from '../supabase/functions/_backend/utils/appStatus.ts'
-import { DEFAULT_DEVICE_DATA_COLLECTION } from '../supabase/functions/_backend/utils/deviceDataCollection.ts'
-import { sendNotifOrgCached } from '../supabase/functions/_backend/utils/notifications.ts'
-import { sendNotifToOrgMembersCached } from '../supabase/functions/_backend/utils/org_email_notifications.ts'
+import { generateChannelPreviewUrl, generatePreviewUrl, handlePreviewRequest } from '../backend/functions/_backend/files/preview.ts'
+import { deleteAppStatus, getAppStatus, setAppStatus } from '../backend/functions/_backend/utils/appStatus.ts'
+import { DEFAULT_DEVICE_DATA_COLLECTION } from '../backend/functions/_backend/utils/deviceDataCollection.ts'
+import { sendNotifOrgCached } from '../backend/functions/_backend/utils/notifications.ts'
+import { sendNotifToOrgMembersCached } from '../backend/functions/_backend/utils/org_email_notifications.ts'
 
 function createMemoryCache() {
   const store = new Map<string, Response>()

@@ -1,25 +1,25 @@
-import type { PluginStateAppDoc, PluginStateChannelRow, PluginStateManifestDoc } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import type { PluginStateAppDoc, PluginStateChannelRow, PluginStateManifestDoc } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CacheHelper } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
-import { getManifestDownloadSize } from '../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts'
-import { getAppVersionsByAppIdPg } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { abandonPluginStateRequest, createPluginStateDatabase, PluginStateMiss, PluginStateSession, resetPluginStateMemory, shouldUsePluginState, startPluginStateRequest, syncPrewarmedAppToRegionDo } from '../supabase/functions/_backend/plugin_runtime/utils/pluginState.ts'
-import { evalAppVersion, evalChannelById, evalChannelDevice, evalCompatibleChannels, evalDefaultChannel, evalManifestSizeLookup, evalManifestVersionSizes, evalPlanValid } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateEval.ts'
-import { pluginStateAppKey, pluginStateDeviceKey, pluginStateDeviceKeyPrefix, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey, pluginStateVersionKeyPrefix } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
-import { PLUGIN_STATE_REGION_DO_TTL_MS } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
-import { putCachedPointer } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
-import { parsePluginStateShareBps, pluginStateBucket } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
-import { parsePluginStateApp, parsePluginStateManifest } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateValidation.ts'
-import { pluginStateAppCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
+import { CacheHelper } from '../backend/functions/_backend/plugin_runtime/utils/cache.ts'
+import { getManifestDownloadSize } from '../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts'
+import { getAppVersionsByAppIdPg } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { abandonPluginStateRequest, createPluginStateDatabase, PluginStateMiss, PluginStateSession, resetPluginStateMemory, shouldUsePluginState, startPluginStateRequest, syncPrewarmedAppToRegionDo } from '../backend/functions/_backend/plugin_runtime/utils/pluginState.ts'
+import { evalAppVersion, evalChannelById, evalChannelDevice, evalCompatibleChannels, evalDefaultChannel, evalManifestSizeLookup, evalManifestVersionSizes, evalPlanValid } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateEval.ts'
+import { pluginStateAppKey, pluginStateDeviceKey, pluginStateDeviceKeyPrefix, pluginStateImmutableKey, pluginStateManifestKey, pluginStateVersionKey, pluginStateVersionKeyPrefix } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { PLUGIN_STATE_REGION_DO_TTL_MS } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegionDo.ts'
+import { putCachedPointer } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateStore.ts'
+import { parsePluginStateShareBps, pluginStateBucket } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+import { parsePluginStateApp, parsePluginStateManifest } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateValidation.ts'
+import { pluginStateAppCacheTag } from '../backend/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 
 const publishedGenerationState = {
   current: null as string | null,
   onReadGeneration: null as (() => string | null) | null,
 }
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/pluginStateStore.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pluginStateStore.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/pluginStateStore.ts')>()
   return {
     ...actual,
     // Pointer re-check after a cache write: controlled per-test via publishedGenerationState.

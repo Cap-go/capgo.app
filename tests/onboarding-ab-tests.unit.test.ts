@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildInitialSignupABTestOnboarding } from '../supabase/functions/_backend/utils/ab_tests.ts'
+import { buildInitialSignupABTestOnboarding } from '../backend/functions/_backend/utils/ab_tests.ts'
 import {
   CONVERSION_EXPERIMENTS_ENROLL_AFTER,
   FAST_FIRST_APP_ONBOARDING_AB_TEST,

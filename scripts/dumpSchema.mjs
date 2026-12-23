@@ -5,10 +5,10 @@ import { LOCAL_DB_HINT, resolveSchemaDbUrl } from './schema-db.mjs'
 
 const execFile = util.promisify(execFileCb)
 
-// supabase/schemas/prod.sql, dumped by pg_dump in Docker instead of `supabase db dump`. Production
+// backend/schemas/prod.sql, dumped by pg_dump in Docker instead of `supabase db dump`. Production
 // runs Postgres 18, and pg_dump refuses servers newer than itself, so the image is pinned to 18.
 export const PG_DUMP_IMAGE = 'postgres:18'
-export const SCHEMA_FILE = 'supabase/schemas/prod.sql'
+export const SCHEMA_FILE = 'backend/schemas/prod.sql'
 
 // Same output as `supabase db dump` (Supabase CLI v2.109.1, apps/cli-go/pkg/migration/dump.go
 // InternalSchemas and pkg/migration/scripts/dump_schema.sh): the same schemas are excluded and the

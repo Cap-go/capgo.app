@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/private/onboarding_ab_tests.ts'
+import { app } from '../backend/functions/_backend/private/onboarding_ab_tests.ts'
 
 const { authState, getOrCreateUserABTestsMock } = vi.hoisted(() => ({
   authState: {
@@ -13,12 +13,12 @@ const { authState, getOrCreateUserABTestsMock } = vi.hoisted(() => ({
   getOrCreateUserABTestsMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/ab_tests.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/ab_tests.ts', () => ({
   getOrCreateUserABTests: getOrCreateUserABTestsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/hono_middleware.ts')>()
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/hono_middleware.ts')>()
   return {
     ...actual,
     middlewareAuth: () => {

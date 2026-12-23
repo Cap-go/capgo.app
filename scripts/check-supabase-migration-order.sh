@@ -115,7 +115,7 @@ fi
 : > "${base_timestamps_file}"
 latest_base_timestamp='00000000000000'
 while IFS= read -r file; do
-  [[ "$file" != supabase/migrations/*.sql ]] && continue
+  [[ "$file" != backend/migrations/*.sql && "$file" != supabase/migrations/*.sql ]] && continue
   if ! extract_timestamp "$file" ts; then
     continue
   fi
@@ -123,7 +123,7 @@ while IFS= read -r file; do
   if [[ "$ts" > "$latest_base_timestamp" ]]; then
     latest_base_timestamp="$ts"
   fi
-done < <(git ls-tree -r --name-only "${base_ref}" -- supabase/migrations)
+done < <(git ls-tree -r --name-only "${base_ref}" -- backend/migrations supabase/migrations)
 
 status=0
 
@@ -132,17 +132,25 @@ status=0
 # sanctioned way to repair an out-of-order migration (one whose timestamp sorts
 # before a migration already applied on a remote, which `supabase db push`
 # rejects) without altering its SQL. Content edits and deletions stay blocked.
+# Also allow a pure (100% identical content) directory relocation from
+# supabase/migrations/<file>.sql to backend/migrations/<file>.sql.
 restamped_files=''
-while IFS=$'\t' read -r similarity _old_path new_path; do
+relocated_files=''
+while IFS=$'\t' read -r similarity old_path new_path; do
   [[ -z "${new_path:-}" ]] && continue
   [[ "$similarity" != "R100" ]] && continue
+  if [[ "$old_path" == supabase/migrations/*.sql && "$new_path" == backend/migrations/*.sql \
+    && "${old_path##*/}" == "${new_path##*/}" ]]; then
+    relocated_files+="${new_path}"$'\n'
+    continue
+  fi
   if ! extract_timestamp "$new_path" new_ts; then
     continue
   fi
   if (( 10#$new_ts > 10#$latest_base_timestamp )); then
     restamped_files+="${new_path}"$'\n'
   fi
-done < <(git diff --name-status -M100% --diff-filter=R "${base_ref}...HEAD" -- 'supabase/migrations/*.sql')
+done < <(git diff --name-status -M100% --diff-filter=R "${base_ref}...HEAD" -- 'backend/migrations/*.sql' 'supabase/migrations/*.sql')
 
 # Migrations that failed before they were recorded in production. Permit only
 # the audited repairs below; later edits stay blocked by the exact blob hash.
@@ -155,9 +163,12 @@ is_failed_migration_hotfix() {
   local blob
   blob="$(git hash-object "$file")"
   case "${file}:${blob}" in
+    backend/migrations/20260713114104_harden_rbac_compat_cleanup_after_rls.sql:17dfb3f478bff6b52bc71a85f0016cce11f1d789|\
     supabase/migrations/20260713114104_harden_rbac_compat_cleanup_after_rls.sql:17dfb3f478bff6b52bc71a85f0016cce11f1d789) return 0 ;;
+    backend/migrations/20261027220500_delta_storage_backfill.sql:0bf94d5123ca6e72cca0b72dd3013857846f20c4|\
     supabase/migrations/20261027220500_delta_storage_backfill.sql:0bf94d5123ca6e72cca0b72dd3013857846f20c4) return 0 ;;
     # Restamp of 20261117231402 with ADD COLUMN IF NOT EXISTS for preprod.
+    backend/migrations/20261119180122_channel_bundle_alert_override.sql:29b14045f8974ad8ac166355406367791d05bcd8|\
     supabase/migrations/20261119180122_channel_bundle_alert_override.sql:29b14045f8974ad8ac166355406367791d05bcd8) return 0 ;;
     *) return 1 ;;
   esac
@@ -166,7 +177,9 @@ is_failed_migration_hotfix() {
 # Branch-only split of failed 152120; never applied in prod (capgo-22.63.1).
 is_storage_gb_hours_split_delete() {
   case "$1" in
+    backend/migrations/20261117152410_storage_gb_hours_billing_data.sql|\
     supabase/migrations/20261117152410_storage_gb_hours_billing_data.sql) return 0 ;;
+    backend/migrations/20261117152411_storage_gb_hours_billing_apps_locks.sql|\
     supabase/migrations/20261117152411_storage_gb_hours_billing_apps_locks.sql) return 0 ;;
     *) return 1 ;;
   esac
@@ -175,7 +188,9 @@ is_storage_gb_hours_split_delete() {
 # Branch-only restamp deletes for storage gb-hours billing (capgo.app#4190).
 is_storage_gb_hours_restamp_delete() {
   case "$1" in
+    backend/migrations/20261118193000_storage_gb_hours_billing.sql|\
     supabase/migrations/20261118193000_storage_gb_hours_billing.sql) return 0 ;;
+    backend/migrations/20261119233941_storage_gb_hours_billing.sql|\
     supabase/migrations/20261119233941_storage_gb_hours_billing.sql) return 0 ;;
     *) return 1 ;;
   esac
@@ -185,8 +200,10 @@ is_storage_gb_hours_restamp_delete() {
 # never applied in prod. Deletion only (never edits), and only together with
 # the byte-for-byte restore of 152120.
 is_storage_gb_hours_001201_delete() {
-  local restored='supabase/migrations/20261117152120_storage_gb_hours_billing.sql'
-  [[ "$1" == 'supabase/migrations/20261120001201_storage_gb_hours_billing.sql' ]] || return 1
+  local restored='backend/migrations/20261117152120_storage_gb_hours_billing.sql'
+  [[ -f "$restored" ]] || restored='supabase/migrations/20261117152120_storage_gb_hours_billing.sql'
+  [[ "$1" == 'backend/migrations/20261120001201_storage_gb_hours_billing.sql' \
+    || "$1" == 'supabase/migrations/20261120001201_storage_gb_hours_billing.sql' ]] || return 1
   [[ -f "$restored" ]] || return 1
   [[ "$(git hash-object "$restored")" == '7b34c6e483664c47fd0910b37a0d10a53eaadc89' ]]
 }
@@ -198,23 +215,34 @@ is_prod_history_restore() {
   local blob
   blob="$(git hash-object "$file")"
   case "${file}:${blob}" in
+    backend/migrations/20260725111831_fix_reclaim_no_timeout_max_work.sql:375c5ec53b9037fc2c95b6c6f14505663fdba338|\
     supabase/migrations/20260725111831_fix_reclaim_no_timeout_max_work.sql:375c5ec53b9037fc2c95b6c6f14505663fdba338) return 0 ;;
+    backend/migrations/20260725111921_fix_reclaim_encrypt_trigger_guc.sql:498056fe115946cfef691d9c16c299891a3e2076|\
     supabase/migrations/20260725111921_fix_reclaim_encrypt_trigger_guc.sql:498056fe115946cfef691d9c16c299891a3e2076) return 0 ;;
+    backend/migrations/20260725111931_fix_reclaim_cron_catch_canceled.sql:4226e0cab969bbefc7ca622e34821ae12a0c8c3a|\
     supabase/migrations/20260725111931_fix_reclaim_cron_catch_canceled.sql:4226e0cab969bbefc7ca622e34821ae12a0c8c3a) return 0 ;;
+    backend/migrations/20260725162854_skip_audit_dual_storage_manifest_count.sql:ea3b1c49c5469aa9ba0d74bef34eba35f78d934f|\
     supabase/migrations/20260725162854_skip_audit_dual_storage_manifest_count.sql:ea3b1c49c5469aa9ba0d74bef34eba35f78d934f) return 0 ;;
+    backend/migrations/20260725182614_slim_audit_logs_skip_bookkeeping.sql:1856f7dced19a929e4ea3548e75e2a17b8a99863|\
     supabase/migrations/20260725182614_slim_audit_logs_skip_bookkeeping.sql:1856f7dced19a929e4ea3548e75e2a17b8a99863) return 0 ;;
+    backend/migrations/20261117152120_storage_gb_hours_billing.sql:7b34c6e483664c47fd0910b37a0d10a53eaadc89|\
     supabase/migrations/20261117152120_storage_gb_hours_billing.sql:7b34c6e483664c47fd0910b37a0d10a53eaadc89) return 0 ;;
     *) return 1 ;;
   esac
 }
 
 
-modified_files="$(git diff --name-only --diff-filter=MR "${base_ref}...HEAD" -- 'supabase/migrations/*.sql')"
+modified_files="$(git diff --name-only -M100% --diff-filter=MR "${base_ref}...HEAD" -- 'backend/migrations/*.sql' 'supabase/migrations/*.sql')"
 if [[ -n "$modified_files" ]]; then
   disallowed_modified_files=''
 
   while IFS= read -r file; do
     [[ -z "$file" ]] && continue
+
+    if [[ -n "$relocated_files" ]] && printf '%s' "$relocated_files" | grep -qxF "$file"; then
+      echo "⚠️  Allowing content-preserving relocation from supabase/migrations to backend/migrations: $file"
+      continue
+    fi
 
     ts=''
     extract_timestamp "$file" ts || true
@@ -266,8 +294,8 @@ if [[ -n "$modified_files" ]]; then
   fi
 fi
 
-deleted_files="$(git diff --name-only --diff-filter=D "${base_ref}...HEAD" -- 'supabase/migrations/*.sql')"
-added_files="$(git diff --name-only --diff-filter=A "${base_ref}...HEAD" -- 'supabase/migrations/*.sql')"
+deleted_files="$(git diff --name-only -M100% --diff-filter=D "${base_ref}...HEAD" -- 'backend/migrations/*.sql' 'supabase/migrations/*.sql')"
+added_files="$(git diff --name-only -M100% --diff-filter=A "${base_ref}...HEAD" -- 'backend/migrations/*.sql' 'supabase/migrations/*.sql')"
 
 # Intentional squash: replace a large migration history with one *_baseline.sql dump.
 # Local/CI reset then reapplies baseline + any migrations still ahead of prod.

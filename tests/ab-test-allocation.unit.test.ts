@@ -1,7 +1,7 @@
-import type { ABTestConfig } from '../supabase/functions/_backend/utils/ab_test_allocation.ts'
+import type { ABTestConfig } from '../backend/functions/_backend/utils/ab_test_allocation.ts'
 import { describe, expect, it } from 'vitest'
-import { AB_TEST_INTENTS, createABTestAssignments, resolveABTestAssignments, validateABTestsConfig } from '../supabase/functions/_backend/utils/ab_test_allocation.ts'
-import rawConfig from '../supabase/functions/_backend/utils/ab_tests.json'
+import { AB_TEST_INTENTS, createABTestAssignments, resolveABTestAssignments, validateABTestsConfig } from '../backend/functions/_backend/utils/ab_test_allocation.ts'
+import rawConfig from '../backend/functions/_backend/utils/ab_tests.json'
 import { PROSPECTIVE_COHORT_FIXTURE } from './helpers/ab-test-prospective-cohort.ts'
 
 const timestamp = '2026-10-18T00:00:00.000Z'

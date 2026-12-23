@@ -41,7 +41,7 @@ import { useOrganizationStore } from '~/stores/organization'
 import { PLAN_CHECKOUT_PARAM, readPlanCheckoutParam } from '~/utils/billingDeepLinks'
 import { hasPlansAnnualPaygClarityTreatment } from '~/utils/onboardingABTests'
 import { isCreditsOnlyOrg } from '~/utils/organizationBilling'
-import { BANK_TRANSFER_DAYS_UNTIL_DUE, isBankTransferCurrency } from '../../../../supabase/functions/shared/bank-transfer'
+import { BANK_TRANSFER_DAYS_UNTIL_DUE, isBankTransferCurrency } from '../../../../backend/functions/shared/bank-transfer'
 
 const { t } = useI18n()
 const mainStore = useMainStore()

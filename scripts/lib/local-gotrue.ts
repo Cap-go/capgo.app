@@ -4,7 +4,7 @@
  * that `bun run db:up -- --auth` starts, where production uses the GoTrue container.
  *
  * No service-key swap: the local service key is an HS256 JWT that the local GoTrue accepts
- * (GOTRUE_JWT_VALID_METHODS in supabase/local-db.compose.yml). The swap stays unit-tested.
+ * (GOTRUE_JWT_VALID_METHODS in backend/local-db.compose.yml). The swap stays unit-tested.
  *
  * Entry: scripts/local-gotrue-worker.ts, started by scripts/local-cloudflare-workers.ts;
  * never deployed. It lives in scripts/, not in cloudflare_workers/gotrue, because a change

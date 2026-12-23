@@ -3,7 +3,7 @@ import { hasSupportedOtaTodoList, parseAppOnboarding } from '../src/services/app
 import { BUILDER_STEP_IDS } from '../src/services/builderOnboardingChecklist'
 import { shouldShowGettingStartedNav, shouldSkipOnboardingResume } from '../src/utils/appOnboardingProgress'
 import { hasDualOnboardingChecklists } from '../src/utils/dualOnboardingChecklists'
-import { enableBuilderChecklist, UnsupportedOnboardingVersion } from '../supabase/functions/_backend/utils/enableAppOnboarding.ts'
+import { enableBuilderChecklist, UnsupportedOnboardingVersion } from '../backend/functions/_backend/utils/enableAppOnboarding.ts'
 
 const at = '2026-10-19T10:00:00.000Z'
 const otaSteps = { login_cli_mcp: { status: 'done', at, source: 'cli', update_history: [{ status: 'done', at }] }, add_channel: { status: 'skipped', at, annotation: 'keep' } }

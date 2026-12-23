@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
-import type { AuthInfo, MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { AuthInfo, MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/public/app/index.ts'
+import { app } from '../backend/functions/_backend/public/app/index.ts'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -14,10 +14,10 @@ const mocks = vi.hoisted(() => ({
   getPgSession: vi.fn(),
   close: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async original => ({ ...await original<object>(), getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', async original => ({ ...await original<object>(), checkPermission: mocks.permission, checkPermissionPg: mocks.lockedPermission }))
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', async (original) => {
-  const actual = await original<typeof import('../supabase/functions/_backend/utils/hono_middleware.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async original => ({ ...await original<object>(), getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', async original => ({ ...await original<object>(), checkPermission: mocks.permission, checkPermissionPg: mocks.lockedPermission }))
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', async (original) => {
+  const actual = await original<typeof import('../backend/functions/_backend/utils/hono_middleware.ts')>()
   return {
     ...actual,
     middlewareAuth: () => async (c: Context<MiddlewareKeyVariables>, next: () => Promise<void>) => {

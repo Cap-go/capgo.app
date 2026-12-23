@@ -278,20 +278,20 @@ describe('stylesheetSource', () => {
 describe('fullCaptureReason', () => {
   it.each([
     ['public/fonts/inter.woff2', true],
-    ['supabase/migrations/20260101_x.sql', true],
-    ['supabase/functions/_backend/private/stats.ts', true],
-    ['supabase/seed.sql', true],
+    ['backend/migrations/20260101_x.sql', true],
+    ['backend/functions/_backend/private/stats.ts', true],
+    ['backend/seed.sql', true],
     ['scripts/visual-diff.ts', true],
     ['playwright/support/consoleQuery.ts', true],
     ['.github/workflows/visual-diff.yml', true],
-    ['supabase/tests/26_test.sql', false],
-    ['supabase/functions/_backend/plugin_runtime/plugins/updates.ts', false],
-    ['supabase/functions/_backend/emails/welcome.ts', false],
+    ['backend/tests/26_test.sql', false],
+    ['backend/functions/_backend/plugin_runtime/plugins/updates.ts', false],
+    ['backend/functions/_backend/emails/welcome.ts', false],
     ['playwright/e2e/apps.spec.ts', false],
     ['playwright/visual-diff.config.ts', false],
     ['src/pages/apps.vue', false],
     ['tests/foo.test.ts', false],
-    ['supabase/migration_guide.md', false],
+    ['backend/migration_guide.md', false],
   ])('%s -> %s', (file, full) => {
     expect(Boolean(fullCaptureReason(file))).toBe(full)
   })

@@ -5,17 +5,17 @@ const cancelSubscription = vi.fn(async () => undefined)
 const pgQuery = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [], rowCount: 0 }))
 const STRIPE_INFO_DELETE = 'DELETE FROM public.stripe_info\nWHERE customer_id = $1'
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   cancelSubscription,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
@@ -23,7 +23,7 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
 })
 
 async function deleteOrg(orgId: string, customerId: string) {
-  const { app } = await import('../supabase/functions/_backend/triggers/on_organization_delete.ts')
+  const { app } = await import('../backend/functions/_backend/triggers/on_organization_delete.ts')
   return app.request('http://localhost/', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -65,7 +65,7 @@ describe('on_organization_delete', () => {
   })
 
   it('keeps stripe_info when the customer Stripe account is not configured', async () => {
-    const { BillingAccountUnavailableError } = await import('../supabase/functions/_backend/utils/stripe_billing.ts')
+    const { BillingAccountUnavailableError } = await import('../backend/functions/_backend/utils/stripe_billing.ts')
     cancelSubscription.mockRejectedValueOnce(new BillingAccountUnavailableError('us'))
     const orgId = 'org-delete-stripe-info-unreachable'
     const customerId = 'cus_delete_stripe_info_unreachable'

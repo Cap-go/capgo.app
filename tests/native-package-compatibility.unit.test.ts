@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { getCompatibilityDetails } from '../cli/src/utils.ts'
 import { isCompatible } from '../src/services/nativePackageCompatibility.ts'
-import { compareNativePackages } from '../supabase/functions/_backend/utils/bundle_compatibility.ts'
+import { compareNativePackages } from '../backend/functions/_backend/utils/bundle_compatibility.ts'
 
 vi.mock('~/services/console', () => ({ useConsole: vi.fn() }))
 

@@ -1,13 +1,13 @@
 import { localEventClient } from '../scripts/local-postgres-events.ts'
 import { runSqlScript } from '../scripts/run-sql-script.ts'
-import { consoleRoleSetupSql } from '../supabase/functions/_backend/private/console_query_run.ts'
+import { consoleRoleSetupSql } from '../backend/functions/_backend/private/console_query_run.ts'
 import type { Context } from 'hono'
 import { env } from 'node:process'
-import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { Client, Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { closeClient as closePluginClient, createLazyPgClient, getPgExecutor as getPluginPgExecutor, getPgClient as getPluginPgClient, withReadOnlyPgTransientRetry } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { BEGIN_WRITE_TRANSACTION_SQL, beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../supabase/functions/_backend/utils/pg.ts'
+import { closeClient as closePluginClient, createLazyPgClient, getPgExecutor as getPluginPgExecutor, getPgClient as getPluginPgClient, withReadOnlyPgTransientRetry } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { BEGIN_WRITE_TRANSACTION_SQL, beginWriteTransaction, checkoutPgClient, closeClient, getPgExecutor, getPgClient, releasePgClient, withPgTransaction } from '../backend/functions/_backend/utils/pg.ts'
 
 const runtime = vi.hoisted(() => ({ key: 'node' }))
 vi.mock('hono/adapter', async importOriginal => ({

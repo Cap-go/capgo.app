@@ -1,21 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { createMcpApp } from '../supabase/functions/_backend/mcp/index.ts'
-import { LATEST_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
-import { skillSchema } from '../supabase/functions/_backend/mcp/skills.ts'
-import { CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META } from '../supabase/functions/_backend/mcp/modern_protocol.ts'
+import { createMcpApp } from '../backend/functions/_backend/mcp/index.ts'
+import { LATEST_PROTOCOL_VERSION } from '../backend/functions/_backend/mcp/metadata.ts'
+import { skillSchema } from '../backend/functions/_backend/mcp/skills.ts'
+import { CLIENT_CAPABILITIES_META, PROTOCOL_VERSION_META } from '../backend/functions/_backend/mcp/modern_protocol.ts'
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({ isIPRateLimited: async () => ({ limited: false }), recordFailedAuth: async () => {} }))
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/utils/supabase.ts')>(),
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({ isIPRateLimited: async () => ({ limited: false }), recordFailedAuth: async () => {} }))
+vi.mock('../backend/functions/_backend/utils/supabase.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/utils/supabase.ts')>(),
   checkKey: async (_c: unknown, token: string) => token === 'test-key' ? { id: 7, user_id: 'skill-test-user', name: 'test', expires_at: null } : null,
 }))
-vi.mock('../supabase/functions/_backend/mcp/oauth_shared.ts', async original => ({
-  ...await original<typeof import('../supabase/functions/_backend/mcp/oauth_shared.ts')>(),
+vi.mock('../backend/functions/_backend/mcp/oauth_shared.ts', async original => ({
+  ...await original<typeof import('../backend/functions/_backend/mcp/oauth_shared.ts')>(),
   withPg: async () => ({ rows: [] }),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../supabase/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: unknown, task: unknown) => await task }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: async () => true, trackPosthogEventBatch: async () => true }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', async original => ({ ...await original<typeof import('../backend/functions/_backend/utils/utils.ts')>(), backgroundTask: async (_c: unknown, task: unknown) => await task }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: async () => true, trackPosthogEventBatch: async () => true }))
 
 const uri = 'skill://capgo/ship-live-update/SKILL.md'
 const meta = { [PROTOCOL_VERSION_META]: LATEST_PROTOCOL_VERSION, [CLIENT_CAPABILITIES_META]: {} }

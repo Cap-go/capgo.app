@@ -43,11 +43,11 @@ export function fullCaptureReason(file: string): string | undefined {
     return undefined
   if (file.startsWith('public/'))
     return 'static assets in public/ changed'
-  if (file.startsWith('supabase/')) {
+  if (file.startsWith('backend/')) {
     // Device-facing endpoints, test fixtures and auth email templates never render in the console.
-    if (/^supabase\/(?:tests|templates)\//.test(file)
-      || file.startsWith('supabase/functions/_backend/plugin_runtime/')
-      || file.startsWith('supabase/functions/_backend/emails/')) {
+    if (/^backend\/(?:tests|templates)\//.test(file)
+      || file.startsWith('backend/functions/_backend/plugin_runtime/')
+      || file.startsWith('backend/functions/_backend/emails/')) {
       return undefined
     }
     return 'the backend, schema or seed data changed'

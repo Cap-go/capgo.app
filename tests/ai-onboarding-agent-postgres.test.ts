@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { getPostgresClient } from './test-utils.ts'
@@ -8,19 +8,19 @@ const { trackPosthogEvent, db } = vi.hoisted(() => ({
   trackPosthogEvent: vi.fn(),
   db: { client: undefined as PoolClient | undefined },
 }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   backgroundTask: (_c: unknown, p: Promise<unknown>) => p,
 }))
 // The real UPDATE runs on the test transaction, which is rolled back at the end.
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: async () => db.client,
   closeClient: () => {},
 }))
 
-const { AI_ONBOARDING_API_KEY_NAME, markAiOnboardingAgentConnected, markHostedMcpConnected } = await import('../supabase/functions/_backend/utils/ai_onboarding_agent.ts')
+const { AI_ONBOARDING_API_KEY_NAME, markAiOnboardingAgentConnected, markHostedMcpConnected } = await import('../backend/functions/_backend/utils/ai_onboarding_agent.ts')
 
 afterAll(async () => (await getPostgresClient()).end())
 

@@ -56,9 +56,9 @@ jobs:
           fi
 
           generated_files=(
-            supabase/schemas/prod.sql
+            backend/schemas/prod.sql
             src/types/database.types.ts
-            supabase/functions/_backend/utils/supabase.types.ts
+            backend/functions/_backend/utils/supabase.types.ts
           )
           remote_repo="$SCHEMA_TYPES_REMOTE_URL"
 
@@ -75,7 +75,7 @@ jobs:
               exit 0
             fi
 
-            pending_migrations="$(git diff --name-only "$DEPLOY_TAG" "$main_sha" -- supabase/migrations)"
+            pending_migrations="$(git diff --name-only "$DEPLOY_TAG" "$main_sha" -- backend/migrations)"
             if [ -n "$pending_migrations" ]; then
               echo "Schema/types sync deferred: main contains migrations that are not present in $DEPLOY_TAG."
               printf '%s\n' "$pending_migrations"

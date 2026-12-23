@@ -37,13 +37,13 @@ function createMockPg() {
   })
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => createMockPg()),
   closeClient: vi.fn(async () => {}),
   withPgTransaction: vi.fn(async (pg: unknown, run: (client: unknown) => unknown) => run(pg)),
   getPgExecutor: () => createMockPg(),
 }))
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   s3: {
     listObjectPage: mocks.listObjectPage,
     copyObjectToTrash: mocks.copyObjectToTrash,
@@ -53,12 +53,12 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
     restoreFromTrashIfMissing: mocks.restoreFromTrashIfMissing,
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/hono.ts')>(),
+vi.mock('../backend/functions/_backend/utils/hono.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/hono.ts')>(),
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-const { app, DELTA_GC_BUDGET_MS, DELTA_GC_DELETE_BATCH, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, deltaPrefix, selectAgedKeys } = await import('../supabase/functions/_backend/triggers/cron_delta_storage_gc.ts')
+const { app, DELTA_GC_BUDGET_MS, DELTA_GC_DELETE_BATCH, DELTA_GC_STORAGE_CONCURRENCY, DELTA_GC_DELETE_START_WINDOW_MS, DELTA_GC_STORAGE_TIMEOUT_MS, DELTA_GC_DELETE_TIMEOUT_MS, DELTA_GC_LEASE_MS, deltaPrefix, selectAgedKeys } = await import('../backend/functions/_backend/triggers/cron_delta_storage_gc.ts')
 
 const DAY = 24 * 60 * 60 * 1000
 const prefix = deltaPrefix('org-1', 'com.example.gc')

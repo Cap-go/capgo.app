@@ -10,7 +10,7 @@ import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
  *   bun run db:up         start this worktree's Postgres container
  *   bun run db:up -- --auth  also start our GoTrue and its /auth/v1 gateway (before db:provision)
  *   bun run db:provision  bootstrap, apply pending migrations, seed a fresh database
- *   bun run db:test       run the pgTAP tests in supabase/tests
+ *   bun run db:test       run the pgTAP tests in backend/tests
  *   bun run db:url        print the connection URL
  *   bun run db:env        print the test/Worker environment (scripts/local-stack-env.ts)
  *   bun run db:with-env -- <command...>  run a command with that environment
@@ -19,14 +19,14 @@ import { getSupabaseWorktreeConfig } from './supabase-worktree-config'
  * No Supabase CLI: psql runs inside the container.
  */
 
-// Not used by supabase/config.toml. Worktree offsets are multiples of 10, so it never
+// Not used by backend/config.toml. Worktree offsets are multiples of 10, so it never
 // lands on another worktree's Supabase ports either.
 const BASE_PORT = 54328
 // The /auth/v1 gateway: the next port (54329 is the Supabase pooler's default, disabled in config.toml).
 const AUTH_PORT_OFFSET = 1
 const SUPABASE_DB_BASE_PORT = 54322
 const MIGRATION_FILE = /^(\d+)_(\w+)\.sql$/
-const SEED_PATH = 'supabase/seed.sql'
+const SEED_PATH = 'backend/seed.sql'
 const APPLYING = 'Applying'
 
 export interface LocalDbConfig {
@@ -178,7 +178,7 @@ export function parseHistory(output: string): History {
   const lines = output.split('\n').map(line => line.trim())
   return {
     applied: new Set(lines.filter(line => line.startsWith('migration:')).map(line => line.slice('migration:'.length))),
-    seeded: lines.includes(`seed:${SEED_PATH}`),
+    seeded: lines.includes(`seed:${SEED_PATH}`) || lines.includes('seed:supabase/seed.sql'),
   }
 }
 
@@ -238,7 +238,7 @@ export function localSigningKeys(): string {
 
 /** `docker compose` for this worktree's project. `inherit` streams output to the terminal. */
 function compose(cfg: LocalDbConfig, args: string[], options: { input?: string, inherit?: boolean, env?: Record<string, string> } = {}) {
-  return spawnSync('docker', ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'supabase/local-db.compose.yml'), ...args], {
+  return spawnSync('docker', ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'backend/local-db.compose.yml'), ...args], {
     cwd: cfg.repoRoot,
     env: composeEnv(cfg, options.env),
     input: options.input,
@@ -296,7 +296,7 @@ function provision(cfg: LocalDbConfig): number {
     return 1
   }
   const run: PsqlRunner = (user, sql, label, psqlArgs) => psql(cfg, user, sql, label, psqlArgs)
-  const { history, applied, total } = bootstrapAndMigrate(run, resolve(cfg.repoRoot, 'supabase'))
+  const { history, applied, total } = bootstrapAndMigrate(run, resolve(cfg.repoRoot, 'backend'))
   console.log(`Migrations: ${applied} applied, ${total - applied} already there.`)
 
   // SELECT * views retain the column list from their creation. Refresh only
@@ -328,7 +328,7 @@ function provision(cfg: LocalDbConfig): number {
 const FAILURE_DETAIL = /^(not ok|#)|ERROR|DETAIL|HINT|CONTEXT|LINE \d/
 
 /**
- * Runs every supabase/tests/*.sql file, in name order, inside ONE container
+ * Runs every backend/tests/*.sql file, in name order, inside ONE container
  * shell invocation so we avoid spawning 129 separate `docker compose exec`
  * processes (~22s of pure Docker CLI overhead). Each file still runs in its
  * own `psql` session with identical `summarizeTap` validation.
@@ -340,7 +340,7 @@ function test(cfg: LocalDbConfig): number {
   }
   psql(cfg, 'postgres', 'CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;', 'pgtap install', [])
 
-  const testsDir = resolve(cfg.repoRoot, 'supabase/tests')
+  const testsDir = resolve(cfg.repoRoot, 'backend/tests')
   const files = readdirSync(testsDir).filter(file => file.endsWith('.sql')).sort()
 
   const tar = spawnSync('tar', ['-cf', '-', '-C', testsDir, ...files], {
@@ -348,7 +348,7 @@ function test(cfg: LocalDbConfig): number {
   })
   if (tar.status !== 0) {
     const stderrText = typeof tar.stderr === 'string' ? tar.stderr : new TextDecoder().decode(tar.stderr ?? new Uint8Array())
-    console.error(`Failed to archive supabase/tests: ${stderrText}`)
+    console.error(`Failed to archive backend/tests: ${stderrText}`)
     return 1
   }
 
@@ -370,7 +370,7 @@ function test(cfg: LocalDbConfig): number {
 
   const execRes = spawnSync(
     'docker',
-    ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'supabase/local-db.compose.yml'), 'exec', '-T', 'db', 'sh', '-c', runnerScript],
+    ['compose', '-p', cfg.project, '-f', resolve(cfg.repoRoot, 'backend/local-db.compose.yml'), 'exec', '-T', 'db', 'sh', '-c', runnerScript],
     {
       cwd: cfg.repoRoot,
       env: composeEnv(cfg),

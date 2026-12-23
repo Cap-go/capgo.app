@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
-import { updatePlanStatus } from '../supabase/functions/_backend/utils/plans.ts'
+import { getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
+import { updatePlanStatus } from '../backend/functions/_backend/utils/plans.ts'
 import { cleanupPostgresClient, getPostgresClient, getSupabaseClient, PRODUCT_ID } from './test-utils.ts'
 
 const customerId = `cus_plan_status_${randomUUID().slice(0, 8)}`

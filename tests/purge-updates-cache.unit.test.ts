@@ -4,8 +4,8 @@ const drainMock = vi.hoisted(() => vi.fn(async () => ({ purgedApps: 1, purgedApp
 const enqueueMock = vi.hoisted(() => vi.fn(async () => true))
 const hasTargetMock = vi.hoisted(() => vi.fn(() => true))
 
-vi.mock('../supabase/functions/_backend/triggers/updates_cache_purge.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/triggers/updates_cache_purge.ts')>()
+vi.mock('../backend/functions/_backend/triggers/updates_cache_purge.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/triggers/updates_cache_purge.ts')>()
   return {
     ...original,
     nudgeUpdatesCachePurgeDrain: drainMock,
@@ -14,13 +14,13 @@ vi.mock('../supabase/functions/_backend/triggers/updates_cache_purge.ts', async 
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => String(error),
 }))
 
-const { purgeAppUpdatesCache, purgeUpdatesCache } = await import('../supabase/functions/_backend/utils/purgeUpdatesCache.ts')
+const { purgeAppUpdatesCache, purgeUpdatesCache } = await import('../backend/functions/_backend/utils/purgeUpdatesCache.ts')
 
 function makeContext() {
   return {

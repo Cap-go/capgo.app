@@ -1,10 +1,10 @@
 /** Regression tests for files upload auth mapping transient Postgres errors to 503. */
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { CapgoPgQueryLogger } from '../supabase/functions/_backend/utils/pg_query_logger.ts'
-import { onError } from '../supabase/functions/_backend/utils/on_error.ts'
-import { withAuthPgRetry } from '../supabase/functions/_backend/utils/pg_auth_retry.ts'
-import { getUserIdFromApikey } from '../supabase/functions/_backend/utils/pg_files.ts'
+import { CapgoPgQueryLogger } from '../backend/functions/_backend/utils/pg_query_logger.ts'
+import { onError } from '../backend/functions/_backend/utils/on_error.ts'
+import { withAuthPgRetry } from '../backend/functions/_backend/utils/pg_auth_retry.ts'
+import { getUserIdFromApikey } from '../backend/functions/_backend/utils/pg_files.ts'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const {
@@ -23,21 +23,21 @@ const {
 
 getPgExecutorMock.mockImplementation(() => mockPgExecutor(executeMock))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
   cloudlog: cloudlogMock,
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   closeClient: vi.fn(async () => undefined),
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
   logPgError: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   setAPIKeyRateLimitHeaders: vi.fn(),
   setFailedAuthRateLimitPolicyHeader: vi.fn(),
   isAPIKeyRateLimited: vi.fn(async () => ({ limited: false })),
@@ -46,7 +46,7 @@ vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
   recordFailedAuth: recordFailedAuthMock,
 }))
 
-const { middlewareKey } = await import('../supabase/functions/_backend/utils/hono_middleware.ts')
+const { middlewareKey } = await import('../backend/functions/_backend/utils/hono_middleware.ts')
 
 const retryKeyRow = {
   id: 1,
@@ -174,7 +174,7 @@ describe('auth database unavailable hotfix', () => {
   })
 
   it('throwDatabaseUnavailable uses database_unavailable without transient cause rewrite', async () => {
-    const { throwDatabaseUnavailable } = await import('../supabase/functions/_backend/utils/pg_auth_lookup.ts')
+    const { throwDatabaseUnavailable } = await import('../backend/functions/_backend/utils/pg_auth_lookup.ts')
     const ctx = makeContext()
     expect.assertions(4)
     try {

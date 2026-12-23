@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/private/custom_domains.ts'
+import { app } from '../backend/functions/_backend/private/custom_domains.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -11,17 +11,17 @@ const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   provider: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({ middlewareAuth: async (_c: unknown, next: () => Promise<void>) => next() }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', () => ({ requireOrgBillingActive: mocks.billing }))
-vi.mock('../supabase/functions/_backend/utils/plan-gating.ts', () => ({ requireEnterprisePlan: mocks.enterprise }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({ middlewareAuth: async (_c: unknown, next: () => Promise<void>) => next() }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', () => ({ requireOrgBillingActive: mocks.billing }))
+vi.mock('../backend/functions/_backend/utils/plan-gating.ts', () => ({ requireEnterprisePlan: mocks.enterprise }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: () => mockPgClient(mocks.query),
   closeClient: vi.fn(),
   withPgTransaction: async (_pool: unknown, run: (client: ReturnType<typeof mockPgClient>) => Promise<unknown>) => run(mockPgClient(mocks.query)),
 }))
-vi.mock('../supabase/functions/_backend/utils/custom-domains.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/custom-domains.ts')>(),
+vi.mock('../backend/functions/_backend/utils/custom-domains.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/custom-domains.ts')>(),
   cloudflareCustomHostname: mocks.provider,
   customDomainConfig: () => ({ target: 'customers.capgo.app' }),
 }))

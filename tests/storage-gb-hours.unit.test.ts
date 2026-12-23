@@ -1,7 +1,7 @@
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { statisticsTestUtils } from '../supabase/functions/_backend/public/statistics/index.ts'
+import { statisticsTestUtils } from '../backend/functions/_backend/public/statistics/index.ts'
 import { billableStorageBytes, hoursInRange, includedStorageGbHours } from '../src/services/storageUsage.ts'
 
 dayjs.extend(utc)

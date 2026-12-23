@@ -1,5 +1,5 @@
 import { bench, describe } from 'vitest'
-import { normalizeAnalyticsLimit } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { normalizeAnalyticsLimit } from '../backend/functions/_backend/utils/cloudflare.ts'
 
 describe('normalizeAnalyticsLimit', () => {
   bench('valid number within range', () => {
