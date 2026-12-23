@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import { expect, it, vi } from 'vitest'
-import { currencyScheduleCancelAt, replacementDiscounts, updateCurrencyDiscountSchedule } from '../supabase/functions/_backend/utils/billing_currency_discounts'
+import { currencyScheduleCancelAt, replacementDiscounts, updateCurrencyDiscountSchedule } from '../backend/functions/_backend/utils/billing_currency_discounts'
 
 it.each([
   { kind: 'percentage', scope: 'subscription' },

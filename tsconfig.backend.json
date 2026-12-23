@@ -43,15 +43,15 @@
     "*.ts",
     "*.mts",
     "cloudflare_workers/**/*.ts",
-    "supabase/functions/**/*.ts",
+    "backend/functions/**/*.ts",
     "tests/**/*.ts"
   ],
   "exclude": [
     "dist",
     "node_modules",
     "scripts",
-    "supabase/functions/_script",
-    "supabase/functions/_backend/scripts",
+    "backend/functions/_script",
+    "backend/functions/_backend/scripts",
     "cypress",
     "cli",
     "benches",

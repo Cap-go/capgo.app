@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getStaleOrgLogoPaths, runWithDeadline } from '../supabase/functions/_backend/triggers/cron_clean_orphan_images.ts'
+import { getStaleOrgLogoPaths, runWithDeadline } from '../backend/functions/_backend/triggers/cron_clean_orphan_images.ts'
 
 describe('getStaleOrgLogoPaths', () => {
   it.concurrent.each([

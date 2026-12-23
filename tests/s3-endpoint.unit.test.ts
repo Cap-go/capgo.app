@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
-import { resolveStorageEndpoint } from '../supabase/functions/_backend/utils/s3.ts'
+import { resolveStorageEndpoint } from '../backend/functions/_backend/utils/s3.ts'
 
 async function resolveForRequest(env: Record<string, string>, headers: Record<string, string> = {}, options: { serverSide?: boolean } = {}) {
   vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' })

@@ -66,7 +66,7 @@ vi.mock('cloudflare:sockets', () => ({
   }),
 }))
 
-const { closingCfTransport, closingDuplex } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_cf_transport.ts')
+const { closingCfTransport, closingDuplex } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_cf_transport.ts')
 
 const target = { host: 'db.internal', port: 5432, ssl: false as const, connectTimeout: 1000 }
 
@@ -124,13 +124,13 @@ describe('postgresConnectionSettings transport', () => {
   it('uses the closing transport on workerd', async () => {
     vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' })
     vi.resetModules()
-    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { postgresConnectionSettings } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     expect(postgresConnectionSettings({ connectionString: 'postgresql://u:p@db.internal:5432/d' }).transport).toBeDefined()
   })
 
   it('keeps the default transport outside workerd', async () => {
     vi.resetModules()
-    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { postgresConnectionSettings } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     expect(postgresConnectionSettings({ connectionString: 'postgresql://u:p@db.internal:5432/d' }).transport).toBeUndefined()
   })
 })

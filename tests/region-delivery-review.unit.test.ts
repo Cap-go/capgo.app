@@ -2,12 +2,12 @@ import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from '../cloudflare_workers/files/index.ts'
 import { buildWorkersCacheKey } from '../cloudflare_workers/files/cache_key.ts'
-import { enforceFileServingPolicy, enforcePreviewServingPolicy } from '../supabase/functions/_backend/files/file_serving_policy.ts'
-import { enforceServingPolicy } from '../supabase/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
-import { SERVING_REGIONS } from '../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+import { enforceFileServingPolicy, enforcePreviewServingPolicy } from '../backend/functions/_backend/files/file_serving_policy.ts'
+import { enforceServingPolicy } from '../backend/functions/_backend/plugin_runtime/utils/servingPolicy.ts'
+import { SERVING_REGIONS } from '../backend/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
 vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ servingRegionReaderEpoch: 'test-review-delivery' }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ servingRegionReaderEpoch: 'test-review-delivery' }))
 const appId = 'com.example.restricted'
 const previewApp = 'com.example.open'
 const filePath = `/files/read/attachments/orgs/example/apps/${appId}/bundle.zip`

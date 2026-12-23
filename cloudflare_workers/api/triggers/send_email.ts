@@ -1,17 +1,17 @@
 import { sendInvoiceEmail } from './invoice_email.ts'
 import type { Context } from 'hono'
-import type { GoTrueSendEmailEvent } from '../../../supabase/functions/_backend/utils/auth_email.ts'
-import type { MiddlewareKeyVariables } from '../../../supabase/functions/_backend/utils/hono.ts'
+import type { GoTrueSendEmailEvent } from '../../../backend/functions/_backend/utils/auth_email.ts'
+import type { MiddlewareKeyVariables } from '../../../backend/functions/_backend/utils/hono.ts'
 import { getRuntimeKey } from 'hono/adapter'
 import { Hono } from 'hono/tiny'
 import { z } from 'zod'
 import {
   authEmailDeliveriesFromGoTrueEvent,
   buildAuthEmailTemplateDetails,
-} from '../../../supabase/functions/_backend/utils/auth_email.ts'
-import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../../../supabase/functions/_backend/utils/hono.ts'
-import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
-import { getEnv } from '../../../supabase/functions/_backend/utils/utils.ts'
+} from '../../../backend/functions/_backend/utils/auth_email.ts'
+import { BRES, middlewareAPISecret, parseBody, quickError, simpleError } from '../../../backend/functions/_backend/utils/hono.ts'
+import { cloudlog } from '../../../backend/functions/_backend/utils/logging.ts'
+import { getEnv } from '../../../backend/functions/_backend/utils/utils.ts'
 import { isAuthEmailAction, renderAuthEmail, selectAuthEmailTemplate } from '../email_templates/index.ts'
 import { isEmailDeliveryConfigured, isRecipientSuppressedError, sendCloudflareEmail } from '../email_templates/send.ts'
 import { startOrgInvitationBentoFlow, syncOrgInvitationBentoField } from './org_invitation_bento.ts'

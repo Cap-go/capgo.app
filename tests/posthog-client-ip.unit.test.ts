@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { captureProperties, deliverPosthogCapture } from '../supabase/functions/_backend/utils/posthog_delivery.ts'
-import { processPostHogQueueBatch } from '../supabase/functions/_backend/utils/posthog_queue.ts'
-import { sendEventToTracking } from '../supabase/functions/_backend/utils/tracking.ts'
+import { captureProperties, deliverPosthogCapture } from '../backend/functions/_backend/utils/posthog_delivery.ts'
+import { processPostHogQueueBatch } from '../backend/functions/_backend/utils/posthog_queue.ts'
+import { sendEventToTracking } from '../backend/functions/_backend/utils/tracking.ts'
 
 // Documentation addresses only (RFC 5737).
 const CLIENT_IP = '203.0.113.7'

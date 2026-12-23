@@ -1,5 +1,5 @@
 import process from 'node:process'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 interface CronJobRow {
   jobid: number

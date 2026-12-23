@@ -145,7 +145,7 @@ No Capgo service calls hosted PostgREST any more. Two layers close it:
 - On `sb.capgo.app`, `legacy_cli_manifest_warning` takes every `/rest/v1/*`
   request; none reaches Supabase, whatever the key. CLIs older than
   8.90.1 call PostgREST with supabase-js; their calls (the tables and RPCs in
-  `supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`, with a Capgo
+  `backend/functions/_backend/utils/legacy_cli_rest_allowlist.ts`, with a Capgo
   API key in `capgkey` and no separate user bearer) go to
   `https://api.capgo.app/private/legacy_cli/rest/v1/...`. Anything else gets a
   PostgREST-shaped 403 that tells the user to upgrade the CLI.
@@ -195,7 +195,7 @@ checksum `key` without `device_id` or `sg`.
   30-day TTL: a file never changes at a given URL) for requests without an
   `Origin` header (native downloads;
   browser reads keep their per-origin CORS answer)
-  (`supabase/functions/_backend/files/files_edge_fill.ts`). Range reads, CLI
+  (`backend/functions/_backend/files/files_edge_fill.ts`). Range reads, CLI
   checks, `nocache`, `HEAD` and uploads stream from the worker as before. A
   404 is kept for five minutes so device retries skip the worker.
 - The snippet never holds a file: a hit streams from the cache, a miss

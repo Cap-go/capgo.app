@@ -47,7 +47,7 @@
     "dist",
     "node_modules",
     "scripts",
-    "supabase/functions/_script",
+    "backend/functions/_script",
     "cypress",
     "cli",
     "benches",

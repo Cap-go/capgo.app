@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { isCheckoutAmountLimit } from '../supabase/functions/_backend/utils/checkout_limit'
+import { isCheckoutAmountLimit } from '../backend/functions/_backend/utils/checkout_limit'
 it.concurrent.each([
   [{ code: 'amount_too_large' }, true],
   [{ message: "The Checkout Session's total amount due must be no more than $999,999.99." }, true],

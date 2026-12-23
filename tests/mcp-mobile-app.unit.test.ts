@@ -1,4 +1,4 @@
-import type { McpToolContext } from '../supabase/functions/_backend/mcp/tools.ts'
+import type { McpToolContext } from '../backend/functions/_backend/mcp/tools.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import {
@@ -13,10 +13,10 @@ import {
   recommendPlugins,
   resetCapacitorReleaseCache,
   suggestAppId,
-} from '../supabase/functions/_backend/mcp/mobile_app.ts'
-import { CHECKLIST, FRAMEWORK_IDS, MOBILE_FEATURES, SKILL_PURPOSES } from '../supabase/functions/_backend/mcp/mobile_app_catalog.ts'
-import { handleJsonRpcMessage, listTools } from '../supabase/functions/_backend/mcp/protocol.ts'
-import { MCP_TOOLS_BY_NAME } from '../supabase/functions/_backend/mcp/tools.ts'
+} from '../backend/functions/_backend/mcp/mobile_app.ts'
+import { CHECKLIST, FRAMEWORK_IDS, MOBILE_FEATURES, SKILL_PURPOSES } from '../backend/functions/_backend/mcp/mobile_app_catalog.ts'
+import { handleJsonRpcMessage, listTools } from '../backend/functions/_backend/mcp/protocol.ts'
+import { MCP_TOOLS_BY_NAME } from '../backend/functions/_backend/mcp/tools.ts'
 
 const release = { latest: '8.6.2', next: '9.0.0-rc.0', source: 'npm' as const }
 const mobileTools = ['capgo_plan_mobile_app', 'capgo_recommend_plugins', 'capgo_get_mobile_checklist', 'capgo_check_mobile_readiness']

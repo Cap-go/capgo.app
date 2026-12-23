@@ -6,10 +6,10 @@ import { LOCAL_DB_HINT, resolveSchemaDbUrl } from './schema-db.mjs'
 
 const execFile = util.promisify(execFileCb)
 
-// supabase/schemas/prod.sql, dumped by pg_dump in Docker instead of `supabase db dump`. Production
+// backend/schemas/prod.sql, dumped by pg_dump in Docker instead of `supabase db dump`. Production
 // runs Postgres 18, and pg_dump refuses servers newer than itself, so the image is pinned to 18.
 export const PG_DUMP_IMAGE = 'postgres:18'
-export const SCHEMA_FILE = 'supabase/schemas/prod.sql'
+export const SCHEMA_FILE = 'backend/schemas/prod.sql'
 
 // The postgres image ships no CA roots, so libpq can't verify a server certificate inside it
 // (`root.crt does not exist`; `sslrootcert=system` finds nothing either). The host's Debian/Ubuntu

@@ -1,10 +1,10 @@
 import type { Context } from 'hono'
-import type { StorageSizeDiagnostics } from '../supabase/functions/_backend/utils/s3.ts'
+import type { StorageSizeDiagnostics } from '../backend/functions/_backend/utils/s3.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { onManifestCreateTestUtils } from '../supabase/functions/_backend/triggers/on_manifest_create.ts'
-import { __queueConsumerTestUtils__ } from '../supabase/functions/_backend/triggers/queue_consumer.ts'
-import * as manifestSizeBudget from '../supabase/functions/_backend/utils/manifest_size_lookup_budget.ts'
-import { s3 } from '../supabase/functions/_backend/utils/s3.ts'
+import { onManifestCreateTestUtils } from '../backend/functions/_backend/triggers/on_manifest_create.ts'
+import { __queueConsumerTestUtils__ } from '../backend/functions/_backend/triggers/queue_consumer.ts'
+import * as manifestSizeBudget from '../backend/functions/_backend/utils/manifest_size_lookup_budget.ts'
+import { s3 } from '../backend/functions/_backend/utils/s3.ts'
 
 const HOMOGENEOUS_BATCH_PATH = 'orgs/org-id/apps/com.test.app/delta/hash_file.js'
 

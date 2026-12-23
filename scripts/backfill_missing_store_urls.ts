@@ -18,8 +18,8 @@
  *   bun run admin:backfill-missing-store-urls --apply --apple-countries=us,fr,de
  *   bun run admin:backfill-missing-store-urls --apply --env-file=./internal/cloudflare/.env.preprod
  */
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
-import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
+import type * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import { asyncPool, connectAdminDb, DEFAULT_ENV_FILE, getArgValue, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'

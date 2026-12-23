@@ -54,22 +54,22 @@ const {
 
 const bentoState = vi.hoisted(() => ({ configured: true, plansLookups: 0, activated: false }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: () => bentoState.configured,
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
   trackBentoEvent: trackBentoEventMock,
   unsubscribeBento: unsubscribeBentoMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async () => {
-  const actual = await vi.importActual('../supabase/functions/_backend/utils/hono.ts')
+vi.mock('../backend/functions/_backend/utils/hono.ts', async () => {
+  const actual = await vi.importActual('../backend/functions/_backend/utils/hono.ts')
   return {
     ...actual,
     middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: closeClientMock,
   // on_user_create reads trial plan names with its own client; keep that out of the lifecycle query mocks.
@@ -91,19 +91,19 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   createApiKey: createApiKeyMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', () => ({
   gotrueAdmin: vi.fn(() => ({ getUserById: getUserByIdMock })),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: sendEventToTrackingMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_preferences.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/user_preferences.ts', () => ({
   syncUserPreferenceTags: syncUserPreferenceTagsMock,
 }))
 
@@ -116,8 +116,8 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const { app: onUserCreateApp } = await import('../supabase/functions/_backend/triggers/on_user_create.ts')
-const bentoFirstOrgLifecycle = await import('../supabase/functions/_backend/utils/bento_first_org.ts')
+const { app: onUserCreateApp } = await import('../backend/functions/_backend/triggers/on_user_create.ts')
+const bentoFirstOrgLifecycle = await import('../backend/functions/_backend/utils/bento_first_org.ts')
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const REGISTERED_AT = '2026-08-03T08:30:00.000Z'

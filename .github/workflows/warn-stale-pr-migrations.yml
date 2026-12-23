@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'supabase/migrations/*.sql'
+      - 'backend/migrations/*.sql'
 
 permissions:
   contents: read
@@ -48,7 +48,16 @@ jobs:
             exit 0
           fi
 
-          changed_migrations="$(git diff -M100% --name-only --diff-filter=AR "$BEFORE_SHA" "$AFTER_SHA" -- 'supabase/migrations/*.sql')"
+          # Skip pure (100% identical content) directory relocations from supabase/migrations to backend/migrations.
+          changed_migrations="$(git diff -M100% --name-status --diff-filter=AR "$BEFORE_SHA" "$AFTER_SHA" -- 'backend/migrations/*.sql' 'supabase/migrations/*.sql' | awk -F'\t' '
+            $1 == "A" && $2 ~ /^backend\/migrations\/.+\.sql$/ { print $2; next }
+            $1 == "R100" && $3 ~ /^backend\/migrations\/.+\.sql$/ {
+              old_base = $2; sub(/^.*\//, "", old_base)
+              new_base = $3; sub(/^.*\//, "", new_base)
+              if ($2 ~ /^supabase\/migrations\// && old_base == new_base) next
+              print $3
+            }
+          ')"
           if [[ -z "$changed_migrations" ]]; then
             echo 'This push did not add or restamp a Supabase migration.'
             echo 'found=false' >> "$GITHUB_OUTPUT"
@@ -61,7 +70,7 @@ jobs:
             exit 0
           fi
 
-          if ! git ls-tree -rz --name-only "origin/${DEFAULT_BRANCH}" -- supabase/migrations > "$CURRENT_MAIN_MIGRATION_PATHS_FILE"; then
+          if ! git ls-tree -rz --name-only "origin/${DEFAULT_BRANCH}" -- backend/migrations > "$CURRENT_MAIN_MIGRATION_PATHS_FILE"; then
             echo '::warning::Could not snapshot current main migrations; skipping migration-order warnings for this push.'
             echo 'found=false' >> "$GITHUB_OUTPUT"
             exit 0

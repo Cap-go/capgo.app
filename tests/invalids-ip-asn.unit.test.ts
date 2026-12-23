@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { invalidIpInfo } from '../supabase/functions/_backend/plugin_runtime/utils/invalids_ip.ts'
+import { invalidIpInfo } from '../backend/functions/_backend/plugin_runtime/utils/invalids_ip.ts'
 
 function requestContext(cf?: Record<string, unknown>) {
   const raw = new Request('https://plugin.capgo.test/updates')

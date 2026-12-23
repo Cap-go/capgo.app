@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseCronExpression } from '../supabase/functions/_backend/utils/cron.ts'
+import { parseCronExpression } from '../backend/functions/_backend/utils/cron.ts'
 
 describe('parseCronExpression', () => {
   it('computes the next date for every cron expression used in notifications', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { shouldSyncChannelSelfOverrideForPluginVersion, syncLegacyChannelSelfOverrideDeleteForDevice, syncLegacyChannelSelfOverrideForDevice } from '../supabase/functions/_backend/utils/channelSelfStore.ts'
+import { shouldSyncChannelSelfOverrideForPluginVersion, syncLegacyChannelSelfOverrideDeleteForDevice, syncLegacyChannelSelfOverrideForDevice } from '../backend/functions/_backend/utils/channelSelfStore.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function createContext(store: { put: ReturnType<typeof vi.fn>, delete: ReturnType<typeof vi.fn> }) {
@@ -27,7 +27,7 @@ function createStore() {
 
 const deviceLookup = vi.hoisted(() => new WeakMap<object, string | null>())
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   withRlsContext: vi.fn(async (_c: unknown, principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     expect(principal).toEqual({ kind: 'apikey', apikey: 'test-key' })
     const pluginVersion = deviceLookup.get(principal as object) ?? null

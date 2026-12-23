@@ -21,17 +21,17 @@ const {
   trackBentoEventMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   trackBentoEvent: trackBentoEventMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
-  const actual = await vi.importActual<typeof import('../supabase/functions/_backend/utils/pg.ts')>('../supabase/functions/_backend/utils/pg.ts')
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
+  const actual = await vi.importActual<typeof import('../backend/functions/_backend/utils/pg.ts')>('../backend/functions/_backend/utils/pg.ts')
   return {
     ...actual,
     closeClient: closeClientMock,
@@ -41,8 +41,8 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/notification_plan_check.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/notification_plan_check.ts')>(),
+vi.mock('../backend/functions/_backend/utils/notification_plan_check.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/notification_plan_check.ts')>(),
   isOrgPlanStillValid: isOrgPlanStillValidMock,
 }))
 
@@ -99,7 +99,7 @@ describe.sequential('sendNotifOrgOnce', () => {
     trackBentoEventMock.mockRejectedValue(new Error('bento exploded'))
     const { client, deleteMock, whereMock } = createWriteClient()
 
-    const { sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgOnce } = await import('../backend/functions/_backend/utils/notifications.ts')
 
     const sent = await sendNotifOrgOnce(
       createContext(),
@@ -126,7 +126,7 @@ describe.sequential('sendNotifOrgOnce', () => {
     trackBentoEventMock.mockResolvedValue(true)
     const { client, insertMock: valuesMock } = createWriteClient()
 
-    const { sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgOnce } = await import('../backend/functions/_backend/utils/notifications.ts')
     const send = (options?: { recordDelivery?: boolean }) => sendNotifOrgOnce(
       createContext(),
       'org:apps_will_be_deleted',
@@ -162,7 +162,7 @@ describe.sequential('sendNotifOrgOnce', () => {
       .mockResolvedValueOnce([{ ok: 1 }])
       .mockRejectedValueOnce(new Error('marker write failed'))
 
-    const { sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgOnce } = await import('../backend/functions/_backend/utils/notifications.ts')
     const sent = await sendNotifOrgOnce(
       createContext(),
       'org:apps_will_be_deleted',
@@ -184,7 +184,7 @@ describe.sequential('sendNotifOrgOnce', () => {
     trackBentoEventMock.mockResolvedValue(false)
     const { client } = createWriteClient({ deleteError: new Error('delete exploded') })
 
-    const { sendNotifOrgOnce } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrgOnce } = await import('../backend/functions/_backend/utils/notifications.ts')
 
     const sent = await sendNotifOrgOnce(
       createContext(),
@@ -222,7 +222,7 @@ describe.sequential('sendNotifOrg', () => {
     getPgExecutorMock.mockReturnValue(writeClient.client)
     closeClientMock.mockResolvedValue(undefined)
 
-    const { sendNotifOrg } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrg } = await import('../backend/functions/_backend/utils/notifications.ts')
 
     const sent = await sendNotifOrg(
       createContext(),
@@ -254,7 +254,7 @@ describe.sequential('sendNotifOrg', () => {
     getPgExecutorMock.mockReturnValue(writeClient.client)
     closeClientMock.mockResolvedValue(undefined)
 
-    const { sendNotifOrg } = await import('../supabase/functions/_backend/utils/notifications.ts')
+    const { sendNotifOrg } = await import('../backend/functions/_backend/utils/notifications.ts')
 
     const sent = await sendNotifOrg(
       createContext(),

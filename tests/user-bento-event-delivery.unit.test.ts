@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   deliverPendingUserBentoEvents,
   recordUserBentoEvent,
-} from '../supabase/functions/_backend/utils/user_bento_events.ts'
+} from '../backend/functions/_backend/utils/user_bento_events.ts'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -19,24 +19,24 @@ const mocks = vi.hoisted(() => ({
   updateBentoFields: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: mocks.isBentoConfigured,
   trackBentoEvents: mocks.trackBentoEvents,
   updateBentoFields: mocks.updateBentoFields,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: mocks.cloudlogErr,
   serializeError: mocks.serializeError,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: mocks.closeClient,
   getPgClient: mocks.getPgClient,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: mocks.backgroundTask,
 }))
 

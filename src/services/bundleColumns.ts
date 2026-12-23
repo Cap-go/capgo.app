@@ -5,7 +5,7 @@ import type { Database } from '~/types/database.types'
 export {
   BUNDLE_PICKER_COLUMNS,
   BUNDLE_SUMMARY_COLUMNS,
-} from '../../supabase/functions/shared/bundle-columns.ts'
+} from '../../backend/functions/shared/bundle-columns.ts'
 
 type AppVersionRow = Database['public']['Tables']['app_versions']['Row']
 

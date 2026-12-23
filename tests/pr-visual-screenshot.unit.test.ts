@@ -17,7 +17,7 @@ describe('visual screenshot review', () => {
     expect(isVisualPath('src/components/Sidebar.vue')).toBe(true)
     expect(isVisualPath('src/styles/style.css')).toBe(true)
     expect(isVisualPath('src/assets/assistant/assistant-cursor.svg')).toBe(true)
-    expect(isVisualPath('supabase/templates/bento/deploy_report_24h.html')).toBe(true)
+    expect(isVisualPath('backend/templates/bento/deploy_report_24h.html')).toBe(true)
     expect(isVisualPath('cloudflare_workers/api/email_templates/email_change.html')).toBe(true)
     expect(isVisualPath('ios/App/App/Base.lproj/Main.storyboard')).toBe(true)
     expect(isVisualPath('android/app/src/main/res/layout/activity_main.xml')).toBe(true)
@@ -25,7 +25,7 @@ describe('visual screenshot review', () => {
   })
 
   it('ignores backend and docs changes', () => {
-    expect(isVisualPath('supabase/functions/_backend/utils/pg.ts')).toBe(false)
+    expect(isVisualPath('backend/functions/_backend/utils/pg.ts')).toBe(false)
     expect(isVisualPath('android/app/src/main/AndroidManifest.xml')).toBe(false)
     expect(isVisualPath('cloudflare_workers/api/email_templates/email_change.txt')).toBe(false)
     expect(isVisualPath('docs/DEPLOY_REPORT_EMAIL.md')).toBe(false)
@@ -49,7 +49,7 @@ describe('visual screenshot review', () => {
       `${template}\n![local](./login.png)`,
     ]
     for (const body of bodies) {
-      expect(reviewVisualScreenshot(['src/pages/login.vue', 'supabase/functions/_backend/utils/pg.ts'], body)).toEqual({ ok: true })
+      expect(reviewVisualScreenshot(['src/pages/login.vue', 'backend/functions/_backend/utils/pg.ts'], body)).toEqual({ ok: true })
     }
   })
 
@@ -89,7 +89,7 @@ describe('visual screenshot review', () => {
   })
 
   it('passes when no visual file changed', () => {
-    expect(reviewVisualScreenshot(['supabase/functions/_backend/utils/pg.ts'], '')).toEqual({ ok: true })
+    expect(reviewVisualScreenshot(['backend/functions/_backend/utils/pg.ts'], '')).toEqual({ ok: true })
     expect(reviewVisualScreenshot([], null)).toEqual({ ok: true })
   })
 })

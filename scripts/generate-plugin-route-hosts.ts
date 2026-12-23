@@ -12,7 +12,7 @@ import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { readWorkerConfigs, ROOT } from './lib/cloudflare-config.ts'
 
-export const GENERATED_PATH = resolve(ROOT, 'supabase/functions/_backend/plugin_runtime/utils/pluginRouteHosts.generated.ts')
+export const GENERATED_PATH = resolve(ROOT, 'backend/functions/_backend/plugin_runtime/utils/pluginRouteHosts.generated.ts')
 
 type WorkerModes = Record<string, Pick<WranglerConfig, 'routes'>>
 

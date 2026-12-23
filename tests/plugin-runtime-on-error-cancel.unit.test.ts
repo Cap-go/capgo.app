@@ -2,19 +2,19 @@ import { describe, expect, it, vi } from 'vitest'
 
 const cloudlogMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/utils.ts', () => ({
   backgroundTask: vi.fn((_c: unknown, p: Promise<unknown>) => p),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/discord.ts', () => ({
   sendDiscordAlert500: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/posthog.ts', () => ({
   capturePosthogException: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => ({
@@ -26,7 +26,7 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => 
 
 describe('plugin_runtime onError client cancel', () => {
   it('returns 499 AbortError after request.signal aborted', async () => {
-    const { onError } = await import('../supabase/functions/_backend/plugin_runtime/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/plugin_runtime/utils/on_error.ts')
     const controller = new AbortController()
     controller.abort()
     const response = await onError('plugin')(
@@ -53,7 +53,7 @@ describe('plugin_runtime onError client cancel', () => {
   })
 
   it('does not return 499 for AbortError when request.signal is not aborted', async () => {
-    const { onError } = await import('../supabase/functions/_backend/plugin_runtime/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/plugin_runtime/utils/on_error.ts')
     const response = await onError('plugin')(
       Object.assign(new Error('request aborted'), { name: 'AbortError' }),
       {
@@ -70,7 +70,7 @@ describe('plugin_runtime onError client cancel', () => {
   })
 
   it('does not return 499 for non-abort error when request.signal is aborted', async () => {
-    const { onError } = await import('../supabase/functions/_backend/plugin_runtime/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/plugin_runtime/utils/on_error.ts')
     const controller = new AbortController()
     controller.abort()
     const response = await onError('plugin')(
@@ -89,12 +89,12 @@ describe('plugin_runtime onError client cancel', () => {
   })
 
   it('suppresses Drizzle alerts on intermediate queue retries and alerts when budget is exhausted', async () => {
-    const { sendDiscordAlert500 } = await import('../supabase/functions/_backend/plugin_runtime/utils/discord.ts')
-    const { capturePosthogException } = await import('../supabase/functions/_backend/plugin_runtime/utils/posthog.ts')
+    const { sendDiscordAlert500 } = await import('../backend/functions/_backend/plugin_runtime/utils/discord.ts')
+    const { capturePosthogException } = await import('../backend/functions/_backend/plugin_runtime/utils/posthog.ts')
     vi.mocked(sendDiscordAlert500).mockClear()
     vi.mocked(capturePosthogException).mockClear()
 
-    const { onError } = await import('../supabase/functions/_backend/plugin_runtime/utils/on_error.ts')
+    const { onError } = await import('../backend/functions/_backend/plugin_runtime/utils/on_error.ts')
     const drizzleErr = Object.assign(new Error('Failed query: UPDATE public.stripe_info'), {
       name: 'DrizzleQueryError',
       cause: Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' }),

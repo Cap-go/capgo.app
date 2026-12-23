@@ -1,4 +1,4 @@
-import type { QueueHealthThresholds, QueueMetrics } from '../supabase/functions/_backend/public/queue_health.ts'
+import type { QueueHealthThresholds, QueueMetrics } from '../backend/functions/_backend/public/queue_health.ts'
 import { describe, expect, it } from 'vitest'
 import {
   ARCHIVE_RECENT_WINDOW_SECONDS,
@@ -16,7 +16,7 @@ import {
   parseCronQueueTargets,
   resolveNeverReadStaleSeconds,
   STUCK_READ_CT_THRESHOLD,
-} from '../supabase/functions/_backend/public/queue_health.ts'
+} from '../backend/functions/_backend/public/queue_health.ts'
 
 const thresholds: QueueHealthThresholds = {
   stuck_read_ct: STUCK_READ_CT_THRESHOLD,

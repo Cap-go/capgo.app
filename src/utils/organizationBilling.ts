@@ -1,4 +1,4 @@
-import { cycleUsagePaceFactor } from '../../supabase/functions/shared/plan-usage-pace'
+import { cycleUsagePaceFactor } from '../../backend/functions/shared/plan-usage-pace'
 
 /** Org with credits but no active paid plan and no trial left. */
 export function isCreditsOnlyOrg(org: {

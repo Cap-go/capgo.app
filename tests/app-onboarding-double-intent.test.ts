@@ -1,8 +1,8 @@
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, describe, expect, it } from 'vitest'
-import { APP_ONBOARDING_OTA_V1_STEP_IDS, parseAppOnboarding } from '../supabase/functions/_backend/utils/appOnboarding.ts'
+import { APP_ONBOARDING_OTA_V1_STEP_IDS, parseAppOnboarding } from '../backend/functions/_backend/utils/appOnboarding.ts'
 import { POSTGRES_URL } from './test-utils.ts'
 
 const pool = new Pool({ connectionString: POSTGRES_URL, max: 4 })

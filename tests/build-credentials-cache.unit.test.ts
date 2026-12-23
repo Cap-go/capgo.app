@@ -118,18 +118,18 @@ function fakeClient(inTransaction: boolean) {
   })
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => fakeClient(false),
   closeClient: () => {},
   getPgExecutor: () => ({ execute: async () => ({ rows: [] }) }),
   withPgTransaction: async (_pg: unknown, run: (client: unknown) => Promise<unknown>) => run(fakeClient(true)),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: async () => true,
 }))
 
-const { getBuildCredentialsStatus, loadStoredBuildCredentials, putBuildCredentials, storeBuildCredentialsWithVersion } = await import('../supabase/functions/_backend/public/build/credentials.ts')
+const { getBuildCredentialsStatus, loadStoredBuildCredentials, putBuildCredentials, storeBuildCredentialsWithVersion } = await import('../backend/functions/_backend/public/build/credentials.ts')
 
 const APP_ID = 'com.test.cache'
 const ENV = { BUILD_CREDENTIALS_ENCRYPTION_KEY: 'cache-test-build-credentials-secret-0123456789' }

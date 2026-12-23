@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import type { BillingDetails, BillingProfile } from '../../../supabase/functions/shared/billing-profile'
+import type { BillingDetails, BillingProfile } from '../../../backend/functions/shared/billing-profile'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BillingModal from '~/components/billing/BillingModal.vue'
 import { checkPermissions } from '~/services/permissions'
 import { addBillingTaxId, getBillingProfile, removeBillingTaxId, updateBillingDetails } from '~/services/stripe'
-import { BILLING_COUNTRIES, BILLING_TAX_ID_TYPES } from '../../../supabase/functions/shared/billing-profile'
+import { BILLING_COUNTRIES, BILLING_TAX_ID_TYPES } from '../../../backend/functions/shared/billing-profile'
 import BillingCurrencySection from './BillingCurrencySection.vue'
 
 const props = defineProps<{ orgId: string }>()

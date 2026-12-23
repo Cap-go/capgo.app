@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   withRlsContext: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({
   middlewareAuth: async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
     c.set('authorization', 'Bearer test-jwt')
     c.set('auth', { userId: 'user-test-123' })
@@ -15,26 +15,26 @@ vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: vi.fn(() => ({ kind: 'auth' })),
   queryJsonOne: vi.fn(),
   withRlsContext: mocks.withRlsContext,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: mocks.checkPermission,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({
   createPortal: mocks.createPortal,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_org.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_org.ts', () => ({
   ensureOrgStripeCustomerId: mocks.ensureOrgStripeCustomerId,
 }))
 
-const { app } = await import('../supabase/functions/_backend/private/stripe_portal.ts')
-const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+const { app } = await import('../backend/functions/_backend/private/stripe_portal.ts')
+const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 app.onError(onError('stripe_portal'))
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'

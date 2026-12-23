@@ -19,7 +19,7 @@ describe('parseMigrationFiles', () => {
   })
 
   it('accepts every migration in the repository', () => {
-    const files = readdirSync(resolve(__dirname, '../supabase/migrations'))
+    const files = readdirSync(resolve(__dirname, '../backend/migrations'))
     expect(parseMigrationFiles(files)).toHaveLength(files.filter(file => file.endsWith('.sql')).length)
   })
 })
@@ -81,6 +81,7 @@ describe('squashHistorySql', () => {
 
 describe('parseHistory', () => {
   it('reads applied versions and whether seed.sql ran', () => {
+    expect(parseHistory('migration:1\nmigration:2\nseed:backend/seed.sql\n')).toEqual({ applied: new Set(['1', '2']), seeded: true })
     expect(parseHistory('migration:1\nmigration:2\nseed:supabase/seed.sql\n')).toEqual({ applied: new Set(['1', '2']), seeded: true })
     expect(parseHistory('')).toEqual({ applied: new Set(), seeded: false })
   })
@@ -89,7 +90,7 @@ describe('parseHistory', () => {
 describe('seedWithHistory', () => {
   it('records seed.sql with its sha256 so the next provision skips it', () => {
     expect(seedWithHistory('SELECT 1;')).toBe(
-      'SELECT 1;\n;\nINSERT INTO supabase_migrations.seed_files (path, hash) VALUES (\'supabase/seed.sql\', \'17db4fd369edb9244b9f91d9aeed145c3d04ad8ba6e95d06247f07a63527d11a\');\n',
+      'SELECT 1;\n;\nINSERT INTO supabase_migrations.seed_files (path, hash) VALUES (\'backend/seed.sql\', \'17db4fd369edb9244b9f91d9aeed145c3d04ad8ba6e95d06247f07a63527d11a\');\n',
     )
   })
 })

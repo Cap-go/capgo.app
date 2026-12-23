@@ -42,7 +42,7 @@ worker-mailer writes them into SMTP commands and headers as given.
 ## Local development
 
 The local Supabase stack runs Mailpit. Enable its SMTP port in
-`supabase/config.toml` (`[local_smtp] smtp_port`), then run the API Worker with:
+`backend/config.toml` (`[local_smtp] smtp_port`), then run the API Worker with:
 
 ```sh
 SMTP_HOST=127.0.0.1
@@ -55,5 +55,5 @@ Sent emails appear in the Mailpit UI (`[local_smtp] port`).
 ## Supabase Edge Functions
 
 The `send_email` route of the `triggers` Edge Function
-(`supabase/functions/_backend/triggers/send_email.ts`) does not send email: it
+(`backend/functions/_backend/triggers/send_email.ts`) does not send email: it
 returns 500 `cloudflare_required`. The API worker sends these emails.

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { setTimeout } from 'node:timers/promises'
 import { z } from 'zod'
-import { pluginStateAppCacheTag, updatesAppCacheTag, updatesVersionsCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
+import { pluginStateAppCacheTag, updatesAppCacheTag, updatesVersionsCacheTag } from '../backend/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
 import {
   API_SECRET,
   CLOUDFLARE_API_URL,

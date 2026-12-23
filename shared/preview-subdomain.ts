@@ -1,1 +1,1 @@
-export * from '../supabase/functions/shared/preview-subdomain.ts'
+export * from '../backend/functions/shared/preview-subdomain.ts'

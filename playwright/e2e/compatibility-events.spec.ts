@@ -5,7 +5,7 @@ import { expect, test } from '../support/commands'
 
 test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 
-// The seeded demo app owned by the `test@capgo.app` user (see supabase/seed.sql).
+// The seeded demo app owned by the `test@capgo.app` user (see backend/seed.sql).
 // Sibling specs implicitly rely on this same login, so we reuse its demo app id.
 const APP_ID = 'com.demo.app'
 const TEST_USER_ID = '6aa76066-55ef-4238-ade6-0b32334a4097'

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   APP_ONBOARDING_READY_EVENT,
   buildAppOnboardingReadyBentoEvent,
-} from '../supabase/functions/_backend/utils/onboarding_app_ready_tracking.ts'
+} from '../backend/functions/_backend/utils/onboarding_app_ready_tracking.ts'
 
 const creatorId = '7e64f484-4171-47b6-86f7-0ef5d49e0ef8'
 

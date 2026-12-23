@@ -62,7 +62,7 @@ The setup RPC checks app-read permission before taking the app row lock, then
 checks the locked row's current owner again in case the app moved organizations
 while it waited. This runs at most two existing RBAC checks per RPC request, not
 once per row in a policy or view. Both app reads use the single `app_id` key
-covered by `apps_pkey` in `supabase/schemas/prod.sql`; they do not scan the app
+covered by `apps_pkey` in `backend/schemas/prod.sql`; they do not scan the app
 population. Anonymous execution stays revoked, and the existing authenticated
 and service-role grants are unchanged.
 
@@ -76,7 +76,7 @@ after `POST /bundle/upload/complete` finalizes the artifact and assigns its
 channels. External bundle references (`POST /bundle`) and native build requests
 (`POST /build/request`) record after their successful response.
 
-The helper (`supabase/functions/_backend/utils/cicdDetection.ts`) records the
+The helper (`backend/functions/_backend/utils/cicdDetection.ts`) records the
 first detection when:
 
 - the request carries `x-cli-ci` (sent by `@capgo/cli` when `ci-info` detects

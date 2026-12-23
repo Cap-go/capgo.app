@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { recordStoppedSimulatorDevices, simulatorMaxSessionStopIso } from '../supabase/functions/_backend/public/build/simulator_host.ts'
+import { recordStoppedSimulatorDevices, simulatorMaxSessionStopIso } from '../backend/functions/_backend/public/build/simulator_host.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockGetPgClient, mockCloseClient, mockGetEnv, mockLogErr } = vi.hoisted(() => ({
@@ -9,18 +9,18 @@ const { mockGetPgClient, mockCloseClient, mockGetEnv, mockLogErr } = vi.hoisted(
   mockLogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
   ...(await import('./helpers/pg-checkout-release-mocks.ts')),
   closeClient: mockCloseClient,
   getPgClient: mockGetPgClient,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: mockGetEnv,
   trimTrailingSlashes: (value: string) => value.replace(/\/+$/, ''),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: mockLogErr,
 }))
 

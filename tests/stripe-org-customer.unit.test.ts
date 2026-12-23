@@ -13,21 +13,21 @@ const {
   supabaseAdminMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe.ts')>()
   return {
     ...actual,
     createCustomer: createCustomerMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   getDefaultPlan: getDefaultPlanMock,
   getStripeCustomer: getStripeCustomerMock,
 }))
 
 // The creator lookup goes through gotrueAdmin; serve it from the same fake client.
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', () => ({
   gotrueAdmin: () => supabaseAdminMock().auth.admin,
 }))
 
@@ -144,7 +144,7 @@ async function replayOnSupabaseMock(text: string, values: readonly unknown[] = [
   throw new Error(`unexpected query ${text}`)
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(replayOnSupabaseMock)),
 }))
@@ -157,7 +157,7 @@ const {
   isPendingStripeCustomerId,
   isProvisionedStripeCustomerId,
   resolveTrialPlanNameForCustomer,
-} = await import('../supabase/functions/_backend/utils/stripe_org.ts')
+} = await import('../backend/functions/_backend/utils/stripe_org.ts')
 
 const ORG_ID = 'b0dfb856-7ed2-4420-bfca-64d67fe65a4e'
 const USER_ID = 'a1bb59b7-34b3-4e06-a0f1-2cc696f043dc'

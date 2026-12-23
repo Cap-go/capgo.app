@@ -1,13 +1,13 @@
 import type { MessageBatch } from '@cloudflare/workers-types'
-import type { Bindings } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import type { Bindings } from '../backend/functions/_backend/utils/cloudflare.ts'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { processApiQueueBatch } from '../cloudflare_workers/api/queue.ts'
 import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
 
 const { native, posthog } = vi.hoisted(() => ({ native: vi.fn(), posthog: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/nativeNotificationSender.ts', () => ({ processNativeNotificationQueueBatch: native }))
-vi.mock('../supabase/functions/_backend/utils/posthog_queue.ts', () => ({ processPostHogQueueBatch: posthog }))
+vi.mock('../backend/functions/_backend/utils/nativeNotificationSender.ts', () => ({ processNativeNotificationQueueBatch: native }))
+vi.mock('../backend/functions/_backend/utils/posthog_queue.ts', () => ({ processPostHogQueueBatch: posthog }))
 afterEach(() => vi.clearAllMocks())
 
 const commands = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).scripts

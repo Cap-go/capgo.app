@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cloudflareCustomHostname, customDomainConfig, customDomainInstructions, hostnameSchema } from '../supabase/functions/_backend/utils/custom-domains.ts'
+import { cloudflareCustomHostname, customDomainConfig, customDomainInstructions, hostnameSchema } from '../backend/functions/_backend/utils/custom-domains.ts'
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_context: unknown, key: string) => ({
     CF_ANALYTICS_TOKEN: 'test-token',
   } as Record<string, string>)[key] ?? '',

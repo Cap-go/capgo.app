@@ -1,14 +1,14 @@
 import type { Context } from 'hono'
 import { Hono } from 'hono/tiny'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { app as validatePasswordComplianceApp } from '../supabase/functions/_backend/private/validate_password_compliance.ts'
+import { app as validatePasswordComplianceApp } from '../backend/functions/_backend/private/validate_password_compliance.ts'
 import {
   clearFailedAccountAuth,
   isAccountRateLimited,
   isIPRateLimited,
   normalizeRateLimitAccountIdentifier,
   recordFailedAccountAuth,
-} from '../supabase/functions/_backend/utils/rate_limit.ts'
+} from '../backend/functions/_backend/utils/rate_limit.ts'
 
 type CacheStore = Map<string, Response>
 

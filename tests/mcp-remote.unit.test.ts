@@ -1,4 +1,4 @@
-import type { McpApiRequest, McpToolContext } from '../supabase/functions/_backend/mcp/tools.ts'
+import type { McpApiRequest, McpToolContext } from '../backend/functions/_backend/mcp/tools.ts'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
@@ -15,13 +15,13 @@ import {
   redirectUriMatches,
   sanitizeClientName,
   verifyPkceS256,
-} from '../supabase/functions/_backend/mcp/oauth_utils.ts'
-import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES } from '../supabase/functions/_backend/mcp/index.ts'
-import { readBodyWithinBytes } from '../supabase/functions/_backend/utils/body_limit.ts'
-import { LATEST_LEGACY_PROTOCOL_VERSION } from '../supabase/functions/_backend/mcp/metadata.ts'
-import { handleJsonRpcMessage, LATEST_PROTOCOL_VERSION, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
-import { MCP_TOOLS } from '../supabase/functions/_backend/mcp/tools.ts'
-import * as buildStatus from '../supabase/functions/_backend/public/build/status.ts'
+} from '../backend/functions/_backend/mcp/oauth_utils.ts'
+import { hostedMcpToolEvent, MAX_BODY_BYTES as MCP_MAX_BODY_BYTES } from '../backend/functions/_backend/mcp/index.ts'
+import { readBodyWithinBytes } from '../backend/functions/_backend/utils/body_limit.ts'
+import { LATEST_LEGACY_PROTOCOL_VERSION } from '../backend/functions/_backend/mcp/metadata.ts'
+import { handleJsonRpcMessage, LATEST_PROTOCOL_VERSION, listTools, SERVER_INSTRUCTIONS } from '../backend/functions/_backend/mcp/protocol.ts'
+import { MCP_TOOLS } from '../backend/functions/_backend/mcp/tools.ts'
+import * as buildStatus from '../backend/functions/_backend/public/build/status.ts'
 
 function fakeContext(response: unknown = { ok: true }) {
   const calls: McpApiRequest[] = []

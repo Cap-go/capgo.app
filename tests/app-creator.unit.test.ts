@@ -5,7 +5,7 @@ import {
   buildAppCreatorEventDetails,
   getAppCreatorUserId,
   resolveAppCreatorEmail,
-} from '../supabase/functions/_backend/utils/app_creator.ts'
+} from '../backend/functions/_backend/utils/app_creator.ts'
 
 const creatorUserId = '6aa76066-55ef-4238-ade6-0b32334a4097'
 

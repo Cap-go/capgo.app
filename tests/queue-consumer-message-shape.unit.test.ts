@@ -1,10 +1,10 @@
 import { HTTPException } from 'hono/http-exception'
 import { describe, expect, it } from 'vitest'
-import { onManifestCreateTestUtils } from '../supabase/functions/_backend/triggers/on_manifest_create.ts'
-import { onVersionUpdateTestUtils } from '../supabase/functions/_backend/triggers/on_version_update.ts'
-import { __queueConsumerTestUtils__, MAX_QUEUE_READS, messagesArraySchema } from '../supabase/functions/_backend/triggers/queue_consumer.ts'
-import { s3TestUtils } from '../supabase/functions/_backend/utils/s3.ts'
-import { parseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
+import { onManifestCreateTestUtils } from '../backend/functions/_backend/triggers/on_manifest_create.ts'
+import { onVersionUpdateTestUtils } from '../backend/functions/_backend/triggers/on_version_update.ts'
+import { __queueConsumerTestUtils__, MAX_QUEUE_READS, messagesArraySchema } from '../backend/functions/_backend/triggers/queue_consumer.ts'
+import { s3TestUtils } from '../backend/functions/_backend/utils/s3.ts'
+import { parseSchema } from '../backend/functions/_backend/utils/schema_validation.ts'
 
 describe('queue_consumer legacy message compatibility', () => {
   it.concurrent('uses the payload envelope when it is present', () => {
@@ -123,7 +123,7 @@ describe('queue_consumer legacy message compatibility', () => {
   })
 
   it.concurrent('keeps a 950-row manifest batch under Cloudflare subrequest limits', async () => {
-    const { assertDefaultManifestBatchFitsR2Budget } = await import('../supabase/functions/_backend/utils/manifest_size_lookup_budget.ts')
+    const { assertDefaultManifestBatchFitsR2Budget } = await import('../backend/functions/_backend/utils/manifest_size_lookup_budget.ts')
     const batchSize = __queueConsumerTestUtils__.getQueueBatchSize('on_manifest_create', 950)
     expect(batchSize).toBe(950)
     expect(onManifestCreateTestUtils.sizeRetryAttempts).toBe(4)

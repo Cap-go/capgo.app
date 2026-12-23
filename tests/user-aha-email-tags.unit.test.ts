@@ -1,4 +1,4 @@
-import type { Json } from '../supabase/functions/_backend/utils/supabase.types.ts'
+import type { Json } from '../backend/functions/_backend/utils/supabase.types.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 interface SimUser {
@@ -141,17 +141,17 @@ const {
   syncBentoSubscriberTagsMock: vi.fn(async (_c: unknown, _updates: SimUpdate[], _signal?: AbortSignal) => true as boolean | undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   isBentoConfigured: () => bentoState.configured,
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/billing_queries.generated.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/billing_queries.generated.ts', () => ({
   backoffSweptUserAhaEmailSyncLease: {
     run: backoffSweptUserAhaEmailSyncLeaseRunMock,
   },
@@ -173,7 +173,7 @@ const {
   AHA_EMAIL_ACTIVE_TAG,
   hasAhaEmailEligibleIntent,
   syncUserAhaEmailTags,
-} = await import('../supabase/functions/_backend/utils/user_aha_email_tags.ts')
+} = await import('../backend/functions/_backend/utils/user_aha_email_tags.ts')
 
 const ctx = { get: () => 'req-1' } as any
 const USER_ID = '11111111-1111-4111-8111-111111111111'

@@ -1,8 +1,8 @@
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import * as pluginPgErrors from '../supabase/functions/_backend/plugin_runtime/utils/pg_errors.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import * as pluginPgErrors from '../backend/functions/_backend/plugin_runtime/utils/pg_errors.ts'
 import {
   drizzleErrorFingerprintSegment,
   isDatabaseOriginError,
@@ -12,7 +12,7 @@ import {
   isTransientPgError,
   readPgErrorCauseMessage,
   readPgErrorCode,
-} from '../supabase/functions/_backend/utils/pg_errors.ts'
+} from '../backend/functions/_backend/utils/pg_errors.ts'
 
 function drizzleError(causeMessage: string, code?: string, query = 'Failed query: SELECT 1') {
   const cause = code ? Object.assign(new Error(causeMessage), { code }) : new Error(causeMessage)

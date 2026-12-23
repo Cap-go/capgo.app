@@ -1,11 +1,11 @@
 import type Stripe from 'stripe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { enforceRegionalPrice, getRequestPriceTier, isRegionalCurrency, paymentMethodCountry, priceTierForCurrency } from '../supabase/functions/_backend/utils/regional_price.ts'
+import { enforceRegionalPrice, getRequestPriceTier, isRegionalCurrency, paymentMethodCountry, priceTierForCurrency } from '../backend/functions/_backend/utils/regional_price.ts'
 
 const findPlanByProductId = vi.hoisted(() => vi.fn())
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>(),
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>(),
   findPlanByProductId,
 }))
 

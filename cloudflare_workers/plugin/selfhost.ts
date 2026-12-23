@@ -6,7 +6,7 @@
 // - Plugin reads require a replica binding: withReadReplica sets it from the environment.
 import type { ExecutionContext, MessageBatch } from '@cloudflare/workers-types'
 import type { SelfhostEnv } from './selfhost_env.ts'
-import { registerPluginStatsPostgresFallbacks } from '../../supabase/functions/shared/plugin_stats_fallbacks.ts'
+import { registerPluginStatsPostgresFallbacks } from '../../backend/functions/shared/plugin_stats_fallbacks.ts'
 import plugin from './index.ts'
 import { withReadReplica } from './selfhost_env.ts'
 

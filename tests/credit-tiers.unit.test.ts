@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { priceCreditTiers } from '../supabase/functions/_backend/utils/credits.ts'
+import { priceCreditTiers } from '../backend/functions/_backend/utils/credits.ts'
 
 const MAX = Number.MAX_SAFE_INTEGER
 const GIB = 1024 ** 3

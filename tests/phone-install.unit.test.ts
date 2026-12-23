@@ -1,7 +1,7 @@
 import forge from 'node-forge'
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose'
 import { describe, expect, it } from 'vitest'
-import { generateAndroidKeystore, keystoreSha256FromStored } from '../supabase/functions/_backend/public/build/android_signing.ts'
+import { generateAndroidKeystore, keystoreSha256FromStored } from '../backend/functions/_backend/public/build/android_signing.ts'
 import {
   ascClient,
   ascToken,
@@ -13,14 +13,14 @@ import {
   registerDevice,
   replaceProfile,
   teamIdFromCertificate,
-} from '../supabase/functions/_backend/public/build/apple_connect.ts'
-import { parseBranch, parseRepository, verifyGithubAccess } from '../supabase/functions/_backend/public/build/code_sync.ts'
-import { buildInstallManifest, formatIosDistribution } from '../supabase/functions/_backend/public/build/install.ts'
-import { buildConfigWithIosDistribution } from '../supabase/functions/_backend/public/build/request.ts'
-import { buildRegistrationMobileconfig, parseDeviceAttributes } from '../supabase/functions/_backend/public/build/ios_devices.ts'
-import { appMonogram, formatPhoneTimestamp, formatTimeRemaining, isSafeExternalIconUrl, PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse, renderPhonePage, resolveAppIconUrl } from '../supabase/functions/_backend/public/build/phone_page.ts'
-import { isSecretBodyRoute, redactSensitiveUrl } from '../supabase/functions/_backend/utils/sensitive_url.ts'
-import { createSignedLinkToken, verifySignedLinkToken } from '../supabase/functions/_backend/utils/signed_link.ts'
+} from '../backend/functions/_backend/public/build/apple_connect.ts'
+import { parseBranch, parseRepository, verifyGithubAccess } from '../backend/functions/_backend/public/build/code_sync.ts'
+import { buildInstallManifest, formatIosDistribution } from '../backend/functions/_backend/public/build/install.ts'
+import { buildConfigWithIosDistribution } from '../backend/functions/_backend/public/build/request.ts'
+import { buildRegistrationMobileconfig, parseDeviceAttributes } from '../backend/functions/_backend/public/build/ios_devices.ts'
+import { appMonogram, formatPhoneTimestamp, formatTimeRemaining, isSafeExternalIconUrl, PHONE_PAGE_CONTENT_SECURITY_POLICY, phonePageResponse, renderPhonePage, resolveAppIconUrl } from '../backend/functions/_backend/public/build/phone_page.ts'
+import { isSecretBodyRoute, redactSensitiveUrl } from '../backend/functions/_backend/utils/sensitive_url.ts'
+import { createSignedLinkToken, verifySignedLinkToken } from '../backend/functions/_backend/utils/signed_link.ts'
 
 const SECRET = 'x'.repeat(40)
 

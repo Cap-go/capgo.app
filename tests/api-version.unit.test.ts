@@ -5,7 +5,7 @@ import {
   CAPGO_API_DEFAULT_VERSION,
   CAPGO_API_VERSION_HEADER,
   resolveCapgoApiVersion,
-} from '../supabase/functions/_backend/utils/api_version.ts'
+} from '../backend/functions/_backend/utils/api_version.ts'
 
 function createContext(headers: Record<string, string | undefined> = {}) {
   const headerMap = new Map<string, string | undefined>(

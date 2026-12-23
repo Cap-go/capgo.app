@@ -1,17 +1,17 @@
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import files from '../cloudflare_workers/files/index.ts'
-import { FILE_READ_TRACKING_QUERY_PARAMS } from '../supabase/functions/_backend/files/file_read_cache.ts'
-import { issueServingGrant, SERVING_GRANT_LIFETIME_SECONDS, SERVING_GRANT_QUERY_PARAM } from '../supabase/functions/_backend/plugin_runtime/utils/servingGrant.ts'
-import { SERVING_REGIONS } from '../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+import { FILE_READ_TRACKING_QUERY_PARAMS } from '../backend/functions/_backend/files/file_read_cache.ts'
+import { issueServingGrant, SERVING_GRANT_LIFETIME_SECONDS, SERVING_GRANT_QUERY_PARAM } from '../backend/functions/_backend/plugin_runtime/utils/servingGrant.ts'
+import { SERVING_REGIONS } from '../backend/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
 const rollout = vi.hoisted(() => ({ epoch: 'test-delivery-epoch' as string | null }))
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return rollout.epoch } }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ get servingRegionReaderEpoch() { return rollout.epoch } }))
 vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {}, DurableObject: class {} }))
 // The inner handler represents an already warm managed cache. The actual
 // default entrypoint must deny it before invoking this data-serving layer.
-vi.mock('../supabase/functions/_backend/files/files.ts', () => ({ app: new Hono().get('*', c => c.text('uncached bundle')) }))
-vi.mock('../supabase/functions/_backend/files/preview.ts', () => ({
+vi.mock('../backend/functions/_backend/files/files.ts', () => ({ app: new Hono().get('*', c => c.text('uncached bundle')) }))
+vi.mock('../backend/functions/_backend/files/preview.ts', () => ({
   isPreviewSubdomain: (hostname: string) => hostname.endsWith('.preview.capgo.app'),
   handlePreviewSubdomain: vi.fn(),
   withPreviewHostHeaders: (_request: Request, response: Response) => response,

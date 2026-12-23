@@ -5,7 +5,7 @@ import {
   buildCliRequestHeaders,
   setCurrentCliCommand,
 } from '../cli/src/analytics/cli-headers.ts'
-import { hasCliUsageIngest, resolveCliUsageIdentity, trackCliUsage } from '../supabase/functions/_backend/utils/cli_usage.ts'
+import { hasCliUsageIngest, resolveCliUsageIdentity, trackCliUsage } from '../backend/functions/_backend/utils/cli_usage.ts'
 import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
 
 const {
@@ -16,12 +16,12 @@ const {
   checkKeyMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: cloudlogErrMock,
   serializeError: (error: unknown) => ({ message: error instanceof Error ? error.message : String(error) }),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   checkKey: checkKeyMock,
 }))
 

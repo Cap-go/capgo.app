@@ -2,8 +2,8 @@ import type { DurableObjectNamespace } from '@cloudflare/workers-types'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConsoleEvents, MAX_EVENT_BYTES, MAX_SUBSCRIBERS, MAX_SUBSCRIPTION_MS, SESSION_EXPIRED_CODE } from '../cloudflare_workers/api/console_events'
-import { app as consoleDataApp, consoleEventsAuthorization, fetchConsoleEventsSubscription, isTransientConsoleEventsError } from '../supabase/functions/_backend/private/console_data'
-import { onError } from '../supabase/functions/_backend/utils/on_error'
+import { app as consoleDataApp, consoleEventsAuthorization, fetchConsoleEventsSubscription, isTransientConsoleEventsError } from '../backend/functions/_backend/private/console_data'
+import { onError } from '../backend/functions/_backend/utils/on_error'
 
 class FakeSocket {
   attachment: unknown = null

@@ -7,14 +7,14 @@ const mocks = vi.hoisted(() => ({
   org: vi.fn(), permission: vi.fn(), context: vi.fn(),
   accept: vi.fn(), decline: vi.fn(), complete: vi.fn(), cancel: vi.fn(), summary: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({
   middlewareAuth: async (c: any, next: () => Promise<void>) => {
     c.set('authorization', 'Bearer test')
     c.set('auth', { userId: 'user_example' })
     await next()
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: vi.fn(),
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
     mockPgClient(async () => {
@@ -23,21 +23,21 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
     }),
   ),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_in_app.ts')>(),
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermission: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/stripe_in_app.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_in_app.ts')>(),
   getInAppBillingContext: mocks.context,
   getSubscriptionSummary: mocks.summary,
   scheduleSubscriptionCancel: mocks.cancel,
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/cancel_save_offer.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/cancel_save_offer.ts')>(),
+vi.mock('../backend/functions/_backend/utils/stripe_trial_plan.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/cancel_save_offer.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/cancel_save_offer.ts')>(),
   acceptCancelSaveOffer: mocks.accept,
   declineCancelSaveOffer: mocks.decline,
   completeCreditsOfferAfterCancel: mocks.complete,
 }))
-const { app } = await import('../supabase/functions/_backend/private/stripe_billing')
+const { app } = await import('../backend/functions/_backend/private/stripe_billing')
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
 const OFFER_ID = '00000000-0000-4000-8000-000000000002'

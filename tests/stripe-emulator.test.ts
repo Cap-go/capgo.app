@@ -3,15 +3,15 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { createEmulator } from 'emulate'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createCheckout, createOneTimeCheckout, getCreditCheckoutDetails, getStripe } from '../supabase/functions/_backend/utils/stripe.ts'
-import type { BillingAccount } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import { createCheckout, createOneTimeCheckout, getCreditCheckoutDetails, getStripe } from '../backend/functions/_backend/utils/stripe.ts'
+import type { BillingAccount } from '../backend/functions/_backend/utils/stripe_billing.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const { mockedSupabaseAdmin } = vi.hoisted(() => ({
   mockedSupabaseAdmin: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   supabaseAdmin: mockedSupabaseAdmin,
 }))
 
@@ -72,8 +72,8 @@ async function replayOnSupabaseAdmin(text: string, values: readonly unknown[] = 
   throw new Error(`unexpected query ${text}`)
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(),
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(
     mockPgClient(async (text: string, values?: readonly unknown[]) => {
       const rows = await replayOnSupabaseAdmin(text, values)

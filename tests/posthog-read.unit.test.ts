@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isPosthogReadConfigured, MAX_POSTHOG_RESPONSE_BYTES, queryPosthogHogql } from '../supabase/functions/_backend/utils/posthog_read.ts'
+import { isPosthogReadConfigured, MAX_POSTHOG_RESPONSE_BYTES, queryPosthogHogql } from '../backend/functions/_backend/utils/posthog_read.ts'
 
 const EXPECTED_MAX_POSTHOG_RESPONSE_BYTES = 8 * 1024 * 1024
 

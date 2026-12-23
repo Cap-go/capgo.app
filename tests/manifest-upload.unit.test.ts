@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createManifestUploadResponse, ManifestUploadRequestError, MAX_MANIFEST_UPLOAD_BODY_BYTES, parseManifestUploadRequestBody, resolveManifestUploadPublicBaseUrl, validateManifestUploadRequest } from '../supabase/functions/_backend/utils/manifest_upload.ts'
+import { createManifestUploadResponse, ManifestUploadRequestError, MAX_MANIFEST_UPLOAD_BODY_BYTES, parseManifestUploadRequestBody, resolveManifestUploadPublicBaseUrl, validateManifestUploadRequest } from '../backend/functions/_backend/utils/manifest_upload.ts'
 
 const SECRET = '0123456789abcdef0123456789abcdef'
 

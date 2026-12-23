@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { classifyBuildTransition, mapBuildFailureCategory } from '../supabase/functions/_backend/utils/build_tracking.ts'
-import { getBuilderXcodeVersion } from '../supabase/functions/_backend/utils/builder_machine.ts'
+import { classifyBuildTransition, mapBuildFailureCategory } from '../backend/functions/_backend/utils/build_tracking.ts'
+import { getBuilderXcodeVersion } from '../backend/functions/_backend/utils/builder_machine.ts'
 
 describe('classifyBuildTransition', () => {
   it.concurrent.each([

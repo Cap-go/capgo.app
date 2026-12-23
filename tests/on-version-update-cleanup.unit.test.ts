@@ -26,7 +26,7 @@ const {
   // Every suite installs its SQL behavior through mockCleanupPg().
   const pgQuery = vi.fn(async (_sql: string, _params?: any[]): Promise<any> => ({ rows: [], rowCount: 0 }))
   const compilePgExecutorQuery = async (query: any) => {
-    const { compileSql } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts')
+    const { compileSql } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts')
     return compileSql(query)
   }
   const pgExecute = async (query: any) => {
@@ -88,7 +88,7 @@ const {
   }
 })
 
-vi.mock('../supabase/functions/_backend/files/file_read_cache.ts', () => ({
+vi.mock('../backend/functions/_backend/files/file_read_cache.ts', () => ({
   isVersionDeleted: (row: { deleted?: boolean | null, deleted_at?: string | Date | null } | null | undefined) => {
     if (!row)
       return false
@@ -97,7 +97,7 @@ vi.mock('../supabase/functions/_backend/files/file_read_cache.ts', () => ({
   purgeFileReadCache,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   getPath,
   s3: {
     deleteObject,
@@ -106,11 +106,11 @@ vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({
   createStatsMeta,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient,
   getPgExecutor,
   getPgClient,
@@ -118,13 +118,13 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn((err: unknown) => String(err)),
 }))
 
-const { deleteIt, onVersionUpdateTestUtils } = await import('../supabase/functions/_backend/triggers/on_version_update.ts')
+const { deleteIt, onVersionUpdateTestUtils } = await import('../backend/functions/_backend/triggers/on_version_update.ts')
 
 // When the deleting update fired its trigger (server-side), unlike the client-writable deleted_at.
 const OCCURRED_AT = '2026-01-02T03:04:05.000Z'
@@ -239,7 +239,7 @@ describe('deleted version storage boundaries', () => {
         throw new Error('connection reset')
       return { rows: [], rowCount: 0 }
     })
-    const { onVersionUpdateTestUtils } = await import('../supabase/functions/_backend/triggers/on_version_update.ts')
+    const { onVersionUpdateTestUtils } = await import('../backend/functions/_backend/triggers/on_version_update.ts')
     await expect(onVersionUpdateTestUtils.v2PathSize(createContext(), mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : [])) as any, createVersion(), createVersion().r2_path)).rejects.toThrow()
     // No storage event without the size the removal will need.
     expect(createStatsMeta).not.toHaveBeenCalled()
@@ -247,7 +247,7 @@ describe('deleted version storage boundaries', () => {
 
   it('dates the upload storage event when the upload completed, not when the job runs', async () => {
     pgQuery.mockImplementation(async () => ({ rows: [], rowCount: 0 }))
-    const { onVersionUpdateTestUtils } = await import('../supabase/functions/_backend/triggers/on_version_update.ts')
+    const { onVersionUpdateTestUtils } = await import('../backend/functions/_backend/triggers/on_version_update.ts')
     await onVersionUpdateTestUtils.v2PathSize(createContext(), mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : [])) as any, createVersion(), createVersion().r2_path)
     expect(createStatsMeta).toHaveBeenCalledWith(expect.anything(), 'com.cleanup.test', 123, 4321, '2026-01-02T03:04:05.000Z')
   })

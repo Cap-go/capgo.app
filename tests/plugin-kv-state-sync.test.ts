@@ -1,10 +1,10 @@
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { getManifestDownloadSize } from '../supabase/functions/_backend/plugin_runtime/utils/manifest_size.ts'
-import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
+import { getManifestDownloadSize } from '../backend/functions/_backend/plugin_runtime/utils/manifest_size.ts'
+import { pluginStateAppKey, pluginStateImmutableKey, pluginStateManifestKey } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateFormat.ts'
 import { getPostgresClient, POSTGRES_URL, resetAndSeedAppData, resetAppData } from './test-utils.ts'
 
 const APP_ID = `com.test.pluginstatesync.${randomUUID().slice(0, 8)}`

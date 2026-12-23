@@ -1,10 +1,10 @@
 // tests/build-ai-analyze.test.ts — the old proxy is gone; this now regression-
 // tests the permanent 426 deprecation responder.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { UPGRADE_MESSAGE, aiAnalyzeDeprecated } from '../supabase/functions/_backend/public/build/ai_analyze'
+import { UPGRADE_MESSAGE, aiAnalyzeDeprecated } from '../backend/functions/_backend/public/build/ai_analyze'
 
 const { mockSendEventToTracking } = vi.hoisted(() => ({ mockSendEventToTracking: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mockSendEventToTracking }))
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mockSendEventToTracking }))
 
 const apikey = { key: 'apikey-test', user_id: 'user-1' } as any
 

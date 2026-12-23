@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { hasSupportedOtaTodoList, parseAppOnboarding } from '../src/services/appOnboarding'
 import { shouldShowGettingStartedNav, shouldSkipOnboardingResume } from '../src/utils/appOnboardingProgress'
 import { hasDualOnboardingChecklists } from '../src/utils/dualOnboardingChecklists'
-import { app } from '../supabase/functions/_backend/public/app/index.ts'
+import { app } from '../backend/functions/_backend/public/app/index.ts'
 import { POSTGRES_URL } from './test-utils.ts'
 
 const options = { auth: { persistSession: false, autoRefreshToken: false } }
