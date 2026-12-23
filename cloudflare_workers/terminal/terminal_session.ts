@@ -13,7 +13,7 @@ import { finalizeTerminalSession, parseSessionMinutes, sha256Hex } from './lib/a
 import { BoatApiError, type BoatEnv, createBoatSandbox, deleteBoatSandbox, execBoatCommand, isValidBoatSandboxId, streamBoatCommand, waitForBoatSandboxReady } from './lib/boat.ts'
 import { TERMINAL_INTERNAL_MCP_BRIDGE } from './lib/mcp_bridge.ts'
 import { TERMINAL_CALLER_KEY_HEADER } from './lib/ws.ts'
-import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
+import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, createGitSyncNonce, gitSyncEnv, gitSyncNonceEnv, type GitSyncRequest, type GitSyncResult, parseGitSyncRequest, summarizeGitSync } from './lib/git_sync.ts'
 import { buildReadFileScript, buildRunCommandScript, buildSandboxBootstrapScript, buildWriteFileScript, FILE_SCRIPT_ERRORS, sandboxCommandEnv, shScriptCommand, TERMINAL_SANDBOX_PATH } from './lib/run_command.ts'
 import { parseTerminalToolCall, TERMINAL_TOOL_INPUT_SCHEMAS, terminalToolErrorResponse } from './lib/tool_call.ts'
 import {
@@ -509,14 +509,15 @@ export class TerminalSession extends McpAgent<TerminalEnv, TerminalAgentState, T
     await this.ensureSandbox()
     this.assertActive()
     try {
+      const syncNonce = createGitSyncNonce()
       const shell = shScriptCommand(`exec 2>&1\n${buildRunCommandScript(buildGitSyncScript(request.action), TERMINAL_COMMAND_TIMEOUT_MS)}`)
       const result = await this.withSandbox(sandboxId => execBoatCommand(this.env, sandboxId, {
         command: shell.command,
         user: 'root',
-        env: { PATH: TERMINAL_SANDBOX_PATH, ...gitSyncEnv(request), ...shell.env },
+        env: { PATH: TERMINAL_SANDBOX_PATH, ...gitSyncEnv(request), ...gitSyncNonceEnv(syncNonce), ...shell.env },
         timeoutSeconds: BOAT_COMMAND_TIMEOUT_SECONDS,
       }))
-      return summarizeGitSync(request.action, result.exitCode ?? -1, `${result.stdout}${result.stderr}`, request.token)
+      return summarizeGitSync(request.action, result.exitCode ?? -1, `${result.stdout}${result.stderr}`, request.token, syncNonce)
     }
     finally {
       // If the watchdog SIGKILLed the process group on timeout, its EXIT trap could not run.

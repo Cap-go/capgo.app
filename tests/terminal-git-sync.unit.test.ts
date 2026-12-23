@@ -7,6 +7,7 @@ import { TERMINAL_WORKSPACE_ROOT } from '../cloudflare_workers/terminal/lib/cons
 import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, parseGitSyncRequest, scrubGitOutput, summarizeGitSync } from '../cloudflare_workers/terminal/lib/git_sync.ts'
 
 const TOKEN = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
+const TEST_SYNC_NONCE = 'c0ffee00c0ffee00c0ffee00c0ffee00'
 
 describe('terminal git sync request', () => {
   it('accepts a push request and rejects shell-shaped fields', () => {
@@ -54,6 +55,8 @@ describe('terminal git sync request', () => {
       expect(script).toContain('bundle_ws_to_capgo()')
       expect(script).toContain('bundle_net_to_capgo()')
       expect(script).toContain('write_bundle_file()')
+      expect(script).toContain('capgo_sync_line()')
+      expect(script).toContain('CAPGO_SYNC_NONCE')
       expect(script).toContain('acquire_git_base_lock()')
       expect(script).toContain('flock -w "$lock_wait"')
       expect(script).toContain('chmod 600 "${GIT_BASE}.lock"')
@@ -109,16 +112,18 @@ describe('terminal git sync request', () => {
     const leaked = `remote: ${TOKEN}\nAuthorization: basic ${btoa(`x-access-token:${TOKEN}`)}`
     expect(scrubGitOutput(leaked, TOKEN)).not.toContain(TOKEN)
     expect(scrubGitOutput(leaked, TOKEN)).not.toContain(btoa(`x-access-token:${TOKEN}`))
-    expect(summarizeGitSync('push', 0, 'CAPGO_GIT_COMMIT=abc1234\n', TOKEN)).toMatchObject({ ok: true, status: 'pushed', commit: 'abc1234' })
-    expect(summarizeGitSync('push', 1, 'rejected\nCAPGO_GIT_PUSH_REJECTED', TOKEN)).toMatchObject({ ok: false, status: 'push_rejected', output: 'rejected' })
-    expect(summarizeGitSync('pull', 0, 'CAPGO_GIT_REMOTE_EMPTY', TOKEN)).toMatchObject({ ok: true, status: 'remote_empty' })
-    // A repository URL or error containing the marker string with a non-zero exit must still fail.
-    expect(summarizeGitSync('pull', 128, 'fatal: repository \'https://github.com/octo/CAPGO_GIT_REMOTE_EMPTY.git\' not found', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
-    expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_REMOTE_EMPTY', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
-    expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_MERGE_CONFLICT', TOKEN)).toMatchObject({ ok: false, status: 'merge_conflict' })
-    expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_PENDING_MERGE', TOKEN)).toMatchObject({ ok: false, status: 'pending_merge' })
-    expect(summarizeGitSync('pull', 1, 'CAPGO_GIT_BRANCH_MISSING', TOKEN)).toMatchObject({ ok: false, status: 'branch_missing' })
-    expect(summarizeGitSync('pull', 128, 'fatal', TOKEN)).toMatchObject({ ok: false, status: 'failed' })
+    const m = (kind: string) => `CAPGO_GIT_SYNC:${TEST_SYNC_NONCE}:${kind}`
+    expect(summarizeGitSync('push', 0, `${m('COMMIT=abc1234')}\n`, TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: true, status: 'pushed', commit: 'abc1234' })
+    expect(summarizeGitSync('push', 0, 'CAPGO_GIT_COMMIT=deadbeef\n', TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'failed' })
+    expect(summarizeGitSync('push', 0, `${m('COMMIT=deadbeef')}\nCAPGO_GIT_COMMIT=cafebabe\n`, TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: true, commit: 'deadbeef' })
+    expect(summarizeGitSync('push', 1, `rejected\n${m('PUSH_REJECTED')}`, TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'push_rejected', output: 'rejected' })
+    expect(summarizeGitSync('pull', 0, m('REMOTE_EMPTY'), TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: true, status: 'remote_empty' })
+    expect(summarizeGitSync('pull', 128, 'fatal: repository \'https://github.com/octo/CAPGO_GIT_REMOTE_EMPTY.git\' not found', TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'failed' })
+    expect(summarizeGitSync('pull', 1, m('REMOTE_EMPTY'), TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'failed' })
+    expect(summarizeGitSync('pull', 1, m('MERGE_CONFLICT'), TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'merge_conflict' })
+    expect(summarizeGitSync('pull', 1, m('PENDING_MERGE'), TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'pending_merge' })
+    expect(summarizeGitSync('pull', 1, m('BRANCH_MISSING'), TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'branch_missing' })
+    expect(summarizeGitSync('pull', 128, 'fatal', TOKEN, TEST_SYNC_NONCE)).toMatchObject({ ok: false, status: 'failed' })
   })
 })
 
@@ -157,10 +162,10 @@ describe.runIf(hasGit)('terminal git sync script', () => {
   const activeScopeDir = (workspace: string) => join(gitDir(workspace), 'scopes', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
   const activeMirrorDir = (workspace: string) => join(gitDir(workspace), 'mirrors', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
   function run(action: 'push' | 'pull', workspace: string, message?: string, repository = remote, branch = 'main') {
-    const env = { ...sanitizedGitEnv(), ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace) }
+    const env = { ...sanitizedGitEnv(), ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace), CAPGO_SYNC_NONCE: TEST_SYNC_NONCE }
     const script = buildGitSyncScript(action).replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
     const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
-    return summarizeGitSync(action, result.status ?? -1, `${result.stdout}${result.stderr}`, TOKEN)
+    return summarizeGitSync(action, result.status ?? -1, `${result.stdout}${result.stderr}`, TOKEN, TEST_SYNC_NONCE)
   }
   function runRepair(workspace: string) {
     const env = { ...sanitizedGitEnv(), CAPGO_GIT_DIR: gitDir(workspace) }
@@ -643,7 +648,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(spawnSync('test', ['-e', plantedMarker]).status).not.toBe(0)
     expect(buildGitSyncScript('push')).toContain('cd "$GIT_BASE" && unset GIT_DIR GIT_WORK_TREE && g_net ls-remote')
     expect(buildGitSyncScript('push')).toContain('--force-with-lease=refs/heads/$CAPGO_GIT_BRANCH:')
-    expect(buildGitSyncScript('pull')).toContain('echo "CAPGO_GIT_MERGE_CONFLICT"; else restore_prev; fi; exit 1')
+    expect(buildGitSyncScript('pull')).toContain('capgo_sync_line "MERGE_CONFLICT"; else restore_prev; fi; exit 1')
 
     // 7. Confined pruning refuses to follow a symlinked directory out of the workspace.
     const outsideDir = mkdtempSync(join(root, 'outside-target-'))

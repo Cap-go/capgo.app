@@ -8,6 +8,7 @@ import { TERMINAL_WORKSPACE_ROOT } from '../cloudflare_workers/terminal/lib/cons
 import { buildGitSyncScript, buildRepairWorkspaceOwnershipScript, gitSyncEnv, summarizeGitSync } from '../cloudflare_workers/terminal/lib/git_sync.ts'
 
 const TOKEN = 'github_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz0123456789'
+const TEST_SYNC_NONCE = 'c0ffee00c0ffee00c0ffee00c0ffee00'
 
 function sanitizedGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
@@ -68,10 +69,10 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   const activeMirrorDir = (workspace: string) => join(gitDir(workspace), 'mirrors', readFileSync(join(gitDir(workspace), '.active-key'), 'utf8').trim())
 
   function run(action: 'push' | 'pull', workspace: string, repository: string, branch = 'main', message?: string, scriptOverride?: string) {
-    const env = { ...sanitizedGitEnv(), ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace) }
+    const env = { ...sanitizedGitEnv(), ...gitSyncEnv({ action, repository: 'octo/app', branch, token: TOKEN, message }), CAPGO_GIT_REPOSITORY_URL: repository, CAPGO_GIT_DIR: gitDir(workspace), CAPGO_SYNC_NONCE: TEST_SYNC_NONCE }
     const script = (scriptOverride ?? buildGitSyncScript(action)).replaceAll(TERMINAL_WORKSPACE_ROOT, `'${workspace}'`)
     const result = spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
-    return summarizeGitSync(action, result.status ?? -1, `${result.stdout}${result.stderr}`, TOKEN)
+    return summarizeGitSync(action, result.status ?? -1, `${result.stdout}${result.stderr}`, TOKEN, TEST_SYNC_NONCE)
   }
 
   function scopeKey(repository: string, branch: string) {

@@ -71,6 +71,17 @@ export function parseGitSyncRequest(raw: unknown): { ok: true, request: GitSyncR
   }
 }
 
+/** Unpredictable per-sync value; root prefixes `CAPGO_GIT_SYNC` markers in script output with it. */
+export function createGitSyncNonce(): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+export function gitSyncNonceEnv(nonce: string): Record<string, string> {
+  return { CAPGO_SYNC_NONCE: nonce }
+}
+
 /** Environment of the git process only: the token never appears in the script or on disk. */
 export function gitSyncEnv(request: GitSyncRequest): Record<string, string> {
   const basic = btoa(`x-access-token:${request.token}`)
@@ -102,7 +113,7 @@ const PRUNE_NODE_CORE = [
   'const split=(b,sep)=>{const o=[];let s=0;for(let i=0;i<=b.length;i++){if(i===b.length||b[i]===sep){if(i>s)o.push(b.subarray(s,i));s=i+1}}return o};',
   'const dot=Buffer.from("."),dotdot=Buffer.from("..");',
   'const failed=[];',
-  // pruneOne: NUL-delimited path bytes. Linux: openSync(Buffer) + /proc/self/fd chdir. Elsewhere: latin1 strings (Node chdir does not take Buffer); Boat terminal images are Linux.
+  // pruneOne: NUL-delimited path bytes. Linux: openSync(Buffer) + /proc/self/fd chdir. Elsewhere: utf8 path segments (Node chdir does not take Buffer); Boat terminal images are Linux.
   'const pruneOne=(raw)=>{',
   'const parts=split(raw,0x2f);',
   'if(!parts.length||parts.some(p=>p.equals(dot)||p.equals(dotdot)))return;',
@@ -117,12 +128,12 @@ const PRUNE_NODE_CORE = [
   'for(let i=parts.length-2;i>=0;i--){process.chdir("/proc/self/fd/"+fds[i]);try{fs.rmdirSync(parts[i])}catch{break}}',
   '}else{',
   'process.chdir(rootPath);',
-  'for(let i=0;i<parts.length-1;i++){const seg=parts[i];if(!seg.length)continue;const segStr=seg.toString("latin1");const fd=fs.openSync(segStr,F);fs.closeSync(fd);process.chdir(segStr)}',
+  'for(let i=0;i<parts.length-1;i++){const seg=parts[i];if(!seg.length)continue;const segStr=seg.toString("utf8");const fd=fs.openSync(segStr,F);fs.closeSync(fd);process.chdir(segStr)}',
   'const base=parts[parts.length-1];',
   'if(!base.length)return;',
-  'const baseStr=base.toString("latin1");',
+  'const baseStr=base.toString("utf8");',
   'if(!fs.lstatSync(baseStr).isDirectory())fs.unlinkSync(baseStr);',
-  'for(let i=parts.length-2;i>=0;i--){process.chdir("..");try{fs.rmdirSync(parts[i].toString("latin1"))}catch{break}}',
+  'for(let i=parts.length-2;i>=0;i--){process.chdir("..");try{fs.rmdirSync(parts[i].toString("utf8"))}catch{break}}',
   '}',
   '}catch(e){if(!e||e.code!=="ENOENT")failed.push(raw);}finally{',
   'for(let i=fds.length-1;i>=1;i--){try{fs.closeSync(fds[i])}catch{}}',
@@ -417,6 +428,9 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // so switching repositories or branches never mixes history and never deletes unpublished commits
     // from a previous repository if the new target is unreachable.
     `GIT_BASE="\${CAPGO_GIT_DIR:-${TERMINAL_GIT_DIR}}"; GIT_WORK_TREE="$PWD"; export GIT_WORK_TREE`,
+    'CAPGO_SYNC_NONCE="${CAPGO_SYNC_NONCE:-}"',
+    '[ -n "$CAPGO_SYNC_NONCE" ] || { echo "Missing sync nonce."; exit 1; }',
+    'capgo_sync_line() { printf "%s\\n" "CAPGO_GIT_SYNC:${CAPGO_SYNC_NONCE}:$1"; }',
     'SCOPE_KEY=$(printf "%s\\n%s\\n" "$CAPGO_GIT_REPOSITORY_URL" "$CAPGO_GIT_BRANCH" | (sha256sum 2>/dev/null || shasum -a 256) | awk \'{print $1}\')',
     '[ -n "$SCOPE_KEY" ] || exit 1',
     'GIT_DIR="$GIT_BASE/scopes/$SCOPE_KEY"; export GIT_DIR',
@@ -441,7 +455,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'fi',
     'repair_active_scopes_ownership || exit 1',
     'if [ -n "$PREV_DIR" ]; then',
-    '  if [ -f "$PREV_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress on $PREV_BRANCH. Finish resolving the conflicted files and push before switching."; echo "CAPGO_GIT_PENDING_MERGE"; exit 1; fi',
+    '  if [ -f "$PREV_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress on $PREV_BRANCH. Finish resolving the conflicted files and push before switching."; capgo_sync_line "PENDING_MERGE"; exit 1; fi',
     '  if [ -f "$PREV_DIR/HEAD" ]; then',
     '    if ! PREV_DIRTY=$(scope_ws "$PREV_DIR" status --porcelain 2>/dev/null); then echo "Could not read workspace git status."; exit 1; fi',
     ...(action === 'pull'
@@ -494,10 +508,17 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       '    echo "The workspace is currently on branch $PREV_BRANCH and this session already has local history for $CAPGO_GIT_BRANCH. Choose a new branch name or restore $CAPGO_GIT_BRANCH on the remote first."; exit 1',
       '  fi',
       '  CREATED_FROM_PREV=1',
-      'elif [ -n "$PREV_DIR" ] && [ -f "$GIT_DIR/HEAD" ] && g_ws rev-parse -q --verify HEAD >/dev/null 2>&1; then',
-      // Returning to a previously synced repository requires pulling it first so files from another
-      // repository are never committed onto this repository's cached HEAD.
-      '  echo "The workspace currently holds files from another repository. Pull $CAPGO_GIT_BRANCH first before pushing to this cached repository."; exit 1',
+      'elif [ -n "$PREV_DIR" ]; then',
+      // Returning to a previously synced repository requires pulling first so files from another
+      // repository are never committed onto this repository's cached HEAD. Also consult the root-owned
+      // mirror ref so the sandbox cannot hide cached history by tampering with the capgo scope alone.
+      '  cached_scope_head=0',
+      '  cached_mirror_branch=0',
+      '  if [ -f "$GIT_DIR/HEAD" ] && g_ws rev-parse -q --verify HEAD >/dev/null 2>&1; then cached_scope_head=1; fi',
+      '  if [ -f "$GIT_MIRROR/refs/heads/$CAPGO_GIT_BRANCH" ]; then cached_mirror_branch=1; fi',
+      '  if [ "$cached_scope_head" = "1" ] || [ "$cached_mirror_branch" = "1" ]; then',
+      '    echo "The workspace currently holds files from another repository. Pull $CAPGO_GIT_BRANCH first before pushing to this cached repository."; exit 1',
+      '  fi',
       'fi',
       'cleanup_created() { if [ "$CREATED_FROM_PREV" = "1" ]; then rm -rf "$NEW_SCOPE_DIR" "$NEW_GIT_MIRROR"; fi; cleanup_capgo_temps; }',
       'ensure_mirror || { cleanup_created; exit 1; }',
@@ -527,13 +548,13 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       // When creating a new branch from an active workspace, require the remote ref to still be absent
       // (empty expected lease value) so a concurrent branch creation is rejected instead of overwritten.
       'if [ "$CREATED_FROM_PREV" = "1" ]; then',
-      '  push_out=$(g_net push "--force-with-lease=refs/heads/$CAPGO_GIT_BRANCH:" -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first|stale info"; then echo "CAPGO_GIT_PUSH_REJECTED"; fi; cleanup_created; exit 1; }',
+      '  push_out=$(g_net push "--force-with-lease=refs/heads/$CAPGO_GIT_BRANCH:" -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first|stale info"; then capgo_sync_line "PUSH_REJECTED"; fi; cleanup_created; exit 1; }',
       'else',
-      '  push_out=$(g_net push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then echo "CAPGO_GIT_PUSH_REJECTED"; fi; cleanup_created; exit 1; }',
+      '  push_out=$(g_net push -u origin "HEAD:refs/heads/$CAPGO_GIT_BRANCH" 2>&1) || { printf "%s\\n" "$push_out"; if printf "%s\\n" "$push_out" | grep -qE "\\[rejected\\]|non-fast-forward|fetch first"; then capgo_sync_line "PUSH_REJECTED"; fi; cleanup_created; exit 1; }',
       'fi',
       'mark_active',
       'printf "%s\\n" "$push_out"',
-      'echo "CAPGO_GIT_COMMIT=$MIRROR_COMMIT"',
+      'capgo_sync_line "COMMIT=$MIRROR_COMMIT"',
     ].join('\n')
   }
   return [
@@ -541,12 +562,12 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'ensure_mirror || exit 1',
     'ensure_ws_repo || exit 1',
     'sync_local_exclude || exit 1',
-    'if [ -f "$GIT_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress. Finish resolving the conflicted files and push to commit the merge."; echo "CAPGO_GIT_PENDING_MERGE"; exit 1; fi',
+    'if [ -f "$GIT_DIR/MERGE_HEAD" ]; then echo "A merge is already in progress. Finish resolving the conflicted files and push to commit the merge."; capgo_sync_line "PENDING_MERGE"; exit 1; fi',
     // ls-remote tells an unreachable or unauthorized repository (failure) from a repository with
     // nothing pushed yet (no branches at all) and from a repository without this branch.
     'heads=$(g_net ls-remote --heads origin 2>&1) || { echo "$heads"; echo "Could not read the repository: check that the saved token can still read it."; exit 1; }',
-    'if [ -z "$heads" ]; then echo "CAPGO_GIT_REMOTE_EMPTY"; exit 0; fi',
-    'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { echo "CAPGO_GIT_BRANCH_MISSING"; exit 1; }',
+    'if [ -z "$heads" ]; then capgo_sync_line "REMOTE_EMPTY"; exit 0; fi',
+    'printf "%s\\n" "$heads" | cut -f2 | grep -qxF "refs/heads/$CAPGO_GIT_BRANCH" || { capgo_sync_line "BRANCH_MISSING"; exit 1; }',
     // Fetch the exact branch ref verified above (never a same-named tag).
     'g_net fetch -q --no-tags origin "+refs/heads/$CAPGO_GIT_BRANCH:refs/heads/$CAPGO_GIT_BRANCH" 2>&1 || exit 1',
     'LOCAL_HEAD=$(g_ws rev-parse -q --verify HEAD 2>/dev/null || true)',
@@ -607,7 +628,9 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '    rm -f "$prune_prev_list"',
     '    restore_prev',
     '    echo "Could not prune files from the previous branch before switching:"',
-    '    [ -f "$prune_err" ] && cat "$prune_err" 1>&2',
+    '    if [ -f "$prune_err" ]; then',
+    '      sed "1d" "$prune_err" | while IFS= read -r p || [ -n "$p" ]; do [ -n "$p" ] && printf "  %s\\n" "$p"; done',
+    '    fi',
     '    rm -f "$prune_err"',
     '    exit 1',
     '  fi',
@@ -621,7 +644,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'elif [ "$LOCAL_HEAD" != "$PULL_HEAD" ]; then',
     '  if [ -n "$PREV_DIR" ] && [ -f "$PREV_DIR/HEAD" ]; then g_ws read-tree HEAD && g_ws checkout-index -a || { restore_prev; exit 1; }; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
-    '  g_ws merge --no-edit --allow-unrelated-histories "$PULL_HEAD" 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g_ws diff --name-only --diff-filter=U; echo "CAPGO_GIT_MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
+    '  g_ws merge --no-edit --allow-unrelated-histories "$PULL_HEAD" 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g_ws diff --name-only --diff-filter=U; capgo_sync_line "MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
     'else',
     '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then',
     '    g_ws read-tree "$PULL_HEAD" 2>/dev/null || { restore_prev; exit 1; }',
@@ -633,7 +656,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  fi',
     'fi',
     'mark_active',
-    'echo "CAPGO_GIT_COMMIT=$(g_ws rev-parse HEAD)"',
+    'capgo_sync_line "COMMIT=$(g_ws rev-parse HEAD)"',
   ].join('\n')
 }
 
@@ -683,23 +706,31 @@ export interface GitSyncResult {
   output: string
 }
 
-export function summarizeGitSync(action: GitSyncAction, exitCode: number, rawOutput: string, token: string): GitSyncResult {
+export function summarizeGitSync(action: GitSyncAction, exitCode: number, rawOutput: string, token: string, syncNonce: string): GitSyncResult {
   const output = scrubGitOutput(rawOutput, token)
   const lines = output.split('\n')
-  const hasMarker = (marker: string) => lines.some(line => line.trim() === marker)
-  const commit = lines.map(line => /^CAPGO_GIT_COMMIT=([0-9a-f]{7,64})$/.exec(line.trim())?.[1]).find(Boolean)
-  const clean = lines.filter(line => !line.startsWith('CAPGO_GIT_')).join('\n').trim()
-  if (exitCode === 0 && hasMarker('CAPGO_GIT_REMOTE_EMPTY'))
+  const syncPrefix = `CAPGO_GIT_SYNC:${syncNonce}:`
+  const hasSyncMarker = (marker: string) => lines.some(line => line.trim() === `${syncPrefix}${marker}`)
+  const commit = lines
+    .map(line => new RegExp(`^${syncPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}COMMIT=([0-9a-f]{7,64})$`).exec(line.trim())?.[1])
+    .find(Boolean)
+  const clean = lines.filter(line => !line.startsWith('CAPGO_GIT_SYNC:') && !line.startsWith('CAPGO_GIT_')).join('\n').trim()
+  const missingVerifiedResult = { ok: false, action, status: 'failed' as const, output: clean || 'Sync finished without a verified result.' }
+  if (exitCode === 0 && hasSyncMarker('REMOTE_EMPTY'))
     return { ok: true, action, status: 'remote_empty', output: clean }
-  if (hasMarker('CAPGO_GIT_BRANCH_MISSING'))
+  if (hasSyncMarker('BRANCH_MISSING'))
     return { ok: false, action, status: 'branch_missing', output: clean || 'The repository has no branch with this name. Push to create it, or save another branch in the Capgo console.' }
-  if (hasMarker('CAPGO_GIT_PUSH_REJECTED'))
+  if (hasSyncMarker('PUSH_REJECTED'))
     return { ok: false, action, status: 'push_rejected', output: clean }
-  if (hasMarker('CAPGO_GIT_PENDING_MERGE'))
+  if (hasSyncMarker('PENDING_MERGE'))
     return { ok: false, action, status: 'pending_merge', output: clean }
-  if (hasMarker('CAPGO_GIT_MERGE_CONFLICT'))
+  if (hasSyncMarker('MERGE_CONFLICT'))
     return { ok: false, action, status: 'merge_conflict', output: clean }
   if (exitCode !== 0)
     return { ok: false, action, status: 'failed', output: clean }
+  if (action === 'push' && !commit)
+    return missingVerifiedResult
+  if (action === 'pull' && !commit)
+    return missingVerifiedResult
   return { ok: true, action, commit, status: action === 'push' ? 'pushed' : 'pulled', output: clean }
 }
