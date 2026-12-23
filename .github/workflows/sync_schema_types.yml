@@ -75,7 +75,7 @@ jobs:
               exit 0
             fi
 
-            pending_migrations="$(git diff --name-only "$DEPLOY_TAG" "$main_sha" -- backend/migrations)"
+            pending_migrations="$(git diff --name-status -M100% "$DEPLOY_TAG" "$main_sha" -- backend/migrations supabase/migrations | awk -F '\t' '$1 != "R100" || $2 !~ /^supabase\/migrations\// || $3 !~ /^backend\/migrations\// || substr($2, 21) != substr($3, 20)')"
             if [ -n "$pending_migrations" ]; then
               echo "Schema/types sync deferred: main contains migrations that are not present in $DEPLOY_TAG."
               printf '%s\n' "$pending_migrations"

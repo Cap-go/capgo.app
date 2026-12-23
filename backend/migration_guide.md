@@ -4,39 +4,28 @@ To make changes to the database schema in your Supabase project, follow these st
 
 1. **Create a New Migration:**
 
-   Use the Supabase CLI to generate a new migration file. Replace `migration_name` with a descriptive name for your migration.
+   Supabase CLI expects `<workdir>/supabase/migrations`. Use a temporary `--workdir` symlink pointing `supabase` to `backend` so the new file is created in `backend/migrations/`. Replace `migration_name` with a descriptive name for your migration.
 
 ```bash
-
-supabase migration new migration_name
-
+(
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' EXIT
+  ln -s "$PWD/backend" "$workdir/supabase"
+  bunx supabase migration new --workdir "$workdir" migration_name
+)
 ```
-This will create a new migration file in the `migrations` directory.
+This will create a new migration file in the `backend/migrations` directory.
 
 2. **Edit The Migrations File**
 
-Open the newly created migration file in the `migrations` directory. Inside this file, define the changes you want to make to the database schema. You can create tables, add columns, modify constraints, and perform other schema-related tasks.
+Open the newly created migration file in the `backend/migrations` directory. Inside this file, define the changes you want to make to the database schema. You can create tables, add columns, modify constraints, and perform other schema-related tasks.
 
 Be careful when editing migration files and ensure that your changes are correct. Migrations are versioned, and incorrect changes can lead to database inconsistencies.
 
 
-3. **Test Locally:**
+3. **Run Local DB and Apply Migrations:**
 
-Before pushing your migration to the main branch, it's a good practice to test it locally. Use the Supabase CLI to apply the migration to your local development database to verify that it works as expected.
-
-
-```bash
-
-supabase migration up
-
-```
-
-Replace `$LOCAL_DATABASE_URL` with the URL of your local development database.
-
-
-4. **Run Local Supabase DB:**
-
-Before running migrations locally, make sure the local database is running, then apply them:
+Before pushing your migration to the main branch, start the local database and apply pending migrations in `backend/migrations`:
 
 ```bash
 bun run db:up -- --auth
@@ -48,19 +37,21 @@ Start GoTrue (`--auth`) before the first `db:provision`: GoTrue creates its `aut
 and a database provisioned without it gets stand-in tables that GoTrue's migrations cannot build on.
 If that happened, start again from a fresh database with `bun run reset`.
 
+If you run any direct `bunx supabase` CLI command (such as `migration list`, `migration repair`, or `db push`), pass `--workdir` with the same temporary `supabase -> backend` symlink shown in step 1.
 
-5. **Commit and Push:**
+
+4. **Commit and Push:**
 
 Once you're confident that the migration works correctly, commit the migration file and push it to your GitHub repository's `main` branch.
 
 **Important:** Once a migration has been pushed to the main branch, it should be treated as immutable. Do not modify existing migrations from the main branch to make corrections or updates. Instead, create new migrations to address any issues or changes to the database schema.
 
-6. **Automated Deployment:**
+5. **Automated Deployment:**
 
 Our CI/CD workflow will automatically deploy the migration to the production database when changes are pushed to the `main` branch. You don't need to manually apply migrations on the production database
 
 
-7. **Reset Local Supabase DB (Optional):**
+6. **Reset Local Supabase DB (Optional):**
 
 If needed, you can reset the local database to its initial state:
 

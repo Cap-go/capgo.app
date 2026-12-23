@@ -15,7 +15,7 @@ console → API relay /private/console/auth/* → GOTRUE service binding
 - Relay: `backend/functions/_backend/private/console_auth_proxy.ts` sends to GoTrue through the `GOTRUE` binding; without it, it answers 503.
 - Backend calls (JWKS and `/user` for JWT checks, admin API): `gotrueFetch` in `backend/functions/_backend/utils/gotrue_admin.ts`. The binding is the only way to GoTrue: an environment without it (preprod today) fails instead of calling a URL.
 - Bindings: the prod API, files and MCP Workers bind `GOTRUE` to `capgo_gotrue-prod`. The local api and files Workers bind it to `capgo_gotrue-local` (`scripts/local-gotrue-worker.ts`), which `scripts/start-cloudflare-workers.sh` starts with them. It forwards to the GoTrue of `bun run db:up -- --auth` without the prod Worker's service-key swap: the local service key is an HS256 JWT that GoTrue accepts. A single `bun run api:dev` does not start it, so auth there answers 503.
-- Grants: `backend/migrations/20261113163729_gotrue_cf_auth_hooks.sql` lets `gotrue_cf` call the two Postgres auth hooks.
+- Grants: `backend/migrations/20261215120000_baseline.sql` lets `gotrue_cf` call the two Postgres auth hooks.
 
 GoTrue reads its database namespace from `DB_NAMESPACE` (not `GOTRUE_DB_NAMESPACE`).
 With the wrong name it silently uses `auth`.

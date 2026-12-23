@@ -15,8 +15,22 @@ for (const key of ['SUPABASE_URL', 'SUPABASE_DB_URL']) {
   assert(['localhost', '127.0.0.1', '[::1]'].includes(new URL(process.env[key]).hostname), 'Local services only')
 }
 const sourcePath = 'backend/functions/_backend/private/onboarding_progress.ts'
+const legacySourcePath = 'supabase/functions/_backend/private/onboarding_progress.ts'
 const source = readFileSync(sourcePath, 'utf8')
-const beforeSource = execFileSync('git', ['show', `${base}:${sourcePath}`], { encoding: 'utf8' })
+function readBaselineSource(commit) {
+  try {
+    return execFileSync('git', ['show', `${commit}:${sourcePath}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  }
+  catch (firstError) {
+    try {
+      return execFileSync('git', ['show', `${commit}:${legacySourcePath}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    }
+    catch {
+      throw firstError
+    }
+  }
+}
+const beforeSource = readBaselineSource(base)
 assert.notEqual(source, beforeSource, 'Baseline and working tree handlers must differ')
 const suffix = randomUUID().replaceAll('-', '')
 const modulePaths = ['before', 'after'].map(side => `${sourcePath.replace(/\.ts$/, '')}.bench_${side}_${suffix}.ts`)

@@ -482,7 +482,7 @@ bun run reset
 To deploy the supabase instance in self-hosted, use the
 [Supabase official guide](https://supabase.com/docs/guides/self-hosting).
 Supabase only hosts the database, auth and storage: apply the migrations with
-`supabase db push` and deploy the Cloudflare Workers below.
+`bunx supabase db push` (passing `--workdir` with a temporary `supabase -> backend` symlink, as shown below) and deploy the Cloudflare Workers below.
 
 ### Deploy Supabase cloud
 
@@ -492,7 +492,12 @@ $25/month.
 Link the project to the cloud with the following command:
 
 ```bash
-supabase link
+(
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' EXIT
+  ln -s "$PWD/backend" "$workdir/supabase"
+  bunx supabase link --workdir "$workdir"
+)
 ```
 
 https://supabase.com/docs/reference/cli/supabase-link
@@ -500,7 +505,12 @@ https://supabase.com/docs/reference/cli/supabase-link
 Then you need to push the migrations to the cloud with the following command:
 
 ```bash
-supabase db push --linked
+(
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' EXIT
+  ln -s "$PWD/backend" "$workdir/supabase"
+  bunx supabase db push --workdir "$workdir" --linked
+)
 ```
 
 https://supabase.com/docs/reference/cli/supabase-migration-up
@@ -508,7 +518,12 @@ https://supabase.com/docs/reference/cli/supabase-migration-up
 And seed the DB with demo data:
 
 ```bash
-supabase seed buckets
+(
+  workdir="$(mktemp -d)"
+  trap 'rm -rf "$workdir"' EXIT
+  ln -s "$PWD/backend" "$workdir/supabase"
+  bunx supabase seed buckets --workdir "$workdir"
+)
 ```
 
 https://supabase.com/docs/reference/cli/supabase-seed-buckets

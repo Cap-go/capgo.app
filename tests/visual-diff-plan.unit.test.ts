@@ -8,6 +8,7 @@ import { parse } from 'yaml'
 import { fileRoutePattern } from '../scripts/console-route-patterns'
 import { stylesheetSource } from '../scripts/visual-diff-graph'
 import {
+  changedFilesFromNameStatus,
   changedMessageKeys,
   changedRouteDefinitions,
   configImportState,
@@ -294,6 +295,48 @@ describe('fullCaptureReason', () => {
     ['backend/migration_guide.md', false],
   ])('%s -> %s', (file, full) => {
     expect(Boolean(fullCaptureReason(file))).toBe(full)
+  })
+})
+
+describe('changedFilesFromNameStatus', () => {
+  it('skips pure R100 supabase/ -> backend/ relocations while keeping real changes', () => {
+    const pureMove = ['R100', 'supabase/migrations/20261215120000_baseline.sql', 'backend/migrations/20261215120000_baseline.sql', ''].join('\0')
+    expect(changedFilesFromNameStatus(pureMove)).toEqual([])
+    expect(changedFilesFromNameStatus(pureMove).map(fullCaptureReason).filter(Boolean)).toEqual([])
+
+    const restampedMove = ['R100', 'supabase/migrations/20261215120000_a.sql', 'backend/migrations/20261216000000_a.sql', ''].join('\0')
+    expect(changedFilesFromNameStatus(restampedMove)).toEqual([
+      'supabase/migrations/20261215120000_a.sql',
+      'backend/migrations/20261216000000_a.sql',
+    ])
+    expect(changedFilesFromNameStatus(restampedMove).map(fullCaptureReason).filter(Boolean)).toEqual([
+      'the backend, schema or seed data changed',
+    ])
+
+    const editedMove = [
+      'D',
+      'supabase/migrations/20261215120000_a.sql',
+      'A',
+      'backend/migrations/20261215120000_a.sql',
+      '',
+    ].join('\0')
+    expect(changedFilesFromNameStatus(editedMove)).toEqual([
+      'supabase/migrations/20261215120000_a.sql',
+      'backend/migrations/20261215120000_a.sql',
+    ])
+    expect(changedFilesFromNameStatus(editedMove).map(fullCaptureReason).filter(Boolean)).toEqual([
+      'the backend, schema or seed data changed',
+    ])
+
+    const unrelatedMove = ['R100', 'public/a.png', 'public/b.png', ''].join('\0')
+    expect(changedFilesFromNameStatus(unrelatedMove)).toEqual(['public/a.png', 'public/b.png'])
+    expect(changedFilesFromNameStatus(unrelatedMove).map(fullCaptureReason).filter(Boolean)).toEqual([
+      'static assets in public/ changed',
+      'static assets in public/ changed',
+    ])
+
+    const normalEntries = ['M', 'src/pages/apps.vue', 'A', 'backend/seed.sql', 'D', 'public/old.png', ''].join('\0')
+    expect(changedFilesFromNameStatus(normalEntries)).toEqual(['src/pages/apps.vue', 'backend/seed.sql', 'public/old.png'])
   })
 })
 

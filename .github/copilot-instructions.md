@@ -41,7 +41,7 @@ Primary data stays in PostgreSQL, with read paths using region replicas and Clou
 - **functions**: `pg.ts` - `getPgClient()`, `getPgExecutor()` using Drizzle's standalone PostgreSQL driver (`plugin_runtime/utils/pg_driver.ts`, `pg_sql.ts`, `pg_executor.ts`)
 - Static PostgreSQL queries live in `.sql` files compiled with Reylo (`bun run db:generate-queries`, `bun run db:check-queries`; see `docs/reylo.md`)
 
-**Never edit committed migrations** in `backend/migrations/`. Create new migrations with `supabase migration new <feature_slug>`.
+**Never edit committed migrations** in `backend/migrations/`. Create new migrations via a temporary `--workdir` symlink (Supabase CLI expects `<workdir>/supabase/migrations`): `(workdir="$(mktemp -d)"; trap 'rm -rf "$workdir"' EXIT; ln -s "$PWD/backend" "$workdir/supabase"; bunx supabase migration new --workdir "$workdir" <feature_slug>)`.
 
 ### Request Context Flow
 
@@ -124,7 +124,7 @@ bun types         # Generate Supabase types (after migrations)
 
 ### Migrations Workflow
 
-1. Create migration: `supabase migration new <feature_slug>`
+1. Create migration: `(workdir="$(mktemp -d)"; trap 'rm -rf "$workdir"' EXIT; ln -s "$PWD/backend" "$workdir/supabase"; bunx supabase migration new --workdir "$workdir" <feature_slug>)`
 2. Edit the **single migration file** until feature ships
 3. Test locally: `bun run reset` (applies all migrations + seed)
 4. Update `backend/seed.sql` for new/changed test fixtures

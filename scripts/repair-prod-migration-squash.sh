@@ -3,9 +3,12 @@
 # Updates supabase_migrations history only — never runs baseline DDL.
 #
 # Usage:
-#   bunx supabase link --project-ref <PROJECT_REF>
-#   bash scripts/repair-prod-migration-squash.sh            # dry-run
-#   bash scripts/repair-prod-migration-squash.sh --execute  # apply repair
+#   bash scripts/repair-prod-migration-squash.sh --db-url 'postgresql://...'            # dry-run
+#   bash scripts/repair-prod-migration-squash.sh --db-url 'postgresql://...' --execute  # apply repair
+#
+# Or with --linked (default), link through the same supabase -> backend workdir first:
+#   (workdir="$(mktemp -d)"; trap 'rm -rf "$workdir"' EXIT; ln -s "$PWD/backend" "$workdir/supabase"; bunx supabase link --workdir "$workdir" --project-ref <PROJECT_REF>)
+#   bash scripts/repair-prod-migration-squash.sh --linked
 #
 # Optional:
 #   --db-url 'postgresql://...'   # instead of --linked
@@ -85,6 +88,13 @@ fi
 
 if [[ -z "${LOCAL_VERSIONS[$BASELINE_VERSION]+x}" ]]; then
   echo "Baseline version $BASELINE_VERSION is not present locally." >&2
+  exit 1
+fi
+
+if [[ "${DB_TARGET[0]}" == "--linked" && ! -f "${BACKEND_DIR}/.temp/project-ref" ]]; then
+  echo "No linked project found at ${BACKEND_DIR}/.temp/project-ref." >&2
+  echo "Pass --db-url 'postgresql://...' or link through a supabase -> backend workdir first:" >&2
+  echo "  (workdir=\"\$(mktemp -d)\"; trap 'rm -rf \"\$workdir\"' EXIT; ln -s \"${BACKEND_DIR}\" \"\$workdir/supabase\"; bunx supabase link --workdir \"\$workdir\" --project-ref <PROJECT_REF>)" >&2
   exit 1
 fi
 
@@ -210,4 +220,6 @@ echo "Remote history: ${#REMOTE_AFTER[@]} version(s), baseline $BASELINE_VERSION
 echo
 echo "Check what db push would apply: never the baseline, only migrations newer than it"
 echo "that this database has not run yet (none if it is up to date):"
-echo "  bunx supabase db push --workdir <temp-workdir-with-supabase-symlink> ${DB_TARGET[*]} --dry-run"
+printf -v QUOTED_BACKEND_DIR '%q' "$BACKEND_DIR"
+printf -v QUOTED_DB_TARGET '%q ' "${DB_TARGET[@]}"
+echo "  (workdir=\$(mktemp -d); trap 'rm -rf \"\$workdir\"' EXIT; ln -s ${QUOTED_BACKEND_DIR} \"\$workdir/supabase\"; bunx supabase db push --workdir \"\$workdir\" ${QUOTED_DB_TARGET}--dry-run)"

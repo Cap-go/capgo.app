@@ -49,7 +49,7 @@ for impersonation; platform admin must not become a general write capability.
 
 ## Known false-positives
 
-- `backend/functions/_backend/plugins/{updates,stats,channel_self}.ts` are
+- `backend/functions/_backend/plugin_runtime/plugins/{updates,stats,channel_self}.ts` are
   intentionally unauthenticated device endpoints; validate plan/rate-limit/body
   checks instead of requiring JWT/API-key auth.
 - `backend/functions/_backend/triggers/**` uses service-role/admin access by

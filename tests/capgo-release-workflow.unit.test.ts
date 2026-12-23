@@ -258,7 +258,8 @@ describe('native-aware Capgo release workflow', () => {
     expect(syncStep?.run).toContain('for attempt in 1 2 3')
     expect(syncStep?.run).toContain('refs/remotes/schema-sync/main')
     expect(syncStep?.run).toContain('resolve-deploy-tag.ts --assert-current')
-    expect(syncStep?.run).toContain('git diff --name-only "$DEPLOY_TAG" "$main_sha" -- backend/migrations')
+    expect(syncStep?.run).toContain('git diff --name-status -M100% "$DEPLOY_TAG" "$main_sha" -- backend/migrations supabase/migrations')
+    expect(syncStep?.run).toContain('$1 != "R100" || $2 !~ /^supabase\\/migrations\\// || $3 !~ /^backend\\/migrations\\// || substr($2, 21) != substr($3, 20)')
     expect(syncStep?.run).toContain('git checkout --detach "$main_sha"')
     // Production is read through its connection string, never through a linked Supabase project.
     expect(syncStep?.env?.TYPES_DB_URL).toBe('${{ secrets.DATABASE_URL_PROD }}')

@@ -24,7 +24,10 @@ const org = randomUUID()
 const deniedOrg = randomUUID()
 const key = randomUUID()
 const views = Object.fromEntries(['before', 'after'].map(side => [side, `${schema}_${side}`]))
-const migration = readFileSync(new URL('../../backend/migrations/20261029025503_bundle_list_index.sql', import.meta.url), 'utf8')
+const baseline = readFileSync(new URL('../../backend/migrations/20261215120000_baseline.sql', import.meta.url), 'utf8')
+const indexMatch = baseline.match(/^CREATE INDEX idx_app_versions_app_deleted_created_at\b[^;]+;/m)
+assert(indexMatch, 'Missing idx_app_versions_app_deleted_created_at in backend/migrations/20261215120000_baseline.sql')
+const migration = indexMatch[0]
 const results = { rows: 300000, targetRows: 6000, errors: 0, work: { sqlPages: 0, httpPages: 0 }, runs: {}, plans: {}, http: {} }
 const quote = pg.escapeLiteral
 let keyId
