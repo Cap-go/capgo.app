@@ -357,12 +357,15 @@ export async function trackLogsCF(
 // totals and per-app OSS usage. Worker cache misses are sampled 1-in-10 via double2;
 // cached edge hits are pre-aggregated per Logpush file with double2 = count.
 export const APP_LOG_EXTERNAL_SAMPLE_RATE = 10
+const APP_LOG_EXTERNAL_SAMPLE_THRESHOLD = Math.floor(0x100000000 / APP_LOG_EXTERNAL_SAMPLE_RATE)
 export type ExternalStatsLogAction = Database['public']['Enums']['stats_action'] | 'stats'
 
 export function trackLogsCFExternal(c: Context, app_id: string, device_id: string, action: ExternalStatsLogAction, version_name: string, metadata?: StatsMetadata, dimensions?: AppLogDimensions) {
   if (!c.env.APP_LOG_EXTERNAL)
     return Promise.resolve()
-  if (crypto.getRandomValues(new Uint32Array(1))[0] % APP_LOG_EXTERNAL_SAMPLE_RATE !== 0)
+  // Compare against a 32-bit threshold instead of modulo so sampling avoids
+  // biased-random modulo patterns while keeping an exact ~1-in-N rate.
+  if (crypto.getRandomValues(new Uint32Array(1))[0]! >= APP_LOG_EXTERNAL_SAMPLE_THRESHOLD)
     return Promise.resolve()
 
   const durationMs = parseStatsDurationMs(metadata)

@@ -315,12 +315,13 @@ describe('analytics engine write volume', () => {
     const { APP_LOG_EXTERNAL_SAMPLE_RATE, trackLogsCFExternal } = await import('../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts')
     const writeDataPoint = vi.fn()
     const c = createContext({ APP_LOG_EXTERNAL: { writeDataPoint } })
+    const threshold = Math.floor(0x100000000 / APP_LOG_EXTERNAL_SAMPLE_RATE)
 
-    mockRandomUint32(1)
+    mockRandomUint32(threshold)
     await trackLogsCFExternal(c, 'com.example.app', 'device-1', 'get', '1.0.0')
     expect(writeDataPoint).not.toHaveBeenCalled()
 
-    mockRandomUint32(APP_LOG_EXTERNAL_SAMPLE_RATE * 3)
+    mockRandomUint32(threshold - 1)
     await trackLogsCFExternal(c, 'com.example.app', 'device-1', 'get', '1.0.0')
     expect(writeDataPoint).toHaveBeenCalledWith(expect.objectContaining({
       doubles: [0, APP_LOG_EXTERNAL_SAMPLE_RATE],
