@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
 BEGIN;
 
-SELECT plan(15);
+SELECT plan(16);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -110,6 +110,16 @@ VALUES
   )
 ON CONFLICT (id) DO NOTHING;
 
+INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id)
+VALUES (
+  12409901,
+  'com.test.transfer.channel.overrides',
+  '12409901',
+  '12400000-0000-4000-8000-000000000124',
+  tests.get_supabase_uid('transfer_override_admin')
+)
+ON CONFLICT (id) DO NOTHING;
+
 INSERT INTO public.role_bindings (
   principal_type,
   principal_id,
@@ -131,15 +141,45 @@ SELECT
   apps.id,
   channels.rbac_id,
   tests.get_supabase_uid('transfer_override_admin'),
-  'pgTAP transfer channel overrides channel reader',
+  'pgTAP transfer channel overrides channel developer',
   true
 FROM public.roles
 CROSS JOIN public.apps
 CROSS JOIN public.channels
-WHERE roles.name = public.rbac_role_channel_reader()
+WHERE roles.name = public.rbac_role_channel_developer()
   AND roles.scope_type = public.rbac_scope_channel()
   AND apps.app_id = 'com.test.transfer.channel.overrides'
-  AND channels.id = 1240401
+  AND channels.id = 1240402
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  app_id,
+  bundle_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('transfer_override_member'),
+  roles.id,
+  public.rbac_scope_bundle(),
+  '12400000-0000-4000-8000-000000000124'::uuid,
+  apps.id,
+  12409901,
+  tests.get_supabase_uid('transfer_override_admin'),
+  'pgTAP transfer channel overrides bundle reader',
+  true
+FROM public.roles
+CROSS JOIN public.apps
+WHERE roles.name = public.rbac_role_bundle_reader()
+  AND roles.scope_type = public.rbac_scope_bundle()
+  AND apps.app_id = 'com.test.transfer.channel.overrides'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO public.role_bindings (
@@ -155,17 +195,17 @@ INSERT INTO public.role_bindings (
 )
 SELECT
   public.rbac_principal_user(),
-  tests.get_supabase_uid('transfer_override_member'),
+  tests.get_supabase_uid('transfer_override_admin'),
   roles.id,
   public.rbac_scope_app(),
-  '12400000-0000-4000-8000-000000000124'::uuid,
+  '12400000-0000-4000-8000-000000000125'::uuid,
   apps.id,
   tests.get_supabase_uid('transfer_override_admin'),
-  'pgTAP transfer channel overrides app developer',
+  'pgTAP transfer destination org app binding',
   true
 FROM public.roles
 CROSS JOIN public.apps
-WHERE roles.name = public.rbac_role_app_developer()
+WHERE roles.name = public.rbac_role_app_reader()
   AND roles.scope_type = public.rbac_scope_app()
   AND apps.app_id = 'com.test.transfer.channel.overrides'
 ON CONFLICT DO NOTHING;
@@ -192,10 +232,10 @@ ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
 VALUES (
-  'com.test.transfer.channel.overrides.rollback',
+  'com.test.transfer.channel.overrides.fails',
   '',
   tests.get_supabase_uid('transfer_override_admin'),
-  'Transfer channel overrides rollback app',
+  'Transfer channel overrides fails app',
   '12400000-0000-4000-8000-000000000124'
 )
 ON CONFLICT (app_id) DO NOTHING;
@@ -203,8 +243,8 @@ ON CONFLICT (app_id) DO NOTHING;
 INSERT INTO public.channels (id, name, app_id, owner_org, created_by)
 VALUES (
   1240488,
-  'transfer-overrides-rollback',
-  'com.test.transfer.channel.overrides.rollback',
+  'transfer-overrides-fails',
+  'com.test.transfer.channel.overrides.fails',
   '12400000-0000-4000-8000-000000000124',
   tests.get_supabase_uid('transfer_override_admin')
 )
@@ -296,29 +336,28 @@ SELECT is(
 
 SELECT ok(
   public.rbac_check_permission_direct(
-    public.rbac_perm_channel_read_history(),
+    public.rbac_perm_channel_update_settings(),
     tests.get_supabase_uid('transfer_override_member'),
     '12400000-0000-4000-8000-000000000124'::uuid,
     'com.test.transfer.channel.overrides',
-    1240401,
+    1240402,
     NULL::text
   ),
-  'former org member has channel-scoped access before transfer'
+  'member has channel update_settings on the channel under test before transfer'
 );
 
-SELECT tests.authenticate_as('transfer_override_admin');
-
-SAVEPOINT transfer_app_rollback;
-SELECT lives_ok(
+SELECT tests.authenticate_as('transfer_override_member');
+SELECT throws_ok(
   $$
     SELECT public.transfer_app(
-      'com.test.transfer.channel.overrides.rollback',
+      'com.test.transfer.channel.overrides.fails',
       '12400000-0000-4000-8000-000000000125'::uuid
     )
   $$,
-  'transfer_app can run inside a savepoint'
+  'P0001',
+  'Unable to process transfer request.',
+  'unauthorized transfer_app leaves overrides in place'
 );
-ROLLBACK TO SAVEPOINT transfer_app_rollback;
 
 SELECT tests.authenticate_as_service_role();
 SELECT is(
@@ -326,10 +365,10 @@ SELECT is(
     SELECT count(*)::integer
     FROM public.channel_permission_overrides AS overrides
     INNER JOIN public.channels AS channels ON channels.id = overrides.channel_id
-    WHERE channels.app_id = 'com.test.transfer.channel.overrides.rollback'
+    WHERE channels.app_id = 'com.test.transfer.channel.overrides.fails'
   ),
   1,
-  'rolled-back transfer keeps channel permission overrides'
+  'failed transfer_app keeps channel permission overrides'
 );
 
 SELECT tests.authenticate_as('transfer_override_admin');
@@ -396,16 +435,29 @@ SELECT is(
   'old-org app-scoped role_bindings are cleared after transfer'
 );
 
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides'
+      AND bindings.org_id = '12400000-0000-4000-8000-000000000125'::uuid
+      AND bindings.scope_type = public.rbac_scope_app()
+  ),
+  1,
+  'destination org app-scoped role_bindings are kept after transfer'
+);
+
 SELECT ok(
   NOT public.rbac_check_permission_direct(
-    public.rbac_perm_channel_read_history(),
+    public.rbac_perm_channel_update_settings(),
     tests.get_supabase_uid('transfer_override_member'),
     '12400000-0000-4000-8000-000000000125'::uuid,
     'com.test.transfer.channel.overrides',
-    1240401,
+    1240402,
     NULL::text
   ),
-  'former org member loses channel access after transfer'
+  'former org member loses channel update_settings after transfer'
 );
 
 SELECT is(

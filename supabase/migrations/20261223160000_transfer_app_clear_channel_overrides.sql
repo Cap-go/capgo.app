@@ -78,6 +78,10 @@ BEGIN
     RAISE EXCEPTION '%', v_transfer_error;
   END IF;
 
+  IF v_old_org_id IS NOT DISTINCT FROM p_new_org_id THEN
+    RETURN;
+  END IF;
+
   IF v_last_transfer IS NOT NULL THEN
     v_last_transfer_date := (v_last_transfer->>'transferred_at')::timestamp;
     IF v_last_transfer_date + interval '32 days' > now() THEN
@@ -86,10 +90,6 @@ BEGIN
           'between transfers. Last transfer was on %',
           v_last_transfer_date;
     END IF;
-  END IF;
-
-  IF v_old_org_id = p_new_org_id THEN
-    RETURN;
   END IF;
 
   BEGIN
@@ -125,9 +125,15 @@ BEGIN
     SET owner_org = p_new_org_id
     WHERE app_id = p_app_id;
 
-    PERFORM 1
-    FROM public.channels
-    WHERE app_id = p_app_id
+    -- Override and binding writers are authorized against the owner org at
+    -- write time; they do not re-check inside this transaction. Channel row
+    -- locks serialize cleanup with channel delete; rows committed after the
+    -- permission check but before these locks are still removed when the
+    -- owner org changes.
+    PERFORM channels.id
+    FROM public.channels AS channels
+    WHERE channels.app_id = p_app_id
+    ORDER BY channels.id
     FOR UPDATE;
 
     DELETE FROM public.channel_permission_overrides AS overrides
@@ -135,9 +141,10 @@ BEGIN
     WHERE overrides.channel_id = channels.id
       AND channels.app_id = p_app_id;
 
+    -- role_bindings CHECK requires app_id for app, channel, and bundle scopes.
     DELETE FROM public.role_bindings AS bindings
-    WHERE bindings.org_id = v_old_org_id
-      AND bindings.app_id = v_app_uuid
+    WHERE bindings.org_id IS NOT DISTINCT FROM v_old_org_id
+      AND bindings.app_id IS NOT DISTINCT FROM v_app_uuid
       AND bindings.scope_type IN (
         public.rbac_scope_app(),
         public.rbac_scope_channel(),
