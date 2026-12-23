@@ -23,7 +23,9 @@ BEGIN
 
   IF OLD.created_at IS NOT NULL
     AND NEW.created_at IS NOT NULL
-    AND pg_catalog.abs(pg_catalog.extract(epoch FROM (NEW.created_at - OLD.created_at))) < 0.000001 THEN
+    AND pg_catalog.abs(
+      pg_catalog.date_part('epoch', NEW.created_at - OLD.created_at)
+    ) < 0.000001 THEN
     NEW.created_at := OLD.created_at;
     RETURN NEW;
   END IF;
