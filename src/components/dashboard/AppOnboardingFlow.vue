@@ -621,7 +621,7 @@ let onboardingInitialPersistInFlight = false
 let pendingClearRetiredIntent = false
 let skipInitialMountOnboardingPersist = false
 let pendingAdoptedOnboardingConflict = false
-let suppressPassiveOnboardingPersist = false
+let lastSyncedOnboardingSnapshotKey: string | null = null
 const onboardingProgressPersistence = createOnboardingProgressPersistence({
   write: writeOnboardingProgress,
   onError: error => console.error('Failed to persist onboarding progress', error),
@@ -823,6 +823,20 @@ function snapshotOnboardingProgress(status: UserOnboardingStatus = 'in_progress'
   })
 }
 
+function comparableOnboardingSnapshotKey(progress: ReturnType<typeof snapshotOnboardingProgress>): string {
+  const {
+    updated_at: _updatedAt,
+    onboarding_attempt_id: _attemptId,
+    last_run_id: _lastRunId,
+    ...rest
+  } = progress
+  return JSON.stringify(
+    Object.keys(rest)
+      .sort((a, b) => a.localeCompare(b))
+      .map(key => [key, rest[key as keyof typeof rest]]),
+  )
+}
+
 function clearScheduledOnboardingProgress() {
   window.clearTimeout(persistFieldsTimer)
   persistFieldsTimer = undefined
@@ -836,14 +850,6 @@ async function persistOnboardingProgress(
   clearScheduledOnboardingProgress()
   if (props.showChecklist)
     return 'skipped' as const
-  if (
-    !options.clearRetiredIntent
-    && !options.allowDisposed
-    && !onboardingInitialPersistInFlight
-    && !isHydratingOnboarding.value
-  ) {
-    suppressPassiveOnboardingPersist = false
-  }
   return onboardingProgressPersistence.persist(status, options)
 }
 
@@ -856,7 +862,6 @@ function schedulePersistOnboardingProgress() {
   ) {
     return
   }
-  suppressPassiveOnboardingPersist = false
   const now = Date.now()
   persistFieldsQueuedAt ??= now
   const wait = Math.max(0, ONBOARDING_PROGRESS_PERSIST_DEBOUNCE_MS - (now - persistFieldsQueuedAt))
@@ -905,6 +910,7 @@ async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org
         clearScheduledOnboardingProgress()
         await nextTick()
         clearScheduledOnboardingProgress()
+        lastSyncedOnboardingSnapshotKey = comparableOnboardingSnapshotKey(snapshotOnboardingProgress('in_progress'))
       }
       finally {
         isHydratingOnboarding.value = wasHydrating
@@ -912,11 +918,15 @@ async function adoptFreshOnboardingAfterConflict(flow: 'pre_org' | 'existing_org
       return false
     }
   }
-  // Unadoptable state (different flow without redirectable setup app, completed,
-  // abandoned, or invalid): permanently abort persistence for this mount so
-  // debounce and unmount can never overwrite the newer record.
+  // Unadoptable state: permanently abort persistence for this mount so debounce
+  // and unmount can never overwrite the newer record, then route to the matching
+  // destination so the user never gets stuck on a spinner.
   onboardingProgressPersistence.abort()
-  return false
+  const fallbackRoute = fresh?.status === 'in_progress' && fresh.flow !== flow
+    ? (fresh.flow === 'existing_org' ? '/app/new' : '/onboarding/app')
+    : '/apps'
+  await router.replace(fallbackRoute)
+  return true
 }
 
 async function writeOnboardingProgress(
@@ -947,6 +957,9 @@ async function writeOnboardingProgress(
       return 'skipped'
 
     let persistableProgress = snapshotOnboardingProgress(status)
+    const inProgressSnapshotKey = status === 'in_progress'
+      ? comparableOnboardingSnapshotKey(persistableProgress)
+      : null
     if (options.clearProfileDraft) {
       // A restart must stay pristine when the required name step remounts the wizard.
       delete persistableProgress.existing_app
@@ -1033,7 +1046,6 @@ async function writeOnboardingProgress(
       pendingClearRetiredIntent = false
       skipInitialMountOnboardingPersist = true
       pendingAdoptedOnboardingConflict = true
-      suppressPassiveOnboardingPersist = true
       return 'skipped'
     }
     if (result.status === 'persisted' && main.user?.id === userId && main.authGeneration === authGeneration) {
@@ -1044,7 +1056,9 @@ async function writeOnboardingProgress(
       if (cleanedRefreshedServerDraft) {
         skipInitialMountOnboardingPersist = true
         pendingAdoptedOnboardingConflict = true
-        suppressPassiveOnboardingPersist = true
+      }
+      else if (inProgressSnapshotKey !== null) {
+        lastSyncedOnboardingSnapshotKey = inProgressSnapshotKey
       }
     }
     if (result.status === 'error') {
@@ -3260,10 +3274,12 @@ onBeforeUnmount(() => {
   window.removeEventListener(ONBOARDING_DASHBOARD_EXPLORED_EVENT, trackDashboardExplored)
   document.removeEventListener('visibilitychange', trackOnboardingVisibilityChange)
   detailsFieldTracker.dispose()
+  const hasUnsavedOnboardingSnapshot = lastSyncedOnboardingSnapshotKey === null
+    || comparableOnboardingSnapshotKey(snapshotOnboardingProgress('in_progress')) !== lastSyncedOnboardingSnapshotKey
   if (
     !isHydratingOnboarding.value
     && !onboardingInitialPersistInFlight
-    && !suppressPassiveOnboardingPersist
+    && hasUnsavedOnboardingSnapshot
     && !onboardingProgressPersistence.isBlocked()
     && !onboardingProgressPersistence.isSuspended()
     && !onboardingProgressPersistence.isAborted()
