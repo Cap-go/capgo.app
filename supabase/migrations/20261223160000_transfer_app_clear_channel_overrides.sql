@@ -1,4 +1,5 @@
--- Clear channel permission overrides when an app moves to another org.
+-- Clear channel permission overrides and former-org app-scoped role_bindings
+-- when an app moves to another org.
 CREATE OR REPLACE FUNCTION public.transfer_app(p_app_id character varying, p_new_org_id uuid) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
@@ -126,9 +127,11 @@ BEGIN
     WHERE app_id = p_app_id;
 
     -- Override and binding writers are authorized against the owner org at
-    -- write time only. A row can commit after this transfer changes owner_org
-    -- if its write was approved before that change; it is removed on the next
-    -- owner change. Channel row locks serialize cleanup with channel delete.
+    -- write time only. Every override on this app is deleted here, including
+    -- one that commits after owner_org changes. role_bindings cleanup matches
+    -- only the immediate former owner (v_old_org_id); a late binding for that
+    -- org is not removed on a later transfer. Channel row locks serialize
+    -- cleanup with channel delete.
     PERFORM channels.id
     FROM public.channels AS channels
     WHERE channels.app_id = p_app_id

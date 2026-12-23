@@ -1,7 +1,7 @@
 -- Backfill migration pattern for apps with transfer_history.
 BEGIN;
 
-SELECT plan(12);
+SELECT plan(17);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('backfill_transfer_admin', 'backfill_transfer_admin@test.local');
@@ -374,6 +374,62 @@ VALUES
     public.rbac_perm_channel_update_settings(),
     false
   );
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.backfill.transfer.acl'
+      AND bindings.org_id = '12500000-0000-4000-8000-000000000124'::uuid
+  ),
+  3,
+  'fixture has three stale source-org role_bindings on the transferred app'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.backfill.transfer.acl'
+      AND bindings.org_id = '12500000-0000-4000-8000-000000000125'::uuid
+  ),
+  1,
+  'fixture has one current owner-org app role_binding'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.backfill.transfer.acl.control'
+      AND bindings.org_id = '12500000-0000-4000-8000-000000000124'::uuid
+  ),
+  1,
+  'fixture has one stale source-org channel role_binding on the control app'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250501
+  ),
+  4,
+  'fixture has four overrides on the transferred app channel'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250599
+  ),
+  1,
+  'fixture has one override on the control app channel'
+);
 
 DELETE FROM public.role_bindings AS bindings
 USING public.apps AS apps
