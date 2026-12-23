@@ -1041,11 +1041,28 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it.each([429, 408, 500])('recovers in readDevices when Analytics Engine returns a transient %i', async (status) => {
+  function devicePageFailure(status: number | 'brotli') {
+    if (status !== 'brotli')
+      return new Response(null, { status })
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.error(new Error('Brotli compressed stream ended prematurely.'))
+      },
+    }))
+  }
+
+  it('does not retry a truncated Brotli stream for unrelated analytics queries', async () => {
+    const fetchMock = vi.fn(async () => devicePageFailure('brotli'))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1')).rejects.toThrow('Brotli compressed stream ended prematurely.')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([429, 408, 500, 'brotli'] as const)('recovers in readDevices after a transient Analytics Engine failure (%s)', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status }))
+      .mockResolvedValueOnce(devicePageFailure(status))
       .mockResolvedValueOnce(new Response(JSON.stringify({
         meta: [
           { name: 'device_id', type: 'String' },
@@ -1103,15 +1120,17 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(result.data).toHaveLength(1)
     expect(result.data[0].device_id).toBe('device-1')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+    if (status === 'brotli')
+      expect(fetchMock.mock.calls[1][1].headers['Accept-Encoding']).toBe('gzip')
     if (status !== 429)
       expect(fetchMock.mock.calls[0][1].body).toContain("device_id > '11111111-1111-4111-8111-111111111111'")
     expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body)
   })
 
-  it.each([408, 500])('stops after one device page retry for HTTP %i and preserves the 503', async (status) => {
+  it.each([408, 500, 'brotli'] as const)('stops after one device page retry for %s and preserves the 503', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
-    const fetchMock = vi.fn(async () => new Response(null, { status }))
+    const fetchMock = vi.fn(async () => devicePageFailure(status))
     vi.stubGlobal('fetch', fetchMock)
     const ctx = {
       ...createContextMock(),

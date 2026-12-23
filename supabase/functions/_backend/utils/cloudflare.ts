@@ -669,9 +669,10 @@ async function tryRetryCfaResponse(
   attempt: number,
   remainingBudgetMs: number,
   signal?: AbortSignal,
+  truncatedBrotli = false,
 ): Promise<number | null> {
   // Only replay a failed device page once, within the same budget as 429s.
-  const retryDevicePage = retryInitialDevicePageFailure && attempt === 0 && (response.status === 408 || response.status === 500)
+  const retryDevicePage = retryInitialDevicePageFailure && attempt === 0 && (truncatedBrotli || response.status === 408 || response.status === 500)
   if ((!retryDevicePage && response.status !== 429) || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
     return null
 
@@ -680,8 +681,10 @@ async function tryRetryCfaResponse(
   if (delayMs === null)
     return null
 
-  await response.body?.cancel().catch(() => {})
+  if (!response.bodyUsed)
+    await response.body?.cancel().catch(() => {})
   cloudlog({
+    truncatedBrotli,
     requestId,
     message: retryDevicePage ? 'runQueryToCFA device page failed, retrying' : 'runQueryToCFA rate limited, retrying',
     status: response.status,
@@ -756,7 +759,21 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
       if (!response.ok)
         await throwCfaHttpError(response, requestId, attempt)
 
-      const res = await response.json() as AnalyticsApiResponse & { data: T[] }
+      let res: AnalyticsApiResponse & { data: T[] }
+      try {
+        res = await response.json()
+      }
+      catch (error) {
+        // The Worker can fail decoding a truncated stream after receiving HTTP 200.
+        if (!options?.retryInitialDevicePageFailure || !(error instanceof Error) || error.message !== 'Brotli compressed stream ended prematurely.')
+          throw error
+        const budget = await tryRetryCfaResponse(true, response, requestId, attempt, remainingBudgetMs, signal, true)
+        if (budget === null)
+          throw error
+        remainingBudgetMs = budget
+        headers['Accept-Encoding'] = 'gzip'
+        continue
+      }
       return convertDataToJsTypes<T>(res)
     }
 
