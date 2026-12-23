@@ -489,7 +489,8 @@ app.post(
           return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
         }
 
-        if (!(await callerHoldsAllGroupRolePermissions(txPgSession, userId, groupId, getRequestApikeyString(c)))) {
+        const [existingMember] = await groupMember(groupId, targetUserId).run(txPgSession)
+        if (!existingMember && !(await callerHoldsAllGroupRolePermissions(txPgSession, userId, groupId, getRequestApikeyString(c)))) {
           return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
         }
 

@@ -322,7 +322,7 @@ describe('/private/groups member permission containment', () => {
     if (orgError)
       throw orgError
 
-    await supabase.from('role_bindings').insert({
+    const { error: superAdminBindingError } = await supabase.from('role_bindings').insert({
       principal_type: 'user',
       principal_id: USER_ID,
       role_id: await getOrgRoleId('org_super_admin'),
@@ -332,6 +332,8 @@ describe('/private/groups member permission containment', () => {
       reason: 'Private groups containment super admin',
       is_direct: true,
     })
+    if (superAdminBindingError)
+      throw superAdminBindingError
 
     const { error: orgUsersError } = await supabase.from('org_users').insert({
       org_id: containmentOrgId,
@@ -341,7 +343,7 @@ describe('/private/groups member permission containment', () => {
     if (orgUsersError)
       throw orgUsersError
 
-    await supabase.from('role_bindings').insert({
+    const { error: orgAdminBindingError } = await supabase.from('role_bindings').insert({
       principal_type: 'user',
       principal_id: USER_ID_2,
       role_id: await getOrgRoleId('org_admin'),
@@ -351,6 +353,8 @@ describe('/private/groups member permission containment', () => {
       reason: 'Private groups containment org admin',
       is_direct: true,
     })
+    if (orgAdminBindingError)
+      throw orgAdminBindingError
 
     const { data: billingGroup, error: billingGroupError } = await supabase
       .from('groups')
@@ -366,7 +370,7 @@ describe('/private/groups member permission containment', () => {
 
     containmentBillingGroupId = billingGroup.id
 
-    await supabase.from('role_bindings').insert({
+    const { error: billingGroupBindingError } = await supabase.from('role_bindings').insert({
       principal_type: 'group',
       principal_id: containmentBillingGroupId,
       role_id: await getOrgRoleId('org_billing_admin'),
@@ -376,6 +380,8 @@ describe('/private/groups member permission containment', () => {
       reason: 'Private groups billing containment',
       is_direct: true,
     })
+    if (billingGroupBindingError)
+      throw billingGroupBindingError
 
     const { data: memberGroup, error: memberGroupError } = await supabase
       .from('groups')
@@ -391,7 +397,7 @@ describe('/private/groups member permission containment', () => {
 
     containmentMemberGroupId = memberGroup.id
 
-    await supabase.from('role_bindings').insert({
+    const { error: memberGroupBindingError } = await supabase.from('role_bindings').insert({
       principal_type: 'group',
       principal_id: containmentMemberGroupId,
       role_id: await getOrgRoleId('org_member'),
@@ -401,6 +407,8 @@ describe('/private/groups member permission containment', () => {
       reason: 'Private groups member containment',
       is_direct: true,
     })
+    if (memberGroupBindingError)
+      throw memberGroupBindingError
   })
 
   afterAll(async () => {
@@ -447,5 +455,37 @@ describe('/private/groups member permission containment', () => {
     })
 
     expect(response.status).toBe(200)
+  })
+
+  it('denies direct PostgREST group_members insert when caller lacks group permissions', async () => {
+    const response = await sqlRestRequest('group_members', {
+      method: 'POST',
+      headers: {
+        ...memberAuthHeaders,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        group_id: containmentBillingGroupId,
+        user_id: USER_ID_2,
+        added_by: USER_ID_2,
+      }),
+    })
+
+    expect(response.ok).toBe(false)
+  })
+
+  it('allows idempotent private API re-add when the user is already in the group', async () => {
+    const headers = { ...adminAuthHeaders, 'Content-Type': 'application/json' }
+
+    const response = await fetch(getEndpointUrl(`/private/groups/${containmentBillingGroupId}/members`), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ user_id: USER_ID }),
+    })
+
+    expect(response.status).toBe(200)
+    const body = await response.json() as { message?: string }
+    expect(body.message).toBe('User already in group')
   })
 })

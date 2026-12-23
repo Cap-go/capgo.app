@@ -22,6 +22,7 @@ BEGIN
     FROM public.role_bindings
     WHERE role_bindings.principal_type = public.rbac_principal_group()
       AND role_bindings.principal_id = p_group_id
+      AND role_bindings.org_id = p_org_id
       AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
   LOOP
     PERFORM public.assert_request_principal_holds_role_permissions(
