@@ -433,6 +433,7 @@ describe('/private/groups member permission containment', () => {
         owner_org: containmentOrgId,
         name: 'Containment scoped app',
         user_id: USER_ID,
+        icon_url: 'https://example.com/icon.png',
       })
       .select('id')
       .single()
