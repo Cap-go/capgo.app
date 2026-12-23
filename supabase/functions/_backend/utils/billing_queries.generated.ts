@@ -1865,6 +1865,37 @@ export declare namespace listTrialRecoveryBillingAccounts {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "billing_account"; decode(value: string): string }] } }
 }
 
+export const listUsersByNormalizedEmails = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT\n  id,\n  lower(btrim(email)) AS normalized_email,\n  onboarding\nFROM public.users\nWHERE email IS NOT NULL\n  AND lower(btrim(email)) = ANY(:emails::text[])\n",
+  params: ["emails"],
+  cardinality: "many",
+  text: "SELECT\n  id,\n  lower(btrim(email)) AS normalized_email,\n  onboarding\nFROM public.users\nWHERE email IS NOT NULL\n  AND lower(btrim(email)) = ANY($1::text[])",
+  order: ["emails"],
+  marks: [[143,145]],
+  inputs: {"emails":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false}},
+  columns: [["id","text"],["normalized_email","text"],["onboarding","json"]],
+  readers: { json: reylo.readJson },
+  row: (v) => ({ "id": v[0], "normalized_email": v[1], "onboarding": v[2] }),
+  key: ["id"],
+  outer: {},
+  source: "supabase/functions/_backend/utils/billing_queries/bento/list_users_by_normalized_emails.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<listUsersByNormalizedEmails.Params, listUsersByNormalizedEmails.Row, "many", "postgres", listUsersByNormalizedEmails.QueryError> & QueryColumns<listUsersByNormalizedEmails.Row> & {
+  readonly source: string;
+  readonly "~standard": listUsersByNormalizedEmails.StandardQuery;
+};
+export declare namespace listUsersByNormalizedEmails {
+  type Params = { emails: string[] };
+  type Row = {
+    id: string;
+    normalized_email: string;
+    /** Persisted create-app onboarding wizard progress for resume and admin drop-off. Keys: status, step, flow, final_step, development_environment, intent, details_step, setup_stage, app_name, app_id, existing_app, existing_app_setup, store_url, imported_store_app_id, org_name, estimated_users_index, onboarding_attempt_id, last_run_id, abtests, updated_at, completed_at. */
+    onboarding: Json;
+  };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }, { readonly name: "normalized_email"; decode(value: string): string }, { readonly name: "onboarding"; decode(value: string): Json }] } }
+}
+
 export const lockAppOnboardingForUpdate = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT onboarding, owner_org, need_onboarding\nFROM public.apps\nWHERE app_id = :appId\nFOR UPDATE\n",
   params: ["appId"],
@@ -2589,6 +2620,30 @@ export declare namespace reserveTrialScheduleRecovery {
   type Row = { customer_id: string; wake_sync_trial_plan_schedule: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "customer_id"; decode(value: string): string }, { readonly name: "wake_sync_trial_plan_schedule"; decode(value: string): string }] } }
+}
+
+export const retireUserLegacyAhaEmailSync = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.users\nSET onboarding = CASE\n  WHEN jsonb_typeof(onboarding -> 'abtests' -> 'new_emails') = 'object'\n    AND COALESCE(onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n  THEN COALESCE(onboarding, '{}'::jsonb) || '{\"abtests_bento_sync\":{\"retired\":true}}'::jsonb\n  ELSE COALESCE(onboarding, '{}'::jsonb) - 'abtests_bento_sync'\nEND\nWHERE id = :userId::uuid\n  AND lower(btrim(COALESCE(email, ''))) = :expectedEmail::text\n  AND COALESCE(\n    jsonb_typeof(onboarding -> 'intent') = 'string'\n    AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n    false\n  ) = :expectedEligible::boolean\n  AND (COALESCE(onboarding, '{}'::jsonb) ? 'abtests_bento_sync') = :hasExpectedBentoSync::boolean\n  AND (\n    NOT :hasExpectedBentoSync::boolean\n    OR (onboarding -> 'abtests_bento_sync') = COALESCE(:expectedBentoSync::nullable(jsonb), 'null'::jsonb)\n  )\nRETURNING id::text AS id\n",
+  params: ["userId","expectedEmail","expectedEligible","hasExpectedBentoSync","expectedBentoSync"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.users\nSET onboarding = CASE\n  WHEN jsonb_typeof(onboarding -> 'abtests' -> 'new_emails') = 'object'\n    AND COALESCE(onboarding -> 'abtests' -> 'new_emails' ->> 'branch', 'A') <> 'A'\n  THEN COALESCE(onboarding, '{}'::jsonb) || '{\"abtests_bento_sync\":{\"retired\":true}}'::jsonb\n  ELSE COALESCE(onboarding, '{}'::jsonb) - 'abtests_bento_sync'\nEND\nWHERE id = $1::uuid\n  AND lower(btrim(COALESCE(email, ''))) = $2::text\n  AND COALESCE(\n    jsonb_typeof(onboarding -> 'intent') = 'string'\n    AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n    false\n  ) = $3::boolean\n  AND (COALESCE(onboarding, '{}'::jsonb) ? 'abtests_bento_sync') = $4::boolean\n  AND (\n    NOT $4::boolean\n    OR (onboarding -> 'abtests_bento_sync') = COALESCE($5::jsonb, 'null'::jsonb)\n  )\nRETURNING id::text AS id",
+  order: ["userId","expectedEmail","expectedEligible","hasExpectedBentoSync","expectedBentoSync"],
+  marks: [[369,371],[420,422],[602,604],[681,683],[709,711],[776,778]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"expectedEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedEligible":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"hasExpectedBentoSync":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false},"expectedBentoSync":{"type":{"kind":"json","label":"jsonb"},"kind":"json","nullable":true}},
+  columns: [["id","text"]],
+  row: (v) => ({ "id": v[0] }),
+  jsonWriter: reylo.jsonWriter,
+  source: "supabase/functions/_backend/utils/billing_queries/bento/retire_user_legacy_aha_email_sync.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<retireUserLegacyAhaEmailSync.Params, retireUserLegacyAhaEmailSync.Row, "maybeOne", "postgres", retireUserLegacyAhaEmailSync.QueryError> & QueryColumns<retireUserLegacyAhaEmailSync.Row> & {
+  readonly source: string;
+  readonly "~standard": retireUserLegacyAhaEmailSync.StandardQuery;
+};
+export declare namespace retireUserLegacyAhaEmailSync {
+  type Params = { userId: string; expectedEmail: string; expectedEligible: boolean; hasExpectedBentoSync: boolean; expectedBentoSync?: JsonInput };
+  type Row = { id: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
 }
 
 export const reuseCancelSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({

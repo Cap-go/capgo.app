@@ -1,0 +1,106 @@
+import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { JsonInput } from 'reylo'
+import { randomUUID } from 'node:crypto'
+import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { afterAll, describe, expect, it } from 'vitest'
+import {
+  listUsersByNormalizedEmails,
+  retireUserLegacyAhaEmailSync,
+} from '../supabase/functions/_backend/utils/billing_queries.generated.ts'
+import { POSTGRES_URL } from './test-utils.ts'
+
+const pool = new Pool({ connectionString: POSTGRES_URL, max: 2 })
+
+afterAll(async () => pool.end())
+
+async function inTransaction(run: (client: PoolClient) => Promise<void>) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await run(client)
+  }
+  finally {
+    await client.query('ROLLBACK')
+    client.release()
+  }
+}
+
+async function seedUser(client: PoolClient, email: string, onboarding: Record<string, unknown>) {
+  const id = randomUUID()
+  await client.query('INSERT INTO auth.users(id, email) VALUES ($1, $2)', [id, email])
+  await client.query('INSERT INTO public.users(id, email, onboarding) VALUES ($1, $2, $3::jsonb)', [id, email, JSON.stringify(onboarding)])
+  return id
+}
+
+describe('user Aha email tag queries', () => {
+  it('matches normalized emails across multiple user rows', async () => {
+    await inTransaction(async (client) => {
+      const suffix = randomUUID()
+      const sharedEmail = `Shared-${suffix}@Example.com`
+      const otherEmail = `Other-${suffix}@Example.com`
+      const user1 = await seedUser(client, `  ${sharedEmail}  `, { intent: 'ota' })
+      const user2 = await seedUser(client, sharedEmail.toLowerCase(), { intent: 'builder' })
+      await seedUser(client, otherEmail, {})
+
+      const rows = await listUsersByNormalizedEmails.run(client, {
+        emails: [sharedEmail.trim().toLowerCase()],
+      })
+
+      expect(rows.map(row => row.id).sort()).toEqual([user1, user2].sort())
+      expect(rows.every(row => row.normalized_email === sharedEmail.trim().toLowerCase())).toBe(true)
+    })
+  })
+
+  it('removes abtests_bento_sync for branch A and persists retired marker for legacy non-A branches with CAS guards', async () => {
+    await inTransaction(async (client) => {
+      const suffix = randomUUID()
+      const emailA = `aha-a-${suffix}@example.com`
+      const pendingA = { pending: true, email: emailA, cleanup_emails: [`old-${suffix}@example.com`] }
+      const userA = await seedUser(client, emailA, {
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'A' } },
+        abtests_bento_sync: pendingA,
+      })
+
+      // Mismatched expected email must miss.
+      const missed = await retireUserLegacyAhaEmailSync.run(client, {
+        userId: userA,
+        expectedEmail: `wrong-${suffix}@example.com`,
+        expectedEligible: true,
+        hasExpectedBentoSync: true,
+        expectedBentoSync: pendingA as JsonInput,
+      })
+      expect(missed).toBeNull()
+
+      const retiredA = await retireUserLegacyAhaEmailSync.run(client, {
+        userId: userA,
+        expectedEmail: emailA,
+        expectedEligible: true,
+        hasExpectedBentoSync: true,
+        expectedBentoSync: pendingA as JsonInput,
+      })
+      expect(retiredA).toEqual({ id: userA })
+      const afterA = (await client.query<{ onboarding: Record<string, unknown> }>('SELECT onboarding FROM public.users WHERE id = $1', [userA])).rows[0]
+      expect(afterA?.onboarding).toEqual({ intent: 'ota', abtests: { new_emails: { branch: 'A' } } })
+
+      const emailC = `aha-c-${suffix}@example.com`
+      const userC = await seedUser(client, emailC, {
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'C' } },
+      })
+      const retiredC = await retireUserLegacyAhaEmailSync.run(client, {
+        userId: userC,
+        expectedEmail: emailC,
+        expectedEligible: true,
+        hasExpectedBentoSync: false,
+      })
+      expect(retiredC).toEqual({ id: userC })
+      const afterC = (await client.query<{ onboarding: Record<string, unknown> }>('SELECT onboarding FROM public.users WHERE id = $1', [userC])).rows[0]
+      expect(afterC?.onboarding).toEqual({
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'C' } },
+        abtests_bento_sync: { retired: true },
+      })
+    })
+  })
+})

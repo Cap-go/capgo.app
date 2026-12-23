@@ -209,3 +209,7 @@ WHERE a.owner_org = o.id
   AND NOT a.onboarding ? 'getting_started_dismissed_at'
   AND COALESCE(a.onboarding #>> '{setup,outcome}', '') NOT IN ('completed', 'skipped')
   AND a.onboarding IS DISTINCT FROM public.add_double_intent_onboarding_paths(a.onboarding);
+
+CREATE INDEX IF NOT EXISTS idx_users_lower_trim_email
+  ON public.users (lower(btrim(email)))
+  WHERE email IS NOT NULL;
