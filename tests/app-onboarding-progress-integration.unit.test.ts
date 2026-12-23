@@ -1379,6 +1379,7 @@ describe('app onboarding progress analytics integration', () => {
     'immediate_miss_setup',
     'retry_miss_setup',
     'immediate_miss_intent',
+    'retry_miss_intent',
   ] as const)(
     'aborts retired-intent cleanup without overwriting newer progress (%s)',
     async (scenario) => {
@@ -1388,7 +1389,9 @@ describe('app onboarding progress analytics integration', () => {
       writerMocks.dialog.openDialog.mockClear()
       writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
       writerMocks.router.replace.mockClear()
-      const freshOnboarding = scenario === 'immediate_miss_intent'
+      const isIntentScenario = scenario === 'immediate_miss_intent' || scenario === 'retry_miss_intent'
+      const isRetryScenario = scenario === 'retry_miss_setup' || scenario === 'retry_miss_intent'
+      const freshOnboarding = isIntentScenario
         ? {
             version: 6,
             profile_completed_at: '2026-12-14T12:00:00Z',
@@ -1417,7 +1420,7 @@ describe('app onboarding progress analytics integration', () => {
       })
       writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
         attempts += 1
-        if (scenario === 'retry_miss_setup' && attempts === 1)
+        if (isRetryScenario && attempts === 1)
           return { data: null, error: new Error('initial clearRetiredIntent write failed') }
         if ((expectedOnboarding as Record<string, unknown>).intent === 'publish')
           return { data: null, error: null }
@@ -1460,20 +1463,111 @@ describe('app onboarding progress analytics integration', () => {
         await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
         await vi.waitFor(() => expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1))
         await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toEqual(freshOnboarding))
-        if (scenario === 'immediate_miss_intent') {
+        if (isIntentScenario) {
           await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
-          // Let mount's finally flush to confirm conflict barrier skips any second write.
+          // Let mount's finally flush to confirm the stale mount flush is skipped.
           await nextTick()
           await nextTick()
-          expect(attempts).toBe(1)
+          expect(attempts).toBe(isRetryScenario ? 2 : 1)
           const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
           expect(continueBtn.disabled).toBe(false)
           expect(writerMocks.router.replace).not.toHaveBeenCalled()
+
+          // Subsequent explicit user choice MUST still persist (not blocked by conflict barrier).
+          const otaOption = container.querySelector('[data-test="onboarding-intent-ota"]') as HTMLButtonElement
+          otaOption.click()
+          await nextTick()
+          continueBtn.click()
+          await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({ step: 'details', intent: 'ota' }))
         }
         else {
           await vi.waitFor(() => expect(writerMocks.router.replace).toHaveBeenCalledWith('/app/com.foo.bar/getting-started'))
-          expect(attempts).toBe(scenario === 'retry_miss_setup' ? 2 : 1)
+          expect(attempts).toBe(isRetryScenario ? 2 : 1)
         }
+      }
+      finally {
+        app.unmount()
+        container.remove()
+        writerMocks.refreshUser.mockReset()
+        writerMocks.router.replace.mockClear()
+        writerMocks.main.user = previousUser
+        writerMocks.dialog.lastButtonRole = previousDialogRole
+        if (matchMediaDescriptor)
+          Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+        else
+          Reflect.deleteProperty(window, 'matchMedia')
+      }
+    },
+  )
+
+  it.each(['intent', 'publish_app_question'] as const)(
+    'clears retired publish intent and keeps saving for an unchanged legacy draft that already has an app_id (%s)',
+    async (step) => {
+      const previousUser = writerMocks.main.user
+      const previousDialogRole = writerMocks.dialog.lastButtonRole
+      const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+      writerMocks.dialog.openDialog.mockClear()
+      writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+      writerMocks.router.replace.mockClear()
+      writerMocks.refreshUser.mockReset()
+      writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => ({
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }))
+      writerMocks.main.user = {
+        id: `user-legacy-app-id-${step}`,
+        image_url: 'avatar.png',
+        first_name: 'Example',
+        last_name: 'User',
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step,
+          intent: 'publish',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+          updated_at: '2026-12-14T12:00:00Z',
+        },
+      }
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        value: vi.fn(() => ({
+          addEventListener: vi.fn(),
+          addListener: vi.fn(),
+          matches: false,
+          removeEventListener: vi.fn(),
+          removeListener: vi.fn(),
+        })),
+      })
+
+      const container = document.createElement('div')
+      const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+      app.config.warnHandler = () => undefined
+      try {
+        app.mount(container)
+        await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({
+          step: 'intent',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+        }))
+        expect(writerMocks.main.user.onboarding).not.toHaveProperty('intent')
+        expect(writerMocks.refreshUser).not.toHaveBeenCalled()
+
+        const builderOption = container.querySelector('[data-test="onboarding-intent-builder"]') as HTMLButtonElement
+        builderOption.click()
+        await nextTick()
+        const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
+        expect(continueBtn.disabled).toBe(false)
+        continueBtn.click()
+        await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({
+          step: 'details',
+          intent: 'builder',
+          app_id: 'com.foo.bar',
+          app_name: 'Foo',
+        }))
       }
       finally {
         app.unmount()

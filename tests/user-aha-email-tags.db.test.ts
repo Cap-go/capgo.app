@@ -207,6 +207,7 @@ describe('user Aha email tag lease CTE queries', () => {
       const abandonedLeaseKey = `l_abandoned_${suffix}`
       const renewedLeaseKey = `l_renewed_${suffix}`
       await seedLease(client, abandonedLeaseKey, abandonedUserId, [emailExp], '2026-12-10T17:00:00.000Z')
+      const abandonedLeaseRev = (await readLeaseRow(client, abandonedLeaseKey))!.revision
       await seedLease(client, renewedLeaseKey, renewedUserId, [`renewed-${suffix}@example.com`], '2026-12-23T20:00:00.000Z')
 
       const c1 = await claimUserAhaEmailSyncLease.run(client, {
@@ -242,7 +243,7 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_two_${suffix}`,
         aliases: [emailB],
         expiredLeaseKeys: [abandonedLeaseKey],
-        expiredLeaseRevisions: ['1'],
+        expiredLeaseRevisions: [abandonedLeaseRev],
         expectedLeaseRevision: c2.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailA,
@@ -262,7 +263,7 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_two_${suffix}`,
         aliases: [emailB],
         expiredLeaseKeys: [abandonedLeaseKey],
-        expiredLeaseRevisions: ['1'],
+        expiredLeaseRevisions: [abandonedLeaseRev],
         expectedLeaseRevision: c2.active_lease_revision ?? '0',
         expectedUserExists: true,
         expectedEmail: emailA,
