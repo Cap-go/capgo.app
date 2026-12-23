@@ -113,6 +113,8 @@ WHERE roles.name = public.rbac_role_channel_reader()
   AND apps.app_id = 'com.test.transfer.rls.authenticated'
   AND channels.id = 1260601;
 
+GRANT SELECT ON transfer_rls_channel_binding_target TO authenticated;
+
 SELECT tests.authenticate_as('transfer_rls_admin');
 SELECT lives_ok(
   $$
