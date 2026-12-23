@@ -77,7 +77,8 @@ function buildPgClient(options: {
   invitationConsumed?: boolean
   invitationCancelledAtRollback?: boolean
   adoptedElsewhere?: boolean
-  rollbackState?: 'NONE' | 'PENDING' | 'STALE'
+  rollbackState?: string
+  rollbackLeaseStatus?: 'ACTIVE' | 'EXPIRED'
 } = {}) {
   const acceptStatuses = options.acceptStatuses ?? ['OK']
   let callCount = 0
@@ -94,7 +95,9 @@ function buildPgClient(options: {
     if (query.includes('lock_invited_user_rollback'))
       return { rows: [{ lock_invited_user_rollback: options.rollbackState ?? 'NONE' }], rowCount: 1 }
     if (query.includes('mark_invited_user_rollback_pending'))
-      return { rows: [{ mark_invited_user_rollback_pending: 'OK' }], rowCount: 1 }
+      return { rows: [{ mark_invited_user_rollback_pending: '44444444-4444-4444-8444-444444444444' }], rowCount: 1 }
+    if (query.includes('check_invited_user_rollback_lease'))
+      return { rows: [{ check_invited_user_rollback_lease: options.rollbackLeaseStatus ?? 'ACTIVE' }], rowCount: 1 }
     if (query.includes('clear_invited_user_rollback'))
       return { rows: [{ clear_invited_user_rollback: 'OK' }], rowCount: 1 }
     if (query.includes('AS adopted'))
@@ -406,7 +409,7 @@ describe('magic-link invitation acceptance telemetry', () => {
     const authUsers = new Set<string>()
     const publicUsers = new Set<string>()
     const orgMemberships = new Set<string>()
-    const pendingRollbacks = new Set<string>()
+    const pendingRollbacks = new Map<string, string>()
     let invitationPending = true
 
     let signalDeleteStarted!: () => void
@@ -430,12 +433,20 @@ describe('magic-link invitation acceptance telemetry', () => {
       }
       if (query.includes('mark_invited_user_rollback_pending')) {
         const userId = String(values?.[0] ?? '')
-        pendingRollbacks.add(userId)
-        return { rows: [{ mark_invited_user_rollback_pending: 'OK' }], rowCount: 1 }
+        pendingRollbacks.set(userId, '44444444-4444-4444-8444-444444444444')
+        return { rows: [{ mark_invited_user_rollback_pending: '44444444-4444-4444-8444-444444444444' }], rowCount: 1 }
+      }
+      if (query.includes('check_invited_user_rollback_lease')) {
+        const userId = String(values?.[0] ?? '')
+        const leaseToken = String(values?.[1] ?? '')
+        const active = pendingRollbacks.get(userId) === leaseToken
+        return { rows: [{ check_invited_user_rollback_lease: active ? 'ACTIVE' : 'EXPIRED' }], rowCount: 1 }
       }
       if (query.includes('clear_invited_user_rollback')) {
         const userId = String(values?.[0] ?? '')
-        pendingRollbacks.delete(userId)
+        const leaseToken = String(values?.[1] ?? '')
+        if (pendingRollbacks.get(userId) === leaseToken)
+          pendingRollbacks.delete(userId)
         return { rows: [{ clear_invited_user_rollback: 'OK' }], rowCount: 1 }
       }
       if (query.includes('accept_tmp_user_invitation')) {
@@ -590,8 +601,54 @@ describe('magic-link invitation acceptance telemetry', () => {
     }))
   })
 
-  it('attempts cleanup on a stale rollback tombstone and returns 409', async () => {
-    getPgClientMock.mockResolvedValue(buildPgClient({ rollbackState: 'STALE' }))
+  it('grants stale rollback cleanup lease to only one concurrent retry and prevents duplicate deletion', async () => {
+    let staleClaimed = false
+    const querySpy = vi.fn(async (query: string, values?: readonly unknown[]) => {
+      if (query.includes('lock_invited_user_rollback')) {
+        const claimStale = Boolean(values?.[1])
+        if (claimStale && !staleClaimed) {
+          staleClaimed = true
+          return { rows: [{ lock_invited_user_rollback: 'CLAIMED:44444444-4444-4444-8444-444444444444' }], rowCount: 1 }
+        }
+        return { rows: [{ lock_invited_user_rollback: 'PENDING' }], rowCount: 1 }
+      }
+      if (query.includes('check_invited_user_rollback_lease'))
+        return { rows: [{ check_invited_user_rollback_lease: 'ACTIVE' }], rowCount: 1 }
+      if (query.includes('clear_invited_user_rollback'))
+        return { rows: [{ clear_invited_user_rollback: 'OK' }], rowCount: 1 }
+      if (query.includes('FROM public.tmp_users'))
+        return { rows: [invitation] }
+      if (query.includes('FROM public.orgs'))
+        return { rows: [{ id: ORG_ID, password_policy_config: null }] }
+      return { rows: [], rowCount: 0 }
+    })
+
+    getPgClientMock.mockImplementation(async () => mockPgClient(querySpy))
+    createUserMock.mockResolvedValue({
+      data: { user: null },
+      error: { status: 422, code: 'user_already_exists', message: 'User already registered' },
+    })
+    signInMock.mockResolvedValue({
+      data: {
+        session: { access_token: 'access-token', refresh_token: 'refresh-token' },
+        user: { id: FUTURE_USER_ID },
+      },
+      error: null,
+    })
+
+    const [responseA, responseB] = await Promise.all([acceptRequest(), acceptRequest()])
+
+    expect(responseA.status).toBe(409)
+    expect(responseB.status).toBe(409)
+    expect(deleteUserMock).toHaveBeenCalledTimes(1)
+    expect(deleteUserMock).toHaveBeenCalledWith(FUTURE_USER_ID)
+  })
+
+  it('skips GoTrue deletion when the rollback cleanup lease is expired before deleteUser', async () => {
+    getPgClientMock.mockResolvedValue(buildPgClient({
+      rollbackLeaseStatus: 'EXPIRED',
+      rollbackState: 'CLAIMED:44444444-4444-4444-8444-444444444444',
+    }))
     createUserMock.mockResolvedValue({
       data: { user: null },
       error: { status: 422, code: 'user_already_exists', message: 'User already registered' },
@@ -607,7 +664,6 @@ describe('magic-link invitation acceptance telemetry', () => {
     const response = await acceptRequest()
 
     expect(response.status).toBe(409)
-    await expect(response.text()).resolves.toContain('Account setup is still being cleaned up')
-    expect(deleteUserMock).toHaveBeenCalledWith(FUTURE_USER_ID)
+    expect(deleteUserMock).not.toHaveBeenCalled()
   })
 })

@@ -20,6 +20,7 @@ import { getEnv } from '../utils/utils.ts'
 import {
   acceptTmpUserInvitation,
   checkInvitedUserAdopted,
+  checkInvitedUserRollbackLease,
   clearInvitedUserRollback,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
@@ -107,7 +108,19 @@ async function lockRbacOrgsForInvitation(pg: PgClient, orgIds: string[]) {
   }
 }
 
-async function deleteAuthUserAndClearRollbackTombstone(c: Context, pg: PgClient, userId: string) {
+async function deleteAuthUserAndClearRollbackTombstone(c: Context, pg: PgClient, userId: string, leaseToken: string) {
+  let leaseActive = false
+  try {
+    const { check_invited_user_rollback_lease: leaseStatus } = await withPgTransaction(
+      pg,
+      tx => checkInvitedUserRollbackLease.run(tx, { leaseToken, userId }),
+    )
+    leaseActive = leaseStatus === 'ACTIVE'
+  }
+  catch {}
+  if (!leaseActive)
+    return
+
   let deletedInGoTrue = false
   try {
     const result = await gotrueAdmin(c).deleteUser(userId)
@@ -117,7 +130,7 @@ async function deleteAuthUserAndClearRollbackTombstone(c: Context, pg: PgClient,
   if (!deletedInGoTrue)
     return
   try {
-    await withPgTransaction(pg, tx => clearInvitedUserRollback.run(tx, { userId }))
+    await withPgTransaction(pg, tx => clearInvitedUserRollback.run(tx, { leaseToken, userId }))
   }
   catch {}
 }
@@ -128,36 +141,36 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
   // locked like accept_tmp_user_invitation locks it, and a retry that adopted the account
   // has consumed it, so nothing is deleted once the invitation is gone, or once the
   // account belongs to another organization.
-  let owned = false
+  let leaseToken: string | null = null
   try {
-    owned = await withPgTransaction(pg, async (tx) => {
+    leaseToken = await withPgTransaction(pg, async (tx) => {
       await lockRbacOrgsForInvitation(tx, [invitation.org_id])
-      await lockInvitedUserRollback.run(tx, { userId })
+      await lockInvitedUserRollback.run(tx, { claimStale: false, userId })
       await lockInvitedUserForRollback.run(tx, { userId })
       const pending = await lockPendingInvitationForUser.run(tx, {
         magicInviteString: invitation.invite_magic_string,
         userId,
       })
       if (pending.length === 0)
-        return false
+        return null
       // A separate statement after the lock is held, so its snapshot includes an
       // acceptance that committed while this transaction waited for the lock.
       const { adopted } = await checkInvitedUserAdopted.run(tx, { userId })
       if (adopted)
-        return false
-      // Persist a tombstone before committing so concurrent retries cannot adopt
-      // the GoTrue account in the window before deleteUser completes.
-      await markInvitedUserRollbackPending.run(tx, { userId })
+        return null
+      // Persist a leased tombstone before committing so concurrent retries cannot
+      // adopt the GoTrue account in the window before deleteUser completes.
+      const { mark_invited_user_rollback_pending: token } = await markInvitedUserRollbackPending.run(tx, { userId })
       await deleteRoleBindingsForUser.run(tx, { principalType: 'user', principalId: userId })
       await deleteOrgUsersForUser.run(tx, { userId })
       await deleteUserById.run(tx, { userId })
-      return true
+      return token
     })
   }
   catch {}
-  if (!owned)
+  if (!leaseToken)
     return
-  await deleteAuthUserAndClearRollbackTombstone(c, pg, userId)
+  await deleteAuthUserAndClearRollbackTombstone(c, pg, userId, leaseToken)
 }
 
 async function insertUserRow(pg: PgClient, payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean }): Promise<UserRow> {
@@ -181,7 +194,7 @@ async function insertUserRow(pg: PgClient, payload: { id: string, email: string,
 
 type EnsurePublicUserOutcome
   = | { status: 'ready' }
-    | { status: 'rollback_in_progress', stale: boolean }
+    | { status: 'rollback_in_progress', claimedLeaseToken: string | null }
 
 async function tryEnsurePublicUserRowInTransaction(
   pg: PgClient,
@@ -189,9 +202,12 @@ async function tryEnsurePublicUserRowInTransaction(
   payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean },
 ): Promise<EnsurePublicUserOutcome> {
   return withPgTransaction(pg, async (tx) => {
-    const { lock_invited_user_rollback: rollbackState } = await lockInvitedUserRollback.run(tx, { userId })
+    const { lock_invited_user_rollback: rollbackState } = await lockInvitedUserRollback.run(tx, { claimStale: true, userId })
     if (rollbackState && rollbackState !== 'NONE') {
-      return { status: 'rollback_in_progress', stale: rollbackState === 'STALE' }
+      const claimedLeaseToken = rollbackState.startsWith('CLAIMED:')
+        ? rollbackState.slice('CLAIMED:'.length)
+        : null
+      return { status: 'rollback_in_progress', claimedLeaseToken }
     }
     const existingRow = (await userById(userId).run(tx))[0] ?? null
     if (existingRow)
@@ -258,8 +274,8 @@ async function ensurePublicUserRowExists(
   }
 
   if (outcome?.status === 'rollback_in_progress') {
-    if (outcome.stale) {
-      await deleteAuthUserAndClearRollbackTombstone(c, pg, userId)
+    if (outcome.claimedLeaseToken) {
+      await deleteAuthUserAndClearRollbackTombstone(c, pg, userId, outcome.claimedLeaseToken)
     }
     return quickError(409, 'account_rollback_in_progress', 'Account setup is still being cleaned up, please retry', {
       error: 'User rollback in progress',

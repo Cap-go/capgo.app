@@ -1,16 +1,19 @@
 -- Protect invited user adoption until GoTrue deletion completes in rollbackCreatedUser.
 -- When rollbackCreatedUser claims ownership of a failed invite account, it writes a
--- tombstone row keyed by user_id before deleting public.users and committing. Concurrent
--- adoption paths serialize on the same per-user advisory transaction lock and refuse to
--- recreate public.users or accept the invitation while a tombstone exists. Once GoTrue
--- deleteUser finishes (or confirms 404), clear_invited_user_rollback removes the row.
+-- tombstone row keyed by user_id with an exclusive lease_token before deleting public.users
+-- and committing. Concurrent adoption paths serialize on the same per-user advisory
+-- transaction lock and refuse to recreate public.users or accept the invitation while a
+-- tombstone exists. Stale tombstones (> 5 minutes) can be claimed exclusively by at most one
+-- caller at a time via atomic lease rotation. Cleaners verify lease ownership before calling
+-- GoTrue deleteUser and only clear the tombstone if their lease_token still matches.
 
 CREATE TABLE public.invited_user_rollbacks (
     user_id uuid PRIMARY KEY,
+    lease_token uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT pg_catalog.now() NOT NULL
 );
 
-COMMENT ON TABLE public.invited_user_rollbacks IS 'Pending GoTrue deletion tombstones written by accept_invitation rollbackCreatedUser. Blocks concurrent invite adoption until GoTrue deleteUser finishes and clear_invited_user_rollback removes the row.';
+COMMENT ON TABLE public.invited_user_rollbacks IS 'Pending GoTrue deletion tombstones written by accept_invitation rollbackCreatedUser. Blocks concurrent invite adoption until the lease owner completes GoTrue deleteUser and clears the row.';
 
 ALTER TABLE public.invited_user_rollbacks ENABLE ROW LEVEL SECURITY;
 
@@ -23,15 +26,19 @@ USING (false)
 WITH CHECK (false);
 
 REVOKE ALL ON TABLE public.invited_user_rollbacks FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT, DELETE ON TABLE public.invited_user_rollbacks TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.invited_user_rollbacks TO service_role;
 
-CREATE OR REPLACE FUNCTION public.lock_invited_user_rollback(p_user_id uuid) RETURNS text
+CREATE OR REPLACE FUNCTION public.lock_invited_user_rollback(
+    p_user_id uuid,
+    p_claim_stale boolean DEFAULT false
+) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     SET row_security TO 'off'
     AS $$
 DECLARE
     v_created_at timestamp with time zone;
+    v_lease_token uuid;
 BEGIN
     PERFORM pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended('invited_user_rollback:' || p_user_id::text, 0)
@@ -46,18 +53,58 @@ BEGIN
         RETURN 'NONE';
     END IF;
 
-    IF v_created_at < pg_catalog.now() - interval '60 seconds' THEN
-        RETURN 'STALE';
+    IF p_claim_stale AND v_created_at < pg_catalog.now() - interval '5 minutes' THEN
+        UPDATE public.invited_user_rollbacks
+        SET created_at = pg_catalog.now(),
+            lease_token = gen_random_uuid()
+        WHERE invited_user_rollbacks.user_id = p_user_id
+            AND invited_user_rollbacks.created_at < pg_catalog.now() - interval '5 minutes'
+        RETURNING invited_user_rollbacks.lease_token
+        INTO v_lease_token;
+
+        IF v_lease_token IS NOT NULL THEN
+            RETURN 'CLAIMED:' || v_lease_token::text;
+        END IF;
     END IF;
 
     RETURN 'PENDING';
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.lock_invited_user_rollback(uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.lock_invited_user_rollback(uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.lock_invited_user_rollback(uuid, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.lock_invited_user_rollback(uuid, boolean) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.mark_invited_user_rollback_pending(p_user_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    SET row_security TO 'off'
+    AS $$
+DECLARE
+    v_lease_token uuid;
+BEGIN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended('invited_user_rollback:' || p_user_id::text, 0)
+    );
+
+    INSERT INTO public.invited_user_rollbacks (user_id, lease_token, created_at)
+    VALUES (p_user_id, gen_random_uuid(), pg_catalog.now())
+    ON CONFLICT (user_id) DO UPDATE
+    SET lease_token = gen_random_uuid(),
+        created_at = pg_catalog.now()
+    RETURNING invited_user_rollbacks.lease_token
+    INTO v_lease_token;
+
+    RETURN v_lease_token::text;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.mark_invited_user_rollback_pending(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mark_invited_user_rollback_pending(uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.check_invited_user_rollback_lease(
+    p_user_id uuid,
+    p_lease_token uuid
+) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     SET row_security TO 'off'
@@ -67,19 +114,27 @@ BEGIN
         pg_catalog.hashtextextended('invited_user_rollback:' || p_user_id::text, 0)
     );
 
-    INSERT INTO public.invited_user_rollbacks (user_id)
-    VALUES (p_user_id)
-    ON CONFLICT (user_id) DO UPDATE
-    SET created_at = pg_catalog.now();
+    IF EXISTS (
+        SELECT 1
+        FROM public.invited_user_rollbacks
+        WHERE invited_user_rollbacks.user_id = p_user_id
+            AND invited_user_rollbacks.lease_token = p_lease_token
+            AND invited_user_rollbacks.created_at >= pg_catalog.now() - interval '5 minutes'
+    ) THEN
+        RETURN 'ACTIVE';
+    END IF;
 
-    RETURN 'OK';
+    RETURN 'EXPIRED';
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.mark_invited_user_rollback_pending(uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.mark_invited_user_rollback_pending(uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.check_invited_user_rollback_lease(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_invited_user_rollback_lease(uuid, uuid) TO service_role;
 
-CREATE OR REPLACE FUNCTION public.clear_invited_user_rollback(p_user_id uuid) RETURNS text
+CREATE OR REPLACE FUNCTION public.clear_invited_user_rollback(
+    p_user_id uuid,
+    p_lease_token uuid
+) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
     SET row_security TO 'off'
@@ -90,14 +145,15 @@ BEGIN
     );
 
     DELETE FROM public.invited_user_rollbacks
-    WHERE invited_user_rollbacks.user_id = p_user_id;
+    WHERE invited_user_rollbacks.user_id = p_user_id
+        AND invited_user_rollbacks.lease_token = p_lease_token;
 
     RETURN 'OK';
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.clear_invited_user_rollback(uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.clear_invited_user_rollback(uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.clear_invited_user_rollback(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.clear_invited_user_rollback(uuid, uuid) TO service_role;
 
 -- Serialize acceptance with invite rollbacks and reject adoption while GoTrue deletion is pending.
 CREATE OR REPLACE FUNCTION public.accept_tmp_user_invitation(p_invite_magic_string text, p_user_id uuid) RETURNS text
@@ -125,7 +181,7 @@ BEGIN
 
     PERFORM public.lock_rbac_orgs(v_org_id);
 
-    IF public.lock_invited_user_rollback(p_user_id) <> 'NONE' THEN
+    IF public.lock_invited_user_rollback(p_user_id, false) <> 'NONE' THEN
         RETURN 'USER_ROLLBACK_IN_PROGRESS';
     END IF;
 

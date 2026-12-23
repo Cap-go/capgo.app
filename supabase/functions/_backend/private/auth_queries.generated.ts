@@ -158,6 +158,30 @@ export declare namespace checkInvitedUserAdopted {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "adopted"; decode(value: string): boolean }] } }
 }
 
+export const checkInvitedUserRollbackLease = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.check_invited_user_rollback_lease(:userId::uuid, :leaseToken::uuid) AS check_invited_user_rollback_lease\n",
+  params: ["userId","leaseToken"],
+  cardinality: "one",
+  text: "SELECT public.check_invited_user_rollback_lease($1::uuid, $2::uuid) AS check_invited_user_rollback_lease",
+  order: ["userId","leaseToken"],
+  marks: [[48,50],[58,60]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"leaseToken":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["check_invited_user_rollback_lease","text"]],
+  row: (v) => ({ "check_invited_user_rollback_lease": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/check_invited_user_rollback_lease.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<checkInvitedUserRollbackLease.Params, checkInvitedUserRollbackLease.Row, "one", "postgres", checkInvitedUserRollbackLease.QueryError> & QueryColumns<checkInvitedUserRollbackLease.Row> & {
+  readonly source: string;
+  readonly "~standard": checkInvitedUserRollbackLease.StandardQuery;
+};
+export declare namespace checkInvitedUserRollbackLease {
+  type Params = { userId: string; leaseToken: string };
+  type Row = { check_invited_user_rollback_lease: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "check_invited_user_rollback_lease"; decode(value: string): string }] } }
+}
+
 export const checkOrg2faBlocksAccess = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT EXISTS (\n  SELECT 1\n  FROM public.get_orgs_v7() AS o\n  WHERE o.gid = :orgId\n    AND o.is_invite IS NOT TRUE\n    AND o.enforcing_2fa IS TRUE\n    AND o.\"2fa_has_access\" IS FALSE\n) AS blocked\n",
   params: ["orgId"],
@@ -260,13 +284,13 @@ export declare namespace checkRbacPermissionNoPasswordPolicy {
 }
 
 export const clearInvitedUserRollback = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.clear_invited_user_rollback(:userId::uuid) AS clear_invited_user_rollback\n",
-  params: ["userId"],
+  sql: "SELECT public.clear_invited_user_rollback(:userId::uuid, :leaseToken::uuid) AS clear_invited_user_rollback\n",
+  params: ["userId","leaseToken"],
   cardinality: "one",
-  text: "SELECT public.clear_invited_user_rollback($1::uuid) AS clear_invited_user_rollback",
-  order: ["userId"],
-  marks: [[42,44]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  text: "SELECT public.clear_invited_user_rollback($1::uuid, $2::uuid) AS clear_invited_user_rollback",
+  order: ["userId","leaseToken"],
+  marks: [[42,44],[52,54]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"leaseToken":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
   columns: [["clear_invited_user_rollback","text"]],
   row: (v) => ({ "clear_invited_user_rollback": v[0] }),
   outer: {},
@@ -277,7 +301,7 @@ export const clearInvitedUserRollback = /*#__PURE__*/ reylo.definePostgresQuery(
   readonly "~standard": clearInvitedUserRollback.StandardQuery;
 };
 export declare namespace clearInvitedUserRollback {
-  type Params = { userId: string };
+  type Params = { userId: string; leaseToken: string };
   type Row = { clear_invited_user_rollback: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "clear_invited_user_rollback"; decode(value: string): string }] } }
@@ -2260,13 +2284,13 @@ export declare namespace lockInvitedUserForRollback {
 }
 
 export const lockInvitedUserRollback = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.lock_invited_user_rollback(:userId::uuid) AS lock_invited_user_rollback\n",
-  params: ["userId"],
+  sql: "SELECT public.lock_invited_user_rollback(:userId::uuid, :claimStale::boolean) AS lock_invited_user_rollback\n",
+  params: ["userId","claimStale"],
   cardinality: "one",
-  text: "SELECT public.lock_invited_user_rollback($1::uuid) AS lock_invited_user_rollback",
-  order: ["userId"],
-  marks: [[41,43]],
-  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  text: "SELECT public.lock_invited_user_rollback($1::uuid, $2::boolean) AS lock_invited_user_rollback",
+  order: ["userId","claimStale"],
+  marks: [[41,43],[51,53]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"claimStale":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
   columns: [["lock_invited_user_rollback","text"]],
   row: (v) => ({ "lock_invited_user_rollback": v[0] }),
   outer: {},
@@ -2277,7 +2301,7 @@ export const lockInvitedUserRollback = /*#__PURE__*/ reylo.definePostgresQuery({
   readonly "~standard": lockInvitedUserRollback.StandardQuery;
 };
 export declare namespace lockInvitedUserRollback {
-  type Params = { userId: string };
+  type Params = { userId: string; claimStale: boolean };
   type Row = { lock_invited_user_rollback: string | null };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_invited_user_rollback"; decode(value: string): string }] } }
