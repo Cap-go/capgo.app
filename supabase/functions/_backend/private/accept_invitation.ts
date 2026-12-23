@@ -20,6 +20,7 @@ import { getEnv } from '../utils/utils.ts'
 import {
   acceptTmpUserInvitation,
   checkInvitedUserAdopted,
+  clearInvitedUserRollback,
   deleteOrgUsersForUser,
   deleteRoleBindingsForUser,
   deleteUserById,
@@ -106,6 +107,21 @@ async function lockRbacOrgsForInvitation(pg: PgClient, orgIds: string[]) {
   }
 }
 
+async function deleteAuthUserAndClearRollbackTombstone(c: Context, pg: PgClient, userId: string) {
+  let deletedInGoTrue = false
+  try {
+    const result = await gotrueAdmin(c).deleteUser(userId)
+    deletedInGoTrue = !result?.error || result.error.status === 404
+  }
+  catch {}
+  if (!deletedInGoTrue)
+    return
+  try {
+    await withPgTransaction(pg, tx => clearInvitedUserRollback.run(tx, { userId }))
+  }
+  catch {}
+}
+
 async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, invitation: InvitationRow) {
   // Best-effort rollback so users can retry the invite flow if something fails mid-way.
   // This request only owns the account while the invitation is still pending. The row is
@@ -141,12 +157,7 @@ async function rollbackCreatedUser(c: Context, pg: PgClient, userId: string, inv
   catch {}
   if (!owned)
     return
-  // GoTrue deletion cascades to invited_user_rollbacks and clears the tombstone
-  // atomically once auth.users is removed.
-  try {
-    await gotrueAdmin(c).deleteUser(userId)
-  }
-  catch {}
+  await deleteAuthUserAndClearRollbackTombstone(c, pg, userId)
 }
 
 async function insertUserRow(pg: PgClient, payload: { id: string, email: string, first_name: string, last_name: string, country: string | null, enable_notifications: boolean, opt_for_newsletters: boolean, created_via_invite?: boolean }): Promise<UserRow> {
@@ -248,10 +259,7 @@ async function ensurePublicUserRowExists(
 
   if (outcome?.status === 'rollback_in_progress') {
     if (outcome.stale) {
-      try {
-        await gotrueAdmin(c).deleteUser(userId)
-      }
-      catch {}
+      await deleteAuthUserAndClearRollbackTombstone(c, pg, userId)
     }
     return quickError(409, 'account_rollback_in_progress', 'Account setup is still being cleaned up, please retry', {
       error: 'User rollback in progress',

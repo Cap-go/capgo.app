@@ -95,6 +95,8 @@ function buildPgClient(options: {
       return { rows: [{ lock_invited_user_rollback: options.rollbackState ?? 'NONE' }], rowCount: 1 }
     if (query.includes('mark_invited_user_rollback_pending'))
       return { rows: [{ mark_invited_user_rollback_pending: 'OK' }], rowCount: 1 }
+    if (query.includes('clear_invited_user_rollback'))
+      return { rows: [{ clear_invited_user_rollback: 'OK' }], rowCount: 1 }
     if (query.includes('AS adopted'))
       return { rows: [{ adopted: options.adoptedElsewhere ?? false }] }
     if (query.includes('FROM public.users') && query.includes('FOR UPDATE') && !query.includes('tmp_users'))
@@ -428,9 +430,13 @@ describe('magic-link invitation acceptance telemetry', () => {
       }
       if (query.includes('mark_invited_user_rollback_pending')) {
         const userId = String(values?.[0] ?? '')
-        if (authUsers.has(userId))
-          pendingRollbacks.add(userId)
+        pendingRollbacks.add(userId)
         return { rows: [{ mark_invited_user_rollback_pending: 'OK' }], rowCount: 1 }
+      }
+      if (query.includes('clear_invited_user_rollback')) {
+        const userId = String(values?.[0] ?? '')
+        pendingRollbacks.delete(userId)
+        return { rows: [{ clear_invited_user_rollback: 'OK' }], rowCount: 1 }
       }
       if (query.includes('accept_tmp_user_invitation')) {
         const userId = String(values?.[1] ?? '')
@@ -509,9 +515,8 @@ describe('magic-link invitation acceptance telemetry', () => {
     deleteUserMock.mockImplementation(async (userId: string) => {
       signalDeleteStarted()
       await deleteCanFinish
-      // Simulate auth.users deletion cascading to invited_user_rollbacks, public.users, and org_users.
+      // Simulate GoTrue deleting auth.users (and cascading public.users/org_users if adopted).
       authUsers.delete(userId)
-      pendingRollbacks.delete(userId)
       publicUsers.delete(userId)
       orgMemberships.delete(userId)
       return { error: null }

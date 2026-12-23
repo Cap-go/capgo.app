@@ -259,6 +259,30 @@ export declare namespace checkRbacPermissionNoPasswordPolicy {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "allowed"; decode(value: string): boolean }] } }
 }
 
+export const clearInvitedUserRollback = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.clear_invited_user_rollback(:userId::uuid) AS clear_invited_user_rollback\n",
+  params: ["userId"],
+  cardinality: "one",
+  text: "SELECT public.clear_invited_user_rollback($1::uuid) AS clear_invited_user_rollback",
+  order: ["userId"],
+  marks: [[42,44]],
+  inputs: {"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["clear_invited_user_rollback","text"]],
+  row: (v) => ({ "clear_invited_user_rollback": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/private/auth_queries/invitations/clear_invited_user_rollback.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<clearInvitedUserRollback.Params, clearInvitedUserRollback.Row, "one", "postgres", clearInvitedUserRollback.QueryError> & QueryColumns<clearInvitedUserRollback.Row> & {
+  readonly source: string;
+  readonly "~standard": clearInvitedUserRollback.StandardQuery;
+};
+export declare namespace clearInvitedUserRollback {
+  type Params = { userId: string };
+  type Row = { clear_invited_user_rollback: string | null };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "clear_invited_user_rollback"; decode(value: string): string }] } }
+}
+
 export const clearOrgUserRbacRole = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.org_users\nSET rbac_role_name = NULL,\n    is_invite = false,\n    updated_at = now()\nWHERE org_users.user_id = :userId\n  AND org_users.org_id = :orgId\n  AND org_users.app_id IS NULL\n  AND org_users.channel_id IS NULL\n  AND org_users.is_invite = false\n",
   params: ["userId","orgId"],

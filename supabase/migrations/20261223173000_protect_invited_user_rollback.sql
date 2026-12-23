@@ -2,17 +2,25 @@
 -- When rollbackCreatedUser claims ownership of a failed invite account, it writes a
 -- tombstone row keyed by user_id before deleting public.users and committing. Concurrent
 -- adoption paths serialize on the same per-user advisory transaction lock and refuse to
--- recreate public.users or accept the invitation while a tombstone exists. Deleting the
--- auth.users row via GoTrue cascades and removes the tombstone atomically.
+-- recreate public.users or accept the invitation while a tombstone exists. Once GoTrue
+-- deleteUser finishes (or confirms 404), clear_invited_user_rollback removes the row.
 
 CREATE TABLE public.invited_user_rollbacks (
-    user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    user_id uuid PRIMARY KEY,
     created_at timestamp with time zone DEFAULT pg_catalog.now() NOT NULL
 );
 
-COMMENT ON TABLE public.invited_user_rollbacks IS 'Pending GoTrue deletion tombstones written by accept_invitation rollbackCreatedUser. Blocks concurrent invite adoption until auth.users deletion cascades and removes the row.';
+COMMENT ON TABLE public.invited_user_rollbacks IS 'Pending GoTrue deletion tombstones written by accept_invitation rollbackCreatedUser. Blocks concurrent invite adoption until GoTrue deleteUser finishes and clear_invited_user_rollback removes the row.';
 
 ALTER TABLE public.invited_user_rollbacks ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Deny direct access to invited_user_rollbacks"
+ON public.invited_user_rollbacks
+AS RESTRICTIVE
+FOR ALL
+TO PUBLIC
+USING (false)
+WITH CHECK (false);
 
 REVOKE ALL ON TABLE public.invited_user_rollbacks FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON TABLE public.invited_user_rollbacks TO service_role;
@@ -60,10 +68,9 @@ BEGIN
     );
 
     INSERT INTO public.invited_user_rollbacks (user_id)
-    SELECT users.id
-    FROM auth.users
-    WHERE users.id = p_user_id
-    ON CONFLICT (user_id) DO NOTHING;
+    VALUES (p_user_id)
+    ON CONFLICT (user_id) DO UPDATE
+    SET created_at = pg_catalog.now();
 
     RETURN 'OK';
 END;
@@ -71,6 +78,26 @@ $$;
 
 REVOKE ALL ON FUNCTION public.mark_invited_user_rollback_pending(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.mark_invited_user_rollback_pending(uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.clear_invited_user_rollback(p_user_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    SET row_security TO 'off'
+    AS $$
+BEGIN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended('invited_user_rollback:' || p_user_id::text, 0)
+    );
+
+    DELETE FROM public.invited_user_rollbacks
+    WHERE invited_user_rollbacks.user_id = p_user_id;
+
+    RETURN 'OK';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.clear_invited_user_rollback(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.clear_invited_user_rollback(uuid) TO service_role;
 
 -- Serialize acceptance with invite rollbacks and reject adoption while GoTrue deletion is pending.
 CREATE OR REPLACE FUNCTION public.accept_tmp_user_invitation(p_invite_magic_string text, p_user_id uuid) RETURNS text
