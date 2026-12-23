@@ -4,13 +4,17 @@
  * backfill_missing_storage_lifetimes has representative work. Timing excludes
  * that backfill until app_versions rows are seeded (see seed_app_versions).
  */
+import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import process from 'node:process'
 import { Database, createPgliteEngine } from 'tinbase'
 
 const BENCH_USER = '00000000-0000-4000-8000-000000000002'
 const BENCH_ORG = '00000000-0000-4000-8000-000000000001'
 const MIGRATION_TS = 20261117152120
+const PRE_SQUASH_REF = 'e0df352f946b4339a1e6cf5e574de9fc411f926c^'
+const TARGET_MIGRATION_PREFIX = '20261117152120_storage_gb_hours_billing'
 
 const PROD = {
   daily_storage_hourly: 392_876,
@@ -22,25 +26,67 @@ const SEED_DSH = Math.max(1, Math.round(PROD.daily_storage_hourly * SCALE))
 const SEED_VM = Math.max(1, Math.round(PROD.version_meta * SCALE))
 const SEED_LIVE_VERSIONS = Math.min(200, SEED_VM)
 
-const migrationsDir = join(process.cwd(), 'backend', 'migrations')
-const migrations = readdirSync(migrationsDir)
-  .filter(entry => entry.endsWith('.sql'))
-  .sort()
-  .map(entry => ({ name: entry.replace(/\.sql$/, ''), sql: readFileSync(join(migrationsDir, entry), 'utf8') }))
-if (migrations.length === 0)
-  throw new Error(`No SQL migrations found in ${migrationsDir}`)
-const database = await Database.create(await createPgliteEngine())
-const migration = migrations.find((m) =>
-  m.name.startsWith('20261117152120_storage_gb_hours_billing'),
-)
+interface MigrationFile {
+  name: string
+  sql: string
+}
+
+function loadFromDir(dir: string): MigrationFile[] {
+  return readdirSync(dir)
+    .filter(entry => entry.endsWith('.sql'))
+    .sort()
+    .map(entry => ({ name: entry.replace(/\.sql$/, ''), sql: readFileSync(join(dir, entry), 'utf8') }))
+}
+
+function loadFromPreSquashRef(): MigrationFile[] {
+  try {
+    const entries = execFileSync(
+      'git',
+      ['ls-tree', '--name-only', PRE_SQUASH_REF, 'supabase/migrations/'],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+    )
+      .split('\n')
+      .filter(entry => entry.endsWith('.sql'))
+      .sort()
+      .filter((entry) => {
+        const ts = Number(basename(entry).match(/^(\d+)/)?.[1] ?? 0)
+        return ts > 0 && ts <= MIGRATION_TS
+      })
+    return entries.map(entry => ({
+      name: basename(entry).replace(/\.sql$/, ''),
+      sql: execFileSync('git', ['show', `${PRE_SQUASH_REF}:${entry}`], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      }),
+    }))
+  }
+  catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `Target migration ${TARGET_MIGRATION_PREFIX} was squashed in e0df352f946b4339a1e6cf5e574de9fc411f926c; `
+      + `provide full git history or set MIGRATIONS_DIR to a pre-squash migrations tree. (${detail})`,
+    )
+  }
+}
+
+const migrationsDir = process.env.MIGRATIONS_DIR || join(process.cwd(), 'backend', 'migrations')
+let migrations = loadFromDir(migrationsDir)
+if (!migrations.some(m => m.name.startsWith(TARGET_MIGRATION_PREFIX)))
+  migrations = loadFromPreSquashRef()
+
+const migration = migrations.find(m => m.name.startsWith(TARGET_MIGRATION_PREFIX))
 if (!migration)
-  throw new Error('migration 20261117152120 not found')
+  throw new Error(`Target migration ${TARGET_MIGRATION_PREFIX} not found in ${migrationsDir} or ${PRE_SQUASH_REF}`)
+const prior = migrations.filter((m) => {
+  const ts = Number(m.name.match(/^(\d+)/)?.[1] ?? 0)
+  return ts > 0 && ts < MIGRATION_TS
+})
+if (prior.length === 0)
+  throw new Error(`No migrations prior to ${MIGRATION_TS} found in ${migrationsDir} or ${PRE_SQUASH_REF}`)
+
+const database = await Database.create(await createPgliteEngine())
 
 try {
-  const prior = migrations.filter((m) => {
-    const ts = Number(m.name.match(/^(\d+)/)?.[1] ?? 0)
-    return ts > 0 && ts < MIGRATION_TS
-  })
   await database.runMigrations(prior)
 
   await database.query(`

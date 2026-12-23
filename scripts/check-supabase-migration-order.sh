@@ -397,6 +397,17 @@ if [[ -n "$added_files" ]]; then
   done <<< "$added_files"
 fi
 
+legacy_head_files="$(git ls-tree -r --name-only HEAD -- supabase/migrations | grep '\.sql$' || true)"
+if [[ -n "$legacy_head_files" ]]; then
+  echo '❌ Legacy supabase/migrations/*.sql files found in HEAD.'
+  echo '  Place all migrations under backend/migrations/ instead (supabase/migrations/ is retired and is not deployed).'
+  while IFS= read -r file; do
+    [[ -z "$file" ]] && continue
+    echo "  - $file"
+  done <<< "$legacy_head_files"
+  status=1
+fi
+
 if [[ "$status" -ne 0 ]]; then
   exit 1
 fi

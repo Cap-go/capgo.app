@@ -20,6 +20,9 @@ reylo/.cache
 backend/.branches
 backend/.temp
 backend/functions/.env
+supabase/.branches
+supabase/.temp
+supabase/functions/.env
 capgo.paw
 keystore.jks.b64
 play_config.json

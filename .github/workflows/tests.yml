@@ -208,6 +208,7 @@ jobs:
             db:
               - '.reylo.yaml'
               - 'backend/migrations/**'
+              - 'supabase/migrations/**'
               - 'backend/bootstrap.sql'
               - 'backend/seed.sql'
               - 'backend/config.toml'

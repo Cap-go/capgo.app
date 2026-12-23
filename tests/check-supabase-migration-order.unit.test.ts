@@ -168,4 +168,45 @@ exec "$REAL_GIT" "$@"
       rmSync(repoDir, { recursive: true, force: true })
     }
   })
+
+  it('rejects a new migration added under legacy supabase/migrations against a backend-only base', () => {
+    const repoDir = mkdtempSync(join(tmpdir(), 'capgo-migration-legacy-add-'))
+    const oldDir = join(repoDir, 'supabase', 'migrations')
+    const newDir = join(repoDir, 'backend', 'migrations')
+    const scriptPath = join(process.cwd(), 'scripts', 'check-supabase-migration-order.sh')
+
+    try {
+      mkdirSync(newDir, { recursive: true })
+      run('git', ['init', '-b', 'main'], repoDir)
+      run('git', ['config', 'user.email', 'test@example.com'], repoDir)
+      run('git', ['config', 'user.name', 'Capgo Test'], repoDir)
+      run('git', ['config', 'commit.gpgsign', 'false'], repoDir)
+
+      writeFileSync(join(newDir, '20260101000000_base.sql'), 'select 1;\n')
+      run('git', ['add', '.'], repoDir)
+      run('git', ['commit', '-m', 'base backend migration'], repoDir)
+
+      run('git', ['checkout', '-b', 'legacy-add'], repoDir)
+      mkdirSync(oldDir, { recursive: true })
+      writeFileSync(join(oldDir, '20270101000000_example.sql'), 'select 2;\n')
+      run('git', ['add', '.'], repoDir)
+      run('git', ['commit', '-m', 'add legacy path migration'], repoDir)
+
+      run('git', ['checkout', 'main'], repoDir)
+      run('git', ['merge', '--no-ff', 'legacy-add', '-m', 'merge legacy-add'], repoDir)
+
+      const result = spawnSync('bash', [scriptPath], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_BASE_REF: 'main', GITHUB_EVENT_NAME: 'pull_request' },
+      })
+
+      expect(result.status).toBe(1)
+      expect(result.stdout).toContain('supabase/migrations/20270101000000_example.sql')
+      expect(result.stdout).toContain('backend/migrations/')
+    }
+    finally {
+      rmSync(repoDir, { recursive: true, force: true })
+    }
+  })
 })
