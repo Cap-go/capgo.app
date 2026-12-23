@@ -120,6 +120,11 @@ BEGIN
     SET owner_org = p_new_org_id
     WHERE app_id = p_app_id;
 
+    PERFORM 1
+    FROM public.channels
+    WHERE app_id = p_app_id
+    FOR UPDATE;
+
     DELETE FROM public.channel_permission_overrides AS overrides
     USING public.channels AS channels
     WHERE overrides.channel_id = channels.id
