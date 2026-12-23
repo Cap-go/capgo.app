@@ -1315,34 +1315,9 @@ export const grantApikeyOrgSuperAdminBinding = /*#__PURE__*/ reylo.definePostgre
 };
 export declare namespace grantApikeyOrgSuperAdminBinding {
   type Params = { apikeyRbacId: string; roleId: string; orgId: string; grantedBy: string };
-  type Row = { grant_apikey_org_super_admin_on_org_create: string | null };
+  type Row = string | null;
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "grant_apikey_org_super_admin_on_org_create"; decode(value: string): string }] } }
-}
-
-export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
-  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)\n",
-  params: ["rbacId"],
-  cardinality: "one",
-  value: true,
-  text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
-  order: ["rbacId"],
-  marks: [[41,43]],
-  inputs: {"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
-  columns: [["lock_rbac_apikey_principal","text"]],
-  row: (v) => ({ "lock_rbac_apikey_principal": v[0] }),
-  outer: {},
-  source: "supabase/functions/_backend/public/queries/organization/lock_rbac_apikey_principal.sql",
-  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
-}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "one", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
-  readonly source: string;
-  readonly "~standard": lockRbacApikeyPrincipal.StandardQuery;
-};
-export declare namespace lockRbacApikeyPrincipal {
-  type Params = { rbacId: string };
-  type Row = { lock_rbac_apikey_principal: string | null };
-  type QueryError = import("reylo").QueryError<"postgres">;
-  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
 }
 
 export const insertAppBuildCredentials = /*#__PURE__*/ reylo.definePostgresQuery({
@@ -2246,6 +2221,31 @@ export declare namespace lockOrgForUpdate {
   type Row = { id: string };
   type QueryError = import("reylo").QueryError<"postgres">;
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string): string }] } }
+}
+
+export const lockRbacApikeyPrincipal = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT public.lock_rbac_apikey_principal(:rbacId::uuid)",
+  params: ["rbacId"],
+  cardinality: "one",
+  value: true,
+  text: "SELECT public.lock_rbac_apikey_principal($1::uuid)",
+  order: ["rbacId"],
+  marks: [[41,43]],
+  inputs: {"rbacId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["lock_rbac_apikey_principal","text"]],
+  row: (v) => ({ "lock_rbac_apikey_principal": v[0] }),
+  outer: {},
+  source: "supabase/functions/_backend/public/queries/organization/lock_rbac_apikey_principal.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockRbacApikeyPrincipal.Params, lockRbacApikeyPrincipal.Row, "one", "postgres", lockRbacApikeyPrincipal.QueryError> & QueryColumns<lockRbacApikeyPrincipal.Row> & {
+  readonly source: string;
+  readonly "~standard": lockRbacApikeyPrincipal.StandardQuery;
+};
+export declare namespace lockRbacApikeyPrincipal {
+  type Params = { rbacId: string };
+  type Row = string | null;
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "lock_rbac_apikey_principal"; decode(value: string): string }] } }
 }
 
 export const markBuildIosDeviceFailedById = /*#__PURE__*/ reylo.definePostgresQuery({
