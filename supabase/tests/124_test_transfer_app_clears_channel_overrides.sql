@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides for the app's channels.
 BEGIN;
 
-SELECT plan(9);
+SELECT plan(8);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
