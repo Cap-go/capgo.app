@@ -482,7 +482,7 @@ bun run reset
 To deploy the supabase instance in self-hosted, use the
 [Supabase official guide](https://supabase.com/docs/guides/self-hosting).
 Supabase only hosts the database, auth and storage: apply the migrations with
-`bunx supabase db push` (passing `--workdir` with a temporary `supabase -> backend` symlink, as shown below) and deploy the Cloudflare Workers below.
+`bunx supabase db push` (copying `backend/{config.toml,migrations,templates}` into a temporary `--workdir/supabase` directory, as shown below, because Supabase CLI v3 rejects symlinked `config.toml` `content_path` targets outside `--workdir`) and deploy the Cloudflare Workers below.
 
 ### Deploy Supabase cloud
 
@@ -495,8 +495,11 @@ Link the project to the cloud with the following command:
 (
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
-  ln -s "$PWD/backend" "$workdir/supabase"
+  mkdir -p "$workdir/supabase"
+  cp "$PWD/backend/config.toml" "$workdir/supabase/"
+  cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
   bunx supabase link --workdir "$workdir"
+  cp -R "$workdir/supabase/.temp" "$PWD/backend/.temp"
 )
 ```
 
@@ -508,7 +511,10 @@ Then you need to push the migrations to the cloud with the following command:
 (
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
-  ln -s "$PWD/backend" "$workdir/supabase"
+  mkdir -p "$workdir/supabase"
+  cp "$PWD/backend/config.toml" "$workdir/supabase/"
+  cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
+  [ -d "$PWD/backend/.temp" ] && cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
   bunx supabase db push --workdir "$workdir" --linked
 )
 ```
@@ -521,7 +527,10 @@ And seed the DB with demo data:
 (
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
-  ln -s "$PWD/backend" "$workdir/supabase"
+  mkdir -p "$workdir/supabase"
+  cp "$PWD/backend/config.toml" "$workdir/supabase/"
+  cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"
+  [ -d "$PWD/backend/.temp" ] && cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
   bunx supabase seed buckets --workdir "$workdir"
 )
 ```

@@ -6,8 +6,8 @@
 #   bash scripts/repair-prod-migration-squash.sh --db-url 'postgresql://...'            # dry-run
 #   bash scripts/repair-prod-migration-squash.sh --db-url 'postgresql://...' --execute  # apply repair
 #
-# Or with --linked (default), link through the same supabase -> backend workdir first:
-#   (workdir="$(mktemp -d)"; trap 'rm -rf "$workdir"' EXIT; ln -s "$PWD/backend" "$workdir/supabase"; bunx supabase link --workdir "$workdir" --project-ref <PROJECT_REF>)
+# Or with --linked (default), copy config.toml/migrations/templates into a temp workdir first:
+#   (workdir="$(mktemp -d)"; trap 'rm -rf "$workdir"' EXIT; mkdir -p "$workdir/supabase"; cp "$PWD/backend/config.toml" "$workdir/supabase/"; cp -R "$PWD/backend/migrations" "$PWD/backend/templates" "$workdir/supabase/"; bunx supabase link --workdir "$workdir" --project-ref <PROJECT_REF>; cp -R "$workdir/supabase/.temp" "$PWD/backend/.temp")
 #   bash scripts/repair-prod-migration-squash.sh --linked
 #
 # Optional:
@@ -93,17 +93,26 @@ fi
 
 if [[ "${DB_TARGET[0]}" == "--linked" && ! -f "${BACKEND_DIR}/.temp/project-ref" ]]; then
   echo "No linked project found at ${BACKEND_DIR}/.temp/project-ref." >&2
-  echo "Pass --db-url 'postgresql://...' or link through a supabase -> backend workdir first:" >&2
-  echo "  (workdir=\"\$(mktemp -d)\"; trap 'rm -rf \"\$workdir\"' EXIT; ln -s \"${BACKEND_DIR}\" \"\$workdir/supabase\"; bunx supabase link --workdir \"\$workdir\" --project-ref <PROJECT_REF>)" >&2
+  echo "Pass --db-url 'postgresql://...' or link through a copied --workdir first:" >&2
+  echo "  (workdir=\"\$(mktemp -d)\"; trap 'rm -rf \"\$workdir\"' EXIT; mkdir -p \"\$workdir/supabase\"; cp \"${BACKEND_DIR}/config.toml\" \"\$workdir/supabase/\"; cp -R \"${BACKEND_DIR}/migrations\" \"${BACKEND_DIR}/templates\" \"\$workdir/supabase/\"; bunx supabase link --workdir \"\$workdir\" --project-ref <PROJECT_REF>; cp -R \"\$workdir/supabase/.temp\" \"${BACKEND_DIR}/.temp\")" >&2
   exit 1
 fi
 
 echo "Fetching remote migration list..."
-# Supabase CLI expects <workdir>/supabase/migrations; expose backend/ via a temp symlink.
+# Supabase CLI v3 expects <workdir>/supabase/migrations and rejects config.toml
+# content_path entries that resolve via symlink outside --workdir.
 SUPABASE_WORKDIR="$(mktemp -d)"
 LIST_OUT="$(mktemp)"
 trap 'rm -rf "$SUPABASE_WORKDIR" "$LIST_OUT"' EXIT
-ln -s "$BACKEND_DIR" "${SUPABASE_WORKDIR}/supabase"
+mkdir -p "${SUPABASE_WORKDIR}/supabase"
+cp "${BACKEND_DIR}/config.toml" "${SUPABASE_WORKDIR}/supabase/config.toml"
+cp -R "${BACKEND_DIR}/migrations" "${SUPABASE_WORKDIR}/supabase/migrations"
+if [[ -d "${BACKEND_DIR}/templates" ]]; then
+  cp -R "${BACKEND_DIR}/templates" "${SUPABASE_WORKDIR}/supabase/templates"
+fi
+if [[ -d "${BACKEND_DIR}/.temp" ]]; then
+  cp -R "${BACKEND_DIR}/.temp" "${SUPABASE_WORKDIR}/supabase/.temp"
+fi
 bunx supabase migration list --workdir "$SUPABASE_WORKDIR" "${DB_TARGET[@]}" >"$LIST_OUT"
 
 # Only the Remote column: the output also lists local versions (the baseline), and counting
@@ -222,4 +231,4 @@ echo "Check what db push would apply: never the baseline, only migrations newer 
 echo "that this database has not run yet (none if it is up to date):"
 printf -v QUOTED_BACKEND_DIR '%q' "$BACKEND_DIR"
 printf -v QUOTED_DB_TARGET '%q ' "${DB_TARGET[@]}"
-echo "  (workdir=\$(mktemp -d); trap 'rm -rf \"\$workdir\"' EXIT; ln -s ${QUOTED_BACKEND_DIR} \"\$workdir/supabase\"; bunx supabase db push --workdir \"\$workdir\" ${QUOTED_DB_TARGET}--dry-run)"
+echo "  (workdir=\$(mktemp -d); trap 'rm -rf \"\$workdir\"' EXIT; mkdir -p \"\$workdir/supabase\"; cp ${QUOTED_BACKEND_DIR}/config.toml \"\$workdir/supabase/\"; cp -R ${QUOTED_BACKEND_DIR}/migrations ${QUOTED_BACKEND_DIR}/templates \"\$workdir/supabase/\"; [ -d ${QUOTED_BACKEND_DIR}/.temp ] && cp -R ${QUOTED_BACKEND_DIR}/.temp \"\$workdir/supabase/.temp\"; bunx supabase db push --workdir \"\$workdir\" ${QUOTED_DB_TARGET}--dry-run)"

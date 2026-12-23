@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 const DATABASE_URL = 'postgresql://db.example/postgres'
 const INCLUDE_ALL_MARKER = 'Rerun the command with --include-all flag to apply these migrations:'
 
-// The fake CLI verifies --workdir points to a directory whose supabase/migrations holds the real
-// backend migrations, then appends one normalized line per call to $CALLS_FILE. The dry run prints
+// The fake CLI verifies --workdir contains a real supabase/ directory (not a symlink escaping
+// --workdir) holding config.toml, migrations, and templates so Supabase CLI v3 path containment
+// checks pass, then appends one normalized line per call to $CALLS_FILE. The dry run prints
 // $DRY_RUN_OUTPUT and fails when it is set; $FAIL_APPLY makes the real push fail.
 const FAKE_SUPABASE = `#!/usr/bin/env bash
 remote=''
@@ -22,8 +23,18 @@ while [[ $# -gt 0 ]]; do
     *) args+=("$1"); shift ;;
   esac
 done
-if [[ -z "$workdir" || ! -d "$workdir/supabase/migrations" ]]; then
-  echo "missing workdir symlink: $workdir/supabase/migrations" >&2
+if [[ -z "$workdir" || -L "$workdir/supabase" || ! -d "$workdir/supabase/migrations" ]]; then
+  echo "expected real workdir directory: $workdir/supabase/migrations" >&2
+  exit 2
+fi
+if [[ ! -f "$workdir/supabase/config.toml" || ! -f "$workdir/supabase/templates/confirmation.html" ]]; then
+  echo "missing config.toml or templates inside $workdir/supabase" >&2
+  exit 2
+fi
+real_workdir="$(cd "$workdir" && pwd -P)"
+real_templates="$(cd "$workdir/supabase/templates" && pwd -P)"
+if [[ "$real_templates" != "$real_workdir/"* ]]; then
+  echo "templates resolve outside workdir: $real_templates" >&2
   exit 2
 fi
 ls "$workdir/supabase/migrations"/*.sql >/dev/null || exit 3
