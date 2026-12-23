@@ -12,33 +12,100 @@ export type Database = {
   __InternalSupabase: {
     PostgrestVersion: "14.15"
   }
-  graphql_public: {
-    Tables: {
-      [_ in never]: never
-    }
-    Views: {
-      [_ in never]: never
-    }
-    Functions: {
-      graphql: {
-        Args: {
-          extensions?: Json
-          operationName?: string
-          query?: string
-          variables?: Json
-        }
-        Returns: Json
-      }
-    }
-    Enums: {
-      [_ in never]: never
-    }
-    CompositeTypes: {
-      [_ in never]: never
-    }
-  }
   public: {
     Tables: {
+      agent_doc_feedback: {
+        Row: {
+          apikey_id: number | null
+          context: Json | null
+          created_at: string
+          first_seen_at: string
+          id: string
+          ip_hash: string | null
+          kind: string
+          last_seen_at: string
+          message: string
+          message_hash: string
+          org_id: string | null
+          page_path: string
+          page_url: string
+          repeat_count: number
+          source: string
+          user_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          apikey_id?: number | null
+          context?: Json | null
+          created_at?: string
+          first_seen_at?: string
+          id?: string
+          ip_hash?: string | null
+          kind: string
+          last_seen_at?: string
+          message: string
+          message_hash: string
+          org_id?: string | null
+          page_path: string
+          page_url: string
+          repeat_count?: number
+          source: string
+          user_id?: string | null
+        }
+        Update: {
+          apikey_id?: number | null
+          context?: Json | null
+          created_at?: string
+          first_seen_at?: string
+          id?: string
+          ip_hash?: string | null
+          kind?: string
+          last_seen_at?: string
+          message?: string
+          message_hash?: string
+          org_id?: string | null
+          page_path?: string
+          page_url?: string
+          repeat_count?: number
+          source?: string
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_doc_feedback_apikey_id_fkey"
+            columns: ["apikey_id"]
+            isOneToOne: false
+            referencedRelation: "apikeys"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_doc_feedback_org_id_fkey"
+            columns: ["org_id"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      agent_doc_feedback_quota: {
+        Row: {
+          identity_key: string
+          request_count: number
+          window_started_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          identity_key: string
+          request_count?: number
+          window_started_at?: string
+        }
+        Update: {
+          identity_key?: string
+          request_count?: number
+          window_started_at?: string
+        }
+        Relationships: []
+      }
       agent_identity_registrations: {
         Row: {
           apikey_id: number | null
@@ -296,6 +363,74 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "apps"
             referencedColumns: ["app_id"]
+          },
+        ]
+      }
+      app_code_sync: {
+        Row: {
+          account_login: string | null
+          app_id: string
+          branch: string
+          ciphertext: string
+          created_at: string
+          created_by: string | null
+          key_version: string
+          owner_org: string
+          provider: string
+          repository: string
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          account_login?: string | null
+          app_id: string
+          branch?: string
+          ciphertext: string
+          created_at?: string
+          created_by?: string | null
+          key_version: string
+          owner_org: string
+          provider?: string
+          repository: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          account_login?: string | null
+          app_id?: string
+          branch?: string
+          ciphertext?: string
+          created_at?: string
+          created_by?: string | null
+          key_version?: string
+          owner_org?: string
+          provider?: string
+          repository?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "app_code_sync_app_id_fkey"
+            columns: ["app_id"]
+            isOneToOne: true
+            referencedRelation: "apps"
+            referencedColumns: ["app_id"]
+          },
+          {
+            foreignKeyName: "app_code_sync_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "app_code_sync_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
           },
         ]
       }
@@ -893,6 +1028,60 @@ export type Database = {
           used_at?: string
         }
         Relationships: []
+      }
+      build_ios_devices: {
+        Row: {
+          app_id: string
+          apple_device_id: string | null
+          created_at: string
+          id: string
+          last_error: string | null
+          name: string
+          os_version: string
+          owner_org: string
+          product: string
+          status: string
+          udid: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          app_id: string
+          apple_device_id?: string | null
+          created_at?: string
+          id?: string
+          last_error?: string | null
+          name?: string
+          os_version?: string
+          owner_org: string
+          product?: string
+          status?: string
+          udid: string
+          updated_at?: string
+        }
+        Update: {
+          app_id?: string
+          apple_device_id?: string | null
+          created_at?: string
+          id?: string
+          last_error?: string | null
+          name?: string
+          os_version?: string
+          owner_org?: string
+          product?: string
+          status?: string
+          udid?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "build_ios_devices_app_id_fkey"
+            columns: ["app_id"]
+            isOneToOne: false
+            referencedRelation: "apps"
+            referencedColumns: ["app_id"]
+          },
+        ]
       }
       build_logs: {
         Row: {
@@ -1618,6 +1807,22 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      cron_scheduler_state: {
+        Row: {
+          id: boolean
+          last_minute_run: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: boolean
+          last_minute_run?: string
+        }
+        Update: {
+          id?: boolean
+          last_minute_run?: string
+        }
+        Relationships: []
       }
       cron_tasks: {
         Row: {
@@ -2604,19 +2809,26 @@ export type Database = {
       mcp_oauth_requests: {
         Row: {
           apikey_id: number | null
+          apikey_lifetime_seconds: number | null
           client_id: string
           client_name: string
           code_challenge: string
           code_expires_at: string | null
           code_hash: string | null
           created_at: string
+          encrypted_refresh_token: string | null
           encrypted_token: string | null
           exchanged_at: string | null
           expires_at: string
+          granted_key_hash: string | null
           id: string
           ip_hash: string | null
           issuer: string
+          previous_refresh_token_hash: string | null
           redirect_uri: string
+          refresh_expires_at: string | null
+          refresh_token_hash: string | null
+          refreshed_at: string | null
           resource: string | null
           scope: string | null
           state: string | null
@@ -2626,19 +2838,26 @@ export type Database = {
         ComputedFields: never
         Insert: {
           apikey_id?: number | null
+          apikey_lifetime_seconds?: number | null
           client_id: string
           client_name: string
           code_challenge: string
           code_expires_at?: string | null
           code_hash?: string | null
           created_at?: string
+          encrypted_refresh_token?: string | null
           encrypted_token?: string | null
           exchanged_at?: string | null
           expires_at: string
+          granted_key_hash?: string | null
           id?: string
           ip_hash?: string | null
           issuer: string
+          previous_refresh_token_hash?: string | null
           redirect_uri: string
+          refresh_expires_at?: string | null
+          refresh_token_hash?: string | null
+          refreshed_at?: string | null
           resource?: string | null
           scope?: string | null
           state?: string | null
@@ -2647,19 +2866,26 @@ export type Database = {
         }
         Update: {
           apikey_id?: number | null
+          apikey_lifetime_seconds?: number | null
           client_id?: string
           client_name?: string
           code_challenge?: string
           code_expires_at?: string | null
           code_hash?: string | null
           created_at?: string
+          encrypted_refresh_token?: string | null
           encrypted_token?: string | null
           exchanged_at?: string | null
           expires_at?: string
+          granted_key_hash?: string | null
           id?: string
           ip_hash?: string | null
           issuer?: string
+          previous_refresh_token_hash?: string | null
           redirect_uri?: string
+          refresh_expires_at?: string | null
+          refresh_token_hash?: string | null
+          refreshed_at?: string | null
           resource?: string | null
           scope?: string | null
           state?: string | null
@@ -3266,6 +3492,7 @@ export type Database = {
           created_at: string | null
           created_by: string
           customer_id: string | null
+          default_channels_enabled: boolean
           email_preferences: NonNullable<Json>
           enforce_encrypted_bundles: boolean
           enforce_hashed_api_keys: boolean
@@ -3299,6 +3526,7 @@ export type Database = {
           created_at?: string | null
           created_by: string
           customer_id?: string | null
+          default_channels_enabled?: boolean
           email_preferences?: NonNullable<Json>
           enforce_encrypted_bundles?: boolean
           enforce_hashed_api_keys?: boolean
@@ -3331,6 +3559,7 @@ export type Database = {
           created_at?: string | null
           created_by?: string
           customer_id?: string | null
+          default_channels_enabled?: boolean
           email_preferences?: NonNullable<Json>
           enforce_encrypted_bundles?: boolean
           enforce_hashed_api_keys?: boolean
@@ -4227,6 +4456,7 @@ export type Database = {
           created_at: string
           customer_country: string | null
           customer_id: string
+          dunning_emails: string[]
           extra_mau: number
           id: number
           is_above_plan: boolean | null
@@ -4261,6 +4491,7 @@ export type Database = {
           created_at?: string
           customer_country?: string | null
           customer_id: string
+          dunning_emails?: string[]
           extra_mau?: number
           id?: number
           is_above_plan?: boolean | null
@@ -4294,6 +4525,7 @@ export type Database = {
           created_at?: string
           customer_country?: string | null
           customer_id?: string
+          dunning_emails?: string[]
           extra_mau?: number
           id?: number
           is_above_plan?: boolean | null
@@ -4477,6 +4709,73 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      trial_activation_receipts: {
+        Row: {
+          attempt_id: string
+          billing_account: string
+          committed: boolean
+          customer_id: string
+          deleted_at: string | null
+          org_id: string | null
+          retry_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          attempt_id: string
+          billing_account: string
+          committed?: boolean
+          customer_id: string
+          deleted_at?: string | null
+          org_id?: string | null
+          retry_at?: string | null
+        }
+        Update: {
+          attempt_id?: string
+          billing_account?: string
+          committed?: boolean
+          customer_id?: string
+          deleted_at?: string | null
+          org_id?: string | null
+          retry_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "trial_activation_receipts_org_id_fkey"
+            columns: ["org_id"]
+            isOneToOne: false
+            referencedRelation: "orgs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      trial_schedule_recovery: {
+        Row: {
+          activation: Json | null
+          attempt_id: string
+          billing_account: string
+          customer_id: string
+          retry_at: string
+          verify_empty_after: string
+        }
+        ComputedFields: never
+        Insert: {
+          activation?: Json | null
+          attempt_id?: string
+          billing_account: string
+          customer_id: string
+          retry_at?: string
+          verify_empty_after?: string
+        }
+        Update: {
+          activation?: Json | null
+          attempt_id?: string
+          billing_account?: string
+          customer_id?: string
+          retry_at?: string
+          verify_empty_after?: string
+        }
+        Relationships: []
       }
       updates_cache_purge_pending: {
         Row: {
@@ -4732,6 +5031,43 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      user_aha_email_sync_leases: {
+        Row: {
+          aliases: string[]
+          expires_at: string
+          last_backoff_token: string | null
+          lease_key: string
+          revision: number
+          sweep_attempts: number
+          sweep_token: string | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          aliases?: string[]
+          expires_at: string
+          last_backoff_token?: string | null
+          lease_key: string
+          revision?: number
+          sweep_attempts?: number
+          sweep_token?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          aliases?: string[]
+          expires_at?: string
+          last_backoff_token?: string | null
+          lease_key?: string
+          revision?: number
+          sweep_attempts?: number
+          sweep_token?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       user_password_compliance: {
         Row: {
@@ -5134,21 +5470,6 @@ export type Database = {
           },
         ]
       }
-      pg_buffercache: {
-        Row: {
-          bufferid: number | null
-          isdirty: boolean | null
-          pinning_backends: number | null
-          relblocknumber: number | null
-          reldatabase: unknown
-          relfilenode: unknown
-          relforknumber: number | null
-          reltablespace: unknown
-          usagecount: number | null
-        }
-        ComputedFields: never
-        Relationships: []
-      }
       usage_credit_balances: {
         Row: {
           available_credits: number | null
@@ -5369,6 +5690,16 @@ export type Database = {
           p_org_id: string
           p_principal_id: string
           p_role_name: string
+        }
+        Returns: undefined
+      }
+      assert_request_principal_holds_role_permissions: {
+        Args: {
+          p_app_id: string
+          p_bundle_id?: number
+          p_channel_rbac_id: string
+          p_org_id: string
+          p_role_id: string
         }
         Returns: undefined
       }
@@ -5671,11 +6002,7 @@ export type Database = {
         Returns: undefined
       }
       cleanup_old_audit_logs: {
-        Args: {
-          batch_size?: number
-          max_batches?: number
-          max_runtime_ms?: number
-        }
+        Args: Record<PropertyKey, never>
         Returns: undefined
       }
       cleanup_old_channel_devices: {
@@ -6991,11 +7318,7 @@ export type Database = {
         Returns: undefined
       }
       null_migrated_app_version_manifests: {
-        Args: {
-          batch_size?: number
-          max_batches?: number
-          max_runtime_ms?: number
-        }
+        Args: Record<PropertyKey, never>
         Returns: undefined
       }
       one_month_ahead: { Args: Record<PropertyKey, never>; Returns: string }
@@ -7019,18 +7342,6 @@ export type Database = {
       password_signup_blocked_for_email: {
         Args: { p_email: string }
         Returns: boolean
-      }
-      pg_buffercache_pages: {
-        Args: Record<PropertyKey, never>
-        Returns: Record<string, unknown>[]
-      }
-      pg_buffercache_summary: {
-        Args: Record<PropertyKey, never>
-        Returns: Record<string, unknown>
-      }
-      pg_buffercache_usage_counts: {
-        Args: Record<PropertyKey, never>
-        Returns: Record<string, unknown>[]
       }
       pg_log: { Args: { decision: string; input?: Json }; Returns: undefined }
       plugin_state_sync_enabled: {
@@ -7862,6 +8173,10 @@ export type Database = {
         Args: { p_batch_size?: number }
         Returns: number
       }
+      sweep_trial_schedule_recovery: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       terminal_count_active_sessions: {
         Args: { p_now: string; p_org_id: string }
         Returns: number
@@ -7994,6 +8309,10 @@ export type Database = {
       }
       user_has_role_in_app: {
         Args: { p_app_id: string; p_user_id: string }
+        Returns: boolean
+      }
+      user_holds_org_role_permissions: {
+        Args: { p_org_id: string; p_role_id: string; p_user_id: string }
         Returns: boolean
       }
       user_meets_password_policy: {
@@ -8313,9 +8632,6 @@ export type CompositeTypes<
     : never
 
 export const Constants = {
-  graphql_public: {
-    Enums: {},
-  },
   public: {
     Enums: {
       action_type: ["mau", "storage", "bandwidth", "build_time"],

@@ -26,23 +26,16 @@ CREATE EXTENSION IF NOT EXISTS "pg_cron" WITH SCHEMA "pg_catalog";
 
 
 
-CREATE EXTENSION IF NOT EXISTS "pg_net" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE SCHEMA IF NOT EXISTS "pganalyze";
-
-
-ALTER SCHEMA "pganalyze" OWNER TO "postgres";
-
-
 CREATE SCHEMA IF NOT EXISTS "private";
 
 
 ALTER SCHEMA "private" OWNER TO "postgres";
+
+
+CREATE SCHEMA IF NOT EXISTS "pscale_extensions";
+
+
+ALTER SCHEMA "pscale_extensions" OWNER TO "pscale_admin";
 
 
 
@@ -66,21 +59,7 @@ CREATE SCHEMA IF NOT EXISTS "seed_helpers";
 ALTER SCHEMA "seed_helpers" OWNER TO "postgres";
 
 
-CREATE EXTENSION IF NOT EXISTS "http" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "hypopg" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "index_advisor" WITH SCHEMA "extensions";
+CREATE EXTENSION IF NOT EXISTS "hypopg" WITH SCHEMA "pscale_extensions";
 
 
 
@@ -94,13 +73,6 @@ CREATE EXTENSION IF NOT EXISTS "moddatetime" WITH SCHEMA "extensions";
 
 
 
-CREATE EXTENSION IF NOT EXISTS "pg_buffercache" WITH SCHEMA "public";
-
-
-
-
-
-
 CREATE EXTENSION IF NOT EXISTS "pg_stat_statements" WITH SCHEMA "extensions";
 
 
@@ -108,21 +80,7 @@ CREATE EXTENSION IF NOT EXISTS "pg_stat_statements" WITH SCHEMA "extensions";
 
 
 
-CREATE EXTENSION IF NOT EXISTS "pg_tle";
-
-
-
-
-
-
 CREATE EXTENSION IF NOT EXISTS "pgcrypto" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "plpgsql_check" WITH SCHEMA "extensions";
 
 
 
@@ -491,6 +449,7 @@ ALTER TYPE "public"."version_action" OWNER TO "postgres";
 
 CREATE OR REPLACE FUNCTION "auth_cf"."email"() RETURNS "text"
     LANGUAGE "sql" STABLE
+    SET "search_path" TO ''
     AS $$
   select 
   coalesce(
@@ -509,6 +468,7 @@ COMMENT ON FUNCTION "auth_cf"."email"() IS 'Deprecated. Use auth.jwt() -> ''emai
 
 CREATE OR REPLACE FUNCTION "auth_cf"."jwt"() RETURNS "jsonb"
     LANGUAGE "sql" STABLE
+    SET "search_path" TO ''
     AS $$
   select 
     coalesce(
@@ -523,6 +483,7 @@ ALTER FUNCTION "auth_cf"."jwt"() OWNER TO "gotrue_cf";
 
 CREATE OR REPLACE FUNCTION "auth_cf"."role"() RETURNS "text"
     LANGUAGE "sql" STABLE
+    SET "search_path" TO ''
     AS $$
   select 
   coalesce(
@@ -541,6 +502,7 @@ COMMENT ON FUNCTION "auth_cf"."role"() IS 'Deprecated. Use auth.jwt() -> ''role'
 
 CREATE OR REPLACE FUNCTION "auth_cf"."uid"() RETURNS "uuid"
     LANGUAGE "sql" STABLE
+    SET "search_path" TO ''
     AS $$
   select 
   coalesce(
@@ -557,35 +519,6 @@ COMMENT ON FUNCTION "auth_cf"."uid"() IS 'Deprecated. Use auth.jwt() -> ''sub'' 
 
 
 
-CREATE OR REPLACE FUNCTION "pganalyze"."get_column_stats"() RETURNS TABLE("schemaname" "name", "tablename" "name", "attname" "name", "inherited" boolean, "null_frac" real, "avg_width" integer, "n_distinct" real, "correlation" real)
-    LANGUAGE "sql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  /* pganalyze-collector */
-  SELECT schemaname, tablename, attname, inherited, null_frac, avg_width, n_distinct, correlation
-  FROM pg_catalog.pg_stats
-  WHERE schemaname NOT IN ('pg_catalog', 'information_schema') AND tablename <> 'pg_subscription';
-$$;
-
-
-ALTER FUNCTION "pganalyze"."get_column_stats"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "pganalyze"."get_relation_stats_ext"() RETURNS TABLE("statistics_schemaname" "text", "statistics_name" "text", "inherited" boolean, "n_distinct" "pg_ndistinct", "dependencies" "pg_dependencies", "most_common_val_nulls" boolean[], "most_common_freqs" double precision[], "most_common_base_freqs" double precision[])
-    LANGUAGE "sql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-  /* pganalyze-collector */ SELECT statistics_schemaname::text, statistics_name::text,
-  (row_to_json(se.*)::jsonb ->> 'inherited')::boolean AS inherited, n_distinct, dependencies,
-  most_common_val_nulls, most_common_freqs, most_common_base_freqs
-  FROM pg_catalog.pg_stats_ext se
-  WHERE schemaname NOT IN ('pg_catalog', 'information_schema') AND tablename <> 'pg_subscription';
-$$;
-
-
-ALTER FUNCTION "pganalyze"."get_relation_stats_ext"() OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "public"."accept_invitation_to_org"("org_id" "uuid") RETURNS character varying
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -599,8 +532,16 @@ DECLARE
   role_id uuid;
   v_inviter_id uuid;
   v_finalize_rows integer;
+  v_binding_role text;
 BEGIN
   PERFORM public.lock_rbac_orgs(accept_invitation_to_org.org_id);
+
+  IF auth.uid() IS NOT NULL THEN
+    PERFORM 1
+    FROM public.users
+    WHERE public.users.id = auth.uid()
+    FOR UPDATE;
+  END IF;
 
   SELECT public.org_users.*
   INTO invite
@@ -620,9 +561,12 @@ BEGIN
     invite_org_id := invite.org_id;
     role_name := invite.rbac_role_name;
 
-    SELECT rb.granted_by
-    INTO v_inviter_id
+    SELECT rb.granted_by, r.name
+    INTO v_inviter_id, v_binding_role
     FROM public.role_bindings rb
+    JOIN public.roles r
+      ON r.id = rb.role_id
+      AND r.scope_type = rb.scope_type
     WHERE rb.principal_type = public.rbac_principal_user()
       AND rb.principal_id = invite_user_id
       AND rb.org_id = invite_org_id
@@ -668,6 +612,21 @@ BEGIN
 
   IF v_inviter_id IS NULL THEN
     RETURN 'INVITER_NOT_FOUND';
+  END IF;
+
+  -- The sponsor recorded on the pending binding authorized the role of that
+  -- binding. A different org_users role was not authorized by the sponsor.
+  IF invite.id IS NOT NULL AND v_binding_role IS DISTINCT FROM role_name THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_ROLE_MISMATCH',
+      pg_catalog.jsonb_build_object(
+        'org_id', invite_org_id,
+        'user_id', invite_user_id,
+        'invite_role', role_name,
+        'binding_role', v_binding_role
+      )
+    );
+    RAISE EXCEPTION 'Admins cannot elevate privileges!';
   END IF;
 
   PERFORM public.assert_principal_can_grant_org_role(
@@ -765,6 +724,19 @@ BEGIN
     END IF;
 
     PERFORM public.lock_rbac_orgs(v_org_id);
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.users
+    WHERE public.users.id = p_user_id
+  ) THEN
+    RETURN 'NO_USER';
+  END IF;
+
+  PERFORM 1
+  FROM public.users
+  WHERE public.users.id = p_user_id
+  FOR UPDATE;
 
     SELECT tmp_users.*
     INTO v_invite
@@ -1647,7 +1619,7 @@ BEGIN
     v_is_hashed := NEW.key_hash IS NOT NULL;
   END IF;
 
-  v_plain_key := gen_random_uuid()::text;
+  v_plain_key := 'capgo_' || pg_catalog.gen_random_uuid()::text;
 
   IF v_is_hashed THEN
     NEW.key_hash := encode(extensions.digest(v_plain_key, 'sha256'), 'hex');
@@ -2652,6 +2624,7 @@ CREATE OR REPLACE FUNCTION "public"."assert_principal_can_grant_org_role"("p_org
     SET "search_path" TO ''
     AS $$
 DECLARE
+  v_target_role_id uuid;
   v_target_priority integer;
   v_caller_priority integer;
 BEGIN
@@ -2667,8 +2640,8 @@ BEGIN
     RAISE EXCEPTION 'Admins cannot elevate privileges!';
   END IF;
 
-  SELECT roles.priority_rank
-  INTO v_target_priority
+  SELECT roles.id, roles.priority_rank
+  INTO v_target_role_id, v_target_priority
   FROM public.roles
   WHERE roles.name = p_role_name
     AND roles.scope_type = public.rbac_scope_org()
@@ -2707,6 +2680,21 @@ BEGIN
     );
     RAISE EXCEPTION 'Admins cannot elevate privileges!';
   END IF;
+
+  -- Rank alone is not enough: the granting principal must still hold every
+  -- permission of the role, checked now (at acceptance), not when it was invited.
+  IF NOT public.user_holds_org_role_permissions(p_org_id, p_principal_id, v_target_role_id) THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_GRANT_PERMISSION_NOT_HELD',
+      pg_catalog.jsonb_build_object(
+        'org_id', p_org_id,
+        'principal_id', p_principal_id,
+        'mutation', p_mutation,
+        'target_role_id', v_target_role_id
+      )
+    );
+    RAISE EXCEPTION 'Admins cannot elevate privileges!';
+  END IF;
 END;
 $$;
 
@@ -2716,6 +2704,118 @@ ALTER FUNCTION "public"."assert_principal_can_grant_org_role"("p_org_id" "uuid",
 
 COMMENT ON FUNCTION "public"."assert_principal_can_grant_org_role"("p_org_id" "uuid", "p_principal_id" "uuid", "p_role_name" "text", "p_mutation" "text") IS 'Ensures a principal can grant an org-scoped role at or below their max rank. Used for invite acceptance validation.';
 
+
+
+CREATE OR REPLACE FUNCTION "public"."assert_request_principal_holds_role_permissions"("p_role_id" "uuid", "p_org_id" "uuid", "p_app_id" "uuid", "p_channel_rbac_id" "uuid", "p_bundle_id" bigint DEFAULT NULL::bigint) RETURNS "void"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_public_app_id character varying;
+  v_legacy_channel_id bigint;
+  v_missing_permission text;
+BEGIN
+  -- A scope that does not belong to the org (or a channel outside its app) is
+  -- not resolved here: the row level security policies and the scope
+  -- ownership checks reject those rows with their own error.
+  IF p_bundle_id IS NOT NULL THEN
+    IF p_app_id IS NULL OR p_org_id IS NULL THEN
+      RETURN;
+    END IF;
+
+    SELECT apps.app_id
+    INTO v_public_app_id
+    FROM public.apps
+    INNER JOIN public.app_versions
+      ON app_versions.app_id = apps.app_id
+    WHERE apps.id = p_app_id
+      AND apps.owner_org = p_org_id
+      AND app_versions.id = p_bundle_id
+    LIMIT 1;
+
+    IF v_public_app_id IS NULL THEN
+      RETURN;
+    END IF;
+  ELSIF p_app_id IS NOT NULL THEN
+    SELECT apps.app_id
+    INTO v_public_app_id
+    FROM public.apps
+    WHERE apps.id = p_app_id
+      AND apps.owner_org = p_org_id
+    LIMIT 1;
+
+    IF v_public_app_id IS NULL THEN
+      RETURN;
+    END IF;
+  END IF;
+
+  IF p_channel_rbac_id IS NOT NULL THEN
+    SELECT channels.id
+    INTO v_legacy_channel_id
+    FROM public.channels
+    WHERE channels.rbac_id = p_channel_rbac_id
+      AND channels.owner_org = p_org_id
+      AND (v_public_app_id IS NULL OR channels.app_id = v_public_app_id)
+    LIMIT 1;
+
+    IF v_legacy_channel_id IS NULL THEN
+      RETURN;
+    END IF;
+  END IF;
+
+  -- Same traversal as rbac_has_permission: a child role is inherited only when
+  -- its scope matches the scope of the role being granted.
+  WITH RECURSIVE target_roles AS (
+    SELECT roles.id AS role_id, roles.scope_type
+    FROM public.roles
+    WHERE roles.id = p_role_id
+
+    UNION
+
+    SELECT role_hierarchy.child_role_id, target_roles.scope_type
+    FROM target_roles
+    INNER JOIN public.role_hierarchy
+      ON role_hierarchy.parent_role_id = target_roles.role_id
+    INNER JOIN public.roles AS child_role
+      ON child_role.id = role_hierarchy.child_role_id
+      AND child_role.scope_type = target_roles.scope_type
+  )
+  SELECT permissions.key
+  INTO v_missing_permission
+  FROM target_roles
+  INNER JOIN public.role_permissions
+    ON role_permissions.role_id = target_roles.role_id
+  INNER JOIN public.permissions
+    ON permissions.id = role_permissions.permission_id
+  WHERE NOT EXISTS (
+      SELECT 1
+      FROM public.role_permissions AS baseline_permission
+      INNER JOIN public.roles AS baseline_role
+        ON baseline_role.id = baseline_permission.role_id
+      WHERE baseline_role.name = public.rbac_role_org_member()
+        AND baseline_permission.permission_id = permissions.id
+    )
+    AND NOT public.rbac_check_permission_request(
+      permissions.key,
+      p_org_id,
+      v_public_app_id,
+      v_legacy_channel_id
+    )
+  LIMIT 1;
+
+  IF v_missing_permission IS NOT NULL THEN
+    PERFORM public.pg_log(
+      'deny: ROLE_BINDING_PERMISSION_NOT_HELD',
+      pg_catalog.jsonb_build_object('org_id', p_org_id, 'role_id', p_role_id, 'permission', v_missing_permission)
+    );
+    RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
+      USING ERRCODE = '42501';
+  END IF;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."assert_request_principal_holds_role_permissions"("p_role_id" "uuid", "p_org_id" "uuid", "p_app_id" "uuid", "p_channel_rbac_id" "uuid", "p_bundle_id" bigint) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."assert_request_principal_rank"("p_org_id" "uuid", "p_target_priority" integer, "p_mutation" "text") RETURNS "void"
@@ -2784,7 +2884,6 @@ BEGIN
       AND u.created_via_invite IS FALSE
       AND u.onboarding ->> 'intent' IN ('both', 'exploring')
       AND o.onboarding ->> 'intent' IN ('both', 'exploring')
-      AND u.onboarding #>> '{abtests,todo_list_v4_double_intent,branch}' = 'A'
   ) THEN
     NEW.onboarding := public.add_double_intent_onboarding_paths(NEW.onboarding);
   ELSIF NOT EXISTS (
@@ -2796,7 +2895,6 @@ BEGIN
     JOIN public.orgs AS o ON o.id = NEW.owner_org
     WHERE u.id = v_creator AND o.created_by = u.id
       AND u.onboarding ->> 'intent' = 'builder'
-      AND u.onboarding #>> '{abtests,builder_todo_list_v4,branch}' = 'A'
   ) THEN
     NEW.onboarding := pg_catalog.jsonb_set(COALESCE(NEW.onboarding, '{}'::jsonb), '{setup}',
       (v_setup - 'ota_todo_list_version' - 'selected_builder_platform')
@@ -5133,6 +5231,17 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  IF TG_OP = 'UPDATE'
+    AND COALESCE(OLD.is_invite, false) IS TRUE
+    AND COALESCE(NEW.is_invite, false) IS FALSE
+  THEN
+    PERFORM public.pg_log(
+      'deny: ORG_USER_INVITE_ACCEPT_BY_NON_INVITEE',
+      pg_catalog.jsonb_build_object('org_id', NEW.org_id, 'uid', v_actor_id)
+    );
+    RAISE EXCEPTION 'Only invitees can accept pending memberships!';
+  END IF;
+
   IF TG_OP = 'INSERT'
     AND COALESCE(NEW.is_invite, false) IS NOT TRUE
   THEN
@@ -5869,6 +5978,7 @@ DECLARE
   v_lease interval := INTERVAL '2 minutes';
   v_token uuid := gen_random_uuid();
   v_apps jsonb;
+  v_limit integer := GREATEST(LEAST(p_limit, 1000), 1);
 BEGIN
   IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('updates_cache_purge_claim')) THEN
     RETURN pg_catalog.jsonb_build_object('status', 'busy');
@@ -5882,13 +5992,28 @@ BEGIN
     );
   END IF;
 
-  WITH picked AS (
-    SELECT p.app_id, p.scope
+  -- Each initial purge fans out into several scheduled repeats. Reserve
+  -- up to half the batch for new changes, then fill by age so repeats
+  -- still make progress. Plugin publications use initial=false because
+  -- their follow-ups target plugin_state_snippet instead of plugin_state.
+  WITH due AS (
+    SELECT p.app_id, p.scope, MIN(p.due_at) AS oldest,
+           bool_or(p.initial OR p.scope = 'plugin_state') AS fresh
     FROM public.updates_cache_purge_pending p
     WHERE p.due_at <= v_now AND (p.lease_token IS NULL OR p.leased_until <= v_now)
     GROUP BY p.app_id, p.scope
-    ORDER BY MIN(p.due_at)
-    LIMIT GREATEST(LEAST(p_limit, 1000), 1)
+  ),
+  priority AS (
+    SELECT app_id, scope FROM due
+    WHERE fresh
+    ORDER BY oldest, app_id, scope
+    LIMIT v_limit / 2
+  ),
+  picked AS (
+    SELECT d.app_id, d.scope
+    FROM due d LEFT JOIN priority r USING (app_id, scope)
+    ORDER BY (r.app_id IS NOT NULL) DESC, d.oldest, d.app_id, d.scope
+    LIMIT v_limit
   ),
   claimed AS (
     UPDATE public.updates_cache_purge_pending p
@@ -6294,50 +6419,28 @@ COMMENT ON FUNCTION "public"."cleanup_long_canceled_org_data"() IS 'Daily cancel
 
 
 
-CREATE OR REPLACE FUNCTION "public"."cleanup_net_http_response"() RETURNS "void"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO ''
-    AS $$
-BEGIN
-  -- Responses are only used for short-lived async HTTP debugging.
-  -- Truncate reclaims disk; row deletes do not.
-  TRUNCATE TABLE net._http_response;
-  RAISE NOTICE 'cleanup_net_http_response: truncated net._http_response';
-END;
-$$;
-
-
-ALTER FUNCTION "public"."cleanup_net_http_response"() OWNER TO "postgres";
-
-
-CREATE OR REPLACE FUNCTION "public"."cleanup_old_audit_logs"("max_batches" integer DEFAULT 1000000, "batch_size" integer DEFAULT 1000, "max_runtime_ms" integer DEFAULT 60000) RETURNS "void"
+CREATE OR REPLACE FUNCTION "public"."cleanup_old_audit_logs"() RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
-  cutoff timestamptz := pg_catalog.now() - INTERVAL '30 days';
+  cutoff timestamptz := pg_catalog.now() - INTERVAL '90 days';
+  batch_size integer := 5000;
+  max_batches integer := 40;
   batch_no integer := 0;
   deleted_batch integer;
   deleted_total bigint := 0;
-  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 1000000));
-  v_batch_size integer := GREATEST(1, COALESCE(batch_size, 1000));
-  v_max_runtime_ms integer := GREATEST(1000, COALESCE(max_runtime_ms, 60000));
-  started_at timestamptz := pg_catalog.clock_timestamp();
 BEGIN
-  PERFORM pg_catalog.set_config('statement_timeout', '0', true);
-
   LOOP
     batch_no := batch_no + 1;
-    EXIT WHEN batch_no > v_max_batches;
-    EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
+    EXIT WHEN batch_no > max_batches;
 
     DELETE FROM public.audit_logs
     WHERE ctid IN (
       SELECT ctid
       FROM public.audit_logs
       WHERE created_at < cutoff
-      ORDER BY created_at
-      LIMIT v_batch_size
+      LIMIT batch_size
     );
 
     GET DIAGNOSTICS deleted_batch = ROW_COUNT;
@@ -6345,19 +6448,12 @@ BEGIN
     EXIT WHEN deleted_batch = 0;
   END LOOP;
 
-  RAISE NOTICE
-    'cleanup_old_audit_logs: deleted=% batches=%/% batch_size=% runtime_ms=% budget_ms=%',
-    deleted_total,
-    LEAST(batch_no, v_max_batches),
-    v_max_batches,
-    v_batch_size,
-    (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000)::bigint,
-    v_max_runtime_ms;
+  RAISE NOTICE 'cleanup_old_audit_logs: deleted=% max_batches=%', deleted_total, max_batches;
 END;
 $$;
 
 
-ALTER FUNCTION "public"."cleanup_old_audit_logs"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) OWNER TO "postgres";
+ALTER FUNCTION "public"."cleanup_old_audit_logs"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."cleanup_old_channel_devices"() RETURNS "void"
@@ -7094,6 +7190,35 @@ $$;
 ALTER FUNCTION "public"."create_app_stats_refresh_state"() OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."create_default_app_channels"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.orgs AS o
+    WHERE o.id = NEW.owner_org AND o.default_channels_enabled
+  ) THEN
+    RETURN NEW;
+  END IF;
+
+  -- No bundle yet (version NULL): devices keep their builtin bundle until the
+  -- first upload.
+  INSERT INTO public.channels (app_id, owner_org, created_by, name, public)
+  SELECT NEW.app_id, NEW.owner_org, COALESCE(auth.uid(), NEW.user_id), 'production', true
+  WHERE NOT EXISTS (
+    SELECT 1 FROM public.channels AS c
+    WHERE c.app_id = NEW.app_id AND c.name = 'production'
+  );
+
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."create_default_app_channels"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."create_org_stats_refresh_state"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -7640,20 +7765,6 @@ ALTER FUNCTION "public"."delete_group_with_bindings"("group_id" "uuid") OWNER TO
 
 COMMENT ON FUNCTION "public"."delete_group_with_bindings"("group_id" "uuid") IS 'Atomically deletes a group and all its role bindings. Requires org.update_user_roles permission.';
 
-
-
-CREATE OR REPLACE FUNCTION "public"."delete_http_response"("request_id" bigint) RETURNS "void"
-    LANGUAGE "plpgsql"
-    SET "search_path" TO ''
-    AS $$
-BEGIN
-  DELETE FROM net._http_response
-  WHERE id = request_id;
-END;
-$$;
-
-
-ALTER FUNCTION "public"."delete_http_response"("request_id" bigint) OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."delete_non_compliant_bundles"("org_id" "uuid", "required_key" "text" DEFAULT NULL::"text") RETURNS bigint
@@ -8993,16 +9104,32 @@ ALTER FUNCTION "public"."delta_gc_settle"("p_path" "text", "p_referenced" boolea
 CREATE OR REPLACE FUNCTION "public"."delta_gc_unreferenced_paths"("p_paths" "text"[]) RETURNS "text"[]
     LANGUAGE "sql" STABLE
     SET "search_path" TO ''
+    SET "enable_mergejoin" TO 'off'
     AS $$
-  SELECT COALESCE(pg_catalog.array_agg(DISTINCT p.path), '{}'::text[])
-  FROM pg_catalog.unnest(p_paths) AS p (path)
+  WITH input_paths (path, path_key) AS MATERIALIZED (
+    SELECT DISTINCT p.path, public.delta_path_key(p.path)
+    FROM pg_catalog.unnest(p_paths) AS p (path)
+  ),
+  matched_df (id, path_key) AS MATERIALIZED (
+    SELECT df.id, df.path_key
+    FROM input_paths AS ip
+    INNER JOIN public.delta_files AS df ON df.path_key = ip.path_key
+  ),
+  referenced_keys (path_key) AS MATERIALIZED (
+    SELECT DISTINCT md.path_key
+    FROM public.version_files AS vf
+    INNER JOIN public.app_versions AS av ON av.id = vf.app_version_id
+    CROSS JOIN LATERAL pg_catalog.unnest(vf.file_ids) AS u (id)
+    INNER JOIN matched_df AS md ON md.id = u.id
+    WHERE vf.file_ids && (SELECT pg_catalog.array_agg(DISTINCT id) FROM matched_df)
+      AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
+  )
+  SELECT COALESCE(pg_catalog.array_agg(ip.path), '{}'::text[])
+  FROM input_paths AS ip
   WHERE NOT EXISTS (
     SELECT 1
-    FROM public.delta_files AS df
-    INNER JOIN public.version_files AS vf ON vf.file_ids @> ARRAY[df.id]
-    INNER JOIN public.app_versions AS av ON av.id = vf.app_version_id
-    WHERE df.path_key = public.delta_path_key(p.path)
-      AND public.delta_version_keeps_files(av.deleted, av.deleted_at, av.updated_at)
+    FROM referenced_keys AS rk
+    WHERE rk.path_key = ip.path_key
   )
 $$;
 
@@ -9058,6 +9185,7 @@ ALTER FUNCTION "public"."delta_path_key"("p_s3_path" "text") OWNER TO "postgres"
 CREATE OR REPLACE FUNCTION "public"."delta_prune_expired_versions"("p_max_versions" integer DEFAULT 10, "p_max_files" integer DEFAULT 2500) RETURNS TABLE("versions_pruned" integer, "files_pruned" integer)
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
+    SET "enable_mergejoin" TO 'off'
     AS $$
 DECLARE
   v_max_versions integer := GREATEST(COALESCE(p_max_versions, 10), 1);
@@ -11478,9 +11606,9 @@ BEGIN
     SELECT 1
     FROM auth_cf.users
     WHERE id = NEW.created_by
-      AND raw_app_meta_data ->> 'offer' = 'direct'
+      AND raw_app_meta_data ->> 'offer' IN ('direct', 'trial_card')
   ) THEN
-    -- Direct offer (paid ads): no trial, the user must subscribe first.
+    -- Paid-ads offer (trial_card or legacy direct): zero-length trial until a card starts the 14-day trial.
     trial_at_date := NOW();
   ELSE
     trial_at_date := NOW() + INTERVAL '15 days';
@@ -11553,7 +11681,7 @@ CREATE TABLE IF NOT EXISTS "public"."apps" (
     CONSTRAINT "apps_serving_region_mode_valid" CHECK (("serving_region_mode" = ANY (ARRAY['route'::"text", 'block'::"text"]))),
     CONSTRAINT "apps_serving_regions_valid" CHECK (
 CASE
-    WHEN ("array_ndims"("serving_regions") = 1) THEN ((("cardinality"("serving_regions") >= 1) AND ("cardinality"("serving_regions") <= 9)) AND ("serving_regions" <@ ARRAY['EU'::"text", 'NA'::"text", 'SA'::"text", 'OC'::"text", 'AS_INDIA'::"text", 'AS_JAPAN'::"text", 'HK'::"text", 'AF'::"text", 'ME'::"text"]) AND ("array_position"("serving_regions", NULL::"text") IS NULL) AND ("cardinality"("array_positions"("serving_regions", 'EU'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'NA'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'SA'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'OC'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'AS_INDIA'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'AS_JAPAN'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'HK'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'AF'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'ME'::"text")) <= 1))
+    WHEN ("array_ndims"("serving_regions") = 1) THEN (("cardinality"("serving_regions") >= 1) AND ("cardinality"("serving_regions") <= 9) AND ("serving_regions" <@ ARRAY['EU'::"text", 'NA'::"text", 'SA'::"text", 'OC'::"text", 'AS_INDIA'::"text", 'AS_JAPAN'::"text", 'HK'::"text", 'AF'::"text", 'ME'::"text"]) AND ("array_position"("serving_regions", NULL::"text") IS NULL) AND ("cardinality"("array_positions"("serving_regions", 'EU'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'NA'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'SA'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'OC'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'AS_INDIA'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'AS_JAPAN'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'HK'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'AF'::"text")) <= 1) AND ("cardinality"("array_positions"("serving_regions", 'ME'::"text")) <= 1))
     ELSE false
 END)
 );
@@ -15671,23 +15799,8 @@ BEGIN
     RETURN;
   END IF;
 
-  IF EXISTS (
-    SELECT 1 FROM public.http_dispatch_targets t
-    WHERE t.target IN (p_target, '*')
-  ) THEN
-    INSERT INTO public.http_dispatch_outbox (target, url, body, timeout_ms, calls)
-    VALUES (p_target, p_url, p_body, p_timeout_ms, p_calls);
-    RETURN;
-  END IF;
-
-  FOR i IN 1..p_calls LOOP
-    PERFORM net.http_post(
-      url := p_url,
-      headers := p_headers,
-      body := p_body,
-      timeout_milliseconds := p_timeout_ms
-    );
-  END LOOP;
+  INSERT INTO public.http_dispatch_outbox (target, url, body, timeout_ms, calls)
+  VALUES (p_target, p_url, p_body, p_timeout_ms, p_calls);
 END;
 $$;
 
@@ -15783,8 +15896,9 @@ BEGIN
     -- storage_provider flips of unlinked bundles) from evicting the app's live
     -- entries.
     -- Versions tag: bundle-name lookups (id + owner_org by name, deleted rows
-    -- included) change on any insert, delete, rename, move or soft delete,
-    -- whether or not a channel serves the version.
+    -- included) change on any insert, delete, rename or move, whether or not
+    -- a channel serves the version. A soft delete (deleted flag) does not
+    -- change them, so it no longer purges this tag.
     IF TG_OP = 'INSERT' THEN
       SELECT pg_catalog.array_agg(DISTINCT n.app_id::text) INTO version_app_ids FROM new_rows n;
     ELSIF TG_OP = 'DELETE' THEN
@@ -15810,8 +15924,8 @@ BEGIN
       SELECT pg_catalog.array_agg(DISTINCT changed.app_id) INTO version_app_ids
       FROM (
         SELECT n.app_id::text AS app_id FROM old_rows o JOIN new_rows n ON n.id = o.id
-        WHERE (o.app_id, o.name, o.owner_org, o.deleted)
-          IS DISTINCT FROM (n.app_id, n.name, n.owner_org, n.deleted)
+        WHERE (o.app_id, o.name, o.owner_org)
+          IS DISTINCT FROM (n.app_id, n.name, n.owner_org)
         UNION
         SELECT o.app_id::text FROM old_rows o JOIN new_rows n ON n.id = o.id
         WHERE o.app_id IS DISTINCT FROM n.app_id
@@ -15889,10 +16003,18 @@ DECLARE
   v_principal_type text;
   v_principal_id uuid;
 BEGIN
-  SELECT * INTO org FROM public.orgs WHERE public.orgs.id = invite_user_to_org_rbac.org_id;
+  -- FOR KEY SHARE keeps the organization row from being deleted before the
+  -- organization lock below is taken, so this lookup cannot deadlock with an
+  -- organization delete.
+  SELECT * INTO org FROM public.orgs WHERE public.orgs.id = invite_user_to_org_rbac.org_id
+  FOR KEY SHARE;
   IF org IS NULL THEN
     RETURN 'NO_ORG';
   END IF;
+
+  -- Same organization lock as role-binding writes, so the sponsor check below
+  -- and the inserts see one consistent set of bindings.
+  PERFORM public.lock_rbac_orgs(invite_user_to_org_rbac.org_id);
 
   SELECT r.id, r.priority_rank INTO role_id, role_priority
   FROM public.roles r
@@ -15906,8 +16028,16 @@ BEGIN
   END IF;
 
   SELECT public.get_apikey_header() INTO api_key_text;
-  IF api_key_text IS NOT NULL THEN
+  IF api_key_text IS NOT NULL AND auth.uid() IS NULL THEN
     SELECT * INTO api_key_row FROM public.find_apikey_by_value(api_key_text) LIMIT 1;
+  END IF;
+
+  IF auth.uid() IS NOT NULL THEN
+    v_granted_by := auth.uid();
+    v_principal_type := public.rbac_principal_user();
+    v_principal_id := auth.uid();
+  ELSIF api_key_text IS NOT NULL THEN
+  -- Same sponsor as the role_bindings trigger: the owner of the request API key.
     v_granted_by := api_key_row.user_id;
     v_principal_type := public.rbac_principal_apikey();
     v_principal_id := api_key_row.rbac_id;
@@ -15945,6 +16075,55 @@ BEGIN
     RETURN 'NO_RIGHTS';
   END IF;
 
+  -- An API key must also hold every permission of the invited role itself, not
+  -- only the invite permission and the rank (same traversal and org_member
+  -- baseline exemption as assert_request_principal_holds_role_permissions).
+  -- Checked under the organization lock, before anything is written.
+  IF auth.uid() IS NULL AND api_key_text IS NOT NULL AND EXISTS (
+    WITH RECURSIVE target_roles AS (
+      SELECT target_role.id AS target_role_id, target_role.scope_type AS target_scope
+      FROM public.roles AS target_role
+      WHERE target_role.id = role_id
+
+      UNION
+
+      SELECT role_hierarchy.child_role_id, target_roles.target_scope
+      FROM target_roles
+      INNER JOIN public.role_hierarchy
+        ON role_hierarchy.parent_role_id = target_roles.target_role_id
+      INNER JOIN public.roles AS child_role
+        ON child_role.id = role_hierarchy.child_role_id
+        AND child_role.scope_type = target_roles.target_scope
+    )
+    SELECT 1
+    FROM target_roles
+    INNER JOIN public.role_permissions
+      ON role_permissions.role_id = target_roles.target_role_id
+    INNER JOIN public.permissions
+      ON permissions.id = role_permissions.permission_id
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM public.role_permissions AS baseline_permission
+        INNER JOIN public.roles AS baseline_role
+          ON baseline_role.id = baseline_permission.role_id
+        WHERE baseline_role.name = public.rbac_role_org_member()
+          AND baseline_permission.permission_id = permissions.id
+      )
+      AND NOT public.rbac_check_permission_direct(
+        permissions.key, auth.uid(), invite_user_to_org_rbac.org_id, NULL, NULL, api_key_text
+      )
+  ) THEN
+    PERFORM public.pg_log(
+      'deny: RBAC_INVITE_APIKEY_PERMISSION_NOT_HELD',
+      pg_catalog.jsonb_build_object(
+        'org_id', invite_user_to_org_rbac.org_id,
+        'role_id', role_id
+      )
+    );
+    RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
+      USING ERRCODE = '42501';
+  END IF;
+
   SELECT public.users.id INTO invited_user
   FROM public.users
   JOIN auth_cf.users AS au
@@ -15961,7 +16140,34 @@ BEGIN
 
     IF current_record IS NOT NULL THEN
       RETURN 'ALREADY_INVITED';
+    ELSIF EXISTS (
+      SELECT 1
+      FROM public.role_bindings rb
+      WHERE rb.principal_type = public.rbac_principal_user()
+        AND rb.principal_id = invited_user.id
+        AND rb.org_id = invite_user_to_org_rbac.org_id
+        AND rb.scope_type = public.rbac_scope_org()
+    ) THEN
+      -- An org binding already exists (for example a binding-only pending
+      -- invitation): adding an org_users invite would not match it.
+      RETURN 'ALREADY_INVITED';
     ELSE
+      -- Acceptance checks that the recorded sponsor holds every permission of the
+      -- invited role, so the invitation is refused up front when it does not.
+      IF v_granted_by IS NOT NULL
+        AND NOT public.user_holds_org_role_permissions(invite_user_to_org_rbac.org_id, v_granted_by, role_id) THEN
+        PERFORM public.pg_log(
+          'deny: RBAC_INVITE_SPONSOR_PERMISSION_NOT_HELD',
+          pg_catalog.jsonb_build_object(
+            'org_id', invite_user_to_org_rbac.org_id,
+            'granted_by', v_granted_by,
+            'role_id', role_id
+          )
+        );
+        RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
+          USING ERRCODE = '42501';
+      END IF;
+
       INSERT INTO public.org_users (user_id, org_id, rbac_role_name, is_invite)
       VALUES (invited_user.id, invite_user_to_org_rbac.org_id, invite_user_to_org_rbac.role_name, true);
 
@@ -15972,6 +16178,11 @@ BEGIN
         public.rbac_principal_user(), invited_user.id, role_id, public.rbac_scope_org(), invite_user_to_org_rbac.org_id,
         COALESCE(v_granted_by, invited_user.id), now(), now() - INTERVAL '1 second', 'Pending invitation', true
       ) ON CONFLICT DO NOTHING;
+
+      -- Never report success for an invitation whose binding was not written.
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'ALREADY_INVITED';
+      END IF;
 
       RETURN 'OK';
     END IF;
@@ -17383,6 +17594,21 @@ $$;
 ALTER FUNCTION "public"."mark_app_stats_refreshed"("p_app_id" character varying) OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."mark_deleted_trial_receipt"() RETURNS "trigger"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  NEW.deleted_at := pg_catalog.clock_timestamp();
+  NEW.retry_at := pg_catalog.now();
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."mark_deleted_trial_receipt"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."mark_onboarding_feature_started"("p_app_id" character varying, "p_feature_key" "text") RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -18230,82 +18456,52 @@ COMMENT ON FUNCTION "public"."noupdate"() IS 'Restricts channel updates without 
 
 
 
-CREATE OR REPLACE FUNCTION "public"."null_migrated_app_version_manifests"("max_batches" integer DEFAULT 1000000, "batch_size" integer DEFAULT 50, "max_runtime_ms" integer DEFAULT 60000) RETURNS "void"
+CREATE OR REPLACE FUNCTION "public"."null_migrated_app_version_manifests"() RETURNS "void"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
+  batch_size integer := 200;
+  max_batches integer := 50;
   batch_no integer := 0;
   updated_batch integer;
-  scanned_batch integer;
   updated_total bigint := 0;
-  scanned_total bigint := 0;
-  last_id bigint := 0;
-  v_max_batches integer := GREATEST(1, COALESCE(max_batches, 1000000));
-  v_batch_size integer := GREATEST(1, COALESCE(batch_size, 50));
-  v_max_runtime_ms integer := GREATEST(1000, COALESCE(max_runtime_ms, 60000));
-  started_at timestamptz := pg_catalog.clock_timestamp();
 BEGIN
-  PERFORM pg_catalog.set_config('statement_timeout', '0', true);
-  PERFORM pg_catalog.set_config('capgo.reclaim_manifest_null', 'on', true);
-
   LOOP
     batch_no := batch_no + 1;
-    EXIT WHEN batch_no > v_max_batches;
-    EXIT WHEN (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000) >= v_max_runtime_ms;
+    EXIT WHEN batch_no > max_batches;
 
-    WITH candidates AS (
+    WITH doomed AS (
       SELECT av.id
       FROM public.app_versions AS av
       WHERE av.manifest IS NOT NULL
-        AND av.id > last_id
+        AND NOT EXISTS (
+          SELECT 1
+          FROM pg_catalog.unnest(av.manifest) AS entry(file_name, s3_path, file_hash)
+          WHERE NOT public.delta_version_has_entry(av.id, entry.s3_path, entry.file_hash)
+        )
       ORDER BY av.id
-      LIMIT v_batch_size
-    ),
-    doomed AS (
-      SELECT c.id
-      FROM candidates AS c
-      JOIN public.app_versions AS av ON av.id = c.id
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM pg_catalog.unnest(av.manifest) AS entry(file_name, s3_path, file_hash)
-        WHERE NOT public.delta_version_has_entry(av.id, entry.s3_path, entry.file_hash)
-      )
-    ),
-    updated AS (
-      UPDATE public.app_versions AS av
-      SET manifest = NULL
-      FROM doomed
-      WHERE av.id = doomed.id
-      RETURNING av.id
+      LIMIT batch_size
     )
-    SELECT
-      (SELECT count(*)::integer FROM candidates),
-      (SELECT count(*)::integer FROM updated),
-      COALESCE((SELECT max(id) FROM candidates), last_id)
-    INTO scanned_batch, updated_batch, last_id;
+    UPDATE public.app_versions AS av
+    SET manifest = NULL
+    FROM doomed
+    WHERE av.id = doomed.id;
 
-    scanned_total := scanned_total + scanned_batch;
+    GET DIAGNOSTICS updated_batch = ROW_COUNT;
     updated_total := updated_total + updated_batch;
-    EXIT WHEN scanned_batch = 0;
+    EXIT WHEN updated_batch = 0;
   END LOOP;
 
-  PERFORM pg_catalog.set_config('capgo.reclaim_manifest_null', 'off', true);
-
   RAISE NOTICE
-    'null_migrated_app_version_manifests: updated=% scanned=% batches=%/% batch_size=% runtime_ms=% budget_ms=%',
+    'null_migrated_app_version_manifests: updated=% max_batches=%',
     updated_total,
-    scanned_total,
-    LEAST(batch_no, v_max_batches),
-    v_max_batches,
-    v_batch_size,
-    (EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - started_at)) * 1000)::bigint,
-    v_max_runtime_ms;
+    max_batches;
 END;
 $$;
 
 
-ALTER FUNCTION "public"."null_migrated_app_version_manifests"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) OWNER TO "postgres";
+ALTER FUNCTION "public"."null_migrated_app_version_manifests"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."one_month_ahead"() RETURNS timestamp without time zone
@@ -19476,6 +19672,87 @@ BEGIN
       v_new_role_priority,
       'role_binding_new'
     );
+
+    -- Invitation acceptance trusts granted_by as the inviter, so a pending
+    -- invitation binding can only be attributed to the requesting user: the
+    -- authenticated user when there is one, otherwise the owner of the request
+    -- API key. It is never attributed to someone else.
+    -- A change of recipient, organization, scope or role is a new sponsorship, so
+    -- it must be recorded against the requesting user too; only an unrelated
+    -- change keeps the previous sponsor.
+    IF NEW.principal_type = public.rbac_principal_user()
+      AND NEW.scope_type = public.rbac_scope_org()
+      AND NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+      AND NEW.granted_by IS NOT NULL
+      AND (
+        TG_OP = 'INSERT'
+        OR NEW.granted_by IS DISTINCT FROM OLD.granted_by
+        OR NEW.reason IS DISTINCT FROM OLD.reason
+        OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
+        OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+        OR NEW.org_id IS DISTINCT FROM OLD.org_id
+        OR NEW.scope_type IS DISTINCT FROM OLD.scope_type
+        OR NEW.role_id IS DISTINCT FROM OLD.role_id
+      )
+      AND NEW.granted_by IS DISTINCT FROM COALESCE(
+        v_actor_id,
+        (
+          SELECT request_key.user_id
+          FROM public.find_apikey_by_value(public.get_apikey_header()) AS request_key
+          WHERE public.get_apikey_header() IS NOT NULL
+          LIMIT 1
+        )
+      )
+    THEN
+      PERFORM public.pg_log(
+        'deny: ROLE_BINDING_INVITATION_GRANTOR_MISMATCH',
+        pg_catalog.jsonb_build_object('org_id', NEW.org_id, 'granted_by', NEW.granted_by)
+      );
+      RAISE EXCEPTION 'Cannot attribute an invitation to another user'
+        USING ERRCODE = '42501';
+    END IF;
+
+    -- Rank alone is not enough: the caller must also hold every permission the
+    -- role grants at this scope (same rule as the API). Updates that keep the
+    -- role and the target unchanged are not rechecked, except when expires_at
+    -- moves later or is cleared, which extends or reactivates the binding, and
+    -- when a pending invitation changes grantor, and when a binding becomes a
+    -- pending invitation, since acceptance then grants its role on the sponsor's
+    -- behalf. Unrelated edits to an invitation that was already pending are not
+    -- rechecked.
+    -- Shortening the lifetime stays allowed without a recheck.
+    IF TG_OP = 'INSERT' THEN
+      PERFORM public.assert_request_principal_holds_role_permissions(
+        NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id, NEW.bundle_id
+      );
+    ELSIF NEW.role_id IS DISTINCT FROM OLD.role_id
+      OR NEW.scope_type IS DISTINCT FROM OLD.scope_type
+      OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.app_id IS DISTINCT FROM OLD.app_id
+      OR NEW.channel_id IS DISTINCT FROM OLD.channel_id
+      OR NEW.bundle_id IS DISTINCT FROM OLD.bundle_id
+      OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
+      OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+      OR (
+        NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+        AND NEW.granted_by IS DISTINCT FROM OLD.granted_by
+      )
+      OR (
+        NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+        AND NOT COALESCE(OLD.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac'), false)
+      )
+      OR (
+        NEW.expires_at IS DISTINCT FROM OLD.expires_at
+        AND (
+          NEW.expires_at IS NULL
+          OR (OLD.expires_at IS NOT NULL AND NEW.expires_at > OLD.expires_at)
+        )
+      )
+    THEN
+      PERFORM public.assert_request_principal_holds_role_permissions(
+        NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id, NEW.bundle_id
+      );
+    END IF;
   END IF;
 
   IF TG_OP = 'DELETE' THEN
@@ -19589,17 +19866,15 @@ CREATE OR REPLACE FUNCTION "public"."process_all_cron_tasks"() RETURNS "void"
     SET "search_path" TO ''
     AS $$
 DECLARE
-  current_hour int;
-  current_minute int;
-  current_second int;
-  current_dow int;
-  current_day int;
   task RECORD;
   queue_names text[];
   should_run boolean;
   lock_acquired boolean;
   task_started_at timestamptz;
   task_duration_ms numeric;
+  current_minute_ts timestamptz;
+  prev_minute_ts timestamptz;
+  due_minutes timestamptz[];
 BEGIN
   lock_acquired := pg_catalog.pg_try_advisory_lock(1);
 
@@ -19609,11 +19884,50 @@ BEGIN
   END IF;
 
   BEGIN
-    current_hour := EXTRACT(HOUR FROM NOW());
-    current_minute := EXTRACT(MINUTE FROM NOW());
-    current_second := EXTRACT(SECOND FROM NOW());
-    current_dow := EXTRACT(DOW FROM NOW());
-    current_day := EXTRACT(DAY FROM NOW());
+    INSERT INTO public.cron_scheduler_state (id, last_minute_run)
+    VALUES (true, '-infinity'::timestamptz)
+    ON CONFLICT (id) DO NOTHING;
+
+    SELECT last_minute_run
+    INTO prev_minute_ts
+    FROM public.cron_scheduler_state
+    WHERE id = true
+    FOR UPDATE;
+
+    current_minute_ts := pg_catalog.date_trunc('minute', pg_catalog.clock_timestamp());
+
+    IF prev_minute_ts <> '-infinity'::timestamptz THEN
+      prev_minute_ts := pg_catalog.date_trunc('minute', prev_minute_ts);
+    END IF;
+
+    IF prev_minute_ts > current_minute_ts THEN
+      RAISE WARNING 'process_all_cron_tasks: cron_scheduler_state.last_minute_run (%) is ahead of current minute (%), resetting watermark',
+        prev_minute_ts, current_minute_ts;
+      due_minutes := ARRAY[current_minute_ts];
+
+      UPDATE public.cron_scheduler_state
+      SET last_minute_run = current_minute_ts
+      WHERE id = true;
+    ELSIF current_minute_ts > prev_minute_ts THEN
+      IF prev_minute_ts = '-infinity'::timestamptz
+         OR prev_minute_ts < current_minute_ts - INTERVAL '15 minutes' THEN
+        due_minutes := ARRAY[current_minute_ts];
+      ELSE
+        SELECT COALESCE(pg_catalog.array_agg(m.ts ORDER BY m.ts), ARRAY[current_minute_ts])
+        INTO due_minutes
+        FROM pg_catalog.generate_series(
+          prev_minute_ts + INTERVAL '1 minute',
+          current_minute_ts,
+          INTERVAL '1 minute'
+        ) AS m(ts);
+      END IF;
+
+      UPDATE public.cron_scheduler_state
+      SET last_minute_run = current_minute_ts
+      WHERE id = true;
+    ELSE
+      due_minutes := ARRAY[]::timestamptz[];
+    END IF;
 
     FOR task IN SELECT * FROM public.cron_tasks WHERE enabled = true ORDER BY id LOOP
       should_run := false;
@@ -19621,24 +19935,33 @@ BEGIN
       IF task.second_interval IS NOT NULL THEN
         should_run := true;
       ELSIF task.minute_interval IS NOT NULL THEN
-        should_run := (current_minute % task.minute_interval = 0)
-                      AND (current_second < 10);
+        should_run := EXISTS (
+          SELECT 1
+          FROM pg_catalog.unnest(due_minutes) AS m(ts)
+          WHERE EXTRACT(MINUTE FROM pg_catalog.timezone('UTC', m.ts))::int % task.minute_interval = 0
+        );
       ELSIF task.hour_interval IS NOT NULL THEN
-        should_run := (current_hour % task.hour_interval = 0)
-                      AND (current_minute = COALESCE(task.run_at_minute, 0))
-                      AND (current_second < 10);
+        should_run := EXISTS (
+          SELECT 1
+          FROM pg_catalog.unnest(due_minutes) AS m(ts)
+          WHERE EXTRACT(HOUR FROM pg_catalog.timezone('UTC', m.ts))::int % task.hour_interval = 0
+            AND EXTRACT(MINUTE FROM pg_catalog.timezone('UTC', m.ts))::int = COALESCE(task.run_at_minute, 0)
+        );
       ELSIF task.run_at_hour IS NOT NULL THEN
-        should_run := (current_hour = task.run_at_hour)
-                      AND (current_minute = COALESCE(task.run_at_minute, 0))
-                      AND (current_second < 10);
-
-        IF should_run AND task.run_on_dow IS NOT NULL THEN
-          should_run := (current_dow = task.run_on_dow);
-        END IF;
-
-        IF should_run AND task.run_on_day IS NOT NULL THEN
-          should_run := (current_day = task.run_on_day);
-        END IF;
+        should_run := EXISTS (
+          SELECT 1
+          FROM pg_catalog.unnest(due_minutes) AS m(ts)
+          WHERE EXTRACT(HOUR FROM pg_catalog.timezone('UTC', m.ts))::int = task.run_at_hour
+            AND EXTRACT(MINUTE FROM pg_catalog.timezone('UTC', m.ts))::int = COALESCE(task.run_at_minute, 0)
+            AND (
+              task.run_on_dow IS NULL
+              OR EXTRACT(DOW FROM pg_catalog.timezone('UTC', m.ts))::int = task.run_on_dow
+            )
+            AND (
+              task.run_on_day IS NULL
+              OR EXTRACT(DAY FROM pg_catalog.timezone('UTC', m.ts))::int = task.run_on_day
+            )
+        );
       END IF;
 
       IF should_run THEN
@@ -19651,12 +19974,12 @@ BEGIN
             WHEN 'queue' THEN
               PERFORM public.enqueue_cron_tick(
                 task.target,
-                COALESCE(task.payload, jsonb_build_object('function_name', task.target))
+                COALESCE(task.payload, pg_catalog.jsonb_build_object('function_name', task.target))
               );
 
             WHEN 'function_queue' THEN
-              SELECT array_agg(value::text) INTO queue_names
-              FROM jsonb_array_elements_text(task.target::jsonb);
+              SELECT pg_catalog.array_agg(value::text) INTO queue_names
+              FROM pg_catalog.jsonb_array_elements_text(task.target::jsonb);
 
               IF task.batch_size IS NOT NULL THEN
                 PERFORM public.process_function_queue(queue_names, task.batch_size);
@@ -19677,10 +20000,14 @@ BEGIN
       END IF;
     END LOOP;
 
-    IF current_minute % 5 = 0 AND current_second < 10 THEN
+    IF EXISTS (
+      SELECT 1
+      FROM pg_catalog.unnest(due_minutes) AS m(ts)
+      WHERE EXTRACT(MINUTE FROM pg_catalog.timezone('UTC', m.ts))::int % 5 = 0
+    ) THEN
       PERFORM public.enqueue_cron_tick(
         'cron_rollout_auto_pause',
-        jsonb_build_object(
+        pg_catalog.jsonb_build_object(
           'function_name', 'cron_rollout_auto_pause',
           'function_type', 'cloudflare'
         )
@@ -19916,8 +20243,9 @@ CREATE OR REPLACE FUNCTION "public"."process_cron_stats_jobs"() RETURNS "void"
     SET "search_path" TO ''
     AS $$
 DECLARE
-  -- stat_app_queue drains up to 30/min; release 25/min to keep headroom.
-  v_per_minute CONSTANT integer := 25;
+  -- stat_app_queue drains up to 30/min; release 20/min so catch-ups and
+  -- immediate dashboard refreshes keep 10/min of spare capacity.
+  v_per_minute CONSTANT integer := 20;
   v_now_utc timestamp without time zone := pg_catalog.timezone('UTC', pg_catalog.clock_timestamp());
   v_refresh_ttl CONSTANT interval := INTERVAL '5 minutes';
   v_app_ids character varying[];
@@ -19926,6 +20254,9 @@ DECLARE
   v_queue_org_ids uuid[];
   v_slot record;
   v_terminal_org record;
+  v_send_start timestamp with time zone;
+  v_base_minute timestamp with time zone;
+  v_slot_delay_seconds integer;
 BEGIN
   WITH active_apps AS (
     SELECT DISTINCT av.app_id
@@ -20102,6 +20433,13 @@ BEGIN
     RETURN;
   END IF;
 
+  v_send_start := pg_catalog.clock_timestamp();
+  v_base_minute := pg_catalog.date_trunc('minute', v_send_start)
+    + CASE
+        WHEN EXTRACT(SECOND FROM v_send_start) >= 50 THEN INTERVAL '1 minute'
+        ELSE INTERVAL '0 seconds'
+      END;
+
   FOR v_slot IN
     SELECT
       ((queued.position - 1) / v_per_minute)::integer AS slot,
@@ -20118,7 +20456,19 @@ BEGIN
     GROUP BY 1
     ORDER BY 1
   LOOP
-    PERFORM pgmq.send_batch('cron_stat_app', v_slot.messages, v_slot.slot * 60);
+    IF v_slot.slot = 0 THEN
+      v_slot_delay_seconds := 0;
+    ELSE
+      v_slot_delay_seconds := GREATEST(
+        0,
+        pg_catalog.floor(
+          EXTRACT(EPOCH FROM (
+            v_base_minute + pg_catalog.make_interval(mins => v_slot.slot) - pg_catalog.clock_timestamp()
+          ))
+        )::integer
+      );
+    END IF;
+    PERFORM pgmq.send_batch('cron_stat_app', v_slot.messages, v_slot_delay_seconds);
   END LOOP;
 END;
 $$;
@@ -23291,7 +23641,6 @@ BEGIN
   SELECT u.* INTO v_user FROM public.users AS u WHERE u.id = p_user_id FOR UPDATE;
   IF NOT FOUND OR v_user.created_via_invite IS DISTINCT FROM false
     OR COALESCE(v_user.onboarding ->> 'intent', '') NOT IN ('both', 'exploring')
-    OR COALESCE(v_user.onboarding #>> '{abtests,todo_list_v4_double_intent,branch}', '') <> 'A'
   THEN
     RETURN 0;
   END IF;
@@ -23312,6 +23661,20 @@ $$;
 
 
 ALTER FUNCTION "public"."reconcile_double_intent_app_onboarding"("p_user_id" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."reconcile_double_intent_on_user_update"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+BEGIN
+  PERFORM public.reconcile_double_intent_app_onboarding(NEW.id);
+  RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."reconcile_double_intent_on_user_update"() OWNER TO "postgres";
 
 
 CREATE OR REPLACE FUNCTION "public"."record_app_cicd_deploy"("p_app_id" character varying, "p_product" "text", "p_apikey_rbac_id" "uuid", "p_ci_provider" "text") RETURNS boolean
@@ -24147,7 +24510,7 @@ DECLARE
   v_plain_key text;
   v_apikey public.apikeys;
 BEGIN
-  v_plain_key := gen_random_uuid()::text;
+  v_plain_key := 'capgo_' || pg_catalog.gen_random_uuid()::text;
 
   PERFORM set_config('capgo.skip_apikey_trigger', 'true', true);
 
@@ -26156,6 +26519,44 @@ COMMENT ON FUNCTION "public"."sweep_deleted_version_manifests"("p_batch_size" in
 
 
 
+CREATE OR REPLACE FUNCTION "public"."sweep_trial_schedule_recovery"() RETURNS "void"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  customer text;
+  late_attempt record;
+BEGIN
+  FOR customer IN
+    SELECT r.customer_id FROM public.trial_schedule_recovery AS r
+    WHERE r.retry_at <= pg_catalog.now()
+    ORDER BY r.retry_at, r.customer_id
+    LIMIT 20 FOR UPDATE SKIP LOCKED
+  LOOP
+    PERFORM public.wake_sync_trial_plan_schedule(customer, NULL);
+    UPDATE public.trial_schedule_recovery
+    SET retry_at = pg_catalog.now() + interval '15 minutes'
+    WHERE customer_id = customer;
+  END LOOP;
+  -- Late events must remain retryable independently of newer activations.
+  FOR late_attempt IN
+    SELECT r.customer_id, r.attempt_id FROM public.trial_activation_receipts AS r
+    WHERE r.retry_at <= pg_catalog.now()
+    ORDER BY r.retry_at, r.customer_id
+    LIMIT 20 FOR UPDATE SKIP LOCKED
+  LOOP
+    PERFORM public.wake_sync_trial_plan_schedule(late_attempt.customer_id, NULL);
+    UPDATE public.trial_activation_receipts
+    SET retry_at = pg_catalog.now() + interval '15 minutes'
+    WHERE attempt_id = late_attempt.attempt_id;
+  END LOOP;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."sweep_trial_schedule_recovery"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."sync_org_has_usage_credits_from_grants"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -26492,6 +26893,7 @@ DECLARE
   v_now timestamptz;
   v_limits jsonb;
   v_concurrency integer;
+  v_apikey_id bigint;
 BEGIN
   IF p_session_key IS NULL OR length(trim(p_session_key)) = 0 THEN
     RETURN jsonb_build_object('ok', false, 'error', 'invalid_session_key');
@@ -26503,8 +26905,8 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'invalid_app');
   END IF;
 
-  SELECT t.started_at, t.max_duration_minutes
-  INTO v_started_at, v_max_minutes
+  SELECT t.started_at, t.max_duration_minutes, t.apikey_id
+  INTO v_started_at, v_max_minutes, v_apikey_id
   FROM public.terminal_sessions t
   WHERE t.session_key = p_session_key
     AND t.status = 'active'
@@ -26513,7 +26915,8 @@ BEGIN
     RETURN jsonb_build_object(
       'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
       'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
-      'max_duration_minutes', v_max_minutes
+      'max_duration_minutes', v_max_minutes,
+      'apikey_id', v_apikey_id
     );
   END IF;
 
@@ -26524,8 +26927,8 @@ BEGIN
   -- wait, so a session cannot expire between the checks of one reservation.
   v_now := clock_timestamp();
 
-  SELECT t.started_at, t.max_duration_minutes
-  INTO v_started_at, v_max_minutes
+  SELECT t.started_at, t.max_duration_minutes, t.apikey_id
+  INTO v_started_at, v_max_minutes, v_apikey_id
   FROM public.terminal_sessions t
   WHERE t.session_key = p_session_key
     AND t.status = 'active'
@@ -26534,7 +26937,8 @@ BEGIN
     RETURN jsonb_build_object(
       'ok', true, 'session_key', p_session_key, 'reused', true, 'created', false,
       'started_at_ms', floor(extract(epoch FROM v_started_at) * 1000)::bigint,
-      'max_duration_minutes', v_max_minutes
+      'max_duration_minutes', v_max_minutes,
+      'apikey_id', v_apikey_id
     );
   END IF;
 
@@ -27261,16 +27665,20 @@ $$;
 ALTER FUNCTION "public"."trigger_webhook_on_audit_log"() OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."try_claim_credit_auto_top_up"("p_org_id" "uuid") RETURNS TABLE("claimed" boolean, "auto_top_up_enabled" boolean, "auto_top_up_threshold" numeric, "customer_id" "text", "available_credits" numeric)
+CREATE OR REPLACE FUNCTION "public"."try_claim_credit_auto_top_up"("p_org_id" "uuid") RETURNS TABLE("claimed" boolean, "auto_top_up_enabled" boolean, "auto_top_up_threshold" numeric, "customer_id" "text", "available_credits" numeric, "claim_id" "uuid")
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
     AS $$
 DECLARE
   v_org public.orgs%ROWTYPE;
   v_available numeric := 0;
+  v_month_start timestamptz := (pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC');
+  v_unsettled_this_month numeric := 0;
+  v_recent_unsettled boolean := false;
+  v_claim_id uuid;
 BEGIN
   IF p_org_id IS NULL THEN
-    RETURN QUERY SELECT false, false, 10::numeric, NULL::text, 0::numeric;
+    RETURN QUERY SELECT false, false, 10::numeric, NULL::text, 0::numeric, NULL::uuid;
     RETURN;
   END IF;
 
@@ -27280,7 +27688,7 @@ BEGIN
   FOR UPDATE;
 
   IF NOT FOUND THEN
-    RETURN QUERY SELECT false, false, 10::numeric, NULL::text, 0::numeric;
+    RETURN QUERY SELECT false, false, 10::numeric, NULL::text, 0::numeric, NULL::uuid;
     RETURN;
   END IF;
 
@@ -27291,33 +27699,59 @@ BEGIN
   ), 0) INTO v_available;
 
   IF NOT v_org.auto_top_up_enabled THEN
-    RETURN QUERY SELECT false, false, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available;
+    RETURN QUERY SELECT false, false, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available, NULL::uuid;
     RETURN;
   END IF;
 
   IF v_available >= v_org.auto_top_up_threshold THEN
-    RETURN QUERY SELECT false, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available;
+    RETURN QUERY SELECT false, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available, NULL::uuid;
     RETURN;
   END IF;
 
   IF v_org.auto_top_up_last_attempt_at IS NOT NULL
-     AND v_org.auto_top_up_last_attempt_at > now() - interval '1 hour' THEN
-    RETURN QUERY SELECT false, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available;
+     AND v_org.auto_top_up_last_attempt_at > pg_catalog.now() - interval '1 hour' THEN
+    RETURN QUERY SELECT false, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available, NULL::uuid;
+    RETURN;
+  END IF;
+
+  -- Claims neither released (not charged) nor settled by a grant: the card may
+  -- have been charged while the credits have not landed yet.
+  SELECT
+    COALESCE(SUM(claims.amount) FILTER (WHERE claims.claimed_at >= v_month_start), 0),
+    COALESCE(BOOL_OR(claims.claimed_at > pg_catalog.now() - interval '24 hours'), false)
+  INTO v_unsettled_this_month, v_recent_unsettled
+  FROM public.credit_auto_top_up_claims AS claims
+  WHERE claims.org_id = p_org_id
+    AND claims.released_at IS NULL
+    AND claims.claimed_at >= LEAST(v_month_start, pg_catalog.now() - interval '24 hours')
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.usage_credit_grants AS grants
+      WHERE grants.org_id = claims.org_id
+        AND (grants.source_ref ->> 'claimId') = claims.id::text
+    );
+
+  IF v_recent_unsettled THEN
+    RETURN QUERY SELECT false, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available, NULL::uuid;
     RETURN;
   END IF;
 
   -- Stop when the next charge would push this month's auto top-ups over the cap.
   IF v_org.auto_top_up_monthly_limit > 0
-     AND public.get_credit_auto_top_up_month_total(p_org_id) + v_org.auto_top_up_threshold > v_org.auto_top_up_monthly_limit THEN
-    RETURN QUERY SELECT false, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available;
+     AND public.get_credit_auto_top_up_month_total(p_org_id) + v_unsettled_this_month + v_org.auto_top_up_threshold > v_org.auto_top_up_monthly_limit THEN
+    RETURN QUERY SELECT false, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available, NULL::uuid;
     RETURN;
   END IF;
 
   UPDATE public.orgs
-  SET auto_top_up_last_attempt_at = now()
+  SET auto_top_up_last_attempt_at = pg_catalog.now()
   WHERE id = p_org_id;
 
-  RETURN QUERY SELECT true, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available;
+  INSERT INTO public.credit_auto_top_up_claims (org_id, amount)
+  VALUES (p_org_id, v_org.auto_top_up_threshold)
+  RETURNING id INTO v_claim_id;
+
+  RETURN QUERY SELECT true, true, v_org.auto_top_up_threshold::numeric, v_org.customer_id::text, v_available, v_claim_id;
 END;
 $$;
 
@@ -27430,23 +27864,39 @@ CREATE OR REPLACE FUNCTION "public"."update_app_versions_retention"() RETURNS "v
     SET "search_path" TO ''
     AS $$
 BEGIN
-    UPDATE public.app_versions AS av
+    UPDATE public.app_versions AS target
     SET deleted = true
-    WHERE av.deleted = false
-      AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) >= 0
-      AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) < 63113904
-      AND av.name NOT IN ('builtin', 'unknown')
-      AND av.created_at < (
-          SELECT NOW() - make_interval(secs => apps.retention)
-          FROM public.apps
-          WHERE apps.app_id = av.app_id
-      )
-      AND NOT EXISTS (
-          SELECT 1
-          FROM public.channels AS c
-          WHERE c.app_id = av.app_id
-            AND (c.version = av.id OR c.rollout_version = av.id)
-      );
+    WHERE target.id IN (
+        SELECT eligible.id
+        FROM (
+            SELECT
+                av.id,
+                av.created_at,
+                row_number() OVER (
+                    PARTITION BY av.app_id
+                    ORDER BY av.created_at, av.id
+                ) AS app_rank
+            FROM public.app_versions AS av
+            WHERE av.deleted = false
+              AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) >= 0
+              AND (SELECT retention FROM public.apps WHERE apps.app_id = av.app_id) < 63113904
+              AND av.name NOT IN ('builtin', 'unknown')
+              AND av.created_at < (
+                  SELECT NOW() - make_interval(secs => apps.retention)
+                  FROM public.apps
+                  WHERE apps.app_id = av.app_id
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM public.channels AS c
+                  WHERE c.app_id = av.app_id
+                    AND (c.version = av.id OR c.rollout_version = av.id)
+              )
+        ) AS eligible
+        WHERE eligible.app_rank <= 100
+        ORDER BY eligible.created_at, eligible.id
+        LIMIT 300
+    );
 END;
 $$;
 
@@ -27480,20 +27930,20 @@ CREATE OR REPLACE FUNCTION "public"."update_org_invite_role_rbac"("p_org_id" "uu
     SET "search_path" TO ''
     AS $$
 DECLARE
-  role_id uuid;
-  role_priority integer;
+  v_role_id uuid;
+  v_role_priority integer;
 BEGIN
   PERFORM public.lock_rbac_orgs(p_org_id);
 
   SELECT r.id, r.priority_rank
-  INTO role_id, role_priority
+  INTO v_role_id, v_role_priority
   FROM public.roles r
   WHERE r.name = p_new_role_name
     AND r.scope_type = public.rbac_scope_org()
     AND r.is_assignable = true
   LIMIT 1;
 
-  IF role_id IS NULL THEN
+  IF v_role_id IS NULL THEN
     RAISE EXCEPTION 'ROLE_NOT_FOUND';
   END IF;
 
@@ -27519,7 +27969,7 @@ BEGIN
 
   PERFORM public.assert_request_principal_rank(
     p_org_id,
-    role_priority,
+    v_role_priority,
     'org_invite_role_update'
   );
 
@@ -27535,20 +27985,23 @@ BEGIN
   END IF;
 
   UPDATE public.role_bindings rb
-  SET granted_by = COALESCE(public.request_actor_user_id(), rb.granted_by),
-      role_id = (
-        SELECT r.id
-        FROM public.roles r
-        WHERE r.name = p_new_role_name
-          AND r.scope_type = public.rbac_scope_org()
-          AND r.is_assignable = true
-        LIMIT 1
-      )
+  SET granted_by = CASE
+        WHEN rb.role_id IS DISTINCT FROM v_role_id
+          THEN COALESCE(public.request_actor_user_id(), rb.granted_by)
+        ELSE rb.granted_by
+      END,
+      role_id = v_role_id
   WHERE rb.principal_type = public.rbac_principal_user()
     AND rb.principal_id = p_user_id
     AND rb.org_id = p_org_id
     AND rb.scope_type = public.rbac_scope_org()
     AND rb.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac');
+
+  -- Without a pending binding the org_users change would leave the two records
+  -- out of sync, so it is rolled back instead of reported as saved.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'NO_INVITATION';
+  END IF;
 
   RETURN 'OK';
 END;
@@ -27699,6 +28152,7 @@ CREATE OR REPLACE FUNCTION "public"."update_tmp_invite_role_rbac"("p_org_id" "uu
 DECLARE
   role_id uuid;
   role_priority integer;
+  v_changes_invite boolean;
 BEGIN
   PERFORM public.lock_rbac_orgs(p_org_id);
 
@@ -27740,9 +28194,43 @@ BEGIN
     'tmp_invite_role_update'
   );
 
+  -- Saving the role the invite already has changes nothing, so it keeps its
+  -- sponsor and is not rechecked. A real role change, or a save that repairs a
+  -- missing sponsor, must be covered by the saving user's permissions. The
+  -- invite rows are locked first so the decision matches the rows written.
+  PERFORM 1
+  FROM public.tmp_users
+  WHERE tmp_users.org_id = p_org_id
+    AND tmp_users.email = p_email
+    AND tmp_users.cancelled_at IS NULL
+  FOR UPDATE;
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.tmp_users
+    WHERE tmp_users.org_id = p_org_id
+      AND tmp_users.email = p_email
+      AND tmp_users.cancelled_at IS NULL
+      AND (
+        tmp_users.rbac_role_name IS DISTINCT FROM p_new_role_name
+        OR tmp_users.invited_by_user_id IS NULL
+      )
+  )
+  INTO v_changes_invite;
+
+  IF v_changes_invite AND NOT public.is_internal_request_role(public.current_request_role()) THEN
+    PERFORM public.assert_request_principal_holds_role_permissions(
+      role_id, p_org_id, NULL::uuid, NULL::uuid, NULL::bigint
+    );
+  END IF;
+
   UPDATE public.tmp_users
   SET rbac_role_name = p_new_role_name,
-      invited_by_user_id = COALESCE(public.request_actor_user_id(), invited_by_user_id),
+      invited_by_user_id = CASE
+        WHEN rbac_role_name IS DISTINCT FROM p_new_role_name OR invited_by_user_id IS NULL
+          THEN COALESCE(public.request_actor_user_id(), invited_by_user_id)
+        ELSE invited_by_user_id
+      END,
       updated_at = now()
   WHERE org_id = p_org_id
     AND email = p_email
@@ -28060,6 +28548,67 @@ COMMENT ON FUNCTION "public"."user_has_role_in_app"("p_user_id" "uuid", "p_app_i
 
 
 
+CREATE OR REPLACE FUNCTION "public"."user_holds_org_role_permissions"("p_org_id" "uuid", "p_user_id" "uuid", "p_role_id" "uuid") RETURNS boolean
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO ''
+    AS $$
+DECLARE
+  v_missing_permission text;
+BEGIN
+  IF p_org_id IS NULL OR p_user_id IS NULL OR p_role_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  -- Same traversal as rbac_has_permission: a child role is inherited only when
+  -- its scope matches the scope of the role being granted.
+  WITH RECURSIVE target_roles AS (
+    SELECT roles.id AS role_id, roles.scope_type
+    FROM public.roles
+    WHERE roles.id = p_role_id
+
+    UNION
+
+    SELECT role_hierarchy.child_role_id, target_roles.scope_type
+    FROM target_roles
+    INNER JOIN public.role_hierarchy
+      ON role_hierarchy.parent_role_id = target_roles.role_id
+    INNER JOIN public.roles AS child_role
+      ON child_role.id = role_hierarchy.child_role_id
+      AND child_role.scope_type = target_roles.scope_type
+  )
+  SELECT permissions.key
+  INTO v_missing_permission
+  FROM target_roles
+  INNER JOIN public.role_permissions
+    ON role_permissions.role_id = target_roles.role_id
+  INNER JOIN public.permissions
+    ON permissions.id = role_permissions.permission_id
+  WHERE NOT EXISTS (
+      SELECT 1
+      FROM public.role_permissions AS baseline_permission
+      INNER JOIN public.roles AS baseline_role
+        ON baseline_role.id = baseline_permission.role_id
+      WHERE baseline_role.name = public.rbac_role_org_member()
+        AND baseline_permission.permission_id = permissions.id
+    )
+    AND NOT public.rbac_has_permission(
+      public.rbac_principal_user(),
+      p_user_id,
+      permissions.key,
+      p_org_id,
+      NULL::character varying,
+      NULL::bigint
+    )
+  LIMIT 1;
+
+  RETURN v_missing_permission IS NULL;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."user_holds_org_role_permissions"("p_org_id" "uuid", "p_user_id" "uuid", "p_role_id" "uuid") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."user_meets_password_policy"("user_id" "uuid", "org_id" "uuid") RETURNS boolean
     LANGUAGE "plpgsql" SECURITY DEFINER
     SET "search_path" TO ''
@@ -28309,10 +28858,27 @@ BEGIN
     v_owner_org,
     p_app_id,
     NULL::bigint
-  ) AND public.app_has_real_bundle(p_app_id)
-    AND NOT public.has_seeded_demo_data(p_app_id)
-  THEN
-    PERFORM public.try_complete_pending_onboarding(p_app_id);
+  ) THEN
+    UPDATE public.apps AS a
+    SET onboarding = public.add_double_intent_onboarding_paths(a.onboarding)
+    FROM public.orgs AS o
+    JOIN public.users AS u ON u.id = o.created_by
+    WHERE a.app_id = p_app_id
+      AND a.owner_org = o.id
+      AND u.created_via_invite IS FALSE
+      AND u.onboarding ->> 'intent' IN ('both', 'exploring')
+      AND o.onboarding ->> 'intent' IN ('both', 'exploring')
+      AND a.onboarding ->> 'created_by_user_id' = u.id::text
+      AND a.need_onboarding IS TRUE
+      AND NOT a.onboarding ? 'getting_started_dismissed_at'
+      AND COALESCE(a.onboarding #>> '{setup,outcome}', '') NOT IN ('completed', 'skipped')
+      AND a.onboarding IS DISTINCT FROM public.add_double_intent_onboarding_paths(a.onboarding);
+
+    IF public.app_has_real_bundle(p_app_id)
+      AND NOT public.has_seeded_demo_data(p_app_id)
+    THEN
+      PERFORM public.try_complete_pending_onboarding(p_app_id);
+    END IF;
   END IF;
 
   SELECT apps.onboarding
@@ -29596,6 +30162,50 @@ COMMENT ON TABLE "private"."settings" IS 'Runtime secrets and switches read by S
 
 
 
+CREATE TABLE IF NOT EXISTS "public"."agent_doc_feedback" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "page_path" "text" NOT NULL,
+    "page_url" "text" NOT NULL,
+    "kind" "text" NOT NULL,
+    "message" "text" NOT NULL,
+    "message_hash" "text" NOT NULL,
+    "context" "jsonb",
+    "user_id" "uuid",
+    "org_id" "uuid",
+    "apikey_id" bigint,
+    "ip_hash" "text",
+    "source" "text" NOT NULL,
+    "repeat_count" integer DEFAULT 1 NOT NULL,
+    "first_seen_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "last_seen_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "agent_doc_feedback_kind_check" CHECK (("kind" = ANY (ARRAY['question'::"text", 'frustration'::"text", 'bug'::"text", 'suggestion'::"text"]))),
+    CONSTRAINT "agent_doc_feedback_source_check" CHECK (("source" = ANY (ARRAY['mcp'::"text", 'cli'::"text"])))
+);
+
+
+ALTER TABLE "public"."agent_doc_feedback" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."agent_doc_feedback" IS 'Doc feedback from AI agents (CLI or hosted MCP). Service role only; deduplicated in the API worker.';
+
+
+
+CREATE TABLE IF NOT EXISTS "public"."agent_doc_feedback_quota" (
+    "identity_key" "text" NOT NULL,
+    "window_started_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "request_count" integer DEFAULT 0 NOT NULL,
+    CONSTRAINT "agent_doc_feedback_quota_request_count_check" CHECK (("request_count" >= 0))
+);
+
+
+ALTER TABLE "public"."agent_doc_feedback_quota" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."agent_doc_feedback_quota" IS 'Fixed-window doc feedback quota per API key or hashed IP. Service role only.';
+
+
+
 CREATE TABLE IF NOT EXISTS "public"."agent_identity_registrations" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "registration_type" "text" DEFAULT 'service_auth'::"text" NOT NULL,
@@ -29726,6 +30336,35 @@ COMMENT ON COLUMN "public"."app_build_credentials"."key_version" IS 'Fingerprint
 
 
 COMMENT ON COLUMN "public"."app_build_credentials"."summary" IS 'Non-secret facts only: credential key names, iOS distribution, team id, upload method. Never secret values.';
+
+
+
+CREATE TABLE IF NOT EXISTS "public"."app_code_sync" (
+    "app_id" character varying NOT NULL,
+    "owner_org" "uuid" NOT NULL,
+    "provider" "text" DEFAULT 'github'::"text" NOT NULL,
+    "repository" "text" NOT NULL,
+    "branch" "text" DEFAULT 'main'::"text" NOT NULL,
+    "ciphertext" "text" NOT NULL,
+    "key_version" "text" NOT NULL,
+    "account_login" "text",
+    "created_by" "uuid",
+    "updated_by" "uuid",
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "app_code_sync_provider_check" CHECK (("provider" = 'github'::"text")),
+    CONSTRAINT "app_code_sync_repository_check" CHECK (("repository" ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'::"text"))
+);
+
+
+ALTER TABLE "public"."app_code_sync" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."app_code_sync" IS 'GitHub repository the cloud terminal syncs an app''s code with. ciphertext holds the access token (AES-256-GCM, sealed by the backend). Service role only.';
+
+
+
+COMMENT ON COLUMN "public"."app_code_sync"."ciphertext" IS 'AES-256-GCM envelope of the repository access token, AAD bound to app_id. Never decrypted in SQL.';
 
 
 
@@ -30026,6 +30665,35 @@ ALTER TABLE "public"."build_credentials_upload_token_uses" OWNER TO "postgres";
 
 
 COMMENT ON TABLE "public"."build_credentials_upload_token_uses" IS 'Consumed build credentials upload token nonces (single-use upload URLs). Service role only; expired rows are pruned by the backend.';
+
+
+
+CREATE TABLE IF NOT EXISTS "public"."build_ios_devices" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "app_id" character varying NOT NULL,
+    "owner_org" "uuid" NOT NULL,
+    "udid" "text" NOT NULL,
+    "name" "text" DEFAULT ''::"text" NOT NULL,
+    "product" "text" DEFAULT ''::"text" NOT NULL,
+    "os_version" "text" DEFAULT ''::"text" NOT NULL,
+    "apple_device_id" "text",
+    "status" "text" DEFAULT 'pending'::"text" NOT NULL,
+    "last_error" "text",
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "build_ios_devices_status_check" CHECK (("status" = ANY (ARRAY['pending'::"text", 'registered'::"text", 'failed'::"text"]))),
+    CONSTRAINT "build_ios_devices_udid_check" CHECK (("udid" ~ '^[A-Fa-f0-9-]{24,64}$'::"text"))
+);
+
+
+ALTER TABLE "public"."build_ios_devices" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."build_ios_devices" IS 'iPhones registered for Ad Hoc installs of an app, from the phone (registration profile). Service role only.';
+
+
+
+COMMENT ON COLUMN "public"."build_ios_devices"."apple_device_id" IS 'App Store Connect device resource id once registered with Apple.';
 
 
 
@@ -30432,6 +31100,29 @@ ALTER TABLE "public"."compatibility_events" ALTER COLUMN "id" ADD GENERATED ALWA
     CACHE 1
 );
 
+
+
+CREATE TABLE IF NOT EXISTS "public"."credit_auto_top_up_claims" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "org_id" "uuid" NOT NULL,
+    "amount" numeric NOT NULL,
+    "claimed_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "released_at" timestamp with time zone,
+    CONSTRAINT "credit_auto_top_up_claims_amount_check" CHECK (("amount" > (0)::numeric))
+);
+
+
+ALTER TABLE "public"."credit_auto_top_up_claims" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."cron_scheduler_state" (
+    "id" boolean DEFAULT true NOT NULL,
+    "last_minute_run" timestamp with time zone DEFAULT '-infinity'::timestamp with time zone NOT NULL,
+    CONSTRAINT "cron_scheduler_state_id_check" CHECK ("id")
+);
+
+
+ALTER TABLE "public"."cron_scheduler_state" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."cron_tasks" (
@@ -31033,20 +31724,6 @@ ALTER TABLE "public"."http_dispatch_outbox" ALTER COLUMN "id" ADD GENERATED ALWA
 
 
 
-CREATE TABLE IF NOT EXISTS "public"."http_dispatch_targets" (
-    "target" "text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    CONSTRAINT "http_dispatch_targets_target_check" CHECK (("target" <> ''::"text"))
-);
-
-
-ALTER TABLE "public"."http_dispatch_targets" OWNER TO "postgres";
-
-
-COMMENT ON TABLE "public"."http_dispatch_targets" IS 'Dispatch targets (queue names, or * for all) whose HTTP wakeups go to http_dispatch_outbox instead of pg_net.';
-
-
-
 CREATE TABLE IF NOT EXISTS "public"."invoice_email_deliveries" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "org_id" "uuid" NOT NULL,
@@ -31182,6 +31859,13 @@ CREATE TABLE IF NOT EXISTS "public"."mcp_oauth_requests" (
     "expires_at" timestamp with time zone NOT NULL,
     "code_expires_at" timestamp with time zone,
     "exchanged_at" timestamp with time zone,
+    "refresh_token_hash" "text",
+    "encrypted_refresh_token" "text",
+    "apikey_lifetime_seconds" integer,
+    "refresh_expires_at" timestamp with time zone,
+    "refreshed_at" timestamp with time zone,
+    "previous_refresh_token_hash" "text",
+    "granted_key_hash" "text",
     CONSTRAINT "mcp_oauth_requests_status_check" CHECK (("status" = ANY (ARRAY['pending'::"text", 'approved'::"text", 'denied'::"text", 'exchanged'::"text"])))
 );
 
@@ -31190,6 +31874,30 @@ ALTER TABLE "public"."mcp_oauth_requests" OWNER TO "postgres";
 
 
 COMMENT ON TABLE "public"."mcp_oauth_requests" IS 'Hosted MCP OAuth authorization requests and single-use codes. The code is never stored: only its SHA-256 hash, and the minted API key is AES-GCM encrypted with a key derived from the code. Service role only.';
+
+
+
+COMMENT ON COLUMN "public"."mcp_oauth_requests"."refresh_token_hash" IS 'SHA-256 of the current refresh token. Rotated on every refresh.';
+
+
+
+COMMENT ON COLUMN "public"."mcp_oauth_requests"."encrypted_refresh_token" IS 'The API key, AES-GCM encrypted with a key derived from the current refresh token.';
+
+
+
+COMMENT ON COLUMN "public"."mcp_oauth_requests"."apikey_lifetime_seconds" IS 'Key lifetime chosen at consent; each refresh sets the key expiry to now() plus this.';
+
+
+
+COMMENT ON COLUMN "public"."mcp_oauth_requests"."refresh_expires_at" IS 'The refresh token stops working after this time.';
+
+
+
+COMMENT ON COLUMN "public"."mcp_oauth_requests"."previous_refresh_token_hash" IS 'SHA-256 of the refresh token replaced by the last rotation. Only accepted by revocation, so revoking a token that a concurrent refresh just rotated still ends the grant.';
+
+
+
+COMMENT ON COLUMN "public"."mcp_oauth_requests"."granted_key_hash" IS 'SHA-256 of the API key value this grant re-issues. Revocation by refresh token deletes the key only while it still has this value (not after a regeneration).';
 
 
 
@@ -31494,6 +32202,7 @@ CREATE TABLE IF NOT EXISTS "public"."orgs" (
     "support_channel_set_at" timestamp with time zone,
     "auto_top_up_monthly_limit" numeric(18,6) DEFAULT 0 NOT NULL,
     "signup_plugin" "text",
+    "default_channels_enabled" boolean DEFAULT false NOT NULL,
     CONSTRAINT "orgs_max_apikey_expiration_days_valid" CHECK ((("max_apikey_expiration_days" IS NULL) OR (("max_apikey_expiration_days" >= 1) AND ("max_apikey_expiration_days" <= 365)))),
     CONSTRAINT "orgs_password_policy_config_min_length_check" CHECK ((("password_policy_config" IS NULL) OR (("jsonb_typeof"("password_policy_config") = 'object'::"text") AND ((NOT ("password_policy_config" ? 'min_length'::"text")) OR (("jsonb_typeof"(("password_policy_config" -> 'min_length'::"text")) = 'number'::"text") AND ((("password_policy_config" ->> 'min_length'::"text"))::numeric = "trunc"((("password_policy_config" ->> 'min_length'::"text"))::numeric)) AND (((("password_policy_config" ->> 'min_length'::"text"))::numeric >= (6)::numeric) AND ((("password_policy_config" ->> 'min_length'::"text"))::numeric <= (72)::numeric))))))),
     CONSTRAINT "orgs_required_encryption_key_valid" CHECK ((("required_encryption_key" IS NULL) OR ("length"(("required_encryption_key")::"text") = ANY (ARRAY[20, 21])))),
@@ -31576,6 +32285,10 @@ COMMENT ON COLUMN "public"."orgs"."auto_top_up_monthly_limit" IS 'Maximum credit
 
 
 COMMENT ON COLUMN "public"."orgs"."signup_plugin" IS 'Plugin name from signup ref=plugin_<name> for SQL attribution. No PII.';
+
+
+
+COMMENT ON COLUMN "public"."orgs"."default_channels_enabled" IS 'When true, apps created in this org get a default production channel. On for every org created through POST /organization and every org that existed when default channels were extended to all orgs.';
 
 
 
@@ -31838,20 +32551,6 @@ ALTER TABLE "public"."processed_stripe_events" OWNER TO "postgres";
 
 
 COMMENT ON TABLE "public"."processed_stripe_events" IS 'Idempotency ledger for Stripe webhook events that have already updated retention revenue metrics.';
-
-
-
-CREATE TABLE IF NOT EXISTS "public"."queue_do_targets" (
-    "queue_name" "text" NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    CONSTRAINT "queue_do_targets_queue_name_check" CHECK (("queue_name" <> ''::"text"))
-);
-
-
-ALTER TABLE "public"."queue_do_targets" OWNER TO "postgres";
-
-
-COMMENT ON TABLE "public"."queue_do_targets" IS 'pgmq queues whose outbox wakeups the QueueDispatcher sends to the QueueConsumer Durable Object instead of /triggers/queue_consumer/sync.';
 
 
 
@@ -32162,6 +32861,7 @@ CREATE TABLE IF NOT EXISTS "public"."stripe_info" (
     "billing_address" "jsonb",
     "billing_currency" "text",
     "terminal_time_exceeded" boolean DEFAULT false,
+    "dunning_emails" "text"[] DEFAULT '{}'::"text"[] NOT NULL,
     CONSTRAINT "stripe_info_billing_account_check" CHECK (("billing_account" = ANY (ARRAY['ee'::"text", 'us'::"text"]))),
     CONSTRAINT "stripe_info_billing_currency_check" CHECK (("billing_currency" ~ '^[a-z]{3}$'::"text"))
 );
@@ -32225,6 +32925,10 @@ COMMENT ON COLUMN "public"."stripe_info"."billing_currency" IS 'Selected billing
 
 
 COMMENT ON COLUMN "public"."stripe_info"."terminal_time_exceeded" IS 'Cloud terminal minutes are past the plan and usage credits did not cover them. Blocks new terminal sessions only; it does not affect is_good_plan.';
+
+
+
+COMMENT ON COLUMN "public"."stripe_info"."dunning_emails" IS 'Normalized lowercase email addresses sent org:failed_payment for this customer; cleared after org:charge_succeeded is accepted for them.';
 
 
 
@@ -32340,6 +33044,37 @@ ALTER SEQUENCE "public"."to_delete_accounts_id_seq" OWNER TO "postgres";
 
 ALTER SEQUENCE "public"."to_delete_accounts_id_seq" OWNED BY "public"."to_delete_accounts"."id";
 
+
+
+CREATE TABLE IF NOT EXISTS "public"."trial_activation_receipts" (
+    "attempt_id" "uuid" NOT NULL,
+    "customer_id" "text" NOT NULL,
+    "billing_account" "text" NOT NULL,
+    "committed" boolean DEFAULT true NOT NULL,
+    "org_id" "uuid",
+    "deleted_at" timestamp with time zone,
+    "retry_at" timestamp with time zone,
+    CONSTRAINT "trial_activation_receipts_billing_account_check" CHECK (("billing_account" = ANY (ARRAY['ee'::"text", 'us'::"text"]))),
+    CONSTRAINT "trial_activation_receipts_check" CHECK (((NOT "committed") OR ("deleted_at" IS NOT NULL) OR ("retry_at" IS NULL))),
+    CONSTRAINT "trial_activation_receipts_check1" CHECK (((NOT "committed") OR (("org_id" IS NULL) = ("deleted_at" IS NOT NULL))))
+);
+
+
+ALTER TABLE "public"."trial_activation_receipts" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."trial_schedule_recovery" (
+    "customer_id" "text" NOT NULL,
+    "attempt_id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "billing_account" "text" NOT NULL,
+    "activation" "jsonb",
+    "verify_empty_after" timestamp with time zone DEFAULT ("now"() + '00:15:00'::interval) NOT NULL,
+    "retry_at" timestamp with time zone DEFAULT ("now"() + '00:15:00'::interval) NOT NULL,
+    CONSTRAINT "trial_schedule_recovery_billing_account_check" CHECK (("billing_account" = ANY (ARRAY['ee'::"text", 'us'::"text"])))
+);
+
+
+ALTER TABLE "public"."trial_schedule_recovery" OWNER TO "postgres";
 
 
 CREATE TABLE IF NOT EXISTS "public"."updates_cache_purge_pending" (
@@ -32614,6 +33349,43 @@ ALTER SEQUENCE "public"."usage_credit_transactions_id_seq" OWNED BY "public"."us
 
 
 
+CREATE TABLE IF NOT EXISTS "public"."user_aha_email_sync_leases" (
+    "lease_key" "text" NOT NULL,
+    "user_id" "uuid" NOT NULL,
+    "aliases" "text"[] DEFAULT '{}'::"text"[] NOT NULL,
+    "expires_at" timestamp with time zone NOT NULL,
+    "sweep_token" "text",
+    "last_backoff_token" "text",
+    "sweep_attempts" integer DEFAULT 0 NOT NULL,
+    "revision" bigint NOT NULL,
+    "updated_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "user_aha_email_sync_leases_revision_positive" CHECK (("revision" >= 1)),
+    CONSTRAINT "user_aha_email_sync_leases_sweep_attempts_nonnegative" CHECK (("sweep_attempts" >= 0))
+);
+
+
+ALTER TABLE "public"."user_aha_email_sync_leases" OWNER TO "postgres";
+
+
+COMMENT ON TABLE "public"."user_aha_email_sync_leases" IS 'Short-lived per-message Bento Aha email tag sync leases. Service role only; survives user deletion so retries still reconcile discovered aliases.';
+
+
+
+CREATE SEQUENCE IF NOT EXISTS "public"."user_aha_email_sync_leases_revision_seq"
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" OWNER TO "postgres";
+
+
+ALTER SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" OWNED BY "public"."user_aha_email_sync_leases"."revision";
+
+
+
 CREATE TABLE IF NOT EXISTS "public"."user_password_compliance" (
     "id" bigint NOT NULL,
     "user_id" "uuid" NOT NULL,
@@ -32763,11 +33535,23 @@ CREATE TABLE IF NOT EXISTS "public"."version_usage" (
     "action" "public"."version_action" NOT NULL,
     "version_name" character varying(255),
     "channel_name" character varying(255),
-    "channel_id" bigint
+    "channel_id" bigint,
+    "id" bigint NOT NULL
 );
 
 
 ALTER TABLE "public"."version_usage" OWNER TO "postgres";
+
+
+ALTER TABLE "public"."version_usage" ALTER COLUMN "id" ADD GENERATED BY DEFAULT AS IDENTITY (
+    SEQUENCE NAME "public"."version_usage_id_seq"
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
 
 
 CREATE TABLE IF NOT EXISTS "public"."webhook_deliveries" (
@@ -32893,6 +33677,10 @@ ALTER TABLE ONLY "public"."usage_credit_consumptions" ALTER COLUMN "id" SET DEFA
 
 
 ALTER TABLE ONLY "public"."usage_credit_transactions" ALTER COLUMN "id" SET DEFAULT "nextval"('"public"."usage_credit_transactions_id_seq"'::"regclass");
+
+
+
+ALTER TABLE ONLY "public"."user_aha_email_sync_leases" ALTER COLUMN "revision" SET DEFAULT "nextval"('"public"."user_aha_email_sync_leases_revision_seq"'::"regclass");
 
 
 
@@ -33096,6 +33884,16 @@ ALTER TABLE ONLY "private"."settings"
 
 
 
+ALTER TABLE ONLY "public"."agent_doc_feedback"
+    ADD CONSTRAINT "agent_doc_feedback_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."agent_doc_feedback_quota"
+    ADD CONSTRAINT "agent_doc_feedback_quota_pkey" PRIMARY KEY ("identity_key");
+
+
+
 ALTER TABLE ONLY "public"."agent_identity_registrations"
     ADD CONSTRAINT "agent_identity_registrations_pkey" PRIMARY KEY ("id");
 
@@ -33133,6 +33931,11 @@ ALTER TABLE ONLY "public"."app_build_credentials"
 
 ALTER TABLE ONLY "public"."app_build_credentials"
     ADD CONSTRAINT "app_build_credentials_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."app_code_sync"
+    ADD CONSTRAINT "app_code_sync_pkey" PRIMARY KEY ("app_id");
 
 
 
@@ -33216,6 +34019,16 @@ ALTER TABLE ONLY "public"."build_credentials_upload_token_uses"
 
 
 
+ALTER TABLE ONLY "public"."build_ios_devices"
+    ADD CONSTRAINT "build_ios_devices_app_udid_key" UNIQUE ("app_id", "udid");
+
+
+
+ALTER TABLE ONLY "public"."build_ios_devices"
+    ADD CONSTRAINT "build_ios_devices_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "public"."build_logs"
     ADD CONSTRAINT "build_logs_build_id_org_id_unique" UNIQUE ("build_id", "org_id");
 
@@ -33281,6 +34094,16 @@ ALTER TABLE ONLY "public"."compatibility_events"
 
 
 
+ALTER TABLE ONLY "public"."credit_auto_top_up_claims"
+    ADD CONSTRAINT "credit_auto_top_up_claims_pkey" PRIMARY KEY ("id");
+
+
+
+ALTER TABLE ONLY "public"."cron_scheduler_state"
+    ADD CONSTRAINT "cron_scheduler_state_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "public"."cron_tasks"
     ADD CONSTRAINT "cron_tasks_name_key" UNIQUE ("name");
 
@@ -33322,7 +34145,7 @@ ALTER TABLE ONLY "public"."daily_storage_hourly_refreshes"
 
 
 ALTER TABLE ONLY "public"."daily_version"
-    ADD CONSTRAINT "daily_version_app_date_version_name_key" UNIQUE ("app_id", "date", "version_name");
+    ADD CONSTRAINT "daily_version_pkey" PRIMARY KEY ("app_id", "date", "version_name");
 
 
 
@@ -33408,11 +34231,6 @@ ALTER TABLE ONLY "public"."groups"
 
 ALTER TABLE ONLY "public"."http_dispatch_outbox"
     ADD CONSTRAINT "http_dispatch_outbox_pkey" PRIMARY KEY ("id");
-
-
-
-ALTER TABLE ONLY "public"."http_dispatch_targets"
-    ADD CONSTRAINT "http_dispatch_targets_pkey" PRIMARY KEY ("target");
 
 
 
@@ -33626,11 +34444,6 @@ ALTER TABLE ONLY "public"."processed_stripe_events"
 
 
 
-ALTER TABLE ONLY "public"."queue_do_targets"
-    ADD CONSTRAINT "queue_do_targets_pkey" PRIMARY KEY ("queue_name");
-
-
-
 ALTER TABLE ONLY "public"."read_replica_commit_marker"
     ADD CONSTRAINT "read_replica_commit_marker_pkey" PRIMARY KEY ("id");
 
@@ -33731,6 +34544,16 @@ ALTER TABLE ONLY "public"."to_delete_accounts"
 
 
 
+ALTER TABLE ONLY "public"."trial_activation_receipts"
+    ADD CONSTRAINT "trial_activation_receipts_pkey" PRIMARY KEY ("attempt_id");
+
+
+
+ALTER TABLE ONLY "public"."trial_schedule_recovery"
+    ADD CONSTRAINT "trial_schedule_recovery_pkey" PRIMARY KEY ("customer_id");
+
+
+
 ALTER TABLE ONLY "public"."orgs"
     ADD CONSTRAINT "unique customer_id on orgs" UNIQUE ("customer_id");
 
@@ -33781,6 +34604,11 @@ ALTER TABLE ONLY "public"."usage_overage_events"
 
 
 
+ALTER TABLE ONLY "public"."user_aha_email_sync_leases"
+    ADD CONSTRAINT "user_aha_email_sync_leases_pkey" PRIMARY KEY ("lease_key");
+
+
+
 ALTER TABLE ONLY "public"."user_password_compliance"
     ADD CONSTRAINT "user_password_compliance_pkey" PRIMARY KEY ("id");
 
@@ -33813,6 +34641,11 @@ ALTER TABLE ONLY "public"."version_files"
 
 ALTER TABLE ONLY "public"."version_meta"
     ADD CONSTRAINT "version_meta_pkey" PRIMARY KEY ("timestamp", "app_id", "version_id", "size");
+
+
+
+ALTER TABLE ONLY "public"."version_usage"
+    ADD CONSTRAINT "version_usage_pkey" PRIMARY KEY ("id");
 
 
 
@@ -33894,6 +34727,10 @@ CREATE INDEX "mfa_challenge_created_at_idx" ON "auth_cf"."mfa_challenges" USING 
 
 
 
+CREATE INDEX "mfa_challenges_factor_id_idx" ON "auth_cf"."mfa_challenges" USING "btree" ("factor_id");
+
+
+
 CREATE UNIQUE INDEX "mfa_factors_user_friendly_name_unique" ON "auth_cf"."mfa_factors" USING "btree" ("friendly_name", "user_id") WHERE (TRIM(BOTH FROM "friendly_name") <> ''::"text");
 
 
@@ -33907,6 +34744,14 @@ CREATE INDEX "mfa_recovery_codes_set_id_idx" ON "auth_cf"."mfa_recovery_codes" U
 
 
 CREATE INDEX "oauth_auth_pending_exp_idx" ON "auth_cf"."oauth_authorizations" USING "btree" ("expires_at") WHERE ("status" = 'pending'::"auth_cf"."oauth_authorization_status");
+
+
+
+CREATE INDEX "oauth_authorizations_client_id_idx" ON "auth_cf"."oauth_authorizations" USING "btree" ("client_id");
+
+
+
+CREATE INDEX "oauth_authorizations_user_id_idx" ON "auth_cf"."oauth_authorizations" USING "btree" ("user_id");
 
 
 
@@ -33978,15 +34823,15 @@ CREATE INDEX "saml_relay_states_created_at_idx" ON "auth_cf"."saml_relay_states"
 
 
 
+CREATE INDEX "saml_relay_states_flow_state_id_idx" ON "auth_cf"."saml_relay_states" USING "btree" ("flow_state_id");
+
+
+
 CREATE INDEX "saml_relay_states_for_email_idx" ON "auth_cf"."saml_relay_states" USING "btree" ("for_email");
 
 
 
 CREATE INDEX "saml_relay_states_sso_provider_id_idx" ON "auth_cf"."saml_relay_states" USING "btree" ("sso_provider_id");
-
-
-
-CREATE UNIQUE INDEX "schema_migrations_version_idx" ON "auth_cf"."schema_migrations" USING "btree" ("version");
 
 
 
@@ -34114,6 +34959,22 @@ CREATE INDEX "webauthn_credentials_user_id_idx" ON "auth_cf"."webauthn_credentia
 
 
 
+CREATE INDEX "agent_doc_feedback_created_at_idx" ON "public"."agent_doc_feedback" USING "btree" ("created_at" DESC);
+
+
+
+CREATE INDEX "agent_doc_feedback_dedupe_idx" ON "public"."agent_doc_feedback" USING "btree" ("page_path", "message_hash", "org_id", "last_seen_at" DESC);
+
+
+
+CREATE INDEX "agent_doc_feedback_ip_hash_created_at_idx" ON "public"."agent_doc_feedback" USING "btree" ("ip_hash", "created_at") WHERE ("ip_hash" IS NOT NULL);
+
+
+
+CREATE INDEX "agent_doc_feedback_quota_window_started_at_idx" ON "public"."agent_doc_feedback_quota" USING "btree" ("window_started_at");
+
+
+
 CREATE INDEX "agent_identity_registrations_apikey_id_idx" ON "public"."agent_identity_registrations" USING "btree" ("apikey_id") WHERE ("apikey_id" IS NOT NULL);
 
 
@@ -34155,6 +35016,18 @@ CREATE INDEX "app_build_credentials_owner_org_idx" ON "public"."app_build_creden
 
 
 CREATE INDEX "app_build_credentials_updated_by_idx" ON "public"."app_build_credentials" USING "btree" ("updated_by") WHERE ("updated_by" IS NOT NULL);
+
+
+
+CREATE INDEX "app_code_sync_created_by_idx" ON "public"."app_code_sync" USING "btree" ("created_by") WHERE ("created_by" IS NOT NULL);
+
+
+
+CREATE INDEX "app_code_sync_owner_org_idx" ON "public"."app_code_sync" USING "btree" ("owner_org");
+
+
+
+CREATE INDEX "app_code_sync_updated_by_idx" ON "public"."app_code_sync" USING "btree" ("updated_by") WHERE ("updated_by" IS NOT NULL);
 
 
 
@@ -34214,6 +35087,10 @@ CREATE INDEX "build_credentials_upload_token_uses_expires_at_idx" ON "public"."b
 
 
 
+CREATE INDEX "build_ios_devices_owner_org_idx" ON "public"."build_ios_devices" USING "btree" ("owner_org");
+
+
+
 CREATE INDEX "cancel_attempts_created_at_idx" ON "public"."cancel_attempts" USING "btree" ("created_at");
 
 
@@ -34250,10 +35127,6 @@ CREATE INDEX "channel_permission_overrides_permission_idx" ON "public"."channel_
 
 
 
-CREATE INDEX "channel_permission_overrides_principal_idx" ON "public"."channel_permission_overrides" USING "btree" ("principal_type", "principal_id");
-
-
-
 CREATE UNIQUE INDEX "channel_permission_overrides_unique" ON "public"."channel_permission_overrides" USING "btree" ("principal_type", "principal_id", "channel_id", "permission_key");
 
 
@@ -34267,10 +35140,6 @@ CREATE UNIQUE INDEX "channels_one_public_electron_per_app_key" ON "public"."chan
 
 
 CREATE UNIQUE INDEX "channels_one_public_ios_per_app_key" ON "public"."channels" USING "btree" ("app_id") WHERE (("public" = true) AND ("ios" = true));
-
-
-
-CREATE INDEX "daily_revenue_metrics_date_id_idx" ON "public"."daily_revenue_metrics" USING "btree" ("date_id");
 
 
 
@@ -34314,10 +35183,6 @@ CREATE INDEX "deploy_history_channel_app_idx" ON "public"."deploy_history" USING
 
 
 
-CREATE INDEX "deploy_history_channel_id_idx" ON "public"."deploy_history" USING "btree" ("channel_id");
-
-
-
 CREATE INDEX "deploy_history_deployed_at_idx" ON "public"."deploy_history" USING "btree" ("deployed_at");
 
 
@@ -34350,10 +35215,6 @@ CREATE INDEX "finx_channel_devices_channel_id" ON "public"."channel_devices" USI
 
 
 
-CREATE INDEX "finx_channels_app_id" ON "public"."channels" USING "btree" ("app_id");
-
-
-
 CREATE INDEX "finx_channels_owner_org" ON "public"."channels" USING "btree" ("owner_org");
 
 
@@ -34382,15 +35243,19 @@ CREATE INDEX "finx_orgs_stripe_info" ON "public"."stripe_info" USING "btree" ("p
 
 
 
+CREATE INDEX "idx_ai_release_usage_daily_org_id" ON "public"."ai_release_usage_daily" USING "btree" ("org_id");
+
+
+
+CREATE INDEX "idx_apikey_global_permissions_granted_by" ON "public"."apikey_global_permissions" USING "btree" ("granted_by");
+
+
+
 CREATE INDEX "idx_apikeys_expires_at" ON "public"."apikeys" USING "btree" ("expires_at") WHERE ("expires_at" IS NOT NULL);
 
 
 
 CREATE INDEX "idx_apikeys_key_hash" ON "public"."apikeys" USING "btree" ("key_hash") WHERE ("key_hash" IS NOT NULL);
-
-
-
-CREATE INDEX "idx_app_id_app_versions" ON "public"."app_versions" USING "btree" ("app_id");
 
 
 
@@ -34403,10 +35268,6 @@ CREATE INDEX "idx_app_id_version_name_devices" ON "public"."devices" USING "btre
 
 
 CREATE INDEX "idx_app_versions_app_deleted_created_at" ON "public"."app_versions" USING "btree" ("app_id", "deleted", "created_at" DESC);
-
-
-
-CREATE INDEX "idx_app_versions_created_at" ON "public"."app_versions" USING "btree" ("created_at");
 
 
 
@@ -34434,14 +35295,6 @@ CREATE INDEX "idx_app_versions_deleted_with_manifest" ON "public"."app_versions"
 
 
 
-CREATE INDEX "idx_app_versions_id" ON "public"."app_versions" USING "btree" ("id");
-
-
-
-CREATE INDEX "idx_app_versions_meta_id" ON "public"."app_versions_meta" USING "btree" ("id");
-
-
-
 CREATE INDEX "idx_app_versions_name" ON "public"."app_versions" USING "btree" ("name");
 
 
@@ -34451,10 +35304,6 @@ CREATE INDEX "idx_app_versions_owner_org_not_deleted" ON "public"."app_versions"
 
 
 CREATE INDEX "idx_app_versions_retention_cleanup" ON "public"."app_versions" USING "btree" ("deleted", "created_at", "app_id") WHERE ("deleted" = false);
-
-
-
-CREATE INDEX "idx_apps_created_at" ON "public"."apps" USING "btree" ("created_at");
 
 
 
@@ -34490,10 +35339,6 @@ CREATE INDEX "idx_audit_logs_org_created" ON "public"."audit_logs" USING "btree"
 
 
 
-CREATE INDEX "idx_audit_logs_org_id" ON "public"."audit_logs" USING "btree" ("org_id");
-
-
-
 CREATE INDEX "idx_audit_logs_record_id" ON "public"."audit_logs" USING "btree" ("record_id");
 
 
@@ -34522,10 +35367,6 @@ CREATE INDEX "idx_build_logs_user_id" ON "public"."build_logs" USING "btree" ("u
 
 
 
-CREATE INDEX "idx_build_requests_app" ON "public"."build_requests" USING "btree" ("app_id");
-
-
-
 CREATE INDEX "idx_build_requests_app_created_at" ON "public"."build_requests" USING "btree" ("app_id", "created_at");
 
 
@@ -34535,6 +35376,10 @@ CREATE INDEX "idx_build_requests_created_at_platform" ON "public"."build_request
 
 
 CREATE INDEX "idx_build_requests_job" ON "public"."build_requests" USING "btree" ("builder_job_id");
+
+
+
+CREATE INDEX "idx_build_requests_nonterminal_updated_at" ON "public"."build_requests" USING "btree" ("updated_at") WHERE (("status")::"text" <> ALL ((ARRAY['succeeded'::character varying, 'failed'::character varying, 'expired'::character varying, 'released'::character varying, 'cancelled'::character varying])::"text"[]));
 
 
 
@@ -34550,7 +35395,19 @@ CREATE INDEX "idx_build_requests_run_interval" ON "public"."build_requests" USIN
 
 
 
+CREATE INDEX "idx_cancel_save_offers_credit_grant_id" ON "public"."cancel_save_offers" USING "btree" ("credit_grant_id");
+
+
+
+CREATE INDEX "idx_cancel_save_offers_org_id" ON "public"."cancel_save_offers" USING "btree" ("org_id");
+
+
+
 CREATE INDEX "idx_capgo_credits_steps_org_id" ON "public"."capgo_credits_steps" USING "btree" ("org_id");
+
+
+
+CREATE INDEX "idx_channel_devices_owner_org" ON "public"."channel_devices" USING "btree" ("owner_org");
 
 
 
@@ -34582,19 +35439,19 @@ CREATE INDEX "idx_compatibility_events_app_created" ON "public"."compatibility_e
 
 
 
+CREATE INDEX "idx_compatibility_events_org_id" ON "public"."compatibility_events" USING "btree" ("org_id");
+
+
+
 CREATE INDEX "idx_compatibility_events_unresolved" ON "public"."compatibility_events" USING "btree" ("app_id") WHERE ("resolved_at" IS NULL);
 
 
 
+CREATE INDEX "idx_credit_auto_top_up_claims_org_claimed_at" ON "public"."credit_auto_top_up_claims" USING "btree" ("org_id", "claimed_at");
+
+
+
 CREATE INDEX "idx_cron_tasks_enabled" ON "public"."cron_tasks" USING "btree" ("enabled") WHERE ("enabled" = true);
-
-
-
-CREATE INDEX "idx_daily_build_time_app_date" ON "public"."daily_build_time" USING "btree" ("app_id", "date");
-
-
-
-CREATE INDEX "idx_daily_mau_app_id_date" ON "public"."daily_mau" USING "btree" ("app_id", "date");
 
 
 
@@ -34603,18 +35460,6 @@ CREATE INDEX "idx_daily_storage_hourly_date" ON "public"."daily_storage_hourly" 
 
 
 CREATE INDEX "idx_daily_storage_hourly_owner_org_date" ON "public"."daily_storage_hourly" USING "btree" ("owner_org", "date");
-
-
-
-CREATE INDEX "idx_daily_version_app_id" ON "public"."daily_version" USING "btree" ("app_id");
-
-
-
-CREATE INDEX "idx_daily_version_app_id_date" ON "public"."daily_version" USING "btree" ("app_id", "date");
-
-
-
-CREATE INDEX "idx_daily_version_version_name" ON "public"."daily_version" USING "btree" ("version_name");
 
 
 
@@ -34662,7 +35507,7 @@ CREATE INDEX "idx_id_app_id_app_versions_meta" ON "public"."app_versions_meta" U
 
 
 
-CREATE INDEX "idx_notification_app_settings_owner_org" ON "public"."notification_app_settings" USING "btree" ("owner_org");
+CREATE INDEX "idx_notification_app_settings_owner_org_app_id" ON "public"."notification_app_settings" USING "btree" ("owner_org", "app_id");
 
 
 
@@ -34670,7 +35515,7 @@ CREATE INDEX "idx_notification_campaigns_app_created" ON "public"."notification_
 
 
 
-CREATE INDEX "idx_notification_campaigns_owner_org" ON "public"."notification_campaigns" USING "btree" ("owner_org");
+CREATE INDEX "idx_notification_campaigns_owner_org_app_id" ON "public"."notification_campaigns" USING "btree" ("owner_org", "app_id");
 
 
 
@@ -34682,7 +35527,11 @@ CREATE INDEX "idx_notification_provider_configs_app" ON "public"."notification_p
 
 
 
-CREATE INDEX "idx_notification_provider_configs_owner_org" ON "public"."notification_provider_configs" USING "btree" ("owner_org");
+CREATE INDEX "idx_notification_provider_configs_owner_org_app_id" ON "public"."notification_provider_configs" USING "btree" ("owner_org", "app_id");
+
+
+
+CREATE INDEX "idx_onboarding_demo_data_owner_org" ON "public"."onboarding_demo_data" USING "btree" ("owner_org");
 
 
 
@@ -34691,6 +35540,46 @@ CREATE INDEX "idx_orgs_customer_id" ON "public"."orgs" USING "btree" ("customer_
 
 
 CREATE INDEX "idx_orgs_email_preferences" ON "public"."orgs" USING "gin" ("email_preferences");
+
+
+
+CREATE INDEX "idx_permissions_bundle_id" ON "public"."permissions" USING "btree" ("bundle_id");
+
+
+
+CREATE INDEX "idx_role_bindings_app_id" ON "public"."role_bindings" USING "btree" ("app_id");
+
+
+
+CREATE INDEX "idx_role_bindings_bundle_id" ON "public"."role_bindings" USING "btree" ("bundle_id");
+
+
+
+CREATE INDEX "idx_role_bindings_channel_id" ON "public"."role_bindings" USING "btree" ("channel_id");
+
+
+
+CREATE INDEX "idx_role_bindings_org_id" ON "public"."role_bindings" USING "btree" ("org_id");
+
+
+
+CREATE INDEX "idx_role_bindings_role_id" ON "public"."role_bindings" USING "btree" ("role_id");
+
+
+
+CREATE INDEX "idx_role_hierarchy_child_role_id" ON "public"."role_hierarchy" USING "btree" ("child_role_id");
+
+
+
+CREATE INDEX "idx_role_permissions_permission_id" ON "public"."role_permissions" USING "btree" ("permission_id");
+
+
+
+CREATE INDEX "idx_simulator_sessions_requested_by" ON "public"."simulator_sessions" USING "btree" ("requested_by");
+
+
+
+CREATE INDEX "idx_sso_provider_org_links_linked_by" ON "public"."sso_provider_org_links" USING "btree" ("linked_by");
 
 
 
@@ -34738,6 +35627,10 @@ CREATE INDEX "idx_usage_credit_consumptions_overage_event_id" ON "public"."usage
 
 
 
+CREATE INDEX "idx_usage_credit_grants_auto_top_up_claim" ON "public"."usage_credit_grants" USING "btree" ("org_id", (("source_ref" ->> 'claimId'::"text"))) WHERE (("source_ref" ->> 'claimId'::"text") IS NOT NULL);
+
+
+
 CREATE INDEX "idx_usage_credit_grants_org_expires" ON "public"."usage_credit_grants" USING "btree" ("org_id", "expires_at");
 
 
@@ -34754,10 +35647,6 @@ CREATE INDEX "idx_usage_credit_transactions_grant" ON "public"."usage_credit_tra
 
 
 
-CREATE INDEX "idx_usage_credit_transactions_org_id" ON "public"."usage_credit_transactions" USING "btree" ("org_id");
-
-
-
 CREATE INDEX "idx_usage_credit_transactions_org_time" ON "public"."usage_credit_transactions" USING "btree" ("org_id", "occurred_at" DESC);
 
 
@@ -34770,11 +35659,23 @@ CREATE INDEX "idx_usage_overage_events_metric" ON "public"."usage_overage_events
 
 
 
-CREATE INDEX "idx_usage_overage_events_org_id" ON "public"."usage_overage_events" USING "btree" ("org_id");
-
-
-
 CREATE INDEX "idx_usage_overage_events_org_time" ON "public"."usage_overage_events" USING "btree" ("org_id", "created_at" DESC);
+
+
+
+CREATE INDEX "idx_user_aha_email_sync_leases_expires_at" ON "public"."user_aha_email_sync_leases" USING "btree" ("expires_at", "lease_key");
+
+
+
+CREATE UNIQUE INDEX "idx_user_aha_email_sync_leases_last_backoff_token" ON "public"."user_aha_email_sync_leases" USING "btree" ("last_backoff_token") WHERE ("last_backoff_token" IS NOT NULL);
+
+
+
+CREATE INDEX "idx_user_aha_email_sync_leases_user_id" ON "public"."user_aha_email_sync_leases" USING "btree" ("user_id", "expires_at");
+
+
+
+CREATE INDEX "idx_user_password_compliance_org_id" ON "public"."user_password_compliance" USING "btree" ("org_id");
 
 
 
@@ -34782,7 +35683,15 @@ CREATE INDEX "idx_user_password_compliance_user_org" ON "public"."user_password_
 
 
 
+CREATE INDEX "idx_users_email" ON "public"."users" USING "btree" ("email");
+
+
+
 CREATE INDEX "idx_users_email_preferences" ON "public"."users" USING "gin" ("email_preferences");
+
+
+
+CREATE INDEX "idx_users_lower_trim_email" ON "public"."users" USING "btree" ("lower"("btrim"(("email")::"text"))) WHERE ("email" IS NOT NULL);
 
 
 
@@ -34795,6 +35704,10 @@ CREATE INDEX "idx_version_usage_app_channel_time" ON "public"."version_usage" US
 
 
 CREATE INDEX "idx_version_usage_version_name" ON "public"."version_usage" USING "btree" ("version_name");
+
+
+
+CREATE INDEX "idx_webhooks_created_by" ON "public"."webhooks" USING "btree" ("created_by");
 
 
 
@@ -34823,6 +35736,14 @@ CREATE INDEX "mcp_oauth_requests_expires_at_idx" ON "public"."mcp_oauth_requests
 
 
 CREATE INDEX "mcp_oauth_requests_ip_hash_idx" ON "public"."mcp_oauth_requests" USING "btree" ("ip_hash", "created_at") WHERE ("ip_hash" IS NOT NULL);
+
+
+
+CREATE INDEX "mcp_oauth_requests_previous_refresh_token_hash_idx" ON "public"."mcp_oauth_requests" USING "btree" ("previous_refresh_token_hash") WHERE ("previous_refresh_token_hash" IS NOT NULL);
+
+
+
+CREATE UNIQUE INDEX "mcp_oauth_requests_refresh_token_hash_idx" ON "public"."mcp_oauth_requests" USING "btree" ("refresh_token_hash") WHERE ("refresh_token_hash" IS NOT NULL);
 
 
 
@@ -35014,6 +35935,22 @@ CREATE INDEX "to_delete_accounts_removal_date_idx" ON "public"."to_delete_accoun
 
 
 
+CREATE INDEX "trial_activation_receipts_customer" ON "public"."trial_activation_receipts" USING "btree" ("customer_id");
+
+
+
+CREATE INDEX "trial_activation_receipts_due" ON "public"."trial_activation_receipts" USING "btree" ("retry_at", "customer_id") WHERE ("retry_at" IS NOT NULL);
+
+
+
+CREATE INDEX "trial_activation_receipts_org" ON "public"."trial_activation_receipts" USING "btree" ("org_id");
+
+
+
+CREATE INDEX "trial_schedule_recovery_due" ON "public"."trial_schedule_recovery" USING "btree" ("retry_at", "customer_id");
+
+
+
 CREATE UNIQUE INDEX "unique_app_version_lifetime_negative" ON "public"."version_meta" USING "btree" ("app_id", "version_id", "lifetime") WHERE ("size" < 0);
 
 
@@ -35150,7 +36087,7 @@ CREATE OR REPLACE TRIGGER "check_if_org_can_exist_org_users" AFTER DELETE ON "pu
 
 
 
-CREATE OR REPLACE TRIGGER "check_privileges" BEFORE INSERT OR UPDATE OF "user_id", "org_id", "rbac_role_name", "is_invite" ON "public"."org_users" FOR EACH ROW WHEN ((("current_setting"('request.jwt.claim.role'::"text", true) = ANY (ARRAY['authenticated'::"text", 'anon'::"text"])) AND COALESCE((NOT ("current_setting"('request.jwt.claim.email'::"text", true) = ANY (ARRAY['bot@capgo.app'::"text", 'test@capgo.app'::"text"]))), true))) EXECUTE FUNCTION "public"."check_org_user_privileges"();
+CREATE OR REPLACE TRIGGER "check_privileges" BEFORE INSERT OR UPDATE OF "user_id", "org_id", "rbac_role_name", "is_invite" ON "public"."org_users" FOR EACH ROW WHEN ((("public"."current_request_role"() = ANY (ARRAY['authenticated'::"text", 'anon'::"text"])) AND COALESCE((NOT ("current_setting"('request.jwt.claim.email'::"text", true) = ANY (ARRAY['bot@capgo.app'::"text", 'test@capgo.app'::"text"]))), true))) EXECUTE FUNCTION "public"."check_org_user_privileges"();
 
 
 
@@ -35175,6 +36112,10 @@ CREATE OR REPLACE TRIGGER "close_version_storage_lifetime" AFTER DELETE ON "publ
 
 
 CREATE OR REPLACE TRIGGER "create_app_stats_refresh_state" AFTER INSERT ON "public"."apps" FOR EACH ROW EXECUTE FUNCTION "public"."create_app_stats_refresh_state"();
+
+
+
+CREATE OR REPLACE TRIGGER "create_default_app_channels" AFTER INSERT ON "public"."apps" FOR EACH ROW EXECUTE FUNCTION "public"."create_default_app_channels"();
 
 
 
@@ -35474,6 +36415,10 @@ CREATE OR REPLACE TRIGGER "manifest_compat_update" INSTEAD OF UPDATE ON "public"
 
 
 
+CREATE OR REPLACE TRIGGER "mark_deleted_trial_receipt" BEFORE UPDATE OF "org_id" ON "public"."trial_activation_receipts" FOR EACH ROW WHEN ((("old"."org_id" IS NOT NULL) AND ("new"."org_id" IS NULL))) EXECUTE FUNCTION "public"."mark_deleted_trial_receipt"();
+
+
+
 CREATE OR REPLACE TRIGGER "mark_org_delete_cascade" BEFORE DELETE ON "public"."orgs" FOR EACH ROW EXECUTE FUNCTION "public"."mark_org_delete_cascade"();
 
 
@@ -35706,6 +36651,10 @@ CREATE OR REPLACE TRIGGER "reassign_webhook_created_by_before_user_delete" BEFOR
 
 
 
+CREATE OR REPLACE TRIGGER "reconcile_double_intent_on_user_update" AFTER UPDATE OF "onboarding" ON "public"."users" FOR EACH ROW WHEN ((("new"."created_via_invite" IS FALSE) AND (COALESCE(("new"."onboarding" ->> 'intent'::"text"), ''::"text") = ANY (ARRAY['both'::"text", 'exploring'::"text"])) AND (COALESCE(("old"."onboarding" ->> 'intent'::"text"), ''::"text") IS DISTINCT FROM COALESCE(("new"."onboarding" ->> 'intent'::"text"), ''::"text")))) EXECUTE FUNCTION "public"."reconcile_double_intent_on_user_update"();
+
+
+
 CREATE OR REPLACE TRIGGER "record_deployment_history_trigger" AFTER UPDATE OF "version" ON "public"."channels" FOR EACH ROW EXECUTE FUNCTION "public"."record_deployment_history"();
 
 
@@ -35906,6 +36855,16 @@ ALTER TABLE ONLY "auth_cf"."webauthn_credentials"
 
 
 
+ALTER TABLE ONLY "public"."agent_doc_feedback"
+    ADD CONSTRAINT "agent_doc_feedback_apikey_id_fkey" FOREIGN KEY ("apikey_id") REFERENCES "public"."apikeys"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."agent_doc_feedback"
+    ADD CONSTRAINT "agent_doc_feedback_org_id_fkey" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
+
+
+
 ALTER TABLE ONLY "public"."agent_identity_registrations"
     ADD CONSTRAINT "agent_identity_registrations_apikey_id_fkey" FOREIGN KEY ("apikey_id") REFERENCES "public"."apikeys"("id") ON DELETE SET NULL;
 
@@ -35953,6 +36912,21 @@ ALTER TABLE ONLY "public"."app_build_credentials"
 
 ALTER TABLE ONLY "public"."app_build_credentials"
     ADD CONSTRAINT "app_build_credentials_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth_cf"."users"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."app_code_sync"
+    ADD CONSTRAINT "app_code_sync_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "public"."apps"("app_id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."app_code_sync"
+    ADD CONSTRAINT "app_code_sync_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "public"."users"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."app_code_sync"
+    ADD CONSTRAINT "app_code_sync_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE SET NULL;
 
 
 
@@ -36008,6 +36982,11 @@ ALTER TABLE ONLY "public"."app_versions_meta"
 
 ALTER TABLE ONLY "public"."apps"
     ADD CONSTRAINT "apps_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id");
+
+
+
+ALTER TABLE ONLY "public"."build_ios_devices"
+    ADD CONSTRAINT "build_ios_devices_app_id_fkey" FOREIGN KEY ("app_id") REFERENCES "public"."apps"("app_id") ON DELETE CASCADE;
 
 
 
@@ -36113,6 +37092,11 @@ ALTER TABLE ONLY "public"."compatibility_events"
 
 ALTER TABLE ONLY "public"."compatibility_events"
     ADD CONSTRAINT "compatibility_events_org_id_fkey" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."credit_auto_top_up_claims"
+    ADD CONSTRAINT "credit_auto_top_up_claims_org_id_fkey" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
 
 
 
@@ -36316,17 +37300,17 @@ ALTER TABLE ONLY "public"."orgs"
 
 
 
-ALTER TABLE ONLY "public"."apps"
-    ADD CONSTRAINT "owner_org_id_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
-
-
-
 ALTER TABLE ONLY "public"."app_versions"
     ADD CONSTRAINT "owner_org_id_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
 
 
 
 ALTER TABLE ONLY "public"."app_versions_meta"
+    ADD CONSTRAINT "owner_org_id_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."apps"
     ADD CONSTRAINT "owner_org_id_fkey" FOREIGN KEY ("owner_org") REFERENCES "public"."orgs"("id") ON DELETE CASCADE;
 
 
@@ -36456,6 +37440,11 @@ ALTER TABLE ONLY "public"."to_delete_accounts"
 
 
 
+ALTER TABLE ONLY "public"."trial_activation_receipts"
+    ADD CONSTRAINT "trial_activation_receipts_org_id_fkey" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE SET NULL;
+
+
+
 ALTER TABLE ONLY "public"."usage_credit_consumptions"
     ADD CONSTRAINT "usage_credit_consumptions_grant_id_fkey" FOREIGN KEY ("grant_id") REFERENCES "public"."usage_credit_grants"("id") ON DELETE CASCADE;
 
@@ -36542,6 +37531,70 @@ ALTER TABLE ONLY "public"."webhooks"
 
 
 ALTER TABLE "auth_cf"."audit_log_entries" ENABLE ROW LEVEL SECURITY;
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."audit_log_entries" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."flow_state" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."identities" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."instances" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."mfa_amr_claims" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."mfa_challenges" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."mfa_factors" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."one_time_tokens" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."refresh_tokens" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."saml_providers" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."saml_relay_states" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."schema_migrations" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."sessions" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."sso_domains" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."sso_providers" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_all_api_roles" ON "auth_cf"."users" AS RESTRICTIVE TO "anon", "authenticated" USING (false) WITH CHECK (false);
+
 
 
 ALTER TABLE "auth_cf"."flow_state" ENABLE ROW LEVEL SECURITY;
@@ -36665,14 +37718,6 @@ CREATE POLICY "Allow insert org for user" ON "public"."orgs" FOR INSERT TO "auth
 
 
 CREATE POLICY "Allow member and owner to select" ON "public"."org_users" FOR SELECT TO "anon", "authenticated" USING (("org_id" = ANY (COALESCE(( SELECT "public"."org_member_readable_org_ids"() AS "org_member_readable_org_ids"), '{}'::"uuid"[]))));
-
-
-
-CREATE POLICY "Allow org admin to insert" ON "public"."org_users" FOR INSERT TO "anon", "authenticated" WITH CHECK ("public"."rbac_check_permission_request"("public"."rbac_perm_org_update_user_roles"(), "org_id", NULL::character varying, NULL::bigint));
-
-
-
-CREATE POLICY "Allow org admin to update" ON "public"."org_users" FOR UPDATE TO "anon", "authenticated" USING ("public"."rbac_check_permission_request"("public"."rbac_perm_org_update_user_roles"(), "org_id", NULL::character varying, NULL::bigint)) WITH CHECK ("public"."rbac_check_permission_request"("public"."rbac_perm_org_update_user_roles"(), "org_id", NULL::character varying, NULL::bigint));
 
 
 
@@ -36882,6 +37927,14 @@ CREATE POLICY "Deny all access on old_apps" ON "public"."old_apps" TO "anon", "a
 
 
 
+CREATE POLICY "Deny all direct access" ON "public"."agent_doc_feedback" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "Deny all direct access" ON "public"."agent_doc_feedback_quota" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
 CREATE POLICY "Deny all direct access" ON "public"."agent_identity_registrations" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
@@ -36891,6 +37944,10 @@ CREATE POLICY "Deny all direct access" ON "public"."ai_release_usage_daily" AS R
 
 
 CREATE POLICY "Deny all direct access" ON "public"."app_build_credentials" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "Deny all direct access" ON "public"."app_code_sync" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
 
@@ -36914,6 +37971,10 @@ CREATE POLICY "Deny all direct access" ON "public"."build_credentials_upload_tok
 
 
 
+CREATE POLICY "Deny all direct access" ON "public"."build_ios_devices" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
 CREATE POLICY "Deny all direct access" ON "public"."cancel_attempts" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
@@ -36923,6 +37984,14 @@ CREATE POLICY "Deny all direct access" ON "public"."cancel_save_offers" AS RESTR
 
 
 CREATE POLICY "Deny all direct access" ON "public"."channel_auto_pause_attempts" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "Deny all direct access" ON "public"."credit_auto_top_up_claims" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "Deny all direct access" ON "public"."cron_scheduler_state" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
 
@@ -36947,10 +38016,6 @@ CREATE POLICY "Deny all direct access" ON "public"."delta_version_prune_queue" A
 
 
 CREATE POLICY "Deny all direct access" ON "public"."http_dispatch_outbox" AS RESTRICTIVE USING (false) WITH CHECK (false);
-
-
-
-CREATE POLICY "Deny all direct access" ON "public"."http_dispatch_targets" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
 
@@ -36990,10 +38055,6 @@ CREATE POLICY "Deny all direct access" ON "public"."plugin_state_sync_state" AS 
 
 
 
-CREATE POLICY "Deny all direct access" ON "public"."queue_do_targets" AS RESTRICTIVE USING (false) WITH CHECK (false);
-
-
-
 CREATE POLICY "Deny all direct access" ON "public"."serving_policy_sync_failed" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
@@ -37015,6 +38076,10 @@ CREATE POLICY "Deny all direct access" ON "public"."updates_cache_purge_pending"
 
 
 CREATE POLICY "Deny all direct access" ON "public"."updates_cache_purge_state" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "Deny all direct access" ON "public"."user_aha_email_sync_leases" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
 
@@ -37234,7 +38299,7 @@ CREATE POLICY "Disallow owner to delete own users" ON "public"."users" FOR DELET
 
 
 
-CREATE POLICY "Enable select for authenticated users only" ON "public"."plans" FOR SELECT TO "anon", "authenticated" USING (true);
+CREATE POLICY "Enable select for anyone" ON "public"."plans" FOR SELECT TO "anon", "authenticated" USING (true);
 
 
 
@@ -37318,6 +38383,12 @@ CREATE POLICY "Users can read own security status" ON "public"."user_security" F
 
 
 
+ALTER TABLE "public"."agent_doc_feedback" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."agent_doc_feedback_quota" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "public"."agent_identity_registrations" ENABLE ROW LEVEL SECURITY;
 
 
@@ -37335,6 +38406,9 @@ ALTER TABLE "public"."apikeys" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."app_build_credentials" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."app_code_sync" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."app_metrics_cache" ENABLE ROW LEVEL SECURITY;
@@ -37371,6 +38445,9 @@ ALTER TABLE "public"."bandwidth_usage" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."build_credentials_upload_token_uses" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."build_ios_devices" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."build_logs" ENABLE ROW LEVEL SECURITY;
@@ -37459,6 +38536,12 @@ CREATE POLICY "compatibility_events_select" ON "public"."compatibility_events" F
 
 
 
+ALTER TABLE "public"."credit_auto_top_up_claims" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."cron_scheduler_state" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "public"."cron_tasks" ENABLE ROW LEVEL SECURITY;
 
 
@@ -37532,6 +38615,14 @@ CREATE POLICY "deny_all_direct_access" ON "public"."invoice_email_deliveries" AS
 
 
 CREATE POLICY "deny_all_direct_access" ON "public"."invoice_email_preferences" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_direct_access" ON "public"."trial_activation_receipts" AS RESTRICTIVE USING (false) WITH CHECK (false);
+
+
+
+CREATE POLICY "deny_direct_access" ON "public"."trial_schedule_recovery" AS RESTRICTIVE USING (false) WITH CHECK (false);
 
 
 
@@ -37625,9 +38716,6 @@ CREATE POLICY "groups_update" ON "public"."groups" FOR UPDATE TO "authenticated"
 
 
 ALTER TABLE "public"."http_dispatch_outbox" ENABLE ROW LEVEL SECURITY;
-
-
-ALTER TABLE "public"."http_dispatch_targets" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."invoice_email_deliveries" ENABLE ROW LEVEL SECURITY;
@@ -37729,9 +38817,6 @@ ALTER TABLE "public"."plugin_state_sync_state" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."processed_stripe_events" ENABLE ROW LEVEL SECURITY;
-
-
-ALTER TABLE "public"."queue_do_targets" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."read_replica_commit_marker" ENABLE ROW LEVEL SECURITY;
@@ -37873,6 +38958,12 @@ ALTER TABLE "public"."tmp_users" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."to_delete_accounts" ENABLE ROW LEVEL SECURITY;
 
 
+ALTER TABLE "public"."trial_activation_receipts" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."trial_schedule_recovery" ENABLE ROW LEVEL SECURITY;
+
+
 ALTER TABLE "public"."updates_cache_purge_pending" ENABLE ROW LEVEL SECURITY;
 
 
@@ -37889,6 +38980,9 @@ ALTER TABLE "public"."usage_credit_transactions" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."usage_overage_events" ENABLE ROW LEVEL SECURITY;
+
+
+ALTER TABLE "public"."user_aha_email_sync_leases" ENABLE ROW LEVEL SECURITY;
 
 
 ALTER TABLE "public"."user_password_compliance" ENABLE ROW LEVEL SECURITY;
@@ -37915,77 +39009,10 @@ ALTER TABLE "public"."webhook_deliveries" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "public"."webhooks" ENABLE ROW LEVEL SECURITY;
 
 
-CREATE PUBLICATION "capgo_google_eu_2_pub" WITH (publish = 'insert, update, delete, truncate');
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" OWNER TO "postgres";
 
 
 
-
-ALTER PUBLICATION "supabase_realtime" OWNER TO "postgres";
-
-
-
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."app_versions";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."apps";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."channel_devices";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."channels";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."delta_files";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."delta_sessions";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."notifications";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."onboarding_demo_data";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."org_users";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."orgs";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."read_replica_commit_marker";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."stripe_info";
-
-
-
-ALTER PUBLICATION "capgo_google_eu_2_pub" ADD TABLE ONLY "public"."version_files";
-
-
-
-
-
-
-GRANT USAGE ON SCHEMA "pganalyze" TO "pganalyze";
+GRANT USAGE ON SCHEMA "pscale_extensions" TO "pscale_superuser" WITH GRANT OPTION;
 
 
 
@@ -37993,9 +39020,8 @@ REVOKE USAGE ON SCHEMA "public" FROM PUBLIC;
 GRANT USAGE ON SCHEMA "public" TO "anon";
 GRANT USAGE ON SCHEMA "public" TO "authenticated";
 GRANT USAGE ON SCHEMA "public" TO "service_role";
-GRANT USAGE ON SCHEMA "public" TO "supabase_auth_admin";
-GRANT USAGE ON SCHEMA "public" TO "pganalyze";
 GRANT USAGE ON SCHEMA "public" TO "gotrue_cf";
+GRANT USAGE ON SCHEMA "public" TO "agent_ro";
 
 
 
@@ -38010,306 +39036,9 @@ GRANT USAGE ON SCHEMA "rbac_internal" TO "service_role";
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 REVOKE ALL ON FUNCTION "public"."accept_invitation_to_org"("org_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."accept_invitation_to_org"("org_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."accept_invitation_to_org"("org_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."accept_invitation_to_org"("org_id" "uuid") TO "authenticated";
 
 
 
@@ -38355,8 +39084,8 @@ GRANT ALL ON FUNCTION "public"."acknowledge_compatibility_event"("event_id" bigi
 
 
 REVOKE ALL ON FUNCTION "public"."acknowledge_compatibility_events"("event_ids" bigint[], "note" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."acknowledge_compatibility_events"("event_ids" bigint[], "note" "text") TO "service_role";
 GRANT ALL ON FUNCTION "public"."acknowledge_compatibility_events"("event_ids" bigint[], "note" "text") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."acknowledge_compatibility_events"("event_ids" bigint[], "note" "text") TO "service_role";
 
 
 
@@ -38369,6 +39098,7 @@ GRANT ALL ON FUNCTION "public"."add_double_intent_onboarding_paths"("p_onboardin
 
 
 
+REVOKE ALL ON FUNCTION "public"."aggregate_build_log_to_daily"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."aggregate_build_log_to_daily"() TO "service_role";
 
 
@@ -38399,6 +39129,8 @@ GRANT ALL ON FUNCTION "public"."app_has_real_bundle"("p_app_id" "text") TO "serv
 
 
 REVOKE ALL ON FUNCTION "public"."app_onboarding_cicd_timestamp"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."app_onboarding_cicd_timestamp"() TO "anon";
+GRANT ALL ON FUNCTION "public"."app_onboarding_cicd_timestamp"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."app_onboarding_cicd_timestamp"() TO "service_role";
 
 
@@ -38409,6 +39141,8 @@ GRANT ALL ON FUNCTION "public"."app_storage_cleanup_message"("p_app_id" "text", 
 
 
 REVOKE ALL ON FUNCTION "public"."app_version_manifest_jsonb_unmigrated"("p_version_id" bigint, "p_manifest" "public"."manifest_entry"[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."app_version_manifest_jsonb_unmigrated"("p_version_id" bigint, "p_manifest" "public"."manifest_entry"[]) TO "anon";
+GRANT ALL ON FUNCTION "public"."app_version_manifest_jsonb_unmigrated"("p_version_id" bigint, "p_manifest" "public"."manifest_entry"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."app_version_manifest_jsonb_unmigrated"("p_version_id" bigint, "p_manifest" "public"."manifest_entry"[]) TO "service_role";
 
 
@@ -38433,8 +39167,8 @@ GRANT ALL ON FUNCTION "public"."apps_readable_app_ids"() TO "authenticated";
 
 
 REVOKE ALL ON FUNCTION "public"."assert_console_daily_window"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."assert_console_daily_window"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "service_role";
 GRANT ALL ON FUNCTION "public"."assert_console_daily_window"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."assert_console_daily_window"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "service_role";
 
 
 
@@ -38473,6 +39207,11 @@ GRANT ALL ON FUNCTION "public"."assert_principal_can_grant_org_role"("p_org_id" 
 
 
 
+REVOKE ALL ON FUNCTION "public"."assert_request_principal_holds_role_permissions"("p_role_id" "uuid", "p_org_id" "uuid", "p_app_id" "uuid", "p_channel_rbac_id" "uuid", "p_bundle_id" bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."assert_request_principal_holds_role_permissions"("p_role_id" "uuid", "p_org_id" "uuid", "p_app_id" "uuid", "p_channel_rbac_id" "uuid", "p_bundle_id" bigint) TO "service_role";
+
+
+
 REVOKE ALL ON FUNCTION "public"."assert_request_principal_rank"("p_org_id" "uuid", "p_target_priority" integer, "p_mutation" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."assert_request_principal_rank"("p_org_id" "uuid", "p_target_priority" integer, "p_mutation" "text") TO "service_role";
 
@@ -38496,10 +39235,14 @@ GRANT ALL ON FUNCTION "public"."audit_logs_allowed_orgs"() TO "authenticated";
 
 
 REVOKE ALL ON FUNCTION "public"."auto_apikey_name_by_id"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."auto_apikey_name_by_id"() TO "anon";
+GRANT ALL ON FUNCTION "public"."auto_apikey_name_by_id"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."auto_apikey_name_by_id"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."auto_owner_org_by_app_id"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."auto_owner_org_by_app_id"() TO "service_role";
 
 
 
@@ -38539,6 +39282,9 @@ GRANT ALL ON FUNCTION "public"."bind_creating_apikey_to_org_on_create"() TO "ser
 
 
 REVOKE ALL ON FUNCTION "public"."calculate_credit_cost"("p_metric" "public"."credit_metric_type", "p_overage_amount" numeric) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."calculate_credit_cost"("p_metric" "public"."credit_metric_type", "p_overage_amount" numeric) TO "anon";
+GRANT ALL ON FUNCTION "public"."calculate_credit_cost"("p_metric" "public"."credit_metric_type", "p_overage_amount" numeric) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."calculate_credit_cost"("p_metric" "public"."credit_metric_type", "p_overage_amount" numeric) TO "service_role";
 
 
 
@@ -38546,13 +39292,15 @@ REVOKE ALL ON FUNCTION "public"."calculate_credit_cost"("p_metric" "public"."cre
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."org_metrics_cache" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."org_metrics_cache" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."org_metrics_cache" TO "service_role";
+GRANT ALL ON TABLE "public"."org_metrics_cache" TO "anon";
+GRANT ALL ON TABLE "public"."org_metrics_cache" TO "authenticated";
+GRANT ALL ON TABLE "public"."org_metrics_cache" TO "service_role";
+GRANT SELECT ON TABLE "public"."org_metrics_cache" TO "agent_ro";
 
 
 
 REVOKE ALL ON FUNCTION "public"."calculate_org_metrics_cache_entry"("p_org_id" "uuid", "p_start_date" "date", "p_end_date" "date") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."calculate_org_metrics_cache_entry"("p_org_id" "uuid", "p_start_date" "date", "p_end_date" "date") TO "service_role";
 
 
 
@@ -38607,6 +39355,8 @@ GRANT ALL ON FUNCTION "public"."canceled_org_retention_warning_meets_lead_time_a
 
 
 REVOKE ALL ON FUNCTION "public"."channel_devices_force_admin_origin"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."channel_devices_force_admin_origin"() TO "anon";
+GRANT ALL ON FUNCTION "public"."channel_devices_force_admin_origin"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."channel_devices_force_admin_origin"() TO "service_role";
 
 
@@ -38650,9 +39400,9 @@ GRANT ALL ON FUNCTION "public"."channel_update_package_mismatch"("p_update_packa
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."apikeys" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."apikeys" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."apikeys" TO "service_role";
+GRANT ALL ON TABLE "public"."apikeys" TO "anon";
+GRANT ALL ON TABLE "public"."apikeys" TO "authenticated";
+GRANT ALL ON TABLE "public"."apikeys" TO "service_role";
 
 
 
@@ -38689,16 +39439,16 @@ GRANT ALL ON FUNCTION "public"."check_org_hashed_key_enforcement"("org_id" "uuid
 
 
 REVOKE ALL ON FUNCTION "public"."check_org_members_2fa_enabled"("org_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."check_org_members_2fa_enabled"("org_id" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."check_org_members_2fa_enabled"("org_id" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."check_org_members_2fa_enabled"("org_id" "uuid") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."check_org_members_2fa_enabled"("org_id" "uuid") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."check_org_members_password_policy"("org_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."check_org_members_password_policy"("org_id" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."check_org_members_password_policy"("org_id" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."check_org_members_password_policy"("org_id" "uuid") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."check_org_members_password_policy"("org_id" "uuid") TO "service_role";
 
 
 
@@ -38765,6 +39515,7 @@ GRANT ALL ON FUNCTION "public"."cleanup_completed_onboarding_apps"() TO "service
 
 
 REVOKE ALL ON FUNCTION "public"."cleanup_expired_apikeys"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."cleanup_expired_apikeys"() TO "service_role";
 
 
 
@@ -38784,10 +39535,12 @@ GRANT ALL ON FUNCTION "public"."cleanup_expired_platform_impersonation_sessions"
 
 
 REVOKE ALL ON FUNCTION "public"."cleanup_frequent_job_details"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."cleanup_frequent_job_details"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."cleanup_job_run_details_7days"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."cleanup_job_run_details_7days"() TO "service_role";
 
 
 
@@ -38796,13 +39549,8 @@ GRANT ALL ON FUNCTION "public"."cleanup_long_canceled_org_data"() TO "service_ro
 
 
 
-REVOKE ALL ON FUNCTION "public"."cleanup_net_http_response"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."cleanup_net_http_response"() TO "service_role";
-
-
-
-REVOKE ALL ON FUNCTION "public"."cleanup_old_audit_logs"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."cleanup_old_audit_logs"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) TO "service_role";
+REVOKE ALL ON FUNCTION "public"."cleanup_old_audit_logs"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."cleanup_old_audit_logs"() TO "service_role";
 
 
 
@@ -38829,6 +39577,7 @@ GRANT ALL ON FUNCTION "public"."cleanup_tmp_users"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."cleanup_webhook_deliveries"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."cleanup_webhook_deliveries"() TO "service_role";
 
 
 
@@ -38911,28 +39660,39 @@ GRANT ALL ON FUNCTION "public"."count_active_users"("app_ids" character varying[
 
 
 REVOKE ALL ON FUNCTION "public"."count_all_need_upgrade"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."count_all_need_upgrade"() TO "anon";
+GRANT ALL ON FUNCTION "public"."count_all_need_upgrade"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."count_all_need_upgrade"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."count_all_onboarded"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."count_all_onboarded"() TO "anon";
+GRANT ALL ON FUNCTION "public"."count_all_onboarded"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."count_all_onboarded"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."count_all_plans_v2"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."count_all_plans_v2"() TO "anon";
+GRANT ALL ON FUNCTION "public"."count_all_plans_v2"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."count_all_plans_v2"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."count_non_compliant_bundles"("org_id" "uuid", "required_key" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."count_non_compliant_bundles"("org_id" "uuid", "required_key" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."count_non_compliant_bundles"("org_id" "uuid", "required_key" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."count_non_compliant_bundles"("org_id" "uuid", "required_key" "text") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."create_app_stats_refresh_state"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."create_app_stats_refresh_state"() TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."create_default_app_channels"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."create_default_app_channels"() TO "service_role";
 
 
 
@@ -38951,6 +39711,8 @@ GRANT ALL ON FUNCTION "public"."current_app_preview_binding_id"("p_owner_org" "u
 
 
 
+GRANT ALL ON FUNCTION "public"."current_request_role"() TO "anon";
+GRANT ALL ON FUNCTION "public"."current_request_role"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."current_request_role"() TO "service_role";
 
 
@@ -38987,18 +39749,14 @@ GRANT ALL ON FUNCTION "public"."delete_group_with_bindings"("group_id" "uuid") T
 
 
 
-REVOKE ALL ON FUNCTION "public"."delete_http_response"("request_id" bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."delete_http_response"("request_id" bigint) TO "service_role";
-
-
-
 REVOKE ALL ON FUNCTION "public"."delete_non_compliant_bundles"("org_id" "uuid", "required_key" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."delete_non_compliant_bundles"("org_id" "uuid", "required_key" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_non_compliant_bundles"("org_id" "uuid", "required_key" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."delete_non_compliant_bundles"("org_id" "uuid", "required_key" "text") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delete_old_deleted_apps"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delete_old_deleted_apps"() TO "service_role";
 
 
 
@@ -39008,28 +39766,34 @@ GRANT ALL ON FUNCTION "public"."delete_old_deleted_versions"() TO "service_role"
 
 
 REVOKE ALL ON FUNCTION "public"."delete_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."delete_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."delete_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delete_user"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."delete_user"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delete_user"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."delete_user"() TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delta_app_has_unconverted_references"("p_app_id" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_app_has_unconverted_references"("p_app_id" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_app_has_unconverted_references"("p_app_id" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_app_has_unconverted_references"("p_app_id" "text") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delta_app_has_upload_in_progress"("p_app_id" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_app_has_upload_in_progress"("p_app_id" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_app_has_upload_in_progress"("p_app_id" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_app_has_upload_in_progress"("p_app_id" "text") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delta_canonical_path"("p_s3_path" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_canonical_path"("p_s3_path" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_canonical_path"("p_s3_path" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_canonical_path"("p_s3_path" "text") TO "service_role";
 
 
@@ -39039,21 +39803,23 @@ REVOKE ALL ON FUNCTION "public"."delta_enqueue_deleted_version_files_prune"() FR
 
 
 REVOKE ALL ON FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_entry_key"("p_s3_path" "text", "p_file_name" "text", "p_file_hash" "text") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delta_file_hash"("p_file_hash" "text", "p_file_hash_bin" "bytea") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."delta_file_hash"("p_file_hash" "text", "p_file_hash_bin" "bytea") TO "service_role";
 GRANT ALL ON FUNCTION "public"."delta_file_hash"("p_file_hash" "text", "p_file_hash_bin" "bytea") TO "anon";
 GRANT ALL ON FUNCTION "public"."delta_file_hash"("p_file_hash" "text", "p_file_hash_bin" "bytea") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."delta_file_hash"("p_file_hash" "text", "p_file_hash_bin" "bytea") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delta_file_s3_path"("p_s3_path" "text", "p_app_id" "text", "p_file_name" "text", "p_path_org" "uuid", "p_path_session" "bytea", "p_path_sha" "bytea") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."delta_file_s3_path"("p_s3_path" "text", "p_app_id" "text", "p_file_name" "text", "p_path_org" "uuid", "p_path_session" "bytea", "p_path_sha" "bytea") TO "service_role";
 GRANT ALL ON FUNCTION "public"."delta_file_s3_path"("p_s3_path" "text", "p_app_id" "text", "p_file_name" "text", "p_path_org" "uuid", "p_path_session" "bytea", "p_path_sha" "bytea") TO "anon";
 GRANT ALL ON FUNCTION "public"."delta_file_s3_path"("p_s3_path" "text", "p_app_id" "text", "p_file_name" "text", "p_path_org" "uuid", "p_path_session" "bytea", "p_path_sha" "bytea") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."delta_file_s3_path"("p_s3_path" "text", "p_app_id" "text", "p_file_name" "text", "p_path_org" "uuid", "p_path_session" "bytea", "p_path_sha" "bytea") TO "service_role";
 
 
 
@@ -39117,6 +39883,8 @@ GRANT ALL ON FUNCTION "public"."delta_gc_finish_orphan_prefix"("p_prefix" "text"
 
 
 REVOKE ALL ON FUNCTION "public"."delta_gc_lock_key"("p_app_id" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_gc_lock_key"("p_app_id" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_gc_lock_key"("p_app_id" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_gc_lock_key"("p_app_id" "text") TO "service_role";
 
 
@@ -39151,6 +39919,8 @@ GRANT ALL ON FUNCTION "public"."delta_gc_settle"("p_path" "text", "p_referenced"
 
 
 REVOKE ALL ON FUNCTION "public"."delta_gc_unreferenced_paths"("p_paths" "text"[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_gc_unreferenced_paths"("p_paths" "text"[]) TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_gc_unreferenced_paths"("p_paths" "text"[]) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_gc_unreferenced_paths"("p_paths" "text"[]) TO "service_role";
 
 
@@ -39161,6 +39931,8 @@ GRANT ALL ON FUNCTION "public"."delta_gc_wait_for_lease"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."delta_path_key"("p_s3_path" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_path_key"("p_s3_path" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_path_key"("p_s3_path" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_path_key"("p_s3_path" "text") TO "service_role";
 
 
@@ -39196,11 +39968,15 @@ GRANT ALL ON FUNCTION "public"."delta_storage_setting"("p_name" "text", "p_defau
 
 
 REVOKE ALL ON FUNCTION "public"."delta_version_has_entry"("p_version_id" bigint, "p_s3_path" "text", "p_file_hash" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_version_has_entry"("p_version_id" bigint, "p_s3_path" "text", "p_file_hash" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_version_has_entry"("p_version_id" bigint, "p_s3_path" "text", "p_file_hash" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_version_has_entry"("p_version_id" bigint, "p_s3_path" "text", "p_file_hash" "text") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."delta_version_keeps_files"("p_deleted" boolean, "p_deleted_at" timestamp with time zone, "p_updated_at" timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."delta_version_keeps_files"("p_deleted" boolean, "p_deleted_at" timestamp with time zone, "p_updated_at" timestamp with time zone) TO "anon";
+GRANT ALL ON FUNCTION "public"."delta_version_keeps_files"("p_deleted" boolean, "p_deleted_at" timestamp with time zone, "p_updated_at" timestamp with time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."delta_version_keeps_files"("p_deleted" boolean, "p_deleted_at" timestamp with time zone, "p_updated_at" timestamp with time zone) TO "service_role";
 
 
@@ -39255,6 +40031,8 @@ GRANT ALL ON FUNCTION "public"."enforce_public_channel_app_settings_permission"(
 
 
 
+GRANT ALL ON FUNCTION "public"."enforce_role_binding_role_scope"() TO "anon";
+GRANT ALL ON FUNCTION "public"."enforce_role_binding_role_scope"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."enforce_role_binding_role_scope"() TO "service_role";
 
 
@@ -39275,10 +40053,12 @@ GRANT ALL ON FUNCTION "public"."enqueue_app_onboarding_refreshes"("p_limit" inte
 
 
 REVOKE ALL ON FUNCTION "public"."enqueue_channel_device_counts"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."enqueue_channel_device_counts"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."enqueue_credit_usage_alert"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."enqueue_credit_usage_alert"() TO "service_role";
 
 
 
@@ -39315,23 +40095,23 @@ GRANT ALL ON FUNCTION "public"."exist_app"("appid" character varying) TO "authen
 
 
 REVOKE ALL ON FUNCTION "public"."exist_app_v2"("appid" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."exist_app_v2"("appid" character varying) TO "service_role";
 GRANT ALL ON FUNCTION "public"."exist_app_v2"("appid" character varying) TO "anon";
 GRANT ALL ON FUNCTION "public"."exist_app_v2"("appid" character varying) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."exist_app_v2"("appid" character varying) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying) TO "service_role";
 GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying) TO "anon";
 GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "service_role";
 GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."exist_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "service_role";
 
 
 
@@ -39341,6 +40121,7 @@ GRANT ALL ON FUNCTION "public"."expire_simulator_sessions"("p_org_id" "uuid") TO
 
 
 REVOKE ALL ON FUNCTION "public"."expire_usage_credits"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."expire_usage_credits"() TO "service_role";
 
 
 
@@ -39361,9 +40142,13 @@ GRANT ALL ON FUNCTION "public"."finish_app_storage_cleanup_pass"("p_app_id" "tex
 
 
 REVOKE ALL ON FUNCTION "public"."force_valid_user_id_on_app"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."force_valid_user_id_on_app"() TO "anon";
+GRANT ALL ON FUNCTION "public"."force_valid_user_id_on_app"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."force_valid_user_id_on_app"() TO "service_role";
 
 
 
+REVOKE ALL ON FUNCTION "public"."generate_org_on_user_create"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."generate_org_on_user_create"() TO "service_role";
 
 
@@ -39378,9 +40163,10 @@ GRANT ALL ON FUNCTION "public"."generate_org_user_stripe_info_on_org_create"() T
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."apps" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."apps" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."apps" TO "service_role";
+GRANT ALL ON TABLE "public"."apps" TO "anon";
+GRANT ALL ON TABLE "public"."apps" TO "authenticated";
+GRANT ALL ON TABLE "public"."apps" TO "service_role";
+GRANT SELECT ON TABLE "public"."apps" TO "agent_ro";
 
 
 
@@ -39409,8 +40195,8 @@ GRANT ALL ON FUNCTION "public"."get_apikey_header"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."get_app_access_rbac"("p_app_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_app_access_rbac"("p_app_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_app_access_rbac"("p_app_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_app_access_rbac"("p_app_id" "uuid") TO "authenticated";
 
 
 
@@ -39421,15 +40207,15 @@ GRANT ALL ON FUNCTION "public"."get_app_cicd_encryption_policy"("p_app_id" chara
 
 
 REVOKE ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_app_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "service_role";
 
 
 
@@ -39447,9 +40233,9 @@ GRANT ALL ON FUNCTION "public"."get_app_stats_refresh_state"("p_app_id" characte
 
 
 REVOKE ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_app_versions"("appid" character varying, "name_version" character varying, "apikey" "text") TO "service_role";
 
 
 
@@ -39459,8 +40245,8 @@ GRANT ALL ON FUNCTION "public"."get_bundle_channel_removals"("p_app_id" "text", 
 
 
 REVOKE ALL ON FUNCTION "public"."get_bundle_upload_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_bundle_upload_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_bundle_upload_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_bundle_upload_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "service_role";
 
 
 
@@ -39472,8 +40258,8 @@ GRANT ALL ON FUNCTION "public"."get_channel_current_bundle_rbac"("p_app_id" char
 
 
 REVOKE ALL ON FUNCTION "public"."get_channels_previous_deploys"("p_app_id" character varying, "p_exclude_version_id" bigint, "p_channel_ids" bigint[], "p_cutoffs" timestamp with time zone[], "p_per_channel" integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_channels_previous_deploys"("p_app_id" character varying, "p_exclude_version_id" bigint, "p_channel_ids" bigint[], "p_cutoffs" timestamp with time zone[], "p_per_channel" integer) TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_channels_previous_deploys"("p_app_id" character varying, "p_exclude_version_id" bigint, "p_channel_ids" bigint[], "p_cutoffs" timestamp with time zone[], "p_per_channel" integer) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_channels_previous_deploys"("p_app_id" character varying, "p_exclude_version_id" bigint, "p_channel_ids" bigint[], "p_cutoffs" timestamp with time zone[], "p_per_channel" integer) TO "service_role";
 
 
 
@@ -39489,41 +40275,46 @@ GRANT ALL ON FUNCTION "public"."get_current_plan_max_org"("orgid" "uuid") TO "au
 
 
 REVOKE ALL ON FUNCTION "public"."get_current_plan_name_org"("orgid" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_current_plan_name_org"("orgid" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_current_plan_name_org"("orgid" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_current_plan_name_org"("orgid" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_customer_counts"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_customer_counts"() TO "anon";
+GRANT ALL ON FUNCTION "public"."get_customer_counts"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_customer_counts"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_cycle_info_org"("orgid" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_cycle_info_org"("orgid" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_cycle_info_org"("orgid" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_cycle_info_org"("orgid" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_db_url"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_db_url"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_deploy_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_deploy_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_deploy_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_deploy_daily_counts"("p_app_ids" character varying[], "p_start" timestamp with time zone, "p_end" timestamp with time zone) TO "service_role";
 
 
 
+REVOKE ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid") TO "service_role";
 
 
 
+REVOKE ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_global_metrics"("org_id" "uuid", "start_date" "date", "end_date" "date") TO "service_role";
 
 
 
@@ -39587,9 +40378,9 @@ GRANT ALL ON FUNCTION "public"."get_org_credits_used_in_period"("p_org_id" "uuid
 
 
 REVOKE ALL ON FUNCTION "public"."get_org_members"("guild_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_org_members"("guild_id" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_org_members"("guild_id" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_org_members"("guild_id" "uuid") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_org_members"("guild_id" "uuid") TO "service_role";
 
 
 
@@ -39599,8 +40390,8 @@ GRANT ALL ON FUNCTION "public"."get_org_members"("user_id" "uuid", "guild_id" "u
 
 
 REVOKE ALL ON FUNCTION "public"."get_org_members_rbac"("p_org_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_org_members_rbac"("p_org_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_org_members_rbac"("p_org_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_org_members_rbac"("p_org_id" "uuid") TO "authenticated";
 
 
 
@@ -39616,8 +40407,8 @@ GRANT ALL ON FUNCTION "public"."get_org_perm_for_apikey"("apikey" "text", "app_i
 
 
 REVOKE ALL ON FUNCTION "public"."get_org_perm_for_apikey_v2"("apikey" "text", "app_id" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_org_perm_for_apikey_v2"("apikey" "text", "app_id" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_org_perm_for_apikey_v2"("apikey" "text", "app_id" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_org_perm_for_apikey_v2"("apikey" "text", "app_id" "text") TO "authenticated";
 
 
 
@@ -39645,15 +40436,15 @@ GRANT ALL ON FUNCTION "public"."get_org_terminal_time_unit"("p_org_id" "uuid", "
 
 
 REVOKE ALL ON FUNCTION "public"."get_org_user_access_rbac"("p_user_id" "uuid", "p_org_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_org_user_access_rbac"("p_user_id" "uuid", "p_org_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_org_user_access_rbac"("p_user_id" "uuid", "p_org_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_org_user_access_rbac"("p_user_id" "uuid", "p_org_id" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_organization_cli_warnings"("orgid" "uuid", "cli_version" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_organization_cli_warnings"("orgid" "uuid", "cli_version" "text") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_organization_cli_warnings"("orgid" "uuid", "cli_version" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_organization_cli_warnings"("orgid" "uuid", "cli_version" "text") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_organization_cli_warnings"("orgid" "uuid", "cli_version" "text") TO "service_role";
 
 
 
@@ -39698,14 +40489,14 @@ GRANT ALL ON FUNCTION "public"."get_plan_usage_and_fit_uncached"("orgid" "uuid")
 
 
 REVOKE ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid", "cycle_start" "date", "cycle_end" "date") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid", "cycle_start" "date", "cycle_end" "date") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid", "cycle_start" "date", "cycle_end" "date") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_plan_usage_percent_detailed"("orgid" "uuid", "cycle_start" "date", "cycle_end" "date") TO "authenticated";
 
 
 
@@ -39754,25 +40545,26 @@ GRANT ALL ON FUNCTION "public"."get_total_storage_size_org"("org_id" "uuid") TO 
 
 
 REVOKE ALL ON FUNCTION "public"."get_update_daily_counts"("p_app_ids" character varying[], "p_start" "date", "p_end" "date") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_update_daily_counts"("p_app_ids" character varying[], "p_start" "date", "p_end" "date") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_update_daily_counts"("p_app_ids" character varying[], "p_start" "date", "p_end" "date") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_update_daily_counts"("p_app_ids" character varying[], "p_start" "date", "p_end" "date") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_update_stats"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_update_stats"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_user_id"("apikey" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_user_id"("apikey" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_user_id"("apikey" "text") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_user_id"("apikey" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."get_user_id"("apikey" "text") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_user_id"("apikey" "text", "app_id" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."get_user_id"("apikey" "text", "app_id" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_user_id"("apikey" "text", "app_id" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."get_user_id"("apikey" "text", "app_id" "text") TO "authenticated";
 
 
 
@@ -39783,26 +40575,30 @@ GRANT ALL ON FUNCTION "public"."get_user_main_org_id"("user_id" "uuid") TO "auth
 
 
 REVOKE ALL ON FUNCTION "public"."get_user_main_org_id_by_app_id"("app_id" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_user_main_org_id_by_app_id"("app_id" "text") TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_user_main_org_id_by_app_id"("app_id" "text") TO "anon";
 GRANT ALL ON FUNCTION "public"."get_user_main_org_id_by_app_id"("app_id" "text") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_user_main_org_id_by_app_id"("app_id" "text") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_user_org_ids"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_user_org_ids"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."get_user_org_ids"() TO "anon";
 GRANT ALL ON FUNCTION "public"."get_user_org_ids"() TO "authenticated";
-GRANT ALL ON FUNCTION "public"."get_user_org_ids"() TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_versions" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_versions" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_versions" TO "service_role";
+GRANT ALL ON TABLE "public"."app_versions" TO "anon";
+GRANT ALL ON TABLE "public"."app_versions" TO "authenticated";
+GRANT ALL ON TABLE "public"."app_versions" TO "service_role";
+GRANT SELECT ON TABLE "public"."app_versions" TO "agent_ro";
 
 
 
 REVOKE ALL ON FUNCTION "public"."get_versions_with_no_metadata"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."get_versions_with_no_metadata"() TO "anon";
+GRANT ALL ON FUNCTION "public"."get_versions_with_no_metadata"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_versions_with_no_metadata"() TO "service_role";
 
 
 
@@ -39849,14 +40645,16 @@ GRANT ALL ON FUNCTION "public"."guard_org_support_channel"() TO "service_role";
 
 
 
+GRANT ALL ON FUNCTION "public"."guard_owner_org_reassignment"() TO "anon";
+GRANT ALL ON FUNCTION "public"."guard_owner_org_reassignment"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."guard_owner_org_reassignment"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."has_2fa_enabled"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."has_2fa_enabled"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."has_2fa_enabled"() TO "anon";
 GRANT ALL ON FUNCTION "public"."has_2fa_enabled"() TO "authenticated";
-GRANT ALL ON FUNCTION "public"."has_2fa_enabled"() TO "service_role";
 
 
 
@@ -39896,14 +40694,12 @@ GRANT ALL ON FUNCTION "public"."has_usage_credits_org"("orgid" "uuid", "appid" c
 
 REVOKE ALL ON FUNCTION "public"."hook_before_user_created"("event" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."hook_before_user_created"("event" "jsonb") TO "service_role";
-GRANT ALL ON FUNCTION "public"."hook_before_user_created"("event" "jsonb") TO "supabase_auth_admin";
 GRANT ALL ON FUNCTION "public"."hook_before_user_created"("event" "jsonb") TO "gotrue_cf";
 
 
 
 REVOKE ALL ON FUNCTION "public"."hook_send_email"("event" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."hook_send_email"("event" "jsonb") TO "service_role";
-GRANT ALL ON FUNCTION "public"."hook_send_email"("event" "jsonb") TO "supabase_auth_admin";
 GRANT ALL ON FUNCTION "public"."hook_send_email"("event" "jsonb") TO "gotrue_cf";
 
 
@@ -39914,11 +40710,15 @@ GRANT ALL ON FUNCTION "public"."http_dispatch_post"("p_target" "text", "p_url" "
 
 
 REVOKE ALL ON FUNCTION "public"."internal_request_db_user_names"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."internal_request_db_user_names"() TO "anon";
+GRANT ALL ON FUNCTION "public"."internal_request_db_user_names"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."internal_request_db_user_names"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."internal_request_role_names"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."internal_request_role_names"() TO "anon";
+GRANT ALL ON FUNCTION "public"."internal_request_role_names"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."internal_request_role_names"() TO "service_role";
 
 
@@ -39929,8 +40729,8 @@ GRANT ALL ON FUNCTION "public"."invalidate_updates_edge_cache"() TO "service_rol
 
 
 REVOKE ALL ON FUNCTION "public"."invite_user_to_org_rbac"("email" character varying, "org_id" "uuid", "role_name" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."invite_user_to_org_rbac"("email" character varying, "org_id" "uuid", "role_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."invite_user_to_org_rbac"("email" character varying, "org_id" "uuid", "role_name" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."invite_user_to_org_rbac"("email" character varying, "org_id" "uuid", "role_name" "text") TO "authenticated";
 
 
 
@@ -39957,16 +40757,16 @@ GRANT ALL ON FUNCTION "public"."is_allowed_action"("apikey" "text", "appid" "tex
 
 
 REVOKE ALL ON FUNCTION "public"."is_allowed_action_org"("orgid" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."is_allowed_action_org"("orgid" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."is_allowed_action_org"("orgid" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."is_allowed_action_org"("orgid" "uuid") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."is_allowed_action_org"("orgid" "uuid") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."is_allowed_action_org_action"("orgid" "uuid", "actions" "public"."action_type"[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."is_allowed_action_org_action"("orgid" "uuid", "actions" "public"."action_type"[]) TO "service_role";
 GRANT ALL ON FUNCTION "public"."is_allowed_action_org_action"("orgid" "uuid", "actions" "public"."action_type"[]) TO "anon";
 GRANT ALL ON FUNCTION "public"."is_allowed_action_org_action"("orgid" "uuid", "actions" "public"."action_type"[]) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."is_allowed_action_org_action"("orgid" "uuid", "actions" "public"."action_type"[]) TO "service_role";
 
 
 
@@ -40003,15 +40803,17 @@ GRANT ALL ON FUNCTION "public"."is_app_owner"("appid" character varying) TO "ser
 
 
 
+REVOKE ALL ON FUNCTION "public"."is_app_owner"("apikey" "text", "appid" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."is_app_owner"("apikey" "text", "appid" character varying) TO "service_role";
 GRANT ALL ON FUNCTION "public"."is_app_owner"("apikey" "text", "appid" character varying) TO "anon";
 GRANT ALL ON FUNCTION "public"."is_app_owner"("apikey" "text", "appid" character varying) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."is_app_owner"("apikey" "text", "appid" character varying) TO "service_role";
 
 
 
+REVOKE ALL ON FUNCTION "public"."is_app_owner"("userid" "uuid", "appid" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."is_app_owner"("userid" "uuid", "appid" character varying) TO "service_role";
 GRANT ALL ON FUNCTION "public"."is_app_owner"("userid" "uuid", "appid" character varying) TO "anon";
 GRANT ALL ON FUNCTION "public"."is_app_owner"("userid" "uuid", "appid" character varying) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."is_app_owner"("userid" "uuid", "appid" character varying) TO "service_role";
 
 
 
@@ -40059,6 +40861,8 @@ GRANT ALL ON FUNCTION "public"."is_good_plan_v5_org"("orgid" "uuid") TO "authent
 
 
 REVOKE ALL ON FUNCTION "public"."is_internal_request_role"("caller_role" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."is_internal_request_role"("caller_role" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."is_internal_request_role"("caller_role" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."is_internal_request_role"("caller_role" "text") TO "service_role";
 
 
@@ -40080,9 +40884,10 @@ GRANT ALL ON FUNCTION "public"."is_nested_self_org_departure_cleanup"("p_org_id"
 
 
 
+REVOKE ALL ON FUNCTION "public"."is_not_deleted"("email_check" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."is_not_deleted"("email_check" character varying) TO "service_role";
 GRANT ALL ON FUNCTION "public"."is_not_deleted"("email_check" character varying) TO "anon";
 GRANT ALL ON FUNCTION "public"."is_not_deleted"("email_check" character varying) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."is_not_deleted"("email_check" character varying) TO "service_role";
 
 
 
@@ -40139,8 +40944,8 @@ GRANT ALL ON FUNCTION "public"."is_paying_and_good_plan_org_action"("orgid" "uui
 
 REVOKE ALL ON FUNCTION "public"."is_paying_org"("orgid" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."is_paying_org"("orgid" "uuid") TO "service_role";
-GRANT ALL ON FUNCTION "public"."is_paying_org"("orgid" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."is_paying_org"("orgid" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."is_paying_org"("orgid" "uuid") TO "authenticated";
 
 
 
@@ -40155,13 +40960,14 @@ GRANT ALL ON FUNCTION "public"."is_platform_admin"("userid" "uuid") TO "service_
 
 
 
+GRANT ALL ON FUNCTION "public"."is_recent_email_otp_verified"("user_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."is_recent_email_otp_verified"("user_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."is_recent_email_otp_verified"("user_id" "uuid") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."is_sso_auth_provider"("p_provider" "text", "p_providers" "jsonb") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."is_sso_auth_provider"("p_provider" "text", "p_providers" "jsonb") TO "service_role";
-GRANT ALL ON FUNCTION "public"."is_sso_auth_provider"("p_provider" "text", "p_providers" "jsonb") TO "supabase_auth_admin";
 
 
 
@@ -40173,8 +40979,8 @@ GRANT ALL ON FUNCTION "public"."is_storage_exceeded_by_org"("org_id" "uuid") TO 
 
 REVOKE ALL ON FUNCTION "public"."is_trial_org"("orgid" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."is_trial_org"("orgid" "uuid") TO "service_role";
-GRANT ALL ON FUNCTION "public"."is_trial_org"("orgid" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."is_trial_org"("orgid" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."is_trial_org"("orgid" "uuid") TO "authenticated";
 
 
 
@@ -40189,6 +40995,8 @@ GRANT ALL ON FUNCTION "public"."is_user_org_admin"("p_user_id" "uuid", "p_org_id
 
 
 REVOKE ALL ON FUNCTION "public"."is_version_scoped_app_version_r2_path"("p_r2_path" "text", "p_app_id" character varying, "p_version_name" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."is_version_scoped_app_version_r2_path"("p_r2_path" "text", "p_app_id" character varying, "p_version_name" character varying) TO "anon";
+GRANT ALL ON FUNCTION "public"."is_version_scoped_app_version_r2_path"("p_r2_path" "text", "p_app_id" character varying, "p_version_name" character varying) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."is_version_scoped_app_version_r2_path"("p_r2_path" "text", "p_app_id" character varying, "p_version_name" character varying) TO "service_role";
 
 
@@ -40224,6 +41032,8 @@ GRANT ALL ON FUNCTION "public"."long_canceled_org_ids"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."manifest_compat_delete"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."manifest_compat_delete"() TO "anon";
+GRANT ALL ON FUNCTION "public"."manifest_compat_delete"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."manifest_compat_delete"() TO "service_role";
 
 
@@ -40234,12 +41044,19 @@ GRANT ALL ON FUNCTION "public"."manifest_compat_insert"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."manifest_compat_update"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."manifest_compat_update"() TO "anon";
+GRANT ALL ON FUNCTION "public"."manifest_compat_update"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."manifest_compat_update"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."mark_app_stats_refreshed"("p_app_id" character varying) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."mark_app_stats_refreshed"("p_app_id" character varying) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."mark_deleted_trial_receipt"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."mark_deleted_trial_receipt"() TO "service_role";
 
 
 
@@ -40260,10 +41077,13 @@ GRANT ALL ON FUNCTION "public"."mark_org_stats_refreshed"("p_org_id" "uuid", "p_
 
 
 REVOKE ALL ON FUNCTION "public"."mass_edit_queue_messages_cf_ids"("updates" "public"."message_update"[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."mass_edit_queue_messages_cf_ids"("updates" "public"."message_update"[]) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."merge_app_onboarding_feature"("p_existing" "jsonb", "p_started_at" timestamp with time zone, "p_succeeded_at" timestamp with time zone, "p_last_used_at" timestamp with time zone, "p_stage" "text") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."merge_app_onboarding_feature"("p_existing" "jsonb", "p_started_at" timestamp with time zone, "p_succeeded_at" timestamp with time zone, "p_last_used_at" timestamp with time zone, "p_stage" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."merge_app_onboarding_feature"("p_existing" "jsonb", "p_started_at" timestamp with time zone, "p_succeeded_at" timestamp with time zone, "p_last_used_at" timestamp with time zone, "p_stage" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."merge_app_onboarding_feature"("p_existing" "jsonb", "p_started_at" timestamp with time zone, "p_succeeded_at" timestamp with time zone, "p_last_used_at" timestamp with time zone, "p_stage" "text") TO "service_role";
 
 
@@ -40274,38 +41094,44 @@ GRANT ALL ON FUNCTION "public"."merge_app_onboarding_setup"("p_existing" "jsonb"
 
 
 REVOKE ALL ON FUNCTION "public"."native_build_effective_queue_priority"("p_base_priority" integer, "p_enqueued_at" timestamp with time zone) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."native_build_effective_queue_priority"("p_base_priority" integer, "p_enqueued_at" timestamp with time zone) TO "service_role";
+GRANT ALL ON FUNCTION "public"."native_build_effective_queue_priority"("p_base_priority" integer, "p_enqueued_at" timestamp with time zone) TO "anon";
 GRANT ALL ON FUNCTION "public"."native_build_effective_queue_priority"("p_base_priority" integer, "p_enqueued_at" timestamp with time zone) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."native_build_effective_queue_priority"("p_base_priority" integer, "p_enqueued_at" timestamp with time zone) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."native_build_queue_aging_bonus"("p_enqueued_at" timestamp with time zone) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."native_build_queue_aging_bonus"("p_enqueued_at" timestamp with time zone) TO "service_role";
+GRANT ALL ON FUNCTION "public"."native_build_queue_aging_bonus"("p_enqueued_at" timestamp with time zone) TO "anon";
 GRANT ALL ON FUNCTION "public"."native_build_queue_aging_bonus"("p_enqueued_at" timestamp with time zone) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."native_build_queue_aging_bonus"("p_enqueued_at" timestamp with time zone) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."native_build_queue_aging_interval_seconds"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."native_build_queue_aging_interval_seconds"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."native_build_queue_aging_interval_seconds"() TO "anon";
 GRANT ALL ON FUNCTION "public"."native_build_queue_aging_interval_seconds"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."native_build_queue_aging_interval_seconds"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."native_build_queue_aging_points_per_interval"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."native_build_queue_aging_points_per_interval"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."native_build_queue_aging_points_per_interval"() TO "anon";
 GRANT ALL ON FUNCTION "public"."native_build_queue_aging_points_per_interval"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."native_build_queue_aging_points_per_interval"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."native_build_queue_max_aging_bonus"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."native_build_queue_max_aging_bonus"() TO "service_role";
+GRANT ALL ON FUNCTION "public"."native_build_queue_max_aging_bonus"() TO "anon";
 GRANT ALL ON FUNCTION "public"."native_build_queue_max_aging_bonus"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."native_build_queue_max_aging_bonus"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."native_build_queue_tier_from_priority"("p_priority" integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."native_build_queue_tier_from_priority"("p_priority" integer) TO "service_role";
+GRANT ALL ON FUNCTION "public"."native_build_queue_tier_from_priority"("p_priority" integer) TO "anon";
 GRANT ALL ON FUNCTION "public"."native_build_queue_tier_from_priority"("p_priority" integer) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."native_build_queue_tier_from_priority"("p_priority" integer) TO "service_role";
 
 
 
@@ -40325,6 +41151,8 @@ GRANT ALL ON FUNCTION "public"."normalize_public_channel_overlap"() TO "service_
 
 
 REVOKE ALL ON FUNCTION "public"."normalize_sso_provider_domain"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."normalize_sso_provider_domain"() TO "anon";
+GRANT ALL ON FUNCTION "public"."normalize_sso_provider_domain"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."normalize_sso_provider_domain"() TO "service_role";
 
 
@@ -40344,8 +41172,8 @@ GRANT ALL ON FUNCTION "public"."noupdate"() TO "service_role";
 
 
 
-REVOKE ALL ON FUNCTION "public"."null_migrated_app_version_manifests"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."null_migrated_app_version_manifests"("max_batches" integer, "batch_size" integer, "max_runtime_ms" integer) TO "service_role";
+REVOKE ALL ON FUNCTION "public"."null_migrated_app_version_manifests"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."null_migrated_app_version_manifests"() TO "service_role";
 
 
 
@@ -40395,18 +41223,11 @@ GRANT ALL ON FUNCTION "public"."parse_step_pattern"("pattern" "text") TO "servic
 
 REVOKE ALL ON FUNCTION "public"."password_signup_blocked_for_email"("p_email" "text") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."password_signup_blocked_for_email"("p_email" "text") TO "service_role";
-GRANT ALL ON FUNCTION "public"."password_signup_blocked_for_email"("p_email" "text") TO "supabase_auth_admin";
-
-
-
-GRANT ALL ON FUNCTION "public"."pg_buffercache_evict"(integer) TO "postgres";
-GRANT ALL ON FUNCTION "public"."pg_buffercache_evict"(integer) TO "anon";
-GRANT ALL ON FUNCTION "public"."pg_buffercache_evict"(integer) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."pg_buffercache_evict"(integer) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."pg_log"("decision" "text", "input" "jsonb") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."pg_log"("decision" "text", "input" "jsonb") TO "service_role";
 
 
 
@@ -40426,9 +41247,9 @@ GRANT ALL ON FUNCTION "public"."plugin_state_sync_tick"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."postgrest_pre_request"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "anon";
 GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."postgrest_pre_request"() TO "service_role";
 
 
 
@@ -40463,6 +41284,8 @@ GRANT ALL ON FUNCTION "public"."prevent_org_id_reuse"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."prevent_orphan_stripe_info_plan_ids"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."prevent_orphan_stripe_info_plan_ids"() TO "anon";
+GRANT ALL ON FUNCTION "public"."prevent_orphan_stripe_info_plan_ids"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."prevent_orphan_stripe_info_plan_ids"() TO "service_role";
 
 
@@ -40513,6 +41336,8 @@ GRANT ALL ON FUNCTION "public"."process_cron_stats_jobs"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."process_cron_sync_sub_jobs"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_cron_sync_sub_jobs"() TO "anon";
+GRANT ALL ON FUNCTION "public"."process_cron_sync_sub_jobs"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."process_cron_sync_sub_jobs"() TO "service_role";
 
 
@@ -40525,10 +41350,16 @@ GRANT ALL ON FUNCTION "public"."process_daily_fail_ratio_email"() TO "service_ro
 
 
 REVOKE ALL ON FUNCTION "public"."process_deploy_install_stats_email"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_deploy_install_stats_email"() TO "anon";
+GRANT ALL ON FUNCTION "public"."process_deploy_install_stats_email"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."process_deploy_install_stats_email"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."process_failed_uploads"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_failed_uploads"() TO "anon";
+GRANT ALL ON FUNCTION "public"."process_failed_uploads"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."process_failed_uploads"() TO "service_role";
 
 
 
@@ -40538,35 +41369,51 @@ GRANT ALL ON FUNCTION "public"."process_free_trial_expired"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."process_function_queue"("queue_names" "text"[], "batch_size" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_function_queue"("queue_names" "text"[], "batch_size" integer) TO "anon";
+GRANT ALL ON FUNCTION "public"."process_function_queue"("queue_names" "text"[], "batch_size" integer) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."process_function_queue"("queue_names" "text"[], "batch_size" integer) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."process_function_queue"("queue_name" "text", "batch_size" integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_function_queue"("queue_name" "text", "batch_size" integer) TO "anon";
+GRANT ALL ON FUNCTION "public"."process_function_queue"("queue_name" "text", "batch_size" integer) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."process_function_queue"("queue_name" "text", "batch_size" integer) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."process_stats_email_monthly"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_stats_email_monthly"() TO "anon";
+GRANT ALL ON FUNCTION "public"."process_stats_email_monthly"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."process_stats_email_monthly"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."process_stats_email_weekly"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_stats_email_weekly"() TO "anon";
+GRANT ALL ON FUNCTION "public"."process_stats_email_weekly"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."process_stats_email_weekly"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."process_subscribed_orgs"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."process_subscribed_orgs"() TO "anon";
+GRANT ALL ON FUNCTION "public"."process_subscribed_orgs"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."process_subscribed_orgs"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."protect_apps_derived_counters"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."protect_apps_derived_counters"() TO "anon";
+GRANT ALL ON FUNCTION "public"."protect_apps_derived_counters"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."protect_apps_derived_counters"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."protect_apps_onboarding"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."protect_apps_onboarding"() TO "service_role";
-GRANT ALL ON FUNCTION "public"."protect_apps_onboarding"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."protect_apps_onboarding"() TO "anon";
+GRANT ALL ON FUNCTION "public"."protect_apps_onboarding"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."protect_apps_onboarding"() TO "service_role";
 
 
 
@@ -40606,8 +41453,8 @@ GRANT ALL ON FUNCTION "public"."rbac_caller_can_check_user_permission"("p_target
 
 
 REVOKE ALL ON FUNCTION "public"."rbac_check_permission"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."rbac_check_permission"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."rbac_check_permission"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) TO "service_role";
+GRANT ALL ON FUNCTION "public"."rbac_check_permission"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) TO "authenticated";
 
 
 
@@ -40624,8 +41471,8 @@ GRANT ALL ON FUNCTION "public"."rbac_check_permission_direct_no_password_policy"
 
 
 REVOKE ALL ON FUNCTION "public"."rbac_check_permission_no_password_policy"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."rbac_check_permission_no_password_policy"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."rbac_check_permission_no_password_policy"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) TO "service_role";
+GRANT ALL ON FUNCTION "public"."rbac_check_permission_no_password_policy"("p_permission_key" "text", "p_org_id" "uuid", "p_app_id" character varying, "p_channel_id" bigint) TO "authenticated";
 
 
 
@@ -40637,8 +41484,8 @@ GRANT ALL ON FUNCTION "public"."rbac_check_permission_request"("p_permission_key
 
 
 REVOKE ALL ON FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") TO "service_role";
 GRANT ALL ON FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."rbac_check_permissions"("p_checks" "jsonb") TO "service_role";
 
 
 
@@ -40681,9 +41528,9 @@ GRANT ALL ON FUNCTION "public"."rbac_perm_app_delete"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."rbac_perm_app_manage_apikeys"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."rbac_perm_app_manage_apikeys"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."rbac_perm_app_manage_apikeys"() TO "anon";
 GRANT ALL ON FUNCTION "public"."rbac_perm_app_manage_apikeys"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."rbac_perm_app_manage_apikeys"() TO "service_role";
 
 
 
@@ -40826,16 +41673,16 @@ GRANT ALL ON FUNCTION "public"."rbac_perm_channel_update_settings"() TO "service
 
 
 REVOKE ALL ON FUNCTION "public"."rbac_perm_org_create"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."rbac_perm_org_create"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."rbac_perm_org_create"() TO "anon";
 GRANT ALL ON FUNCTION "public"."rbac_perm_org_create"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."rbac_perm_org_create"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."rbac_perm_org_create_app"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."rbac_perm_org_create_app"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."rbac_perm_org_create_app"() TO "anon";
 GRANT ALL ON FUNCTION "public"."rbac_perm_org_create_app"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."rbac_perm_org_create_app"() TO "service_role";
 
 
 
@@ -40851,6 +41698,8 @@ GRANT ALL ON FUNCTION "public"."rbac_perm_org_invite_user"() TO "service_role";
 
 
 
+GRANT ALL ON FUNCTION "public"."rbac_perm_org_manage_apikeys"() TO "anon";
+GRANT ALL ON FUNCTION "public"."rbac_perm_org_manage_apikeys"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."rbac_perm_org_manage_apikeys"() TO "service_role";
 
 
@@ -40985,14 +41834,16 @@ GRANT ALL ON FUNCTION "public"."rbac_resolve_permission_scope"("p_org_id" "uuid"
 
 
 
+GRANT ALL ON FUNCTION "public"."rbac_role_apikey_manager"() TO "anon";
+GRANT ALL ON FUNCTION "public"."rbac_role_apikey_manager"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."rbac_role_apikey_manager"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."rbac_role_apikey_org_reader"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."rbac_role_apikey_org_reader"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."rbac_role_apikey_org_reader"() TO "anon";
 GRANT ALL ON FUNCTION "public"."rbac_role_apikey_org_reader"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."rbac_role_apikey_org_reader"() TO "service_role";
 
 
 
@@ -41038,6 +41889,8 @@ GRANT ALL ON FUNCTION "public"."rbac_role_channel_admin"() TO "service_role";
 
 
 
+GRANT ALL ON FUNCTION "public"."rbac_role_channel_developer"() TO "anon";
+GRANT ALL ON FUNCTION "public"."rbac_role_channel_developer"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."rbac_role_channel_developer"() TO "service_role";
 
 
@@ -41048,6 +41901,8 @@ GRANT ALL ON FUNCTION "public"."rbac_role_channel_reader"() TO "service_role";
 
 
 
+GRANT ALL ON FUNCTION "public"."rbac_role_channel_uploader"() TO "anon";
+GRANT ALL ON FUNCTION "public"."rbac_role_channel_uploader"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."rbac_role_channel_uploader"() TO "service_role";
 
 
@@ -41133,29 +41988,29 @@ GRANT ALL ON FUNCTION "public"."read_device_usage"("p_app_id" character varying,
 
 REVOKE ALL ON FUNCTION "public"."read_native_active_devices_summary"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."read_native_active_devices_summary"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "service_role";
-GRANT ALL ON FUNCTION "public"."read_native_active_devices_summary"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."read_native_active_devices_summary"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "anon";
+GRANT ALL ON FUNCTION "public"."read_native_active_devices_summary"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."read_native_daily_platform_active"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."read_native_daily_platform_active"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "service_role";
-GRANT ALL ON FUNCTION "public"."read_native_daily_platform_active"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."read_native_daily_platform_active"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "anon";
+GRANT ALL ON FUNCTION "public"."read_native_daily_platform_active"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."read_native_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."read_native_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "service_role";
-GRANT ALL ON FUNCTION "public"."read_native_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."read_native_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "anon";
+GRANT ALL ON FUNCTION "public"."read_native_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone) TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."read_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone, "p_channel_name" "text", "p_channel_id" bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."read_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone, "p_channel_name" "text", "p_channel_id" bigint) TO "service_role";
 GRANT ALL ON FUNCTION "public"."read_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone, "p_channel_name" "text", "p_channel_id" bigint) TO "anon";
 GRANT ALL ON FUNCTION "public"."read_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone, "p_channel_name" "text", "p_channel_id" bigint) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."read_version_usage"("p_app_id" character varying, "p_period_start" timestamp without time zone, "p_period_end" timestamp without time zone, "p_channel_name" "text", "p_channel_id" bigint) TO "service_role";
 
 
 
@@ -41168,8 +42023,8 @@ GRANT ALL ON FUNCTION "public"."readable_app_version_ids"() TO "authenticated";
 
 REVOKE ALL ON FUNCTION "public"."readable_group_ids"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."readable_group_ids"() TO "service_role";
-GRANT ALL ON FUNCTION "public"."readable_group_ids"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."readable_group_ids"() TO "anon";
+GRANT ALL ON FUNCTION "public"."readable_group_ids"() TO "authenticated";
 
 
 
@@ -41187,6 +42042,11 @@ GRANT ALL ON FUNCTION "public"."reassign_webhook_created_by_before_user_delete"(
 
 REVOKE ALL ON FUNCTION "public"."reconcile_double_intent_app_onboarding"("p_user_id" "uuid") FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."reconcile_double_intent_app_onboarding"("p_user_id" "uuid") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."reconcile_double_intent_on_user_update"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."reconcile_double_intent_on_user_update"() TO "service_role";
 
 
 
@@ -41269,16 +42129,16 @@ GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa"("org_id" "uuid", "user
 
 
 REVOKE ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_app"("app_id" character varying) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_app"("app_id" character varying) TO "service_role";
 GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_app"("app_id" character varying) TO "anon";
 GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_app"("app_id" character varying) TO "authenticated";
-GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_app"("app_id" character varying) TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_org"("org_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_org"("org_id" "uuid") TO "service_role";
 GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_org"("org_id" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_org"("org_id" "uuid") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."reject_access_due_to_2fa_for_org"("org_id" "uuid") TO "service_role";
 
 
 
@@ -41293,6 +42153,7 @@ GRANT ALL ON FUNCTION "public"."reject_app_transfer_with_active_simulator"() TO 
 
 
 REVOKE ALL ON FUNCTION "public"."remove_old_jobs"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."remove_old_jobs"() TO "service_role";
 
 
 
@@ -41390,6 +42251,7 @@ GRANT ALL ON FUNCTION "public"."restore_deleted_account"() TO "authenticated";
 
 
 
+REVOKE ALL ON FUNCTION "public"."rls_auto_enable"() FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."rls_auto_enable"() TO "service_role";
 
 
@@ -41420,17 +42282,20 @@ GRANT ALL ON FUNCTION "public"."sanitize_users_text_fields"() TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_metrics_cache" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_metrics_cache" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_metrics_cache" TO "service_role";
+GRANT ALL ON TABLE "public"."app_metrics_cache" TO "anon";
+GRANT ALL ON TABLE "public"."app_metrics_cache" TO "authenticated";
+GRANT ALL ON TABLE "public"."app_metrics_cache" TO "service_role";
+GRANT SELECT ON TABLE "public"."app_metrics_cache" TO "agent_ro";
 
 
 
 REVOKE ALL ON FUNCTION "public"."seed_get_app_metrics_caches"("p_org_id" "uuid", "p_start_date" "date", "p_end_date" "date") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."seed_get_app_metrics_caches"("p_org_id" "uuid", "p_start_date" "date", "p_end_date" "date") TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."seed_org_metrics_cache"("p_org_id" "uuid", "p_start_date" "date", "p_end_date" "date") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."seed_org_metrics_cache"("p_org_id" "uuid", "p_start_date" "date", "p_end_date" "date") TO "service_role";
 
 
 
@@ -41445,11 +42310,15 @@ GRANT ALL ON FUNCTION "public"."serving_policy_sync_tick"() TO "service_role";
 
 
 REVOKE ALL ON FUNCTION "public"."set_app_onboarding_completed_at"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."set_app_onboarding_completed_at"() TO "anon";
+GRANT ALL ON FUNCTION "public"."set_app_onboarding_completed_at"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."set_app_onboarding_completed_at"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."set_build_time_exceeded_by_org"("org_id" "uuid", "disabled" boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."set_build_time_exceeded_by_org"("org_id" "uuid", "disabled" boolean) TO "anon";
+GRANT ALL ON FUNCTION "public"."set_build_time_exceeded_by_org"("org_id" "uuid", "disabled" boolean) TO "authenticated";
 GRANT ALL ON FUNCTION "public"."set_build_time_exceeded_by_org"("org_id" "uuid", "disabled" boolean) TO "service_role";
 
 
@@ -41483,6 +42352,11 @@ GRANT ALL ON FUNCTION "public"."strip_html"("input" "text") TO "service_role";
 
 REVOKE ALL ON FUNCTION "public"."sweep_deleted_version_manifests"("p_batch_size" integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION "public"."sweep_deleted_version_manifests"("p_batch_size" integer) TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."sweep_trial_schedule_recovery"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."sweep_trial_schedule_recovery"() TO "service_role";
 
 
 
@@ -41547,12 +42421,13 @@ GRANT ALL ON FUNCTION "public"."track_onboarding_demo_data"("p_app_id" "text", "
 
 
 REVOKE ALL ON FUNCTION "public"."transfer_app"("p_app_id" character varying, "p_new_org_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."transfer_app"("p_app_id" character varying, "p_new_org_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."transfer_app"("p_app_id" character varying, "p_new_org_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."transfer_app"("p_app_id" character varying, "p_new_org_id" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."trigger_http_queue_post_to_function"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."trigger_http_queue_post_to_function"() TO "service_role";
 
 
 
@@ -41572,6 +42447,7 @@ GRANT ALL ON FUNCTION "public"."trigger_sync_trial_plan_schedule_on_trial_at_cha
 
 
 REVOKE ALL ON FUNCTION "public"."trigger_webhook_on_audit_log"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."trigger_webhook_on_audit_log"() TO "service_role";
 
 
 
@@ -41596,6 +42472,8 @@ GRANT ALL ON FUNCTION "public"."unlink_channels_from_deleted_version"() TO "serv
 
 
 REVOKE ALL ON FUNCTION "public"."update_app_versions_retention"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."update_app_versions_retention"() TO "anon";
+GRANT ALL ON FUNCTION "public"."update_app_versions_retention"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_app_versions_retention"() TO "service_role";
 
 
@@ -41606,30 +42484,33 @@ GRANT ALL ON FUNCTION "public"."update_apps_build_timeout_updated_at"() TO "serv
 
 
 REVOKE ALL ON FUNCTION "public"."update_org_invite_role_rbac"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."update_org_invite_role_rbac"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_org_invite_role_rbac"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."update_org_invite_role_rbac"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."update_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."update_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."update_org_member_role"("p_org_id" "uuid", "p_user_id" "uuid", "p_new_role_name" "text") TO "authenticated";
 
 
 
-GRANT ALL ON FUNCTION "public"."update_sso_providers_updated_at"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."update_sso_providers_updated_at"() TO "anon";
 GRANT ALL ON FUNCTION "public"."update_sso_providers_updated_at"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."update_sso_providers_updated_at"() TO "service_role";
 
 
 
 REVOKE ALL ON FUNCTION "public"."update_tmp_invite_role_rbac"("p_org_id" "uuid", "p_email" "text", "p_new_role_name" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."update_tmp_invite_role_rbac"("p_org_id" "uuid", "p_email" "text", "p_new_role_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_tmp_invite_role_rbac"("p_org_id" "uuid", "p_email" "text", "p_new_role_name" "text") TO "service_role";
+GRANT ALL ON FUNCTION "public"."update_tmp_invite_role_rbac"("p_org_id" "uuid", "p_email" "text", "p_new_role_name" "text") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."update_webhook_updated_at"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."update_webhook_updated_at"() TO "anon";
+GRANT ALL ON FUNCTION "public"."update_webhook_updated_at"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."update_webhook_updated_at"() TO "service_role";
 
 
 
@@ -41651,14 +42532,19 @@ GRANT ALL ON FUNCTION "public"."usage_credit_readable_org_ids"() TO "authenticat
 
 
 REVOKE ALL ON FUNCTION "public"."user_has_app_update_user_roles"("p_user_id" "uuid", "p_app_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."user_has_app_update_user_roles"("p_user_id" "uuid", "p_app_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."user_has_app_update_user_roles"("p_user_id" "uuid", "p_app_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."user_has_app_update_user_roles"("p_user_id" "uuid", "p_app_id" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "public"."user_has_role_in_app"("p_user_id" "uuid", "p_app_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."user_has_role_in_app"("p_user_id" "uuid", "p_app_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."user_has_role_in_app"("p_user_id" "uuid", "p_app_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "public"."user_has_role_in_app"("p_user_id" "uuid", "p_app_id" "uuid") TO "authenticated";
+
+
+
+REVOKE ALL ON FUNCTION "public"."user_holds_org_role_permissions"("p_org_id" "uuid", "p_user_id" "uuid", "p_role_id" "uuid") FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."user_holds_org_role_permissions"("p_org_id" "uuid", "p_user_id" "uuid", "p_role_id" "uuid") TO "service_role";
 
 
 
@@ -41684,8 +42570,8 @@ GRANT ALL ON FUNCTION "public"."verify_api_key_hash"("plain_key" "text", "stored
 
 
 REVOKE ALL ON FUNCTION "public"."verify_email_otp_auth"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "public"."verify_email_otp_auth"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."verify_email_otp_auth"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."verify_email_otp_auth"() TO "service_role";
 
 
 
@@ -41696,9 +42582,9 @@ GRANT ALL ON FUNCTION "public"."verify_getting_started"("p_app_id" character var
 
 
 REVOKE ALL ON FUNCTION "public"."verify_mfa"() FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."verify_mfa"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."verify_mfa"() TO "anon";
 GRANT ALL ON FUNCTION "public"."verify_mfa"() TO "authenticated";
-GRANT ALL ON FUNCTION "public"."verify_mfa"() TO "service_role";
 
 
 
@@ -41728,50 +42614,50 @@ GRANT ALL ON FUNCTION "public"."wake_updates_cache_purge_if_due"() TO "service_r
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."assert_assignable_org_invite_role_exists"("p_new_role_name" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."assert_assignable_org_invite_role_exists"("p_new_role_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."assert_assignable_org_invite_role_exists"("p_new_role_name" "text") TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."assert_assignable_org_invite_role_exists"("p_new_role_name" "text") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."assert_invite_role_update_permission"("p_org_id" "uuid", "p_new_role_name" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."assert_invite_role_update_permission"("p_org_id" "uuid", "p_new_role_name" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."assert_invite_role_update_permission"("p_org_id" "uuid", "p_new_role_name" "text") TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."assert_invite_role_update_permission"("p_org_id" "uuid", "p_new_role_name" "text") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."channel_override_principal_in_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid") TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_app_ids"() TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_channel_ids"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_channel_ids"() TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_channel_ids"() TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_channel_ids"() TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_org_ids"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_org_ids"() TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_org_ids"() TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_allowed_org_ids"() TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."deploy_history_channel_candidates"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_channel_candidates"() TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_channel_candidates"() TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_channel_candidates"() TO "authenticated";
 
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."deploy_history_denied_channel_ids"() TO "authenticated";
 
 
 
@@ -41782,8 +42668,8 @@ GRANT ALL ON FUNCTION "rbac_internal"."role_binding_caller_permission_allowed"("
 
 
 REVOKE ALL ON FUNCTION "rbac_internal"."role_binding_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid", "p_scope_type" "text") FROM PUBLIC;
-GRANT ALL ON FUNCTION "rbac_internal"."role_binding_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid", "p_scope_type" "text") TO "authenticated";
 GRANT ALL ON FUNCTION "rbac_internal"."role_binding_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid", "p_scope_type" "text") TO "service_role";
+GRANT ALL ON FUNCTION "rbac_internal"."role_binding_principal_allowed_for_org"("p_principal_type" "text", "p_principal_id" "uuid", "p_org_id" "uuid", "p_scope_type" "text") TO "authenticated";
 
 
 
@@ -41857,20 +42743,13 @@ GRANT SELECT ON TABLE "auth_cf"."users" TO "postgres" WITH GRANT OPTION;
 
 
 
+GRANT ALL ON TABLE "public"."agent_doc_feedback" TO "service_role";
+GRANT SELECT ON TABLE "public"."agent_doc_feedback" TO "agent_ro";
 
 
 
-
-
-
-
-
-
-
-
-
-SET SESSION AUTHORIZATION "postgres";
-RESET SESSION AUTHORIZATION;
+GRANT ALL ON TABLE "public"."agent_doc_feedback_quota" TO "service_role";
+GRANT SELECT ON TABLE "public"."agent_doc_feedback_quota" TO "agent_ro";
 
 
 
@@ -41878,11 +42757,15 @@ GRANT ALL ON TABLE "public"."agent_identity_registrations" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."ai_release_usage_daily" TO "service_role";
+GRANT ALL ON TABLE "public"."ai_release_usage_daily" TO "service_role";
+GRANT SELECT ON TABLE "public"."ai_release_usage_daily" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."apikey_global_permissions" TO "service_role";
+GRANT ALL ON TABLE "public"."apikey_global_permissions" TO "anon";
+GRANT ALL ON TABLE "public"."apikey_global_permissions" TO "authenticated";
+GRANT ALL ON TABLE "public"."apikey_global_permissions" TO "service_role";
+GRANT SELECT ON TABLE "public"."apikey_global_permissions" TO "agent_ro";
 
 
 
@@ -41902,6 +42785,10 @@ GRANT ALL ON TABLE "public"."app_build_credentials" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."app_code_sync" TO "service_role";
+
+
+
 GRANT ALL ON SEQUENCE "public"."app_metrics_cache_id_seq" TO "anon";
 GRANT ALL ON SEQUENCE "public"."app_metrics_cache_id_seq" TO "authenticated";
 GRANT ALL ON SEQUENCE "public"."app_metrics_cache_id_seq" TO "service_role";
@@ -41909,6 +42796,7 @@ GRANT ALL ON SEQUENCE "public"."app_metrics_cache_id_seq" TO "service_role";
 
 
 GRANT ALL ON TABLE "public"."app_onboarding" TO "service_role";
+GRANT SELECT ON TABLE "public"."app_onboarding" TO "agent_ro";
 
 
 
@@ -41921,10 +42809,12 @@ GRANT ALL ON SEQUENCE "public"."app_ota_key_vault_revision_seq" TO "service_role
 
 
 GRANT ALL ON TABLE "public"."app_stats_refresh_state" TO "service_role";
+GRANT SELECT ON TABLE "public"."app_stats_refresh_state" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."app_storage_cleanups" TO "service_role";
+GRANT SELECT ON TABLE "public"."app_storage_cleanups" TO "agent_ro";
 
 
 
@@ -41934,9 +42824,10 @@ GRANT ALL ON SEQUENCE "public"."app_versions_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_versions_meta" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_versions_meta" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."app_versions_meta" TO "service_role";
+GRANT ALL ON TABLE "public"."app_versions_meta" TO "anon";
+GRANT ALL ON TABLE "public"."app_versions_meta" TO "authenticated";
+GRANT ALL ON TABLE "public"."app_versions_meta" TO "service_role";
+GRANT SELECT ON TABLE "public"."app_versions_meta" TO "agent_ro";
 
 
 
@@ -41946,24 +42837,30 @@ GRANT ALL ON SEQUENCE "public"."app_versions_meta_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."audit_logs" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."audit_logs" TO "service_role";
-GRANT SELECT ON TABLE "public"."audit_logs" TO "anon";
+GRANT ALL ON TABLE "public"."audit_logs" TO "anon";
+GRANT ALL ON TABLE "public"."audit_logs" TO "authenticated";
+GRANT ALL ON TABLE "public"."audit_logs" TO "service_role";
+GRANT SELECT ON TABLE "public"."audit_logs" TO "agent_ro";
 
 
 
+GRANT ALL ON SEQUENCE "public"."audit_logs_id_seq" TO "anon";
 GRANT ALL ON SEQUENCE "public"."audit_logs_id_seq" TO "authenticated";
 GRANT ALL ON SEQUENCE "public"."audit_logs_id_seq" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."backfill_progress" TO "anon";
+GRANT ALL ON TABLE "public"."backfill_progress" TO "authenticated";
 GRANT ALL ON TABLE "public"."backfill_progress" TO "service_role";
+GRANT SELECT ON TABLE "public"."backfill_progress" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."bandwidth_usage" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."bandwidth_usage" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."bandwidth_usage" TO "service_role";
+GRANT ALL ON TABLE "public"."bandwidth_usage" TO "anon";
+GRANT ALL ON TABLE "public"."bandwidth_usage" TO "authenticated";
+GRANT ALL ON TABLE "public"."bandwidth_usage" TO "service_role";
+GRANT SELECT ON TABLE "public"."bandwidth_usage" TO "agent_ro";
 
 
 
@@ -41974,32 +42871,43 @@ GRANT ALL ON SEQUENCE "public"."bandwidth_usage_id_seq" TO "service_role";
 
 
 GRANT ALL ON TABLE "public"."build_credentials_upload_token_uses" TO "service_role";
+GRANT SELECT ON TABLE "public"."build_credentials_upload_token_uses" TO "agent_ro";
+
+
+
+GRANT ALL ON TABLE "public"."build_ios_devices" TO "service_role";
+GRANT SELECT ON TABLE "public"."build_ios_devices" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."build_logs" TO "anon";
 GRANT ALL ON TABLE "public"."build_logs" TO "authenticated";
 GRANT ALL ON TABLE "public"."build_logs" TO "service_role";
+GRANT SELECT ON TABLE "public"."build_logs" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."build_requests" TO "anon";
 GRANT ALL ON TABLE "public"."build_requests" TO "authenticated";
 GRANT ALL ON TABLE "public"."build_requests" TO "service_role";
+GRANT SELECT ON TABLE "public"."build_requests" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."cancel_attempts" TO "service_role";
+GRANT SELECT ON TABLE "public"."cancel_attempts" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."cancel_save_offers" TO "service_role";
+GRANT SELECT ON TABLE "public"."cancel_save_offers" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."capgo_credits_steps" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."capgo_credits_steps" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."capgo_credits_steps" TO "service_role";
+GRANT ALL ON TABLE "public"."capgo_credits_steps" TO "anon";
+GRANT ALL ON TABLE "public"."capgo_credits_steps" TO "authenticated";
+GRANT ALL ON TABLE "public"."capgo_credits_steps" TO "service_role";
+GRANT SELECT ON TABLE "public"."capgo_credits_steps" TO "agent_ro";
 
 
 
@@ -42010,12 +42918,14 @@ GRANT ALL ON SEQUENCE "public"."capgo_credits_steps_id_seq" TO "service_role";
 
 
 GRANT ALL ON TABLE "public"."channel_auto_pause_attempts" TO "service_role";
+GRANT SELECT ON TABLE "public"."channel_auto_pause_attempts" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channel_devices" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channel_devices" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channel_devices" TO "service_role";
+GRANT ALL ON TABLE "public"."channel_devices" TO "anon";
+GRANT ALL ON TABLE "public"."channel_devices" TO "authenticated";
+GRANT ALL ON TABLE "public"."channel_devices" TO "service_role";
+GRANT SELECT ON TABLE "public"."channel_devices" TO "agent_ro";
 
 
 
@@ -42025,9 +42935,10 @@ GRANT ALL ON SEQUENCE "public"."channel_devices_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channels" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channels" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channels" TO "service_role";
+GRANT ALL ON TABLE "public"."channels" TO "anon";
+GRANT ALL ON TABLE "public"."channels" TO "authenticated";
+GRANT ALL ON TABLE "public"."channels" TO "service_role";
+GRANT SELECT ON TABLE "public"."channels" TO "agent_ro";
 
 
 
@@ -42037,15 +42948,17 @@ GRANT ALL ON SEQUENCE "public"."channel_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channel_permission_overrides" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channel_permission_overrides" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."channel_permission_overrides" TO "service_role";
+GRANT ALL ON TABLE "public"."channel_permission_overrides" TO "anon";
+GRANT ALL ON TABLE "public"."channel_permission_overrides" TO "authenticated";
+GRANT ALL ON TABLE "public"."channel_permission_overrides" TO "service_role";
+GRANT SELECT ON TABLE "public"."channel_permission_overrides" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."compatibility_events" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."compatibility_events" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."compatibility_events" TO "service_role";
+GRANT ALL ON TABLE "public"."compatibility_events" TO "anon";
+GRANT ALL ON TABLE "public"."compatibility_events" TO "authenticated";
+GRANT ALL ON TABLE "public"."compatibility_events" TO "service_role";
+GRANT SELECT ON TABLE "public"."compatibility_events" TO "agent_ro";
 
 
 
@@ -42055,9 +42968,20 @@ GRANT ALL ON SEQUENCE "public"."compatibility_events_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."cron_tasks" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."cron_tasks" TO "authenticated";
+GRANT ALL ON TABLE "public"."credit_auto_top_up_claims" TO "service_role";
+GRANT SELECT ON TABLE "public"."credit_auto_top_up_claims" TO "agent_ro";
+
+
+
+GRANT ALL ON TABLE "public"."cron_scheduler_state" TO "service_role";
+GRANT SELECT ON TABLE "public"."cron_scheduler_state" TO "agent_ro";
+
+
+
+GRANT ALL ON TABLE "public"."cron_tasks" TO "anon";
+GRANT ALL ON TABLE "public"."cron_tasks" TO "authenticated";
 GRANT ALL ON TABLE "public"."cron_tasks" TO "service_role";
+GRANT SELECT ON TABLE "public"."cron_tasks" TO "agent_ro";
 
 
 
@@ -42067,9 +42991,10 @@ GRANT ALL ON SEQUENCE "public"."cron_tasks_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_bandwidth" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_bandwidth" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_bandwidth" TO "service_role";
+GRANT ALL ON TABLE "public"."daily_bandwidth" TO "anon";
+GRANT ALL ON TABLE "public"."daily_bandwidth" TO "authenticated";
+GRANT ALL ON TABLE "public"."daily_bandwidth" TO "service_role";
+GRANT SELECT ON TABLE "public"."daily_bandwidth" TO "agent_ro";
 
 
 
@@ -42079,15 +43004,17 @@ GRANT ALL ON SEQUENCE "public"."daily_bandwidth_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_build_time" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_build_time" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_build_time" TO "service_role";
+GRANT ALL ON TABLE "public"."daily_build_time" TO "anon";
+GRANT ALL ON TABLE "public"."daily_build_time" TO "authenticated";
+GRANT ALL ON TABLE "public"."daily_build_time" TO "service_role";
+GRANT SELECT ON TABLE "public"."daily_build_time" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_mau" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_mau" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_mau" TO "service_role";
+GRANT ALL ON TABLE "public"."daily_mau" TO "anon";
+GRANT ALL ON TABLE "public"."daily_mau" TO "authenticated";
+GRANT ALL ON TABLE "public"."daily_mau" TO "service_role";
+GRANT SELECT ON TABLE "public"."daily_mau" TO "agent_ro";
 
 
 
@@ -42097,35 +43024,43 @@ GRANT ALL ON SEQUENCE "public"."daily_mau_id_seq" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."daily_revenue_metrics" TO "anon";
+GRANT ALL ON TABLE "public"."daily_revenue_metrics" TO "authenticated";
 GRANT ALL ON TABLE "public"."daily_revenue_metrics" TO "service_role";
+GRANT SELECT ON TABLE "public"."daily_revenue_metrics" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_storage_hourly" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_storage_hourly" TO "authenticated";
+GRANT ALL ON TABLE "public"."daily_storage_hourly" TO "anon";
+GRANT ALL ON TABLE "public"."daily_storage_hourly" TO "authenticated";
 GRANT ALL ON TABLE "public"."daily_storage_hourly" TO "service_role";
+GRANT SELECT ON TABLE "public"."daily_storage_hourly" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."daily_storage_hourly_refreshes" TO "service_role";
+GRANT SELECT ON TABLE "public"."daily_storage_hourly_refreshes" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_version" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_version" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."daily_version" TO "service_role";
+GRANT ALL ON TABLE "public"."daily_version" TO "anon";
+GRANT ALL ON TABLE "public"."daily_version" TO "authenticated";
+GRANT ALL ON TABLE "public"."daily_version" TO "service_role";
+GRANT SELECT ON TABLE "public"."daily_version" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deleted_account" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deleted_account" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deleted_account" TO "service_role";
+GRANT ALL ON TABLE "public"."deleted_account" TO "anon";
+GRANT ALL ON TABLE "public"."deleted_account" TO "authenticated";
+GRANT ALL ON TABLE "public"."deleted_account" TO "service_role";
+GRANT SELECT ON TABLE "public"."deleted_account" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deleted_apps" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deleted_apps" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deleted_apps" TO "service_role";
+GRANT ALL ON TABLE "public"."deleted_apps" TO "anon";
+GRANT ALL ON TABLE "public"."deleted_apps" TO "authenticated";
+GRANT ALL ON TABLE "public"."deleted_apps" TO "service_role";
+GRANT SELECT ON TABLE "public"."deleted_apps" TO "agent_ro";
 
 
 
@@ -42138,6 +43073,7 @@ GRANT ALL ON SEQUENCE "public"."deleted_apps_id_seq" TO "service_role";
 GRANT ALL ON TABLE "public"."delta_files" TO "service_role";
 GRANT SELECT ON TABLE "public"."delta_files" TO "anon";
 GRANT SELECT ON TABLE "public"."delta_files" TO "authenticated";
+GRANT SELECT ON TABLE "public"."delta_files" TO "agent_ro";
 
 
 
@@ -42148,20 +43084,24 @@ GRANT ALL ON SEQUENCE "public"."delta_files_id_seq" TO "service_role";
 
 
 GRANT ALL ON TABLE "public"."delta_gc_orphan_prefixes" TO "service_role";
+GRANT SELECT ON TABLE "public"."delta_gc_orphan_prefixes" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."delta_gc_state" TO "service_role";
+GRANT SELECT ON TABLE "public"."delta_gc_state" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."delta_gc_unsettled_deletes" TO "service_role";
+GRANT SELECT ON TABLE "public"."delta_gc_unsettled_deletes" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."delta_sessions" TO "service_role";
 GRANT SELECT ON TABLE "public"."delta_sessions" TO "anon";
 GRANT SELECT ON TABLE "public"."delta_sessions" TO "authenticated";
+GRANT SELECT ON TABLE "public"."delta_sessions" TO "agent_ro";
 
 
 
@@ -42171,9 +43111,14 @@ GRANT ALL ON SEQUENCE "public"."delta_sessions_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deploy_history" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deploy_history" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."deploy_history" TO "service_role";
+GRANT SELECT ON TABLE "public"."delta_version_prune_queue" TO "agent_ro";
+
+
+
+GRANT ALL ON TABLE "public"."deploy_history" TO "anon";
+GRANT ALL ON TABLE "public"."deploy_history" TO "authenticated";
+GRANT ALL ON TABLE "public"."deploy_history" TO "service_role";
+GRANT SELECT ON TABLE "public"."deploy_history" TO "agent_ro";
 
 
 
@@ -42183,15 +43128,17 @@ GRANT ALL ON SEQUENCE "public"."deploy_history_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."device_usage" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."device_usage" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."device_usage" TO "service_role";
+GRANT ALL ON TABLE "public"."device_usage" TO "anon";
+GRANT ALL ON TABLE "public"."device_usage" TO "authenticated";
+GRANT ALL ON TABLE "public"."device_usage" TO "service_role";
+GRANT SELECT ON TABLE "public"."device_usage" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."devices" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."devices" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."devices" TO "service_role";
+GRANT ALL ON TABLE "public"."devices" TO "anon";
+GRANT ALL ON TABLE "public"."devices" TO "authenticated";
+GRANT ALL ON TABLE "public"."devices" TO "service_role";
+GRANT SELECT ON TABLE "public"."devices" TO "agent_ro";
 
 
 
@@ -42207,19 +43154,22 @@ GRANT ALL ON SEQUENCE "public"."devices_usage_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."group_members" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."group_members" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."group_members" TO "service_role";
+GRANT ALL ON TABLE "public"."group_members" TO "anon";
+GRANT ALL ON TABLE "public"."group_members" TO "authenticated";
+GRANT ALL ON TABLE "public"."group_members" TO "service_role";
+GRANT SELECT ON TABLE "public"."group_members" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."groups" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."groups" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."groups" TO "service_role";
+GRANT ALL ON TABLE "public"."groups" TO "anon";
+GRANT ALL ON TABLE "public"."groups" TO "authenticated";
+GRANT ALL ON TABLE "public"."groups" TO "service_role";
+GRANT SELECT ON TABLE "public"."groups" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."http_dispatch_outbox" TO "service_role";
+GRANT SELECT ON TABLE "public"."http_dispatch_outbox" TO "agent_ro";
 
 
 
@@ -42229,35 +43179,37 @@ GRANT ALL ON SEQUENCE "public"."http_dispatch_outbox_id_seq" TO "service_role";
 
 
 
-GRANT ALL ON TABLE "public"."http_dispatch_targets" TO "service_role";
+GRANT ALL ON TABLE "public"."invoice_email_deliveries" TO "service_role";
+GRANT SELECT ON TABLE "public"."invoice_email_deliveries" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."invoice_email_deliveries" TO "service_role";
-
-
-
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."invoice_email_preferences" TO "service_role";
+GRANT ALL ON TABLE "public"."invoice_email_preferences" TO "service_role";
+GRANT SELECT ON TABLE "public"."invoice_email_preferences" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."version_files" TO "service_role";
 GRANT SELECT ON TABLE "public"."version_files" TO "anon";
 GRANT SELECT ON TABLE "public"."version_files" TO "authenticated";
+GRANT SELECT ON TABLE "public"."version_files" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."manifest" TO "service_role";
+GRANT ALL ON TABLE "public"."manifest" TO "service_role";
 GRANT SELECT ON TABLE "public"."manifest" TO "anon";
 GRANT SELECT ON TABLE "public"."manifest" TO "authenticated";
+GRANT SELECT ON TABLE "public"."manifest" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."manifest_per_version" TO "service_role";
+GRANT SELECT ON TABLE "public"."manifest_per_version" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."mcp_oauth_clients" TO "service_role";
+GRANT SELECT ON TABLE "public"."mcp_oauth_clients" TO "agent_ro";
 
 
 
@@ -42265,25 +43217,35 @@ GRANT ALL ON TABLE "public"."mcp_oauth_requests" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."notification_app_settings" TO "anon";
+GRANT ALL ON TABLE "public"."notification_app_settings" TO "authenticated";
 GRANT ALL ON TABLE "public"."notification_app_settings" TO "service_role";
+GRANT SELECT ON TABLE "public"."notification_app_settings" TO "agent_ro";
 
 
 
+GRANT ALL ON TABLE "public"."notification_campaigns" TO "anon";
+GRANT ALL ON TABLE "public"."notification_campaigns" TO "authenticated";
 GRANT ALL ON TABLE "public"."notification_campaigns" TO "service_role";
+GRANT SELECT ON TABLE "public"."notification_campaigns" TO "agent_ro";
 
 
 
+GRANT ALL ON TABLE "public"."notification_provider_configs" TO "anon";
+GRANT ALL ON TABLE "public"."notification_provider_configs" TO "authenticated";
 GRANT ALL ON TABLE "public"."notification_provider_configs" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."notifications" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."notifications" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."notifications" TO "service_role";
+GRANT ALL ON TABLE "public"."notifications" TO "anon";
+GRANT ALL ON TABLE "public"."notifications" TO "authenticated";
+GRANT ALL ON TABLE "public"."notifications" TO "service_role";
+GRANT SELECT ON TABLE "public"."notifications" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."old_apps" TO "service_role";
+GRANT SELECT ON TABLE "public"."old_apps" TO "agent_ro";
 
 
 
@@ -42291,29 +43253,37 @@ GRANT ALL ON SEQUENCE "public"."old_apps_id_seq" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."onboarding_demo_data" TO "anon";
+GRANT ALL ON TABLE "public"."onboarding_demo_data" TO "authenticated";
 GRANT ALL ON TABLE "public"."onboarding_demo_data" TO "service_role";
+GRANT SELECT ON TABLE "public"."onboarding_demo_data" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."org_custom_domains" TO "service_role";
+GRANT SELECT ON TABLE "public"."org_custom_domains" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."org_id_tombstones" TO "service_role";
+GRANT SELECT ON TABLE "public"."org_id_tombstones" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."org_invitation_email_requests" TO "service_role";
+GRANT ALL ON TABLE "public"."org_invitation_email_requests" TO "service_role";
+GRANT SELECT ON TABLE "public"."org_invitation_email_requests" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."org_stats_refresh_state" TO "service_role";
+GRANT SELECT ON TABLE "public"."org_stats_refresh_state" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."org_users" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."org_users" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."org_users" TO "service_role";
+GRANT SELECT,REFERENCES,DELETE,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."org_users" TO "anon";
+GRANT SELECT,REFERENCES,DELETE,TRIGGER,TRUNCATE,MAINTAIN ON TABLE "public"."org_users" TO "authenticated";
+GRANT ALL ON TABLE "public"."org_users" TO "service_role";
+GRANT SELECT ON TABLE "public"."org_users" TO "agent_ro";
 
 
 
@@ -42323,41 +43293,49 @@ GRANT ALL ON SEQUENCE "public"."org_users_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."orgs" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."orgs" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."orgs" TO "service_role";
+GRANT ALL ON TABLE "public"."orgs" TO "anon";
+GRANT ALL ON TABLE "public"."orgs" TO "authenticated";
+GRANT ALL ON TABLE "public"."orgs" TO "service_role";
+GRANT SELECT ON TABLE "public"."orgs" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."permissions" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."permissions" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."permissions" TO "service_role";
+GRANT ALL ON TABLE "public"."permissions" TO "anon";
+GRANT ALL ON TABLE "public"."permissions" TO "authenticated";
+GRANT ALL ON TABLE "public"."permissions" TO "service_role";
+GRANT SELECT ON TABLE "public"."permissions" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."plans" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."plans" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."plans" TO "service_role";
+GRANT ALL ON TABLE "public"."plans" TO "anon";
+GRANT ALL ON TABLE "public"."plans" TO "authenticated";
+GRANT ALL ON TABLE "public"."plans" TO "service_role";
+GRANT SELECT ON TABLE "public"."plans" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."platform_impersonation_sessions" TO "service_role";
+GRANT SELECT ON TABLE "public"."platform_impersonation_sessions" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."plugin_state_sync_apps" TO "service_role";
+GRANT SELECT ON TABLE "public"."plugin_state_sync_apps" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."plugin_state_sync_cooldowns" TO "service_role";
+GRANT SELECT ON TABLE "public"."plugin_state_sync_cooldowns" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."plugin_state_sync_failed" TO "service_role";
+GRANT SELECT ON TABLE "public"."plugin_state_sync_failed" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."plugin_state_sync_pending" TO "service_role";
+GRANT SELECT ON TABLE "public"."plugin_state_sync_pending" TO "agent_ro";
 
 
 
@@ -42368,42 +43346,55 @@ GRANT ALL ON SEQUENCE "public"."plugin_state_sync_pending_id_seq" TO "service_ro
 
 
 GRANT ALL ON TABLE "public"."plugin_state_sync_state" TO "service_role";
+GRANT SELECT ON TABLE "public"."plugin_state_sync_state" TO "agent_ro";
 
 
 
+GRANT ALL ON TABLE "public"."processed_stripe_events" TO "anon";
+GRANT ALL ON TABLE "public"."processed_stripe_events" TO "authenticated";
 GRANT ALL ON TABLE "public"."processed_stripe_events" TO "service_role";
+GRANT SELECT ON TABLE "public"."processed_stripe_events" TO "agent_ro";
 
 
 
-GRANT ALL ON TABLE "public"."queue_do_targets" TO "service_role";
+GRANT ALL ON TABLE "public"."read_replica_commit_marker" TO "service_role";
+GRANT SELECT ON TABLE "public"."read_replica_commit_marker" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."read_replica_commit_marker" TO "service_role";
+GRANT ALL ON TABLE "public"."role_bindings" TO "anon";
+GRANT ALL ON TABLE "public"."role_bindings" TO "authenticated";
+GRANT ALL ON TABLE "public"."role_bindings" TO "service_role";
+GRANT SELECT ON TABLE "public"."role_bindings" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_bindings" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_bindings" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_bindings" TO "service_role";
+GRANT ALL ON TABLE "public"."role_hierarchy" TO "anon";
+GRANT ALL ON TABLE "public"."role_hierarchy" TO "authenticated";
+GRANT ALL ON TABLE "public"."role_hierarchy" TO "service_role";
+GRANT SELECT ON TABLE "public"."role_hierarchy" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_hierarchy" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_hierarchy" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_hierarchy" TO "service_role";
+GRANT ALL ON TABLE "public"."role_permissions" TO "anon";
+GRANT ALL ON TABLE "public"."role_permissions" TO "authenticated";
+GRANT ALL ON TABLE "public"."role_permissions" TO "service_role";
+GRANT SELECT ON TABLE "public"."role_permissions" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_permissions" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_permissions" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."role_permissions" TO "service_role";
+GRANT ALL ON TABLE "public"."roles" TO "anon";
+GRANT ALL ON TABLE "public"."roles" TO "authenticated";
+GRANT ALL ON TABLE "public"."roles" TO "service_role";
+GRANT SELECT ON TABLE "public"."roles" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."roles" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."roles" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."roles" TO "service_role";
+GRANT SELECT ON TABLE "public"."serving_policy_sync_failed" TO "agent_ro";
+
+
+
+GRANT SELECT ON TABLE "public"."serving_policy_sync_pending" TO "agent_ro";
 
 
 
@@ -42413,23 +43404,31 @@ GRANT ALL ON SEQUENCE "public"."serving_policy_sync_pending_id_seq" TO "service_
 
 
 
+GRANT SELECT ON TABLE "public"."serving_policy_sync_progress" TO "agent_ro";
+
+
+
 GRANT ALL ON TABLE "public"."simulator_sessions" TO "service_role";
+GRANT SELECT ON TABLE "public"."simulator_sessions" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."sso_provider_org_links" TO "service_role";
+GRANT SELECT ON TABLE "public"."sso_provider_org_links" TO "agent_ro";
 
 
 
 GRANT ALL ON TABLE "public"."sso_providers" TO "anon";
 GRANT ALL ON TABLE "public"."sso_providers" TO "authenticated";
 GRANT ALL ON TABLE "public"."sso_providers" TO "service_role";
+GRANT SELECT ON TABLE "public"."sso_providers" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."stats" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."stats" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."stats" TO "service_role";
+GRANT ALL ON TABLE "public"."stats" TO "anon";
+GRANT ALL ON TABLE "public"."stats" TO "authenticated";
+GRANT ALL ON TABLE "public"."stats" TO "service_role";
+GRANT SELECT ON TABLE "public"."stats" TO "agent_ro";
 
 
 
@@ -42439,9 +43438,10 @@ GRANT ALL ON SEQUENCE "public"."stats_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."storage_usage" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."storage_usage" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."storage_usage" TO "service_role";
+GRANT ALL ON TABLE "public"."storage_usage" TO "anon";
+GRANT ALL ON TABLE "public"."storage_usage" TO "authenticated";
+GRANT ALL ON TABLE "public"."storage_usage" TO "service_role";
+GRANT SELECT ON TABLE "public"."storage_usage" TO "agent_ro";
 
 
 
@@ -42451,9 +43451,10 @@ GRANT ALL ON SEQUENCE "public"."storage_usage_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."stripe_info" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."stripe_info" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."stripe_info" TO "service_role";
+GRANT ALL ON TABLE "public"."stripe_info" TO "anon";
+GRANT ALL ON TABLE "public"."stripe_info" TO "authenticated";
+GRANT ALL ON TABLE "public"."stripe_info" TO "service_role";
+GRANT SELECT ON TABLE "public"."stripe_info" TO "agent_ro";
 
 
 
@@ -42467,9 +43468,9 @@ GRANT ALL ON TABLE "public"."terminal_sessions" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."tmp_users" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."tmp_users" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."tmp_users" TO "service_role";
+GRANT ALL ON TABLE "public"."tmp_users" TO "anon";
+GRANT ALL ON TABLE "public"."tmp_users" TO "authenticated";
+GRANT ALL ON TABLE "public"."tmp_users" TO "service_role";
 
 
 
@@ -42479,9 +43480,10 @@ GRANT ALL ON SEQUENCE "public"."tmp_users_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."to_delete_accounts" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."to_delete_accounts" TO "authenticated";
+GRANT ALL ON TABLE "public"."to_delete_accounts" TO "anon";
+GRANT ALL ON TABLE "public"."to_delete_accounts" TO "authenticated";
 GRANT ALL ON TABLE "public"."to_delete_accounts" TO "service_role";
+GRANT SELECT ON TABLE "public"."to_delete_accounts" TO "agent_ro";
 
 
 
@@ -42491,7 +43493,22 @@ GRANT ALL ON SEQUENCE "public"."to_delete_accounts_id_seq" TO "service_role";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."updates_cache_purge_pending" TO "service_role";
+GRANT ALL ON TABLE "public"."trial_activation_receipts" TO "service_role";
+GRANT SELECT ON TABLE "public"."trial_activation_receipts" TO "agent_ro";
+
+
+
+GRANT UPDATE("retry_at") ON TABLE "public"."trial_activation_receipts" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."trial_schedule_recovery" TO "service_role";
+GRANT SELECT ON TABLE "public"."trial_schedule_recovery" TO "agent_ro";
+
+
+
+GRANT ALL ON TABLE "public"."updates_cache_purge_pending" TO "service_role";
+GRANT SELECT ON TABLE "public"."updates_cache_purge_pending" TO "agent_ro";
 
 
 
@@ -42501,25 +43518,29 @@ GRANT ALL ON SEQUENCE "public"."updates_cache_purge_pending_id_seq" TO "service_
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."updates_cache_purge_state" TO "service_role";
+GRANT ALL ON TABLE "public"."updates_cache_purge_state" TO "service_role";
+GRANT SELECT ON TABLE "public"."updates_cache_purge_state" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_grants" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_grants" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_grants" TO "service_role";
+GRANT ALL ON TABLE "public"."usage_credit_grants" TO "anon";
+GRANT ALL ON TABLE "public"."usage_credit_grants" TO "authenticated";
+GRANT ALL ON TABLE "public"."usage_credit_grants" TO "service_role";
+GRANT SELECT ON TABLE "public"."usage_credit_grants" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_balances" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_balances" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_balances" TO "service_role";
+GRANT ALL ON TABLE "public"."usage_credit_balances" TO "anon";
+GRANT ALL ON TABLE "public"."usage_credit_balances" TO "authenticated";
+GRANT ALL ON TABLE "public"."usage_credit_balances" TO "service_role";
+GRANT SELECT ON TABLE "public"."usage_credit_balances" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_consumptions" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_consumptions" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_consumptions" TO "service_role";
+GRANT ALL ON TABLE "public"."usage_credit_consumptions" TO "anon";
+GRANT ALL ON TABLE "public"."usage_credit_consumptions" TO "authenticated";
+GRANT ALL ON TABLE "public"."usage_credit_consumptions" TO "service_role";
+GRANT SELECT ON TABLE "public"."usage_credit_consumptions" TO "agent_ro";
 
 
 
@@ -42529,21 +43550,24 @@ GRANT ALL ON SEQUENCE "public"."usage_credit_consumptions_id_seq" TO "service_ro
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_transactions" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_transactions" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_transactions" TO "service_role";
+GRANT ALL ON TABLE "public"."usage_credit_transactions" TO "anon";
+GRANT ALL ON TABLE "public"."usage_credit_transactions" TO "authenticated";
+GRANT ALL ON TABLE "public"."usage_credit_transactions" TO "service_role";
+GRANT SELECT ON TABLE "public"."usage_credit_transactions" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_overage_events" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_overage_events" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_overage_events" TO "service_role";
+GRANT ALL ON TABLE "public"."usage_overage_events" TO "anon";
+GRANT ALL ON TABLE "public"."usage_overage_events" TO "authenticated";
+GRANT ALL ON TABLE "public"."usage_overage_events" TO "service_role";
+GRANT SELECT ON TABLE "public"."usage_overage_events" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_ledger" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_ledger" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."usage_credit_ledger" TO "service_role";
+GRANT ALL ON TABLE "public"."usage_credit_ledger" TO "anon";
+GRANT ALL ON TABLE "public"."usage_credit_ledger" TO "authenticated";
+GRANT ALL ON TABLE "public"."usage_credit_ledger" TO "service_role";
+GRANT SELECT ON TABLE "public"."usage_credit_ledger" TO "agent_ro";
 
 
 
@@ -42553,9 +43577,19 @@ GRANT ALL ON SEQUENCE "public"."usage_credit_transactions_id_seq" TO "service_ro
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."user_password_compliance" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."user_password_compliance" TO "authenticated";
+GRANT ALL ON TABLE "public"."user_aha_email_sync_leases" TO "service_role";
+GRANT SELECT ON TABLE "public"."user_aha_email_sync_leases" TO "agent_ro";
+
+
+
+GRANT ALL ON SEQUENCE "public"."user_aha_email_sync_leases_revision_seq" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."user_password_compliance" TO "anon";
+GRANT ALL ON TABLE "public"."user_password_compliance" TO "authenticated";
 GRANT ALL ON TABLE "public"."user_password_compliance" TO "service_role";
+GRANT SELECT ON TABLE "public"."user_password_compliance" TO "agent_ro";
 
 
 
@@ -42565,37 +43599,49 @@ GRANT ALL ON SEQUENCE "public"."user_password_compliance_id_seq" TO "service_rol
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."user_security" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."user_security" TO "authenticated";
+GRANT ALL ON TABLE "public"."user_security" TO "anon";
+GRANT ALL ON TABLE "public"."user_security" TO "authenticated";
 GRANT ALL ON TABLE "public"."user_security" TO "service_role";
+GRANT SELECT ON TABLE "public"."user_security" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."users" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."users" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."users" TO "service_role";
+GRANT ALL ON TABLE "public"."users" TO "anon";
+GRANT ALL ON TABLE "public"."users" TO "authenticated";
+GRANT ALL ON TABLE "public"."users" TO "service_role";
+GRANT SELECT ON TABLE "public"."users" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."version_manifest" TO "service_role";
+GRANT ALL ON TABLE "public"."version_manifest" TO "service_role";
 GRANT SELECT ON TABLE "public"."version_manifest" TO "anon";
 GRANT SELECT ON TABLE "public"."version_manifest" TO "authenticated";
+GRANT SELECT ON TABLE "public"."version_manifest" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."version_meta" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."version_meta" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."version_meta" TO "service_role";
+GRANT ALL ON TABLE "public"."version_meta" TO "anon";
+GRANT ALL ON TABLE "public"."version_meta" TO "authenticated";
+GRANT ALL ON TABLE "public"."version_meta" TO "service_role";
+GRANT SELECT ON TABLE "public"."version_meta" TO "agent_ro";
 
 
 
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."version_usage" TO "anon";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."version_usage" TO "authenticated";
-GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLE "public"."version_usage" TO "service_role";
+GRANT ALL ON TABLE "public"."version_usage" TO "anon";
+GRANT ALL ON TABLE "public"."version_usage" TO "authenticated";
+GRANT ALL ON TABLE "public"."version_usage" TO "service_role";
+GRANT SELECT ON TABLE "public"."version_usage" TO "agent_ro";
+
+
+
+GRANT ALL ON SEQUENCE "public"."version_usage_id_seq" TO "anon";
+GRANT ALL ON SEQUENCE "public"."version_usage_id_seq" TO "authenticated";
+GRANT ALL ON SEQUENCE "public"."version_usage_id_seq" TO "service_role";
 
 
 
 GRANT ALL ON TABLE "public"."webhook_deliveries" TO "service_role";
+GRANT SELECT ON TABLE "public"."webhook_deliveries" TO "agent_ro";
 
 
 
@@ -42610,52 +43656,16 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQ
 
 
 
-
-
-
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON FUNCTIONS TO "postgres";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON FUNCTIONS TO "service_role";
 
 
 
-
-
-
-
-
-
-ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLES TO "postgres";
-ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLES TO "anon";
-ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLES TO "authenticated";
-ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT SELECT,INSERT,REFERENCES,DELETE,TRIGGER,TRUNCATE,UPDATE ON TABLES TO "service_role";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "postgres";
+ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "anon";
+ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "authenticated";
+ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "service_role";
+ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT SELECT ON TABLES TO "agent_ro";
 
 
 
