@@ -182,7 +182,10 @@ function normalizeStatsChannelName(channelName: string | null | undefined): stri
   return trimmed || null
 }
 
-function shouldRecordStatsAction(action: string, pluginVersion: string) {
+function shouldRecordStatsAction(action: string | undefined, pluginVersion: string) {
+  // The stats schema accepts events without an action. Keep MAU only.
+  if (action === undefined)
+    return false
   if (action !== 'download_fail')
     return true
 
@@ -199,14 +202,14 @@ function shouldRecordStatsAction(action: string, pluginVersion: string) {
 }
 
 function needsVersionUsageLookup(body: AppStats, shouldRecordAction: boolean, colonIndex: number, countsAsVersionFailure: boolean) {
-  if (body.is_emulator || !body.is_prod)
+  if (!shouldRecordAction || body.is_emulator || !body.is_prod)
     return false
   const versionOnly = colonIndex > 0 ? body.version_name.substring(0, colonIndex) : body.version_name
   if (isInternalVersionName(versionOnly))
     return false
   if (body.action === 'set')
     return true
-  return body.action.endsWith('_fail') && shouldRecordAction && colonIndex <= 0 && countsAsVersionFailure
+  return body.action.endsWith('_fail') && colonIndex <= 0 && countsAsVersionFailure
 }
 
 type PreParsedStatsEvent = { ok: true, value: AppStats } | { ok: false, error: unknown }
@@ -286,13 +289,13 @@ async function post(c: Context, pgDb: ReturnType<typeof getPgExecutor>, body: Ap
   const countsAsVersionFailure = countsAsBundleFailure(action, plugin_version)
 
   if (!shouldRecordAction) {
-    // Legacy plugins can report download_fail for a non-existent target version
-    // when there was no update to download, so skip version validation too.
+    // Neither an omitted action nor a legacy download_fail identifies the
+    // running version. Skip DEVICE_INFO without affecting later batch events.
     const mauPlatform = mauPlatformForCollection(device.platform, deviceDataCollection)
     const mauVersionBuild = mauVersionBuildForCollection(device.version_build, deviceDataCollection)
     if (shouldScheduleBatchMau(reads, app_id, device.device_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
       await backgroundTask(c, createStatsMau(c, device.device_id, app_id, appOwner.owner_org, mauPlatform, mauVersionBuild))
-    const skipDeviceInfo = shouldSkipBatchDeviceInfo(reads, device, isRunningVersionAction(action), deviceDataCollection)
+    const skipDeviceInfo = true
     await sendStatsAndDevice(c, device, statsActions, skipDeviceInfo, deviceDataCollection)
     return { success: true, snippetFill: { planValidUntil: planValidUntilMs(appOwner) } }
   }

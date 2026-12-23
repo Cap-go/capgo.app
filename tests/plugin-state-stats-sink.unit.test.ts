@@ -156,7 +156,7 @@ describe('KV stats batch sink writes', () => {
     expect(sink).not.toHaveBeenCalled()
   })
 
-  it('skips version and override reads for non-install/non-failure stats batches so they stay on plugin state', async () => {
+  it.each(['app_launch_ready', undefined])('skips version and override reads for stats batches with action %s', async (action) => {
     vi.stubEnv('CAPGO_PREVENT_BACKGROUND_FUNCTIONS', 'true')
     vi.stubEnv('PLUGIN_STATE_KV', 'on')
     vi.stubEnv('PLUGIN_STATE_KV_AUTHORITATIVE', 'true')
@@ -178,7 +178,7 @@ describe('KV stats batch sink writes', () => {
     const response = await statsApp.request('/', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
-        app_id: appId, device_id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, action: 'app_launch_ready',
+        app_id: appId, device_id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, action,
         platform: 'android', version_build: '1.0.0', version_name: `1.2.${i}`,
         plugin_version: '8.53.0', version_os: '17', is_emulator: false, is_prod: true,
       }))),
@@ -189,6 +189,9 @@ describe('KV stats batch sink writes', () => {
     })
     expect(response.status).toBe(200)
     expect(response.headers.get('X-Plugin-State')).toBe('kv')
+    const body = await response.json() as { results: Array<{ status: string }> }
+    expect(body.results).toHaveLength(100)
+    expect(body.results.every(result => result.status === 'ok')).toBe(true)
     expect(replica).not.toHaveBeenCalled()
     expect(get).toHaveBeenCalledExactlyOnceWith(appKey, { type: 'json', cacheTtl: 30 })
   })
