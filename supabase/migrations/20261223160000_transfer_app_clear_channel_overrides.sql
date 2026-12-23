@@ -5,6 +5,7 @@ CREATE OR REPLACE FUNCTION public.transfer_app(p_app_id character varying, p_new
     AS $$
 DECLARE
     v_old_org_id uuid;
+    v_app_uuid uuid;
     v_user_id uuid;
     v_last_transfer jsonb;
     v_last_transfer_date timestamp;
@@ -21,8 +22,8 @@ BEGIN
   -- record A->C, attributing B's storage hours to A). A running storage
   -- refresh of the owner holds a share lock on the app until it commits, so
   -- the transfer time, taken after this lock, follows every hour it wrote.
-  SELECT owner_org, transfer_history[array_length(transfer_history, 1)]
-  INTO v_old_org_id, v_last_transfer
+  SELECT owner_org, transfer_history[array_length(transfer_history, 1)], apps.id
+  INTO v_old_org_id, v_last_transfer, v_app_uuid
   FROM public.apps
   WHERE app_id = p_app_id
   FOR UPDATE;
@@ -124,8 +125,6 @@ BEGIN
     SET owner_org = p_new_org_id
     WHERE app_id = p_app_id;
 
-    LOCK TABLE public.channel_permission_overrides IN SHARE ROW EXCLUSIVE MODE;
-
     PERFORM 1
     FROM public.channels
     WHERE app_id = p_app_id
@@ -135,6 +134,15 @@ BEGIN
     USING public.channels AS channels
     WHERE overrides.channel_id = channels.id
       AND channels.app_id = p_app_id;
+
+    DELETE FROM public.role_bindings AS bindings
+    WHERE bindings.org_id = v_old_org_id
+      AND bindings.app_id = v_app_uuid
+      AND bindings.scope_type IN (
+        public.rbac_scope_app(),
+        public.rbac_scope_channel(),
+        public.rbac_scope_bundle()
+      );
 
     UPDATE public.channels
     SET owner_org = p_new_org_id
