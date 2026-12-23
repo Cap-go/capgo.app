@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dumpSchema, EXCLUDED_SCHEMAS, PG_DUMP_IMAGE } from '../scripts/dumpSchema.mjs'
+import { CONTAINER_CA_BUNDLE, dumpSchema, EXCLUDED_SCHEMAS, PG_DUMP_IMAGE } from '../scripts/dumpSchema.mjs'
 import { generateTypes } from '../scripts/getTypes.mjs'
 import { resolveSchemaDbUrl } from '../scripts/schema-db.mjs'
 
@@ -154,6 +154,42 @@ describe('prod.sql dump', () => {
     })
     expect(env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example/db')
     expect(env?.PGPASSWORD).toBe('current')
+  })
+
+  it.concurrent('gives pg_dump the host CA bundle so it can verify the server certificate', async () => {
+    let command: { args: string[], env?: NodeJS.ProcessEnv } | undefined
+    await dumpSchema({
+      execute: async (_file, args, options) => {
+        command = { args, env: options?.env }
+        return { stderr: '', stdout: 'SELECT 1;\n' }
+      },
+      findCaBundle: () => '/host/ca.pem',
+      resolveDatabase: async () => ({ url: 'postgresql://reader:secret@prod.example/db?sslmode=verify-full', local: false }),
+      write: noop,
+    })
+    const args = command?.args ?? []
+    // The postgres image has no CA roots of its own: the bundle is mounted read-only before the image name.
+    const mount = args.indexOf(`/host/ca.pem:${CONTAINER_CA_BUNDLE}:ro`)
+    expect(args[mount - 1]).toBe('-v')
+    expect(args).toContain(`PGSSLROOTCERT=${CONTAINER_CA_BUNDLE}`)
+    expect(mount).toBeLessThan(args.indexOf(PG_DUMP_IMAGE))
+    // Verification stays as the URL asks.
+    expect(command?.env?.DUMP_DB_URL).toBe('postgresql://reader@prod.example/db?sslmode=verify-full')
+  })
+
+  it.concurrent('mounts nothing when the host has no CA bundle', async () => {
+    let args: string[] = []
+    await dumpSchema({
+      execute: async (_file, dockerArgs) => {
+        args = dockerArgs
+        return { stderr: '', stdout: 'SELECT 1;\n' }
+      },
+      findCaBundle: () => undefined,
+      resolveDatabase: localDatabase,
+      write: noop,
+    })
+    expect(args).not.toContain('-v')
+    expect(args.some(arg => arg.startsWith('PGSSLROOTCERT='))).toBe(false)
   })
 
   it.concurrent('leaves prod.sql untouched when pg_dump fails', async () => {
