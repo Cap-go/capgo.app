@@ -212,11 +212,13 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
 
   it('does not delete the previous scope when seeding a new branch fails mid-bundle', () => {
     const branchRemote = bareRemote('bundle-fail')
+    const probeRemote = bareRemote('bundle-fail-probe')
     const devKey = scopeKey(branchRemote, 'dev')
+    const probeDevKey = scopeKey(probeRemote, 'dev')
     const probe = workspaceDir('bundle-ok-')
     writeFileSync(join(probe, 'seed.txt'), 'seed')
-    expect(run('push', probe, branchRemote, 'dev', 'seed dev')).toMatchObject({ ok: true, status: 'pushed' })
-    expect(existsSync(join(gitDir(probe), 'scopes', devKey))).toBe(true)
+    expect(run('push', probe, probeRemote, 'dev', 'seed dev')).toMatchObject({ ok: true, status: 'pushed' })
+    expect(existsSync(join(gitDir(probe), 'scopes', probeDevKey))).toBe(true)
     const ws = workspaceDir('bundle-fail-ws-')
     writeFileSync(join(ws, 'keep-main.txt'), 'keep')
     expect(run('push', ws, branchRemote, 'main', 'main')).toMatchObject({ ok: true, status: 'pushed' })
@@ -226,10 +228,12 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     writeFileSync(join(ws, 'only-local.txt'), 'local-only')
     const broken = buildGitSyncScript('push').replace(
       'if g_ws bundle create - "$ref_1" 2>/dev/null > "$tmp"; then',
-      'if false; then',
+      'echo CAPGO_TEST_BUNDLE_CREATE_FAIL; if false; then',
     )
     const failed = run('push', ws, branchRemote, 'dev', 'new branch', broken)
     expect(failed.ok).toBe(false)
+    expect(failed.output).not.toMatch(/Pull .* first|currently on branch/i)
+    expect(failed.output).toContain('CAPGO_TEST_BUNDLE_CREATE_FAIL')
     expect(spawnSync('test', ['-e', join(mainScope, 'HEAD')]).status).toBe(0)
     expect(existsSync(join(gitDir(ws), 'scopes', devKey))).toBe(false)
     expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
