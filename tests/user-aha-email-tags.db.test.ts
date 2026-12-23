@@ -28,8 +28,7 @@ async function inTransaction(run: (client: PoolClient) => Promise<void>) {
   }
 }
 
-async function seedUser(client: PoolClient, email: string, onboarding: Record<string, unknown>) {
-  const id = randomUUID()
+async function seedUser(client: PoolClient, email: string, onboarding: Record<string, unknown>, id = randomUUID()) {
   await client.query('INSERT INTO auth.users(id, email) VALUES ($1, $2)', [id, email])
   await client.query('INSERT INTO public.users(id, email, onboarding) VALUES ($1, $2, $3::jsonb)', [id, email, JSON.stringify(onboarding)])
   return id
@@ -405,6 +404,7 @@ describe('user Aha email tag lease CTE queries', () => {
     },
   ])('performs only one legacy retirement UPDATE under concurrent releases ($label)', async ({ onboarding, expectedFinal }) => {
     const suffix = randomUUID()
+    const userId = randomUUID()
     const email = `epq-${suffix}@example.com`
     const nowIso = '2026-12-23T18:00:00.000Z'
     const lease1 = `l_epq_1_${suffix}`
@@ -412,12 +412,20 @@ describe('user Aha email tag lease CTE queries', () => {
     const setupClient = await pool.connect()
     const client1 = await pool.connect()
     const client2 = await pool.connect()
-    let userId: string | undefined
+    let release2Promise: Promise<unknown> | undefined
 
     try {
-      userId = await seedUser(setupClient, email, onboarding)
-      await seedLease(setupClient, lease1, userId, [email], '2099-01-01T00:00:00.000Z')
-      await seedLease(setupClient, lease2, userId, [email], '2099-01-01T00:00:00.000Z')
+      await setupClient.query('BEGIN')
+      try {
+        await seedUser(setupClient, email, onboarding, userId)
+        await seedLease(setupClient, lease1, userId, [email], '2099-01-01T00:00:00.000Z')
+        await seedLease(setupClient, lease2, userId, [email], '2099-01-01T00:00:00.000Z')
+        await setupClient.query('COMMIT')
+      }
+      catch (err) {
+        await setupClient.query('ROLLBACK').catch(() => {})
+        throw err
+      }
       const client2Pid = (await client2.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid
 
       // Session 1 performs the legacy retirement UPDATE and holds the row lock uncommitted.
@@ -434,9 +442,11 @@ describe('user Aha email tag lease CTE queries', () => {
         nowIso,
       })
       expect(release1.released).toBe(true)
+      // Sample xmin BEFORE commit while client1 still owns the row lock so session 2 cannot race ahead.
+      const xminAfterFirst = (await client1.query<{ xmin: string }>('SELECT xmin::text AS xmin FROM public.users WHERE id = $1', [userId])).rows[0]!.xmin
 
       // Session 2 starts concurrently on a pre-commit snapshot and blocks on session 1's row lock.
-      const release2Promise = releaseUserAhaEmailSyncLease.run(client2, {
+      release2Promise = releaseUserAhaEmailSyncLease.run(client2, {
         userId,
         leaseKey: lease2,
         aliases: [email],
@@ -463,14 +473,18 @@ describe('user Aha email tag lease CTE queries', () => {
       expect(blocked).toBe(true)
 
       await client1.query('COMMIT')
-      const xminAfterFirst = (await setupClient.query<{ xmin: string }>('SELECT xmin::text AS xmin FROM public.users WHERE id = $1', [userId])).rows[0]!.xmin
 
       // EPQ must skip the redundant UPDATE and keep lease2 until a fresh-snapshot retry.
-      const release2First = await release2Promise
+      const release2First = await release2Promise as { released: boolean }
       expect(release2First.released).toBe(false)
       expect(await readLeaseKeys(setupClient, userId)).toEqual([lease2])
       const xminAfterSecondAttempt = (await setupClient.query<{ xmin: string }>('SELECT xmin::text AS xmin FROM public.users WHERE id = $1', [userId])).rows[0]!.xmin
       expect(xminAfterSecondAttempt).toBe(xminAfterFirst)
+      const updateQueueCountAfterFirst = (await setupClient.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM pgmq.q_on_user_update WHERE message -> \'payload\' -> \'record\' ->> \'id\' = $1',
+        [userId],
+      )).rows[0]!.count
+      expect(updateQueueCountAfterFirst).toBe(1)
 
       // Fresh-snapshot retry releases lease2 cleanly without touching public.users again.
       const release2Retry = await releaseUserAhaEmailSyncLease.run(client2, {
@@ -489,14 +503,22 @@ describe('user Aha email tag lease CTE queries', () => {
       expect(await readOnboarding(setupClient, userId)).toEqual(expectedFinal)
       const xminAfterRetry = (await setupClient.query<{ xmin: string }>('SELECT xmin::text AS xmin FROM public.users WHERE id = $1', [userId])).rows[0]!.xmin
       expect(xminAfterRetry).toBe(xminAfterFirst)
+      const updateQueueCountAfterRetry = (await setupClient.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM pgmq.q_on_user_update WHERE message -> \'payload\' -> \'record\' ->> \'id\' = $1',
+        [userId],
+      )).rows[0]!.count
+      expect(updateQueueCountAfterRetry).toBe(1)
     }
     finally {
       await client1.query('ROLLBACK').catch(() => {})
-      if (userId) {
-        await setupClient.query('DELETE FROM public.user_aha_email_sync_leases WHERE user_id = $1', [userId]).catch(() => {})
-        await setupClient.query('DELETE FROM public.users WHERE id = $1', [userId]).catch(() => {})
-        await setupClient.query('DELETE FROM auth.users WHERE id = $1', [userId]).catch(() => {})
-      }
+      if (release2Promise)
+        await release2Promise.catch(() => {})
+      await setupClient.query('DELETE FROM public.user_aha_email_sync_leases WHERE user_id = $1', [userId]).catch(() => {})
+      await setupClient.query('DELETE FROM public.users WHERE id = $1', [userId]).catch(() => {})
+      await setupClient.query('DELETE FROM auth.users WHERE id = $1', [userId]).catch(() => {})
+      await setupClient.query('DELETE FROM pgmq.q_on_user_create WHERE message -> \'payload\' -> \'record\' ->> \'id\' = $1', [userId]).catch(() => {})
+      await setupClient.query('DELETE FROM pgmq.q_on_user_update WHERE message -> \'payload\' -> \'record\' ->> \'id\' = $1', [userId]).catch(() => {})
+      await setupClient.query('DELETE FROM pgmq.q_on_user_delete WHERE message -> \'payload\' -> \'old_record\' ->> \'id\' = $1', [userId]).catch(() => {})
       client1.release()
       client2.release()
       setupClient.release()
