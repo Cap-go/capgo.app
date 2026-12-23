@@ -332,7 +332,7 @@ describe('/private/groups member permission containment', () => {
       reason: 'Private groups containment super admin',
       is_direct: true,
     })
-    if (superAdminBindingError)
+    if (superAdminBindingError && superAdminBindingError.code !== '23505')
       throw superAdminBindingError
 
     const { error: orgUsersError } = await supabase.from('org_users').insert({
