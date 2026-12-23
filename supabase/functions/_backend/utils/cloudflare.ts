@@ -669,9 +669,11 @@ async function tryRetryCfaResponse(
   attempt: number,
   remainingBudgetMs: number,
   signal?: AbortSignal,
+  truncatedBrotli = false,
 ): Promise<number | null> {
-  // Only replay a failed device page once, within the same budget as 429s.
-  const retryDevicePage = retryInitialDevicePageFailure && attempt === 0 && (response.status === 408 || response.status === 500)
+  // Rate limits share the delay budget but do not consume the gzip replay.
+  const retryHttpFailure = attempt === 0 && (response.status === 408 || response.status === 500)
+  const retryDevicePage = retryInitialDevicePageFailure && (truncatedBrotli || retryHttpFailure)
   if ((!retryDevicePage && response.status !== 429) || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
     return null
 
@@ -680,8 +682,10 @@ async function tryRetryCfaResponse(
   if (delayMs === null)
     return null
 
-  await response.body?.cancel().catch(() => {})
+  if (!response.bodyUsed)
+    await response.body?.cancel().catch(() => {})
   cloudlog({
+    truncatedBrotli,
     requestId,
     message: retryDevicePage ? 'runQueryToCFA device page failed, retrying' : 'runQueryToCFA rate limited, retrying',
     status: response.status,
@@ -718,6 +722,30 @@ async function throwCfaHttpError(response: Response, requestId: string | undefin
   throw new CloudflareAnalyticsHttpError(response.status, errorPreview, retryAfterSeconds)
 }
 
+function throwCfaQueryError(e: unknown, requestId: string | undefined): never {
+  cloudlogErr({ requestId, message: 'runQueryToCFA error', error: serializeError(e) })
+  if (e instanceof CloudflareAnalyticsHttpError || (e instanceof Error && e.message.startsWith('runQueryToCFA HTTP ')))
+    throw e
+  const errorMessage = e instanceof Error ? e.message : String(e)
+  throw new Error(`runQueryToCFA encountered an error: ${errorMessage}`, { cause: e })
+}
+
+async function decodeCfaResponse<T>(response: Response, retryDevicePage: boolean) {
+  if (!response.ok)
+    return undefined
+
+  try {
+    const data = await response.json() as AnalyticsApiResponse & { data: T[] }
+    return { data }
+  }
+  catch (error) {
+    // The Worker can fail decoding a truncated stream after receiving HTTP 200.
+    if (!retryDevicePage || !(error instanceof Error) || error.message !== 'Brotli compressed stream ended prematurely.')
+      throw error
+    return { error }
+  }
+}
+
 export async function runQueryToCFA<T>(c: Context, query: string, signal?: AbortSignal, options?: { retryInitialDevicePageFailure: boolean }) {
   const CF_ANALYTICS_TOKEN = getEnv(c, 'CF_ANALYTICS_TOKEN')
   const CF_ACCOUNT_ID = getEnv(c, 'CF_ACCOUNT_ANALYTICS_ID')
@@ -738,36 +766,36 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
 
   try {
     let remainingBudgetMs = CFA_RATE_LIMIT_MAX_TOTAL_DELAY_MS
+    let gzipReplay = false
 
     for (let attempt = 0; attempt < CFA_RATE_LIMIT_MAX_ATTEMPTS; attempt++) {
       const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`, {
         method: 'POST',
-        headers,
+        headers: gzipReplay ? { ...headers, 'Accept-Encoding': 'gzip' } : headers,
         body: query,
         signal,
       })
 
-      const nextBudgetMs = await tryRetryCfaResponse(options?.retryInitialDevicePageFailure === true, response, requestId, attempt, remainingBudgetMs, signal)
-      if (nextBudgetMs !== null) {
-        remainingBudgetMs = nextBudgetMs
-        continue
+      const retryDevicePage = options?.retryInitialDevicePageFailure === true
+      const decoded = await decodeCfaResponse<T>(response, retryDevicePage && !gzipReplay)
+      if (decoded && !decoded.error)
+        return convertDataToJsTypes<T>(decoded.data)
+
+      const nextBudgetMs = await tryRetryCfaResponse(retryDevicePage, response, requestId, attempt, remainingBudgetMs, signal, Boolean(decoded?.error))
+      if (nextBudgetMs === null) {
+        if (decoded?.error)
+          throw decoded.error
+        return await throwCfaHttpError(response, requestId, attempt)
       }
-
-      if (!response.ok)
-        await throwCfaHttpError(response, requestId, attempt)
-
-      const res = await response.json() as AnalyticsApiResponse & { data: T[] }
-      return convertDataToJsTypes<T>(res)
+      remainingBudgetMs = nextBudgetMs
+      if (decoded?.error)
+        gzipReplay = true
     }
 
     throw new Error('runQueryToCFA exhausted retry loop unexpectedly')
   }
   catch (e) {
-    cloudlogErr({ requestId, message: 'runQueryToCFA error', error: serializeError(e) })
-    if (e instanceof CloudflareAnalyticsHttpError || (e instanceof Error && e.message.startsWith('runQueryToCFA HTTP ')))
-      throw e
-    const errorMessage = e instanceof Error ? e.message : String(e)
-    throw new Error(`runQueryToCFA encountered an error: ${errorMessage}`, { cause: e })
+    throwCfaQueryError(e, requestId)
   }
 }
 export interface DeviceUsageCF {

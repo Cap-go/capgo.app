@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as analyticsEngineSqlString from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
@@ -1041,11 +1042,52 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it.each([429, 408, 500])('recovers in readDevices when Analytics Engine returns a transient %i', async (status) => {
+  function devicePageFailure(status: number | 'brotli') {
+    if (status !== 'brotli')
+      return new Response(null, { status })
+    return new Response(new ReadableStream({
+      start(controller) {
+        const encoded = brotliCompressSync(JSON.stringify({ data: [], meta: [] }))
+        try {
+          controller.enqueue(brotliDecompressSync(encoded.subarray(0, -1)))
+          controller.close()
+        }
+        catch (cause) {
+          // Simulate workerd's decoder message only for a real truncated Brotli stream.
+          expect(cause).toMatchObject({ code: 'Z_BUF_ERROR' })
+          controller.error(new Error('Brotli compressed stream ended prematurely.', { cause }))
+        }
+      },
+    }))
+  }
+
+  it('keeps one gzip replay after a rate limit and stops on repeated truncation', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(devicePageFailure(429))
+      .mockResolvedValueOnce(devicePageFailure('brotli'))
+      .mockResolvedValueOnce(devicePageFailure('brotli'))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1', undefined, { retryInitialDevicePageFailure: true }).catch(err => err)
+    await vi.runAllTimersAsync()
+    expect(await result).toMatchObject({ message: expect.stringContaining('Brotli compressed stream ended prematurely.') })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[1][1].headers['Accept-Encoding']).toContain('br')
+    expect(fetchMock.mock.calls[2][1].headers['Accept-Encoding']).toBe('gzip')
+  })
+
+  it('does not retry a truncated Brotli stream for unrelated analytics queries', async () => {
+    const fetchMock = vi.fn(async () => devicePageFailure('brotli'))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1')).rejects.toThrow('Brotli compressed stream ended prematurely.')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([429, 408, 500, 'brotli'] as const)('recovers in readDevices after a transient Analytics Engine failure (%s)', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status }))
+      .mockResolvedValueOnce(devicePageFailure(status))
       .mockResolvedValueOnce(new Response(JSON.stringify({
         meta: [
           { name: 'device_id', type: 'String' },
@@ -1103,15 +1145,17 @@ describe('runQueryToCFA rate-limit retries', () => {
     expect(result.data).toHaveLength(1)
     expect(result.data[0].device_id).toBe('device-1')
     expect(fetchMock).toHaveBeenCalledTimes(2)
+    if (status === 'brotli')
+      expect(fetchMock.mock.calls[1][1].headers['Accept-Encoding']).toBe('gzip')
     if (status !== 429)
       expect(fetchMock.mock.calls[0][1].body).toContain("device_id > '11111111-1111-4111-8111-111111111111'")
     expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body)
   })
 
-  it.each([408, 500])('stops after one device page retry for HTTP %i and preserves the 503', async (status) => {
+  it.each([408, 500, 'brotli'] as const)('stops after one device page retry for %s and preserves the 503', async (status) => {
     vi.useFakeTimers()
     pgMocks.runtimeKey = 'workerd'
-    const fetchMock = vi.fn(async () => new Response(null, { status }))
+    const fetchMock = vi.fn(async () => devicePageFailure(status))
     vi.stubGlobal('fetch', fetchMock)
     const ctx = {
       ...createContextMock(),
