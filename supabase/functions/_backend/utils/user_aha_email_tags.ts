@@ -1,10 +1,12 @@
 import type { Context } from 'hono'
 import type { JsonInput } from 'reylo'
+import type { PgClient } from './pg.ts'
 import type { Database } from './supabase.types.ts'
 import { isBentoConfigured, syncBentoSubscriberTags } from './bento.ts'
 import {
   getUserBentoEventsState,
   listUsersByNormalizedEmails,
+  recordUserAhaEmailPendingAliases,
   retireUserLegacyAhaEmailSync,
 } from './billing_queries.generated.ts'
 import { parseOrgOnboardingIntent } from './org_onboarding_intent.ts'
@@ -12,13 +14,14 @@ import { closeClient, getPgClient } from './pg.ts'
 
 // Keep syncing the legacy ab:new_emails tag for users with a known onboarding
 // intent so Bento's live "Aha moment" workflow keeps routing them properly.
-// Reconciles against the authoritative primary public.users row and checks
-// every candidate address across all users before and after Bento delivery so
-// out-of-order queue retries cannot re-enroll obsolete addresses, undo newer
-// intent revocations, or delete tags owned by another eligible account.
+// Reconciles against the authoritative primary public.users row, durably
+// records any out-of-payload alias before Bento delivery, and checks every
+// candidate address across all users before and after delivery so retries
+// cannot re-enroll obsolete addresses, undo newer intent revocations, or lose
+// cleanup/restore work across invocation boundaries.
 export const AHA_EMAIL_ACTIVE_TAG = 'ab:new_emails'
 export const AHA_EMAIL_REMOVED_TAG = 'ab:no_new_emails'
-const MAX_RECONCILIATION_ATTEMPTS = 3
+const MAX_RECONCILIATION_ATTEMPTS = 4
 
 interface LegacyBentoSyncState {
   hasRawKey: boolean
@@ -37,8 +40,19 @@ interface AuthoritativeAhaEmailState {
   rawBentoSync: unknown
   bentoSyncSignature: string
   needsLegacyRetirement: boolean
+  persistedAliases: Set<string>
   emails: string[]
   eligibleEmails: Set<string>
+}
+
+interface AhaEmailTagUpdate {
+  email: string
+  segments: string[]
+  deleteSegments: string[]
+}
+
+function compareStrings(a: string, b: string): number {
+  return a.localeCompare(b)
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -49,15 +63,16 @@ function normalizeEmail(value: unknown): string | undefined {
   if (typeof value !== 'string')
     return undefined
   const normalized = value.trim().toLowerCase()
-  return normalized ? normalized : undefined
+  return normalized || undefined
 }
 
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value))
     return `[${value.map(canonicalJson).join(',')}]`
   if (isPlainObject(value)) {
-    const keys = Object.keys(value).sort()
-    return `{${keys.map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`
+    const keys = Object.keys(value).sort(compareStrings)
+    const entries = keys.map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+    return `{${entries.join(',')}}`
   }
   return JSON.stringify(value) ?? 'null'
 }
@@ -79,7 +94,7 @@ function hasLegacyNonANewEmailsBranch(onboarding: unknown): boolean {
 }
 
 function readLegacyBentoSyncState(onboarding: unknown): LegacyBentoSyncState {
-  if (!isPlainObject(onboarding) || !Object.prototype.hasOwnProperty.call(onboarding, 'abtests_bento_sync')) {
+  if (!isPlainObject(onboarding) || !Object.hasOwn(onboarding, 'abtests_bento_sync')) {
     return {
       hasRawKey: false,
       rawValue: undefined,
@@ -128,6 +143,25 @@ function collectLegacyEmails(onboarding: unknown, target: Set<string>): void {
     target.add(email)
 }
 
+function shouldSkipAhaEmailSync(
+  normalizedSnapshotEmail: string,
+  normalizedOldEmail: string | undefined,
+  recordOnboarding: unknown,
+  oldRecord?: Pick<Database['public']['Tables']['users']['Row'], 'onboarding'>,
+): boolean {
+  const snapshotEligible = hasAhaEmailEligibleIntent(recordOnboarding)
+  const snapshotLegacySyncNeeded = hasPendingLegacyNewEmailsSync(recordOnboarding, normalizedSnapshotEmail)
+
+  if (!oldRecord)
+    return !snapshotEligible && !snapshotLegacySyncNeeded
+
+  const oldEligible = hasAhaEmailEligibleIntent(oldRecord.onboarding)
+  const emailChanged = Boolean(normalizedOldEmail && normalizedOldEmail !== normalizedSnapshotEmail)
+  if (!emailChanged && oldEligible === snapshotEligible && !snapshotLegacySyncNeeded)
+    return true
+  return !oldEligible && !snapshotEligible && !snapshotLegacySyncNeeded
+}
+
 function sameEmailOwnershipState(a: AuthoritativeAhaEmailState, b: AuthoritativeAhaEmailState): boolean {
   if (
     a.userExists !== b.userExists
@@ -137,12 +171,7 @@ function sameEmailOwnershipState(a: AuthoritativeAhaEmailState, b: Authoritative
   ) {
     return false
   }
-  for (let i = 0; i < a.emails.length; i++) {
-    const email = a.emails[i]!
-    if (email !== b.emails[i] || a.eligibleEmails.has(email) !== b.eligibleEmails.has(email))
-      return false
-  }
-  return true
+  return a.emails.every((email, i) => email === b.emails[i] && a.eligibleEmails.has(email) === b.eligibleEmails.has(email))
 }
 
 function sameAuthoritativeState(a: AuthoritativeAhaEmailState, b: AuthoritativeAhaEmailState): boolean {
@@ -150,6 +179,151 @@ function sameAuthoritativeState(a: AuthoritativeAhaEmailState, b: AuthoritativeA
     && a.hasBentoSync === b.hasBentoSync
     && a.bentoSyncSignature === b.bentoSyncSignature
     && a.needsLegacyRetirement === b.needsLegacyRetirement
+}
+
+function buildAhaEmailTagUpdates(
+  candidateEmails: Set<string>,
+  current: AuthoritativeAhaEmailState,
+): AhaEmailTagUpdate[] {
+  const orderedEmails: string[] = []
+  if (current.userEmail && candidateEmails.has(current.userEmail))
+    orderedEmails.push(current.userEmail)
+  for (const email of candidateEmails) {
+    if (email !== current.userEmail)
+      orderedEmails.push(email)
+  }
+
+  return orderedEmails.map((email) => {
+    if (current.eligibleEmails.has(email)) {
+      return {
+        email,
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+      }
+    }
+    return {
+      email,
+      segments: [],
+      deleteSegments: [AHA_EMAIL_ACTIVE_TAG, AHA_EMAIL_REMOVED_TAG],
+    }
+  })
+}
+
+async function readAuthoritativeAhaEmailState(
+  pg: PgClient,
+  userId: string,
+  candidateEmails: Set<string>,
+): Promise<AuthoritativeAhaEmailState> {
+  const row = await getUserBentoEventsState.run(pg, { userId })
+  const userExists = row !== null
+  const userEmail = normalizeEmail(row?.email) ?? ''
+  const userEligible = Boolean(userEmail && hasAhaEmailEligibleIntent(row?.onboarding))
+  const legacy = readLegacyBentoSyncState(row?.onboarding)
+  const persistedAliases = new Set<string>()
+  collectLegacyEmails(row?.onboarding, persistedAliases)
+
+  if (userEmail)
+    candidateEmails.add(userEmail)
+  for (const alias of persistedAliases)
+    candidateEmails.add(alias)
+
+  const emails = [...candidateEmails].sort(compareStrings)
+  const eligibleEmails = new Set<string>()
+  if (emails.length > 0) {
+    const owners = await listUsersByNormalizedEmails.run(pg, { emails })
+    for (const owner of owners) {
+      if (hasAhaEmailEligibleIntent(owner.onboarding))
+        eligibleEmails.add(owner.normalized_email)
+    }
+  }
+
+  return {
+    userExists,
+    userEmail,
+    userEligible,
+    hasBentoSync: legacy.hasRawKey,
+    rawBentoSync: legacy.rawValue,
+    bentoSyncSignature: legacy.hasRawKey ? canonicalJson(legacy.rawValue) : 'ABSENT',
+    needsLegacyRetirement: userExists && needsLegacyRetirement(row?.onboarding),
+    persistedAliases,
+    emails,
+    eligibleEmails,
+  }
+}
+
+async function persistOutOfPayloadAliases(
+  pg: PgClient,
+  userId: string,
+  immutablePayloadEmails: Set<string>,
+  candidateEmails: Set<string>,
+  current: AuthoritativeAhaEmailState,
+): Promise<'ready' | 'reread'> {
+  if (!current.userExists)
+    return 'ready'
+
+  const unrecordedAliases = [...candidateEmails]
+    .filter(email => !immutablePayloadEmails.has(email) && !current.persistedAliases.has(email))
+    .sort(compareStrings)
+  if (unrecordedAliases.length === 0)
+    return 'ready'
+
+  const recorded = await recordUserAhaEmailPendingAliases.run(pg, {
+    userId,
+    expectedEmail: current.userEmail,
+    expectedEligible: current.userEligible,
+    aliases: unrecordedAliases,
+  })
+  if (!recorded)
+    return 'reread'
+
+  const recordedAliases = new Set<string>()
+  collectLegacyEmails({ abtests_bento_sync: recorded.bento_sync }, recordedAliases)
+  let discoveredNewAlias = false
+  for (const alias of recordedAliases) {
+    if (!candidateEmails.has(alias)) {
+      candidateEmails.add(alias)
+      discoveredNewAlias = true
+    }
+  }
+  if (discoveredNewAlias)
+    return 'reread'
+
+  current.hasBentoSync = true
+  current.rawBentoSync = recorded.bento_sync
+  current.bentoSyncSignature = canonicalJson(recorded.bento_sync)
+  current.needsLegacyRetirement = true
+  for (const alias of recordedAliases)
+    current.persistedAliases.add(alias)
+  for (const alias of unrecordedAliases)
+    current.persistedAliases.add(alias)
+  return 'ready'
+}
+
+async function retireStableLegacyState(
+  pg: PgClient,
+  userId: string,
+  candidateEmails: Set<string>,
+  after: AuthoritativeAhaEmailState,
+): Promise<AuthoritativeAhaEmailState | null> {
+  if (!after.userExists || !after.needsLegacyRetirement)
+    return null
+
+  const retired = await retireUserLegacyAhaEmailSync.run(pg, {
+    userId,
+    expectedEmail: after.userEmail,
+    expectedEligible: after.userEligible,
+    hasExpectedBentoSync: after.hasBentoSync,
+    expectedBentoSync: after.hasBentoSync && after.rawBentoSync !== null
+      ? (after.rawBentoSync as JsonInput)
+      : undefined,
+  })
+  if (retired)
+    return null
+
+  const afterMiss = await readAuthoritativeAhaEmailState(pg, userId, candidateEmails)
+  if (sameEmailOwnershipState(after, afterMiss) && !afterMiss.needsLegacyRetirement)
+    return null
+  return afterMiss
 }
 
 export async function syncUserAhaEmailTags(
@@ -165,124 +339,41 @@ export async function syncUserAhaEmailTags(
 
   const normalizedSnapshotEmail = normalizeEmail(snapshotEmail) ?? ''
   const normalizedOldEmail = normalizeEmail(oldEmail)
-  const snapshotEligible = hasAhaEmailEligibleIntent(record.onboarding)
-  const snapshotLegacySyncNeeded = hasPendingLegacyNewEmailsSync(record.onboarding, normalizedSnapshotEmail)
+  if (shouldSkipAhaEmailSync(normalizedSnapshotEmail, normalizedOldEmail, record.onboarding, oldRecord))
+    return undefined
 
-  if (!oldRecord) {
-    if (!snapshotEligible && !snapshotLegacySyncNeeded)
-      return undefined
-  }
-  else {
-    const oldEligible = hasAhaEmailEligibleIntent(oldRecord.onboarding)
-    const emailChanged = Boolean(normalizedOldEmail && normalizedOldEmail !== normalizedSnapshotEmail)
-    if (!emailChanged && oldEligible === snapshotEligible && !snapshotLegacySyncNeeded)
-      return undefined
-    if (!oldEligible && !snapshotEligible && !snapshotLegacySyncNeeded)
-      return undefined
-  }
-
-  const candidateEmails = new Set<string>(
+  const immutablePayloadEmails = new Set<string>(
     [normalizedOldEmail, normalizedSnapshotEmail].filter((email): email is string => Boolean(email)),
   )
-  collectLegacyEmails(oldRecord?.onboarding, candidateEmails)
-  collectLegacyEmails(record.onboarding, candidateEmails)
+  collectLegacyEmails(oldRecord?.onboarding, immutablePayloadEmails)
+  collectLegacyEmails(record.onboarding, immutablePayloadEmails)
+  const candidateEmails = new Set<string>(immutablePayloadEmails)
 
   const pg = await getPgClient(c, false)
   try {
-    const readAuthoritativeState = async (): Promise<AuthoritativeAhaEmailState> => {
-      const row = await getUserBentoEventsState.run(pg, { userId })
-      const userExists = row !== null
-      const userEmail = normalizeEmail(row?.email) ?? ''
-      const userEligible = Boolean(userEmail && hasAhaEmailEligibleIntent(row?.onboarding))
-      const legacy = readLegacyBentoSyncState(row?.onboarding)
-      if (userEmail)
-        candidateEmails.add(userEmail)
-      collectLegacyEmails(row?.onboarding, candidateEmails)
-
-      const emails = [...candidateEmails].sort()
-      const eligibleEmails = new Set<string>()
-      if (emails.length > 0) {
-        const owners = await listUsersByNormalizedEmails.run(pg, { emails })
-        for (const owner of owners) {
-          if (hasAhaEmailEligibleIntent(owner.onboarding))
-            eligibleEmails.add(owner.normalized_email)
-        }
-      }
-
-      return {
-        userExists,
-        userEmail,
-        userEligible,
-        hasBentoSync: legacy.hasRawKey,
-        rawBentoSync: legacy.rawValue,
-        bentoSyncSignature: legacy.hasRawKey ? canonicalJson(legacy.rawValue) : 'ABSENT',
-        needsLegacyRetirement: userExists && needsLegacyRetirement(row?.onboarding),
-        emails,
-        eligibleEmails,
-      }
-    }
-
-    let nextState = await readAuthoritativeState()
+    let nextState = await readAuthoritativeAhaEmailState(pg, userId, candidateEmails)
     for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
       const current = nextState
-      const orderedEmails: string[] = []
-      if (current.userEmail && candidateEmails.has(current.userEmail))
-        orderedEmails.push(current.userEmail)
-      for (const email of candidateEmails) {
-        if (email !== current.userEmail)
-          orderedEmails.push(email)
+      const persistStatus = await persistOutOfPayloadAliases(pg, userId, immutablePayloadEmails, candidateEmails, current)
+      if (persistStatus === 'reread') {
+        nextState = await readAuthoritativeAhaEmailState(pg, userId, candidateEmails)
+        continue
       }
 
-      const updates: Array<{ email: string, segments: string[], deleteSegments: string[] }> = []
-      for (const email of orderedEmails) {
-        if (current.eligibleEmails.has(email)) {
-          updates.push({
-            email,
-            segments: [AHA_EMAIL_ACTIVE_TAG],
-            deleteSegments: [AHA_EMAIL_REMOVED_TAG],
-          })
-        }
-        else {
-          updates.push({
-            email,
-            segments: [],
-            deleteSegments: [AHA_EMAIL_ACTIVE_TAG, AHA_EMAIL_REMOVED_TAG],
-          })
-        }
+      const updates = buildAhaEmailTagUpdates(candidateEmails, current)
+      if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false)
+        return false
+
+      const after = await readAuthoritativeAhaEmailState(pg, userId, candidateEmails)
+      if (!sameAuthoritativeState(current, after)) {
+        nextState = after
+        continue
       }
 
-      if (updates.length > 0) {
-        const synced = await syncBentoSubscriberTags(c, updates)
-        if (synced === false)
-          return false
-      }
-
-      const after = await readAuthoritativeState()
-      if (sameAuthoritativeState(current, after)) {
-        if (after.userExists && after.needsLegacyRetirement) {
-          const retired = await retireUserLegacyAhaEmailSync.run(pg, {
-            userId,
-            expectedEmail: after.userEmail,
-            expectedEligible: after.userEligible,
-            hasExpectedBentoSync: after.hasBentoSync,
-            expectedBentoSync: after.hasBentoSync && after.rawBentoSync !== null
-              ? (after.rawBentoSync as JsonInput)
-              : undefined,
-          })
-          if (retired)
-            return true
-
-          const afterMiss = await readAuthoritativeState()
-          if (sameEmailOwnershipState(after, afterMiss) && !afterMiss.needsLegacyRetirement)
-            return true
-
-          nextState = afterMiss
-          continue
-        }
+      const retryState = await retireStableLegacyState(pg, userId, candidateEmails, after)
+      if (!retryState)
         return true
-      }
-
-      nextState = after
+      nextState = retryState
     }
 
     // State kept changing across all passes; fail so PGMQ retries reconciliation.

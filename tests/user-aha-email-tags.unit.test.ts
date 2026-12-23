@@ -6,6 +6,7 @@ const {
   getPgClientMock,
   getUserBentoEventsStateRunMock,
   listUsersByNormalizedEmailsRunMock,
+  recordUserAhaEmailPendingAliasesRunMock,
   retireUserLegacyAhaEmailSyncRunMock,
   syncBentoSubscriberTagsMock,
 } = vi.hoisted(() => ({
@@ -14,8 +15,11 @@ const {
   getPgClientMock: vi.fn(async () => ({ id: 'pg' })),
   getUserBentoEventsStateRunMock: vi.fn(async (): Promise<{ email: string | null, onboarding: unknown } | null> => null),
   listUsersByNormalizedEmailsRunMock: vi.fn(async (_pg: unknown, _params: { emails: string[] }): Promise<Array<{ id: string, normalized_email: string, onboarding: unknown }>> => []),
+  recordUserAhaEmailPendingAliasesRunMock: vi.fn(async (_pg: unknown, params: { aliases: string[] }): Promise<{ bento_sync: unknown } | null> => ({
+    bento_sync: { pending: true, cleanup_emails: params.aliases },
+  })),
   retireUserLegacyAhaEmailSyncRunMock: vi.fn(async (_pg: unknown, _params: Record<string, unknown>): Promise<{ id: string } | null> => ({ id: '11111111-1111-4111-8111-111111111111' })),
-  syncBentoSubscriberTagsMock: vi.fn(async () => true as boolean | undefined),
+  syncBentoSubscriberTagsMock: vi.fn(async (_c: unknown, _updates: SimUpdate[]) => true as boolean | undefined),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
@@ -35,6 +39,9 @@ vi.mock('../supabase/functions/_backend/utils/billing_queries.generated.ts', () 
   listUsersByNormalizedEmails: {
     run: listUsersByNormalizedEmailsRunMock,
   },
+  recordUserAhaEmailPendingAliases: {
+    run: recordUserAhaEmailPendingAliasesRunMock,
+  },
   retireUserLegacyAhaEmailSync: {
     run: retireUserLegacyAhaEmailSyncRunMock,
   },
@@ -51,14 +58,30 @@ const ctx = { get: () => 'req-1' } as any
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222'
 
+interface SimUser {
+  id: string
+  email: string | null
+  onboarding: Record<string, unknown>
+}
+
+interface SimUpdate {
+  email: string
+  segments: string[]
+  deleteSegments: string[]
+}
+
+function normalize(email: string) {
+  return email.trim().toLowerCase()
+}
+
 function mockOwnersFromRows(rows: Array<{ id: string, email: string | null, onboarding: unknown }>) {
   listUsersByNormalizedEmailsRunMock.mockImplementation(async (_pg, params) => {
     const wanted = new Set(params.emails)
     return rows
-      .filter(row => row.email !== null && wanted.has(row.email.trim().toLowerCase()))
+      .filter(row => row.email !== null && wanted.has(normalize(row.email)))
       .map(row => ({
         id: row.id,
-        normalized_email: row.email!.trim().toLowerCase(),
+        normalized_email: normalize(row.email!),
         onboarding: row.onboarding,
       }))
   })
@@ -67,6 +90,82 @@ function mockOwnersFromRows(rows: Array<{ id: string, email: string | null, onbo
 function mockSingleOwner(row: { email: string | null, onboarding: unknown } | null) {
   getUserBentoEventsStateRunMock.mockResolvedValue(row)
   mockOwnersFromRows(row ? [{ id: USER_ID, ...row }] : [])
+}
+
+function createStatefulHarness(initialUsers: SimUser[], initialTags: Record<string, string[]> = {}) {
+  const users = new Map<string, SimUser>(initialUsers.map(u => [u.id, { ...u, onboarding: structuredClone(u.onboarding) }]))
+  const bentoTags = new Map<string, Set<string>>(Object.entries(initialTags).map(([email, tags]) => [normalize(email), new Set(tags)]))
+
+  const applyBentoBatch = (updates: SimUpdate[]) => {
+    for (const update of updates) {
+      const key = normalize(update.email)
+      const tags = bentoTags.get(key) ?? new Set<string>()
+      for (const seg of update.deleteSegments)
+        tags.delete(seg)
+      for (const seg of update.segments)
+        tags.add(seg)
+      bentoTags.set(key, tags)
+    }
+  }
+
+  getUserBentoEventsStateRunMock.mockImplementation(async () => {
+    const user = users.get(USER_ID)
+    if (!user)
+      return null
+    return { email: user.email, onboarding: structuredClone(user.onboarding) }
+  })
+
+  listUsersByNormalizedEmailsRunMock.mockImplementation(async (_pg, params) => {
+    const wanted = new Set(params.emails)
+    return [...users.values()]
+      .filter(u => u.email !== null && wanted.has(normalize(u.email)))
+      .map(u => ({
+        id: u.id,
+        normalized_email: normalize(u.email!),
+        onboarding: structuredClone(u.onboarding),
+      }))
+  })
+
+  recordUserAhaEmailPendingAliasesRunMock.mockImplementation(async (_pg, params: Record<string, unknown>) => {
+    const user = users.get(String(params.userId))
+    if (!user)
+      return null
+    const email = normalize(user.email ?? '')
+    const eligible = hasAhaEmailEligibleIntent(user.onboarding)
+    if (email !== params.expectedEmail || eligible !== params.expectedEligible)
+      return null
+    const existing = user.onboarding.abtests_bento_sync
+    const base: Record<string, unknown> = existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? { ...(existing as Record<string, unknown>) }
+      : {}
+    delete base.retired
+    const existingCleanup = Array.isArray(base.cleanup_emails) ? base.cleanup_emails as string[] : []
+    const merged = [...new Set([...existingCleanup, ...(params.aliases as string[])].map(normalize))].sort((a, b) => a.localeCompare(b))
+    const next = { ...base, pending: true, cleanup_emails: merged }
+    user.onboarding = { ...user.onboarding, abtests_bento_sync: next }
+    return { bento_sync: structuredClone(next) }
+  })
+
+  retireUserLegacyAhaEmailSyncRunMock.mockImplementation(async (_pg, params: Record<string, unknown>) => {
+    const user = users.get(String(params.userId))
+    if (!user)
+      return null
+    const email = normalize(user.email ?? '')
+    const eligible = hasAhaEmailEligibleIntent(user.onboarding)
+    if (email !== params.expectedEmail || eligible !== params.expectedEligible)
+      return null
+    const nextOnboarding = { ...user.onboarding }
+    delete nextOnboarding.abtests_bento_sync
+    user.onboarding = nextOnboarding
+    return { id: user.id }
+  })
+
+  return {
+    users,
+    bentoTags,
+    applyBentoBatch,
+    tagsFor: (email: string) => [...(bentoTags.get(normalize(email)) ?? [])].sort((a, b) => a.localeCompare(b)),
+  }
 }
 
 describe('hasAhaEmailEligibleIntent', () => {
@@ -90,6 +189,9 @@ describe('syncUserAhaEmailTags', () => {
     syncBentoSubscriberTagsMock.mockResolvedValue(true)
     getUserBentoEventsStateRunMock.mockResolvedValue(null)
     listUsersByNormalizedEmailsRunMock.mockResolvedValue([])
+    recordUserAhaEmailPendingAliasesRunMock.mockImplementation(async (_pg, params) => ({
+      bento_sync: { pending: true, cleanup_emails: params.aliases },
+    }))
     retireUserLegacyAhaEmailSyncRunMock.mockResolvedValue({ id: USER_ID })
   })
 
@@ -102,13 +204,14 @@ describe('syncUserAhaEmailTags', () => {
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
-  it('adds ab:new_emails and removes ab:no_new_emails on user create with known intent', async () => {
+  it('adds ab:new_emails and removes ab:no_new_emails on user create with known intent without recording pending aliases', async () => {
     mockSingleOwner({ email: 'User@Example.com', onboarding: { intent: 'ota' } })
     const result = await syncUserAhaEmailTags(ctx, USER_ID, 'User@Example.com', { onboarding: { intent: 'ota' } })
 
     expect(result).toBe(true)
     expect(getPgClientMock).toHaveBeenCalledWith(ctx, false)
     expect(closeClientMock).toHaveBeenCalledTimes(1)
+    expect(recordUserAhaEmailPendingAliasesRunMock).not.toHaveBeenCalled()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
         email: 'user@example.com',
@@ -127,7 +230,7 @@ describe('syncUserAhaEmailTags', () => {
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
-  it('adds ab:new_emails when intent transitions from unknown to known', async () => {
+  it('adds ab:new_emails when intent transitions from unknown to known without recording pending aliases', async () => {
     mockSingleOwner({ email: 'user@example.com', onboarding: { intent: 'both' } })
     const result = await syncUserAhaEmailTags(
       ctx,
@@ -139,6 +242,7 @@ describe('syncUserAhaEmailTags', () => {
     )
 
     expect(result).toBe(true)
+    expect(recordUserAhaEmailPendingAliasesRunMock).not.toHaveBeenCalled()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
         email: 'user@example.com',
@@ -163,8 +267,15 @@ describe('syncUserAhaEmailTags', () => {
     expect(syncBentoSubscriberTagsMock).not.toHaveBeenCalled()
   })
 
-  it('tags the current email and strips both legacy tags from obsolete emails on out-of-order retry (A->B after B->C)', async () => {
-    mockSingleOwner({ email: 'c@example.com', onboarding: { intent: 'ota' } })
+  it('durably records out-of-payload current email, reconciles A->B after B->C, and retires state', async () => {
+    const persisted = { pending: true, cleanup_emails: ['c@example.com'] }
+    getUserBentoEventsStateRunMock
+      .mockResolvedValueOnce({ email: 'c@example.com', onboarding: { intent: 'ota' } })
+      .mockResolvedValueOnce({ email: 'c@example.com', onboarding: { intent: 'ota', abtests_bento_sync: persisted } })
+    listUsersByNormalizedEmailsRunMock.mockResolvedValue([
+      { id: USER_ID, normalized_email: 'c@example.com', onboarding: { intent: 'ota' } },
+    ])
+    recordUserAhaEmailPendingAliasesRunMock.mockResolvedValueOnce({ bento_sync: persisted })
 
     const result = await syncUserAhaEmailTags(
       ctx,
@@ -176,6 +287,12 @@ describe('syncUserAhaEmailTags', () => {
     )
 
     expect(result).toBe(true)
+    expect(recordUserAhaEmailPendingAliasesRunMock).toHaveBeenCalledWith(expect.anything(), {
+      userId: USER_ID,
+      expectedEmail: 'c@example.com',
+      expectedEligible: true,
+      aliases: ['c@example.com'],
+    })
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
         email: 'c@example.com',
@@ -193,6 +310,13 @@ describe('syncUserAhaEmailTags', () => {
         deleteSegments: [AHA_EMAIL_ACTIVE_TAG, AHA_EMAIL_REMOVED_TAG],
       },
     ])
+    expect(retireUserLegacyAhaEmailSyncRunMock).toHaveBeenCalledWith(expect.anything(), {
+      userId: USER_ID,
+      expectedEmail: 'c@example.com',
+      expectedEligible: true,
+      hasExpectedBentoSync: true,
+      expectedBentoSync: persisted,
+    })
   })
 
   it('does not restore ab:new_emails when a delayed unknown->ota retry runs after revocation', async () => {
@@ -208,6 +332,7 @@ describe('syncUserAhaEmailTags', () => {
     )
 
     expect(result).toBe(true)
+    expect(recordUserAhaEmailPendingAliasesRunMock).not.toHaveBeenCalled()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
         email: 'user@example.com',
@@ -254,15 +379,17 @@ describe('syncUserAhaEmailTags', () => {
     ])
   })
 
-  it('reconciles again and cleans up the previous address when email changes in flight', async () => {
+  it('reconciles again, records out-of-payload email c, and retires state when email changes in flight', async () => {
+    const persisted = { pending: true, cleanup_emails: ['c@example.com'] }
     getUserBentoEventsStateRunMock
       .mockResolvedValueOnce({ email: 'b@example.com', onboarding: { intent: 'ota' } })
       .mockResolvedValueOnce({ email: 'c@example.com', onboarding: { intent: 'ota' } })
-      .mockResolvedValueOnce({ email: 'c@example.com', onboarding: { intent: 'ota' } })
+      .mockResolvedValueOnce({ email: 'c@example.com', onboarding: { intent: 'ota', abtests_bento_sync: persisted } })
     listUsersByNormalizedEmailsRunMock
       .mockResolvedValueOnce([{ id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } }])
       .mockResolvedValueOnce([{ id: USER_ID, normalized_email: 'c@example.com', onboarding: { intent: 'ota' } }])
-      .mockResolvedValueOnce([{ id: USER_ID, normalized_email: 'c@example.com', onboarding: { intent: 'ota' } }])
+      .mockResolvedValueOnce([{ id: USER_ID, normalized_email: 'c@example.com', onboarding: { intent: 'ota', abtests_bento_sync: persisted } }])
+    recordUserAhaEmailPendingAliasesRunMock.mockResolvedValueOnce({ bento_sync: persisted })
 
     const result = await syncUserAhaEmailTags(
       ctx,
@@ -274,6 +401,7 @@ describe('syncUserAhaEmailTags', () => {
     )
 
     expect(result).toBe(true)
+    expect(recordUserAhaEmailPendingAliasesRunMock).toHaveBeenCalledTimes(1)
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(2)
     expect(syncBentoSubscriberTagsMock).toHaveBeenNthCalledWith(2, ctx, [
       {
@@ -292,6 +420,7 @@ describe('syncUserAhaEmailTags', () => {
         deleteSegments: [AHA_EMAIL_ACTIVE_TAG, AHA_EMAIL_REMOVED_TAG],
       },
     ])
+    expect(retireUserLegacyAhaEmailSyncRunMock).toHaveBeenCalledTimes(1)
   })
 
   it('strips both legacy tags from snapshot emails when the user row has been deleted', async () => {
@@ -307,6 +436,7 @@ describe('syncUserAhaEmailTags', () => {
     )
 
     expect(result).toBe(true)
+    expect(recordUserAhaEmailPendingAliasesRunMock).not.toHaveBeenCalled()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
         email: 'old@example.com',
@@ -355,6 +485,7 @@ describe('syncUserAhaEmailTags', () => {
     )
 
     expect(result).toBe(true)
+    expect(recordUserAhaEmailPendingAliasesRunMock).not.toHaveBeenCalled()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
         email: 'b@example.com',
@@ -395,6 +526,7 @@ describe('syncUserAhaEmailTags', () => {
     )
 
     expect(result).toBe(true)
+    expect(recordUserAhaEmailPendingAliasesRunMock).not.toHaveBeenCalled()
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
         email: 'b@example.com',
@@ -654,54 +786,179 @@ describe('syncUserAhaEmailTags', () => {
     ])
   })
 
-  it('restores ab:new_emails if another eligible user acquires the old address while Bento deletion is in flight', async () => {
-    getUserBentoEventsStateRunMock.mockResolvedValue({ email: 'b@example.com', onboarding: { intent: 'ota' } })
-    listUsersByNormalizedEmailsRunMock
-      .mockResolvedValueOnce([{ id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } }])
-      .mockResolvedValueOnce([
-        { id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } },
-        { id: OTHER_USER_ID, normalized_email: 'a@example.com', onboarding: { intent: 'ota' } },
-      ])
-      .mockResolvedValueOnce([
-        { id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } },
-        { id: OTHER_USER_ID, normalized_email: 'a@example.com', onboarding: { intent: 'ota' } },
-      ])
+  it.each(['post_read_throws', 'restore_rejected'] as const)(
+    'recovers an out-of-payload alias B across replay on delayed revocation (%s)',
+    async (failureMode) => {
+      const harness = createStatefulHarness(
+        [{ id: USER_ID, email: 'b@example.com', onboarding: { intent: 'unknown' } }],
+        { 'b@example.com': [AHA_EMAIL_ACTIVE_TAG] },
+      )
+      let deliveryCount = 0
+      syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+        deliveryCount += 1
+        if (deliveryCount === 1) {
+          // While pass 1 deletes B, user 1 moves B -> C and eligible user 2 claims B (tagged by its own sync).
+          harness.users.get(USER_ID)!.email = 'c@example.com'
+          harness.users.set(OTHER_USER_ID, { id: OTHER_USER_ID, email: 'b@example.com', onboarding: { intent: 'ota' } })
+          harness.bentoTags.set('b@example.com', new Set([AHA_EMAIL_ACTIVE_TAG]))
+          harness.applyBentoBatch(updates as SimUpdate[])
+          expect(harness.tagsFor('b@example.com')).toEqual([])
+          if (failureMode === 'post_read_throws') {
+            getUserBentoEventsStateRunMock.mockRejectedValueOnce(new Error('primary read failed after delivery'))
+          }
+          return true
+        }
+        if (failureMode === 'restore_rejected' && deliveryCount === 2)
+          return false
+        harness.applyBentoBatch(updates as SimUpdate[])
+        return true
+      })
+
+      if (failureMode === 'post_read_throws') {
+        await expect(syncUserAhaEmailTags(
+          ctx,
+          USER_ID,
+          'a@example.com',
+          { onboarding: { intent: 'unknown' } },
+          { onboarding: { intent: 'ota' } },
+          'a@example.com',
+        )).rejects.toThrow('primary read failed after delivery')
+      }
+      else {
+        const firstAttempt = await syncUserAhaEmailTags(
+          ctx,
+          USER_ID,
+          'a@example.com',
+          { onboarding: { intent: 'unknown' } },
+          { onboarding: { intent: 'ota' } },
+          'a@example.com',
+        )
+        expect(firstAttempt).toBe(false)
+      }
+
+      // Replay the original webhook containing only A: B must be recovered from abtests_bento_sync.
+      expect(harness.users.get(USER_ID)?.onboarding.abtests_bento_sync).toEqual({
+        pending: true,
+        cleanup_emails: failureMode === 'post_read_throws'
+          ? ['b@example.com']
+          : ['b@example.com', 'c@example.com'],
+      })
+
+      const replay = await syncUserAhaEmailTags(
+        ctx,
+        USER_ID,
+        'a@example.com',
+        { onboarding: { intent: 'unknown' } },
+        { onboarding: { intent: 'ota' } },
+        'a@example.com',
+      )
+      expect(replay).toBe(true)
+      expect(harness.tagsFor('b@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+      expect(harness.tagsFor('a@example.com')).toEqual([])
+      expect(harness.tagsFor('c@example.com')).toEqual([])
+      expect(harness.users.get(USER_ID)?.onboarding.abtests_bento_sync).toBeUndefined()
+    },
+  )
+
+  it.each(['post_read_throws', 'cleanup_rejected'] as const)(
+    'recovers an out-of-payload alias B across replay on delayed enrollment (%s)',
+    async (failureMode) => {
+      const harness = createStatefulHarness(
+        [{ id: USER_ID, email: 'b@example.com', onboarding: { intent: 'ota' } }],
+        { 'b@example.com': [] },
+      )
+      let deliveryCount = 0
+      syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+        deliveryCount += 1
+        if (deliveryCount === 1) {
+          // While delayed enrollment adds B, user 1 moves B -> C and newer B->C sync already stripped B.
+          harness.users.get(USER_ID)!.email = 'c@example.com'
+          harness.bentoTags.set('b@example.com', new Set())
+          harness.bentoTags.set('c@example.com', new Set([AHA_EMAIL_ACTIVE_TAG]))
+          harness.applyBentoBatch(updates as SimUpdate[])
+          expect(harness.tagsFor('b@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+          if (failureMode === 'post_read_throws') {
+            getUserBentoEventsStateRunMock.mockRejectedValueOnce(new Error('primary read failed after delivery'))
+          }
+          return true
+        }
+        if (failureMode === 'cleanup_rejected' && deliveryCount === 2)
+          return false
+        harness.applyBentoBatch(updates as SimUpdate[])
+        return true
+      })
+
+      if (failureMode === 'post_read_throws') {
+        await expect(syncUserAhaEmailTags(
+          ctx,
+          USER_ID,
+          'a@example.com',
+          { onboarding: { intent: 'ota' } },
+          { onboarding: {} },
+          'a@example.com',
+        )).rejects.toThrow('primary read failed after delivery')
+      }
+      else {
+        const firstAttempt = await syncUserAhaEmailTags(
+          ctx,
+          USER_ID,
+          'a@example.com',
+          { onboarding: { intent: 'ota' } },
+          { onboarding: {} },
+          'a@example.com',
+        )
+        expect(firstAttempt).toBe(false)
+      }
+
+      const replay = await syncUserAhaEmailTags(
+        ctx,
+        USER_ID,
+        'a@example.com',
+        { onboarding: { intent: 'ota' } },
+        { onboarding: {} },
+        'a@example.com',
+      )
+      expect(replay).toBe(true)
+      expect(harness.tagsFor('b@example.com')).toEqual([])
+      expect(harness.tagsFor('a@example.com')).toEqual([])
+      expect(harness.tagsFor('c@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+      expect(harness.users.get(USER_ID)?.onboarding.abtests_bento_sync).toBeUndefined()
+    },
+  )
+
+  it('skips Bento delivery when recording out-of-payload alias hits a CAS miss, then persists and reconciles the newer email', async () => {
+    const harness = createStatefulHarness([{ id: USER_ID, email: 'b@example.com', onboarding: { intent: 'ota' } }])
+    let recordCalls = 0
+    const origRecord = recordUserAhaEmailPendingAliasesRunMock.getMockImplementation()!
+    recordUserAhaEmailPendingAliasesRunMock.mockImplementation(async (pg, params) => {
+      recordCalls += 1
+      if (recordCalls === 1) {
+        // User moves B -> C right before recording B.
+        harness.users.get(USER_ID)!.email = 'c@example.com'
+      }
+      return origRecord(pg, params)
+    })
+    syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      harness.applyBentoBatch(updates as SimUpdate[])
+      return true
+    })
 
     const result = await syncUserAhaEmailTags(
       ctx,
       USER_ID,
-      'b@example.com',
+      'a@example.com',
       { onboarding: { intent: 'ota' } },
-      { onboarding: { intent: 'ota' } },
+      { onboarding: {} },
       'a@example.com',
     )
 
     expect(result).toBe(true)
-    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(2)
-    expect(syncBentoSubscriberTagsMock).toHaveBeenNthCalledWith(1, ctx, [
-      {
-        email: 'b@example.com',
-        segments: [AHA_EMAIL_ACTIVE_TAG],
-        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
-      },
-      {
-        email: 'a@example.com',
-        segments: [],
-        deleteSegments: [AHA_EMAIL_ACTIVE_TAG, AHA_EMAIL_REMOVED_TAG],
-      },
-    ])
-    expect(syncBentoSubscriberTagsMock).toHaveBeenNthCalledWith(2, ctx, [
-      {
-        email: 'b@example.com',
-        segments: [AHA_EMAIL_ACTIVE_TAG],
-        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
-      },
-      {
-        email: 'a@example.com',
-        segments: [AHA_EMAIL_ACTIVE_TAG],
-        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
-      },
-    ])
+    expect(recordCalls).toBe(2)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(1)
+    expect(harness.tagsFor('c@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+    expect(harness.tagsFor('a@example.com')).toEqual([])
+    expect(harness.tagsFor('b@example.com')).toEqual([])
+    expect(harness.users.get(USER_ID)?.onboarding.abtests_bento_sync).toBeUndefined()
   })
 
   it('returns true without re-sending when a concurrent worker already retired identical legacy state', async () => {

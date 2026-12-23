@@ -2409,6 +2409,30 @@ export declare namespace recordFounderCallClick {
   interface StandardQuery { readonly query: { readonly columns: readonly [] } }
 }
 
+export const recordUserAhaEmailPendingAliases = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || jsonb_build_object(\n    'abtests_bento_sync',\n    (\n      CASE\n        WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync') = 'object'\n        THEN (onboarding -> 'abtests_bento_sync') - 'retired'\n        ELSE '{}'::jsonb\n      END\n    )\n    || jsonb_build_object(\n      'pending', true,\n      'cleanup_emails', (\n        SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n        FROM (\n          SELECT lower(btrim(elem)) AS alias\n          FROM jsonb_array_elements_text(\n            CASE\n              WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync' -> 'cleanup_emails') = 'array'\n              THEN onboarding -> 'abtests_bento_sync' -> 'cleanup_emails'\n              ELSE '[]'::jsonb\n            END\n          ) AS elem\n          WHERE btrim(elem) <> ''\n          UNION\n          SELECT lower(btrim(alias)) AS alias\n          FROM unnest(:aliases::text[]) AS alias\n          WHERE btrim(alias) <> ''\n        ) AS merged\n      )\n    )\n  )\nWHERE id = :userId::uuid\n  AND lower(btrim(COALESCE(email, ''))) = :expectedEmail::text\n  AND COALESCE(\n    jsonb_typeof(onboarding -> 'intent') = 'string'\n    AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n    false\n  ) = :expectedEligible::boolean\nRETURNING onboarding -> 'abtests_bento_sync' AS bento_sync\n",
+  params: ["aliases","userId","expectedEmail","expectedEligible"],
+  cardinality: "maybeOne",
+  text: "UPDATE public.users\nSET onboarding = COALESCE(onboarding, '{}'::jsonb)\n  || jsonb_build_object(\n    'abtests_bento_sync',\n    (\n      CASE\n        WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync') = 'object'\n        THEN (onboarding -> 'abtests_bento_sync') - 'retired'\n        ELSE '{}'::jsonb\n      END\n    )\n    || jsonb_build_object(\n      'pending', true,\n      'cleanup_emails', (\n        SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb)\n        FROM (\n          SELECT lower(btrim(elem)) AS alias\n          FROM jsonb_array_elements_text(\n            CASE\n              WHEN jsonb_typeof(onboarding -> 'abtests_bento_sync' -> 'cleanup_emails') = 'array'\n              THEN onboarding -> 'abtests_bento_sync' -> 'cleanup_emails'\n              ELSE '[]'::jsonb\n            END\n          ) AS elem\n          WHERE btrim(elem) <> ''\n          UNION\n          SELECT lower(btrim(alias)) AS alias\n          FROM unnest($1::text[]) AS alias\n          WHERE btrim(alias) <> ''\n        ) AS merged\n      )\n    )\n  )\nWHERE id = $2::uuid\n  AND lower(btrim(COALESCE(email, ''))) = $3::text\n  AND COALESCE(\n    jsonb_typeof(onboarding -> 'intent') = 'string'\n    AND (onboarding ->> 'intent') IN ('ota', 'builder', 'both', 'exploring', 'publish'),\n    false\n  ) = $4::boolean\nRETURNING onboarding -> 'abtests_bento_sync' AS bento_sync",
+  order: ["aliases","userId","expectedEmail","expectedEligible"],
+  marks: [[937,939],[1042,1044],[1093,1095],[1275,1277]],
+  inputs: {"aliases":{"type":{"kind":"array","element":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"nullable":true},"label":"_text"},"kind":"text[]","nullable":false},"userId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false},"expectedEmail":{"type":{"kind":"string","code_points":[[1,1114111]],"label":"text"},"kind":"text","nullable":false},"expectedEligible":{"type":{"kind":"boolean","label":"bool"},"kind":"bool","nullable":false}},
+  columns: [["bento_sync","json"]],
+  readers: { json: reylo.readJson },
+  row: (v) => ({ "bento_sync": v[0] }),
+  source: "supabase/functions/_backend/utils/billing_queries/bento/record_user_aha_email_pending_aliases.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<recordUserAhaEmailPendingAliases.Params, recordUserAhaEmailPendingAliases.Row, "maybeOne", "postgres", recordUserAhaEmailPendingAliases.QueryError> & QueryColumns<recordUserAhaEmailPendingAliases.Row> & {
+  readonly source: string;
+  readonly "~standard": recordUserAhaEmailPendingAliases.StandardQuery;
+};
+export declare namespace recordUserAhaEmailPendingAliases {
+  type Params = { aliases: string[]; userId: string; expectedEmail: string; expectedEligible: boolean };
+  type Row = { bento_sync: Json };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "bento_sync"; decode(value: string): Json }] } }
+}
+
 export const releaseAcceptingSaveOffer = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "UPDATE public.cancel_save_offers\nSET outcome = 'offered', responded_at = NULL\nWHERE id = :offerId::uuid AND customer_id = :customerId AND outcome = 'accepting' AND credit_grant_id IS NULL\n",
   params: ["offerId","customerId"],
