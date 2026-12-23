@@ -8,6 +8,12 @@ fi
 if ! id capgo >/dev/null 2>&1; then
   useradd -r -m -d /home/capgo -s /usr/sbin/nologin capgo
 fi
-export PATH="${HOME}/.bun/bin:${PATH}"
+if [ -n "${SUDO_USER:-}" ] && [ -n "${SUDO_UID:-}" ]; then
+  SUDO_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+  export PATH="${SUDO_HOME}/.bun/bin:${PATH}"
+else
+  export PATH="${HOME}/.bun/bin:${PATH}"
+fi
 cd "$(dirname "$0")/.."
+command -v bun >/dev/null 2>&1 || { echo "bun not found (install via scripts/setup-bun.sh)" >&2; exit 127; }
 bun vitest run tests/terminal-git-sync-root-capgo.integration.test.ts
