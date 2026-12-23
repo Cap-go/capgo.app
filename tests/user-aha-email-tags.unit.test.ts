@@ -27,6 +27,8 @@ interface ReleaseParams {
   leaseKey: string
   aliases: string[]
   expiredLeaseKeys: string[]
+  expiredLeaseRevisions: number[]
+  expectedLeaseRevision: number
   expectedUserExists: boolean
   expectedEmail: string
   expectedEligible: boolean
@@ -92,7 +94,9 @@ interface LeaseRow {
   all_aliases: string[]
   eligible_emails: string[]
   expired_lease_keys?: string[]
+  expired_lease_revisions?: number[]
   active_lease_key: string
+  active_lease_revision: number
 }
 
 const {
@@ -116,6 +120,7 @@ const {
     all_aliases: [],
     eligible_emails: [],
     active_lease_key: _params.leaseKey,
+    active_lease_revision: 1,
   })),
   closeClientMock: vi.fn((_c: unknown, _pg: unknown): void => undefined),
   getPgClientMock: vi.fn(async () => ({ id: 'pg' })),
@@ -125,7 +130,7 @@ const {
     all_aliases: [],
     eligible_emails: [],
   })),
-  releaseUserAhaEmailSyncLeaseRunMock: vi.fn(async (_pg: unknown, _params: ReleaseParams): Promise<Omit<LeaseRow, 'active_lease_key'> & { released: boolean }> => ({
+  releaseUserAhaEmailSyncLeaseRunMock: vi.fn(async (_pg: unknown, _params: ReleaseParams): Promise<Omit<LeaseRow, 'active_lease_key' | 'active_lease_revision'> & { released: boolean }> => ({
     released: true,
     user_exists: false,
     user_email: '',
@@ -133,7 +138,7 @@ const {
     all_aliases: [],
     eligible_emails: [],
   })),
-  syncBentoSubscriberTagsMock: vi.fn(async (_c: unknown, _updates: SimUpdate[]) => true as boolean | undefined),
+  syncBentoSubscriberTagsMock: vi.fn(async (_c: unknown, _updates: SimUpdate[], _signal?: AbortSignal) => true as boolean | undefined),
 }))
 
 vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
@@ -215,6 +220,7 @@ interface SimLease {
   sweepToken?: string | null
   lastBackoffToken?: string | null
   sweepAttempts?: number
+  revision?: number
 }
 
 function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string, string[]> = {}) {
@@ -222,7 +228,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
   const leases = new Map<string, SimLease>()
   const bentoTags = new Map<string, Set<string>>(Object.entries(initialTags).map(([email, tags]) => [normalize(email), new Set(tags)]))
 
-  const collectOwnExpiredLeaseKeys = (userId: string, excludeLeaseKey: string, nowMs: number): string[] =>
+  const collectOwnExpiredLeases = (userId: string, excludeLeaseKey: string, nowMs: number): Array<{ leaseKey: string, revision: number }> =>
     [...leases.values()]
       .filter(lease => lease.userId === userId && lease.leaseKey !== excludeLeaseKey && Date.parse(lease.expiresAt) <= nowMs)
       .sort((a, b) => {
@@ -230,8 +236,8 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
         return dt !== 0 ? dt : compareStrings(a.leaseKey, b.leaseKey)
       })
       .slice(0, 20)
-      .map(lease => lease.leaseKey)
-      .sort(compareStrings)
+      .map(lease => ({ leaseKey: lease.leaseKey, revision: lease.revision ?? 1 }))
+      .sort((a, b) => compareStrings(a.leaseKey, b.leaseKey))
 
   const collectRowAliasesForUser = (
     userId: string,
@@ -296,10 +302,11 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
     assertAlive(pg)
     const nowMs = Date.parse(params.nowIso)
     const user = users.get(params.userId)
-    const ownExpiredLeaseKeys = collectOwnExpiredLeaseKeys(params.userId, params.leaseKey, nowMs)
+    const ownExpired = collectOwnExpiredLeases(params.userId, params.leaseKey, nowMs)
     const mergedAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases)
     const existing = leases.get(params.leaseKey)
     let activeLeaseKey = params.leaseKey
+    let activeLeaseRevision = 1
     let storedAliases: string[]
     const existingFallback = leases.get(params.fallbackLeaseKey)
     if (existingFallback && (existingFallback.sweepToken ?? null) === null) {
@@ -307,6 +314,8 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       storedAliases = [...new Set([...existingFallback.aliases, ...mergedAliases].map(normalize).filter(Boolean))].sort(compareStrings)
       existingFallback.aliases = storedAliases
       existingFallback.expiresAt = params.leaseExpiresAt
+      existingFallback.revision = (existingFallback.revision ?? 1) + 1
+      activeLeaseRevision = existingFallback.revision
     }
     else if (existing && (existing.sweepToken ?? null) !== null) {
       activeLeaseKey = params.fallbackLeaseKey
@@ -318,10 +327,13 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
         expiresAt: params.leaseExpiresAt,
         sweepToken: null,
         sweepAttempts: 0,
+        revision: 1,
       })
+      activeLeaseRevision = 1
     }
     else {
       storedAliases = [...new Set([...(existing?.aliases ?? []), ...mergedAliases].map(normalize).filter(Boolean))].sort(compareStrings)
+      activeLeaseRevision = existing ? (existing.revision ?? 1) + 1 : 1
       leases.set(params.leaseKey, {
         leaseKey: params.leaseKey,
         userId: params.userId,
@@ -329,6 +341,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
         expiresAt: params.leaseExpiresAt,
         sweepToken: null,
         sweepAttempts: existing?.sweepAttempts ?? 0,
+        revision: activeLeaseRevision,
       })
     }
     maybeDropAfterCommit(pg)
@@ -338,8 +351,10 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       user_eligible: Boolean(user && hasAhaEmailEligibleIntent(user.onboarding)),
       all_aliases: storedAliases,
       eligible_emails: computeEligibleEmails(users, storedAliases),
-      expired_lease_keys: ownExpiredLeaseKeys,
+      expired_lease_keys: ownExpired.map(entry => entry.leaseKey),
+      expired_lease_revisions: ownExpired.map(entry => entry.revision),
       active_lease_key: activeLeaseKey,
+      active_lease_revision: activeLeaseRevision,
     }
   })
 
@@ -350,7 +365,6 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
     const userExists = Boolean(user)
     const userEmail = user?.email ? normalize(user.email) : ''
     const userEligible = Boolean(user && hasAhaEmailEligibleIntent(user.onboarding))
-    const expiredLeaseKeySet = new Set(params.expiredLeaseKeys)
     const allAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases)
     const eligibleEmails = computeEligibleEmails(users, allAliases)
     const normExpAliases = [...new Set(params.expectedAliases.map(normalize).filter(Boolean))].sort(compareStrings)
@@ -373,12 +387,22 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
         user.onboarding = nextOnboarding
       }
       const ownLease = leases.get(params.leaseKey)
-      if (ownLease && (ownLease.sweepToken ?? null) === null)
+      if (ownLease && (ownLease.sweepToken ?? null) === null && (ownLease.revision ?? 1) === params.expectedLeaseRevision)
         leases.delete(params.leaseKey)
-      for (const expiredKey of expiredLeaseKeySet) {
+      const pairCount = Math.min(params.expiredLeaseKeys.length, params.expiredLeaseRevisions.length)
+      for (let i = 0; i < pairCount; i++) {
+        const expiredKey = params.expiredLeaseKeys[i]!
+        const expectedRev = params.expiredLeaseRevisions[i]!
         const lease = leases.get(expiredKey)
-        if (lease && lease.userId === params.userId && Date.parse(lease.expiresAt) <= nowMs)
+        if (
+          lease
+          && lease.userId === params.userId
+          && (lease.sweepToken ?? null) === null
+          && (lease.revision ?? 1) === expectedRev
+          && Date.parse(lease.expiresAt) <= nowMs
+        ) {
           leases.delete(expiredKey)
+        }
       }
     }
 
@@ -407,6 +431,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
     due.sweepToken = params.sweepToken
     due.lastBackoffToken = null
     due.expiresAt = params.leaseExpiresAt
+    due.revision = (due.revision ?? 1) + 1
     const allAliases = [...new Set(due.aliases.map(normalize).filter(Boolean))].sort(compareStrings)
     return {
       lease_key: due.leaseKey,
@@ -444,6 +469,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
     if (lease && (lease.sweepToken ?? null) === params.sweepToken) {
       lease.aliases = allAliases
       lease.expiresAt = params.leaseExpiresAt
+      lease.revision = (lease.revision ?? 1) + 1
       return {
         released: false,
         active_lease_key: lease.leaseKey,
@@ -478,6 +504,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       ownedCandidate.lastBackoffToken = params.repairLeaseKey
       ownedCandidate.sweepAttempts = Math.min((ownedCandidate.sweepAttempts ?? 0) + 1, 1000000)
       ownedCandidate.expiresAt = params.backoffUntil
+      ownedCandidate.revision = (ownedCandidate.revision ?? 1) + 1
       maybeDropAfterCommit(pg)
       return {
         lease_key: ownedCandidate.leaseKey,
@@ -499,7 +526,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       maybeDropAfterCommit(pg)
       return null
     }
-    if (leases.has(params.repairLeaseKey)) {
+    if (leases.has(params.repairLeaseKey) || [...leases.values()].some(l => l.lastBackoffToken === params.repairLeaseKey)) {
       maybeDropAfterCommit(pg)
       return null
     }
@@ -512,6 +539,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       sweepToken: null,
       lastBackoffToken: params.repairLeaseKey,
       sweepAttempts: nextAttempts,
+      revision: 1,
     })
     maybeDropAfterCommit(pg)
     return {
@@ -2251,6 +2279,218 @@ describe('syncUserAhaEmailTags', () => {
       claimUserAhaEmailSyncLeaseRunMock.mockImplementation(origClaim)
       getPgClientMock.mockImplementation(origGetPg)
       closeClientMock.mockImplementation(origClose)
+    }
+  })
+
+  it.each(['active_key', 'expired_key'] as const)(
+    'prevents an older foreground release from deleting a newer sweeper repair (%s)',
+    async (variant) => {
+      const harness = createLeaseHarness(
+        [
+          { id: USER_ID, email: 'a@example.com', onboarding: {} },
+          { id: OTHER_USER_ID, email: 'other@example.com', onboarding: { intent: 'ota' } },
+        ],
+        { 'a@example.com': [AHA_EMAIL_ACTIVE_TAG] },
+      )
+      const origClaim = claimUserAhaEmailSyncLeaseRunMock.getMockImplementation()!
+      const origRelease = releaseUserAhaEmailSyncLeaseRunMock.getMockImplementation()!
+      let capturedKey = ''
+      let paused = false
+      let leaseAfterForegroundRelease: SimLease | undefined
+
+      if (variant === 'expired_key') {
+        harness.leases.set('l_var_exp', {
+          leaseKey: 'l_var_exp',
+          userId: USER_ID,
+          aliases: ['a@example.com'],
+          expiresAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+          sweepToken: null,
+          lastBackoffToken: null,
+          sweepAttempts: 0,
+          revision: 1,
+        })
+      }
+
+      claimUserAhaEmailSyncLeaseRunMock.mockImplementation(async (pg, params) => {
+        const row = await origClaim(pg, params)
+        if (!capturedKey && params.userId === USER_ID)
+          capturedKey = row.active_lease_key
+        return row
+      })
+
+      releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(async (pg, params) => {
+        const res = await origRelease(pg, params)
+        if (params.userId === USER_ID) {
+          const targetKey = variant === 'active_key' ? capturedKey : 'l_var_exp'
+          const current = harness.leases.get(targetKey)
+          leaseAfterForegroundRelease = current ? { ...current, aliases: [...current.aliases] } : undefined
+        }
+        return res
+      })
+
+      syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+        const removingA = updates.some(u => u.email === 'a@example.com' && u.deleteSegments.includes(AHA_EMAIL_ACTIVE_TAG))
+        if (removingA && !paused) {
+          paused = true
+          harness.applyBentoBatch(updates)
+          const targetKey = variant === 'active_key' ? capturedKey : 'l_var_exp'
+          const targetRow = harness.leases.get(targetKey)!
+          // Expire the target row, let a sweeper claim it and prepare a stale add,
+          // then fail ambiguously and back off the row in place (advancing its revision).
+          targetRow.expiresAt = new Date(Date.now() - 60 * 1000).toISOString()
+          const claimed = await claimExpiredUserAhaEmailSyncLeaseRunMock(
+            { id: 'pg' },
+            {
+              sweepToken: 'tok-var-sweep',
+              leaseExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+              nowIso: new Date().toISOString(),
+            },
+          )
+          expect(claimed?.lease_key).toBe(targetKey)
+          harness.applyBentoBatch([{ email: 'a@example.com', segments: [AHA_EMAIL_ACTIVE_TAG], deleteSegments: [] }])
+          await backoffSweptUserAhaEmailSyncLeaseRunMock(
+            { id: 'pg' },
+            {
+              leaseKey: targetKey,
+              userId: USER_ID,
+              sweepToken: 'tok-var-sweep',
+              repairLeaseKey: 'l_var_repair',
+              aliases: ['a@example.com'],
+              sweepAttempts: 0,
+              preserveOnMissing: true,
+              backoffUntil: variant === 'active_key'
+                ? new Date(Date.now() + 5 * 60 * 1000).toISOString()
+                : new Date(Date.now() - 1000).toISOString(),
+            },
+          )
+          return true
+        }
+        harness.applyBentoBatch(updates)
+        return true
+      })
+
+      try {
+        expect(await syncUserAhaEmailTags(
+          ctx,
+          USER_ID,
+          'a@example.com',
+          { onboarding: {} },
+          { onboarding: { intent: 'ota' } },
+          'a@example.com',
+        )).toBe(true)
+
+        const targetKey = variant === 'active_key' ? capturedKey : 'l_var_exp'
+        expect(leaseAfterForegroundRelease).toBeDefined()
+        expect(leaseAfterForegroundRelease!.lastBackoffToken).toBe('l_var_repair')
+        expect(leaseAfterForegroundRelease!.revision).toBe(3)
+
+        if (variant === 'active_key') {
+          expect(harness.leases.has(targetKey)).toBe(true)
+          const surviving = harness.leases.get(targetKey)!
+          expect(surviving.lastBackoffToken).toBe('l_var_repair')
+          expect(surviving.revision).toBe(3)
+
+          // After the repair expires, a later sweep removes the stale tag and clears the lease.
+          surviving.expiresAt = new Date(Date.now() - 1000).toISOString()
+          expect(await syncUserAhaEmailTags(
+            ctx,
+            OTHER_USER_ID,
+            'other@example.com',
+            { onboarding: { intent: 'ota' } },
+            { onboarding: {} },
+            'other@example.com',
+          )).toBe(true)
+        }
+        // For expired_key, the post-foreground sweep immediately claims the already-expired repair.
+        expect(harness.tagsFor('a@example.com')).toEqual([])
+        expect(harness.leases.size).toBe(0)
+      }
+      finally {
+        claimUserAhaEmailSyncLeaseRunMock.mockImplementation(origClaim)
+        releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(origRelease)
+      }
+    },
+  )
+
+  it('bounds expired-lease sweep Bento requests with a deadline so a stalled sweep backs off and lets foreground sync return', async () => {
+    vi.useFakeTimers()
+    try {
+      const thirdUserId = '00000000-0000-4000-8000-000000000003'
+      const now = Date.now()
+      const expiredOne = new Date(now - 2 * 60 * 60 * 1000).toISOString()
+      const expiredTwo = new Date(now - 60 * 60 * 1000).toISOString()
+      const harness = createLeaseHarness(
+        [
+          { id: USER_ID, email: 'stall-1@example.com', onboarding: {} },
+          { id: thirdUserId, email: 'stall-2@example.com', onboarding: {} },
+          { id: OTHER_USER_ID, email: 'other@example.com', onboarding: { intent: 'ota' } },
+        ],
+        {
+          'stall-1@example.com': [AHA_EMAIL_ACTIVE_TAG],
+          'stall-2@example.com': [AHA_EMAIL_ACTIVE_TAG],
+        },
+      )
+      harness.leases.set('l_stall_1', {
+        leaseKey: 'l_stall_1',
+        userId: USER_ID,
+        aliases: ['stall-1@example.com'],
+        expiresAt: expiredOne,
+        sweepToken: null,
+        lastBackoffToken: null,
+        sweepAttempts: 0,
+        revision: 1,
+      })
+      harness.leases.set('l_stall_2', {
+        leaseKey: 'l_stall_2',
+        userId: thirdUserId,
+        aliases: ['stall-2@example.com'],
+        expiresAt: expiredTwo,
+        sweepToken: null,
+        lastBackoffToken: null,
+        sweepAttempts: 0,
+        revision: 1,
+      })
+
+      let sweepSignal: AbortSignal | undefined
+      syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates, signal) => {
+        if (updates.some(u => u.email === 'stall-1@example.com')) {
+          expect(signal).toBeInstanceOf(AbortSignal)
+          expect(signal!.aborted).toBe(false)
+          sweepSignal = signal
+          return await new Promise<boolean>((resolve) => {
+            signal!.addEventListener('abort', () => resolve(false), { once: true })
+          })
+        }
+        harness.applyBentoBatch(updates)
+        return true
+      })
+
+      const syncPromise = syncUserAhaEmailTags(
+        ctx,
+        OTHER_USER_ID,
+        'other@example.com',
+        { onboarding: { intent: 'ota' } },
+        { onboarding: {} },
+        'other@example.com',
+      )
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await syncPromise).toBe(true)
+      expect(sweepSignal?.aborted).toBe(true)
+
+      const firstLease = harness.leases.get('l_stall_1')!
+      expect(firstLease.sweepToken).toBeNull()
+      expect(firstLease.sweepAttempts).toBe(1)
+      expect(firstLease.lastBackoffToken).not.toBeNull()
+      expect(new Date(firstLease.expiresAt).getTime()).toBeGreaterThan(Date.now())
+
+      const secondLease = harness.leases.get('l_stall_2')!
+      expect(secondLease.sweepToken).toBeNull()
+      expect(secondLease.sweepAttempts).toBe(0)
+      expect(secondLease.expiresAt).toBe(expiredTwo)
+    }
+    finally {
+      vi.useRealTimers()
     }
   })
 })

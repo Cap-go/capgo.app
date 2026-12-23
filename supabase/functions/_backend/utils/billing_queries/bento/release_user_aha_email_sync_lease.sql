@@ -144,11 +144,19 @@ WITH
         OR EXISTS (SELECT 1 FROM updated_legacy_user)
       )
       AND (
-        (l.lease_key = :leaseKey::text AND l.sweep_token IS NULL)
-        OR (
-          l.user_id = :userId::uuid
-          AND l.lease_key = ANY(:expiredLeaseKeys::text[])
-          AND l.expires_at <= :nowIso::timestamptz
+        (
+          l.lease_key = :leaseKey::text
+          AND l.sweep_token IS NULL
+          AND l.revision = :expectedLeaseRevision::integer
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM unnest(:expiredLeaseKeys::text[], :expiredLeaseRevisions::integer[]) AS exp(lease_key, revision)
+          WHERE exp.lease_key = l.lease_key
+            AND exp.revision = l.revision
+            AND l.user_id = :userId::uuid
+            AND l.sweep_token IS NULL
+            AND l.expires_at <= :nowIso::timestamptz
         )
       )
     RETURNING l.lease_key

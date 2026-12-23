@@ -27,6 +27,7 @@ export const AHA_EMAIL_REMOVED_TAG = 'ab:no_new_emails'
 const MAX_RECONCILIATION_ATTEMPTS = 4
 const AHA_EMAIL_LEASE_TTL_MS = 60 * 60 * 1000
 const MAX_SWEEP_LEASES_PER_SYNC = 3
+const SWEEP_BENTO_TIMEOUT_MS = 2_000
 const SWEEP_BACKOFF_BASE_MS = 5 * 60 * 1000
 const SWEEP_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000
 
@@ -48,6 +49,8 @@ interface LeaseSnapshot {
   allAliases: string[]
   eligibleEmails: Set<string>
   expiredLeaseKeys: string[]
+  expiredLeaseRevisions: number[]
+  activeLeaseRevision: number
 }
 
 interface LeaseQueryRow {
@@ -57,7 +60,9 @@ interface LeaseQueryRow {
   all_aliases: unknown
   eligible_emails: unknown
   expired_lease_keys?: unknown
+  expired_lease_revisions?: unknown
   active_lease_key?: string | null
+  active_lease_revision?: number | null
 }
 
 interface AhaEmailTagUpdate {
@@ -226,17 +231,39 @@ function parseEmailArray(value: unknown): string[] {
   return [...new Set(normalized)].sort(compareStrings)
 }
 
-function parseStringArray(value: unknown): string[] {
-  if (!Array.isArray(value))
-    return []
-  const strings = value.filter((item): item is string => typeof item === 'string' && item.length > 0)
-  return [...new Set(strings)].sort(compareStrings)
+function parseExpiredLeaseEntries(
+  keysValue: unknown,
+  revisionsValue: unknown,
+): { expiredLeaseKeys: string[], expiredLeaseRevisions: number[] } {
+  if (!Array.isArray(keysValue) || !Array.isArray(revisionsValue))
+    return { expiredLeaseKeys: [], expiredLeaseRevisions: [] }
+  const entries = new Map<string, number>()
+  const len = Math.min(keysValue.length, revisionsValue.length)
+  for (let i = 0; i < len; i++) {
+    const key = keysValue[i]
+    const rev = revisionsValue[i]
+    if (typeof key === 'string' && key.length > 0 && typeof rev === 'number' && Number.isInteger(rev) && rev >= 1)
+      entries.set(key, rev)
+  }
+  const sorted = [...entries.entries()].sort((a, b) => compareStrings(a[0], b[0]))
+  return {
+    expiredLeaseKeys: sorted.map(([key]) => key),
+    expiredLeaseRevisions: sorted.map(([, rev]) => rev),
+  }
 }
 
 function parseLeaseSnapshot(row: LeaseQueryRow): LeaseSnapshot {
   const allAliases = parseEmailArray(row.all_aliases)
   const eligibleEmails = new Set<string>(parseEmailArray(row.eligible_emails))
-  const expiredLeaseKeys = parseStringArray(row.expired_lease_keys)
+  const { expiredLeaseKeys, expiredLeaseRevisions } = parseExpiredLeaseEntries(
+    row.expired_lease_keys,
+    row.expired_lease_revisions,
+  )
+  const activeLeaseRevision = typeof row.active_lease_revision === 'number'
+    && Number.isInteger(row.active_lease_revision)
+    && row.active_lease_revision >= 1
+    ? row.active_lease_revision
+    : 1
   const userEmail = normalizeEmail(row.user_email) ?? ''
   return {
     userExists: row.user_exists,
@@ -245,6 +272,8 @@ function parseLeaseSnapshot(row: LeaseQueryRow): LeaseSnapshot {
     allAliases,
     eligibleEmails,
     expiredLeaseKeys,
+    expiredLeaseRevisions,
+    activeLeaseRevision,
   }
 }
 
@@ -346,6 +375,36 @@ async function preserveForegroundLease(
   }
 }
 
+async function syncSweptBentoSubscriberTags(
+  c: Context,
+  updates: AhaEmailTagUpdate[],
+): Promise<{ ok: boolean, timedOut: boolean }> {
+  const controller = new AbortController()
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, SWEEP_BENTO_TIMEOUT_MS)
+  try {
+    const result = await syncBentoSubscriberTags(c, updates, controller.signal)
+    return { ok: result !== false && !timedOut, timedOut }
+  }
+  catch (error) {
+    if (timedOut) {
+      cloudlogErr({
+        requestId: c.get('requestId'),
+        message: 'sweepExpiredUserAhaEmailSyncLeases Bento timeout',
+        error: serializeError(error),
+      })
+      return { ok: false, timedOut: true }
+    }
+    throw error
+  }
+  finally {
+    clearTimeout(timeoutId)
+  }
+}
+
 async function sweepExpiredUserAhaEmailSyncLeases(
   c: Context,
   session: PrimaryPgSession,
@@ -394,6 +453,7 @@ async function sweepExpiredUserAhaEmailSyncLeases(
       let eligibleEmails = new Set<string>(parseEmailArray(claimed.eligible_emails))
       let completed = false
       let bentoAttempted = false
+      let sweepTimedOut = false
       let attemptRepairLeaseKey: string = crypto.randomUUID()
 
       try {
@@ -406,10 +466,15 @@ async function sweepExpiredUserAhaEmailSyncLeases(
             allAliases,
             eligibleEmails,
             expiredLeaseKeys: [],
+            expiredLeaseRevisions: [],
+            activeLeaseRevision: 1,
           })
           if (updates.length > 0) {
             bentoAttempted = true
-            if (await syncBentoSubscriberTags(c, updates) === false)
+            const bentoResult = await syncSweptBentoSubscriberTags(c, updates)
+            if (bentoResult.timedOut)
+              sweepTimedOut = true
+            if (!bentoResult.ok)
               break
           }
 
@@ -466,6 +531,9 @@ async function sweepExpiredUserAhaEmailSyncLeases(
           })
         }
       }
+
+      if (sweepTimedOut)
+        break
     }
   }
   catch (error) {
@@ -534,6 +602,8 @@ export async function syncUserAhaEmailTags(
         leaseKey,
         aliases: [...discoveredAliases].sort(compareStrings),
         expiredLeaseKeys: state.expiredLeaseKeys,
+        expiredLeaseRevisions: state.expiredLeaseRevisions,
+        expectedLeaseRevision: state.activeLeaseRevision,
         expectedUserExists: state.userExists,
         expectedEmail: state.userEmail,
         expectedEligible: state.userEligible,

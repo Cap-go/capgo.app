@@ -115,6 +115,7 @@ import {
   parseUserOnboardingProgress,
   resumableOnboardingFlowStep,
   shouldPromptOnboardingResume,
+  USER_ONBOARDING_INTENTS,
 } from '~/utils/userOnboardingProgress'
 import AppOnboardingBuilderChecklist from './AppOnboardingBuilderChecklist.vue'
 import AppOnboardingCliSteps from './AppOnboardingCliSteps.vue'
@@ -855,24 +856,32 @@ function schedulePersistOnboardingProgress() {
   }, wait)
 }
 
+function readRawOnboardingIntent(value: Json | undefined): OnboardingIntent | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    return null
+  return USER_ONBOARDING_INTENTS.find(intent => value.intent === intent) ?? null
+}
+
 async function writeOnboardingProgress(
   status: UserOnboardingStatus,
   options: OnboardingPersistOptions,
 ) {
   const userId = onboardingUserId.value
-  const effectiveOptions: OnboardingPersistOptions = pendingClearRetiredIntent && !selectedIntent.value && !options.clearIntent
-    ? { ...options, clearIntent: true }
-    : options
-  if (!userId || (isHydratingOnboarding.value && !effectiveOptions.clearIntent))
+  const clearRetiredIntent = Boolean(
+    options.clearRetiredIntent
+    || (pendingClearRetiredIntent && !selectedIntent.value && !options.clearIntent),
+  )
+  const allowDuringHydration = Boolean(options.clearIntent || clearRetiredIntent)
+  if (!userId || (isHydratingOnboarding.value && !allowDuringHydration))
     return 'skipped'
 
   const authGeneration = main.authGeneration
   return serializeUserOnboardingWrite(userId, async () => {
     if (
-      (onboardingFlowDisposed && !effectiveOptions.allowDisposed)
+      (onboardingFlowDisposed && !options.allowDisposed)
       || onboardingUserId.value !== userId
       || main.authGeneration !== authGeneration
-      || (isHydratingOnboarding.value && !effectiveOptions.clearIntent)
+      || (isHydratingOnboarding.value && !allowDuringHydration)
     ) {
       return 'skipped'
     }
@@ -881,7 +890,7 @@ async function writeOnboardingProgress(
       return 'skipped'
 
     let persistableProgress = snapshotOnboardingProgress(status)
-    if (effectiveOptions.clearProfileDraft) {
+    if (options.clearProfileDraft) {
       // A restart must stay pristine when the required name step remounts the wizard.
       delete persistableProgress.existing_app
       delete persistableProgress.existing_app_setup
@@ -889,15 +898,27 @@ async function writeOnboardingProgress(
     const result = await replaceUserOnboardingWithRetry(
       userId,
       main.user.onboarding,
-      current => mergeUserOnboardingProgress({ ...persistableProgress }, current, effectiveOptions),
+      (current) => {
+        const currentIntent = readRawOnboardingIntent(current)
+        const clearIntent = Boolean(
+          options.clearIntent
+          || (clearRetiredIntent && !selectedIntent.value && currentIntent !== null && !isSelectableIntent(currentIntent)),
+        )
+        return mergeUserOnboardingProgress(
+          { ...persistableProgress },
+          current,
+          clearIntent ? { ...options, clearIntent: true } : options,
+        )
+      },
       current => onboardingUserId.value === userId
         && main.authGeneration === authGeneration
-        && (!onboardingFlowDisposed || !!effectiveOptions.allowDisposed)
+        && (!onboardingFlowDisposed || !!options.allowDisposed)
         && !(parseUserOnboardingProgress(current)?.status === 'completed' && status !== 'completed'),
     )
     if (result.status === 'persisted' && main.user?.id === userId && main.authGeneration === authGeneration) {
       main.user = { ...main.user, onboarding: result.onboarding }
-      if (effectiveOptions.clearIntent || selectedIntent.value)
+      const persistedIntent = readRawOnboardingIntent(result.onboarding)
+      if (options.clearIntent || selectedIntent.value || persistedIntent === null || isSelectableIntent(persistedIntent))
         pendingClearRetiredIntent = false
     }
     if (result.status === 'error') {
@@ -1026,7 +1047,7 @@ async function maybeResumeSavedOnboarding() {
   if (!shouldPromptOnboardingResume(saved, flow) || !saved || profileHandoff) {
     if (saved?.status === 'in_progress' && saved.flow === flow) {
       if (applyOnboardingProgress(saved))
-        await persistOnboardingProgress('in_progress', { clearIntent: true })
+        await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
     }
     else {
       applyDefaultPreOrgDetails()
@@ -1070,7 +1091,7 @@ async function maybeResumeSavedOnboarding() {
 
   onboardingTelemetry.recordResumeContinued()
   if (applyOnboardingProgress(saved))
-    await persistOnboardingProgress('in_progress', { clearIntent: true })
+    await persistOnboardingProgress('in_progress', { clearRetiredIntent: true })
   if (flowStep.value === 'setup') {
     if (!saved.app_id || !await loadResumeApp(saved.app_id)) {
       await resetOnboardingForm()

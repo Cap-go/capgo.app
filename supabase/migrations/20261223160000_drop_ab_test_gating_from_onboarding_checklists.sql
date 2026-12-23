@@ -225,9 +225,11 @@ CREATE TABLE IF NOT EXISTS "public"."user_aha_email_sync_leases" (
   "sweep_token" text,
   "last_backoff_token" text,
   "sweep_attempts" integer NOT NULL DEFAULT 0,
+  "revision" integer NOT NULL DEFAULT 1,
   "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
   CONSTRAINT "user_aha_email_sync_leases_pkey" PRIMARY KEY ("lease_key"),
-  CONSTRAINT "user_aha_email_sync_leases_sweep_attempts_nonnegative" CHECK ("sweep_attempts" >= 0)
+  CONSTRAINT "user_aha_email_sync_leases_sweep_attempts_nonnegative" CHECK ("sweep_attempts" >= 0),
+  CONSTRAINT "user_aha_email_sync_leases_revision_positive" CHECK ("revision" >= 1)
 );
 
 ALTER TABLE "public"."user_aha_email_sync_leases" OWNER TO "postgres";
@@ -240,7 +242,7 @@ CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_user_id"
 CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_expires_at"
   ON "public"."user_aha_email_sync_leases" ("expires_at", "lease_key");
 
-CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_last_backoff_token"
+CREATE UNIQUE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_last_backoff_token"
   ON "public"."user_aha_email_sync_leases" ("last_backoff_token")
   WHERE "last_backoff_token" IS NOT NULL;
 

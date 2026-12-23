@@ -13,6 +13,7 @@ WITH
       sweep_token = :sweepToken::text,
       last_backoff_token = NULL,
       expires_at = :leaseExpiresAt::timestamptz,
+      revision = l.revision + 1,
       updated_at = now()
     FROM candidate
     WHERE l.lease_key = candidate.lease_key

@@ -14,6 +14,7 @@ WITH
       last_backoff_token = :repairLeaseKey::text,
       sweep_attempts = LEAST(l.sweep_attempts + 1, 1000000),
       expires_at = :backoffUntil::timestamptz,
+      revision = l.revision + 1,
       updated_at = now()
     WHERE (
       l.lease_key = :leaseKey::text
@@ -53,7 +54,7 @@ WITH
       AND NOT EXISTS (SELECT 1 FROM already_backed_off)
       AND :preserveOnMissing::boolean IS TRUE
       AND cardinality(na.aliases) > 0
-    ON CONFLICT (lease_key) DO NOTHING
+    ON CONFLICT DO NOTHING
     RETURNING lease_key, sweep_attempts, expires_at
   )
 SELECT lease_key, sweep_attempts, expires_at

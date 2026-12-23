@@ -62,6 +62,7 @@ WITH
         FROM all_aliases
       ),
       expires_at = :leaseExpiresAt::timestamptz,
+      revision = l.revision + 1,
       updated_at = now()
     WHERE (SELECT state_matches FROM expected_check) IS FALSE
       AND l.lease_key = :leaseKey::text
@@ -96,6 +97,7 @@ WITH
           WHERE alias IS NOT NULL AND btrim(alias) <> ''
         ),
         expires_at = EXCLUDED.expires_at,
+        revision = public.user_aha_email_sync_leases.revision + 1,
         updated_at = now()
       WHERE public.user_aha_email_sync_leases.sweep_token = :sweepToken::text
     RETURNING lease_key

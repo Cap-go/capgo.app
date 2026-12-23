@@ -1374,4 +1374,87 @@ describe('app onboarding progress analytics integration', () => {
         Reflect.deleteProperty(window, 'matchMedia')
     }
   })
+
+  it('preserves a supported intent written by another tab during retired-intent cleanup retry', async () => {
+    const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+    let attempts = 0
+    writerMocks.refreshUser.mockReset().mockResolvedValue({
+      data: {
+        onboarding: {
+          version: 6,
+          profile_completed_at: '2026-12-14T12:00:00Z',
+          flow: 'pre_org',
+          status: 'in_progress',
+          step: 'intent',
+          intent: 'builder',
+          updated_at: '2026-12-14T12:01:00Z',
+        },
+      },
+      error: null,
+    })
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, expectedOnboarding, onboarding) => {
+      attempts += 1
+      if (attempts === 1)
+        return { data: null, error: new Error('initial clearRetiredIntent write failed') }
+      if (attempts === 2 && (expectedOnboarding as Record<string, unknown>).intent === 'publish')
+        return { data: null, error: null }
+      return {
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }
+    })
+    writerMocks.main.user = {
+      id: 'user-legacy-publish-cas',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'publish_app_question',
+        intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
+      },
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(3))
+      await vi.waitFor(() => expect(writerMocks.main.user.onboarding).toMatchObject({ step: 'intent', intent: 'builder' }))
+      expect(writerMocks.refreshUser).toHaveBeenCalledTimes(1)
+      expect(writerMocks.replaceUserOnboardingIfUnchanged.mock.calls[0]?.[2]).not.toHaveProperty('intent')
+      expect(writerMocks.replaceUserOnboardingIfUnchanged.mock.calls[2]?.[2]).toMatchObject({ step: 'intent', intent: 'builder' })
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.refreshUser.mockReset()
+      writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
 })

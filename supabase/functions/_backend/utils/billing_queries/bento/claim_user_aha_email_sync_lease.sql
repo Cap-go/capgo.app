@@ -13,7 +13,7 @@ WITH
     WHERE id = :userId::uuid
   ),
   own_expired_leases AS (
-    SELECT l.lease_key
+    SELECT l.lease_key, l.revision
     FROM public.user_aha_email_sync_leases AS l
     WHERE l.user_id = :userId::uuid
       AND l.expires_at <= :nowIso::timestamptz
@@ -91,9 +91,10 @@ WITH
           WHERE alias IS NOT NULL AND btrim(alias) <> ''
         ),
         expires_at = EXCLUDED.expires_at,
+        revision = public.user_aha_email_sync_leases.revision + 1,
         updated_at = now()
       WHERE public.user_aha_email_sync_leases.sweep_token IS NULL
-    RETURNING lease_key, aliases
+    RETURNING lease_key, aliases, revision
   ),
   fallback_lease AS (
     INSERT INTO public.user_aha_email_sync_leases (
@@ -119,14 +120,15 @@ WITH
           WHERE alias IS NOT NULL AND btrim(alias) <> ''
         ),
         expires_at = EXCLUDED.expires_at,
+        revision = public.user_aha_email_sync_leases.revision + 1,
         updated_at = now()
       WHERE public.user_aha_email_sync_leases.sweep_token IS NULL
-    RETURNING lease_key, aliases
+    RETURNING lease_key, aliases, revision
   ),
   active_lease AS (
-    SELECT lease_key, aliases FROM upserted_lease
+    SELECT lease_key, aliases, revision FROM upserted_lease
     UNION ALL
-    SELECT lease_key, aliases FROM fallback_lease
+    SELECT lease_key, aliases, revision FROM fallback_lease
   ),
   all_aliases AS (
     SELECT DISTINCT alias
@@ -152,4 +154,6 @@ SELECT
   (SELECT COALESCE(jsonb_agg(alias ORDER BY alias), '[]'::jsonb) FROM all_aliases) AS all_aliases,
   (SELECT eligible_emails FROM eligible_owners) AS eligible_emails,
   (SELECT COALESCE(jsonb_agg(lease_key ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_keys,
-  COALESCE((SELECT lease_key FROM active_lease LIMIT 1), :leaseKey::text) AS active_lease_key
+  (SELECT COALESCE(jsonb_agg(revision ORDER BY lease_key), '[]'::jsonb) FROM own_expired_leases) AS expired_lease_revisions,
+  COALESCE((SELECT lease_key FROM active_lease LIMIT 1), :leaseKey::text) AS active_lease_key,
+  COALESCE((SELECT revision FROM active_lease LIMIT 1), 1) AS active_lease_revision
