@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
+  backoffSweptUserAhaEmailSyncLease,
+  claimExpiredUserAhaEmailSyncLease,
   claimUserAhaEmailSyncLease,
+  releaseSweptUserAhaEmailSyncLease,
   releaseUserAhaEmailSyncLease,
 } from '../supabase/functions/_backend/utils/billing_queries.generated.ts'
 import { POSTGRES_URL } from './test-utils.ts'
@@ -60,6 +63,20 @@ async function readLeaseAliases(client: PoolClient, leaseKey: string) {
     [leaseKey],
   )).rows[0]
   return row?.aliases
+}
+
+async function readLeaseRow(client: PoolClient, leaseKey: string) {
+  return (await client.query<{
+    lease_key: string
+    user_id: string
+    aliases: string[]
+    expires_at: Date
+    sweep_token: string | null
+    sweep_attempts: number
+  }>(
+    'SELECT lease_key, user_id, aliases, expires_at, sweep_token, sweep_attempts FROM public.user_aha_email_sync_leases WHERE lease_key = $1',
+    [leaseKey],
+  )).rows[0]
 }
 
 describe('user Aha email tag lease CTE queries', () => {
@@ -155,7 +172,7 @@ describe('user Aha email tag lease CTE queries', () => {
     })
   })
 
-  it('keeps independent per-attempt leases, retires legacy metadata without sibling blocking, and reconciles expired leases before deleting them', async () => {
+  it('isolates foreground claims to the caller, durably retains own expired aliases, and preserves sweeper-reserved rows', async () => {
     await inTransaction(async (client) => {
       const suffix = randomUUID()
       const emailA = `rel-a-${suffix}@example.com`
@@ -176,7 +193,7 @@ describe('user Aha email tag lease CTE queries', () => {
           },
         },
       })
-      // Abandoned expired lease (> 7d) for a deleted user + renewed active lease for another user.
+      // Foreign expired and active leases must be completely invisible to userA's foreground sync.
       const abandonedUserId = randomUUID()
       const renewedUserId = randomUUID()
       const abandonedLeaseKey = `l_abandoned_${suffix}`
@@ -191,14 +208,11 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseExpiresAt: '2026-12-23T19:00:00.000Z',
         nowIso,
       })
-      // Claim returns abandoned expired lease for Bento reconciliation WITHOUT deleting it
-      // and WITHOUT copying emailExp into userA's lease row; active renewed lease is excluded.
-      const expectedWithExp = [emailA, emailB, emailExp].sort(compareStrings)
       const expectedOwn = [emailA, emailB].sort(compareStrings)
       expect(await readLeaseKeys(client, abandonedUserId)).toEqual([abandonedLeaseKey])
       expect(await readLeaseKeys(client, renewedUserId)).toEqual([renewedLeaseKey])
-      expect(c1.expired_lease_keys).toEqual([abandonedLeaseKey])
-      expect(c1.all_aliases).toEqual(expectedWithExp)
+      expect(c1.expired_lease_keys).toEqual([])
+      expect(c1.all_aliases).toEqual(expectedOwn)
       expect(await readLeaseAliases(client, `l_one_${suffix}`)).toEqual(expectedOwn)
 
       await claimUserAhaEmailSyncLease.run(client, {
@@ -212,7 +226,7 @@ describe('user Aha email tag lease CTE queries', () => {
       expect(c1.user_exists).toBe(true)
       expect(await readLeaseAliases(client, `l_one_${suffix}`)).toEqual(expectedOwn)
 
-      // Releasing l_two with stale expectedAliases must fail and keep BOTH own leases and the expired lease.
+      // Releasing l_two with stale expectedAliases must fail and keep BOTH own leases and foreign leases.
       const refused = await releaseUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_two_${suffix}`,
@@ -230,7 +244,7 @@ describe('user Aha email tag lease CTE queries', () => {
       expect(await readLeaseKeys(client, abandonedUserId)).toEqual([abandonedLeaseKey])
 
       // Releasing l_two retires legacy abtests_bento_sync immediately even while l_one is active,
-      // deletes the reconciled expired lease, leaves l_one and renewed lease intact.
+      // and NEVER deletes a foreign lease even if passed in expiredLeaseKeys.
       const releasedTwo = await releaseUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_two_${suffix}`,
@@ -239,12 +253,12 @@ describe('user Aha email tag lease CTE queries', () => {
         expectedUserExists: true,
         expectedEmail: emailA,
         expectedEligible: true,
-        expectedAliases: expectedWithExp,
+        expectedAliases: expectedOwn,
         expectedEligibleEmails: [emailA],
         nowIso,
       })
       expect(releasedTwo.released).toBe(true)
-      expect(await readLeaseKeys(client, abandonedUserId)).toEqual([])
+      expect(await readLeaseKeys(client, abandonedUserId)).toEqual([abandonedLeaseKey])
       expect(await readLeaseKeys(client, renewedUserId)).toEqual([renewedLeaseKey])
       expect(await readLeaseKeys(client, userA)).toEqual([`l_one_${suffix}`])
       expect(await readLeaseAliases(client, `l_one_${suffix}`)).toEqual(expectedOwn)
@@ -253,7 +267,31 @@ describe('user Aha email tag lease CTE queries', () => {
         abtests: { new_emails: { branch: 'A' } },
       })
 
-      // Releasing final lease l_one deletes l_one cleanly.
+      // If a sweeper reserves l_one, foreground release must leave it intact for the sweeper.
+      await client.query(
+        'UPDATE public.user_aha_email_sync_leases SET sweep_token = $2 WHERE lease_key = $1',
+        [`l_one_${suffix}`, `tok-${suffix}`],
+      )
+      const releasedOneReserved = await releaseUserAhaEmailSyncLease.run(client, {
+        userId: userA,
+        leaseKey: `l_one_${suffix}`,
+        aliases: [emailA],
+        expiredLeaseKeys: [],
+        expectedUserExists: true,
+        expectedEmail: emailA,
+        expectedEligible: true,
+        expectedAliases: expectedOwn,
+        expectedEligibleEmails: [emailA],
+        nowIso,
+      })
+      expect(releasedOneReserved.released).toBe(true)
+      expect(await readLeaseKeys(client, userA)).toEqual([`l_one_${suffix}`])
+
+      // Clearing sweep_token allows foreground release to remove l_one cleanly.
+      await client.query(
+        'UPDATE public.user_aha_email_sync_leases SET sweep_token = NULL WHERE lease_key = $1',
+        [`l_one_${suffix}`],
+      )
       const releasedOne = await releaseUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_one_${suffix}`,
@@ -302,7 +340,7 @@ describe('user Aha email tag lease CTE queries', () => {
         abtests_bento_sync: { retired: true },
       })
 
-      // Same-user late retry AFTER the 1-hour expiry still reconciles unresolved aliases before deleting.
+      // Same-user late retry AFTER the 1-hour expiry durably persists own expired aliases into the new lease row.
       const emailLateA = `late-a-${suffix}@example.com`
       const emailLateB = `late-b-${suffix}@example.com`
       const lateUser = await seedUser(client, emailLateA, { intent: 'ota' })
@@ -315,25 +353,57 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseExpiresAt: '2026-12-23T19:00:00.000Z',
         nowIso,
       })
-      expect(lateClaim.all_aliases).toEqual([emailLateA, emailLateB].sort(compareStrings))
+      const expectedLate = [emailLateA, emailLateB].sort(compareStrings)
+      expect(lateClaim.all_aliases).toEqual(expectedLate)
       expect(lateClaim.expired_lease_keys).toEqual([`l_late_exp_${suffix}`])
-      // Expired alias is returned for reconciliation without extending it into the new lease row.
-      expect(await readLeaseAliases(client, `l_late_retry_${suffix}`)).toEqual([emailLateA])
+      expect(await readLeaseAliases(client, `l_late_retry_${suffix}`)).toEqual(expectedLate)
       expect(await readLeaseKeys(client, lateUser)).toEqual([`l_late_exp_${suffix}`, `l_late_retry_${suffix}`].sort(compareStrings))
 
+      // If a sweeper reserves the expired row before foreground release, release preserves it.
+      await client.query(
+        'UPDATE public.user_aha_email_sync_leases SET expires_at = $2::timestamptz, sweep_token = $3 WHERE lease_key = $1',
+        [`l_late_exp_${suffix}`, '2026-12-23T19:30:00.000Z', `late-tok-${suffix}`],
+      )
       const lateRelease = await releaseUserAhaEmailSyncLease.run(client, {
         userId: lateUser,
         leaseKey: `l_late_retry_${suffix}`,
-        aliases: [emailLateA],
+        aliases: expectedLate,
         expiredLeaseKeys: [`l_late_exp_${suffix}`],
         expectedUserExists: true,
         expectedEmail: emailLateA,
         expectedEligible: true,
-        expectedAliases: [emailLateA, emailLateB].sort(compareStrings),
+        expectedAliases: expectedLate,
         expectedEligibleEmails: [emailLateA],
         nowIso,
       })
       expect(lateRelease.released).toBe(true)
+      expect(await readLeaseKeys(client, lateUser)).toEqual([`l_late_exp_${suffix}`])
+
+      // Clearing sweeper reservation and setting expired lets a fresh expired-key release delete it.
+      await client.query(
+        'UPDATE public.user_aha_email_sync_leases SET expires_at = $2::timestamptz, sweep_token = NULL WHERE lease_key = $1',
+        [`l_late_exp_${suffix}`, '2026-12-23T17:00:00.000Z'],
+      )
+      await claimUserAhaEmailSyncLease.run(client, {
+        userId: lateUser,
+        leaseKey: `l_late_retry2_${suffix}`,
+        aliases: [emailLateA],
+        leaseExpiresAt: '2026-12-23T19:00:00.000Z',
+        nowIso,
+      })
+      const lateRelease2 = await releaseUserAhaEmailSyncLease.run(client, {
+        userId: lateUser,
+        leaseKey: `l_late_retry2_${suffix}`,
+        aliases: expectedLate,
+        expiredLeaseKeys: [`l_late_exp_${suffix}`],
+        expectedUserExists: true,
+        expectedEmail: emailLateA,
+        expectedEligible: true,
+        expectedAliases: expectedLate,
+        expectedEligibleEmails: [emailLateA],
+        nowIso,
+      })
+      expect(lateRelease2.released).toBe(true)
       expect(await readLeaseKeys(client, lateUser)).toEqual([])
     })
   })
@@ -575,5 +645,197 @@ describe('user Aha email tag lease CTE queries', () => {
       client2.release()
       setupClient.release()
     }
+  })
+
+  it('atomically reserves expired leases with FOR UPDATE SKIP LOCKED across two connections', async () => {
+    const suffix = randomUUID()
+    const user1 = randomUUID()
+    const user2 = randomUUID()
+    const lease1 = `l_skip_1_${suffix}`
+    const lease2 = `l_skip_2_${suffix}`
+    const email1 = `skip-1-${suffix}@example.com`
+    const email2 = `skip-2-${suffix}@example.com`
+    const nowIso = '2026-12-23T18:00:00.000Z'
+    const leaseExpiresAt = '2026-12-23T19:00:00.000Z'
+    const setupClient = await pool.connect()
+    const client1 = await pool.connect()
+    const client2 = await pool.connect()
+
+    try {
+      await setupClient.query('BEGIN')
+      try {
+        await seedLease(setupClient, lease1, user1, [email1], '2020-01-01T00:00:00.000Z')
+        await seedLease(setupClient, lease2, user2, [email2], '2020-01-01T00:01:00.000Z')
+        await setupClient.query('COMMIT')
+      }
+      catch (err) {
+        await setupClient.query('ROLLBACK').catch(() => {})
+        throw err
+      }
+
+      // Connection 1 reserves lease1 uncommitted; connection 2 must skip it and claim lease2 immediately.
+      await client1.query('BEGIN')
+      const claimed1 = await claimExpiredUserAhaEmailSyncLease.run(client1, {
+        sweepToken: `tok-1-${suffix}`,
+        leaseExpiresAt,
+        nowIso,
+      })
+      expect(claimed1?.lease_key).toBe(lease1)
+      expect(claimed1?.user_id).toBe(user1)
+      expect(claimed1?.all_aliases).toEqual([email1])
+
+      await client2.query('BEGIN')
+      const claimed2 = await claimExpiredUserAhaEmailSyncLease.run(client2, {
+        sweepToken: `tok-2-${suffix}`,
+        leaseExpiresAt,
+        nowIso,
+      })
+      expect(claimed2?.lease_key).toBe(lease2)
+      expect(claimed2?.user_id).toBe(user2)
+      expect(claimed2?.all_aliases).toEqual([email2])
+
+      // Third claim while both rows are locked must return nothing (null/undefined) rather than blocking.
+      const claimed3 = await claimExpiredUserAhaEmailSyncLease.run(setupClient, {
+        sweepToken: `tok-3-${suffix}`,
+        leaseExpiresAt,
+        nowIso,
+      })
+      expect(claimed3 == null || claimed3.lease_key !== lease1 && claimed3.lease_key !== lease2).toBe(true)
+
+      await client1.query('COMMIT')
+      await client2.query('COMMIT')
+
+      expect((await readLeaseRow(setupClient, lease1))?.sweep_token).toBe(`tok-1-${suffix}`)
+      expect((await readLeaseRow(setupClient, lease2))?.sweep_token).toBe(`tok-2-${suffix}`)
+    }
+    finally {
+      await client1.query('ROLLBACK').catch(() => {})
+      await client2.query('ROLLBACK').catch(() => {})
+      await setupClient.query('DELETE FROM public.user_aha_email_sync_leases WHERE lease_key = ANY($1::text[])', [[lease1, lease2]]).catch(() => {})
+      client1.release()
+      client2.release()
+      setupClient.release()
+    }
+  })
+
+  it('enforces sweep_token ownership, creates repair leases on takeover/deletion, and backs off failed rows', async () => {
+    await inTransaction(async (client) => {
+      const suffix = randomUUID()
+      const user1 = randomUUID()
+      const user2 = randomUUID()
+      const email1 = `sweep-1-${suffix}@example.com`
+      const email2 = `sweep-2-${suffix}@example.com`
+      const lease1 = `l_sweep_1_${suffix}`
+      const lease2 = `l_sweep_2_${suffix}`
+      const repairKey = `l_repair_${suffix}`
+      const nowIso = '2026-12-23T18:00:00.000Z'
+      const leaseExpiresAt = '2026-12-23T19:00:00.000Z'
+
+      await seedUser(client, email1, { intent: 'ota' }, user1)
+      await seedLease(client, lease1, user1, [email1], '2020-01-01T00:00:00.000Z')
+      await seedLease(client, lease2, user2, [email2], '2020-01-01T00:01:00.000Z')
+
+      const claimed1 = await claimExpiredUserAhaEmailSyncLease.run(client, {
+        sweepToken: `tok-owner-${suffix}`,
+        leaseExpiresAt,
+        nowIso,
+      })
+      expect(claimed1?.lease_key).toBe(lease1)
+      expect(claimed1?.eligible_emails).toEqual([email1])
+
+      // Wrong sweep_token cannot delete or back off lease1.
+      const wrongRelease = await releaseSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        userId: user1,
+        sweepToken: `tok-wrong-${suffix}`,
+        repairLeaseKey: `l_unused_wrong_${suffix}`,
+        aliases: [email1],
+        expectedAliases: [email1],
+        expectedEligibleEmails: [email1],
+        leaseExpiresAt,
+        sweepAttempts: 0,
+      })
+      expect(wrongRelease.released).toBe(true)
+      expect(await readLeaseRow(client, lease1)).toBeDefined()
+
+      await backoffSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        sweepToken: `tok-wrong-${suffix}`,
+        backoffUntil: '2026-12-23T18:05:00.000Z',
+      })
+      expect((await readLeaseRow(client, lease1))?.sweep_token).toBe(`tok-owner-${suffix}`)
+      expect((await readLeaseRow(client, lease1))?.sweep_attempts).toBe(0)
+
+      // Changed eligibility while still owner renews lease1 in place without creating a repair lease.
+      await client.query('UPDATE public.users SET onboarding = $2::jsonb WHERE id = $1', [user1, JSON.stringify({})])
+      const renewed = await releaseSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        userId: user1,
+        sweepToken: `tok-owner-${suffix}`,
+        repairLeaseKey: `l_unused_renew_${suffix}`,
+        aliases: [email1],
+        expectedAliases: [email1],
+        expectedEligibleEmails: [email1],
+        leaseExpiresAt: '2026-12-23T19:30:00.000Z',
+        sweepAttempts: 0,
+      })
+      expect(renewed.released).toBe(false)
+      expect(renewed.active_lease_key).toBe(lease1)
+      expect(renewed.eligible_emails).toEqual([])
+      expect(await readLeaseRow(client, `l_unused_renew_${suffix}`)).toBeUndefined()
+
+      // Backing off lease1 clears sweep_token, increments sweep_attempts, and lets lease2 advance.
+      await backoffSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        sweepToken: `tok-owner-${suffix}`,
+        backoffUntil: '2026-12-23T18:05:00.000Z',
+      })
+      const backedOffRow = await readLeaseRow(client, lease1)
+      expect(backedOffRow?.sweep_token).toBeNull()
+      expect(backedOffRow?.sweep_attempts).toBe(1)
+
+      const claimed2 = await claimExpiredUserAhaEmailSyncLease.run(client, {
+        sweepToken: `tok-2-${suffix}`,
+        leaseExpiresAt,
+        nowIso,
+      })
+      expect(claimed2?.lease_key).toBe(lease2)
+
+      // Correct owner with matching state deletes lease2.
+      const released2 = await releaseSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease2,
+        userId: user2,
+        sweepToken: `tok-2-${suffix}`,
+        repairLeaseKey: `l_unused_del_${suffix}`,
+        aliases: [email2],
+        expectedAliases: [email2],
+        expectedEligibleEmails: [],
+        leaseExpiresAt,
+        sweepAttempts: 0,
+      })
+      expect(released2.released).toBe(true)
+      expect(await readLeaseRow(client, lease2)).toBeUndefined()
+
+      // If lease1 was already deleted or stolen before changed-state release, a durable repair lease is created.
+      await client.query('DELETE FROM public.user_aha_email_sync_leases WHERE lease_key = $1', [lease1])
+      const recreated = await releaseSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        userId: user1,
+        sweepToken: `tok-stale-owner-${suffix}`,
+        repairLeaseKey: repairKey,
+        aliases: [email1],
+        expectedAliases: [email1],
+        expectedEligibleEmails: [email1],
+        leaseExpiresAt,
+        sweepAttempts: 1,
+      })
+      expect(recreated.released).toBe(false)
+      expect(recreated.active_lease_key).toBe(repairKey)
+      const repairRow = await readLeaseRow(client, repairKey)
+      expect(repairRow?.user_id).toBe(user1)
+      expect(repairRow?.aliases).toEqual([email1])
+      expect(repairRow?.sweep_token).toBe(`tok-stale-owner-${suffix}`)
+      expect(repairRow?.sweep_attempts).toBe(1)
+    })
   })
 })

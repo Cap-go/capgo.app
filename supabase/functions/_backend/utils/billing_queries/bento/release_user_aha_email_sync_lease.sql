@@ -38,9 +38,8 @@ WITH
       FROM public.user_aha_email_sync_leases AS l,
       LATERAL unnest(l.aliases) AS lease_alias
       WHERE (
-        (l.user_id = :userId::uuid AND l.expires_at > :nowIso::timestamptz)
+        l.user_id = :userId::uuid
         OR l.lease_key = :leaseKey::text
-        OR l.lease_key = ANY(:expiredLeaseKeys::text[])
       )
     ) AS raw_aliases
     WHERE alias IS NOT NULL AND btrim(alias) <> ''
@@ -145,9 +144,10 @@ WITH
         OR EXISTS (SELECT 1 FROM updated_legacy_user)
       )
       AND (
-        l.lease_key = :leaseKey::text
+        (l.lease_key = :leaseKey::text AND l.sweep_token IS NULL)
         OR (
-          l.lease_key = ANY(:expiredLeaseKeys::text[])
+          l.user_id = :userId::uuid
+          AND l.lease_key = ANY(:expiredLeaseKeys::text[])
           AND l.expires_at <= :nowIso::timestamptz
         )
       )

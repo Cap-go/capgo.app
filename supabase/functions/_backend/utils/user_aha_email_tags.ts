@@ -2,24 +2,33 @@ import type { Context } from 'hono'
 import type { Database } from './supabase.types.ts'
 import { isBentoConfigured, syncBentoSubscriberTags } from './bento.ts'
 import {
+  backoffSweptUserAhaEmailSyncLease,
+  claimExpiredUserAhaEmailSyncLease,
   claimUserAhaEmailSyncLease,
+  releaseSweptUserAhaEmailSyncLease,
   releaseUserAhaEmailSyncLease,
 } from './billing_queries.generated.ts'
+import { cloudlogErr, serializeError } from './logging.ts'
 import { parseOrgOnboardingIntent } from './org_onboarding_intent.ts'
 import { closeClient, getPgClient } from './pg.ts'
 
 // Keep syncing the legacy ab:new_emails tag for users with a known onboarding
 // intent so Bento's live "Aha moment" workflow keeps routing them properly.
-// Uses two atomic, uncached data-modifying CTEs backed by the dedicated
-// public.user_aha_email_sync_leases table with per-invocation lease keys so
-// Hyperdrive can never serve stale reads, out-of-order or overlapping duplicate
-// deliveries cannot erase another attempt's aliases, aliases remain recoverable
-// even if the source user row is deleted mid-flight, and expired leases are
-// reconciled in Bento before deletion on release.
+// Foreground sync uses atomic, uncached data-modifying CTEs scoped strictly to
+// :userId inside public.user_aha_email_sync_leases (durably persisting the
+// user's own expired aliases inside the new lease row so overlapping retries
+// never lose an alias). After a foreground sync succeeds, a separate
+// best-effort sweeper reserves due expired leases one at a time via
+// FOR UPDATE SKIP LOCKED with ownership-checked release, repair-lease
+// preservation on stalls, and independent exponential backoff so one rejected
+// alias can never block healthy deliveries or starve newer expired rows.
 export const AHA_EMAIL_ACTIVE_TAG = 'ab:new_emails'
 export const AHA_EMAIL_REMOVED_TAG = 'ab:no_new_emails'
 const MAX_RECONCILIATION_ATTEMPTS = 4
 const AHA_EMAIL_LEASE_TTL_MS = 60 * 60 * 1000
+const MAX_SWEEP_LEASES_PER_SYNC = 3
+const SWEEP_BACKOFF_BASE_MS = 5 * 60 * 1000
+const SWEEP_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000
 
 type UserAhaOnboardingRow = Pick<Database['public']['Tables']['users']['Row'], 'onboarding'> & {
   updated_at?: string | null
@@ -263,6 +272,120 @@ function buildAhaEmailTagUpdates(state: LeaseSnapshot): AhaEmailTagUpdate[] {
   })
 }
 
+function computeSweepBackoffMs(sweepAttempts: number): number {
+  const exponent = Math.min(Math.max(0, Math.trunc(sweepAttempts)), 9)
+  return Math.min(SWEEP_BACKOFF_MAX_MS, SWEEP_BACKOFF_BASE_MS * (2 ** exponent))
+}
+
+async function sweepExpiredUserAhaEmailSyncLeases(
+  c: Context,
+  pg: Awaited<ReturnType<typeof getPgClient>>,
+): Promise<void> {
+  try {
+    for (let swept = 0; swept < MAX_SWEEP_LEASES_PER_SYNC; swept++) {
+      const sweepToken = crypto.randomUUID()
+      const now = new Date()
+      const claimed = await claimExpiredUserAhaEmailSyncLease.run(pg, {
+        sweepToken,
+        leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
+        nowIso: now.toISOString(),
+      })
+      if (!claimed)
+        break
+
+      let activeLeaseKey = claimed.lease_key
+      const sweptUserId = claimed.user_id
+      const sweepAttempts = claimed.sweep_attempts
+      if (!sweptUserId) {
+        try {
+          await backoffSweptUserAhaEmailSyncLease.run(pg, {
+            leaseKey: activeLeaseKey,
+            sweepToken,
+            backoffUntil: new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString(),
+          })
+        }
+        catch (backoffError) {
+          cloudlogErr({
+            requestId: c.get('requestId'),
+            message: 'backoffSweptUserAhaEmailSyncLease error',
+            error: serializeError(backoffError),
+          })
+        }
+        continue
+      }
+      let allAliases = parseEmailArray(claimed.all_aliases)
+      let eligibleEmails = new Set<string>(parseEmailArray(claimed.eligible_emails))
+      let completed = false
+
+      try {
+        for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
+          const updates = buildAhaEmailTagUpdates({
+            userExists: false,
+            userEmail: '',
+            userEligible: false,
+            allAliases,
+            eligibleEmails,
+            expiredLeaseKeys: [],
+          })
+          if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false)
+            break
+
+          const released = await releaseSweptUserAhaEmailSyncLease.run(pg, {
+            leaseKey: activeLeaseKey,
+            userId: sweptUserId,
+            sweepToken,
+            repairLeaseKey: crypto.randomUUID(),
+            aliases: allAliases,
+            expectedAliases: allAliases,
+            expectedEligibleEmails: [...eligibleEmails].sort(compareStrings),
+            leaseExpiresAt: new Date(Date.now() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
+            sweepAttempts,
+          })
+          if (released.released === true) {
+            completed = true
+            break
+          }
+
+          activeLeaseKey = released.active_lease_key
+          allAliases = [...new Set([...allAliases, ...parseEmailArray(released.all_aliases)])].sort(compareStrings)
+          eligibleEmails = new Set<string>(parseEmailArray(released.eligible_emails))
+        }
+      }
+      catch (error) {
+        cloudlogErr({
+          requestId: c.get('requestId'),
+          message: 'sweepExpiredUserAhaEmailSyncLeases error',
+          error: serializeError(error),
+        })
+      }
+
+      if (!completed) {
+        try {
+          await backoffSweptUserAhaEmailSyncLease.run(pg, {
+            leaseKey: activeLeaseKey,
+            sweepToken,
+            backoffUntil: new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString(),
+          })
+        }
+        catch (backoffError) {
+          cloudlogErr({
+            requestId: c.get('requestId'),
+            message: 'backoffSweptUserAhaEmailSyncLease error',
+            error: serializeError(backoffError),
+          })
+        }
+      }
+    }
+  }
+  catch (error) {
+    cloudlogErr({
+      requestId: c.get('requestId'),
+      message: 'sweepExpiredUserAhaEmailSyncLeases fatal error',
+      error: serializeError(error),
+    })
+  }
+}
+
 export async function syncUserAhaEmailTags(
   c: Context,
   userId: string,
@@ -285,7 +408,7 @@ export async function syncUserAhaEmailTags(
   collectLegacyEmails(oldRecord?.onboarding, candidateEmails)
   collectLegacyEmails(record.onboarding, candidateEmails)
 
-  const initialAliases = [...candidateEmails].sort(compareStrings)
+  const discoveredAliases = new Set<string>(candidateEmails)
   const leaseKey = crypto.randomUUID()
   const pg = await getPgClient(c, false)
   try {
@@ -294,11 +417,13 @@ export async function syncUserAhaEmailTags(
       const claimed = await claimUserAhaEmailSyncLease.run(pg, {
         userId,
         leaseKey,
-        aliases: initialAliases,
+        aliases: [...discoveredAliases].sort(compareStrings),
         leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
         nowIso: now.toISOString(),
       })
       const state = parseLeaseSnapshot(claimed)
+      for (const alias of state.allAliases)
+        discoveredAliases.add(alias)
       const updates = buildAhaEmailTagUpdates(state)
 
       if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false)
@@ -307,7 +432,7 @@ export async function syncUserAhaEmailTags(
       const released = await releaseUserAhaEmailSyncLease.run(pg, {
         userId,
         leaseKey,
-        aliases: state.allAliases,
+        aliases: [...discoveredAliases].sort(compareStrings),
         expiredLeaseKeys: state.expiredLeaseKeys,
         expectedUserExists: state.userExists,
         expectedEmail: state.userEmail,
@@ -316,8 +441,13 @@ export async function syncUserAhaEmailTags(
         expectedEligibleEmails: [...state.eligibleEmails].sort(compareStrings),
         nowIso: new Date().toISOString(),
       })
-      if (released.released === true)
+      if (released.released === true) {
+        await sweepExpiredUserAhaEmailSyncLeases(c, pg)
         return true
+      }
+
+      for (const alias of parseEmailArray(released.all_aliases))
+        discoveredAliases.add(alias)
     }
 
     // State kept changing across all passes; fail so PGMQ retries reconciliation.
