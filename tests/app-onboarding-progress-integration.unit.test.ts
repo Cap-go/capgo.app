@@ -1306,4 +1306,72 @@ describe('app onboarding progress analytics integration', () => {
         Reflect.deleteProperty(window, 'matchMedia')
     }
   })
+
+  it('retains clearIntent through the mount fallback write when the initial resume cleanup fails', async () => {
+    const previousUser = writerMocks.main.user
+    const previousDialogRole = writerMocks.dialog.lastButtonRole
+    const matchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    writerMocks.dialog.openDialog.mockClear()
+    writerMocks.dialog.lastButtonRole = 'onboarding-resume-continue'
+    let attempts = 0
+    writerMocks.replaceUserOnboardingIfUnchanged.mockReset().mockImplementation(async (_userId, _expectedOnboarding, onboarding) => {
+      attempts += 1
+      if (attempts === 1)
+        return { data: null, error: new Error('initial clearIntent write failed') }
+      return {
+        data: { ...writerMocks.main.user, onboarding },
+        error: null,
+      }
+    })
+    writerMocks.main.user = {
+      id: 'user-legacy-publish-retry',
+      image_url: 'avatar.png',
+      first_name: 'Example',
+      last_name: 'User',
+      onboarding: {
+        version: 6,
+        profile_completed_at: '2026-12-14T12:00:00Z',
+        flow: 'pre_org',
+        status: 'in_progress',
+        step: 'publish_app_question',
+        intent: 'publish',
+        updated_at: '2026-12-14T12:00:00Z',
+      },
+    }
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn(() => ({
+        addEventListener: vi.fn(),
+        addListener: vi.fn(),
+        matches: false,
+        removeEventListener: vi.fn(),
+        removeListener: vi.fn(),
+      })),
+    })
+
+    const container = document.createElement('div')
+    const app = createApp(AppOnboardingFlow, { onboarding: true, preOrg: true })
+    app.config.warnHandler = () => undefined
+    try {
+      app.mount(container)
+      await vi.waitFor(() => expect(writerMocks.dialog.openDialog).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2))
+      await vi.waitFor(() => expect(container.querySelector('[data-test="app-onboarding-continue-intent"]')).not.toBeNull())
+      // First persisted write (the mount fallback after attempt 1 failed) must NOT resurrect intent: 'publish'.
+      expect(writerMocks.main.user.onboarding).toMatchObject({ step: 'intent' })
+      expect(writerMocks.main.user.onboarding).not.toHaveProperty('intent')
+      const continueBtn = container.querySelector('[data-test="app-onboarding-continue-intent"]') as HTMLButtonElement
+      expect(continueBtn.disabled).toBe(true)
+    }
+    finally {
+      app.unmount()
+      container.remove()
+      writerMocks.main.user = previousUser
+      writerMocks.dialog.lastButtonRole = previousDialogRole
+      if (matchMediaDescriptor)
+        Object.defineProperty(window, 'matchMedia', matchMediaDescriptor)
+      else
+        Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
 })

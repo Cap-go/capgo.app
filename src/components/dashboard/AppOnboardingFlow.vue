@@ -617,6 +617,7 @@ let persistFieldsQueuedAt: number | undefined
 let pendingDashboardExplored = false
 let onboardingFlowDisposed = false
 let onboardingInitialPersistInFlight = false
+let pendingClearRetiredIntent = false
 const onboardingProgressPersistence = createOnboardingProgressPersistence({
   write: writeOnboardingProgress,
   onError: error => console.error('Failed to persist onboarding progress', error),
@@ -859,16 +860,19 @@ async function writeOnboardingProgress(
   options: OnboardingPersistOptions,
 ) {
   const userId = onboardingUserId.value
-  if (!userId || (isHydratingOnboarding.value && !options.clearIntent))
+  const effectiveOptions: OnboardingPersistOptions = pendingClearRetiredIntent && !selectedIntent.value && !options.clearIntent
+    ? { ...options, clearIntent: true }
+    : options
+  if (!userId || (isHydratingOnboarding.value && !effectiveOptions.clearIntent))
     return 'skipped'
 
   const authGeneration = main.authGeneration
   return serializeUserOnboardingWrite(userId, async () => {
     if (
-      (onboardingFlowDisposed && !options.allowDisposed)
+      (onboardingFlowDisposed && !effectiveOptions.allowDisposed)
       || onboardingUserId.value !== userId
       || main.authGeneration !== authGeneration
-      || (isHydratingOnboarding.value && !options.clearIntent)
+      || (isHydratingOnboarding.value && !effectiveOptions.clearIntent)
     ) {
       return 'skipped'
     }
@@ -877,7 +881,7 @@ async function writeOnboardingProgress(
       return 'skipped'
 
     let persistableProgress = snapshotOnboardingProgress(status)
-    if (options.clearProfileDraft) {
+    if (effectiveOptions.clearProfileDraft) {
       // A restart must stay pristine when the required name step remounts the wizard.
       delete persistableProgress.existing_app
       delete persistableProgress.existing_app_setup
@@ -885,14 +889,17 @@ async function writeOnboardingProgress(
     const result = await replaceUserOnboardingWithRetry(
       userId,
       main.user.onboarding,
-      current => mergeUserOnboardingProgress({ ...persistableProgress }, current, options),
+      current => mergeUserOnboardingProgress({ ...persistableProgress }, current, effectiveOptions),
       current => onboardingUserId.value === userId
         && main.authGeneration === authGeneration
-        && (!onboardingFlowDisposed || !!options.allowDisposed)
+        && (!onboardingFlowDisposed || !!effectiveOptions.allowDisposed)
         && !(parseUserOnboardingProgress(current)?.status === 'completed' && status !== 'completed'),
     )
-    if (result.status === 'persisted' && main.user?.id === userId && main.authGeneration === authGeneration)
+    if (result.status === 'persisted' && main.user?.id === userId && main.authGeneration === authGeneration) {
       main.user = { ...main.user, onboarding: result.onboarding }
+      if (effectiveOptions.clearIntent || selectedIntent.value)
+        pendingClearRetiredIntent = false
+    }
     if (result.status === 'error') {
       console.error('Failed to persist onboarding progress', result.error)
       return 'retryable_failure'
@@ -998,6 +1005,8 @@ function applyOnboardingProgress(progress: ReturnType<typeof parseUserOnboarding
   }
   if (typeof progress.estimated_users_index === 'number')
     estimatedUsersIndex.value = progress.estimated_users_index
+  if (clearedRetiredIntent)
+    pendingClearRetiredIntent = true
   return clearedRetiredIntent
 }
 

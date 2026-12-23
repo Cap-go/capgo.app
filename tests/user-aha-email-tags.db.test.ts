@@ -174,10 +174,12 @@ describe('user Aha email tag lease CTE queries', () => {
           },
         },
       })
-      // Expired lease for an abandoned deleted user + renewed active lease for another user.
+      // Abandoned deleted-user lease > 7 days past expiry + recently-expired (< 7d) + renewed active lease for other users.
       const abandonedUserId = randomUUID()
+      const recentExpiredUserId = randomUUID()
       const renewedUserId = randomUUID()
-      await seedLease(client, `l_expired_${suffix}`, abandonedUserId, [emailExp], '2026-12-23T17:00:00.000Z')
+      await seedLease(client, `l_abandoned_${suffix}`, abandonedUserId, [emailExp], '2026-12-10T17:00:00.000Z')
+      await seedLease(client, `l_recent_exp_${suffix}`, recentExpiredUserId, [`recent-${suffix}@example.com`], '2026-12-23T17:00:00.000Z')
       await seedLease(client, `l_renewed_${suffix}`, renewedUserId, [`renewed-${suffix}@example.com`], '2026-12-23T20:00:00.000Z')
 
       const c1 = await claimUserAhaEmailSyncLease.run(client, {
@@ -187,9 +189,10 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseExpiresAt: '2026-12-23T19:00:00.000Z',
         nowIso,
       })
-      // Claim pruned the abandoned user's expired lease globally, preserved the renewed lease,
-      // and did not resurrect the expired alias.
+      // Claim pruned only the > 7d abandoned lease globally, preserved recently-expired and renewed leases,
+      // and did not resurrect expired aliases from other users.
       expect(await readLeaseKeys(client, abandonedUserId)).toEqual([])
+      expect(await readLeaseKeys(client, recentExpiredUserId)).toEqual([`l_recent_exp_${suffix}`])
       expect(await readLeaseKeys(client, renewedUserId)).toEqual([`l_renewed_${suffix}`])
       expect(c1.all_aliases).toEqual([emailA, emailB].sort(compareStrings))
 
@@ -287,6 +290,38 @@ describe('user Aha email tag lease CTE queries', () => {
         abtests: { new_emails: { branch: 'C' } },
         abtests_bento_sync: { retired: true },
       })
+
+      // Same-user late retry AFTER the 1-hour expiry still reconciles unresolved aliases before deleting.
+      const emailLateA = `late-a-${suffix}@example.com`
+      const emailLateB = `late-b-${suffix}@example.com`
+      const lateUser = await seedUser(client, emailLateA, { intent: 'ota' })
+      await seedLease(client, `l_late_exp_${suffix}`, lateUser, [emailLateB], '2026-12-23T17:00:00.000Z')
+
+      const lateClaim = await claimUserAhaEmailSyncLease.run(client, {
+        userId: lateUser,
+        leaseKey: `l_late_retry_${suffix}`,
+        aliases: [emailLateA],
+        leaseExpiresAt: '2026-12-23T19:00:00.000Z',
+        nowIso,
+      })
+      expect(lateClaim.all_aliases).toEqual([emailLateA, emailLateB].sort(compareStrings))
+      // Expired alias is returned for reconciliation without extending it into the new lease row.
+      expect(await readLeaseAliases(client, `l_late_retry_${suffix}`)).toEqual([emailLateA])
+      expect(await readLeaseKeys(client, lateUser)).toEqual([`l_late_exp_${suffix}`, `l_late_retry_${suffix}`].sort(compareStrings))
+
+      const lateRelease = await releaseUserAhaEmailSyncLease.run(client, {
+        userId: lateUser,
+        leaseKey: `l_late_retry_${suffix}`,
+        aliases: [emailLateA],
+        expectedUserExists: true,
+        expectedEmail: emailLateA,
+        expectedEligible: true,
+        expectedAliases: [emailLateA, emailLateB].sort(compareStrings),
+        expectedEligibleEmails: [emailLateA],
+        nowIso,
+      })
+      expect(lateRelease.released).toBe(true)
+      expect(await readLeaseKeys(client, lateUser)).toEqual([])
     })
   })
 
