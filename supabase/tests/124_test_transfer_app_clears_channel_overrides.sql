@@ -1,0 +1,180 @@
+-- transfer_app removes channel_permission_overrides for the app's channels.
+BEGIN;
+
+SELECT plan(6);
+
+SELECT tests.authenticate_as_service_role();
+SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
+SELECT tests.create_supabase_user('transfer_override_member', 'transfer_override_member@test.local');
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES
+  (tests.get_supabase_uid('transfer_override_admin'), 'transfer_override_admin@test.local', NOW(), NOW()),
+  (tests.get_supabase_uid('transfer_override_member'), 'transfer_override_member@test.local', NOW(), NOW())
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+VALUES
+  (
+    '12400000-0000-4000-8000-000000000124',
+    tests.get_supabase_uid('transfer_override_admin'),
+    'Transfer override source org',
+    'transfer-override-source@test.local'
+  ),
+  (
+    '12400000-0000-4000-8000-000000000125',
+    tests.get_supabase_uid('transfer_override_admin'),
+    'Transfer override destination org',
+    'transfer-override-dest@test.local'
+  )
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('transfer_override_admin'),
+  roles.id,
+  public.rbac_scope_org(),
+  orgs.id,
+  tests.get_supabase_uid('transfer_override_admin'),
+  'pgTAP transfer channel overrides',
+  true
+FROM public.roles
+CROSS JOIN (
+  VALUES
+    ('12400000-0000-4000-8000-000000000124'::uuid),
+    ('12400000-0000-4000-8000-000000000125'::uuid)
+) AS orgs(id)
+WHERE roles.name = public.rbac_role_org_super_admin()
+  AND roles.scope_type = public.rbac_scope_org()
+ON CONFLICT DO NOTHING;
+
+INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+VALUES (
+  'com.test.transfer.channel.overrides',
+  '',
+  tests.get_supabase_uid('transfer_override_admin'),
+  'Transfer channel overrides app',
+  '12400000-0000-4000-8000-000000000124'
+)
+ON CONFLICT (app_id) DO NOTHING;
+
+INSERT INTO public.channels (id, name, app_id, owner_org, created_by)
+VALUES
+  (
+    1240401,
+    'transfer-overrides-a',
+    'com.test.transfer.channel.overrides',
+    '12400000-0000-4000-8000-000000000124',
+    tests.get_supabase_uid('transfer_override_admin')
+  ),
+  (
+    1240402,
+    'transfer-overrides-b',
+    'com.test.transfer.channel.overrides',
+    '12400000-0000-4000-8000-000000000124',
+    tests.get_supabase_uid('transfer_override_admin')
+  )
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.channel_permission_overrides (
+  principal_type,
+  principal_id,
+  channel_id,
+  permission_key,
+  is_allowed
+)
+VALUES
+  (
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('transfer_override_member'),
+    1240401,
+    public.rbac_perm_channel_read_history(),
+    false
+  ),
+  (
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('transfer_override_member'),
+    1240402,
+    public.rbac_perm_channel_update_settings(),
+    true
+  );
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides AS overrides
+    INNER JOIN public.channels AS channels ON channels.id = overrides.channel_id
+    WHERE channels.app_id = 'com.test.transfer.channel.overrides'
+  ),
+  2,
+  'fixture has channel permission overrides on both channels'
+);
+
+SELECT tests.authenticate_as('transfer_override_admin');
+
+SELECT lives_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides',
+      '12400000-0000-4000-8000-000000000125'::uuid
+    )
+  $$,
+  'transfer_app succeeds for authorized caller'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides AS overrides
+    INNER JOIN public.channels AS channels ON channels.id = overrides.channel_id
+    WHERE channels.app_id = 'com.test.transfer.channel.overrides'
+  ),
+  0,
+  'channel permission overrides are removed after transfer'
+);
+
+SELECT is(
+  (
+    SELECT owner_org::text
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides'
+  ),
+  '12400000-0000-4000-8000-000000000125',
+  'app owner_org moves to the destination org'
+);
+
+SELECT ok(
+  NOT EXISTS (
+    SELECT 1
+    FROM public.channels
+    WHERE app_id = 'com.test.transfer.channel.overrides'
+      AND owner_org <> '12400000-0000-4000-8000-000000000125'::uuid
+  ),
+  'every channel owner_org moves to the destination org'
+);
+
+SELECT is(
+  (
+    SELECT (transfer_history[array_length(transfer_history, 1)]->>'transferred_to')
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides'
+  ),
+  '12400000-0000-4000-8000-000000000125',
+  'transfer_history records the destination org'
+);
+
+SELECT tests.clear_authentication();
+
+SELECT * FROM finish();
+
+ROLLBACK;
