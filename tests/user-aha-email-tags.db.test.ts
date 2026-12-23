@@ -286,10 +286,22 @@ describe('user Aha email tag lease CTE queries', () => {
         nowIso,
       })
       expect(fallbackClaim.active_lease_key).toBe(`l_one_fb_${suffix}`)
+      // Retrying claim with the same fallbackLeaseKey after a lost ACK reuses the row cleanly without duplicating.
+      const fallbackClaimReplay = await claimUserAhaEmailSyncLease.run(client, {
+        userId: userA,
+        leaseKey: `l_one_${suffix}`,
+        fallbackLeaseKey: `l_one_fb_${suffix}`,
+        aliases: [emailA],
+        leaseExpiresAt: '2026-12-23T19:35:00.000Z',
+        nowIso,
+      })
+      expect(fallbackClaimReplay.active_lease_key).toBe(`l_one_fb_${suffix}`)
+      expect(await readLeaseKeys(client, userA)).toEqual([`l_one_${suffix}`, `l_one_fb_${suffix}`].sort(compareStrings))
       expect((await readLeaseRow(client, `l_one_${suffix}`))?.sweep_token).toBe(`tok-${suffix}`)
       expect((await readLeaseRow(client, `l_one_${suffix}`))?.expires_at.toISOString()).toBe('2026-12-23T19:00:00.000Z')
       expect((await readLeaseRow(client, `l_one_fb_${suffix}`))?.sweep_token).toBeNull()
       expect((await readLeaseRow(client, `l_one_fb_${suffix}`))?.aliases).toEqual(expectedOwn)
+      expect((await readLeaseRow(client, `l_one_fb_${suffix}`))?.expires_at.toISOString()).toBe('2026-12-23T19:35:00.000Z')
       await client.query('DELETE FROM public.user_aha_email_sync_leases WHERE lease_key = $1', [`l_one_fb_${suffix}`])
 
       const releasedOneReserved = await releaseUserAhaEmailSyncLease.run(client, {
@@ -816,6 +828,20 @@ describe('user Aha email tag lease CTE queries', () => {
       expect(boRepairRow?.sweep_attempts).toBe(3)
       expect(boRepairRow?.aliases).toEqual([email1])
       expect(boRepairRow?.expires_at.toISOString()).toBe('2026-12-23T18:10:00.000Z')
+
+      // Retrying backoff with the same repairLeaseKey after a lost ACK does not throw or create a duplicate row.
+      const boRepairReplay = await backoffSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        userId: user1,
+        sweepToken: `tok-wrong-${suffix}`,
+        repairLeaseKey: boRepairKey,
+        aliases: [`  ${email1.toUpperCase()}  `, ''],
+        sweepAttempts: 2,
+        preserveOnMissing: true,
+        backoffUntil: '2026-12-23T18:10:00.000Z',
+      })
+      expect(boRepairReplay).toBeNull()
+      expect(await readLeaseKeys(client, user1)).toEqual([lease1, boRepairKey].sort(compareStrings))
       await client.query('DELETE FROM public.user_aha_email_sync_leases WHERE lease_key = $1', [boRepairKey])
 
       // Changed eligibility while still owner renews lease1 in place without creating a repair lease.
@@ -851,6 +877,22 @@ describe('user Aha email tag lease CTE queries', () => {
       const backedOffRow = await readLeaseRow(client, lease1)
       expect(backedOffRow?.sweep_token).toBeNull()
       expect(backedOffRow?.sweep_attempts).toBe(1)
+
+      // Retrying backoff with the same params after a lost ACK hits already_backed_off without incrementing or duplicating.
+      const backedOffReplay = await backoffSweptUserAhaEmailSyncLease.run(client, {
+        leaseKey: lease1,
+        userId: user1,
+        sweepToken: `tok-owner-${suffix}`,
+        repairLeaseKey: `l_unused_bo_owner_${suffix}`,
+        aliases: [email1],
+        sweepAttempts: 0,
+        preserveOnMissing: true,
+        backoffUntil: '2026-12-23T18:05:00.000Z',
+      })
+      expect(backedOffReplay?.lease_key).toBe(lease1)
+      expect(backedOffReplay?.sweep_attempts).toBe(1)
+      expect(await readLeaseRow(client, `l_unused_bo_owner_${suffix}`)).toBeUndefined()
+      expect((await readLeaseRow(client, lease1))?.sweep_attempts).toBe(1)
 
       const claimed2 = await claimExpiredUserAhaEmailSyncLease.run(client, {
         sweepToken: `tok-2-${suffix}`,

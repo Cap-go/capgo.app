@@ -104,6 +104,16 @@ WITH
       now()
     FROM merged_aliases AS ma
     WHERE NOT EXISTS (SELECT 1 FROM upserted_lease)
+    ON CONFLICT (lease_key) DO UPDATE
+      SET
+        aliases = (
+          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])
+          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias
+          WHERE alias IS NOT NULL AND btrim(alias) <> ''
+        ),
+        expires_at = EXCLUDED.expires_at,
+        updated_at = now()
+      WHERE public.user_aha_email_sync_leases.sweep_token IS NULL
     RETURNING lease_key, aliases
   ),
   active_lease AS (

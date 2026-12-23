@@ -278,25 +278,59 @@ function computeSweepBackoffMs(sweepAttempts: number): number {
   return Math.min(SWEEP_BACKOFF_MAX_MS, SWEEP_BACKOFF_BASE_MS * (2 ** exponent))
 }
 
+type PrimaryPgClient = Awaited<ReturnType<typeof getPgClient>>
+
+interface PrimaryPgSession {
+  pg: PrimaryPgClient
+}
+
+async function runWithFreshPrimaryRetry<T>(
+  c: Context,
+  session: PrimaryPgSession,
+  operation: (pg: PrimaryPgClient) => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation(session.pg)
+  }
+  catch (firstError) {
+    const stalePg = session.pg
+    let freshPg: PrimaryPgClient
+    try {
+      freshPg = await getPgClient(c, false)
+    }
+    catch {
+      throw firstError
+    }
+    session.pg = freshPg
+    await closeClient(c, stalePg).catch(() => {})
+    return await operation(freshPg)
+  }
+}
+
 async function preserveForegroundLease(
   c: Context,
-  pg: Awaited<ReturnType<typeof getPgClient>>,
+  session: PrimaryPgSession,
   userId: string,
   leaseKey: string,
   discoveredAliases: Set<string>,
 ): Promise<void> {
   if (discoveredAliases.size === 0)
     return
+  const fallbackLeaseKey = crypto.randomUUID()
+  const aliases = [...discoveredAliases].sort(compareStrings)
+  const now = new Date()
+  const leaseExpiresAt = new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString()
+  const nowIso = now.toISOString()
   try {
-    const now = new Date()
-    await claimUserAhaEmailSyncLease.run(pg, {
-      userId,
-      leaseKey,
-      fallbackLeaseKey: crypto.randomUUID(),
-      aliases: [...discoveredAliases].sort(compareStrings),
-      leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
-      nowIso: now.toISOString(),
-    })
+    await runWithFreshPrimaryRetry(c, session, pg =>
+      claimUserAhaEmailSyncLease.run(pg, {
+        userId,
+        leaseKey,
+        fallbackLeaseKey,
+        aliases,
+        leaseExpiresAt,
+        nowIso,
+      }))
   }
   catch (preserveError) {
     cloudlogErr({
@@ -309,13 +343,13 @@ async function preserveForegroundLease(
 
 async function sweepExpiredUserAhaEmailSyncLeases(
   c: Context,
-  pg: Awaited<ReturnType<typeof getPgClient>>,
+  session: PrimaryPgSession,
 ): Promise<void> {
   try {
     for (let swept = 0; swept < MAX_SWEEP_LEASES_PER_SYNC; swept++) {
       const sweepToken = crypto.randomUUID()
       const now = new Date()
-      const claimed = await claimExpiredUserAhaEmailSyncLease.run(pg, {
+      const claimed = await claimExpiredUserAhaEmailSyncLease.run(session.pg, {
         sweepToken,
         leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
         nowIso: now.toISOString(),
@@ -327,17 +361,20 @@ async function sweepExpiredUserAhaEmailSyncLeases(
       const sweptUserId = claimed.user_id
       const sweepAttempts = claimed.sweep_attempts
       if (!sweptUserId) {
+        const repairLeaseKey = crypto.randomUUID()
+        const backoffUntil = new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString()
         try {
-          await backoffSweptUserAhaEmailSyncLease.run(pg, {
-            leaseKey: activeLeaseKey,
-            userId: '00000000-0000-0000-0000-000000000000',
-            sweepToken,
-            repairLeaseKey: crypto.randomUUID(),
-            aliases: [],
-            sweepAttempts,
-            preserveOnMissing: false,
-            backoffUntil: new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString(),
-          })
+          await runWithFreshPrimaryRetry(c, session, pg =>
+            backoffSweptUserAhaEmailSyncLease.run(pg, {
+              leaseKey: activeLeaseKey,
+              userId: '00000000-0000-0000-0000-000000000000',
+              sweepToken,
+              repairLeaseKey,
+              aliases: [],
+              sweepAttempts,
+              preserveOnMissing: false,
+              backoffUntil,
+            }))
         }
         catch (backoffError) {
           cloudlogErr({
@@ -351,6 +388,7 @@ async function sweepExpiredUserAhaEmailSyncLeases(
       let allAliases = parseEmailArray(claimed.all_aliases)
       let eligibleEmails = new Set<string>(parseEmailArray(claimed.eligible_emails))
       let completed = false
+      let bentoAttempted = false
 
       try {
         for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
@@ -362,10 +400,13 @@ async function sweepExpiredUserAhaEmailSyncLeases(
             eligibleEmails,
             expiredLeaseKeys: [],
           })
-          if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false)
-            break
+          if (updates.length > 0) {
+            bentoAttempted = true
+            if (await syncBentoSubscriberTags(c, updates) === false)
+              break
+          }
 
-          const released = await releaseSweptUserAhaEmailSyncLease.run(pg, {
+          const released = await releaseSweptUserAhaEmailSyncLease.run(session.pg, {
             leaseKey: activeLeaseKey,
             userId: sweptUserId,
             sweepToken,
@@ -395,17 +436,20 @@ async function sweepExpiredUserAhaEmailSyncLeases(
       }
 
       if (!completed) {
+        const repairLeaseKey = crypto.randomUUID()
+        const backoffUntil = new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString()
         try {
-          await backoffSweptUserAhaEmailSyncLease.run(pg, {
-            leaseKey: activeLeaseKey,
-            userId: sweptUserId,
-            sweepToken,
-            repairLeaseKey: crypto.randomUUID(),
-            aliases: allAliases,
-            sweepAttempts,
-            preserveOnMissing: true,
-            backoffUntil: new Date(Date.now() + computeSweepBackoffMs(sweepAttempts)).toISOString(),
-          })
+          await runWithFreshPrimaryRetry(c, session, pg =>
+            backoffSweptUserAhaEmailSyncLease.run(pg, {
+              leaseKey: activeLeaseKey,
+              userId: sweptUserId,
+              sweepToken,
+              repairLeaseKey,
+              aliases: allAliases,
+              sweepAttempts,
+              preserveOnMissing: bentoAttempted,
+              backoffUntil,
+            }))
         }
         catch (backoffError) {
           cloudlogErr({
@@ -450,11 +494,12 @@ export async function syncUserAhaEmailTags(
 
   const discoveredAliases = new Set<string>(candidateEmails)
   let leaseKey: string = crypto.randomUUID()
-  const pg = await getPgClient(c, false)
+  const session: PrimaryPgSession = { pg: await getPgClient(c, false) }
+  let bentoAttempted = false
   try {
     for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
       const now = new Date()
-      const claimed = await claimUserAhaEmailSyncLease.run(pg, {
+      const claimed = await claimUserAhaEmailSyncLease.run(session.pg, {
         userId,
         leaseKey,
         fallbackLeaseKey: crypto.randomUUID(),
@@ -469,12 +514,15 @@ export async function syncUserAhaEmailTags(
         discoveredAliases.add(alias)
       const updates = buildAhaEmailTagUpdates(state)
 
-      if (updates.length > 0 && await syncBentoSubscriberTags(c, updates) === false) {
-        await preserveForegroundLease(c, pg, userId, leaseKey, discoveredAliases)
-        return false
+      if (updates.length > 0) {
+        bentoAttempted = true
+        if (await syncBentoSubscriberTags(c, updates) === false) {
+          await preserveForegroundLease(c, session, userId, leaseKey, discoveredAliases)
+          return false
+        }
       }
 
-      const released = await releaseUserAhaEmailSyncLease.run(pg, {
+      const released = await releaseUserAhaEmailSyncLease.run(session.pg, {
         userId,
         leaseKey,
         aliases: [...discoveredAliases].sort(compareStrings),
@@ -487,7 +535,7 @@ export async function syncUserAhaEmailTags(
         nowIso: new Date().toISOString(),
       })
       if (released.released === true) {
-        await sweepExpiredUserAhaEmailSyncLeases(c, pg)
+        await sweepExpiredUserAhaEmailSyncLeases(c, session)
         return true
       }
 
@@ -496,14 +544,15 @@ export async function syncUserAhaEmailTags(
     }
 
     // State kept changing across all passes; fail so PGMQ retries reconciliation.
-    await preserveForegroundLease(c, pg, userId, leaseKey, discoveredAliases)
+    await preserveForegroundLease(c, session, userId, leaseKey, discoveredAliases)
     return false
   }
   catch (error) {
-    await preserveForegroundLease(c, pg, userId, leaseKey, discoveredAliases)
+    if (bentoAttempted)
+      await preserveForegroundLease(c, session, userId, leaseKey, discoveredAliases)
     throw error
   }
   finally {
-    await closeClient(c, pg)
+    await closeClient(c, session.pg)
   }
 }

@@ -84,10 +84,20 @@ WITH
       (SELECT COALESCE(array_agg(alias ORDER BY alias), '{}'::text[]) FROM all_aliases),
       :leaseExpiresAt::timestamptz,
       :sweepToken::text,
-      :sweepAttempts::integer,
+      LEAST(GREATEST(:sweepAttempts::integer, 0), 1000000),
       now()
     WHERE (SELECT state_matches FROM expected_check) IS FALSE
       AND NOT EXISTS (SELECT 1 FROM renewed_lease)
+    ON CONFLICT (lease_key) DO UPDATE
+      SET
+        aliases = (
+          SELECT COALESCE(array_agg(DISTINCT alias ORDER BY alias), '{}'::text[])
+          FROM unnest(public.user_aha_email_sync_leases.aliases || EXCLUDED.aliases) AS alias
+          WHERE alias IS NOT NULL AND btrim(alias) <> ''
+        ),
+        expires_at = EXCLUDED.expires_at,
+        updated_at = now()
+      WHERE public.user_aha_email_sync_leases.sweep_token = :sweepToken::text
     RETURNING lease_key
   )
 SELECT

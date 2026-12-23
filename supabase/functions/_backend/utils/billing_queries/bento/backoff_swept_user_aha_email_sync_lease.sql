@@ -18,6 +18,15 @@ WITH
       AND l.sweep_token = :sweepToken::text
     RETURNING l.lease_key, l.sweep_attempts, l.expires_at
   ),
+  already_backed_off AS (
+    SELECT l.lease_key, l.sweep_attempts, l.expires_at
+    FROM public.user_aha_email_sync_leases AS l
+    JOIN normalized_aliases AS na ON true
+    WHERE NOT EXISTS (SELECT 1 FROM backed_off)
+      AND l.lease_key = :leaseKey::text
+      AND l.sweep_token IS NULL
+      AND l.aliases @> na.aliases
+  ),
   recreated_repair_lease AS (
     INSERT INTO public.user_aha_email_sync_leases (
       lease_key,
@@ -38,12 +47,17 @@ WITH
       now()
     FROM normalized_aliases AS na
     WHERE NOT EXISTS (SELECT 1 FROM backed_off)
+      AND NOT EXISTS (SELECT 1 FROM already_backed_off)
       AND :preserveOnMissing::boolean IS TRUE
       AND cardinality(na.aliases) > 0
+    ON CONFLICT (lease_key) DO NOTHING
     RETURNING lease_key, sweep_attempts, expires_at
   )
 SELECT lease_key, sweep_attempts, expires_at
 FROM backed_off
+UNION ALL
+SELECT lease_key, sweep_attempts, expires_at
+FROM already_backed_off
 UNION ALL
 SELECT lease_key, sweep_attempts, expires_at
 FROM recreated_repair_lease
