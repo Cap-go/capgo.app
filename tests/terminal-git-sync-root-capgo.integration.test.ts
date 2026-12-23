@@ -86,6 +86,9 @@ describe.runIf(hasGit && isRoot && hasCapgoUser)('terminal git sync as root with
     expect(pushed2).toMatchObject({ ok: true, status: 'pushed' })
     expect(run('pull', ws)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
     expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('b')
+    writeFileSync(join(ws, 'local-only.txt'), 'dirty')
+    expect(run('pull', ws)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
+    expect(readFileSync(join(ws, 'local-only.txt'), 'utf8')).toBe('dirty')
     expect(run('pull', ws)).toMatchObject({ ok: true, status: 'pulled', commit: pushed2.commit })
   })
 
