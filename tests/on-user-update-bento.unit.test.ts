@@ -336,6 +336,27 @@ describe('user update Bento subscriber identity', () => {
     expect(cleanStoredImageMetadataMock).not.toHaveBeenCalled()
   })
 
+  it('short-circuits removing an explicit JSON null abtests_bento_sync key', async () => {
+    const oldRecord = userRecord('same@example.com', {
+      onboarding: { intent: 'ota', abtests_bento_sync: null },
+      updated_at: '2026-08-03T09:00:00.000Z',
+    })
+    const record = userRecord('same@example.com', {
+      onboarding: { intent: 'ota' },
+      updated_at: '2026-08-03T09:01:00.000Z',
+    })
+
+    const response = await postUpdate(record, oldRecord)
+
+    expect(response.status).toBe(200)
+    expect(syncBentoFirstOrgOnEmailChangeMock).not.toHaveBeenCalled()
+    expect(syncUserPreferenceTagsMock).not.toHaveBeenCalled()
+    expect(syncUserAhaEmailTagsMock).not.toHaveBeenCalled()
+    expect(syncUserDisplayNameIntegrationsMock).not.toHaveBeenCalled()
+    expect(createApiKeyMock).not.toHaveBeenCalled()
+    expect(cleanStoredImageMetadataMock).not.toHaveBeenCalled()
+  })
+
   it('still processes profile updates on legacy rows when abtests_bento_sync is unchanged', async () => {
     const oldRecord = userRecord('same@example.com', {
       first_name: 'Old',

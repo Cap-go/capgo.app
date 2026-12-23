@@ -94,6 +94,7 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_one_${suffix}`,
         aliases: [emailA],
         leaseExpiresAt: '2099-01-01T00:00:00.000Z',
+        nowIso,
       })
 
       expect(claimed.user_exists).toBe(true)
@@ -128,6 +129,7 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: deletedLeaseKey,
         aliases: [emailOld, emailA],
         leaseExpiresAt: '2099-01-01T00:00:00.000Z',
+        nowIso,
       })
       expect(deletedClaim.user_exists).toBe(false)
       expect(deletedClaim.user_email).toBe('')
@@ -152,7 +154,7 @@ describe('user Aha email tag lease CTE queries', () => {
     })
   })
 
-  it('releases only the target lease, preserves concurrent active leases, prunes expired leases, and retires branch A vs non-A safely', async () => {
+  it('keeps independent per-attempt leases, retires legacy metadata without sibling blocking, and prunes expired leases globally', async () => {
     await inTransaction(async (client) => {
       const suffix = randomUUID()
       const emailA = `rel-a-${suffix}@example.com`
@@ -173,26 +175,38 @@ describe('user Aha email tag lease CTE queries', () => {
           },
         },
       })
-      await seedLease(client, `l_expired_${suffix}`, userA, [emailExp], '2026-12-23T17:00:00.000Z')
+      // Expired lease for an abandoned deleted user + renewed active lease for another user.
+      const abandonedUserId = randomUUID()
+      const renewedUserId = randomUUID()
+      await seedLease(client, `l_expired_${suffix}`, abandonedUserId, [emailExp], '2026-12-23T17:00:00.000Z')
+      await seedLease(client, `l_renewed_${suffix}`, renewedUserId, [`renewed-${suffix}@example.com`], '2026-12-23T20:00:00.000Z')
 
       const c1 = await claimUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_one_${suffix}`,
         aliases: [emailA],
         leaseExpiresAt: '2026-12-23T19:00:00.000Z',
+        nowIso,
       })
+      // Claim pruned the abandoned user's expired lease globally, preserved the renewed lease,
+      // and did not resurrect the expired alias.
+      expect(await readLeaseKeys(client, abandonedUserId)).toEqual([])
+      expect(await readLeaseKeys(client, renewedUserId)).toEqual([`l_renewed_${suffix}`])
+      expect(c1.all_aliases).toEqual([emailA, emailB].sort(compareStrings))
+
       await claimUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_two_${suffix}`,
         aliases: [emailB],
         leaseExpiresAt: '2026-12-23T19:00:00.000Z',
+        nowIso,
       })
 
-      const expectedAll = [emailA, emailB, emailExp].sort(compareStrings)
+      const expectedAll = [emailA, emailB].sort(compareStrings)
       expect(c1.user_exists).toBe(true)
       expect(await readLeaseAliases(client, `l_one_${suffix}`)).toEqual(expectedAll)
 
-      // Releasing l_two with stale expectedAliases must fail and keep all leases.
+      // Releasing l_two with stale expectedAliases must fail and keep both leases.
       const refused = await releaseUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_two_${suffix}`,
@@ -205,13 +219,10 @@ describe('user Aha email tag lease CTE queries', () => {
         nowIso,
       })
       expect(refused.released).toBe(false)
-      expect(await readLeaseKeys(client, userA)).toEqual([
-        `l_expired_${suffix}`,
-        `l_one_${suffix}`,
-        `l_two_${suffix}`,
-      ])
+      expect(await readLeaseKeys(client, userA)).toEqual([`l_one_${suffix}`, `l_two_${suffix}`])
 
-      // Releasing l_two preserves l_one and prunes l_expired without retiring public.users yet.
+      // Releasing l_two retires legacy abtests_bento_sync immediately even while l_one is active
+      // (preventing concurrent final releases from both skipping cleanup), while leaving l_one intact.
       const releasedTwo = await releaseUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_two_${suffix}`,
@@ -225,10 +236,13 @@ describe('user Aha email tag lease CTE queries', () => {
       })
       expect(releasedTwo.released).toBe(true)
       expect(await readLeaseKeys(client, userA)).toEqual([`l_one_${suffix}`])
-      expect((await readOnboarding(client, userA)).abtests_bento_sync).toBeDefined()
+      expect(await readLeaseAliases(client, `l_one_${suffix}`)).toEqual(expectedAll)
+      expect(await readOnboarding(client, userA)).toEqual({
+        intent: 'ota',
+        abtests: { new_emails: { branch: 'A' } },
+      })
 
-      // Releasing final lease l_one removes abtests_bento_sync completely for branch A
-      // (including any corrupt legacy JSONB) and deletes l_one.
+      // Releasing final lease l_one deletes l_one cleanly.
       const releasedOne = await releaseUserAhaEmailSyncLease.run(client, {
         userId: userA,
         leaseKey: `l_one_${suffix}`,
@@ -242,12 +256,8 @@ describe('user Aha email tag lease CTE queries', () => {
       })
       expect(releasedOne.released).toBe(true)
       expect(await readLeaseKeys(client, userA)).toEqual([])
-      expect(await readOnboarding(client, userA)).toEqual({
-        intent: 'ota',
-        abtests: { new_emails: { branch: 'A' } },
-      })
 
-      // Non-A branch writes {"retired": true} when last lease releases.
+      // Non-A branch writes {"retired": true} when releasing.
       const emailC = `rel-c-${suffix}@example.com`
       const userC = await seedUser(client, emailC, {
         intent: 'ota',
@@ -258,6 +268,7 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey: `l_c_${suffix}`,
         aliases: [emailC],
         leaseExpiresAt: '2026-12-23T19:00:00.000Z',
+        nowIso,
       })
       const releasedC = await releaseUserAhaEmailSyncLease.run(client, {
         userId: userC,
@@ -297,6 +308,7 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey,
         aliases: [emailA],
         leaseExpiresAt: '2099-01-01T00:00:00.000Z',
+        nowIso,
       })
       expect(initialClaim.all_aliases).toEqual([emailA, emailX].sort(compareStrings))
       expect(initialClaim.eligible_emails).toEqual([emailA, emailX].sort(compareStrings))
@@ -312,6 +324,7 @@ describe('user Aha email tag lease CTE queries', () => {
         leaseKey,
         aliases: [emailA],
         leaseExpiresAt: '2099-01-01T00:00:00.000Z',
+        nowIso,
       })
       expect(replayClaim.user_exists).toBe(false)
       expect(replayClaim.all_aliases).toEqual([emailA, emailX].sort(compareStrings))

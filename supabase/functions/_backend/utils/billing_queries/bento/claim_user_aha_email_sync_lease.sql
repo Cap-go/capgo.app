@@ -43,11 +43,28 @@ WITH
       SELECT lower(btrim(lease_alias)) AS alias
       FROM public.user_aha_email_sync_leases AS l,
       LATERAL unnest(l.aliases) AS lease_alias
-      WHERE (l.user_id = :userId::uuid OR l.lease_key = :leaseKey::text)
+      WHERE (
+        (l.user_id = :userId::uuid AND l.expires_at > :nowIso::timestamptz)
+        OR l.lease_key = :leaseKey::text
+      )
         AND lease_alias IS NOT NULL
         AND btrim(lease_alias) <> ''
     ) AS raw_aliases
     WHERE alias IS NOT NULL AND alias <> ''
+  ),
+  pruned_expired_leases AS (
+    DELETE FROM public.user_aha_email_sync_leases AS target
+    WHERE target.expires_at <= :nowIso::timestamptz
+      AND target.lease_key <> :leaseKey::text
+      AND target.lease_key IN (
+        SELECT l.lease_key
+        FROM public.user_aha_email_sync_leases AS l
+        WHERE l.expires_at <= :nowIso::timestamptz
+          AND l.lease_key <> :leaseKey::text
+        ORDER BY l.expires_at ASC
+        LIMIT 50
+        FOR UPDATE SKIP LOCKED
+      )
   ),
   upserted_lease AS (
     INSERT INTO public.user_aha_email_sync_leases (

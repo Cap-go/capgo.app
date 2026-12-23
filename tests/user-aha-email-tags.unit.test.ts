@@ -18,6 +18,7 @@ interface ClaimParams {
   leaseKey: string
   aliases: string[]
   leaseExpiresAt: string
+  nowIso: string
 }
 
 interface ReleaseParams {
@@ -143,7 +144,16 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
   const leases = new Map<string, SimLease>()
   const bentoTags = new Map<string, Set<string>>(Object.entries(initialTags).map(([email, tags]) => [normalize(email), new Set(tags)]))
 
-  const collectRowAliasesForUser = (userId: string, leaseKey: string, seedAliases: string[]): string[] => {
+  const pruneExpiredGlobally = (excludeLeaseKey: string, nowMs: number) => {
+    const expired = [...leases.values()]
+      .filter(lease => lease.leaseKey !== excludeLeaseKey && Date.parse(lease.expiresAt) <= nowMs)
+      .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt))
+      .slice(0, 50)
+    for (const lease of expired)
+      leases.delete(lease.leaseKey)
+  }
+
+  const collectRowAliasesForUser = (userId: string, leaseKey: string, seedAliases: string[], nowMs: number): string[] => {
     const out = new Set<string>(seedAliases.map(normalize).filter(Boolean))
     const user = users.get(userId)
     if (user) {
@@ -162,7 +172,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       }
     }
     for (const lease of leases.values()) {
-      if (lease.userId === userId || lease.leaseKey === leaseKey) {
+      if ((lease.userId === userId && Date.parse(lease.expiresAt) > nowMs) || lease.leaseKey === leaseKey) {
         for (const alias of lease.aliases) {
           if (alias.trim())
             out.add(normalize(alias))
@@ -185,8 +195,10 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
   }
 
   claimUserAhaEmailSyncLeaseRunMock.mockImplementation(async (_pg, params) => {
+    const nowMs = Date.parse(params.nowIso)
     const user = users.get(params.userId)
-    const allAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases)
+    const allAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases, nowMs)
+    pruneExpiredGlobally(params.leaseKey, nowMs)
     const existing = leases.get(params.leaseKey)
     const merged = [...new Set([...(existing?.aliases ?? []), ...allAliases].map(normalize).filter(Boolean))].sort(compareStrings)
     leases.set(params.leaseKey, {
@@ -205,11 +217,12 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
   })
 
   releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(async (_pg, params) => {
+    const nowMs = Date.parse(params.nowIso)
     const user = users.get(params.userId)
     const userExists = Boolean(user)
     const userEmail = user?.email ? normalize(user.email) : ''
     const userEligible = Boolean(user && hasAhaEmailEligibleIntent(user.onboarding))
-    const allAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases)
+    const allAliases = collectRowAliasesForUser(params.userId, params.leaseKey, params.aliases, nowMs)
     const eligibleEmails = computeEligibleEmails(users, allAliases)
     const normExpAliases = [...new Set(params.expectedAliases.map(normalize).filter(Boolean))].sort(compareStrings)
     const normExpEligible = [...new Set(params.expectedEligibleEmails.map(normalize).filter(Boolean))].sort(compareStrings)
@@ -220,11 +233,7 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
       && JSON.stringify(eligibleEmails) === JSON.stringify(normExpEligible)
 
     if (stateMatches) {
-      const nowMs = Date.parse(params.nowIso)
-      const hasActiveSibling = [...leases.values()].some(
-        lease => lease.userId === params.userId && lease.leaseKey !== params.leaseKey && Date.parse(lease.expiresAt) > nowMs,
-      )
-      if (user && !hasActiveSibling) {
+      if (user) {
         const nextOnboarding = { ...user.onboarding }
         if (hasNonANewEmailsBranch(nextOnboarding)) {
           nextOnboarding.abtests_bento_sync = { retired: true }
@@ -235,11 +244,8 @@ function createLeaseHarness(initialUsers: SimUser[], initialTags: Record<string,
         user.onboarding = nextOnboarding
       }
       leases.delete(params.leaseKey)
-      for (const [key, lease] of leases.entries()) {
-        if (lease.userId === params.userId && Date.parse(lease.expiresAt) <= nowMs)
-          leases.delete(key)
-      }
     }
+    pruneExpiredGlobally(params.leaseKey, nowMs)
 
     return {
       released: stateMatches,
@@ -364,6 +370,10 @@ describe('syncUserAhaEmailTags', () => {
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', { onboarding: nullWithLease }, { onboarding: null as unknown as NonNullable<Json> }, 'a@example.com')).toBeUndefined()
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', { onboarding: null as unknown as NonNullable<Json> }, { onboarding: nullWithLease }, 'a@example.com')).toBeUndefined()
 
+    const explicitNullBefore = { intent: 'ota', abtests_bento_sync: null }
+    const explicitNullAfter = { intent: 'ota' }
+    expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', { onboarding: explicitNullAfter }, { onboarding: explicitNullBefore }, 'a@example.com')).toBeUndefined()
+
     const retiredUnchanged = {
       intent: 'ota',
       abtests: { new_emails: { branch: 'C' } },
@@ -396,6 +406,9 @@ describe('syncUserAhaEmailTags', () => {
 
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'user@example.com', { onboarding: { intent: 'publish' } }, { onboarding: {} }, 'user@example.com')).toBe(true)
     expect(harness.tagsFor('user@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+    // Per-invocation lease keys: the failed attempt's lease expires naturally via bounded pruning
+    // so an overlapping duplicate attempt can never delete it early.
+    expect(Object.keys(harness.leasesFor())).toHaveLength(1)
     expect(harness.users.get(USER_ID)?.onboarding.abtests_bento_sync).toBeUndefined()
   })
 
@@ -591,6 +604,54 @@ describe('syncUserAhaEmailTags', () => {
     },
   )
 
+  it('keeps overlapping identical-payload duplicate deliveries isolated so replay still strips obsolete alias', async () => {
+    const harness = createLeaseHarness(
+      [{ id: USER_ID, email: 'b@example.com', onboarding: { intent: 'ota' } }],
+      { 'b@example.com': [] },
+    )
+    const eventRecord = { onboarding: { intent: 'ota' }, updated_at: '2026-12-23T10:00:00.000Z' }
+    const eventOldRecord = { onboarding: {}, updated_at: '2026-12-23T09:59:00.000Z' }
+    const moveRecord = { onboarding: { intent: 'ota' }, updated_at: '2026-12-23T10:05:00.000Z' }
+    const moveOldRecord = { onboarding: { intent: 'ota' }, updated_at: '2026-12-23T10:04:00.000Z' }
+
+    const origRelease = releaseUserAhaEmailSyncLeaseRunMock.getMockImplementation()!
+    let firstPaused = false
+
+    syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      if (!firstPaused) {
+        firstPaused = true
+        // While attempt 1 (A-only event discovering B) is paused, user moves B -> C and completes,
+        // and an overlapping DUPLICATE of the exact same A-only event completes and releases its own lease.
+        harness.users.get(USER_ID)!.email = 'c@example.com'
+        expect(await syncUserAhaEmailTags(ctx, USER_ID, 'c@example.com', moveRecord, moveOldRecord, 'b@example.com')).toBe(true)
+        expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', eventRecord, eventOldRecord, 'a@example.com')).toBe(true)
+        expect(harness.tagsFor('b@example.com')).toEqual([])
+        expect(harness.tagsFor('c@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+        // Attempt 1's own lease MUST still survive the overlapping duplicate's release.
+        expect(Object.keys(harness.leasesFor())).toHaveLength(1)
+
+        // Now attempt 1's delayed enrollment lands and re-enrolls obsolete B, then release fails.
+        harness.applyBentoBatch(updates)
+        expect(harness.tagsFor('b@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+        releaseUserAhaEmailSyncLeaseRunMock.mockImplementationOnce(async () => {
+          throw new Error('release DB failure')
+        })
+        return true
+      }
+      harness.applyBentoBatch(updates)
+      return true
+    })
+
+    await expect(syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', eventRecord, eventOldRecord, 'a@example.com')).rejects.toThrow('release DB failure')
+    releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(origRelease)
+
+    // Replay exact same A-only event: recovers B from attempt 1's surviving lease and strips B.
+    expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', eventRecord, eventOldRecord, 'a@example.com')).toBe(true)
+    expect(harness.tagsFor('a@example.com')).toEqual([])
+    expect(harness.tagsFor('b@example.com')).toEqual([])
+    expect(harness.tagsFor('c@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
+  })
+
   it('recovers cross-lease alias on retry after sibling lease retires and owner revokes intent', async () => {
     const harness = createLeaseHarness(
       [
@@ -630,11 +691,12 @@ describe('syncUserAhaEmailTags', () => {
     await expect(syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', w1Record, w1OldRecord, 'a@example.com')).rejects.toThrow('release DB failure')
     releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(origRelease)
 
-    // Replay W1 with no x@example.com in payload or sibling leases: W1 recovers x@example.com from its own lease and strips it.
+    // Replay W1 with no x@example.com in payload or sibling leases: W1 recovers x@example.com from the failed attempt's lease and strips it.
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', w1Record, w1OldRecord, 'a@example.com')).toBe(true)
     expect(harness.tagsFor('x@example.com')).toEqual([])
     expect(harness.tagsFor('a@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
-    expect(Object.keys(harness.leasesFor())).toHaveLength(0)
+    // Only the failed attempt's lease remains (to expire naturally); the replay released its own lease.
+    expect(Object.keys(harness.leasesFor())).toHaveLength(1)
   })
 
   it('recovers discovered alias on replay even when the source user is deleted mid-flight', async () => {
@@ -677,14 +739,15 @@ describe('syncUserAhaEmailTags', () => {
     await expect(syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', w1Record, w1OldRecord, 'a@example.com')).rejects.toThrow('release DB failure')
     releaseUserAhaEmailSyncLeaseRunMock.mockImplementation(origRelease)
 
-    // Replay A-only webhook: survives source-user deletion via dedicated lease table, strips X, deletes lease.
+    // Replay A-only webhook: survives source-user deletion via dedicated lease table, strips X, releases its own lease.
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'a@example.com', w1Record, w1OldRecord, 'a@example.com')).toBe(true)
     expect(harness.tagsFor('x@example.com')).toEqual([])
     expect(harness.tagsFor('a@example.com')).toEqual([])
-    expect(Object.keys(harness.leasesFor())).toHaveLength(0)
+    // Only the failed attempt's lease remains until expiry; the replay released its own lease.
+    expect(Object.keys(harness.leasesFor())).toHaveLength(1)
   })
 
-  it('prunes expired poisoned leases when a subsequent sync releases cleanly', async () => {
+  it('prunes expired abandoned leases globally without resurrecting expired aliases or dropping renewed leases', async () => {
     const harness = createLeaseHarness([{
       id: USER_ID,
       email: 'u@example.com',
@@ -692,18 +755,28 @@ describe('syncUserAhaEmailTags', () => {
     }])
     harness.leases.set('l_dead', {
       leaseKey: 'l_dead',
-      userId: USER_ID,
+      userId: OTHER_USER_ID,
       aliases: ['dead@example.com'],
       expiresAt: '2020-01-01T00:00:00.000Z',
     })
+    harness.leases.set('l_renewed', {
+      leaseKey: 'l_renewed',
+      userId: OTHER_USER_ID,
+      aliases: ['live@example.com'],
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    })
+    const seenEmails: string[] = []
     syncBentoSubscriberTagsMock.mockImplementation(async (_c, updates) => {
+      seenEmails.push(...updates.map(u => u.email))
       harness.applyBentoBatch(updates)
       return true
     })
 
     expect(await syncUserAhaEmailTags(ctx, USER_ID, 'u@example.com', { onboarding: { intent: 'ota' } }, { onboarding: {} }, 'u@example.com')).toBe(true)
+    expect(seenEmails).toEqual(['u@example.com'])
     expect(harness.tagsFor('u@example.com')).toEqual([AHA_EMAIL_ACTIVE_TAG])
-    expect(harness.tagsFor('dead@example.com')).toEqual([])
+    expect(harness.leases.has('l_dead')).toBe(false)
+    expect(harness.leases.has('l_renewed')).toBe(true)
     expect(Object.keys(harness.leasesFor())).toHaveLength(0)
   })
 })

@@ -233,6 +233,9 @@ COMMENT ON TABLE "public"."user_aha_email_sync_leases" IS 'Short-lived per-messa
 CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_user_id"
   ON "public"."user_aha_email_sync_leases" ("user_id", "expires_at");
 
+CREATE INDEX IF NOT EXISTS "idx_user_aha_email_sync_leases_expires_at"
+  ON "public"."user_aha_email_sync_leases" ("expires_at");
+
 ALTER TABLE "public"."user_aha_email_sync_leases" ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE "public"."user_aha_email_sync_leases" FROM PUBLIC;

@@ -11,10 +11,11 @@ import { closeClient, getPgClient } from './pg.ts'
 // Keep syncing the legacy ab:new_emails tag for users with a known onboarding
 // intent so Bento's live "Aha moment" workflow keeps routing them properly.
 // Uses two atomic, uncached data-modifying CTEs backed by the dedicated
-// public.user_aha_email_sync_leases table so Hyperdrive can never serve stale
-// reads, out-of-order retries cannot undo newer changes, competing workers
-// cannot retire another delivery's aliases, and aliases remain recoverable
-// even if the source user row is deleted mid-flight.
+// public.user_aha_email_sync_leases table with per-invocation lease keys so
+// Hyperdrive can never serve stale reads, out-of-order or overlapping duplicate
+// deliveries cannot erase another attempt's aliases, aliases remain recoverable
+// even if the source user row is deleted mid-flight, and abandoned expired
+// leases are pruned in bounded batches.
 export const AHA_EMAIL_ACTIVE_TAG = 'ab:new_emails'
 export const AHA_EMAIL_REMOVED_TAG = 'ab:no_new_emails'
 const MAX_RECONCILIATION_ATTEMPTS = 4
@@ -77,27 +78,6 @@ function canonicalJson(value: unknown): string {
     return `{${entries.join(',')}}`
   }
   return JSON.stringify(value) ?? 'null'
-}
-
-async function computeSourceLeaseKey(
-  userId: string,
-  normalizedSnapshotEmail: string,
-  normalizedOldEmail: string | undefined,
-  record: UserAhaOnboardingRow,
-  oldRecord?: UserAhaOnboardingRow,
-): Promise<string> {
-  const material = canonicalJson({
-    userId,
-    snapshotEmail: normalizedSnapshotEmail,
-    oldEmail: normalizedOldEmail ?? null,
-    onboarding: record.onboarding ?? null,
-    oldOnboarding: oldRecord?.onboarding ?? null,
-    updatedAt: record.updated_at ?? null,
-    oldUpdatedAt: oldRecord?.updated_at ?? null,
-  })
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material))
-  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-  return `l_${hex.slice(0, 24)}`
 }
 
 export function hasAhaEmailEligibleIntent(onboarding: unknown): boolean {
@@ -176,14 +156,16 @@ function isBentoSyncOnlyUpdate(
 ): boolean {
   if (emailChanged)
     return false
-  const oldBentoSync = isPlainObject(oldOnboarding) && Object.hasOwn(oldOnboarding, 'abtests_bento_sync')
-    ? oldOnboarding.abtests_bento_sync
-    : null
-  const newBentoSync = isPlainObject(recordOnboarding) && Object.hasOwn(recordOnboarding, 'abtests_bento_sync')
-    ? recordOnboarding.abtests_bento_sync
-    : null
-  if (canonicalJson(oldBentoSync) === canonicalJson(newBentoSync))
-    return false
+  const oldHasBentoSync = isPlainObject(oldOnboarding) && Object.hasOwn(oldOnboarding, 'abtests_bento_sync')
+  const newHasBentoSync = isPlainObject(recordOnboarding) && Object.hasOwn(recordOnboarding, 'abtests_bento_sync')
+  if (oldHasBentoSync === newHasBentoSync) {
+    if (!oldHasBentoSync)
+      return false
+    const oldBentoSync = (oldOnboarding as Record<string, unknown>).abtests_bento_sync
+    const newBentoSync = (recordOnboarding as Record<string, unknown>).abtests_bento_sync
+    if (canonicalJson(oldBentoSync) === canonicalJson(newBentoSync))
+      return false
+  }
   return canonicalJson(stripBentoSync(oldOnboarding)) === canonicalJson(stripBentoSync(recordOnboarding))
 }
 
@@ -294,16 +276,18 @@ export async function syncUserAhaEmailTags(
   collectLegacyEmails(oldRecord?.onboarding, candidateEmails)
   collectLegacyEmails(record.onboarding, candidateEmails)
 
-  const leaseKey = await computeSourceLeaseKey(userId, normalizedSnapshotEmail, normalizedOldEmail, record, oldRecord)
+  const leaseKey = crypto.randomUUID()
   const pg = await getPgClient(c, false)
   try {
     for (let attempt = 0; attempt < MAX_RECONCILIATION_ATTEMPTS; attempt++) {
       const sortedAliases = [...candidateEmails].sort(compareStrings)
+      const now = new Date()
       const claimed = await claimUserAhaEmailSyncLease.run(pg, {
         userId,
         leaseKey,
         aliases: sortedAliases,
-        leaseExpiresAt: new Date(Date.now() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
+        leaseExpiresAt: new Date(now.getTime() + AHA_EMAIL_LEASE_TTL_MS).toISOString(),
+        nowIso: now.toISOString(),
       })
       const state = parseLeaseSnapshot(claimed, candidateEmails)
       const updates = buildAhaEmailTagUpdates(state)
