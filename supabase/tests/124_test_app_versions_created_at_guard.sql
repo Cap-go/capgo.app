@@ -84,8 +84,6 @@ SET
   comment = EXCLUDED.comment,
   created_at = EXCLUDED.created_at;
 
-SELECT tests.authenticate_as('app_versions_created_at_guard_uploader');
-
 INSERT INTO public.role_bindings (
   principal_type,
   principal_id,
@@ -112,6 +110,9 @@ JOIN public.apps ON apps.app_id = 'com.test.appversions.createdat.guard'
 WHERE roles.name = public.rbac_role_app_uploader()
 ON CONFLICT DO NOTHING;
 
+SELECT tests.authenticate_as('app_versions_created_at_guard_uploader');
+SET LOCAL ROLE authenticated;
+
 SELECT throws_ok(
   $$
     UPDATE public.app_versions
@@ -123,6 +124,7 @@ SELECT throws_ok(
   'authenticated uploader cannot backdate created_at'
 );
 
+SELECT tests.clear_authentication();
 SELECT set_config('request.jwt.claim.role', 'anon', true);
 SELECT set_config(
   'request.headers',
@@ -142,11 +144,6 @@ SELECT throws_ok(
   'API key uploader cannot backdate created_at'
 );
 
-RESET ROLE;
-SELECT tests.clear_authentication();
-SELECT set_config('request.headers', '{}', true);
-
-SELECT set_config('request.jwt.claim.role', 'anon', true);
 SELECT set_config(
   'request.headers',
   '{"capgkey":"app-versions-created-at-upload-key"}',

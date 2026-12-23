@@ -31,6 +31,4 @@ CREATE TRIGGER guard_app_versions_created_at
   EXECUTE FUNCTION public.guard_app_versions_created_at();
 
 REVOKE ALL ON FUNCTION public.guard_app_versions_created_at() FROM PUBLIC;
-GRANT ALL ON FUNCTION public.guard_app_versions_created_at() TO anon;
-GRANT ALL ON FUNCTION public.guard_app_versions_created_at() TO authenticated;
 GRANT ALL ON FUNCTION public.guard_app_versions_created_at() TO service_role;
