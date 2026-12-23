@@ -186,7 +186,6 @@ export async function syncUserAhaEmailTags(
   )
   collectLegacyEmails(oldRecord?.onboarding, candidateEmails)
   collectLegacyEmails(record.onboarding, candidateEmails)
-  const deletedEmails = new Set<string>()
 
   const pg = await getPgClient(c, false)
   try {
@@ -235,19 +234,13 @@ export async function syncUserAhaEmailTags(
       }
 
       const updates: Array<{ email: string, segments: string[], deleteSegments: string[] }> = []
-      const pendingDeletes: string[] = []
-      const pendingRestores: string[] = []
       for (const email of orderedEmails) {
         if (current.eligibleEmails.has(email)) {
-          if (email === current.userEmail || deletedEmails.has(email)) {
-            updates.push({
-              email,
-              segments: [AHA_EMAIL_ACTIVE_TAG],
-              deleteSegments: [AHA_EMAIL_REMOVED_TAG],
-            })
-            if (deletedEmails.has(email))
-              pendingRestores.push(email)
-          }
+          updates.push({
+            email,
+            segments: [AHA_EMAIL_ACTIVE_TAG],
+            deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+          })
         }
         else {
           updates.push({
@@ -255,7 +248,6 @@ export async function syncUserAhaEmailTags(
             segments: [],
             deleteSegments: [AHA_EMAIL_ACTIVE_TAG, AHA_EMAIL_REMOVED_TAG],
           })
-          pendingDeletes.push(email)
         }
       }
 
@@ -263,10 +255,6 @@ export async function syncUserAhaEmailTags(
         const synced = await syncBentoSubscriberTags(c, updates)
         if (synced === false)
           return false
-        for (const email of pendingDeletes)
-          deletedEmails.add(email)
-        for (const email of pendingRestores)
-          deletedEmails.delete(email)
       }
 
       const after = await readAuthoritativeState()

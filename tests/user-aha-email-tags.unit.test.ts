@@ -486,7 +486,7 @@ describe('syncUserAhaEmailTags', () => {
     expect(closeClientMock).toHaveBeenCalledTimes(1)
   })
 
-  it('does not delete tags from an old address acquired by another eligible user before a stale retry', async () => {
+  it('idempotently keeps ab:new_emails on an old address acquired by another eligible user before a stale retry', async () => {
     getUserBentoEventsStateRunMock.mockResolvedValue({ email: 'b@example.com', onboarding: { intent: 'ota' } })
     mockOwnersFromRows([
       { id: USER_ID, email: 'b@example.com', onboarding: { intent: 'ota' } },
@@ -509,10 +509,15 @@ describe('syncUserAhaEmailTags', () => {
         segments: [AHA_EMAIL_ACTIVE_TAG],
         deleteSegments: [AHA_EMAIL_REMOVED_TAG],
       },
+      {
+        email: 'a@example.com',
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+      },
     ])
   })
 
-  it('does not delete tags owned by another eligible user when the original user row is deleted', async () => {
+  it('idempotently keeps ab:new_emails owned by another eligible user when the original user row is deleted', async () => {
     getUserBentoEventsStateRunMock.mockResolvedValue(null)
     mockOwnersFromRows([
       { id: OTHER_USER_ID, email: 'old@example.com', onboarding: { intent: 'both' } },
@@ -530,9 +535,121 @@ describe('syncUserAhaEmailTags', () => {
     expect(result).toBe(true)
     expect(syncBentoSubscriberTagsMock).toHaveBeenCalledWith(ctx, [
       {
+        email: 'old@example.com',
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+      },
+      {
         email: 'new@example.com',
         segments: [],
         deleteSegments: [AHA_EMAIL_ACTIVE_TAG, AHA_EMAIL_REMOVED_TAG],
+      },
+    ])
+  })
+
+  it('restores ab:new_emails on a fresh webhook replay after a failed in-flight restore batch', async () => {
+    getUserBentoEventsStateRunMock.mockResolvedValue({ email: 'b@example.com', onboarding: { intent: 'ota' } })
+    listUsersByNormalizedEmailsRunMock
+      .mockResolvedValueOnce([{ id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } }])
+      .mockResolvedValueOnce([
+        { id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, normalized_email: 'a@example.com', onboarding: { intent: 'ota' } },
+      ])
+      .mockResolvedValueOnce([
+        { id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, normalized_email: 'a@example.com', onboarding: { intent: 'ota' } },
+      ])
+      .mockResolvedValueOnce([
+        { id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, normalized_email: 'a@example.com', onboarding: { intent: 'ota' } },
+      ])
+    syncBentoSubscriberTagsMock
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+
+    const firstAttempt = await syncUserAhaEmailTags(
+      ctx,
+      USER_ID,
+      'b@example.com',
+      { onboarding: { intent: 'ota' } },
+      { onboarding: { intent: 'ota' } },
+      'a@example.com',
+    )
+    expect(firstAttempt).toBe(false)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(2)
+
+    const replayAttempt = await syncUserAhaEmailTags(
+      ctx,
+      USER_ID,
+      'b@example.com',
+      { onboarding: { intent: 'ota' } },
+      { onboarding: { intent: 'ota' } },
+      'a@example.com',
+    )
+    expect(replayAttempt).toBe(true)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(3)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenNthCalledWith(3, ctx, [
+      {
+        email: 'b@example.com',
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+      },
+      {
+        email: 'a@example.com',
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+      },
+    ])
+  })
+
+  it('restores ab:new_emails on a fresh webhook replay after a post-delivery DB read failure', async () => {
+    getUserBentoEventsStateRunMock
+      .mockResolvedValueOnce({ email: 'b@example.com', onboarding: { intent: 'ota' } })
+      .mockRejectedValueOnce(new Error('transient primary DB read failure'))
+      .mockResolvedValueOnce({ email: 'b@example.com', onboarding: { intent: 'ota' } })
+      .mockResolvedValueOnce({ email: 'b@example.com', onboarding: { intent: 'ota' } })
+    listUsersByNormalizedEmailsRunMock
+      .mockResolvedValueOnce([{ id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } }])
+      .mockResolvedValueOnce([
+        { id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, normalized_email: 'a@example.com', onboarding: { intent: 'ota' } },
+      ])
+      .mockResolvedValueOnce([
+        { id: USER_ID, normalized_email: 'b@example.com', onboarding: { intent: 'ota' } },
+        { id: OTHER_USER_ID, normalized_email: 'a@example.com', onboarding: { intent: 'ota' } },
+      ])
+
+    await expect(syncUserAhaEmailTags(
+      ctx,
+      USER_ID,
+      'b@example.com',
+      { onboarding: { intent: 'ota' } },
+      { onboarding: { intent: 'ota' } },
+      'a@example.com',
+    )).rejects.toThrow('transient primary DB read failure')
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(1)
+
+    const replayAttempt = await syncUserAhaEmailTags(
+      ctx,
+      USER_ID,
+      'b@example.com',
+      { onboarding: { intent: 'ota' } },
+      { onboarding: { intent: 'ota' } },
+      'a@example.com',
+    )
+    expect(replayAttempt).toBe(true)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenCalledTimes(2)
+    expect(syncBentoSubscriberTagsMock).toHaveBeenNthCalledWith(2, ctx, [
+      {
+        email: 'b@example.com',
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
+      },
+      {
+        email: 'a@example.com',
+        segments: [AHA_EMAIL_ACTIVE_TAG],
+        deleteSegments: [AHA_EMAIL_REMOVED_TAG],
       },
     ])
   })
