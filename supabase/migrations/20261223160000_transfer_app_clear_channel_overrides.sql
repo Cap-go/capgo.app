@@ -127,11 +127,12 @@ BEGIN
     WHERE app_id = p_app_id;
 
     -- Override and binding writers are authorized against the owner org at
-    -- write time only. Every override on this app is deleted here, including
-    -- one that commits after owner_org changes. role_bindings cleanup matches
-    -- only the immediate former owner (v_old_org_id); a late binding for that
-    -- org is not removed on a later transfer. Channel row locks serialize
-    -- cleanup with channel delete.
+    -- write time only. An override insert that already passed policy checks can
+    -- still commit after owner_org changes once the channel lock is released;
+    -- it is removed on a later transfer that clears overrides for this app.
+    -- role_bindings cleanup in this transfer matches v_old_org_id only; if the
+    -- app moves back to that org, a later transfer away deletes bindings for
+    -- that org again. Channel row locks serialize cleanup with channel delete.
     PERFORM channels.id
     FROM public.channels AS channels
     WHERE channels.app_id = p_app_id
