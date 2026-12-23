@@ -815,7 +815,7 @@ export async function callerHoldsAllGroupRolePermissions(
       {
         orgId: binding.org_id,
         publicAppId: binding.public_app_id,
-        channelId: binding.legacy_channel_id,
+        channelId: binding.legacy_channel_id == null ? null : Number(binding.legacy_channel_id),
       },
       callerApikey,
     )
