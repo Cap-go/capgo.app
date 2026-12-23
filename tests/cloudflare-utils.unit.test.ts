@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as analyticsEngineSqlString from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
 import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
@@ -1046,10 +1047,34 @@ describe('runQueryToCFA rate-limit retries', () => {
       return new Response(null, { status })
     return new Response(new ReadableStream({
       start(controller) {
-        controller.error(new Error('Brotli compressed stream ended prematurely.'))
+        const encoded = brotliCompressSync(JSON.stringify({ data: [], meta: [] }))
+        try {
+          controller.enqueue(brotliDecompressSync(encoded.subarray(0, -1)))
+          controller.close()
+        }
+        catch (cause) {
+          // Simulate workerd's decoder message only for a real truncated Brotli stream.
+          expect(cause).toMatchObject({ code: 'Z_BUF_ERROR' })
+          controller.error(new Error('Brotli compressed stream ended prematurely.', { cause }))
+        }
       },
     }))
   }
+
+  it('keeps one gzip replay after a rate limit and stops on repeated truncation', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(devicePageFailure(429))
+      .mockResolvedValueOnce(devicePageFailure('brotli'))
+      .mockResolvedValueOnce(devicePageFailure('brotli'))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = runQueryToCFA(createContextMock() as unknown as Context, 'SELECT 1', undefined, { retryInitialDevicePageFailure: true }).catch(err => err)
+    await vi.runAllTimersAsync()
+    expect(await result).toMatchObject({ message: expect.stringContaining('Brotli compressed stream ended prematurely.') })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[1][1].headers['Accept-Encoding']).toContain('br')
+    expect(fetchMock.mock.calls[2][1].headers['Accept-Encoding']).toBe('gzip')
+  })
 
   it('does not retry a truncated Brotli stream for unrelated analytics queries', async () => {
     const fetchMock = vi.fn(async () => devicePageFailure('brotli'))

@@ -671,8 +671,9 @@ async function tryRetryCfaResponse(
   signal?: AbortSignal,
   truncatedBrotli = false,
 ): Promise<number | null> {
-  // Only replay a failed device page once, within the same budget as 429s.
-  const retryDevicePage = retryInitialDevicePageFailure && attempt === 0 && (truncatedBrotli || response.status === 408 || response.status === 500)
+  // Rate limits share the delay budget but do not consume the gzip replay.
+  const retryHttpFailure = attempt === 0 && (response.status === 408 || response.status === 500)
+  const retryDevicePage = retryInitialDevicePageFailure && (truncatedBrotli || retryHttpFailure)
   if ((!retryDevicePage && response.status !== 429) || attempt >= CFA_RATE_LIMIT_MAX_ATTEMPTS - 1 || signal?.aborted)
     return null
 
@@ -765,17 +766,18 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
 
   try {
     let remainingBudgetMs = CFA_RATE_LIMIT_MAX_TOTAL_DELAY_MS
+    let gzipReplay = false
 
     for (let attempt = 0; attempt < CFA_RATE_LIMIT_MAX_ATTEMPTS; attempt++) {
       const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`, {
         method: 'POST',
-        headers,
+        headers: gzipReplay ? { ...headers, 'Accept-Encoding': 'gzip' } : headers,
         body: query,
         signal,
       })
 
       const retryDevicePage = options?.retryInitialDevicePageFailure === true
-      const decoded = await decodeCfaResponse<T>(response, retryDevicePage)
+      const decoded = await decodeCfaResponse<T>(response, retryDevicePage && !gzipReplay)
       if (decoded && !decoded.error)
         return convertDataToJsTypes<T>(decoded.data)
 
@@ -787,7 +789,7 @@ export async function runQueryToCFA<T>(c: Context, query: string, signal?: Abort
       }
       remainingBudgetMs = nextBudgetMs
       if (decoded?.error)
-        headers['Accept-Encoding'] = 'gzip'
+        gzipReplay = true
     }
 
     throw new Error('runQueryToCFA exhausted retry loop unexpectedly')
