@@ -142,6 +142,16 @@ const PRUNE_NUL_HELPER = [
   // verify every tracked file matches the scope index (makes retries idempotent after partial restore).
   '  GIT_DIR="$scope_dir" g_ws checkout-index -a 2>/dev/null || return 1',
   '  GIT_DIR="$scope_dir" g_ws update-index -q --refresh 2>/dev/null || return 1',
+  '  if ! GIT_DIR="$scope_dir" g_ws diff-files --quiet 2>/dev/null; then',
+  '    while IFS= read -r restore_path || [ -n "$restore_path" ]; do',
+  '      [ -n "$restore_path" ] || continue',
+  '      [ -e "$restore_path" ] && continue',
+  '      GIT_DIR="$scope_dir" g_ws checkout-index -f -- "$restore_path" 2>/dev/null || return 1',
+  '    done <<EOF',
+  '$(GIT_DIR="$scope_dir" g_ws ls-files 2>/dev/null || true)',
+  'EOF',
+  '    GIT_DIR="$scope_dir" g_ws update-index -q --refresh 2>/dev/null || return 1',
+  '  fi',
   '  GIT_DIR="$scope_dir" g_ws diff-files --quiet 2>/dev/null',
   '}',
 ].join('\n')
