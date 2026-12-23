@@ -1,0 +1,16 @@
+SELECT
+  role_bindings.role_id,
+  role_bindings.org_id,
+  apps.app_id AS public_app_id,
+  channels.id AS legacy_channel_id
+FROM public.role_bindings
+LEFT JOIN public.apps
+  ON apps.id = role_bindings.app_id
+  AND apps.owner_org = role_bindings.org_id
+LEFT JOIN public.channels
+  ON channels.rbac_id = role_bindings.channel_id
+  AND channels.owner_org = role_bindings.org_id
+  AND (apps.app_id IS NULL OR channels.app_id = apps.app_id)
+WHERE role_bindings.principal_type = public.rbac_principal_group()
+  AND role_bindings.principal_id = :groupId::uuid
+  AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())

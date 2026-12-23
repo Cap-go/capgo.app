@@ -6,7 +6,7 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { checkPermission, checkPermissionPg } from '../utils/rbac.ts'
+import { callerHoldsAllGroupRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import {
   checkPrincipalCanManageGroupRank,
@@ -487,6 +487,10 @@ app.post(
 
         if (!(await canManageGroupRank(txPgSession, auth, groupId))) {
           return { ok: false as const, response: c.json({ error: 'Forbidden - Cannot manage a group with higher privileges than your own' }, 403) }
+        }
+
+        if (!(await callerHoldsAllGroupRolePermissions(txPgSession, userId, groupId, getRequestApikeyString(c)))) {
+          return { ok: false as const, response: c.json({ error: 'Cannot assign a role whose permissions exceed your own' }, 403) }
         }
 
         const member = await insertGroupMember.run(txPgSession, {

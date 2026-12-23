@@ -295,3 +295,157 @@ describe('/private/groups access', () => {
     await expectRankGuard(deleteResponse)
   })
 })
+
+const containmentFixtureId = randomUUID()
+const containmentOrgId = randomUUID()
+const containmentPermissionError = 'Cannot assign a role whose permissions exceed your own'
+
+let containmentBillingGroupId: string
+let containmentMemberGroupId: string
+
+async function expectPermissionContainment(response: Response) {
+  expect(response.status).toBe(403)
+  const body = await response.json() as { error: string }
+  expect(body.error).toBe(containmentPermissionError)
+}
+
+describe('/private/groups member permission containment', () => {
+  beforeAll(async () => {
+    const supabase = getSupabaseClient()
+
+    const { error: orgError } = await supabase.from('orgs').insert({
+      id: containmentOrgId,
+      created_by: USER_ID,
+      name: `Private Groups Containment Org ${containmentFixtureId}`,
+      management_email: `private-groups-containment-${containmentFixtureId}@capgo.app`,
+    })
+    if (orgError)
+      throw orgError
+
+    await supabase.from('role_bindings').insert({
+      principal_type: 'user',
+      principal_id: USER_ID,
+      role_id: await getOrgRoleId('org_super_admin'),
+      scope_type: 'org',
+      org_id: containmentOrgId,
+      granted_by: USER_ID,
+      reason: 'Private groups containment super admin',
+      is_direct: true,
+    })
+
+    const { error: orgUsersError } = await supabase.from('org_users').insert({
+      org_id: containmentOrgId,
+      user_id: USER_ID_2,
+      rbac_role_name: 'org_member',
+    })
+    if (orgUsersError)
+      throw orgUsersError
+
+    await supabase.from('role_bindings').insert({
+      principal_type: 'user',
+      principal_id: USER_ID_2,
+      role_id: await getOrgRoleId('org_admin'),
+      scope_type: 'org',
+      org_id: containmentOrgId,
+      granted_by: USER_ID,
+      reason: 'Private groups containment org admin',
+      is_direct: true,
+    })
+
+    const { data: billingGroup, error: billingGroupError } = await supabase
+      .from('groups')
+      .insert({
+        org_id: containmentOrgId,
+        name: `Billing admin group ${containmentFixtureId}`,
+        created_by: USER_ID,
+      })
+      .select('id')
+      .single()
+    if (billingGroupError)
+      throw billingGroupError
+
+    containmentBillingGroupId = billingGroup.id
+
+    await supabase.from('role_bindings').insert({
+      principal_type: 'group',
+      principal_id: containmentBillingGroupId,
+      role_id: await getOrgRoleId('org_billing_admin'),
+      scope_type: 'org',
+      org_id: containmentOrgId,
+      granted_by: USER_ID,
+      reason: 'Private groups billing containment',
+      is_direct: true,
+    })
+
+    const { data: memberGroup, error: memberGroupError } = await supabase
+      .from('groups')
+      .insert({
+        org_id: containmentOrgId,
+        name: `Member group ${containmentFixtureId}`,
+        created_by: USER_ID,
+      })
+      .select('id')
+      .single()
+    if (memberGroupError)
+      throw memberGroupError
+
+    containmentMemberGroupId = memberGroup.id
+
+    await supabase.from('role_bindings').insert({
+      principal_type: 'group',
+      principal_id: containmentMemberGroupId,
+      role_id: await getOrgRoleId('org_member'),
+      scope_type: 'org',
+      org_id: containmentOrgId,
+      granted_by: USER_ID,
+      reason: 'Private groups member containment',
+      is_direct: true,
+    })
+  })
+
+  afterAll(async () => {
+    await getSupabaseClient().from('orgs').delete().eq('id', containmentOrgId)
+  })
+
+  it('blocks org_admin from joining a billing-admin group or adding someone else to it', async () => {
+    const headers = { ...memberAuthHeaders, 'Content-Type': 'application/json' }
+
+    const selfJoin = await fetch(getEndpointUrl(`/private/groups/${containmentBillingGroupId}/members`), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ user_id: USER_ID_2 }),
+    })
+    await expectPermissionContainment(selfJoin)
+
+    const addOther = await fetch(getEndpointUrl(`/private/groups/${containmentBillingGroupId}/members`), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ user_id: USER_ID }),
+    })
+    await expectPermissionContainment(addOther)
+  })
+
+  it('allows org_super_admin to add members to a billing-admin group', async () => {
+    const headers = { ...adminAuthHeaders, 'Content-Type': 'application/json' }
+
+    const response = await fetch(getEndpointUrl(`/private/groups/${containmentBillingGroupId}/members`), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ user_id: USER_ID }),
+    })
+
+    expect(response.status).toBe(200)
+  })
+
+  it('allows org_admin to join a group that only grants org_member permissions', async () => {
+    const headers = { ...memberAuthHeaders, 'Content-Type': 'application/json' }
+
+    const response = await fetch(getEndpointUrl(`/private/groups/${containmentMemberGroupId}/members`), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ user_id: USER_ID_2 }),
+    })
+
+    expect(response.status).toBe(200)
+  })
+})

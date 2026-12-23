@@ -29,6 +29,7 @@ import {
   checkPermissionDirect,
   checkPermissionInMemberOrgs as checkPermissionInMemberOrgsQuery,
   checkPermissionsBatch as checkPermissionsBatchQuery,
+  listActiveGroupRoleBindingScopes,
   listDeniedChannelIdsForPermission,
 } from './queries.generated.ts'
 import { limit, where } from './reylo_clauses.ts'
@@ -791,6 +792,35 @@ export async function callerHoldsAllRolePermissions(
   })
 
   return result.missing_permission !== true
+}
+
+/**
+ * True when the caller holds every permission granted by each active role
+ * binding on the group, at that binding's scope.
+ */
+export async function callerHoldsAllGroupRolePermissions(
+  pgDb: ReturnType<typeof getPgExecutor>,
+  callerUserId: string,
+  groupId: string,
+  callerApikey: string | null = null,
+): Promise<boolean> {
+  const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId })
+  for (const binding of bindings) {
+    const holdsAll = await callerHoldsAllRolePermissions(
+      pgDb,
+      callerUserId,
+      binding.role_id,
+      {
+        orgId: binding.org_id,
+        publicAppId: binding.public_app_id,
+        channelId: binding.legacy_channel_id,
+      },
+      callerApikey,
+    )
+    if (!holdsAll)
+      return false
+  }
+  return true
 }
 
 /**
