@@ -1276,7 +1276,7 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
               callerApikey: getRequestApikeyString(c),
             })
           : []
-        if (!scopes.some(scope => scope.id === bindingId && isStaleGroupBinding(scope)))
+        if (!scopes.some(scope => scope.id === bindingId.toLowerCase() && isStaleGroupBinding(scope)))
           return { ok: false as const, response: c.json({ error: 'Binding is no longer stale' }, 409) }
       }
 

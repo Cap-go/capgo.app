@@ -245,11 +245,36 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       await mountGroupWithBindings()
       expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('Group')
       expect(document.body.textContent).not.toContain(messages['stale-group-roles'])
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(messages['error-fetching-role-bindings'])
+      expect(document.querySelector('[id^="group-app-role-"]')).toBeNull()
+      mocks.from.mockClear()
+      document.querySelector<HTMLButtonElement>('button.d-btn-primary')!.click()
+      await settle()
+      expect(mocks.from).toHaveBeenCalledWith('groups')
+      expect(mocks.from).not.toHaveBeenCalledWith('role_bindings')
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
       expect(log).toHaveBeenCalledWith(expect.any(String), error)
     }
     finally {
       log.mockRestore()
     }
+  })
+
+  it('ignores a stale lookup that finishes after a newer refresh', async () => {
+    const { stale } = await mountGroupWithBindings()
+    let finish!: () => void
+    mocks.invokeCapgoApi.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ data: stale, error: null })
+    }))
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: [...stale, 'valid'], error: null })
+    const refresh = document.querySelector<HTMLButtonElement>('[data-test="refresh-table"]')!
+    refresh.click()
+    refresh.click()
+    await settle()
+    finish()
+    await settle()
+    expect(document.querySelector('[data-test="remove-stale-valid"]')).toBeTruthy()
+    expect(document.getElementById('group-app-role-valid')).toBeNull()
   })
 
   it('keeps an explicit removal when an app leaves and returns', async () => {

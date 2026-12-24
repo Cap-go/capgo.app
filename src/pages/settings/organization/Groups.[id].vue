@@ -112,6 +112,7 @@ const isUpdatingMembers = ref(false)
 // Set when bindings changed under a save and could not be reloaded: Save then
 // only reloads them, so a retry never diffs against a stale form.
 const bindingsStale = ref(false)
+const appBindingsUnresolved = ref(false)
 const showAppDropdown = ref(false)
 let loadGeneration = 0
 
@@ -283,6 +284,7 @@ const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 
 watch(groupId, async (id: string) => {
   staleSearch.value = ''
+  appBindingsUnresolved.value = false
   if (!id)
     return
   if (id === 'new') {
@@ -444,11 +446,13 @@ async function staleBindingIds(id: string) {
   return new Set(data)
 }
 
+let staleRefreshSequence = 0
 async function refreshStaleBindings() {
+  const sequence = ++staleRefreshSequence
   const bindings = roleBindings.value
   try {
     const stale = await staleBindingIds(groupId.value)
-    if (bindings === roleBindings.value) {
+    if (sequence === staleRefreshSequence && bindings === roleBindings.value) {
       for (const binding of bindings) {
         const wasStale = binding.stale
         binding.stale = stale.has(binding.id)
@@ -470,6 +474,8 @@ async function refreshStaleBindings() {
     }
   }
   catch (error) {
+    if (sequence !== staleRefreshSequence || bindings !== roleBindings.value)
+      return
     console.error('Error refreshing stale group bindings:', error)
     toast.error(t('group-bindings-refresh-failed'))
   }
@@ -533,21 +539,23 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
   if (error)
     throw error
 
-  let stale = new Set<string>()
+  let stale: Set<string> | null = new Set()
   if (data?.some(row => row.scope_type !== 'org')) {
     try {
       stale = await staleBindingIds(targetGroupId)
     }
     catch (error) {
+      stale = null
       console.error('Error loading stale group bindings:', error)
     }
   }
   if (generation !== undefined && generation !== loadGeneration)
     return
 
+  appBindingsUnresolved.value = stale === null
   roleBindings.value = ((data || []) as any[]).map(row => ({
     id: row.id,
-    stale: stale.has(row.id),
+    stale: stale?.has(row.id) ?? false,
     principal_type: row.principal_type,
     principal_id: row.principal_id,
     scope_type: row.scope_type,
@@ -565,6 +573,10 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
 
   // Reset pending app bindings to match current DB state
   const map: Record<string, string> = {}
+  if (appBindingsUnresolved.value) {
+    pendingAppBindings.value = {}
+    return
+  }
   groupAppBindings.value.forEach((b: RoleBinding) => {
     if (b.app_id)
       map[b.app_id] = b.role_name
@@ -786,6 +798,7 @@ async function saveGroup() {
   const orgRoleName = selectedOrgRole.value
   const pendingApps = { ...pendingAppBindings.value }
 
+  const canSyncApps = !appBindingsUnresolved.value
   if (bindingsStale.value) {
     isSaving.value = true
     try {
@@ -811,8 +824,9 @@ async function saveGroup() {
     // Save org role
     await saveGroupOrgRole(target, existingOrgBinding, orgRoleName)
 
-    // Save app bindings (diff)
-    await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
+    // An empty selection during a failed lookup must never revoke app roles.
+    if (canSyncApps)
+      await syncAppBindings(target, existingOrgBinding, orgRoleName, existingAppBindings, pendingApps)
 
     if (group.value?.id === target.id) {
       group.value.name = name
@@ -1152,7 +1166,10 @@ async function removeMemberFromGroup(userId: string) {
             :title="isCreateMode ? t('create-group') : group!.name"
           />
 
-          <section v-if="staleBindings.length" class="mb-8 rounded-md border border-amber-400 p-4">
+          <p v-if="appBindingsUnresolved" role="alert" class="mb-8 rounded-md border border-amber-400 p-4">
+            {{ t('error-fetching-role-bindings') }}
+          </p>
+          <section v-else-if="staleBindings.length" class="mb-8 rounded-md border border-amber-400 p-4">
             <h2 class="font-semibold">
               {{ t('stale-group-roles') }}
             </h2>
@@ -1274,7 +1291,7 @@ async function removeMemberFromGroup(userId: string) {
           </div>
 
           <!-- App access tab -->
-          <div v-if="activeSection === 'access'" class="pt-6 pb-2">
+          <div v-if="activeSection === 'access' && !appBindingsUnresolved" class="pt-6 pb-2">
             <div v-if="!showAppAccessForm" class="py-8 text-center text-sm text-slate-500">
               {{ t('app-access-member-only') }}
             </div>

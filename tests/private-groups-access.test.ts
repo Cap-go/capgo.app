@@ -491,7 +491,7 @@ describe('/private/groups member permission containment', () => {
       expect(await executeSQL(`SELECT o.is_allowed FROM public.channel_permission_overrides o JOIN public.channels c ON c.id = o.channel_id
         WHERE c.app_id = $1 AND o.principal_id = $2`, [appId, USER_ID_NONMEMBER])).toEqual([{ is_allowed: false }])
       for (const binding of bindings) {
-        const remove = (headers: Record<string, string>) => fetch(conditional(binding.id), { method: 'DELETE', headers })
+        const remove = (headers: Record<string, string>) => fetch(conditional(canceled ? binding.id.toUpperCase() : binding.id), { method: 'DELETE', headers })
         expect.soft((await remove(outsider)).status, binding.scope_type).toBe(403)
         expect(await list()).toContainEqual(binding)
         expect((await remove(formerAdmin)).status, binding.scope_type).toBe(200)
@@ -527,6 +527,7 @@ describe('/private/groups member permission containment', () => {
     })
     const refused = await addMember()
     await expectPermissionContainment(refused, 'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.')
+    expect(await executeSQL('SELECT user_id FROM public.group_members WHERE group_id = $1 AND user_id = $2', [scopedGroup, USER_ID_2])).toEqual([])
 
     await executeSQL(`UPDATE public.role_bindings SET app_id = (SELECT id FROM public.apps WHERE app_id = $1)
       WHERE principal_id = $2`, [appId, scopedGroup])
@@ -557,6 +558,7 @@ describe('/private/groups member permission containment', () => {
       body: JSON.stringify({ user_id: USER_ID }),
     })
     await expectPermissionContainment(await addMember(memberAuthHeaders))
+    expect(await executeSQL('SELECT user_id FROM public.group_members WHERE group_id = $1 AND user_id = $2', [scopedGroup, USER_ID])).toEqual([])
     expect((await addMember(adminAuthHeaders)).status).toBe(200)
   })
 
