@@ -2247,6 +2247,44 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expect(activeScopeDir(ws)).toBe(scope)
   })
 
+  it.each(['edited', 'deleted'])('keeps the commit of a rejected first push to another repository after its file is %s', (change) => {
+    const { remote, ws } = switchFixture(`cross-kept-${change}-a`)
+    const other = bareRemote(`cross-kept-${change}-b`)
+    const previousScope = activeScopeDir(ws)
+    const hook = join(other, 'hooks', 'pre-receive')
+    mkdirSync(join(other, 'hooks'), { recursive: true })
+    writeFileSync(hook, '#!/bin/sh\necho WRITE_DENIED\nexit 1\n', { mode: 0o755 })
+    writeFileSync(join(ws, 'local.txt'), 'original')
+    const rejected = run('push', ws, other)
+    expect(rejected.ok).toBe(false)
+    expect(rejected.output).toContain('WRITE_DENIED')
+    const snapshot = /Pushing commit ([0-9a-f]{40})/.exec(rejected.output)![1]
+    const expectKept = () => {
+      expect(scopeGit(previousScope, ws, 'for-each-ref', '--format=%(objectname)', '--contains', snapshot)).toBe(snapshot)
+      expect(scopeGit(previousScope, ws, 'show', `${snapshot}:local.txt`)).toBe('original')
+    }
+    expectKept()
+
+    rmSync(join(ws, 'local.txt'))
+    // The saved commit must not block a normal pull of the active branch.
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled' })
+    if (change === 'edited')
+      writeFileSync(join(ws, 'local.txt'), 'edited')
+    rmSync(hook)
+    const pushed = run('push', ws, other)
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', other, 'rev-parse', 'main']).trim()).toBe(pushed.commit)
+    expect(runGit(['--git-dir', other, 'for-each-ref', '--format=%(refname)']).trim()).toBe('refs/heads/main')
+    expect(runGit(['--git-dir', other, 'ls-tree', '--name-only', 'main']).trim().split('\n')).toEqual(change === 'edited' ? ['local.txt', 'main.txt'] : ['main.txt'])
+    if (change === 'edited')
+      expect(runGit(['--git-dir', other, 'show', 'main:local.txt'])).toBe('edited')
+
+    // It stays reachable after the retry, a switch back and a garbage collection.
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled' })
+    scopeGit(previousScope, ws, 'gc', '-q', '--prune=now')
+    expectKept()
+  })
+
   it('pushes to another repository after a first push that had nothing to commit', () => {
     const { ws } = switchFixture('cross-empty-a')
     const other = bareRemote('cross-empty-b')
@@ -2263,13 +2301,18 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
 
   it.each([
     ['before network', pushStops[3][1]],
+    ['while saving the commit', '\n  if ! scope_ws "$PREV_DIR" fetch'],
     ['during cleanup', '\n  rm -f "$SCOPE_PENDING"\n  cleanup_capgo_temps'],
   ])('keeps blocking an interrupted first push to another repository (%s)', (step, stop) => {
-    const name = 'cross-stop-' + step.replace(' ', '-')
+    const name = 'cross-stop-' + step.replaceAll(' ', '-')
     const { ws } = switchFixture(name)
     const other = bareRemote(name + '-b')
     if (step === 'during cleanup')
       rmSync(join(ws, 'main.txt'))
+    if (step === 'while saving the commit') {
+      mkdirSync(join(other, 'hooks'), { recursive: true })
+      writeFileSync(join(other, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    }
     expect(run('push', ws, other, 'main', undefined, killScriptBefore(stop)).ok).toBe(false)
     writeFileSync(join(ws, 'later.txt'), 'later')
     expectBlockedPush(ws, other)

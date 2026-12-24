@@ -1011,9 +1011,24 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       // Record what this attempt creates; a failed attempt never deletes a scope or mirror that already existed.
       'OWN_SCOPE=0; [ -d "$GIT_DIR" ] || OWN_SCOPE=1',
       'OWN_MIRROR=0; [ -d "$GIT_MIRROR" ] || OWN_MIRROR=1',
+      'PREPARED_COMMIT=""',
+      // The files can change before a retry, so keep the commit of a failed first push to another repository as a ref of
+      // the active scope. It is not on any branch, so later syncs ignore it. No credentials are involved in this local fetch.
+      'keep_unpublished() {',
+      '  [ "$CREATED_FROM_PREV" = "0" ] && [ "$OWN_SCOPE" = "1" ] && [ -f "$NEW_SCOPE_DIR/HEAD" ] || return 0',
+      '  kept_commit="$PREPARED_COMMIT"',
+      '  [ -n "$kept_commit" ] || kept_commit=$(scope_ws "$NEW_SCOPE_DIR" rev-parse -q --verify HEAD 2>/dev/null) || return 0',
+      '  kept_ref="refs/capgo/unpublished/$SCOPE_KEY/$kept_commit"',
+      '  if ! scope_ws "$PREV_DIR" fetch -q --no-tags --no-auto-gc --no-recurse-submodules --no-write-fetch-head "$NEW_SCOPE_DIR" "$kept_commit:$kept_ref" ||',
+      '    [ "$(scope_ws "$PREV_DIR" rev-parse -q --verify "$kept_ref^{commit}" 2>/dev/null)" != "$kept_commit" ]; then',
+      '    echo "Could not save the unpublished commit $kept_commit. It is still in $NEW_SCOPE_DIR."; return 1',
+      '  fi',
+      '  echo "The unpublished commit $kept_commit was kept as $kept_ref in $PREV_DIR."',
+      '}',
       // While another scope is active, a leftover scope or mirror ref makes scope_is_new refuse every retry.
       'cleanup_created() {',
       '  if [ -n "$PREV_DIR" ]; then',
+      '    keep_unpublished || return 1',
       '    if [ "$OWN_SCOPE" = "1" ]; then rm -rf "$NEW_SCOPE_DIR" || return 1; fi',
       '    if [ "$OWN_MIRROR" = "1" ]; then rm -rf "$NEW_GIT_MIRROR"; else g_net update-ref -d "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null; fi',
       '  fi',

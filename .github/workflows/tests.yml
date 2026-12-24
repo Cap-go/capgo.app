@@ -1560,6 +1560,7 @@ jobs:
       - notifications_package
       - lint_typecheck
       - test_unit
+      - terminal_git_sync_capgo
       - test_local_db
       - test_cloudflare
       - test_cloudflare_plugin
