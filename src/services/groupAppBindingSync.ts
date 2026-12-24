@@ -109,6 +109,14 @@ export function hasConcurrentGroupBindingDrift(params: {
   return false
 }
 
+/** The same binding still granting the same role on the same app. */
+export function isSameAppGrant(
+  a: Pick<GroupAppBindingState, 'id' | 'app_id' | 'role_id'>,
+  b: Pick<GroupAppBindingState, 'id' | 'app_id' | 'role_id'>,
+): boolean {
+  return a.id === b.id && a.app_id === b.app_id && a.role_id === b.role_id
+}
+
 /**
  * Strict comparison for reloads that follow no app write: any other operator's
  * change counts, also under a pending edit. A binding that only became stale or
@@ -119,7 +127,7 @@ export function groupAppBindingsReplaced(
   after: readonly GroupAppBindingState[],
 ): boolean {
   const missingFrom = (rows: readonly GroupAppBindingState[]) => (binding: GroupAppBindingState) =>
-    !binding.stale && !rows.some(row => row.id === binding.id && row.role_id === binding.role_id)
+    !binding.stale && !rows.some(row => isSameAppGrant(row, binding))
   return before.some(missingFrom(after)) || after.some(missingFrom(before))
 }
 

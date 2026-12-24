@@ -168,6 +168,7 @@ describe('groupAppBindingsReplaced', () => {
     ['stale binding gone', [stale], [], false],
     ['role changed', [live], [{ ...live, role_id: 'r-2' }], true],
     ['binding recreated', [live], [{ ...live, id: 'b-b' }], true],
+    ['moved to another app', [live], [{ ...live, app_id: 'app-b' }], true],
     ['removed', [live], [], true],
     ['added', [], [live], true],
   ])('%s', (_name, before, after, expected) => {
