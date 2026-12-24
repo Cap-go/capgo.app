@@ -166,6 +166,8 @@ async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Pro
       const [binding] = await roleBindingById(bindingId).run(pgSession)
       if (binding?.app_id) {
         const appRow = await loadRoleBindingApp(pgSession, binding.app_id)
+        if (c.req.method === 'DELETE' && binding.org_id && appRow && appRow.ownerOrg !== binding.org_id)
+          return [{ orgId: binding.org_id }]
         if (appRow)
           return [{ appId: appRow.publicAppId }]
       }

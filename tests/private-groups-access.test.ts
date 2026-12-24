@@ -420,8 +420,8 @@ describe('/private/groups member permission containment', () => {
       throw error
   })
 
-  it('lets the former org admin remove transferred app, bundle and channel group bindings', async () => {
-    const appId = `com.test.transfer.${containmentFixtureId}`
+  it.each([false, true])('lets the former org admin remove transferred app, bundle and channel group bindings (destination canceled: %s)', async (canceled) => {
+    const appId = `com.test.transfer.${randomUUID()}`
     const scopedGroup = randomUUID()
     const destination = randomUUID()
     const outsider = await getAuthHeadersForCredentials(USER_EMAIL_NONMEMBER, USER_PASSWORD_NONMEMBER)
@@ -434,7 +434,7 @@ describe('/private/groups member permission containment', () => {
       await executeSQL(`INSERT INTO public.apps (app_id, name, icon_url, owner_org)
         VALUES ($1, 'Transfer app', '', $2)`, [appId, containmentOrgId])
       await executeSQL(`INSERT INTO public.groups (id, org_id, name, created_by)
-        VALUES ($1, $2, 'Transfer readers', $3)`, [scopedGroup, containmentOrgId, USER_ID])
+        VALUES ($1, $2, 'Transfer readers ' || $1::uuid::text, $3)`, [scopedGroup, containmentOrgId, USER_ID])
       await executeSQL(`WITH bundle AS (
         INSERT INTO public.app_versions (app_id, name, owner_org, user_id, storage_provider, deleted)
         VALUES ($1, '1.0.0', $2, $3, 'r2', false) RETURNING id
@@ -457,6 +457,10 @@ describe('/private/groups member permission containment', () => {
       expect(await staleIds()).toEqual([])
       await executeSQL(`WITH caller AS MATERIALIZED (SELECT set_config('request.jwt.claim.sub', $1, true))
         SELECT public.transfer_app($2, $3) FROM caller`, [USER_ID, appId, destination])
+      if (canceled) {
+        await executeSQL(`UPDATE public.stripe_info SET status = 'canceled', canceled_at = now(), trial_at = now() - interval '1 day'
+          WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = $1)`, [destination])
+      }
       const list = async () => {
         const response = await fetch(getEndpointUrl(`/private/role_bindings/${containmentOrgId}`), { headers: memberAuthHeaders })
         expect(response.status).toBe(200)
@@ -468,11 +472,13 @@ describe('/private/groups member permission containment', () => {
         SELECT 'user', $1, id, 'org', $2, $3, true FROM public.roles WHERE name = 'org_admin'`, [USER_ID_NONMEMBER, destination, USER_ID])
       expect((await fetch(staleUrl, { headers: outsider })).status).toBe(403)
       expect((await staleIds()).sort()).toEqual(bindings.map(binding => binding.id).sort())
+      // Billing errors are only visible to callers who can read the destination app.
+      const formerAdmin = canceled ? adminAuthHeaders : memberAuthHeaders
       for (const binding of bindings) {
         const remove = (headers: Record<string, string>) => fetch(getEndpointUrl(`/private/role_bindings/${binding.id}`), { method: 'DELETE', headers })
-        expect((await remove(outsider)).status, binding.scope_type).toBe(403)
+        expect.soft((await remove(outsider)).status, binding.scope_type).toBe(403)
         expect(await list()).toContainEqual(binding)
-        expect((await remove(memberAuthHeaders)).status, binding.scope_type).toBe(200)
+        expect((await remove(formerAdmin)).status, binding.scope_type).toBe(200)
         expect(await list()).not.toContainEqual(binding)
       }
       expect(await staleIds()).toEqual([])

@@ -4,7 +4,7 @@ import type { Tab, TableColumn } from '~/components/comp_def'
 import type { SsoManagedAccess } from '~/services/ssoManaged'
 import { computedAsync } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -168,6 +168,37 @@ const groupOrgBinding = computed(() =>
 )
 
 const staleBindings = computed(() => groupBindings.value.filter(binding => binding.stale))
+const staleSearch = ref('')
+const filteredStaleBindings = computed(() => {
+  const search = staleSearch.value.trim().toLowerCase()
+  return staleBindings.value.filter(binding =>
+    !search || [getRoleDisplayName(binding.role_name), binding.scope_type, binding.id].some(value => value.toLowerCase().includes(search)),
+  )
+})
+const staleColumns = computed<TableColumn<RoleBinding>[]>(() => [
+  {
+    key: 'role_name',
+    label: t('role'),
+    head: true,
+    mobile: true,
+    renderFunction: binding => [
+      h('div', `${getRoleDisplayName(binding.role_name)} · ${binding.scope_type}`),
+      h('div', { class: 'break-all whitespace-normal font-mono text-xs text-slate-500' }, binding.id),
+    ],
+  },
+  {
+    key: 'actions',
+    label: t('actions'),
+    mobile: true,
+    actions: [{
+      icon: IconTrash,
+      title: t('remove'),
+      testId: binding => `remove-stale-${binding.id}`,
+      disabled: () => isSaving.value,
+      onClick: removeStaleBinding,
+    }],
+  },
+])
 
 const groupAppBindings = computed(() =>
   groupBindings.value.filter((b: RoleBinding) => b.scope_type === 'app' && !!b.app_id && !b.stale),
@@ -250,6 +281,7 @@ const GROUP_MEMBER_PERMISSION_MESSAGES = new Set([
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 
 watch(groupId, async (id: string) => {
+  staleSearch.value = ''
   if (!id)
     return
   if (id === 'new') {
@@ -411,6 +443,21 @@ async function staleBindingIds(id: string) {
   return new Set(data)
 }
 
+async function refreshStaleBindings() {
+  const bindings = roleBindings.value
+  try {
+    const stale = await staleBindingIds(groupId.value)
+    if (bindings === roleBindings.value) {
+      for (const binding of bindings)
+        binding.stale = stale.has(binding.id)
+    }
+  }
+  catch (error) {
+    console.error('Error refreshing stale group bindings:', error)
+    toast.error(t('group-bindings-refresh-failed'))
+  }
+}
+
 async function removeStaleBinding(binding: RoleBinding) {
   if (isSaving.value)
     return
@@ -469,7 +516,15 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
   if (error)
     throw error
 
-  const stale = data?.some(row => row.scope_type !== 'org') ? await staleBindingIds(targetGroupId) : new Set<string>()
+  let stale = new Set<string>()
+  if (data?.some(row => row.scope_type !== 'org')) {
+    try {
+      stale = await staleBindingIds(targetGroupId)
+    }
+    catch (error) {
+      console.error('Error loading stale group bindings:', error)
+    }
+  }
   if (generation !== undefined && generation !== loadGeneration)
     return
 
@@ -1087,25 +1142,17 @@ async function removeMemberFromGroup(userId: string) {
             <p class="mb-2 text-sm">
               {{ t('stale-group-roles-help') }}
             </p>
-            <div v-for="binding in staleBindings" :key="binding.id" class="flex flex-wrap items-center justify-between gap-2 py-2">
-              <div class="min-w-0">
-                <p class="break-all text-sm font-medium">
-                  {{ getRoleDisplayName(binding.role_name) }} · {{ binding.scope_type }}
-                </p>
-                <p class="break-all font-mono text-xs text-slate-500">
-                  {{ binding.id }}
-                </p>
-              </div>
-              <button
-                type="button"
-                class="d-btn d-btn-sm d-btn-outline d-btn-error"
-                :disabled="isSaving"
-                :data-test="`remove-stale-${binding.id}`"
-                @click="removeStaleBinding(binding)"
-              >
-                {{ t('remove') }}
-              </button>
-            </div>
+            <DataTable
+              v-model:search="staleSearch"
+              :columns="staleColumns"
+              :element-list="filteredStaleBindings"
+              :total="filteredStaleBindings.length"
+              :current-page="1"
+              :auto-reload="false"
+              :mobile-fixed-pagination="false"
+              :is-loading="isSaving"
+              @reset="refreshStaleBindings"
+            />
           </section>
 
           <!-- Group information -->

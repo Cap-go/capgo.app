@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, nextTick, reactive, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import messages from '../messages/en.json'
+import { RenderCell } from '../src/components/RenderCell'
 import Spinner from '../src/components/Spinner.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -107,17 +108,20 @@ vi.mock('~/stores/dialogv2', () => ({
 
 const DataTableStub = defineComponent({
   name: 'DataTable',
+  components: { RenderCell },
   props: ['elementList', 'columns', 'isLoading'],
   template: `
     <div data-test="groups-table" :data-loading="String(isLoading)">
       <button type="button" data-test="add-member" @click="$emit('add')">Add</button>
       <div v-for="item in elementList" :key="item.id" :data-group-id="item.id" :data-role-name="item.org_role">
         <span>{{ item.name || item.email }}</span>
+        <RenderCell :renderer="columns.find(c => c.key === 'role_name')?.renderFunction" :item="item" />
         <button
           v-for="action in (columns.find(c => c.key === 'actions')?.actions || [])"
           :key="action.title"
           type="button"
           :data-action="action.title"
+          :data-test="typeof action.testId === 'function' ? action.testId(item) : action.testId"
           @click="action.onClick(item)"
         >
           {{ action.title }}
@@ -197,7 +201,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.body.innerHTML = ''
   })
 
-  it('lists only stale group roles and confirms each removal through the binding API', async () => {
+  async function mountGroupWithBindings() {
     const stale = ['app', 'bundle', 'channel']
     const groupId = route.params.id
     mocks.from.mockImplementation((table: string) => makeChain(async () => {
@@ -227,13 +231,39 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     app.mount('#app')
     await settle()
 
+    return { stale, groupId }
+  }
+
+  it('keeps the group editable when the stale lookup fails', async () => {
+    const error = new Error('Endpoint unavailable')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mocks.invokeCapgoApi.mockResolvedValueOnce({ data: null, error })
+      await mountGroupWithBindings()
+      expect(document.querySelector<HTMLInputElement>('#group-edit-name')?.value).toBe('Group')
+      expect(document.body.textContent).not.toContain(messages['stale-group-roles'])
+      expect(log).toHaveBeenCalledWith(expect.any(String), error)
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('lists only stale group roles and confirms each removal through the binding API', async () => {
+    const { stale, groupId } = await mountGroupWithBindings()
     const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-test="remove-stale-${id}"]`)
     expect(mocks.invokeCapgoApi).toHaveBeenCalledWith(`private/groups/${groupId}/stale-bindings`, { method: 'GET' })
+    expect(button('app')?.closest('[data-test="groups-table"]')).toBeTruthy()
     expect(button('valid')).toBeNull()
     mocks.onDialogDismiss.mockResolvedValueOnce(true)
     button('app')!.click()
     await settle()
     expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(1)
+    mocks.invokeCapgoApi.mockRejectedValueOnce(new Error('Recheck failed'))
+    button('app')!.click()
+    await settle()
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(2)
+    expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith(`private/groups/${groupId}/stale-bindings`, { method: 'GET' })
     for (const id of stale) {
       expect(document.body.textContent).toContain(`${id} reader`)
       button(id)!.click()
