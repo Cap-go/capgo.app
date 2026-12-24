@@ -262,6 +262,62 @@ describe('access writes on a transferred app', () => {
     expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
   })
 
+  it('rejects an override moved to a channel of an app being transferred', async () => {
+    const [otherChannel] = await executeSQL<{ id: string }>(
+      `WITH app AS (
+         INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+         VALUES ($1, '', $2::uuid, 'Transfer ACL other app', $3::uuid) RETURNING app_id, owner_org
+       )
+       INSERT INTO public.channels (name, app_id, owner_org, created_by)
+       SELECT 'transfer-acl-other', app.app_id, app.owner_org, $2::uuid FROM app RETURNING id`,
+      [`${appId}.other`, bothAdmin.id, sourceOrgId],
+    )
+    const otherChannelId = Number(otherChannel!.id)
+    expect((await sourceAdmin.client.from('channel_permission_overrides').insert({ ...overrideRow(), channel_id: otherChannelId })).error).toBeNull()
+
+    const session = await openUserTransaction(bothAdmin)
+    try {
+      const pid = await backendPid(session)
+      await session.query('SELECT public.transfer_app($1, $2::uuid)', [appId, destinationOrgId])
+
+      const move = sourceAdmin.client.from('channel_permission_overrides').update({ channel_id: channelId }).eq('channel_id', otherChannelId).then(result => result)
+      await waitUntilBlocking(pid, move)
+      await session.query('COMMIT')
+
+      expect((await move).error?.code).toBe(RLS_DENIED)
+    }
+    finally {
+      await session.end()
+    }
+
+    expect(await overrides()).toHaveLength(0)
+    expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
+  })
+
+  it('rejects an override write when its caller loses access while it waits', async () => {
+    const demotedAdmin = await createSignedInUser('demoted-admin')
+    expect(await bindOrgRole(sourceOrgId, demotedAdmin.id, 'org_super_admin')).toBe(1)
+
+    const session = new Client({ connectionString: POSTGRES_URL })
+    await session.connect()
+    try {
+      const pid = await backendPid(session)
+      await session.query('BEGIN')
+      await session.query('DELETE FROM public.role_bindings WHERE org_id = $1::uuid AND principal_id = $2::uuid', [sourceOrgId, demotedAdmin.id])
+
+      const write = demotedAdmin.client.from('channel_permission_overrides').insert(overrideRow()).then(result => result)
+      await waitUntilBlocking(pid, write)
+      await session.query('COMMIT')
+
+      expect((await write).error?.code).toBe(RLS_DENIED)
+    }
+    finally {
+      await session.end()
+    }
+
+    expect(await overrides()).toHaveLength(0)
+  })
+
   it('deletes writes that commit while the transfer waits for them', async () => {
     const session = await openUserTransaction(sourceAdmin)
     try {

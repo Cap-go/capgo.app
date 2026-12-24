@@ -163,6 +163,9 @@ BEGIN
   BEGIN
     PERFORM set_config('capgo.allow_owner_org_transfer', 'true', true);
 
+    -- Storage is billed per owner up to transferred_at: taken after the lock
+    -- above (now() is the transaction start, which could precede a refresh
+    -- the transfer waited for).
     v_transferred_at := pg_catalog.clock_timestamp();
 
     UPDATE public.apps
@@ -196,8 +199,11 @@ BEGIN
     -- role_bindings cleanup drops every app-scoped row whose org_id is not the
     -- new owner, including bindings left by earlier owners.
     -- FOR UPDATE waits for in-flight foreign key checks on these channels. Two
-    -- sessions that wait on each other's row locks deadlock; PostgreSQL aborts
-    -- one of them and the caller may retry.
+    -- sessions that wait on each other's row locks deadlock. So can a session
+    -- that holds a row lock while it waits for the org lock held here: an app
+    -- delete locks the app row before its cascade needs the org lock, and a
+    -- direct role_bindings UPDATE or DELETE locks the row before its trigger
+    -- does. PostgreSQL aborts one side and that caller may retry.
     PERFORM channels.id
     FROM public.channels AS channels
     WHERE channels.app_id = p_app_id
@@ -233,6 +239,12 @@ BEGIN
       RAISE;
   END;
 
+  -- The former owner's storage hours up to the transfer are recorded by a
+  -- refresh under the new owner (it finalizes former owners). stats_jobs may
+  -- never schedule an idle app of an org without billing, and jobs queued for
+  -- the former owner are skipped once it no longer owns the app: queue one
+  -- now (delivered at commit). A refresh is idempotent, so a duplicate is
+  -- harmless.
   PERFORM pgmq.send(
     'cron_stat_app',
     pg_catalog.jsonb_build_object(
@@ -282,7 +294,9 @@ END;
 $$;
 
 -- Same steps as rbac_internal.role_binding_write_principal_allowed: callers
--- without permission are rejected before the org lock is taken.
+-- without permission are rejected before the org lock is taken. The permission
+-- is checked again under the lock, because the caller may have lost it while the
+-- write waited.
 CREATE OR REPLACE FUNCTION rbac_internal.channel_override_write_allowed(
   p_principal_type text,
   p_principal_id uuid,
@@ -310,11 +324,26 @@ BEGIN
     RETURN false;
   END IF;
 
-  RETURN rbac_internal.channel_override_principal_allowed_for_org(
+  IF NOT rbac_internal.channel_override_principal_allowed_for_org(
     p_principal_type,
     p_principal_id,
     p_channel_id,
     v_owner_org
+  ) THEN
+    RETURN false;
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.channels
+    INNER JOIN public.apps ON apps.app_id = channels.app_id
+    WHERE channels.id = p_channel_id
+      AND public.rbac_check_permission(
+        public.rbac_perm_app_update_user_roles(),
+        apps.owner_org,
+        apps.app_id,
+        NULL::bigint
+      )
   );
 END;
 $$;
@@ -328,7 +357,7 @@ REVOKE ALL ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, 
 GRANT EXECUTE ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) TO authenticated, service_role;
 
 COMMENT ON FUNCTION rbac_internal.channel_override_principal_allowed_for_org(text, uuid, bigint, uuid) IS 'RLS helper: under lock_rbac_orgs, the org still owns the channel app and the principal belongs to the org. Serializes channel_permission_overrides writes with transfer_app.';
-COMMENT ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) IS 'RLS helper for channel_permission_overrides INSERT/UPDATE WITH CHECK: caller permission, then the owner org and principal checks under the org lock. SECURITY INVOKER so apps/channels RLS still applies to the caller.';
+COMMENT ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) IS 'RLS helper for channel_permission_overrides INSERT/UPDATE WITH CHECK: caller permission, then the owner org, principal and caller permission checks under the org lock. SECURITY INVOKER so apps/channels RLS still applies to the caller.';
 
 ALTER POLICY channel_permission_overrides_admin_insert ON public.channel_permission_overrides
   WITH CHECK (rbac_internal.channel_override_write_allowed(principal_type, principal_id, channel_id));

@@ -10,6 +10,7 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getRequestCountry } from '../../utils/request_country.ts'
 import { userById } from '../../utils/shared_queries/lookups.ts'
+import { lockRbacOrg } from '../../utils/shared_queries/ops.generated.ts'
 import { version } from '../../utils/version.ts'
 import {
   acquireSsoAdvisoryXactLock,
@@ -478,6 +479,10 @@ async function applyMappedAccessInTransaction(
   }
 
   if (access.managedAppIds.length > 0) {
+    // Wait for a running app transfer before reading the app owner. The
+    // role_bindings trigger takes this same lock, but only after the insert
+    // has already selected the apps the org owns.
+    await lockRbacOrg.run(client, { orgId })
     // Drop bindings on mapped apps the user no longer matches, or whose role changed.
     await deleteStaleSsoMappedAppRoleBindings.run(client, {
       userId,

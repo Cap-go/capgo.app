@@ -1,7 +1,7 @@
 -- Backfill migration pattern for apps with transfer_history.
 BEGIN;
 
-SELECT plan(17);
+SELECT plan(21);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('backfill_transfer_admin', 'backfill_transfer_admin@test.local');
@@ -143,6 +143,17 @@ VALUES (
 )
 ON CONFLICT (app_id) DO NOTHING;
 
+INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org, transfer_history)
+VALUES (
+  'com.test.backfill.transfer.acl.undated',
+  '',
+  tests.get_supabase_uid('backfill_transfer_admin'),
+  'Backfill transfer ACL app without a transfer date',
+  '12500000-0000-4000-8000-000000000125',
+  ARRAY[jsonb_build_object('transferred_to', '12500000-0000-4000-8000-000000000125')]
+)
+ON CONFLICT (app_id) DO NOTHING;
+
 INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
 VALUES (
   'com.test.backfill.transfer.acl.control',
@@ -159,6 +170,13 @@ VALUES
     1250501,
     'backfill-transfer-main',
     'com.test.backfill.transfer.acl',
+    '12500000-0000-4000-8000-000000000125',
+    tests.get_supabase_uid('backfill_transfer_admin')
+  ),
+  (
+    1250502,
+    'backfill-transfer-undated',
+    'com.test.backfill.transfer.acl.undated',
     '12500000-0000-4000-8000-000000000125',
     tests.get_supabase_uid('backfill_transfer_admin')
   ),
@@ -375,6 +393,30 @@ VALUES
     false
   );
 
+-- backfill_transfer_admin belongs to both orgs. These rows predate the transfer.
+INSERT INTO public.channel_permission_overrides (
+  principal_type,
+  principal_id,
+  channel_id,
+  permission_key,
+  is_allowed,
+  created_at
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('backfill_transfer_admin'),
+  fixture.channel_id,
+  fixture.permission_key,
+  fixture.is_allowed,
+  '2019-01-01T00:00:00Z'::timestamptz
+FROM (
+  VALUES
+    (1250501, public.rbac_perm_channel_read_history(), true),
+    (1250501, public.rbac_perm_channel_promote_bundle(), false),
+    (1250502, public.rbac_perm_channel_read_history(), true),
+    (1250599, public.rbac_perm_channel_read_history(), true)
+) AS fixture(channel_id, permission_key, is_allowed);
+
 SELECT is(
   (
     SELECT count(*)::integer
@@ -417,8 +459,8 @@ SELECT is(
     FROM public.channel_permission_overrides
     WHERE channel_id = 1250501
   ),
-  4,
-  'fixture has four overrides on the transferred app channel'
+  6,
+  'fixture has six overrides on the transferred app channel'
 );
 
 SELECT is(
@@ -427,31 +469,71 @@ SELECT is(
     FROM public.channel_permission_overrides
     WHERE channel_id = 1250599
   ),
-  1,
-  'fixture has one override on the control app channel'
+  2,
+  'fixture has two overrides on the control app channel'
 );
 
-DELETE FROM public.role_bindings AS bindings
-USING public.apps AS apps
-WHERE bindings.app_id = apps.id
-  AND bindings.scope_type IN (
-    public.rbac_scope_app(),
-    public.rbac_scope_channel(),
-    public.rbac_scope_bundle()
-  )
-  AND bindings.org_id <> apps.owner_org
-  AND COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0;
+-- Same block as in 20261223170000 and 20261223190000.
+DO $$
+DECLARE
+  v_org_ids uuid[];
+  v_org_id uuid;
+BEGIN
+  SELECT pg_catalog.array_agg(DISTINCT bindings.org_id ORDER BY bindings.org_id)
+  INTO v_org_ids
+  FROM public.role_bindings AS bindings
+  INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+  WHERE bindings.scope_type IN (
+      public.rbac_scope_app(),
+      public.rbac_scope_channel(),
+      public.rbac_scope_bundle()
+    )
+    AND bindings.org_id <> apps.owner_org
+    AND COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0;
 
-DELETE FROM public.channel_permission_overrides AS overrides
-USING public.channels AS channels
-INNER JOIN public.apps AS apps ON apps.app_id = channels.app_id
-WHERE overrides.channel_id = channels.id
-  AND COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0
-  AND NOT rbac_internal.channel_override_principal_in_org(
-    overrides.principal_type,
-    overrides.principal_id,
-    apps.owner_org
-  );
+  FOREACH v_org_id IN ARRAY COALESCE(v_org_ids, '{}'::uuid[]) LOOP
+    PERFORM public.lock_rbac_orgs(v_org_id);
+  END LOOP;
+
+  DELETE FROM public.role_bindings AS bindings
+  USING public.apps AS apps
+  WHERE bindings.app_id = apps.id
+    AND bindings.org_id = ANY (v_org_ids)
+    AND bindings.scope_type IN (
+      public.rbac_scope_app(),
+      public.rbac_scope_channel(),
+      public.rbac_scope_bundle()
+    )
+    AND bindings.org_id <> apps.owner_org
+    AND COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0;
+
+  DELETE FROM public.channel_permission_overrides AS overrides
+  USING public.channels AS channels
+  INNER JOIN public.apps AS apps ON apps.app_id = channels.app_id
+  CROSS JOIN LATERAL (
+    SELECT apps.transfer_history[pg_catalog.array_length(apps.transfer_history, 1)] ->> 'transferred_at' AS transferred_at
+  ) AS last_transfer
+  WHERE overrides.channel_id = channels.id
+    AND COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0
+    AND (
+      NOT rbac_internal.channel_override_principal_in_org(
+        overrides.principal_type,
+        overrides.principal_id,
+        apps.owner_org
+      )
+      OR (
+        overrides.is_allowed
+        AND overrides.created_at <= COALESCE(
+          CASE
+            WHEN pg_catalog.pg_input_is_valid(last_transfer.transferred_at, 'timestamptz')
+              THEN last_transfer.transferred_at::timestamptz + interval '5 minutes'
+          END,
+          'infinity'::timestamptz
+        )
+      )
+    );
+END;
+$$;
 
 SELECT is(
   (
@@ -508,8 +590,56 @@ SELECT is(
     SELECT count(*)::integer
     FROM public.channel_permission_overrides
     WHERE channel_id = 1250501
+      AND principal_id = tests.get_supabase_uid('backfill_transfer_admin')
+      AND is_allowed
+  ),
+  0,
+  'backfill removes an allow that predates the transfer for a principal in both orgs'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250501
+      AND principal_id = tests.get_supabase_uid('backfill_transfer_admin')
+      AND permission_key = public.rbac_perm_channel_promote_bundle()
+      AND NOT is_allowed
+  ),
+  1,
+  'backfill keeps a deny that predates the transfer for a principal in the owner org'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250502
+  ),
+  0,
+  'backfill removes an allow when the last transfer has no date'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250599
+      AND principal_id = tests.get_supabase_uid('backfill_transfer_admin')
+      AND is_allowed
+  ),
+  1,
+  'backfill keeps an old allow on an app without transfer_history'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250501
       AND principal_type = public.rbac_principal_user()
       AND principal_id = tests.get_supabase_uid('backfill_transfer_admin')
+      AND permission_key = public.rbac_perm_channel_update_settings()
   ),
   1,
   'backfill keeps override for principal in owner org'
@@ -523,7 +653,7 @@ SELECT is(
       AND principal_type = public.rbac_principal_group()
   ),
   1,
-  'backfill keeps group override when group belongs to owner org'
+  'backfill keeps a group allow granted after the transfer'
 );
 
 SELECT is(
@@ -534,7 +664,7 @@ SELECT is(
       AND principal_type = public.rbac_principal_apikey()
   ),
   1,
-  'backfill keeps apikey override when apikey has owner-org binding'
+  'backfill keeps an apikey allow granted after the transfer'
 );
 
 SELECT is(
@@ -543,7 +673,7 @@ SELECT is(
     FROM public.channel_permission_overrides
     WHERE channel_id = 1250599
   ),
-  1,
+  2,
   'backfill does not touch control app without transfer_history'
 );
 
