@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261221100000).
 BEGIN;
 
-SELECT plan(87);
+SELECT plan(90);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -1710,6 +1710,86 @@ SELECT throws_ok(
 );
 SELECT tests.clear_authentication();
 RESET ROLE;
+
+-- Moving a membership between groups is a grant of the target group's roles.
+-- The billing group does not outrank org_admin, so only the containment check
+-- can refuse the move.
+INSERT INTO public.groups (id, org_id, name, description, created_by)
+SELECT
+    'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'::uuid AS id,
+    org_id,
+    'Containment move source' AS name,
+    'containment test' AS description,
+    super_admin_id
+FROM containment_ctx
+UNION ALL
+SELECT
+    'd2e3f4a5-6b7c-4d8e-9f0a-1b2c3d4e5f6a'::uuid AS id,
+    org_id,
+    'Containment move billing target' AS name,
+    'containment test' AS description,
+    super_admin_id
+FROM containment_ctx;
+
+INSERT INTO
+    public.role_bindings (
+        principal_type, principal_id, role_id, scope_type, org_id, granted_by,
+        is_direct
+    )
+SELECT
+    public.rbac_principal_group() AS principal_type,
+    'd2e3f4a5-6b7c-4d8e-9f0a-1b2c3d4e5f6a'::uuid AS principal_id,
+    billing_role_id,
+    public.rbac_scope_org() AS scope_type,
+    org_id,
+    super_admin_id,
+    TRUE AS is_direct
+FROM containment_ctx;
+
+INSERT INTO public.group_members (group_id, user_id, added_by)
+SELECT
+    'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'::uuid AS group_id,
+    org_admin_id,
+    super_admin_id
+FROM containment_ctx;
+
+SELECT
+    ok(
+        public.group_max_role_priority(
+            'd2e3f4a5-6b7c-4d8e-9f0a-1b2c3d4e5f6a'::uuid
+        ) <= (
+            SELECT priority_rank FROM public.roles
+            WHERE
+                name = public.rbac_role_org_admin()
+                AND scope_type = public.rbac_scope_org()
+        ),
+        'the billing group does not outrank org_admin'
+    );
+
+SELECT tests.authenticate_as('test_user');
+SELECT throws_ok(
+    $$UPDATE public.group_members
+      SET group_id = 'd2e3f4a5-6b7c-4d8e-9f0a-1b2c3d4e5f6a'::uuid
+      WHERE group_id = 'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'::uuid
+        AND user_id = (SELECT org_admin_id FROM containment_ctx)$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'org_admin cannot move a membership into an org_billing_admin group'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+SELECT
+    results_eq(
+        $$SELECT group_id FROM public.group_members
+          WHERE user_id = (SELECT org_admin_id FROM containment_ctx)
+            AND group_id IN (
+              'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'::uuid,
+              'd2e3f4a5-6b7c-4d8e-9f0a-1b2c3d4e5f6a'::uuid
+            )$$,
+        $$VALUES ('c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'::uuid)$$,
+        'the refused move left the membership in its original group'
+    );
 
 SELECT * FROM finish();
 
