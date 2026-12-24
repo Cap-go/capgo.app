@@ -246,7 +246,39 @@ function applyOverrideKey(key: string, nextValue: boolean | null) {
   channelOverrides.value = { ...channelOverrides.value, [key]: nextValue }
 }
 
+async function isOverrideConfirmedAbsent(
+  appId: string,
+  principalType: PrincipalType,
+  principalId: string,
+  channelId: number,
+  permission: ChannelPermissionKey,
+) {
+  const { data: stored, error } = await capgo
+    .from('channel_permission_overrides')
+    .select('id')
+    .eq('principal_type', principalType)
+    .eq('principal_id', principalId)
+    .eq('channel_id', channelId)
+    .eq('permission_key', permission)
+  if (error)
+    throw error
+  if (stored?.length)
+    return false
+
+  // RLS also hides stored overrides from a caller without app.update_user_roles,
+  // so an empty read proves nothing unless the caller still has it. Check after
+  // the read, and not through checkPermissions(), whose cache may be stale.
+  const { data: canRead, error: permissionError } = await capgo.rpc('rbac_check_permission', {
+    p_permission_key: 'app.update_user_roles',
+    p_app_id: appId,
+  })
+  if (permissionError)
+    throw permissionError
+  return canRead === true
+}
+
 async function persistChannelPermissionOverride(
+  appId: string,
   principalType: PrincipalType,
   principalId: string,
   channelId: number,
@@ -267,7 +299,8 @@ async function persistChannelPermissionOverride(
       throw error
     // RLS skips a row the caller may no longer change (for example after an app
     // transfer) without an error: do not show a saved override as removed.
-    if (hadPrevious && !deleted?.length)
+    // Another admin may also have removed it already, which is not a failure.
+    if (hadPrevious && !deleted?.length && !await isOverrideConfirmedAbsent(appId, principalType, principalId, channelId, permission))
       throw new Error('Channel permission override was not removed')
     return
   }
@@ -294,6 +327,7 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
     return
 
   const targetLoadSeq = loadRequestId.value
+  const targetAppId = props.appId
   const targetPrincipalType = props.principalType
   const targetPrincipalId = props.principalId
   const hadPrevious = Object.hasOwn(channelOverrides.value, key)
@@ -304,7 +338,7 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
   applyOverrideKey(key, nextOverride)
 
   try {
-    await persistChannelPermissionOverride(targetPrincipalType, targetPrincipalId, channelId, permission, nextOverride, hadPrevious)
+    await persistChannelPermissionOverride(targetAppId, targetPrincipalType, targetPrincipalId, channelId, permission, nextOverride, hadPrevious)
   }
   catch (error) {
     console.error('Error saving channel permission override:', error)
