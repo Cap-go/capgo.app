@@ -239,6 +239,10 @@ watch(memberDynamicColumns, (cols: TableColumn[]) => {
   memberColumns.value = cols
 }, { immediate: true })
 
+const GROUP_MEMBER_PERMISSION_MESSAGES = new Set([
+  'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
+  'Cannot assign a role whose permissions exceed your own',
+])
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
 
 watch(groupId, async (id: string) => {
@@ -930,7 +934,7 @@ async function addSelectedMembersToGroup() {
       .from('group_members')
       .upsert(rows, { onConflict: 'group_id,user_id', ignoreDuplicates: true })
 
-    if (error?.code === '42501' && error.message) {
+    if (error?.code === '42501' && GROUP_MEMBER_PERMISSION_MESSAGES.has(error.message)) {
       toast.error(error.message)
       return false
     }

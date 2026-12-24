@@ -200,8 +200,9 @@ describe('groups detail page and rbac manager race and submit guards', () => {
   it.each([
     ['42501', 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.'],
     ['42501', 'Cannot assign a role whose permissions exceed your own'],
-    ['23505', 'Unexpected database detail'],
-  ])('shows only permission denials when adding members (%s, %s)', async (code, message) => {
+    ['42501', 'new row violates row-level security policy for table "group_members"', messages['error-adding-member']],
+    ['23505', 'Unexpected database detail', messages['error-adding-member']],
+  ])('shows only containment denials when adding members (%s, %s)', async (code, message, expected = message) => {
     mocks.rpc.mockResolvedValue({ data: [{ user_id: 'user-2', email: 'member@example.com' }], error: null })
     mocks.from.mockImplementation((table: string) => makeChain(async ({ op }) => {
       if (table === 'groups')
@@ -228,7 +229,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     await settle()
     document.querySelector<HTMLInputElement>('#dialog-v2-content input[type="checkbox"]')!.click()
     expect(await dialog.buttons.find((button: { role: string }) => button.role === 'primary').handler()).toBe(false)
-    expect(mocks.toastError).toHaveBeenCalledWith(code === '42501' ? message : messages['error-adding-member'])
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(expected)
   })
 
   it('fetches group before org-scoped queries using explicit group.org_id and drops stale loads in Groups.[id].vue', async () => {
