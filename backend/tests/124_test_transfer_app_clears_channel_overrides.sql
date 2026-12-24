@@ -1,7 +1,7 @@
 -- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
 BEGIN;
 
-SELECT plan(34);
+SELECT plan(43);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -873,6 +873,207 @@ SELECT is(
   ),
   '12400000-0000-4000-8000-000000000125',
   'transfer_history records the destination org'
+);
+
+-- Leftover bindings of a third org where the transferring admin has no role.
+SELECT tests.clear_authentication();
+SELECT tests.authenticate_as_service_role();
+SELECT tests.create_supabase_user('transfer_override_third', 'transfer_override_third@test.local');
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES (tests.get_supabase_uid('transfer_override_third'), 'transfer_override_third@test.local', NOW(), NOW())
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.orgs (id, created_by, name, management_email)
+VALUES (
+  '12499999-0000-4000-8000-000000000097',
+  tests.get_supabase_uid('transfer_override_third'),
+  'Transfer override third org',
+  'transfer-override-third-org@test.local'
+);
+
+INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+VALUES
+  (
+    'com.test.transfer.channel.overrides.thirdorg',
+    '',
+    tests.get_supabase_uid('transfer_override_admin'),
+    'Transfer channel overrides third-org app',
+    '12400000-0000-4000-8000-000000000124'
+  ),
+  (
+    'com.test.transfer.channel.overrides.thirdowned',
+    '',
+    tests.get_supabase_uid('transfer_override_third'),
+    'Transfer channel overrides app owned by the third org',
+    '12499999-0000-4000-8000-000000000097'
+  );
+
+INSERT INTO public.channels (id, name, app_id, owner_org, created_by)
+VALUES (
+  1240466,
+  'transfer-overrides-thirdorg',
+  'com.test.transfer.channel.overrides.thirdorg',
+  '12400000-0000-4000-8000-000000000124',
+  tests.get_supabase_uid('transfer_override_admin')
+);
+
+INSERT INTO public.app_versions (id, app_id, name, owner_org, user_id)
+VALUES (
+  12409902,
+  'com.test.transfer.channel.overrides.thirdorg',
+  '12409902',
+  '12400000-0000-4000-8000-000000000124',
+  tests.get_supabase_uid('transfer_override_admin')
+);
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  app_id,
+  channel_id,
+  bundle_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  public.rbac_principal_user(),
+  tests.get_supabase_uid('transfer_override_third'),
+  roles.id,
+  roles.scope_type,
+  '12499999-0000-4000-8000-000000000097'::uuid,
+  apps.id,
+  CASE WHEN roles.scope_type = public.rbac_scope_channel() THEN channels.rbac_id END,
+  CASE WHEN roles.scope_type = public.rbac_scope_bundle() THEN 12409902 END,
+  tests.get_supabase_uid('transfer_override_third'),
+  'pgTAP transfer third-org binding',
+  true
+FROM public.roles
+INNER JOIN public.apps
+  ON apps.app_id = 'com.test.transfer.channel.overrides.thirdorg'
+  OR (
+    apps.app_id = 'com.test.transfer.channel.overrides.thirdowned'
+    AND roles.scope_type = public.rbac_scope_app()
+  )
+LEFT JOIN public.channels ON channels.app_id = apps.app_id
+WHERE (roles.name, roles.scope_type) IN (
+  (public.rbac_role_app_reader(), public.rbac_scope_app()),
+  (public.rbac_role_channel_developer(), public.rbac_scope_channel()),
+  (public.rbac_role_bundle_reader(), public.rbac_scope_bundle())
+);
+
+SELECT is(
+  (
+    SELECT array_agg(bindings.scope_type ORDER BY bindings.scope_type)
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides.thirdorg'
+      AND bindings.org_id = '12499999-0000-4000-8000-000000000097'::uuid
+  ),
+  ARRAY['app', 'bundle', 'channel'],
+  'fixture has third-org bindings on every app-level scope'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    WHERE bindings.org_id = '12499999-0000-4000-8000-000000000097'::uuid
+      AND bindings.principal_id = tests.get_supabase_uid('transfer_override_admin')
+  ),
+  0,
+  'transferring admin has no role in the third org'
+);
+
+-- Keep the admin JWT but bypass RLS, so the trigger itself is under test.
+SELECT tests.authenticate_as('transfer_override_admin');
+SELECT set_config('role', 'postgres', true);
+
+SELECT throws_ok(
+  $$
+    DELETE FROM public.role_bindings AS bindings
+    USING public.apps AS apps
+    WHERE apps.id = bindings.app_id
+      AND apps.app_id = 'com.test.transfer.channel.overrides.thirdorg'
+      AND bindings.org_id = '12499999-0000-4000-8000-000000000097'::uuid
+  $$,
+  'P0001',
+  'Admins cannot elevate privileges!',
+  'deleting third-org bindings outside a transfer still checks the caller rank'
+);
+
+SELECT set_config('capgo.allow_owner_org_transfer', 'true', true);
+SELECT throws_ok(
+  $$
+    DELETE FROM public.role_bindings AS bindings
+    USING public.apps AS apps
+    WHERE apps.id = bindings.app_id
+      AND apps.app_id = 'com.test.transfer.channel.overrides.thirdowned'
+  $$,
+  'P0001',
+  'Admins cannot elevate privileges!',
+  'transfer cleanup cannot delete bindings of the org that owns the app'
+);
+SELECT throws_ok(
+  $$
+    DELETE FROM public.role_bindings AS bindings
+    WHERE bindings.org_id = '12499999-0000-4000-8000-000000000097'::uuid
+      AND bindings.scope_type = public.rbac_scope_org()
+  $$,
+  'P0001',
+  NULL,
+  'transfer cleanup cannot delete org-scoped bindings'
+);
+SELECT set_config('capgo.allow_owner_org_transfer', 'false', true);
+
+SELECT tests.authenticate_as('transfer_override_admin');
+SELECT lives_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides.thirdorg',
+      '12400000-0000-4000-8000-000000000125'::uuid
+    )
+  $$,
+  'transfer_app succeeds when a third org still has bindings on the app'
+);
+
+SELECT tests.authenticate_as_service_role();
+
+SELECT is(
+  (
+    SELECT owner_org::text
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides.thirdorg'
+  ),
+  '12400000-0000-4000-8000-000000000125',
+  'app with third-org bindings moves to the destination org'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps AS apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides.thirdorg'
+      AND bindings.org_id = '12499999-0000-4000-8000-000000000097'::uuid
+  ),
+  0,
+  'third-org app, channel and bundle bindings are removed after transfer'
+);
+
+SELECT is(
+  (
+    SELECT array_agg(bindings.scope_type ORDER BY bindings.scope_type)
+    FROM public.role_bindings AS bindings
+    WHERE bindings.org_id = '12499999-0000-4000-8000-000000000097'::uuid
+      AND bindings.principal_id = tests.get_supabase_uid('transfer_override_third')
+  ),
+  ARRAY['app', 'org'],
+  'third-org bindings outside the transferred app are kept'
 );
 
 SELECT tests.clear_authentication();

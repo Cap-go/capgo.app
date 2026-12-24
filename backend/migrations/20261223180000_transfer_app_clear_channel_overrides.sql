@@ -335,3 +335,364 @@ ALTER POLICY channel_permission_overrides_admin_insert ON public.channel_permiss
 
 ALTER POLICY channel_permission_overrides_admin_update ON public.channel_permission_overrides
   WITH CHECK (rbac_internal.channel_override_write_allowed(principal_type, principal_id, channel_id));
+
+-- Same function as in 20261221100000_role_binding_permission_containment.sql,
+-- plus the first block, which lets transfer_app remove leftover bindings.
+CREATE OR REPLACE FUNCTION public.prevent_role_binding_priority_escalation() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_old_role_priority integer;
+  v_new_role_priority integer;
+  v_actor_id uuid;
+BEGIN
+  -- transfer_app cleanup: the app already moved and the transfer is authorized,
+  -- so bindings of orgs that do not own the app go away whatever the caller's
+  -- rank in those orgs. This runs before the org lock: transfer_app holds the
+  -- source and destination locks, and another one would break the lock order.
+  IF TG_OP = 'DELETE'
+    AND pg_catalog.current_setting('capgo.allow_owner_org_transfer', true) = 'true'
+    AND OLD.scope_type IN (
+      public.rbac_scope_app(),
+      public.rbac_scope_channel(),
+      public.rbac_scope_bundle()
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM public.apps
+      WHERE apps.id = OLD.app_id
+        AND apps.owner_org IS DISTINCT FROM OLD.org_id
+    )
+  THEN
+    RETURN OLD;
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    PERFORM public.lock_rbac_orgs(OLD.org_id);
+  ELSIF TG_OP = 'INSERT' THEN
+    PERFORM public.lock_rbac_orgs(NEW.org_id);
+  ELSE
+    PERFORM public.lock_rbac_orgs(OLD.org_id, NEW.org_id);
+  END IF;
+
+  IF (TG_OP = 'DELETE' AND public.is_org_delete_cascade(OLD.org_id))
+    OR (TG_OP = 'INSERT' AND public.is_org_delete_cascade(NEW.org_id))
+    OR (TG_OP = 'UPDATE' AND (public.is_org_delete_cascade(OLD.org_id) OR public.is_org_delete_cascade(NEW.org_id)))
+  THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    IF NOT (
+      (
+        OLD.principal_type = public.rbac_principal_user()
+        AND public.is_nested_self_org_departure_cleanup(OLD.org_id, OLD.principal_id)
+      )
+      OR (
+        OLD.principal_type = public.rbac_principal_apikey()
+        AND EXISTS (
+          SELECT 1
+          FROM public.apikeys
+          WHERE apikeys.rbac_id = OLD.principal_id
+            AND public.is_nested_self_org_departure_cleanup(OLD.org_id, apikeys.user_id)
+        )
+      )
+    ) THEN
+      PERFORM public.assert_effective_super_admin_binding_removal(OLD.id, 'CANNOT_DELETE_LAST_SUPER_ADMIN_BINDING');
+    END IF;
+  ELSIF TG_OP = 'UPDATE'
+    AND NOT (
+      NEW.org_id IS NOT DISTINCT FROM OLD.org_id
+      AND NEW.principal_type IS NOT DISTINCT FROM OLD.principal_type
+      AND NEW.principal_id IS NOT DISTINCT FROM OLD.principal_id
+      AND public.is_active_org_super_admin_binding(
+        NEW.role_id,
+        NEW.scope_type,
+        NEW.principal_type,
+        NEW.org_id,
+        NEW.expires_at
+      )
+    )
+  THEN
+    PERFORM public.assert_effective_super_admin_binding_removal(OLD.id, 'CANNOT_DEMOTE_LAST_SUPER_ADMIN_BINDING');
+  END IF;
+
+  -- A future expiry removes this binding. Keep another non-expiring effective
+  -- administrator so a chain of scheduled expirations cannot orphan the org.
+  IF TG_OP = 'UPDATE'
+    AND NEW.expires_at IS NOT NULL
+    AND NEW.expires_at IS DISTINCT FROM OLD.expires_at
+    AND public.is_active_org_super_admin_binding(
+      OLD.role_id,
+      OLD.scope_type,
+      OLD.principal_type,
+      OLD.org_id,
+      OLD.expires_at
+    )
+    AND public.is_active_org_super_admin_binding(
+      NEW.role_id,
+      NEW.scope_type,
+      NEW.principal_type,
+      NEW.org_id,
+      NEW.expires_at
+    )
+    AND NOT public.has_effective_non_expiring_org_super_admin_after_removal(
+      NEW.org_id,
+      OLD.id
+    )
+  THEN
+    RAISE EXCEPTION 'CANNOT_DEMOTE_LAST_SUPER_ADMIN_BINDING'
+      USING HINT = 'At least one effective active organization super admin must remain after this binding expires.';
+  END IF;
+
+  IF public.is_internal_request_role(public.current_request_role()) THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  v_actor_id := auth.uid();
+
+  -- Invitees may clear their own pending invite bindings and insert the accepted
+  -- binding for the same invited role while the org_users invite is still pending.
+  IF TG_OP = 'DELETE'
+    AND v_actor_id IS NOT NULL
+    AND OLD.principal_type = public.rbac_principal_user()
+    AND OLD.principal_id = v_actor_id
+    AND OLD.scope_type = public.rbac_scope_org()
+    AND (
+      OLD.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+      OR EXISTS (
+        SELECT 1
+        FROM public.org_users
+        WHERE org_users.user_id = v_actor_id
+          AND org_users.org_id = OLD.org_id
+          AND org_users.is_invite IS TRUE
+      )
+    )
+  THEN
+    RETURN OLD;
+  END IF;
+
+  IF TG_OP = 'INSERT'
+    AND v_actor_id IS NOT NULL
+    AND NEW.principal_type = public.rbac_principal_user()
+    AND NEW.principal_id = v_actor_id
+    AND NEW.scope_type = public.rbac_scope_org()
+    AND NEW.reason = 'Accepted invitation'
+    AND NEW.app_id IS NULL
+    AND NEW.bundle_id IS NULL
+    AND NEW.channel_id IS NULL
+    AND EXISTS (
+      SELECT 1
+      FROM public.org_users
+      JOIN public.roles
+        ON roles.name = org_users.rbac_role_name
+        AND roles.scope_type = public.rbac_scope_org()
+      WHERE org_users.user_id = v_actor_id
+        AND org_users.org_id = NEW.org_id
+        AND org_users.is_invite IS TRUE
+        AND roles.id = NEW.role_id
+    )
+  THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'DELETE'
+    AND (
+      (
+        OLD.principal_type = public.rbac_principal_user()
+        AND public.is_nested_self_org_departure_cleanup(OLD.org_id, OLD.principal_id)
+      )
+      OR (
+        OLD.principal_type = public.rbac_principal_apikey()
+        AND EXISTS (
+          SELECT 1
+          FROM public.apikeys
+          WHERE apikeys.rbac_id = OLD.principal_id
+            AND public.is_nested_self_org_departure_cleanup(OLD.org_id, apikeys.user_id)
+        )
+      )
+    )
+  THEN
+    RETURN OLD;
+  END IF;
+
+  IF TG_OP <> 'DELETE'
+    AND pg_trigger_depth() > 1
+    AND current_setting('capgo.org_creation_bootstrap_org_id', true) = NEW.org_id::text
+    AND NEW.principal_type = public.rbac_principal_user()
+    AND NEW.scope_type = public.rbac_scope_org()
+    AND NEW.principal_id = NEW.granted_by
+    AND NEW.app_id IS NULL
+    AND NEW.bundle_id IS NULL
+    AND NEW.channel_id IS NULL
+    AND EXISTS (
+      SELECT 1
+      FROM public.orgs
+      WHERE orgs.id = NEW.org_id
+        AND orgs.created_by = NEW.principal_id
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM public.roles
+      WHERE roles.id = NEW.role_id
+        AND roles.scope_type = public.rbac_scope_org()
+        AND roles.name = public.rbac_role_org_super_admin()
+    )
+  THEN
+    RETURN NEW;
+  END IF;
+
+  -- The channel insert trigger is the sole creator of this non-assignable role.
+  -- validate_channel_preview_role_binding fires after this guard and checks the
+  -- exact active parent, key, organization, app, and channel scope.
+  IF TG_OP = 'INSERT'
+    AND pg_trigger_depth() > 1
+    AND NEW.principal_type = public.rbac_principal_apikey()
+    AND NEW.scope_type = public.rbac_scope_channel()
+    AND NEW.is_direct IS FALSE
+    AND NEW.parent_binding_id IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM public.roles
+      WHERE roles.id = NEW.role_id
+        AND roles.scope_type = public.rbac_scope_channel()
+        AND roles.name = 'channel_preview'
+        AND roles.is_assignable IS FALSE
+    )
+  THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP <> 'INSERT' THEN
+    SELECT roles.priority_rank
+    INTO v_old_role_priority
+    FROM public.roles
+    WHERE roles.id = OLD.role_id
+      AND roles.scope_type = OLD.scope_type
+    LIMIT 1;
+
+    PERFORM public.assert_request_principal_rank(
+      OLD.org_id,
+      v_old_role_priority,
+      'role_binding_old'
+    );
+  END IF;
+
+  IF TG_OP <> 'DELETE' THEN
+    SELECT roles.priority_rank
+    INTO v_new_role_priority
+    FROM public.roles
+    WHERE roles.id = NEW.role_id
+      AND roles.scope_type = NEW.scope_type
+      AND roles.is_assignable IS TRUE
+    LIMIT 1;
+
+    IF v_new_role_priority IS NULL THEN
+      PERFORM public.pg_log(
+        'deny: ROLE_BINDING_ROLE_UNKNOWN',
+        pg_catalog.jsonb_build_object('org_id', NEW.org_id, 'role_id', NEW.role_id)
+      );
+      RAISE EXCEPTION 'Admins cannot assign this role!';
+    END IF;
+
+    PERFORM public.assert_request_principal_rank(
+      NEW.org_id,
+      v_new_role_priority,
+      'role_binding_new'
+    );
+
+    -- Invitation acceptance trusts granted_by as the inviter, so a pending
+    -- invitation binding can only be attributed to the requesting user: the
+    -- authenticated user when there is one, otherwise the owner of the request
+    -- API key. It is never attributed to someone else.
+    -- A change of recipient, organization, scope or role is a new sponsorship, so
+    -- it must be recorded against the requesting user too; only an unrelated
+    -- change keeps the previous sponsor.
+    IF NEW.principal_type = public.rbac_principal_user()
+      AND NEW.scope_type = public.rbac_scope_org()
+      AND NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+      AND NEW.granted_by IS NOT NULL
+      AND (
+        TG_OP = 'INSERT'
+        OR NEW.granted_by IS DISTINCT FROM OLD.granted_by
+        OR NEW.reason IS DISTINCT FROM OLD.reason
+        OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
+        OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+        OR NEW.org_id IS DISTINCT FROM OLD.org_id
+        OR NEW.scope_type IS DISTINCT FROM OLD.scope_type
+        OR NEW.role_id IS DISTINCT FROM OLD.role_id
+      )
+      AND NEW.granted_by IS DISTINCT FROM COALESCE(
+        v_actor_id,
+        (
+          SELECT request_key.user_id
+          FROM public.find_apikey_by_value(public.get_apikey_header()) AS request_key
+          WHERE public.get_apikey_header() IS NOT NULL
+          LIMIT 1
+        )
+      )
+    THEN
+      PERFORM public.pg_log(
+        'deny: ROLE_BINDING_INVITATION_GRANTOR_MISMATCH',
+        pg_catalog.jsonb_build_object('org_id', NEW.org_id, 'granted_by', NEW.granted_by)
+      );
+      RAISE EXCEPTION 'Cannot attribute an invitation to another user'
+        USING ERRCODE = '42501';
+    END IF;
+
+    -- Rank alone is not enough: the caller must also hold every permission the
+    -- role grants at this scope (same rule as the API). Updates that keep the
+    -- role and the target unchanged are not rechecked, except when expires_at
+    -- moves later or is cleared, which extends or reactivates the binding, and
+    -- when a pending invitation changes grantor, and when a binding becomes a
+    -- pending invitation, since acceptance then grants its role on the sponsor's
+    -- behalf. Unrelated edits to an invitation that was already pending are not
+    -- rechecked.
+    -- Shortening the lifetime stays allowed without a recheck.
+    IF TG_OP = 'INSERT' THEN
+      PERFORM public.assert_request_principal_holds_role_permissions(
+        NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id, NEW.bundle_id
+      );
+    ELSIF NEW.role_id IS DISTINCT FROM OLD.role_id
+      OR NEW.scope_type IS DISTINCT FROM OLD.scope_type
+      OR NEW.org_id IS DISTINCT FROM OLD.org_id
+      OR NEW.app_id IS DISTINCT FROM OLD.app_id
+      OR NEW.channel_id IS DISTINCT FROM OLD.channel_id
+      OR NEW.bundle_id IS DISTINCT FROM OLD.bundle_id
+      OR NEW.principal_type IS DISTINCT FROM OLD.principal_type
+      OR NEW.principal_id IS DISTINCT FROM OLD.principal_id
+      OR (
+        NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+        AND NEW.granted_by IS DISTINCT FROM OLD.granted_by
+      )
+      OR (
+        NEW.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac')
+        AND NOT COALESCE(OLD.reason IN ('Pending invitation', 'Invited via invite_user_to_org_rbac'), false)
+      )
+      OR (
+        NEW.expires_at IS DISTINCT FROM OLD.expires_at
+        AND (
+          NEW.expires_at IS NULL
+          OR (OLD.expires_at IS NOT NULL AND NEW.expires_at > OLD.expires_at)
+        )
+      )
+    THEN
+      PERFORM public.assert_request_principal_holds_role_permissions(
+        NEW.role_id, NEW.org_id, NEW.app_id, NEW.channel_id, NEW.bundle_id
+      );
+    END IF;
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;

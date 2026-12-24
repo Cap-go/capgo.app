@@ -18,6 +18,7 @@ const RLS_DENIED = '42501'
 
 const sourceOrgId = randomUUID()
 const destinationOrgId = randomUUID()
+const thirdOrgId = randomUUID()
 const orgIds = [sourceOrgId, destinationOrgId]
 
 interface TestUser {
@@ -107,6 +108,7 @@ describe('access writes on a transferred app', () => {
   let bothAdmin: TestUser
   let sourceAdmin: TestUser
   let dualMember: TestUser
+  let thirdAdmin: TestUser
   let appReaderRoleId: string
 
   let appId: string
@@ -117,6 +119,7 @@ describe('access writes on a transferred app', () => {
     bothAdmin = await createSignedInUser('both-admin')
     sourceAdmin = await createSignedInUser('source-admin')
     dualMember = await createSignedInUser('dual-member')
+    thirdAdmin = await createSignedInUser('third-admin')
 
     for (const orgId of orgIds) {
       await executeSQL(
@@ -127,6 +130,12 @@ describe('access writes on a transferred app', () => {
       expect(await bindOrgRole(orgId, dualMember.id, 'org_member')).toBe(1)
     }
     expect(await bindOrgRole(sourceOrgId, sourceAdmin.id, 'org_super_admin')).toBe(1)
+
+    // bothAdmin has no role in this org.
+    await executeSQL(
+      'INSERT INTO public.orgs (id, created_by, management_email, name) VALUES ($1::uuid, $2::uuid, $3, $4)',
+      [thirdOrgId, thirdAdmin.id, `transfer-acl-${thirdOrgId}@example.com`, 'Transfer ACL third org'],
+    )
 
     const [role] = await executeSQL<{ id: string }>(
       `SELECT id FROM public.roles WHERE name = public.rbac_role_app_reader() AND scope_type = public.rbac_scope_app()`,
@@ -153,7 +162,7 @@ describe('access writes on a transferred app', () => {
 
   afterAll(async () => {
     await executeSQL('DELETE FROM public.apps WHERE owner_org = ANY($1::uuid[])', [orgIds])
-    await executeSQL('DELETE FROM public.orgs WHERE id = ANY($1::uuid[])', [orgIds])
+    await executeSQL('DELETE FROM public.orgs WHERE id = ANY($1::uuid[])', [[...orgIds, thirdOrgId]])
     await executeSQL('DELETE FROM public.users WHERE id = ANY($1::uuid[])', [userIds])
     for (const id of userIds)
       await getSupabaseClient().auth.admin.deleteUser(id)
@@ -282,5 +291,47 @@ describe('access writes on a transferred app', () => {
     expect(await overrides()).toHaveLength(0)
     expect(await sourceBindings()).toHaveLength(0)
     expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
+  })
+
+  it('removes leftover bindings of a third org without its role or its lock', async () => {
+    await executeSQL(
+      `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+       VALUES ('user', $1::uuid, $2::uuid, 'app', $3::uuid, $4::uuid, $1::uuid, 'Transfer ACL leftover', true)`,
+      [thirdAdmin.id, appReaderRoleId, thirdOrgId, appUuid],
+    )
+
+    const holder = new Client({ connectionString: POSTGRES_URL })
+    await holder.connect()
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT public.lock_rbac_orgs($1::uuid)', [thirdOrgId])
+
+      const session = await openUserTransaction(bothAdmin)
+      try {
+        await session.query(`SET LOCAL lock_timeout = '3s'`)
+        await session.query('SELECT public.transfer_app($1, $2::uuid)', [appId, destinationOrgId])
+        await session.query('COMMIT')
+      }
+      finally {
+        await session.end()
+      }
+    }
+    finally {
+      await holder.end()
+    }
+
+    expect(await executeSQL('SELECT owner_org FROM public.apps WHERE app_id = $1', [appId])).toEqual([{ owner_org: destinationOrgId }])
+    expect(await executeSQL('SELECT id FROM public.role_bindings WHERE app_id = $1::uuid AND org_id = $2::uuid', [appUuid, thirdOrgId])).toHaveLength(0)
+  })
+
+  it('transfers through the API when a third org still has a binding on the app', async () => {
+    await executeSQL(
+      `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+       VALUES ('user', $1::uuid, $2::uuid, 'app', $3::uuid, $4::uuid, $1::uuid, 'Transfer ACL leftover', true)`,
+      [thirdAdmin.id, appReaderRoleId, thirdOrgId, appUuid],
+    )
+
+    expect((await transfer()).error).toBeNull()
+    expect(await executeSQL('SELECT id FROM public.role_bindings WHERE app_id = $1::uuid AND org_id = $2::uuid', [appUuid, thirdOrgId])).toHaveLength(0)
   })
 })
