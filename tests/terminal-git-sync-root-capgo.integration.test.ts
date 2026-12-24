@@ -132,7 +132,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(scopeGit(scope, ws, 'diff', '--cached', '--name-status')).toBe('D\tonly.txt')
   })
 
-  it('restores a missing index on an unchanged pull', () => {
+  it('rejects a missing index on an unchanged pull', () => {
     const remote = bareRemote('missing-index')
     const ws = workspaceDir('missing-index-')
     writeFileSync(join(ws, 'only.txt'), 'tracked')
@@ -142,12 +142,12 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     rmSync(join(scope, 'index'))
     rmSync(join(ws, 'only.txt'))
 
-    expect(run('pull', ws, remote)).toMatchObject({ ok: true, commit: pushed.commit })
-    expect(readFileSync(join(ws, 'only.txt'), 'utf8')).toBe('tracked')
-    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+    expect(run('pull', ws, remote).output).toContain('pull again in a fresh workspace')
+    expect(existsSync(join(ws, 'only.txt'))).toBe(false)
+    expectBlockedPush(ws, remote)
   })
 
-  it('rebuilds a missing index with clean, modified and absent tracked files', () => {
+  it('blocks sync for a missing index with clean, modified and absent tracked files', () => {
     const remote = bareRemote('missing-mixed')
     const ws = workspaceDir('missing-mixed-')
     for (const file of ['clean', 'edited', 'missing'])
@@ -158,11 +158,12 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     rmSync(join(ws, 'missing'))
     writeFileSync(join(ws, 'edited'), 'local')
 
-    expect(run('pull', ws, remote).ok).toBe(true)
+    expect(run('pull', ws, remote).ok).toBe(false)
+    expectBlockedPush(ws, remote)
+    expect(readFileSync(join(ws, 'clean'), 'utf8')).toBe('tracked')
     expect(readFileSync(join(ws, 'edited'), 'utf8')).toBe('local')
-    expect(readFileSync(join(ws, 'missing'), 'utf8')).toBe('tracked')
-    expect(scopeGit(scope, ws, 'diff', '--name-only')).toBe('edited')
-    expect(scopeGit(scope, ws, 'diff', '--cached', '--name-only')).toBe('')
+    expect(existsSync(join(ws, 'missing'))).toBe(false)
+    expect(existsSync(join(scope, 'index'))).toBe(false)
   })
 
   it('pulls again immediately after push without requiring a new remote tip', () => {
@@ -194,7 +195,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()).toBe(mainKey)
   })
 
-  it('switches branches and repairs an interrupted switch with real scope keys', () => {
+  it('stops at an interrupted switch with real scope keys', () => {
     const branchRemote = bareRemote('branch-switch')
     const seedMain = workspaceDir('sm-')
     writeFileSync(join(seedMain, 'main.txt'), 'main')
@@ -209,11 +210,11 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     const releaseKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
     writeFileSync(join(gitDir(ws), '.switch-in-progress'), `${mainKey}\n${releaseKey}\n${branchRemote}\nmain\n`)
     writeFileSync(join(gitDir(ws), '.active-key'), releaseKey)
-    const repair = runRepair(ws)
-    expect(repair.status, `${repair.stdout}${repair.stderr}`).toBe(0)
-    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
-    expect(spawnSync('test', ['-e', join(ws, 'rel.txt')]).status).not.toBe(0)
-    expect(readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()).toBe(mainKey)
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, branchRemote, 'release')
+    expect(readFileSync(join(ws, 'rel.txt'), 'utf8')).toBe('rel')
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+    expect(readFileSync(join(gitDir(ws), '.active-key'), 'utf8')).toBe(releaseKey)
   })
 
   it('rejects push to branch A after a switch journal names B while active metadata is stale', () => {
@@ -623,10 +624,11 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     rmSync(join(activeScopeDir(ws), 'HEAD'))
     const blocked = run('pull', ws, remote, 'other')
     expect(blocked.ok).toBe(false)
-    expect(blocked.output).toContain('Pull main first')
+    expect(blocked.output).toContain('pull again in a fresh workspace')
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('edited')
     expect(existsSync(join(ws, 'other.txt'))).toBe(false)
-    expect(run('pull', ws, remote).ok).toBe(true)
+    expect(run('pull', ws, remote).ok).toBe(false)
+    expectBlockedPush(ws, remote)
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('edited')
   })
 
@@ -691,124 +693,47 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   })
 
   const killScriptBefore = (line: string) => inject('push', line, `\nkill -9 $$${line}`)
-  const failNetworkPush = () => buildGitSyncScript('push').replaceAll('push_out=$(g_net push', () => 'push_out=$(echo FORCED_PUSH_FAILURE; false')
 
-  it.each(['\ng_ws add -A ||', '\nensure_ws_repo ||'])('resumes a retained branch creation after a failed network push (first stop: %j)', (firstStop) => {
-    const remote = bareRemote(`resume-branch-${firstStop.includes('add') ? 'seeded' : 'unborn'}`)
-    const ws = workspaceDir('resume-branch-')
-    writeFileSync(join(ws, 'file'), 'main')
-    const base = run('push', ws, remote)
-    expect(base.ok).toBe(true)
-    const scope = join(gitDir(ws), 'scopes', scopeKey(remote, 'feature'))
-    const marker = join(gitDir(ws), `.scope-pending-${scopeKey(remote, 'feature')}`)
-    writeFileSync(join(ws, 'file'), 'feature')
-    // The scope has to exist already for the retry to keep it.
-    expect(run('push', ws, remote, 'feature', 'first', killScriptBefore(firstStop)).ok).toBe(false)
-    mkdirSync(scope, { recursive: true })
-    const failed = run('push', ws, remote, 'feature', 'feature work', failNetworkPush())
-    expect(failed.output).toContain('FORCED_PUSH_FAILURE')
-    const retained = scopeGit(scope, ws, 'rev-parse', 'HEAD')
-    expect(readFileSync(marker, 'utf8')).toContain(retained)
-    expect(spawnSync('stat', ['-c', '%u', marker]).stdout.toString().trim()).toBe('0')
-
-    writeFileSync(join(ws, 'later'), 'later')
-    const resumed = run('push', ws, remote, 'feature', 'later work')
-    expect(resumed.ok, resumed.output).toBe(true)
-    expect(runGit(['--git-dir', remote, 'rev-parse', 'feature^']).trim()).toBe(retained)
-    expect(runGit(['--git-dir', remote, 'rev-parse', 'feature^^']).trim()).toBe(base.commit)
-    expect(existsSync(marker)).toBe(false)
-  })
-
-  it('does not resume a retained branch creation from another workspace state or a changed scope', () => {
-    const remote = bareRemote('resume-refused')
-    const ws = workspaceDir('resume-refused-')
-    writeFileSync(join(ws, 'file'), 'main')
-    expect(run('push', ws, remote).ok).toBe(true)
-    writeFileSync(join(ws, 'file'), 'feature')
-    const beforePush = '\nif [ "$CREATED_FROM_PREV" = "1" ]; then\n  push_out'
-    expect(run('push', ws, remote, 'feature', 'feature work', killScriptBefore(beforePush)).ok).toBe(false)
-    const scope = join(gitDir(ws), 'scopes', scopeKey(remote, 'feature'))
-    const retained = scopeGit(scope, ws, 'rev-parse', 'HEAD')
-
-    // Publishing main moves the commit that the creation started from.
-    writeFileSync(join(ws, 'file'), 'main v2')
-    expect(run('push', ws, remote).ok).toBe(true)
-    const stale = run('push', ws, remote, 'feature')
-    expect(stale.ok).toBe(false)
-    expect(stale.output).toContain('earlier snapshot')
-    expect(scopeGit(scope, ws, 'rev-parse', 'HEAD')).toBe(retained)
-
-    scopeGit(scope, ws, 'update-ref', 'HEAD', scopeGit(scope, ws, 'commit-tree', '-p', retained, '-m', 'own', 'HEAD^{tree}'))
-    const changed = run('push', ws, remote, 'feature')
-    expect(changed.ok).toBe(false)
-    expect(changed.output).toContain('local history')
-    expect(runGit(['--git-dir', remote, 'for-each-ref', '--format=%(refname)']).trim()).toBe('refs/heads/main')
-  })
-
-  it.each([
-    ['before the mirror update', '\nscope_to_mirror ||'],
-    ['before the network push', '\nif [ "$CREATED_FROM_PREV" = "1" ]; then\n  push_out'],
-  ])('resumes a push to another repository stopped %s only with the same files', (_label, stop) => {
-    const suffix = stop.includes('scope_to_mirror') ? 'mirror' : 'network'
-    const repoA = bareRemote(`snapshot-a-${suffix}`)
-    const repoB = bareRemote(`snapshot-b-${suffix}`)
-    const ws = workspaceDir('snapshot-')
-    writeFileSync(join(ws, 'file'), 'content')
-    expect(run('push', ws, repoA).ok).toBe(true)
-    expect(run('push', ws, repoB, 'main', 'first', killScriptBefore(stop)).ok).toBe(false)
-    const prepared = scopeGit(join(gitDir(ws), 'scopes', scopeKey(repoB, 'main')), ws, 'rev-parse', 'HEAD')
-
-    writeFileSync(join(ws, 'later'), 'edit for A')
-    const blocked = run('push', ws, repoB)
-    expect(blocked.ok).toBe(false)
-    expect(blocked.output).toContain('earlier snapshot')
-    expect(runGit(['--git-dir', repoB, 'for-each-ref']).trim()).toBe('')
-
-    rmSync(join(ws, 'later'))
-    expect(run('push', ws, repoB)).toMatchObject({ ok: true, commit: prepared })
-    expect(runGit(['--git-dir', repoB, 'rev-parse', 'main']).trim()).toBe(prepared)
-  })
-
-  it('does not stage new files on a commit made before the retry state was recorded', () => {
-    const repoA = bareRemote('unrecorded-a')
-    const repoB = bareRemote('unrecorded-b')
-    const ws = workspaceDir('unrecorded-')
-    writeFileSync(join(ws, 'file'), 'content')
-    expect(run('push', ws, repoA).ok).toBe(true)
-    expect(run('push', ws, repoB, 'main', 'first', killScriptBefore('\nif [ -f "$SCOPE_PENDING" ]; then write_scope_pending')).ok).toBe(false)
-    writeFileSync(join(ws, 'later'), 'edit for A')
-    expect(run('push', ws, repoB).output).toContain('cached repository')
-    expect(runGit(['--git-dir', repoB, 'for-each-ref']).trim()).toBe('')
-  })
-
-  it('retries an unfinished first push but keeps the guard once the mirror has a commit', () => {
-    const repoA = bareRemote('unfinished-a')
-    const ws = workspaceDir('unfinished-')
-    writeFileSync(join(ws, 'file'), 'content')
-    expect(run('push', ws, repoA).ok).toBe(true)
-    const killBefore = (line: string) => {
-      const script = buildGitSyncScript('push')
-      expect(script.split(line)).toHaveLength(2)
-      return script.replace(line, () => `\nkill -9 $$${line}`)
+  const pushStops = [
+    ['before init', '\nensure_ws_repo ||'],
+    ['before staging', '\ng_ws add -A ||'],
+    ['before export', '\nscope_to_mirror ||'],
+    ['before network', '\nif [ "$CREATED_FROM_PREV" = "1" ]; then\n  push_out'],
+    ['after network', '\nattach_scope_branch "$MIRROR_COMMIT"'],
+  ]
+  it.each(pushStops)('blocks an interrupted push to a new branch or the active branch (%s)', (step, stop) => {
+    const remote = bareRemote('push-stop-' + step.replace(' ', '-'))
+    for (const branch of ['main', 'feature']) {
+      const ws = workspaceDir('push-stop-')
+      if (branch === 'main') {
+        writeFileSync(join(ws, 'file'), 'original')
+        expect(run('push', ws, remote).ok).toBe(true)
+      }
+      else {
+        expect(run('pull', ws, remote).ok).toBe(true)
+      }
+      writeFileSync(join(ws, 'file'), 'new ' + branch)
+      expect(run('push', ws, remote, branch, undefined, killScriptBefore(stop)).ok).toBe(false)
+      const marker = join(gitDir(ws), '.scope-pending-' + scopeKey(remote, branch))
+      expect(spawnSync('stat', ['-c', '%u', marker]).stdout.toString().trim()).toBe('0')
+      expect(runRepair(ws).status).toBe(1)
+      expectBlockedPush(ws, remote, branch)
+      writeFileSync(join(ws, 'later'), 'local')
+      expectBlockedPush(ws, remote, branch)
+      expect(run('pull', ws, remote, branch).ok).toBe(false)
+      expect(existsSync(marker)).toBe(true)
     }
+  })
 
-    const repoB = bareRemote('unfinished-b')
-    const scopeB = join(gitDir(ws), 'scopes', scopeKey(repoB, 'main'))
-    expect(run('push', ws, repoB, 'main', 'first', killBefore('\ng_ws add -A ||')).ok).toBe(false)
-    expect(existsSync(scopeB)).toBe(true)
-    expect(run('pull', ws, repoB)).toMatchObject({ status: 'remote_empty' })
-    const retried = run('push', ws, repoB)
-    expect(retried.ok, retried.output).toBe(true)
-    expect(run('pull', ws, repoA).ok).toBe(true)
-    // Established now: missing sandbox HEAD and mirror must not reopen the first-push path.
-    rmSync(join(scopeB, 'HEAD'))
-    rmSync(join(gitDir(ws), 'mirrors', scopeKey(repoB, 'main')), { recursive: true })
-    expect(run('push', ws, repoB).output).toContain('cached repository')
-
-    const repoC = bareRemote('unfinished-c')
-    expect(run('push', ws, repoC, 'main', 'first', killBefore('\nif [ "$CREATED_FROM_PREV" = "1" ]; then\n  push_out')).ok).toBe(false)
-    rmSync(join(gitDir(ws), 'scopes', scopeKey(repoC, 'main'), 'HEAD'))
-    expect(run('push', ws, repoC).output).toContain('cached repository')
+  it.each(['first checkout', 'active pull'])('blocks a push after interruption before publishing a %s', (step) => {
+    const { remote, ws } = switchFixture('pull-stop-' + step.replace(' ', '-'))
+    const local = step === 'first checkout' ? workspaceDir('first-') : ws
+    const stop = inject('pull', afterTargetFiles, '\nkill -9 $$' + afterTargetFiles)
+    expect(run('pull', local, remote, 'main', undefined, stop).ok).toBe(false)
+    expect(readFileSync(join(local, 'main.txt'), 'utf8')).toBe('main')
+    expect(runRepair(local).status).toBe(1)
+    expectBlockedPush(local, remote)
+    expectBlockedPush(local, bareRemote('unrelated-' + step.replace(' ', '-')))
   })
 
   it('keeps the switch journal when the previous scope cannot be restored', () => {
@@ -836,13 +761,13 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(run('pull', ws, remote, 'other').ok).toBe(false)
     expect(existsSync(journal)).toBe(true)
     renameSync(savedHead, join(mainScope, 'HEAD'))
-    const repaired = runRepair(ws)
-    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
-    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
-    expect(existsSync(journal)).toBe(false)
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
   })
 
-  it.each([5, 4])('restores pruned files after the previous index was replaced (journal lines: %i)', (lines) => {
+  it.each([5, 4])('leaves the journal intact after the previous index was replaced (journal lines: %i)', (lines) => {
     const remote = bareRemote(`journal-index-${lines}`)
     const seed = workspaceDir('journal-index-seed-')
     writeFileSync(join(seed, 'other.txt'), 'other')
@@ -861,18 +786,18 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(recorded[4]).toBe(tree)
     writeFileSync(journal, `${recorded.slice(0, lines).join('\n')}\n`)
 
-    // An unavailable tree stops the recovery and keeps the journal.
+    // Restoring a missing object must not unblock an interrupted switch.
     const object = join(scope, 'objects', tree.slice(0, 2), tree.slice(2))
     renameSync(object, join(root, 'saved-tree'))
     expect(runRepair(ws).status).toBe(1)
     expect(existsSync(journal)).toBe(true)
     renameSync(join(root, 'saved-tree'), object)
 
-    const repaired = runRepair(ws)
-    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
-    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
-    expect(existsSync(journal)).toBe(false)
-    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+    expect(scopeGit(scope, ws, 'ls-files')).toBe('')
   })
 
   /** A workspace on main, and the remote branch `other` with other.txt and shared.txt. */
@@ -932,90 +857,147 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   const beforeMarker = '\n  write_metadata .switch-committed "$SCOPE_KEY"'
   const killedInConflict = () => inject('pull', beforeMarker, `\n  kill -9 $$${beforeMarker}`)
 
-  function expectMergePublished({ remote, ws, target, journal, local, tip }: ReturnType<typeof conflictFixture>) {
-    const pushed = run('push', ws, remote, 'other')
-    expect(pushed.ok, pushed.output).toBe(true)
-    expect(runGit(['--git-dir', remote, 'show', 'other:other.txt'])).toBe('my resolution')
-    expect(runGit(['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'other']).trim()).toBe('other.txt\nshared.txt')
-    expect(runGit(['--git-dir', remote, 'log', '-1', '--format=%P', 'other']).trim()).toBe(`${local} ${tip}`)
-    expect(activeScopeDir(ws)).toBe(target)
-    expect(existsSync(join(target, 'MERGE_HEAD'))).toBe(false)
-    expect(existsSync(journal)).toBe(false)
-    expect(run('pull', ws, remote).ok).toBe(true)
-    expect(readdirSync(ws)).toEqual(['main.txt'])
+  // Check real refs, including unpublished local commits and branches that do not exist yet.
+  function expectBlockedPush(ws: string, remote: string, branch = 'main') {
+    const refs = () => [remote, ...readdirSync(join(gitDir(ws), 'scopes')).map(key => join(gitDir(ws), 'scopes', key))]
+      .filter(dir => existsSync(join(dir, 'HEAD')))
+      .map(dir => runGit(['--git-dir', dir, 'for-each-ref']))
+    const before = refs()
+    const result = run('push', ws, remote, branch)
+    expect(refs()).toEqual(before)
+    expect(result.status, result.output).toBe('failed')
+    expect(result.output).toContain('pull again in a fresh workspace')
   }
 
-  it.each([['push', 'other'], ['pull', 'other'], ['push', 'main'], ['pull', 'main']] as const)('publishes an edited conflict resolution after the switch dies before the marker (next sync: %s %s)', (action, branch) => {
-    const fixture = conflictFixture(`conflict-${action}-${branch}`)
-    const { remote, ws, target, journal } = fixture
-    expect(run('pull', ws, remote, 'other', undefined, killedInConflict()).ok).toBe(false)
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toContain('<<<<<<<')
-    writeFileSync(join(ws, 'other.txt'), 'my resolution')
-
-    // Repair has no channel to report the conflict, so it leaves the state for the next sync.
-    expect(runRepair(ws).status).toBe(1)
-    expect(existsSync(join(target, 'MERGE_HEAD'))).toBe(true)
-    expect(existsSync(journal)).toBe(true)
-
-    const resumed = run(action, ws, remote, branch)
-    expect(resumed.status, resumed.output).toBe('pending_merge')
-    expect(resumed.output).toContain('Conflicted files:\nother.txt')
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
-    expect(readFileSync(join(gitDir(ws), '.active-url'), 'utf8')).toBe(remote)
-    expect(readFileSync(join(gitDir(ws), '.active-branch'), 'utf8')).toBe('other')
-    expectMergePublished(fixture)
+  it('fails closed before an interrupted first push records its seed identity', () => {
+    const { remote, ws } = switchFixture('seed-identity')
+    const other = bareRemote('other-identity')
+    const editor = workspaceDir('other-identity-')
+    writeFileSync(join(editor, 'unrelated'), 'private to other')
+    expect(run('push', editor, other).ok).toBe(true)
+    const stop = killScriptBefore('\n  GIT_DIR="$SAVED_GIT_DIR"\n  export GIT_DIR')
+    expect(run('push', ws, remote, 'feature', undefined, stop).ok).toBe(false)
+    const pulled = run('pull', ws, other)
+    expectBlockedPush(ws, remote, 'feature')
+    expect(pulled.output).toContain('pull again in a fresh workspace')
+    expect(runGit(['--git-dir', remote, 'for-each-ref', 'refs/heads/feature'])).toBe('')
   })
 
-  it('publishes a conflict resolution once a recreated file of the previous branch is removed', () => {
-    const fixture = conflictFixture('conflict-leftover')
-    const { remote, ws } = fixture
-    const merge = '\n  g_ws merge --no-edit'
-    const pulled = run('pull', ws, remote, 'other', undefined, inject('pull', merge, `\n  printf saved > main.txt${merge}`))
-    expect(pulled.status, pulled.output).toBe('merge_conflict')
-    expect(pulled.output).toContain('  main.txt\n')
-    expect(pulled.output).toContain('Conflicted files:\nother.txt')
-    writeFileSync(join(ws, 'other.txt'), 'my resolution')
-
-    const blocked = run('push', ws, remote, 'other')
-    expect(blocked.ok).toBe(false)
-    expect(blocked.output).toContain('  main.txt')
-    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('saved')
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
-
-    rmSync(join(ws, 'main.txt'))
-    expect(run('push', ws, remote, 'other').status).toBe('pending_merge')
-    expectMergePublished(fixture)
+  it('fails closed when a missing index and obstructed checkout could become deletions', () => {
+    const remote = bareRemote('missing-obstruction')
+    const ws = workspaceDir('missing-obstruction-')
+    mkdirSync(join(ws, 'dir'))
+    writeFileSync(join(ws, 'dir/two'), 'two')
+    writeFileSync(join(ws, 'one'), 'one')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    rmSync(join(scope, 'index'))
+    rmSync(join(ws, 'one'))
+    rmSync(join(ws, 'dir'), { recursive: true })
+    writeFileSync(join(ws, 'dir'), 'obstruction')
+    const first = run('pull', ws, remote)
+    rmSync(join(ws, 'dir'))
+    const second = run('pull', ws, remote)
+    expectBlockedPush(ws, remote)
+    for (const result of [first, second]) {
+      expect(result.ok).toBe(false)
+      expect(result.output).toContain('pull again in a fresh workspace')
+    }
+    expect(existsSync(join(scope, 'index'))).toBe(false)
+    expect(runGit(['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main'])).toBe('dir/two\none\n')
   })
 
-  it('keeps an interrupted merge blocked when it is not of the recorded commits', () => {
-    const { remote, ws, target, journal, local } = conflictFixture('conflict-foreign')
-    expect(run('pull', ws, remote, 'other', undefined, killedInConflict()).ok).toBe(false)
-    writeFileSync(join(ws, 'other.txt'), 'my resolution')
-    writeFileSync(join(target, 'MERGE_HEAD'), `${local}\n`)
-    const blocked = run('push', ws, remote, 'other')
-    expect(blocked.status).toBe('failed')
-    expect(blocked.output).toContain('An interrupted merge has pending changes.')
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
-    expect(existsSync(journal)).toBe(true)
-  })
-
-  it('recovers the initial prune without the previous index before allowing a push', () => {
-    const { remote, ws, journal } = switchFixture('lost-prev-index')
+  it.each(['missing', 'replaced'])('fails closed after initial prune with a %s index', (mode) => {
+    const { remote, ws, journal } = switchFixture('lost-prev-index-' + mode)
     const scope = activeScopeDir(ws)
     const stop = inject('pull', '\n  rm -f "$GIT_BASE/.capgo-prune-err-$$"', '\n  kill -9 $$')
     expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
     expect(readdirSync(ws)).toEqual([])
-    expect(readFileSync(journal, 'utf8').split('\n')[1]).toBe('')
-    rmSync(join(scope, 'index'))
-    expect(runRepair(ws).status).toBe(0)
-    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
-    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
-    expect(existsSync(journal)).toBe(false)
-    expect(run('push', ws, remote).ok).toBe(true)
+    if (mode === 'missing')
+      rmSync(join(scope, 'index'))
+    else
+      scopeGit(scope, ws, 'add', '-A')
+    const repair = runRepair(ws)
+    expectBlockedPush(ws, remote)
+    expect(repair.status).toBe(1)
+    expect(existsSync(journal)).toBe(true)
     expect(runGit(['--git-dir', remote, 'show', 'main:main.txt'])).toBe('main')
   })
 
-  it('repairs a missing index before merging a remote addition', () => {
+  it.each([['switch marker', beforeMarker], ['active key', 'write_metadata .active-key "$1"']])('fails closed if a previous file reappears immediately before publishing the %s', (step, marker) => {
+    const { remote, ws, journal } = switchFixture('publication-' + step.replace(' ', '-'))
+    const raced = inject('pull', marker, marker === beforeMarker ? '\n  printf saved > main.txt' + marker : 'printf saved > main.txt && ' + marker)
+    const pulled = run('pull', ws, remote, 'other', undefined, raced)
+    expectBlockedPush(ws, remote, 'other')
+    expect(pulled.ok).toBe(false)
+    expect(pulled.output).toContain('main.txt')
+    expect(pulled.output).toContain('pull again in a fresh workspace')
+    expect(existsSync(journal)).toBe(true)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('saved')
+  })
+
+  it('fails closed on an open descriptor append immediately before unlink', () => {
+    const { remote, ws } = switchFixture('unlink-writer')
+    const prune = inject('pull', beforeCheck, '\n  exec 8>>main.txt' + beforeCheck)
+    const unlink = '    fs.unlinkSync(held);'
+    expect(prune.split(unlink)).toHaveLength(2)
+    const raced = prune.replace(unlink, '    fs.writeSync(8,"-late");\n' + unlink)
+    const pulled = run('pull', ws, remote, 'other', undefined, raced)
+    expectBlockedPush(ws, remote, 'other')
+    expect(pulled.ok).toBe(false)
+    expect(pulled.output).toContain('pull again in a fresh workspace')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main-late')
+  })
+
+  it.each(['edited', 'staged', 'foreign merge'])('fails closed and preserves an interrupted conflict resolution (%s)', (mode) => {
+    const { remote, ws, target, journal, local } = conflictFixture('conflict-' + mode.replace(' ', '-'))
+    expect(run('pull', ws, remote, 'other', undefined, killedInConflict()).ok).toBe(false)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toContain('<<<<<<<')
+    writeFileSync(join(ws, 'other.txt'), 'my resolution')
+    if (mode === 'staged')
+      scopeGit(target, ws, 'add', 'other.txt')
+    if (mode === 'foreign merge')
+      writeFileSync(join(target, 'MERGE_HEAD'), local + '\n')
+    const index = readFileSync(join(target, 'index'))
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote, 'other')
+    expectBlockedPush(ws, remote, 'other')
+    expectBlockedPush(ws, remote)
+    expect(run('pull', ws, remote, 'other').status).toBe('failed')
+    expect(readFileSync(join(target, 'index'))).toEqual(index)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
+    expect(existsSync(join(target, 'MERGE_HEAD'))).toBe(true)
+    expect(existsSync(journal)).toBe(true)
+  })
+
+  it('allows a regular conflicted switch to finish with a merge commit', () => {
+    const { remote, ws, target, journal, local, tip } = conflictFixture('normal-conflict')
+    expect(run('pull', ws, remote, 'other').status).toBe('merge_conflict')
+    expect(activeScopeDir(ws)).toBe(target)
+    expect(existsSync(journal)).toBe(false)
+    writeFileSync(join(ws, 'other.txt'), 'my resolution')
+    expect(run('push', ws, remote, 'other').ok).toBe(true)
+    expect(runGit(['--git-dir', remote, 'show', 'other:other.txt'])).toBe('my resolution')
+    expect(runGit(['--git-dir', remote, 'log', '-1', '--format=%P', 'other']).trim()).toBe([local, tip].join(' '))
+  })
+
+  it('leaves a conflict and a recreated previous file untouched when activation fails', () => {
+    const { remote, ws, journal } = conflictFixture('conflict-leftover')
+    const merge = '\n  g_ws merge --no-edit'
+    const pulled = run('pull', ws, remote, 'other', undefined, inject('pull', merge, '\n  printf saved > main.txt' + merge))
+    expect(pulled.status).toBe('failed')
+    expect(pulled.output).toContain('main.txt')
+    expect(pulled.output).toContain('pull again in a fresh workspace')
+    writeFileSync(join(ws, 'other.txt'), 'my resolution')
+    expectBlockedPush(ws, remote, 'other')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('saved')
+    rmSync(join(ws, 'main.txt'))
+    expectBlockedPush(ws, remote, 'other')
+    expect(existsSync(journal)).toBe(true)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
+  })
+
+  it('blocks a missing index before merging a remote addition', () => {
     const { remote, ws, seed } = switchFixture('lost-pull-index')
     expect(run('pull', ws, remote, 'other').ok).toBe(true)
     const scope = activeScopeDir(ws)
@@ -1024,14 +1006,13 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     writeFileSync(join(seed, 'addition'), 'new')
     expect(run('push', seed, remote, 'other').ok).toBe(true)
     const pulled = run('pull', ws, remote, 'other')
-    expect(pulled.ok, pulled.output).toBe(true)
-    expect(scopeGit(scope, ws, 'diff', '--cached', '--name-status')).toBe('')
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
-    expect(readFileSync(join(ws, 'addition'), 'utf8')).toBe('new')
-    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+    expect(pulled.ok).toBe(false)
+    expectBlockedPush(ws, remote, 'other')
+    expect(existsSync(join(scope, 'index'))).toBe(false)
+    expect(existsSync(join(ws, 'addition'))).toBe(false)
   })
 
-  it('rejects a pending branch seed after pulling another repository', () => {
+  it('rejects a pending branch seed and prevents pulling another repository', () => {
     const { remote, ws } = switchFixture('pending-seed')
     const other = bareRemote('other-repository')
     const editor = workspaceDir('other-repo-')
@@ -1041,10 +1022,10 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(run('push', ws, remote, 'feature', undefined, stop).ok).toBe(false)
     const feature = join(gitDir(ws), 'scopes', scopeKey(remote, 'feature'))
     expect(scopeGit(feature, ws, 'rev-parse', 'HEAD')).toBe(scopeGit(activeScopeDir(ws), ws, 'rev-parse', 'HEAD'))
-    expect(run('pull', ws, other).ok).toBe(true)
-    expect(run('push', ws, remote, 'feature').output).toContain('another repository')
+    expect(run('pull', ws, other).ok).toBe(false)
+    expectBlockedPush(ws, remote, 'feature')
     expect(runGit(['--git-dir', remote, 'for-each-ref', 'refs/heads/feature'])).toBe('')
-    expect(readdirSync(ws)).toEqual(['unrelated'])
+    expect(readdirSync(ws)).toEqual(['main.txt'])
   })
 
   it('keeps an append through a descriptor opened before pruning and written after hashing', () => {
@@ -1057,7 +1038,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readdirSync(ws)).toEqual(['main.txt'])
   })
 
-  it('repairs a cached file before merging its remote replacement by a directory', () => {
+  it('preserves an interrupted cached file checkout before merging its remote replacement by a directory', () => {
     const { remote, ws, seed, journal } = switchFixture('cached-file')
     expect(run('pull', ws, remote, 'other').ok).toBe(true)
     expect(run('pull', ws, remote).ok).toBe(true)
@@ -1068,12 +1049,10 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     const merge = '\n  g_ws merge --no-edit'
     expect(run('pull', ws, remote, 'other', undefined, inject('pull', merge, `\n  kill -9 $$${merge}`)).ok).toBe(false)
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
-    const repaired = runRepair(ws)
-    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0)
-    expect(existsSync(journal)).toBe(false)
-    expect(readdirSync(ws)).toEqual(['main.txt'])
-    expect(run('pull', ws, remote, 'other').ok).toBe(true)
-    expect(readFileSync(join(ws, 'other.txt/new'), 'utf8')).toBe('new')
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
   })
 
   it('stops a late save to a pruned path from reaching the target branch', () => {
@@ -1127,15 +1106,15 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readdirSync(ws)).toEqual(['main.txt'])
   })
 
-  it('removes CRLF target files after an interruption even with an empty target index', () => {
+  it('preserves CRLF target files after an interruption even with an empty target index', () => {
     const { remote, ws, journal } = convertedFixture('converted-repair')
     const stop = inject('pull', afterTargetFiles, `\ng_ws read-tree --empty; kill -9 $$${afterTargetFiles}`)
     expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('tracked\r\n')
-    const repaired = runRepair(ws)
-    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
-    expect(existsSync(journal)).toBe(false)
-    expect(readdirSync(ws)).toEqual(['main.txt'])
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('tracked\r\n')
   })
 
   it('applies the scope smudge filter as capgo without the network credentials', () => {
@@ -1152,7 +1131,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(existsSync(join(ws, 'main.txt'))).toBe(false)
   })
 
-  const afterCheck = '\n    shift 4; set -- "$prune_mode" "$@"'
+  const afterCheck = '\n  shift 4; set -- "$prune_mode" "$@"'
 
   // LF bytes convert to the recorded blob under eol=crlf, so pruning them loses nothing. Bytes written after the
   // check were never compared by Git, so that attempt stops. Git status then reports the file as modified because
@@ -1230,17 +1209,14 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(scopeGit(activeScopeDir(ws), ws, 'status', '--porcelain')).toBe('M z-last')
   })
 
-  it.each([['tracked\n', true], ['edited\n', false]])('repairs an interrupted switch only if a rewritten CRLF target file is clean (%j)', (content, clean) => {
+  it.each([['tracked\n', true], ['edited\n', false]])('keeps a rewritten CRLF file on an interrupted switch (%j)', (content, clean) => {
     const { remote, ws } = convertedFixture(`clean-repair-${clean}`)
     const stop = inject('pull', afterTargetFiles, `\nkill -9 $$${afterTargetFiles}`)
     expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
     writeFileSync(join(ws, 'other.txt'), content)
-    const repaired = runRepair(ws)
-    expect(repaired.status === 0, `${repaired.stdout}${repaired.stderr}`).toBe(clean)
-    if (clean)
-      expect(readdirSync(ws)).toEqual(['main.txt'])
-    else
-      expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe(content)
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote, 'other')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe(content)
   })
 
   it('does not use edited attributes to decide whether another file is clean', () => {
@@ -1332,7 +1308,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
   })
 
-  it.each(['rollback', 'recovery', 'initial prune'])('restores the previous branch when both branches have submodules (%s)', (mode) => {
+  it.each(['rollback', 'recovery', 'initial prune'])('preserves submodules during rollback or interruption (%s)', (mode) => {
     const { remote, seed, ws, journal } = switchFixture(`gitlink-${mode.replace(' ', '-')}`)
     pushGitlink(remote, ws, 'main', 'libs/sub')
     pushGitlink(remote, seed, 'other', 'vendor/dep')
@@ -1346,18 +1322,20 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     if (mode !== 'rollback') {
       expect(existsSync(join(ws, 'libs'))).toBe(false)
       expect(existsSync(journal)).toBe(true)
-      const repaired = runRepair(ws)
-      expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
+      expect(runRepair(ws).status).toBe(1)
+      expectBlockedPush(ws, remote)
+      expect(existsSync(journal)).toBe(true)
+      if (mode === 'recovery')
+        expect(readFileSync(join(ws, 'vendor/dep/own'), 'utf8')).toBe('keep')
+      return
     }
     expect(existsSync(journal)).toBe(false)
     expect(activeScopeDir(ws)).toBe(scope)
     expect(readdirSync(join(ws, 'libs/sub'))).toEqual([])
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
     expect(existsSync(join(ws, 'other.txt'))).toBe(false)
-    if (mode !== 'initial prune') {
-      expect(readFileSync(join(ws, 'vendor/dep/own'), 'utf8')).toBe('keep')
-      rmSync(join(ws, 'vendor'), { recursive: true })
-    }
+    expect(readFileSync(join(ws, 'vendor/dep/own'), 'utf8')).toBe('keep')
+    rmSync(join(ws, 'vendor'), { recursive: true })
     expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
   })
 
@@ -1420,14 +1398,13 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
       expect(existsSync(join(gitDir(ws), '.switch-committed'))).toBe(true)
     }
     rmSync(fault, { recursive: true })
-    expect(runRepair(ws).status).toBe(0)
-    expect(existsSync(journal)).toBe(false)
-    const forward = name === '.active-branch'
-    expect(readFileSync(join(gitDir(ws), '.active-branch'), 'utf8')).toBe(forward ? 'other' : 'main')
-    expect(readdirSync(ws).sort()).toEqual(forward ? ['other.txt', 'shared.txt'] : ['main.txt'])
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expect(readdirSync(ws).sort()).toEqual(['other.txt', 'shared.txt'])
   })
 
-  it('recovers an edit after interruption between the protected rename and comparison', () => {
+  it('keeps a protected edit after interruption between the protected rename and comparison', () => {
     const { remote, ws, journal } = switchFixture('prune-interrupted')
     const rename = 'fs.renameSync(base,held);'
     const script = inject('pull', rename, `fs.writeFileSync(base,"edited");${rename}process.exit(1);`)
@@ -1438,13 +1415,13 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(runRepair(ws).status).toBe(1)
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('new arrival')
     rmSync(join(ws, 'main.txt'))
-    expect(runRepair(ws).status).toBe(0)
-    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('edited')
-    expect(existsSync(journal)).toBe(false)
-    expect(existsSync(`${ws}.capgo-prune`)).toBe(false)
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expect(readFileSync(join(ws + '.capgo-prune', 'file'), 'utf8')).toBe('edited')
   })
 
-  it('recovers a four-line switch journal from scope FETCH_HEAD without mirrors', () => {
+  it('never replays a four-line switch journal using scope FETCH_HEAD without mirrors', () => {
     const { remote, ws, journal, target } = switchFixture('legacy-switch')
     rmSync(join(gitDir(ws), 'mirrors'), { recursive: true })
     scopeGit(target, ws, 'init', '-q', '-b', 'other')
@@ -1456,23 +1433,18 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     scopeGit(target, ws, 'checkout-index', 'other.txt')
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
 
-    // A lock delays recovery until after ownership has changed. Only the pinned result remains trusted.
-    const tip = scopeGit(target, ws, 'rev-parse', 'FETCH_HEAD')
+    const original = readFileSync(journal)
     writeFileSync(join(target, 'index.lock'), 'busy')
     expect(runRepair(ws).status).toBe(1)
-    expect(readFileSync(journal, 'utf8').split('\n')[5]).toBe(tip)
     rmSync(join(target, 'index.lock'))
     rmSync(join(target, 'FETCH_HEAD'))
-    const repaired = runRepair(ws)
-    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
-    expect(existsSync(journal)).toBe(false)
-    expect(readdirSync(ws)).toEqual(['main.txt'])
-    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
-    expect(run('pull', ws, remote, 'other').ok).toBe(true)
-    expect(scopeGit(target, ws, 'status', '--porcelain')).toBe('')
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(readFileSync(journal)).toEqual(original)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
   })
 
-  it.each([['first checkout', 7], ['first checkout', 5], ['merge', 7]] as const)('removes the target files after the target index was replaced (%s, journal lines: %i)', (mode, lines) => {
+  it.each([['first checkout', 7], ['first checkout', 5], ['merge', 7]] as const)('keeps the target files after the target index was replaced (%s, journal lines: %i)', (mode, lines) => {
     const { remote, seed, ws, journal, target } = switchFixture(`target-index-${mode.replace(' ', '-')}-${lines}`)
     if (mode === 'merge') {
       expect(run('pull', ws, remote, 'other').ok).toBe(true)
@@ -1492,15 +1464,11 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(scopeGit(target, ws, 'ls-files')).toBe('')
     writeFileSync(journal, `${readFileSync(journal, 'utf8').split('\n').slice(0, lines).join('\n')}\n`)
 
-    const repaired = runRepair(ws)
-    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
-    expect(existsSync(journal)).toBe(false)
-    expect(readdirSync(ws)).toEqual(['main.txt'])
-    expect(run('push', ws, remote).ok).toBe(true)
-    expect(runGit(['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main']).trim()).toBe('main.txt')
-    const pulled = run('pull', ws, remote, 'other')
-    expect(pulled.ok, pulled.output).toBe(true)
-    expect(scopeGit(target, ws, 'status', '--porcelain')).toBe('')
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expectBlockedPush(ws, remote, 'other')
+    expect(scopeGit(target, ws, 'ls-files')).toBe('')
     expect(existsSync(join(ws, 'other.txt'))).toBe(true)
   })
 
@@ -1514,17 +1482,17 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     scopeGit(target, ws, 'add', '-A')
     const blocked = runRepair(ws)
     expect(blocked.status).toBe(1)
-    expect(blocked.stdout).toContain('  other.txt\n')
+    expect(blocked.stdout).toContain('pull again in a fresh workspace')
     expect(run('push', ws, remote).ok).toBe(false)
     expect(existsSync(journal)).toBe(true)
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('edited')
     expect(readFileSync(join(ws, 'own.txt'), 'utf8')).toBe('own')
 
     rmSync(join(ws, 'other.txt'))
-    const repaired = runRepair(ws)
-    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
-    expect(existsSync(journal)).toBe(false)
-    expect(readdirSync(ws).sort()).toEqual(['main.txt', 'own.txt'])
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, remote)
+    expect(existsSync(journal)).toBe(true)
+    expect(readdirSync(ws).sort()).toEqual(['own.txt', 'shared.txt'])
   })
 
   it.each(['new file', 'edit'])('pull stops when a staged %s appears after the clean check', (change) => {
@@ -1678,7 +1646,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readFileSync(join(ws, 'fresh.txt'), 'utf8')).toBe('new')
   })
 
-  it('recovers a killed merge with index.lock via repair then sync', () => {
+  it('blocks a killed merge even after index.lock is released', () => {
     const branchRemote = bareRemote('merge-kill')
     const seedMain = workspaceDir('mk-main-')
     writeFileSync(join(seedMain, 'main.txt'), 'main')
@@ -1702,10 +1670,10 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readFileSync(join(otherScope, 'index.lock'), 'utf8')).toBe('stale')
     expect(existsSync(join(gitDir(ws), '.switch-in-progress'))).toBe(true)
     rmSync(join(otherScope, 'index.lock'))
-    expect(runRepair(ws).status).toBe(0)
+    expect(runRepair(ws).status).toBe(1)
+    expectBlockedPush(ws, branchRemote, 'other')
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
-    expect(spawnSync('test', ['-e', join(ws, 'other.txt')]).status).not.toBe(0)
-    expect(run('pull', ws, branchRemote, 'other')).toMatchObject({ ok: true, status: 'pulled' })
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
+    expect(existsSync(join(otherScope, 'MERGE_HEAD'))).toBe(true)
+    expect(run('pull', ws, branchRemote, 'other').ok).toBe(false)
   })
 })
