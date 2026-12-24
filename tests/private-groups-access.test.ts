@@ -464,8 +464,15 @@ describe('/private/groups member permission containment', () => {
       const notStale = await fetch(conditional(live.id), { method: 'DELETE', headers: memberAuthHeaders })
       expect(notStale.status).toBe(409)
       expect(await notStale.json()).toMatchObject({ error: 'role_binding_not_stale' })
+      // transfer_app deletes these bindings. Put them back to cover rows left by
+      // transfers that ran before that cleanup existed.
+      const [{ leftovers }] = await executeSQL(`SELECT jsonb_agg(to_jsonb(b))::text AS leftovers FROM public.role_bindings b
+        JOIN public.apps a ON a.id = b.app_id WHERE a.app_id = $1`, [appId])
       await executeSQL(`WITH caller AS MATERIALIZED (SELECT set_config('request.jwt.claim.sub', $1, true))
         SELECT public.transfer_app($2, $3) FROM caller`, [USER_ID, appId, destination])
+      expect(await staleIds()).toEqual([])
+      await executeSQL(`INSERT INTO public.role_bindings
+        SELECT * FROM jsonb_populate_recordset(NULL::public.role_bindings, $1::text::jsonb)`, [leftovers])
       if (canceled) {
         await executeSQL(`UPDATE public.stripe_info SET status = 'canceled', canceled_at = now(), trial_at = now() - interval '1 day'
           WHERE customer_id = (SELECT customer_id FROM public.orgs WHERE id = $1)`, [destination])

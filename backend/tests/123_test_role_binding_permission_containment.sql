@@ -1858,7 +1858,7 @@ SELECT
         'the refused move left the membership in its original group'
     );
 
--- Transfer an app without moving the old group's app binding.
+-- Leave the old group's app binding behind when its app moves to another organization.
 DELETE FROM public.role_bindings
 WHERE principal_id = (SELECT group_id FROM containment_ctx)
     AND channel_id = (SELECT channel_rbac_id FROM containment_ctx);
@@ -1889,15 +1889,27 @@ INSERT INTO public.orgs (id, created_by, name, management_email)
 SELECT 'd30fe3bf-204b-42da-aee6-edc5fe040b59', super_admin_id, 'Transfer destination', 'transfer@example.com'
 FROM containment_ctx;
 
+-- transfer_app deletes these group bindings. Put them back to cover rows left by
+-- transfers that ran before that cleanup existed.
+CREATE TEMP TABLE leftover_bindings AS
+SELECT rb.* FROM public.role_bindings AS rb
+JOIN containment_ctx AS ctx ON rb.org_id = ctx.org_id AND rb.app_id = ctx.app_uuid
+WHERE rb.principal_id IN (ctx.group_id, '78ccd7ce-b194-4559-8036-101fb95646a9');
+
 SELECT tests.authenticate_as('test_admin');
 SELECT public.transfer_app(public_app_id, 'd30fe3bf-204b-42da-aee6-edc5fe040b59') FROM containment_ctx;
+SELECT tests.clear_authentication();
+RESET ROLE;
+INSERT INTO public.role_bindings SELECT * FROM leftover_bindings;
+
+SELECT tests.authenticate_as('test_admin');
 SELECT ok(
     EXISTS (
         SELECT 1 FROM public.role_bindings AS rb
         JOIN containment_ctx AS ctx ON rb.principal_id = ctx.group_id AND rb.org_id = ctx.org_id
         WHERE rb.app_id = ctx.app_uuid AND rb.scope_type = public.rbac_scope_app()
     ),
-    'the old group still has the transferred app binding'
+    'the old group has a leftover app binding after the transfer'
 );
 SELECT throws_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
@@ -1916,7 +1928,7 @@ SELECT ok(
         WHERE rb.principal_id = '78ccd7ce-b194-4559-8036-101fb95646a9'
           AND rb.scope_type = public.rbac_scope_bundle() AND rb.bundle_id = 12399001
     ),
-    'transfer leaves the bundle group binding in the former organization'
+    'the bundle group has a leftover binding in the former organization'
 );
 SELECT tests.authenticate_as('test_user');
 SELECT throws_ok(
