@@ -62,6 +62,7 @@ async function readSharedCache<T>(
   ttlOption: number | ((value: T) => number),
   strictExpiry: boolean,
   version: number | null,
+  preferCurrent?: (freshUntil: number) => T | undefined,
 ): Promise<{ hit: T | null, stale: T | null }> {
   try {
     // An older dispatched KV write can temporarily cover a newer value.
@@ -78,9 +79,11 @@ async function readSharedCache<T>(
     if (isCachedEnvelope<T>(shared)) {
       const remainingMs = shared.freshUntil - Date.now()
       if (remainingMs > 0) {
-        await promote(strictExpiry ? shared : shared.value, Math.max(1, Math.ceil(remainingMs / 1000)))
+        const current = preferCurrent?.(shared.freshUntil)
+        const snapshot = current === undefined ? shared : { ...shared, value: current }
+        await promote(strictExpiry ? snapshot : snapshot.value, Math.max(1, Math.ceil(remainingMs / 1000)))
         if (!strictExpiry || shared.freshUntil > Date.now())
-          return { hit: shared.value, stale: null }
+          return { hit: snapshot.value, stale: null }
       }
       return { hit: null, stale: shared.value }
     }
@@ -192,6 +195,8 @@ interface ChangelogCacheOptions<T> {
   ttl: number | ((value: T) => number)
   /** Enforce one absolute deadline on both cache layers and never serve stale data. */
   strictExpiry?: boolean
+  /** Prefer a newer completed local snapshot over a delayed cache hit. */
+  preferCurrent?: (freshUntil: number) => T | undefined
   /** Keep KV copies longer than `ttl` so a failed refresh can serve stale data. */
   staleTtl?: number
   persistent?: boolean
@@ -464,16 +469,17 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   const run = async () => {
     const observed = completedRefreshes
     const version = promotionVersion(key)
-    const hit = freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), options.strictExpiry)
+    const edge = await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 })
+    const hit = freshEdgeValue<T>(edge, options.strictExpiry)
     if (hit !== null)
-      return hit
+      return isCachedEnvelope<T>(edge) ? options.preferCurrent?.(edge.freshUntil) ?? hit : hit
     // Reuse the existing KV binding with a separate prefix. No plugin keys are read or changed.
     const kv = options.persistent ? c.env?.CHANNEL_SELF_STORE : undefined
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
     let staleFallback: T | null = null
     if (kv) {
-      const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version)
+      const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version, options.preferCurrent)
       if (shared.hit !== null)
         return shared.hit
       if (!options.strictExpiry)

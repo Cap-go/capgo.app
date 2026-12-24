@@ -151,6 +151,13 @@ describe('plugin catalog', () => {
       await withCacheDeadline(started.promise, 1000)
       vi.setSystemTime(Date.now() + 2001)
       expect(await (await request()).text()).toContain('capacitor-newer')
+      release.resolve()
+      await vi.advanceTimersByTimeAsync(100)
+      edge.clear()
+      const duringRepair = await (await request()).text()
+      const removed = await digest({ product: 'plugin', repo: 'capacitor-example' })
+      expect(duringRepair).toContain('capacitor-newer')
+      expect(removed.status).toBe(400)
     }
     finally {
       release.resolve()

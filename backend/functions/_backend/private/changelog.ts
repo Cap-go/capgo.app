@@ -411,14 +411,20 @@ let publishingCatalog: { generation: number, plugins: ChangelogPlugin[], expires
 
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   let generation = 0
+  const initialGeneration = catalogGeneration
   try {
-    return await cachedChangelog(c, {
+    const result = await cachedChangelog(c, {
       path: PLUGINS_CACHE_PATH,
       params: { v: '2' },
       // This also authorizes GitHub repository lookups. Never serve stale entries.
       persistent: true,
       ttl: PLUGINS_TTL_SECONDS,
       strictExpiry: true,
+      // Every catalog uses the same TTL, so its absolute expiry orders
+      // snapshots even when a delayed write temporarily rolls back KV.
+      preferCurrent: freshUntil => latestCatalog && latestCatalog.expires >= freshUntil && latestCatalog.expires > Date.now()
+        ? latestCatalog.plugins
+        : undefined,
       ownsPublication: () => generation === catalogGeneration,
       shouldCache: () => generation !== 0 && generation === catalogGeneration,
       load: async () => {
@@ -440,6 +446,10 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
         return latestCatalog.plugins
       },
     })
+    // A newer catalog can also win while a hit is being promoted to edge.
+    if (initialGeneration !== catalogGeneration && latestCatalog && latestCatalog.expires > Date.now())
+      return latestCatalog.plugins
+    return result
   }
   finally {
     if (publishingCatalog?.generation === generation)
