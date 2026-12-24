@@ -309,8 +309,9 @@ async function readRefreshProgress(signal: AbortSignal) {
     return false
   const scope = appState ?? orgState
   if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at)
-    || !isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at))
+    || !isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)) {
     return false
+  }
 
   // Keep the pending timestamps until the organization can serve the charts.
   if (appState) {
