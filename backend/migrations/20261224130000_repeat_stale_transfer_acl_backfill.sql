@@ -1,6 +1,6 @@
--- Repeats 20261223170000 now that the new transfer_app is committed: a transfer
+-- Repeats 20261224110000 now that the new transfer_app is committed: a transfer
 -- made with the previous function after that backfill left stale rows. It is not
--- at the end of 20261223180000 because ALTER POLICY there keeps
+-- at the end of 20261224120000 because ALTER POLICY there keeps
 -- channel_permission_overrides locked until commit, and waiting for org locks
 -- while holding that table lock can deadlock with live traffic.
 --
@@ -23,7 +23,7 @@
 -- that the new owner approved again is also removed and has to be granted again.
 -- transferred_at is taken before the transfer commits: the 5 minutes cover
 -- writes made in between. Without a valid date, every allow is removed.
--- Clients could write created_at before 20261223165000, so an allow dated in the
+-- Clients could write created_at before 20261224100000, so an allow dated in the
 -- future is removed too: its date does not show that it was granted after the
 -- transfer.
 -- The current time is clock_timestamp(), not now(): now() is the start of this
