@@ -1,6 +1,7 @@
 export interface GroupAppBindingRow {
   id: string
   app_id: string | null
+  role_id?: string
   role_name?: string
 }
 
@@ -97,11 +98,11 @@ export function hasConcurrentGroupBindingDrift(params: {
     if (!binding.app_id)
       continue
     const appId = binding.app_id
-    if (snapshotStaleApps.some(row => row.id === binding.id && row.app_id === appId && row.role_name === binding.role_name))
+    if (snapshotStaleApps.some(row => row.id === binding.id && row.app_id === appId && row.role_id === binding.role_id && row.role_name === binding.role_name))
       continue
     if (!intendedAppRoleChange(appId, snapshotApps, pending)) {
-      const refreshedRole = binding.role_name ?? ''
-      if (refreshedRole !== snapshotRoleForApp(appId, snapshotApps))
+      const original = snapshotApps.find(row => row.app_id === appId)
+      if (!original || original.id !== binding.id || original.role_id !== binding.role_id || original.role_name !== binding.role_name)
         return true
     }
     if (appId in pending)

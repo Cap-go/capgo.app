@@ -286,7 +286,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       if (table === 'roles')
         return { data: roles, error: null }
       if (table === 'apps')
-        return { data: server.ownedApps.map(id => ({ id, app_id: id, name: id })), error: null }
+        return { data: server.ownedApps.map(id => ({ id, app_id: id, name: `Name of ${id}` })), error: null }
       if (table !== 'role_bindings')
         return { data: [], error: null }
       if (op !== 'select') {
@@ -356,6 +356,18 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       await click('button.d-btn-primary')
       expect(server.writes).toEqual(['delete b-app'])
       expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
+    })
+
+    it('revokes only the verified app grant in a mixed group', async () => {
+      const server = await mountEditableGroup(['app-1'], [
+        { id: 'away', scope_type: 'app', app_id: 'app-2', role: 'app_reader' },
+        ...['bundle', 'channel'].map(scope => ({ id: scope, scope_type: scope, app_id: 'app-1', role: 'app_reader' })),
+      ])
+      expect(document.getElementById('group-app-role-app-2')).toBeNull()
+      expect(document.querySelector('[data-test="remove-stale-away"]')).toBeNull()
+      await click('#group-app-role-app-1 ~ button')
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual(['delete b-app'])
     })
 
     it('writes the organization role again when it is changed back', async () => {
@@ -642,6 +654,65 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     finally {
       log.mockRestore()
     }
+  })
+
+  it.each(['recovered removal', 'transferred', 'recovered', 'live replacement', 'replaced', 'changed', 'added'])('checks grant identity after a failed Save: %s', async (scenario) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const second = { id: 'b-back', scope_type: 'app', app_id: 'app-2', role: 'app_reader' }
+      const initiallyLive = ['transferred', 'recovered removal', 'live replacement'].includes(scenario)
+      staleIds(...(initiallyLive ? [] : ['b-back']))
+      const server = await mountEditableGroup(['app-1', 'app-2'], [otherStale, second])
+      if (scenario === 'recovered removal') {
+        await click('#group-app-role-app-2 ~ button')
+        staleIds('b-back')
+        await click('[data-test="refresh-table"]')
+      }
+      await editAppRole('app_developer')
+      server.failAppWrites = true
+      if (scenario === 'replaced' || scenario === 'live replacement')
+        second.id = 'replacement'
+      if (scenario === 'changed')
+        second.role = 'app_developer'
+      if (scenario === 'added')
+        server.rows.push({ ...second, id: 'new', app_id: 'app-3' })
+      staleIds(...(scenario === 'transferred' ? ['b-back'] : []))
+      await click('button.d-btn-primary')
+      if (['live replacement', 'replaced', 'changed', 'added'].includes(scenario)) {
+        expect(mocks.toastError).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+        expect(appRoleSelect()?.value).toBe('app_reader')
+        return
+      }
+      expect(mocks.toastError).not.toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+      expect(appRoleSelect()?.value).toBe('app_developer')
+      server.failAppWrites = false
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual(scenario === 'recovered removal'
+        ? ['update b-app app_developer', 'delete b-back']
+        : ['update b-app app_developer'])
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('excludes a suspended app from the add menu even if the cached app list still includes it', async () => {
+    staleIds('b-app')
+    await mountEditableGroup(['app-1'], [otherStale])
+    const add = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === messages['add-app'])
+    add!.click()
+    await nextTick()
+    expect(document.body.textContent).toContain(messages['no-apps'])
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull()
+  })
+
+  it('loads the name of an app that returned on stale refresh', async () => {
+    staleIds('b-app')
+    const server = await mountEditableGroup([], [otherStale])
+    server.ownedApps.push('app-1')
+    staleIds()
+    await click('[data-test="refresh-table"]')
+    expect(document.body.textContent).toContain('Name of app-1')
   })
 
   it('suspends an app edit when a failed Save finds the app transferred away', async () => {
