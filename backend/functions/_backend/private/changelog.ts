@@ -237,7 +237,7 @@ async function fetchFallbackChangelogMarkdown(c: Context, source: ChangelogSourc
 }
 
 /** Read bounded release history, preserving partial results if later pages fail or hit a rate limit. */
-async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Promise<ReleasesFetchResult> {
+async function fetchReleasesFromGithub(c: Context, source: ChangelogSource, renewLease: () => void): Promise<ReleasesFetchResult> {
   const maxPages = (source.tagPrefix || source.monorepo) ? MAX_PAGES_SHARED_REPO : MAX_PAGES_SINGLE_REPO
   const raw: unknown[] = []
   let truncated = false
@@ -245,12 +245,14 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Pro
   // Pages are read one by one on purpose: we stop at the first short page instead of firing every request.
   for (let page = 1; page <= maxPages; page++) {
     const url = `https://api.github.com/repos/${source.owner ?? GITHUB_ORG}/${encodeURIComponent(source.repo)}/releases?per_page=${GITHUB_PAGE_SIZE}&page=${page}`
+    renewLease()
     let attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: sequential pagination, see above
     useAuth = attempt.authenticated
     // Retry a single transient upstream blip on page 1 before failing the whole request.
     if (!raw.length && (!attempt.response || isTransientGithubStatus(attempt.response.status))) {
       await attempt.response?.body?.cancel().catch(() => {})
       await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS))
+      renewLease()
       attempt = await fetchGithubReleasesPage(c, url, source, page, useAuth) // NOSONAR: bounded single retry
       useAuth = attempt.authenticated
     }
@@ -268,6 +270,7 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Pro
   }
   const releases = normalizeReleases(raw as never[], source.tagPrefix, source.packageName, source.monorepo)
   if (!releases.length && source.packageName) {
+    renewLease()
     const fallback = await fetchFallbackChangelogMarkdown(c, source)
     if (fallback)
       return fallback
@@ -284,14 +287,16 @@ export async function getReleases(c: Context<MiddlewareKeyVariables>, source: Ch
     staleTtl: RELEASES_STALE_TTL_SECONDS,
     persistent: true,
     refresh: {
-      leaseMs: 3000,
+      // Each page allows a ten-second request and a ten-second anonymous
+      // fallback on a rejected token, plus cooldown cache operations.
+      leaseMs: 22_000,
       busy: () => {
         throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
       },
     },
     shouldCache: result => !result.fetchFailed,
     shouldUseStaleOnError: error => !(error instanceof HTTPException) || error.status === 429 || error.status >= 500,
-    load: () => fetchReleasesFromGithub(c, source),
+    load: renewLease => fetchReleasesFromGithub(c, source, renewLease),
   })
   return { releases, truncated }
 }

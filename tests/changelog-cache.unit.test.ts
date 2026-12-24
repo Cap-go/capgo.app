@@ -623,6 +623,30 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledTimes(2)
   })
 
+  it('lets a healthy four-second release load fill both caches despite a late arrival', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockImplementation(async () => {
+      started.resolve()
+      await new Promise(resolve => setTimeout(resolve, 4000))
+      return Response.json([{ tag_name: 'capgo-8.2.0', body: notes }])
+    })
+    const first = request()
+    await started.promise
+    await vi.advanceTimersByTimeAsync(3200)
+    const second = request()
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(2))
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await first).status).toBe(200)
+    expect((await second).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(kv.put).toHaveBeenCalledOnce()
+    expect(edge.size).toBe(1)
+    edge.clear()
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+  })
+
   it('keeps the winning release refresh in edge and KV after a late success', async () => {
     const started = Promise.withResolvers<void>()
     const delayed = Promise.withResolvers<Response>()
@@ -635,7 +659,7 @@ describe('shared changelog caching', () => {
     const fresh = { releases: [{ version: '8.2.0' }] }
     try {
       await withCacheDeadline(started.promise, 1000)
-      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 4000)
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 23_000)
       expect(await (await request()).json()).toMatchObject(fresh)
     }
     finally {
@@ -709,7 +733,7 @@ describe('shared changelog caching', () => {
     fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
       .mockResolvedValueOnce(Response.json({}, { status: 503 }))
       .mockImplementationOnce(async () => {
-        clock.mockReturnValue(start + 2900)
+        clock.mockReturnValue(start + 21_900)
         return Response.json({}, { status: 503 })
       })
       .mockResolvedValue(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
@@ -735,7 +759,7 @@ describe('shared changelog caching', () => {
     const first = request()
     try {
       await withCacheDeadline(started.promise, 1000)
-      clock.mockReturnValue(start + 3100)
+      clock.mockReturnValue(start + 22_100)
       expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.1.0' }] })
       expect(fetchMock).toHaveBeenCalledTimes(3)
     }
@@ -784,7 +808,7 @@ describe('shared changelog caching', () => {
     const fresh = { releases: [{ version: '8.2.0' }] }
     try {
       await withCacheDeadline(started.promise, 1000)
-      clock.mockReturnValue(now + 905_000)
+      clock.mockReturnValue(now + 924_000)
       expect(await (await request()).json()).toMatchObject(fresh)
     }
     finally {

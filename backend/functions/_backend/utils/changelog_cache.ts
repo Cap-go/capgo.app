@@ -160,7 +160,7 @@ interface ChangelogCacheOptions<T> {
   backoffValue?: (value: T) => boolean
   /** Decide whether an error thrown by `load` may fall back to a stale KV entry. */
   shouldUseStaleOnError?: (error: unknown) => boolean
-  load: () => Promise<T>
+  load: (renewLease: () => void) => Promise<T>
 }
 
 async function readFreshMainValue<T>(
@@ -238,7 +238,10 @@ async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: Chang
 async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, staleFallback: T | null, slot?: RefreshSlot): Promise<T> {
   let value: T
   try {
-    value = await options.load()
+    value = await options.load(() => {
+      if (slot && options.refresh && refreshes.get(key.url) === slot)
+        slot.expires = Date.now() + options.refresh.leaseMs
+    })
   }
   catch (error) {
     if (staleFallback !== null && (!options.shouldUseStaleOnError || options.shouldUseStaleOnError(error))) {
@@ -280,6 +283,9 @@ const refreshes = new Map<string, RefreshSlot>()
 // This counter is only a hint to repeat reads, never a cache of request data.
 let completedRefreshes = 0
 const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
+// A cold release follower has no stale history or deterministic digest to
+// fall back to. Allow one GitHub page timeout before returning a busy error.
+const COLD_RELEASE_DELAYS_MS = [...REFRESH_DELAYS_MS, 1600, 1600, 1600, 1600, 1600]
 export const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
 
 async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, stale: T | null, observed: number): Promise<T> {
@@ -293,7 +299,8 @@ async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: C
   let peer = refreshes.get(key.url)
   if (peer && peer.expires <= now)
     peer = undefined
-  for (const delay of REFRESH_DELAYS_MS) {
+  const delays = options.staleTtl && stale === null ? COLD_RELEASE_DELAYS_MS : REFRESH_DELAYS_MS
+  for (const delay of delays) {
     if (!peer || peer.expires <= Date.now() || peer.completed)
       break
     await new Promise(resolve => setTimeout(resolve, delay))
