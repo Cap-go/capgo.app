@@ -203,7 +203,11 @@ BEGIN
     -- that holds a row lock while it waits for the org lock held here: an app
     -- delete locks the app row before its cascade needs the org lock, and a
     -- direct role_bindings UPDATE or DELETE locks the row before its trigger
-    -- does. PostgreSQL aborts one side and that caller may retry.
+    -- does. API key locks are another pair: on a direct role_bindings write for
+    -- an API key, lock_rbac_apikey_principal_on_binding takes the key lock before
+    -- the org lock trigger runs, while this function holds the org locks and takes
+    -- key locks through that trigger in the delete below. In each case
+    -- PostgreSQL aborts one side and that caller may retry.
     PERFORM channels.id
     FROM public.channels AS channels
     WHERE channels.app_id = p_app_id

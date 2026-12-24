@@ -1,7 +1,7 @@
 -- Backfill migration pattern for apps with transfer_history.
 BEGIN;
 
-SELECT plan(26);
+SELECT plan(27);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('backfill_transfer_admin', 'backfill_transfer_admin@test.local');
@@ -154,6 +154,22 @@ VALUES (
 )
 ON CONFLICT (app_id) DO NOTHING;
 
+INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org, transfer_history)
+VALUES (
+  'com.test.backfill.transfer.acl.malformed',
+  '',
+  tests.get_supabase_uid('backfill_transfer_admin'),
+  'Backfill transfer ACL app with a malformed transfer date',
+  '12500000-0000-4000-8000-000000000125',
+  ARRAY[
+    jsonb_build_object(
+      'transferred_at', 'not-a-date',
+      'transferred_to', '12500000-0000-4000-8000-000000000125'
+    )
+  ]
+)
+ON CONFLICT (app_id) DO NOTHING;
+
 INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
 VALUES (
   'com.test.backfill.transfer.acl.control',
@@ -184,6 +200,13 @@ VALUES
     1250503,
     'backfill-transfer-dates',
     'com.test.backfill.transfer.acl',
+    '12500000-0000-4000-8000-000000000125',
+    tests.get_supabase_uid('backfill_transfer_admin')
+  ),
+  (
+    1250504,
+    'backfill-transfer-malformed',
+    'com.test.backfill.transfer.acl.malformed',
     '12500000-0000-4000-8000-000000000125',
     tests.get_supabase_uid('backfill_transfer_admin')
   ),
@@ -421,6 +444,7 @@ FROM (
     (1250501, public.rbac_perm_channel_read_history(), true),
     (1250501, public.rbac_perm_channel_promote_bundle(), false),
     (1250502, public.rbac_perm_channel_read_history(), true),
+    (1250504, public.rbac_perm_channel_read_history(), true),
     (1250599, public.rbac_perm_channel_read_history(), true)
 ) AS fixture(channel_id, permission_key, is_allowed);
 
@@ -710,6 +734,16 @@ SELECT is(
   ),
   0,
   'backfill removes an allow when the last transfer has no date'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250504
+  ),
+  0,
+  'backfill completes and removes an allow when the last transfer date is malformed'
 );
 
 SELECT is(

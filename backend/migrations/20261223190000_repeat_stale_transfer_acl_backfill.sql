@@ -8,6 +8,14 @@
 -- org locks first, in the sorted order lock_rbac_orgs uses, so that the deletes
 -- cannot deadlock with a session that locks two orgs.
 --
+-- One case remains: an app delete cascades to role_bindings in an order this
+-- migration does not control. If the app has stale bindings in two orgs, the
+-- delete can hold one org lock and wait for the other. Locking app rows first
+-- would not help: transfer_app takes org locks before app rows. PostgreSQL then
+-- aborts one side (SQLSTATE 40P01). If it aborts this migration, that is safe:
+-- everything rolls back, and the migration can be rerun. It only deletes rows
+-- that still match, so running it again is harmless.
+--
 -- Overrides of principals outside the owner org go away. So do allows that
 -- predate the last transfer, even when the principal is also in the owner org:
 -- transfer_app now deletes them too. Denies of owner-org principals stay, since

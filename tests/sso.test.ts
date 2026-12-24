@@ -2,7 +2,7 @@ import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
 import { createClient } from './sql-data-client'
 import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ssoAttributeClaimKey } from '../backend/functions/_backend/private/sso/role-mapping.ts'
 import { fetchTestRequest, getAuthHeaders, getAuthHeadersForCredentials, getEndpointUrl, getSupabaseClient, POSTGRES_URL, SUPABASE_ANON_KEY, SUPABASE_BASE_URL, USER_ADMIN_EMAIL, USER_EMAIL, USER_EMAIL_NONMEMBER, USER_ID, USER_PASSWORD, USER_PASSWORD_NONMEMBER } from './test-utils.ts'
 
@@ -2441,8 +2441,8 @@ describe('sSO role mapping', () => {
 
 describe('sSO provider shared with another org', () => {
   it('provisions linked orgs through their own role mapping only', async () => {
-    const ownerOrgId = randomUUID()
-    const linkedOrgId = randomUUID()
+    // The owner org sorts last: provisioning handles it first but must lock it last.
+    const [linkedOrgId, ownerOrgId] = [randomUUID(), randomUUID()].sort() as [string, string]
     const foreignOrgId = randomUUID()
     const ownerCustomerId = `cus_sso_link_owner_${randomUUID()}`
     const linkedCustomerId = `cus_sso_link_linked_${randomUUID()}`
@@ -2627,8 +2627,26 @@ describe('sSO provider shared with another org', () => {
       expect(await appRole()).toEqual(['app_admin'])
       expect(await orgRole(ownerOrgId)).toEqual([])
 
+      // While a login waits for the linked org's lock, it must not hold the owner org's.
       await setClaims(['owner-team', 'linked-team'])
-      expect((await provision()).status).toBe(200)
+      const holder = await pool.connect()
+      try {
+        await holder.query('begin')
+        const { rows: [{ pid }] } = await holder.query<{ pid: number }>('select pg_backend_pid() as pid, public.lock_rbac_orgs($1::uuid)', [linkedOrgId])
+        const login = provision()
+        await vi.waitFor(async () => {
+          const { rows } = await pool.query('select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))', [pid])
+          expect(rows).not.toHaveLength(0)
+        }, { timeout: 10_000, interval: 50 })
+        const { rows: [ownerLock] } = await holder.query<{ free: boolean }>('select pg_try_advisory_xact_lock(hashtext($1)) as free', [ownerOrgId])
+        await holder.query('rollback')
+        expect((await login).status).toBe(200)
+        expect(ownerLock?.free).toBe(true)
+      }
+      finally {
+        await holder.query('rollback')
+        holder.release()
+      }
       expect(await orgRole(ownerOrgId)).toEqual(['org_member'])
       expect(await orgRole(linkedOrgId)).toEqual(['org_member'])
 
