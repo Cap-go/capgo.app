@@ -644,12 +644,13 @@ describe('shared changelog caching', () => {
     expect(kv.put).toHaveBeenCalledOnce()
   })
 
-  it.each(['read', 'put'])('keeps fresh releases after a late KV promotion (%s)', async (phase) => {
+  it.each(['edge miss', 'read', 'put'])('keeps fresh releases after a late KV promotion (%s)', async (phase) => {
     const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
     fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
       .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
     await request()
     edge.clear()
+    const oldSnapshot = JSON.parse([...shared.values()][0].value)
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     if (phase === 'read') {
@@ -666,6 +667,19 @@ describe('shared changelog caching', () => {
       vi.stubGlobal('caches', {
         open: async () => {
           const cache = await open('test')
+          if (phase === 'edge miss') {
+            const match = cache.match
+            cache.match = async (key) => {
+              const result = await match(key)
+              if (!blocked) {
+                blocked = true
+                started.resolve()
+                await release.promise
+              }
+              return result
+            }
+            return cache
+          }
           const put = cache.put
           cache.put = async (key, response) => {
             if (!blocked) {
@@ -687,6 +701,8 @@ describe('shared changelog caching', () => {
       expect(await (await request()).json()).toMatchObject(fresh)
     }
     finally {
+      if (phase === 'edge miss')
+        kv.get.mockResolvedValueOnce(oldSnapshot)
       release.resolve()
       await promotion
     }

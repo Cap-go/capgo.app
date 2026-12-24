@@ -43,6 +43,12 @@ async function publishEdge(c: Context<MiddlewareKeyVariables>, cache: CacheHelpe
   }
 }
 
+// Capture before the first edge await, including the case where an older
+// miss returns after a newer publication has already left pendingWrites.
+function promotionVersion(key: Request) {
+  return pendingWrites.has(key.url) ? null : edgePublications
+}
+
 async function readSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
   kv: ChangelogKv,
@@ -51,12 +57,11 @@ async function readSharedCache<T>(
   key: Request,
   ttlOption: number | ((value: T) => number),
   strictExpiry: boolean,
+  version: number | null,
 ): Promise<{ hit: T | null, stale: T | null }> {
   try {
-    const observed = edgePublications
-    const overlapping = pendingWrites.has(key.url)
     const promote = async (value: unknown, ttl: number) => {
-      if (!overlapping && observed === edgePublications)
+      if (version === edgePublications)
         await publishEdge(c, cache, key, value, ttl)
     }
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
@@ -229,7 +234,7 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
     const envelope = { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
     if (kv)
       await writeSharedCache(c, kv, kvKey + BACKOFF_KV_SUFFIX, envelope, ttl)
-    await cache.putJson(backoffRequest(key), envelope, ttl, { timeoutMs: 1000 })
+    await publishEdge(c, cache, backoffRequest(key), envelope, ttl)
     return
   }
   if (kv)
@@ -243,10 +248,11 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
 // success finishes between the last read and the fallback write.
 async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string): Promise<T | null> {
   const retryKey = backoffRequest(key)
+  const version = promotionVersion(retryKey)
   const retry = freshEdgeValue<T>(await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 }), true)
   if (retry !== null || !kv || !options.backoffValue)
     return retry
-  const backoff = await readSharedCache<T>(c, kv, kvKey + BACKOFF_KV_SUFFIX, cache, retryKey, options.ttl, true)
+  const backoff = await readSharedCache<T>(c, kv, kvKey + BACKOFF_KV_SUFFIX, cache, retryKey, options.ttl, true, version)
   return backoff.hit
 }
 
@@ -278,7 +284,7 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
         slot.expires = Date.now() + WRITE_BUDGET_MS
       }
       const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
-      await cache.putJson(backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
+      await publishEdge(c, cache, backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS)
       return staleFallback
     }
     throw error
@@ -384,6 +390,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
   const key = cache.buildRequest(options.path, options.params)
   const run = async () => {
     const observed = completedRefreshes
+    const version = promotionVersion(key)
     const hit = freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), options.strictExpiry)
     if (hit !== null)
       return hit
@@ -393,7 +400,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
     let staleFallback: T | null = null
     if (kv) {
-      const shared = await readSharedCache<T>(c, kv, kvKey, cache, key, options.ttl, !!options.strictExpiry)
+      const shared = await readSharedCache<T>(c, kv, kvKey, cache, key, options.ttl, !!options.strictExpiry, version)
       if (shared.hit !== null)
         return shared.hit
       if (!options.strictExpiry)
