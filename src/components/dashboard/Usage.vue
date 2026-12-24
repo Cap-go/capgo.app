@@ -131,7 +131,8 @@ interface AutoRefreshAttempt {
 let autoRefresh: AutoRefreshAttempt | undefined
 let refreshScopeGeneration = 0
 let refreshPollTimer: ReturnType<typeof setTimeout> | null = null
-let refreshPollStartedAt = 0
+let pollDeadline: ReturnType<typeof setTimeout> | null = null
+let pollController: AbortController | undefined
 let refreshClockTimer: ReturnType<typeof setInterval> | null = null
 const effectiveOrganization = computed(() => {
   if (props.appId)
@@ -272,6 +273,12 @@ function clearUsageCaches() {
 let refreshAppCatalogAfterPoll = false
 
 function stopRefreshPolling() {
+  pollController?.abort()
+  pollController = undefined
+  if (pollDeadline !== null) {
+    clearTimeout(pollDeadline)
+    pollDeadline = null
+  }
   touchRefreshStateClock()
   if (refreshPollTimer !== null) {
     clearTimeout(refreshPollTimer)
@@ -287,29 +294,32 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
   await reloadAllCharts(options)
 }
 
-async function readRefreshProgress(generation: number) {
+async function readRefreshProgress(signal: AbortSignal) {
   const appId = props.appId
-  const appState = appId ? await fetchAppChartRefreshState(appId) : null
-  if (disposed || generation !== refreshScopeGeneration)
+  const appState = appId ? await fetchAppChartRefreshState(appId, signal) : null
+  if (signal.aborted)
     return false
-  if (appState) {
-    localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
-    localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
-  }
-
   const orgId = appState ? appState.owner_org : effectiveOrganization.value?.gid
   if (!orgId) {
     stopRefreshPolling()
     return false
   }
-  const orgState = await fetchOrgChartRefreshState(orgId)
-  if (disposed || generation !== refreshScopeGeneration)
+  const orgState = await fetchOrgChartRefreshState(orgId, signal)
+  if (signal.aborted)
     return false
-  syncLocalOrgRefreshState(orgState)
-
   const scope = appState ?? orgState
-  return !isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at)
-    && isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)
+  if (isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at)
+    || !isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at))
+    return false
+
+  // Keep the pending timestamps until the organization can serve the charts.
+  if (appState) {
+    localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
+    localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
+  }
+
+  syncLocalOrgRefreshState(orgState)
+  return true
 }
 
 function stopPollingForRetry() {
@@ -320,11 +330,13 @@ function stopPollingForRetry() {
 }
 
 async function pollRefreshState() {
-  const generation = refreshScopeGeneration
+  const signal = pollController?.signal
+  if (!signal || signal.aborted)
+    return
   touchRefreshStateClock()
   try {
-    const settled = await readRefreshProgress(generation)
-    if (disposed || generation !== refreshScopeGeneration || !isRefreshPolling.value)
+    const settled = await readRefreshProgress(signal)
+    if (signal.aborted || !isRefreshPolling.value)
       return
     if (settled) {
       const refreshAppCatalog = refreshAppCatalogAfterPoll
@@ -334,7 +346,7 @@ async function pollRefreshState() {
     }
   }
   catch (error) {
-    if (disposed || generation !== refreshScopeGeneration)
+    if (signal.aborted)
       return
 
     // A billing denial cannot be resolved by polling the same refresh every ten seconds.
@@ -343,11 +355,6 @@ async function pollRefreshState() {
       return
     }
     console.error('Error polling chart refresh state:', error)
-  }
-
-  if (Date.now() - refreshPollStartedAt >= CHART_REFRESH_TIMEOUT_MS) {
-    stopPollingForRetry()
-    return
   }
 
   refreshPollTimer = setTimeout(() => {
@@ -359,7 +366,8 @@ function startRefreshPolling() {
   touchRefreshStateClock()
   stopRefreshPolling()
   isRefreshPolling.value = true
-  refreshPollStartedAt = Date.now()
+  pollController = new AbortController()
+  pollDeadline = setTimeout(stopPollingForRetry, CHART_REFRESH_TIMEOUT_MS)
   refreshPollTimer = setTimeout(() => {
     void pollRefreshState()
   }, CHART_REFRESH_POLL_MS)

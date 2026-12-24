@@ -12,7 +12,7 @@ import { useOrganizationStore } from '../src/stores/organization'
 
 const mocks = vi.hoisted(() => {
   const query: Record<string, string> = {}
-  return { poll: vi.fn(), refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
+  return { appPoll: vi.fn(), poll: vi.fn(), refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
 })
 vi.mock('~/stores/main', () => ({
   useMainStore: defineStore('usage-loading-main', {
@@ -50,7 +50,9 @@ vi.mock('~/stores/dashboardApps', () => ({
 vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
 vi.mock('~/services/dashboardRefresh', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/services/dashboardRefresh')>(),
-  fetchOrgChartRefreshState: (orgId: string) => mocks.poll(orgId),
+  fetchAppChartRefreshState: (appId: string, signal?: AbortSignal) => mocks.appPoll(appId, signal),
+  requestAppChartRefresh: (appId: string) => mocks.refresh(appId),
+  fetchOrgChartRefreshState: (orgId: string, signal?: AbortSignal) => mocks.poll(orgId, signal),
   requestOrgChartRefresh: (orgId: string) => mocks.refresh(orgId),
 }))
 vi.mock('~/services/console', () => ({ getPlans: () => mocks.plans() }))
@@ -182,7 +184,8 @@ describe('independent global usage loading', () => {
       await flush()
       await vi.advanceTimersByTimeAsync(310_000)
       expect(mocks.refresh).toHaveBeenCalledOnce()
-      expect(mocks.poll).toHaveBeenCalledTimes(31)
+      // The deadline cancels the next tick at exactly 310 seconds.
+      expect(mocks.poll).toHaveBeenCalledTimes(30)
       const reloads = mocks.updateDashboard.mock.calls.length
       mocks.poll.mockImplementation(async () => ({
         stats_refresh_requested_at: new Date(Date.now() - 10_000).toISOString(),
@@ -192,12 +195,59 @@ describe('independent global usage loading', () => {
       expect(mocks.refresh).toHaveBeenCalledOnce()
       await vi.advanceTimersByTimeAsync(30_000)
       expect(mocks.refresh).toHaveBeenCalledTimes(2)
-      expect(mocks.poll).toHaveBeenCalledTimes(32)
+      expect(mocks.poll).toHaveBeenCalledTimes(31)
       expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
     }
     finally {
       errorLog.mockRestore()
     }
+  })
+
+  it('retries app charts when the app read succeeds but the organization denies access', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    const state = () => ({
+      owner_org: 'org-first',
+      stats_refresh_requested_at: new Date(Date.now() - 10_000).toISOString(),
+      stats_updated_at: new Date().toISOString(),
+    })
+    const appRead = Promise.withResolvers<ReturnType<typeof state>>()
+    mocks.appPoll.mockReturnValueOnce(appRead.promise).mockImplementation(async () => state())
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockImplementation(async () => state())
+    mountUsage(true, true, 'com.example.app')
+    await flush()
+    await vi.advanceTimersByTimeAsync(90_000)
+    appRead.resolve({ ...state(), stats_refresh_requested_at: '2026-10-29T12:15:00Z' })
+    await flush()
+    await vi.advanceTimersByTimeAsync(210_000)
+    expect(mocks.poll).toHaveBeenCalledOnce()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.appPoll).toHaveBeenCalledTimes(2)
+    expect(mocks.poll).toHaveBeenCalledTimes(2)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+  })
+
+  it('aborts a hung read at the poll deadline and ignores its late response', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    const hung = Promise.withResolvers<unknown>()
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mocks.poll.mockReturnValueOnce(hung.promise).mockImplementation(async () => ({
+      stats_refresh_requested_at: new Date(Date.now() - 10_000).toISOString(),
+      stats_updated_at: new Date().toISOString(),
+    }))
+    mountUsage()
+    await flush()
+    await vi.advanceTimersByTimeAsync(310_000)
+    expect(mocks.poll.mock.calls[0][1]?.aborted).toBe(true)
+    const reloads = mocks.updateDashboard.mock.calls.length
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+    hung.resolve({ stats_refresh_requested_at: null, stats_updated_at: new Date().toISOString() })
+    await flush()
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
   })
 
   it('caps automatic refresh backoff and stops retrying after success', async () => {
