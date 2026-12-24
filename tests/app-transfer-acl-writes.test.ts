@@ -232,6 +232,20 @@ describe('access writes on a transferred app', () => {
     return data as boolean
   }
 
+  /** A channel of another app, which stays in the source org. */
+  async function createOtherChannel(): Promise<number> {
+    const [channel] = await executeSQL<{ id: string }>(
+      `WITH app AS (
+         INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+         VALUES ($1, '', $2::uuid, 'Transfer ACL other app', $3::uuid) RETURNING app_id, owner_org
+       )
+       INSERT INTO public.channels (name, app_id, owner_org, created_by)
+       SELECT 'transfer-acl-other', app.app_id, app.owner_org, $2::uuid FROM app RETURNING id`,
+      [`${appId}.other`, bothAdmin.id, sourceOrgId],
+    )
+    return Number(channel!.id)
+  }
+
   it('denies direct writes from the former org admin after a transfer', async () => {
     // Positive control: the same writes work while the source org owns the app.
     expect((await sourceAdmin.client.from('channel_permission_overrides').insert(overrideRow())).error).toBeNull()
@@ -327,16 +341,7 @@ describe('access writes on a transferred app', () => {
   })
 
   it('rejects an override moved to a channel of an app being transferred', async () => {
-    const [otherChannel] = await executeSQL<{ id: string }>(
-      `WITH app AS (
-         INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
-         VALUES ($1, '', $2::uuid, 'Transfer ACL other app', $3::uuid) RETURNING app_id, owner_org
-       )
-       INSERT INTO public.channels (name, app_id, owner_org, created_by)
-       SELECT 'transfer-acl-other', app.app_id, app.owner_org, $2::uuid FROM app RETURNING id`,
-      [`${appId}.other`, bothAdmin.id, sourceOrgId],
-    )
-    const otherChannelId = Number(otherChannel!.id)
+    const otherChannelId = await createOtherChannel()
     expect((await sourceAdmin.client.from('channel_permission_overrides').insert({ ...overrideRow(), channel_id: otherChannelId })).error).toBeNull()
 
     const session = await openUserTransaction(bothAdmin)
@@ -356,6 +361,55 @@ describe('access writes on a transferred app', () => {
 
     expect(await overrides()).toHaveLength(0)
     expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
+  })
+
+  it.each(['delete', 'allow', 'move'] as const)('keeps a destination deny when a former org admin %s waited for the transfer', async (action) => {
+    const otherChannelId = await createOtherChannel()
+    expect((await sourceAdmin.client.from('channel_permission_overrides').insert({ ...overrideRow(), is_allowed: false })).error).toBeNull()
+
+    const session = await openUserTransaction(bothAdmin)
+    try {
+      const pid = await backendPid(session)
+      await session.query('SELECT public.transfer_app($1, $2::uuid)', [appId, destinationOrgId])
+      // The kept deny's row is locked too, so a write that ignores the org lock also waits.
+      const kept = await session.query('SELECT id FROM public.channel_permission_overrides WHERE channel_id = $1 FOR UPDATE', [channelId])
+      expect(kept.rows).toHaveLength(1)
+
+      // The write starts while the source org still owns the app for every other session.
+      const table = sourceAdmin.client.from('channel_permission_overrides')
+      const write = (action === 'delete'
+        ? table.delete().eq('channel_id', channelId)
+        : table.update(action === 'allow' ? { is_allowed: true } : { channel_id: otherChannelId }).eq('channel_id', channelId)).then(result => result)
+      await waitUntilBlocking(pid, write)
+      await session.query('COMMIT')
+
+      // The former admin no longer matches the row: nothing is written, nothing fails.
+      expect((await write).error).toBeNull()
+    }
+    finally {
+      await session.end()
+    }
+
+    expect(await overrides()).toEqual([{ is_allowed: false }])
+    expect(await executeSQL('SELECT id FROM public.channel_permission_overrides WHERE channel_id = $1', [otherChannelId])).toHaveLength(0)
+  })
+
+  it('lets an app admin delete overrides, including one of a principal outside the org', async () => {
+    expect((await sourceAdmin.client.from('channel_permission_overrides').insert(overrideRow())).error).toBeNull()
+    // Clients cannot write this row: it stands for one saved before the principal check.
+    await executeSQL(
+      `INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+       VALUES ('user', $1::uuid, $2, $3, true)`,
+      [thirdAdmin.id, channelId, OVERRIDE_PERMISSION],
+    )
+    expect(await overrides()).toHaveLength(2)
+
+    // A member without the permission deletes nothing.
+    await dualMember.client.from('channel_permission_overrides').delete().eq('channel_id', channelId)
+    expect(await overrides()).toHaveLength(2)
+
+    expect((await sourceAdmin.client.from('channel_permission_overrides').delete().eq('channel_id', channelId)).error).toBeNull()
+    expect(await overrides()).toHaveLength(0)
   })
 
   it('rejects an override write when its caller loses access while it waits', async () => {

@@ -193,10 +193,10 @@ BEGIN
     WHERE app_id = p_app_id;
 
     -- Override and role_bindings writes from API clients take the owner org
-    -- lock held here (see channel_override_principal_allowed_for_org), then check the
-    -- owner again. So a write either committed before this transfer got the lock
-    -- and is covered by the deletes below, or it waits for this transfer and is
-    -- rejected.
+    -- lock held here (see channel_override_principal_allowed_for_org and
+    -- channel_owner_unchanged_for_org), then check the owner again. So a write
+    -- either committed before this transfer got the lock and is covered by the
+    -- deletes below, or it waits for this transfer and changes nothing.
     -- role_bindings cleanup drops every app-scoped row whose org_id is not the
     -- new owner, including bindings left by earlier owners.
     -- FOR UPDATE waits for in-flight foreign key checks on these channels. Two
@@ -365,6 +365,68 @@ BEGIN
 END;
 $$;
 
+-- Lock and owner check without the principal check, for deletes. VOLATILE and
+-- SECURITY DEFINER for the same reasons as channel_override_principal_allowed_for_org.
+CREATE OR REPLACE FUNCTION rbac_internal.channel_owner_unchanged_for_org(
+  p_channel_id bigint,
+  p_org_id uuid
+) RETURNS boolean
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+BEGIN
+  PERFORM public.lock_rbac_orgs(p_org_id);
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.channels
+    INNER JOIN public.apps ON apps.app_id = channels.app_id
+    WHERE channels.id = p_channel_id
+      AND apps.owner_org = p_org_id
+  );
+END;
+$$;
+
+-- Same steps as channel_override_write_allowed, without the principal: admins
+-- can still delete an override whose principal is outside the owner org.
+CREATE OR REPLACE FUNCTION rbac_internal.channel_override_delete_allowed(
+  p_channel_id bigint
+) RETURNS boolean
+    LANGUAGE plpgsql VOLATILE
+    SET search_path TO ''
+    AS $$
+DECLARE
+  v_owner_org uuid;
+  v_app_id character varying;
+BEGIN
+  SELECT apps.owner_org, apps.app_id
+  INTO v_owner_org, v_app_id
+  FROM public.channels
+  INNER JOIN public.apps ON apps.app_id = channels.app_id
+  WHERE channels.id = p_channel_id;
+
+  IF v_owner_org IS NULL OR NOT public.rbac_check_permission(
+    public.rbac_perm_app_update_user_roles(),
+    v_owner_org,
+    v_app_id,
+    NULL::bigint
+  ) THEN
+    RETURN false;
+  END IF;
+
+  IF NOT rbac_internal.channel_owner_unchanged_for_org(p_channel_id, v_owner_org) THEN
+    RETURN false;
+  END IF;
+
+  RETURN public.rbac_check_permission(
+    public.rbac_perm_app_update_user_roles(),
+    v_owner_org,
+    v_app_id,
+    NULL::bigint
+  );
+END;
+$$;
+
 ALTER FUNCTION rbac_internal.channel_override_principal_allowed_for_org(text, uuid, bigint, uuid) OWNER TO postgres;
 REVOKE ALL ON FUNCTION rbac_internal.channel_override_principal_allowed_for_org(text, uuid, bigint, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION rbac_internal.channel_override_principal_allowed_for_org(text, uuid, bigint, uuid) TO authenticated, service_role;
@@ -373,14 +435,32 @@ ALTER FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) 
 REVOKE ALL ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) TO authenticated, service_role;
 
+ALTER FUNCTION rbac_internal.channel_owner_unchanged_for_org(bigint, uuid) OWNER TO postgres;
+REVOKE ALL ON FUNCTION rbac_internal.channel_owner_unchanged_for_org(bigint, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION rbac_internal.channel_owner_unchanged_for_org(bigint, uuid) TO authenticated, service_role;
+
+ALTER FUNCTION rbac_internal.channel_override_delete_allowed(bigint) OWNER TO postgres;
+REVOKE ALL ON FUNCTION rbac_internal.channel_override_delete_allowed(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION rbac_internal.channel_override_delete_allowed(bigint) TO authenticated, service_role;
+
 COMMENT ON FUNCTION rbac_internal.channel_override_principal_allowed_for_org(text, uuid, bigint, uuid) IS 'RLS helper: under lock_rbac_orgs, the org still owns the channel app and the principal belongs to the org. Serializes channel_permission_overrides writes with transfer_app.';
-COMMENT ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) IS 'RLS helper for channel_permission_overrides INSERT/UPDATE WITH CHECK: caller permission, then the owner org, principal and caller permission checks under the org lock. SECURITY INVOKER so apps/channels RLS still applies to the caller.';
+COMMENT ON FUNCTION rbac_internal.channel_override_write_allowed(text, uuid, bigint) IS 'RLS helper for channel_permission_overrides INSERT WITH CHECK and UPDATE USING/WITH CHECK: caller permission, then the owner org, principal and caller permission checks under the org lock. SECURITY INVOKER so apps/channels RLS still applies to the caller.';
+COMMENT ON FUNCTION rbac_internal.channel_owner_unchanged_for_org(bigint, uuid) IS 'RLS helper: under lock_rbac_orgs, the org still owns the channel app. Serializes channel_permission_overrides deletes with transfer_app.';
+COMMENT ON FUNCTION rbac_internal.channel_override_delete_allowed(bigint) IS 'RLS helper for channel_permission_overrides DELETE USING: caller permission, then the owner org and caller permission checks under the org lock. No principal check, so overrides of principals outside the org can be deleted. SECURITY INVOKER so apps/channels RLS still applies to the caller.';
 
 ALTER POLICY channel_permission_overrides_admin_insert ON public.channel_permission_overrides
   WITH CHECK (rbac_internal.channel_override_write_allowed(principal_type, principal_id, channel_id));
 
+-- USING covers the stored row: WITH CHECK only sees the new one, so it would let
+-- a write that waited for a transfer move an override off the transferred app.
+-- USING runs before the row is locked, so the org lock comes first here, as in
+-- transfer_app.
 ALTER POLICY channel_permission_overrides_admin_update ON public.channel_permission_overrides
+  USING (rbac_internal.channel_override_write_allowed(principal_type, principal_id, channel_id))
   WITH CHECK (rbac_internal.channel_override_write_allowed(principal_type, principal_id, channel_id));
+
+ALTER POLICY channel_permission_overrides_admin_delete ON public.channel_permission_overrides
+  USING (rbac_internal.channel_override_delete_allowed(channel_id));
 
 -- Same function as in 20261221100000_role_binding_permission_containment.sql,
 -- plus the first block, which lets transfer_app remove leftover bindings.
