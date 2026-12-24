@@ -36,8 +36,7 @@ let edgePublications = 0
 async function publishEdge(c: Context<MiddlewareKeyVariables>, cache: CacheHelper, key: Request, payload: unknown, ttl: number) {
   edgePublications++
   try {
-    await awaitPublication(c, orderedPut(key.url, payload, ttl, (data, seconds) =>
-      cache.putJson(key, data, seconds)))
+    await awaitPublication(c, key.url, payload, ttl, (data, seconds) => cache.putJson(key, data, seconds))
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog edge cache write failed', error: serializeError(error) })
@@ -103,7 +102,9 @@ interface PendingWrites {
 }
 const pendingWrites = new Map<string, PendingWrites>()
 
-async function orderedPut(id: string, payload: unknown, ttl: number, put: (data: unknown, seconds: number) => Promise<unknown>, repairDelayMs = 0) {
+type CachePut = (data: unknown, seconds: number) => Promise<unknown>
+
+async function orderedPut(id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs: number, background: boolean) {
   const now = Date.now()
   for (const [key, writes] of pendingWrites) {
     if (writes.until <= now)
@@ -116,7 +117,10 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: (data:
   writes.count++
   pendingWrites.set(id, writes)
   try {
-    await put(payload, ttl)
+    // Give each repair its own deadline after pacing. An initial put that
+    // finishes just before ten seconds must not consume the repair budget.
+    const initial = put(payload, ttl)
+    await (background ? withCacheDeadline(initial, 10_000) : initial)
     let written = latest
     // A repair may itself overlap another publication. Bound retries even
     // under continuous churn or a misbehaving cache.
@@ -131,7 +135,8 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: (data:
       const remaining = Math.floor((written.expires - Date.now()) / 1000)
       if (remaining <= 0)
         break
-      await put(written.payload, remaining)
+      const repair = put(written.payload, remaining)
+      await (background ? withCacheDeadline(repair, 3000) : repair)
     }
   }
   finally {
@@ -140,11 +145,13 @@ async function orderedPut(id: string, payload: unknown, ttl: number, put: (data:
   }
 }
 
-async function awaitPublication(c: Context<MiddlewareKeyVariables>, write: Promise<void>) {
+async function awaitPublication(c: Context<MiddlewareKeyVariables>, id: string, payload: unknown, ttl: number, put: CachePut, repairDelayMs = 0) {
+  const background = canRunInBackground(c)
+  const write = orderedPut(id, payload, ttl, put, repairDelayMs, background)
   // Keep the repair on the originating request even if the foreground deadline
   // fires. Never transfer its promise or binding to a different request.
-  if (canRunInBackground(c)) {
-    const repair = withCacheDeadline(write, 10_000).catch((error) => {
+  if (background) {
+    const repair = write.catch((error) => {
       cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog publication did not finish', error: serializeError(error) })
     })
     await backgroundTask(c, repair)
@@ -160,8 +167,8 @@ async function writeSharedCache<T>(
   expirationTtl: number,
 ) {
   try {
-    await awaitPublication(c, orderedPut(kvKey, payload, expirationTtl, (data, seconds) =>
-      kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100))
+    await awaitPublication(c, kvKey, payload, expirationTtl, (data, seconds) =>
+      kv.put(kvKey, JSON.stringify(data), { expirationTtl: Math.max(60, seconds) }), 1100)
   }
   catch (error) {
     cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache write failed', error: serializeError(error) })
@@ -339,6 +346,9 @@ const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
 // (ten seconds each), plus cache I/O. Stop early if ownership expires.
 const COLD_RELEASE_DELAYS_MS = [...REFRESH_DELAYS_MS, ...Array.from({ length: 55 }, () => 1600)]
 export const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
+// Both keys can require edge and KV reads. A KV-only backoff can also
+// require an edge promotion before the main key is rechecked.
+const RECHECK_BUDGET_MS = 2 * (1000 + KV_TIMEOUT_MS) + KV_TIMEOUT_MS
 
 function pruneRefreshes(now: number) {
   for (const [id, slot] of refreshes) {
@@ -406,7 +416,7 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   try {
     // Claim first, so concurrent rechecks cannot both become publishers.
     if (observed !== completedRefreshes) {
-      slot.expires = Date.now() + 2 * WRITE_BUDGET_MS
+      slot.expires = Date.now() + RECHECK_BUDGET_MS
       const retry = await readBackoff(c, options, cache, key, kv, kvKey)
       const current = (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)) ?? retry
       if (current !== null) {

@@ -492,7 +492,11 @@ describe('shared changelog caching', () => {
     expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
   })
 
-  it.each(['KV', 'edge'])('repairs a late %s write after publication ownership expires', async (layer) => {
+  it.each([
+    { layer: 'KV', delay: 2001 },
+    { layer: 'KV', delay: 9500 },
+    { layer: 'edge', delay: 2001 },
+  ])('repairs a late $layer write after publication ownership expires at $delay ms', async ({ layer, delay }) => {
     vi.useFakeTimers()
     const waitUntil = vi.fn<(task: Promise<unknown>) => void>()
     vi.stubGlobal('EdgeRuntime', { waitUntil })
@@ -534,7 +538,7 @@ describe('shared changelog caching', () => {
     const first = request()
     try {
       await started.promise
-      await vi.advanceTimersByTimeAsync(2001)
+      await vi.advanceTimersByTimeAsync(delay)
       expect((await first).status).toBe(200)
       expect(waitUntil).toHaveBeenCalledTimes(2)
       const pending = waitUntil.mock.calls[layer === 'KV' ? 0 : 1][0]
@@ -552,12 +556,65 @@ describe('shared changelog caching', () => {
     }
     finally {
       release.resolve()
-      await vi.advanceTimersByTimeAsync(1200)
+      await vi.advanceTimersByTimeAsync(600)
+      if (layer === 'KV') {
+        const repair = waitUntil.mock.calls[0][0]
+        expect(await Promise.race([repair, Promise.resolve('pending')])).toBe('pending')
+      }
+      await vi.advanceTimersByTimeAsync(600)
       await Promise.all(waitUntil.mock.calls.map(([task]) => task))
     }
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
     edge.clear()
     expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+  })
+
+  it('retains the digest lease through a KV-only backoff promotion and main recheck', async () => {
+    vi.useFakeTimers()
+    const missed = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const checking = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const load = vi.fn(async () => 'fallback')
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/lease-recheck',
+      params: {},
+      persistent: true,
+      ttl: 60,
+      backoffValue: () => true,
+      refresh: { leaseMs: 30_000, busy: () => 'busy' },
+      load,
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    kv.get.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+      missed.resolve()
+      await resume.promise
+      return null
+    })
+    const delayed = request()
+    await missed.promise
+    expect(await (await request()).json()).toBe('fallback')
+    edge.clear()
+    const read = kv.get.getMockImplementation()!
+    kv.get.mockImplementationOnce(read).mockImplementationOnce(async () => {
+      // Four earlier cache operations plus part of the final read.
+      vi.setSystemTime(Date.now() + 4500)
+      edge.clear()
+      shared.clear()
+      checking.resolve()
+      await finish.promise
+      return null
+    })
+    resume.resolve()
+    await checking.promise
+    const follower = request()
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(8))
+    finish.resolve()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(await (await delayed).json()).toBe('fallback')
+    expect(await (await follower).json()).toBe('fallback')
+    expect(load).toHaveBeenCalledOnce()
   })
 
   it('keeps the original backoff deadline when KV requires a 60-second repair TTL', async () => {
