@@ -109,9 +109,10 @@ vi.mock('~/stores/dialogv2', () => ({
 const DataTableStub = defineComponent({
   name: 'DataTable',
   components: { RenderCell },
-  props: ['elementList', 'columns', 'isLoading'],
+  props: ['elementList', 'columns', 'isLoading', 'syncUrl'],
   template: `
     <div data-test="groups-table" :data-loading="String(isLoading)">
+      <button type="button" data-test="refresh-table" :data-sync-url="syncUrl" @click="$emit('reset')">Refresh</button>
       <button type="button" data-test="add-member" @click="$emit('add')">Add</button>
       <div v-for="item in elementList" :key="item.id" :data-group-id="item.id" :data-role-name="item.org_role">
         <span>{{ item.name || item.email }}</span>
@@ -209,7 +210,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
         return { data: { id: groupId, org_id: 'org-1', name: 'Group' }, error: null }
       if (table === 'role_bindings') {
         return {
-          data: [...stale, 'valid'].map(id => ({
+          data: [...stale, 'valid', 'org'].map(id => ({
             id,
             principal_type: 'group',
             principal_id: groupId,
@@ -249,11 +250,22 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     }
   })
 
+  it('drops newly stale apps from pending roles on refresh', async () => {
+    const { stale } = await mountGroupWithBindings()
+    expect(document.querySelector('#group-app-role-valid')).toBeTruthy()
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: [...stale, 'valid'], error: null })
+    document.querySelector<HTMLButtonElement>('[data-test="refresh-table"]')!.click()
+    await settle()
+    expect(document.querySelector('[data-test="remove-stale-valid"]')).toBeTruthy()
+    expect(document.querySelector('#group-app-role-valid')).toBeNull()
+  })
+
   it('lists only stale group roles and confirms each removal through the binding API', async () => {
     const { stale, groupId } = await mountGroupWithBindings()
     const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-test="remove-stale-${id}"]`)
     expect(mocks.invokeCapgoApi).toHaveBeenCalledWith(`private/groups/${groupId}/stale-bindings`, { method: 'GET' })
     expect(button('app')?.closest('[data-test="groups-table"]')).toBeTruthy()
+    expect(document.querySelector('[data-test="refresh-table"]')?.getAttribute('data-sync-url')).toBe('false')
     expect(button('valid')).toBeNull()
     mocks.onDialogDismiss.mockResolvedValueOnce(true)
     button('app')!.click()

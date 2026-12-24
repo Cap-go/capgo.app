@@ -134,7 +134,7 @@ function createRequireAuthAndGuardLimitedKeys(requireMfa: boolean) {
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** The app and/or org a role binding route acts on: `:app_id` (as public app id), `:binding_id` (app if scoped), `:org_id`, or body `app_id`/`org_id`. */
-async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<OrgBillingTarget[]> {
+export async function roleBindingBillingTarget(c: Context<MiddlewareKeyVariables>): Promise<OrgBillingTarget[]> {
   const orgId = c.req.param('org_id')
   if (orgId)
     return [{ orgId }]

@@ -448,8 +448,11 @@ async function refreshStaleBindings() {
   try {
     const stale = await staleBindingIds(groupId.value)
     if (bindings === roleBindings.value) {
-      for (const binding of bindings)
+      for (const binding of bindings) {
         binding.stale = stale.has(binding.id)
+        if (binding.stale && binding.scope_type === 'app' && binding.app_id)
+          delete pendingAppBindings.value[binding.app_id]
+      }
     }
   }
   catch (error) {
@@ -1144,6 +1147,7 @@ async function removeMemberFromGroup(userId: string) {
             </p>
             <DataTable
               v-model:search="staleSearch"
+              :sync-url="false"
               :columns="staleColumns"
               :element-list="filteredStaleBindings"
               :total="filteredStaleBindings.length"

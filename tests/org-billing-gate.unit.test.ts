@@ -114,6 +114,12 @@ vi.mock('../backend/functions/_backend/public/organization/members/get.ts', () =
 vi.mock('../backend/functions/_backend/public/organization/members/post.ts', () => ({ post: ok('invite') }))
 vi.mock('../backend/functions/_backend/public/organization/members/put.ts', () => ({ updateMemberRole: ok('role') }))
 
+vi.mock('../backend/functions/_backend/private/identity_queries.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/private/identity_queries.ts')>()),
+  roleBindingById: (id: string) => ({ run: async () => [state.rows.get(`binding:${id}`)] }),
+  appByUuid: (id: string) => ({ run: async () => [state.rows.get(`uuid:${id}`)] }),
+}))
+
 const gate = await import('../backend/functions/_backend/utils/org_billing_gate.ts')
 const { app: appRouter } = await import('../backend/functions/_backend/public/app/index.ts')
 const { app: organizationRouter } = await import('../backend/functions/_backend/public/organization/index.ts')
@@ -342,6 +348,23 @@ describe('route gating', () => {
   beforeEach(() => {
     state.rows.set(`app:${APP_ID}`, canceledRow)
     state.rows.set(`org:${ORG_ID}`, canceledRow)
+  })
+
+  it.each([
+    ['DELETE', OTHER_ORG_ID, { orgId: ORG_ID }],
+    ['DELETE', ORG_ID, { appId: APP_ID }],
+    ['PATCH', OTHER_ORG_ID, { appId: APP_ID }],
+  ] as const)('resolves %s billing for a binding with app owner %s', async (method, owner, expected) => {
+    const { roleBindingBillingTarget } = await import('../backend/functions/_backend/private/role_bindings.ts')
+    const bindingId = '00000000-0000-4000-8000-000000000020'
+    const appUuid = '00000000-0000-4000-8000-000000000021'
+    state.rows.set(`binding:${bindingId}`, { org_id: ORG_ID, app_id: appUuid })
+    state.rows.set(`uuid:${appUuid}`, { owner_org: owner, app_id: APP_ID })
+    const resolve = vi.fn(roleBindingBillingTarget)
+    const router = new Hono<any>()
+    router.on(method, '/:binding_id', gate.orgBillingGate({ resolve }), ok('binding'))
+    await call(router, method, `/${bindingId}`)
+    expect(resolve).toHaveResolvedWith([expected])
   })
 
   it.each([
