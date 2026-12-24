@@ -890,6 +890,66 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
 
   const afterTargetFiles = '\nPULLED_COMMIT=$(g_ws rev-parse --verify HEAD)'
 
+  function convertedFixture(name: string) {
+    const fixture = switchFixture(name)
+    const { remote, seed } = fixture
+    writeFileSync(join(seed, '.gitattributes'), '*.txt text eol=crlf\nz-id ident\n')
+    writeFileSync(join(seed, 'other.txt'), 'tracked\n')
+    writeFileSync(join(seed, 'z-id'), '$Id$\n')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    expect(runGit(['--git-dir', remote, 'show', 'other:other.txt'])).toBe('tracked\n')
+    return fixture
+  }
+
+  it('switches away from clean CRLF and ident checkouts', () => {
+    const { remote, ws } = convertedFixture('converted-switch')
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('tracked\r\n')
+    expect(readFileSync(join(ws, 'z-id'), 'utf8')).toMatch(/^\$Id: [a-f0-9]{40} \$$/m)
+    expect(scopeGit(activeScopeDir(ws), ws, 'status', '--porcelain')).toBe('')
+    const switched = run('pull', ws, remote)
+    expect(switched.ok, switched.output).toBe(true)
+    expect(readdirSync(ws)).toEqual(['main.txt'])
+  })
+
+  it('removes CRLF target files after an interruption even with an empty target index', () => {
+    const { remote, ws, journal } = convertedFixture('converted-repair')
+    const stop = inject('pull', afterTargetFiles, `\ng_ws read-tree --empty; kill -9 $$${afterTargetFiles}`)
+    expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('tracked\r\n')
+    const repaired = runRepair(ws)
+    expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
+    expect(existsSync(journal)).toBe(false)
+    expect(readdirSync(ws)).toEqual(['main.txt'])
+  })
+
+  it('applies the scope smudge filter as capgo without the network credentials', () => {
+    const { remote, ws } = switchFixture('converted-filter')
+    const scope = activeScopeDir(ws)
+    writeFileSync(join(ws, '.gitattributes'), 'main.txt filter=case\n')
+    expect(run('push', ws, remote).ok).toBe(true)
+    scopeGit(scope, ws, 'config', 'filter.case.clean', 'tr A-Z a-z')
+    scopeGit(scope, ws, 'config', 'filter.case.smudge', 'test "$(id -un)" = capgo && test -z "$GIT_CONFIG_VALUE_0$CAPGO_GIT_AUTH_HEADER" && tr a-z A-Z')
+    scopeGit(scope, ws, 'config', 'filter.case.required', 'true')
+    writeFileSync(join(ws, 'main.txt'), 'MAIN')
+    const switched = run('pull', ws, remote, 'other')
+    expect(switched.ok, switched.output).toBe(true)
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+  })
+
+  it.each(['edited\r\n', 'tracked\n'])('keeps late changes to CRLF checkout bytes (%j)', (edit) => {
+    const { remote, ws } = convertedFixture(edit.startsWith('edited') ? 'converted-edit' : 'converted-lf')
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('tracked\r\n')
+    const prune = '\n  if ! prune_nul'
+    const script = inject('pull', prune, `\n  printf '%s' '${edit}' > other.txt${prune}`)
+    const stopped = run('pull', ws, remote, 'main', undefined, script)
+    expect(stopped.ok).toBe(false)
+    expect(stopped.output).toContain('  other.txt')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe(edit)
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+  })
+
   it('refuses a sandbox-writable legacy FETCH_HEAD pointing to an unrelated valid commit', () => {
     const { remote, ws, journal, target } = switchFixture('legacy-untrusted')
     rmSync(join(gitDir(ws), 'mirrors'), { recursive: true })

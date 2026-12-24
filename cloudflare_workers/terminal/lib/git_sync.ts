@@ -100,6 +100,39 @@ export function gitSyncEnv(request: GitSyncRequest): Record<string, string> {
   }
 }
 
+// Run as capgo. Reproduce checkout from the recorded tree in an empty worktree, so attributes
+// survive pruning and recovery does not depend on the live index. Only hashes go back to root.
+const CHECKOUT_HASHES_NODE = String.raw`
+const fs=require("fs"),{execFileSync}=require("child_process");
+const entries=fs.readFileSync(0,"latin1").split("\0").filter(e=>e.startsWith("100"));
+const tmp=fs.mkdtempSync(require("os").tmpdir()+"/capgo-checkout-");
+const git=(args,input)=>execFileSync("git",["--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",...args],{
+  cwd:tmp,env:{...process.env,GIT_INDEX_FILE:tmp+"/index",GIT_WORK_TREE:tmp},input,encoding:"latin1"
+});
+try{
+  git(["read-tree",process.argv[1]]);
+  const autocrlf=git(["config","--default","false","--get","core.autocrlf"]).trim();
+  for(let i=0;i<entries.length;i+=128){
+    const batch=entries.slice(i,i+128);
+    const paths=batch.map(e=>e.slice(e.indexOf("\t")+1));
+    const input=Buffer.from(paths.join("\0")+"\0","latin1");
+    // Avoid a second checkout for ordinary files without transformations.
+    if(autocrlf==="false"&&!git(["check-attr","--cached","-z","--all","--stdin"],input)){
+      for(const entry of batch)process.stdout.write(entry.slice(0,entry.indexOf("\t")).split(" ")[2]+"\n");
+      continue;
+    }
+    const files=git(["checkout-index","--temp","-z","--stdin"],input).split("\0");
+    const names=paths.map((path,j)=>{
+      const tab=files[j].indexOf("\t");
+      if(tab<0||files[j].slice(tab+1)!==path)throw Error("Unexpected checkout path");
+      return files[j].slice(0,tab);
+    });
+    process.stdout.write(git(["hash-object","--no-filters","--",...names]));
+    for(const name of names)fs.unlinkSync(tmp+"/"+name);
+  }
+}finally{fs.rmSync(tmp,{recursive:true,force:true})}
+`
+
 // Byte-preserving, workspace-confined removal of relative NUL-delimited paths.
 // Uses raw Buffers (no UTF-8 loss) and opens every intermediate directory with
 // O_RDONLY | O_DIRECTORY | O_NOFOLLOW (via /proc/self/fd on Linux) so a concurrent
@@ -219,12 +252,17 @@ function pending(){
 if(recover){
   if(pending())visit(fs.readFileSync(original));
 }else{
+  const entries=split(fs.readFileSync(0),0);
+  const hashes=fs.readFileSync(3,"latin1").split("\n").filter(Boolean);
+  if(hashes.length!==entries.filter(e=>e.subarray(0,3).toString()==="100").length||hashes.some(h=>!/^[0-9a-f]{40}$/.test(h)))throw Error("Invalid checkout hashes");
+  let index=0;
   fs.mkdirSync(holding,{mode:0o700});
-  for(const entry of split(fs.readFileSync(0),0)){
+  for(const entry of entries){
     const tab=entry.indexOf(9);
     const [mode,type,oid]=entry.subarray(0,tab).toString().split(" ");
     if(tab<0||type!==(mode==="160000"?"commit":"blob"))throw Error("Unsupported Git tree entry");
-    visit(entry.subarray(tab+1),mode,oid,entry);
+    const expected=mode.startsWith("100")?hashes[index++]:oid;
+    visit(entry.subarray(tab+1),mode,expected,entry);
     if(failed.length)break;
   }
 }
@@ -255,14 +293,22 @@ const PRUNE_NUL_HELPER = [
   '  shift',
   '  ( export GIT_DIR="$scope_dir"; g_ws "$@" )',
   '}',
+  // Mode, scope, recorded tree, ls-tree file, then optional gitlink targets. Recovery just restores the held file.
   'prune_nul() {',
-  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}' "$@"`,
+  '  if [ "$1" != recover ]; then',
+  '    prune_mode="$1"; prune_list="$4"; hashes="$GIT_BASE/.capgo-prune-hashes-$$"',
+  `    ( export GIT_DIR="$2"; run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${CHECKOUT_HASHES_NODE}' "$3" ) < "$prune_list" > "$hashes" || return 1`,
+  '    shift 4; set -- "$prune_mode" "$@"',
+  '  else',
+  '    prune_list=/dev/null; hashes=/dev/null',
+  '  fi',
+  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}' "$@" < "$prune_list" 3< "$hashes"`,
   '}',
   // Compare with the recorded tree itself. Index flags and cached stat data cannot prove a file is unchanged.
   'prune_scope_checked_out() {',
   '  prune_all="$GIT_BASE/.capgo-prune-all-$$"',
   '  scope_ws "$1" --no-replace-objects ls-tree -r -z "$2" > "$prune_all" || return 1',
-  '  prune_nul rollback < "$prune_all"',
+  '  prune_nul rollback "$1" "$2" "$prune_all"',
   '}',
   // Removes the files of an unfinished switch: target scope, previous scope, previous tree, then the recorded remote
   // and local target commits. Fails when a target file that the previous tree does not have is still in the workspace.
@@ -339,6 +385,7 @@ const GIT_HELPERS = [
   '  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0',
   '}',
   'cleanup_capgo_temps() {',
+  '  rm -f "$GIT_BASE/.capgo-prune-hashes-$$" 2>/dev/null',
   '  rm -f "$CAPGO_BUNDLE" 2>/dev/null',
   '  rm -f "$GIT_BASE/.capgo-prune-all-$$" "$GIT_BASE/.capgo-prune-prev-$$" "$GIT_BASE/.capgo-prune-targets-$$" "$GIT_BASE/.capgo-prev-ignored-$$" 2>/dev/null',
   '  rm -f "$GIT_BASE/.capgo-restore-list-$$" "$GIT_BASE/.capgo-restore-z-$$" 2>/dev/null',
@@ -505,16 +552,16 @@ const GIT_HELPERS = [
   '  done',
   '}',
   'run_as_capgo() {',
-  '  cmd="$1"',
+  '  cmd="$1"; shift',
   `  if [ "$(id -u)" -eq 0 ] && command -v runuser >/dev/null 2>&1 && id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then`,
   `    env -i PATH="$PATH" runuser -u ${TERMINAL_SANDBOX_USER} -g ${TERMINAL_SANDBOX_USER} -- env -i \\`,
   `      HOME=${TERMINAL_SANDBOX_HOME} PATH="$PATH" USER=${TERMINAL_SANDBOX_USER} LOGNAME=${TERMINAL_SANDBOX_USER} \\`,
   '      GIT_DIR="$GIT_DIR" GIT_WORK_TREE="$GIT_WORK_TREE" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \\',
-  '      sh -c "exec 9<&-; $cmd"',
+  '      sh -c "exec 9<&-; $cmd" sh "$@"',
   `  elif [ "$(id -u)" -eq 0 ]; then`,
   '    return 1',
   '  else',
-  '    sh -c "exec 9<&-; $cmd"',
+  '    sh -c "exec 9<&-; $cmd" sh "$@"',
   '  fi',
   '}',
   'scope_to_mirror() {',
@@ -913,7 +960,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  if ! g_ws --no-replace-objects ls-tree -r -z "$PULL_HEAD" > "$prune_pull" || ! g_ws --no-replace-objects ls-tree -r -z "${LOCAL_HEAD:-$PULL_HEAD}" > "$prune_local"; then echo "Could not list files of $CAPGO_GIT_BRANCH before switching."; exit 1; fi',
     // No target files exist yet. A failed prune must never remove an edit that happens to match the target.
     '  write_metadata .switch-in-progress "$PREV_KEY" "" "$PREV_URL" "$PREV_BRANCH" "$PREV_TREE" || exit 1',
-    '  if ! prune_nul switch "$prune_pull" "$prune_local" < "$prune_prev_list" 2> "$GIT_BASE/.capgo-prune-err-$$"; then',
+    '  if ! prune_nul switch "$PREV_DIR" "$PREV_TREE" "$prune_prev_list" "$prune_pull" "$prune_local" 2> "$GIT_BASE/.capgo-prune-err-$$"; then',
     '    prune_err="$GIT_BASE/.capgo-prune-err-$$"',
     '    rm -f "$prune_prev_list"',
     '    if [ ! -d "$PWD.capgo-prune" ] && require_unlocked_scope "$PREV_DIR" && restore_missing "$PREV_DIR"; then rm -f "$GIT_BASE/.switch-in-progress"; fi',

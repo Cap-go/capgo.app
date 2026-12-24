@@ -204,7 +204,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
       'export GIT_WORK_TREE',
       `cd '${workspace}'`,
       gitAndPrune,
-      `scope_ws '${scopeDir}' ls-tree -r -z HEAD | prune_nul`,
+      `scope_ws '${scopeDir}' ls-tree -r -z HEAD > tree-list && prune_nul switch '${scopeDir}' HEAD tree-list`,
     ].join('\n')
     return spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
   }
