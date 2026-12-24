@@ -287,45 +287,43 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
   await reloadAllCharts(options)
 }
 
+async function readRefreshProgress(generation: number) {
+  const appId = props.appId
+  const appState = appId ? await fetchAppChartRefreshState(appId) : null
+  if (disposed || generation !== refreshScopeGeneration)
+    return false
+  if (appState) {
+    localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
+    localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
+  }
+
+  const orgId = appState ? appState.owner_org : effectiveOrganization.value?.gid
+  if (!orgId) {
+    stopRefreshPolling()
+    return false
+  }
+  const orgState = await fetchOrgChartRefreshState(orgId)
+  if (disposed || generation !== refreshScopeGeneration)
+    return false
+  syncLocalOrgRefreshState(orgState)
+
+  const scope = appState ?? orgState
+  return !isChartRefreshInProgress(scope.stats_refresh_requested_at, scope.stats_updated_at)
+    && isOrgCacheReadyForRefresh(orgState.stats_updated_at, scope.stats_refresh_requested_at)
+}
+
 async function pollRefreshState() {
   const generation = refreshScopeGeneration
   touchRefreshStateClock()
   try {
-    if (props.appId) {
-      const appState = await fetchAppChartRefreshState(props.appId)
-      localAppStatsUpdatedAt.value = appState.stats_updated_at ?? null
-      localAppStatsRefreshRequestedAt.value = appState.stats_refresh_requested_at ?? null
-
-      const orgState = await fetchOrgChartRefreshState(appState.owner_org)
-      syncLocalOrgRefreshState(orgState)
-
-      const appSettled = !isChartRefreshInProgress(appState.stats_refresh_requested_at, appState.stats_updated_at)
-      const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, appState.stats_refresh_requested_at)
-      if (appSettled && orgCacheReady) {
-        const refreshAppCatalog = refreshAppCatalogAfterPoll
-        stopRefreshPolling()
-        await reloadChartsAfterRefresh({ refreshAppCatalog })
-        return
-      }
-    }
-    else {
-      const orgId = effectiveOrganization.value?.gid
-      if (!orgId) {
-        stopRefreshPolling()
-        return
-      }
-
-      const orgState = await fetchOrgChartRefreshState(orgId)
-      syncLocalOrgRefreshState(orgState)
-
-      const orgSettled = !isChartRefreshInProgress(orgState.stats_refresh_requested_at, orgState.stats_updated_at)
-      const orgCacheReady = isOrgCacheReadyForRefresh(orgState.stats_updated_at, orgState.stats_refresh_requested_at)
-      if (orgSettled && orgCacheReady) {
-        const refreshAppCatalog = refreshAppCatalogAfterPoll
-        stopRefreshPolling()
-        await reloadChartsAfterRefresh({ refreshAppCatalog })
-        return
-      }
+    const settled = await readRefreshProgress(generation)
+    if (disposed || generation !== refreshScopeGeneration || !isRefreshPolling.value)
+      return
+    if (settled) {
+      const refreshAppCatalog = refreshAppCatalogAfterPoll
+      stopRefreshPolling()
+      await reloadChartsAfterRefresh({ refreshAppCatalog })
+      return
     }
   }
   catch (error) {
