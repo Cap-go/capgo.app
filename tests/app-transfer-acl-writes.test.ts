@@ -1,5 +1,6 @@
 import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { decodeJwt } from 'jose'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
@@ -490,6 +491,59 @@ describe('access writes on a transferred app', () => {
     expect(await overrides()).toHaveLength(0)
     expect(await sourceBindings()).toHaveLength(0)
     expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
+  })
+
+  it.each([
+    '20261224210000_backfill_stale_channel_permission_overrides.sql',
+    '20261224230000_repeat_stale_transfer_acl_backfill.sql',
+  ])('keeps a destination deny when %s runs during a transfer', async (migration) => {
+    const backfill = readFileSync(new URL(`../backend/migrations/${migration}`, import.meta.url), 'utf8')
+    // Only the destination org knows this principal: judged by the former owner, its deny looks stale.
+    const destinationMember = await createSignedInUser('destination-member')
+    expect(await bindOrgRole(destinationOrgId, destinationMember.id, 'org_member')).toBe(1)
+    // The backfill covers apps with an earlier transfer. This one has no stale role binding.
+    await executeSQL(
+      `UPDATE public.apps
+       SET transfer_history = ARRAY[jsonb_build_object('transferred_at', '2020-01-01T00:00:00Z', 'transferred_from', $2::text, 'transferred_to', $3::text)]
+       WHERE app_id = $1`,
+      [appId, destinationOrgId, sourceOrgId],
+    )
+    // thirdAdmin is in neither org: its deny is the one the backfill has to remove.
+    const otherChannelId = await createOtherChannel()
+    await executeSQL(
+      `UPDATE public.apps SET transfer_history = (SELECT transfer_history FROM public.apps WHERE app_id = $1) WHERE app_id = $2`,
+      [appId, `${appId}.other`],
+    )
+    await executeSQL(
+      `INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+       VALUES ('user', $1::uuid, $2, $5, false), ('user', $3::uuid, $4, $5, false)`,
+      [destinationMember.id, channelId, thirdAdmin.id, otherChannelId, OVERRIDE_PERMISSION],
+    )
+
+    const session = await openUserTransaction(bothAdmin)
+    const migrating = new Client({ connectionString: POSTGRES_URL })
+    try {
+      await migrating.connect()
+      const pid = await backendPid(session)
+      await session.query('SELECT public.transfer_app($1, $2::uuid)', [appId, destinationOrgId])
+
+      await migrating.query('BEGIN')
+      const cleanup = migrating.query(backfill).then(() => null, (error: unknown) => error)
+      await waitUntilBlocking(pid, cleanup)
+      await session.query('COMMIT')
+      expect(await cleanup).toBeNull()
+
+      // Read inside the backfill transaction, which is rolled back: it covers every app of the database.
+      const { rows } = await migrating.query<{ principal_id: string }>(
+        'SELECT principal_id FROM public.channel_permission_overrides WHERE channel_id IN ($1, $2)',
+        [channelId, otherChannelId],
+      )
+      expect(rows).toEqual([{ principal_id: destinationMember.id }])
+    }
+    finally {
+      await migrating.end()
+      await session.end()
+    }
   })
 
   it('does not move an app recreated under the same app_id while the transfer waited', async () => {

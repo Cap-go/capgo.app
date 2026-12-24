@@ -563,6 +563,12 @@ BEGIN
     PERFORM public.lock_rbac_orgs(v_org_id);
   END LOOP;
 
+  PERFORM apps.id
+  FROM public.apps AS apps
+  WHERE COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0
+  ORDER BY apps.id
+  FOR SHARE;
+
   DELETE FROM public.role_bindings AS bindings
   USING public.apps AS apps
   WHERE bindings.app_id = apps.id

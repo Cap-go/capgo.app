@@ -8,13 +8,21 @@
 -- org locks first, in the sorted order lock_rbac_orgs uses, so that the deletes
 -- cannot deadlock with a session that locks two orgs.
 --
--- One case remains: an app delete cascades to role_bindings in an order this
--- migration does not control. If the app has stale bindings in two orgs, the
--- delete can hold one org lock and wait for the other. Locking app rows first
--- would not help: transfer_app takes org locks before app rows. PostgreSQL then
--- aborts one side (SQLSTATE 40P01). If it aborts this migration, that is safe:
--- everything rolls back, and the migration can be rerun. It only deletes rows
--- that still match, so running it again is harmless.
+-- Then lock every app the deletes can match, in a separate statement: a transfer
+-- in progress commits first, and the deletes read its owner from a new snapshot.
+-- Without this, a delete could still see the former owner and remove a deny of a
+-- principal that only the new owner org has. FOR SHARE conflicts with the
+-- FOR UPDATE that transfer_app takes, but not with foreign key checks.
+-- transfer_app takes org locks, then the app row, as here, so the two cannot
+-- deadlock.
+--
+-- One case remains: an app delete, alone or from an org delete, locks the app row
+-- before its cascade to role_bindings needs org locks. It can then wait for an
+-- org lock held here while this migration waits for its app row or for another
+-- org lock. Locking app rows first would not help: transfer_app takes org locks
+-- before app rows. PostgreSQL then aborts one side (SQLSTATE 40P01). If it aborts
+-- this migration, that is safe: everything rolls back, and the migration can be
+-- rerun. It only deletes rows that still match, so running it again is harmless.
 --
 -- Overrides of principals outside the owner org go away. So do allows that
 -- predate the last transfer, even when the principal is also in the owner org:
@@ -49,6 +57,12 @@ BEGIN
   FOREACH v_org_id IN ARRAY COALESCE(v_org_ids, '{}'::uuid[]) LOOP
     PERFORM public.lock_rbac_orgs(v_org_id);
   END LOOP;
+
+  PERFORM apps.id
+  FROM public.apps AS apps
+  WHERE COALESCE(pg_catalog.array_length(apps.transfer_history, 1), 0) > 0
+  ORDER BY apps.id
+  FOR SHARE;
 
   DELETE FROM public.role_bindings AS bindings
   USING public.apps AS apps
