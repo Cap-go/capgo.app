@@ -930,6 +930,10 @@ async function addSelectedMembersToGroup() {
       .from('group_members')
       .upsert(rows, { onConflict: 'group_id,user_id', ignoreDuplicates: true })
 
+    if (error?.code === '42501' && error.message) {
+      toast.error(error.message)
+      return false
+    }
     if (error)
       throw error
 

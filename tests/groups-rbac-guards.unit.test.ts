@@ -110,6 +110,7 @@ const DataTableStub = defineComponent({
   props: ['elementList', 'columns', 'isLoading'],
   template: `
     <div data-test="groups-table" :data-loading="String(isLoading)">
+      <button type="button" data-test="add-member" @click="$emit('add')">Add</button>
       <div v-for="item in elementList" :key="item.id" :data-group-id="item.id" :data-role-name="item.org_role">
         <span>{{ item.name || item.email }}</span>
         <button
@@ -146,6 +147,7 @@ function makeChain(resolver: (ctx: { filters: Record<string, unknown>, op: strin
   const ctx: { filters: Record<string, unknown>, op: string, payload?: unknown } = { filters: {}, op: 'select' }
   const chain: any = {
     select: () => chain,
+    upsert: () => resolver({ ...ctx, op: 'upsert' }),
     insert: (payload: unknown) => {
       ctx.op = 'insert'
       ctx.payload = payload
@@ -188,9 +190,45 @@ describe('groups detail page and rbac manager race and submit guards', () => {
   })
 
   afterEach(() => {
+    dialogState.showDialog = false
+    dialogState.dialogOptions = null
     app?.unmount()
     app = undefined
     document.body.innerHTML = ''
+  })
+
+  it.each([
+    ['42501', 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.'],
+    ['42501', 'Cannot assign a role whose permissions exceed your own'],
+    ['23505', 'Unexpected database detail'],
+  ])('shows only permission denials when adding members (%s, %s)', async (code, message) => {
+    mocks.rpc.mockResolvedValue({ data: [{ user_id: 'user-2', email: 'member@example.com' }], error: null })
+    mocks.from.mockImplementation((table: string) => makeChain(async ({ op }) => {
+      if (table === 'groups')
+        return { data: { id: route.params.id, org_id: 'org-1', name: 'Group' }, error: null }
+      if (table === 'group_members' && op === 'upsert')
+        return { data: null, error: { code, message } }
+      return { data: [], error: null }
+    }))
+
+    document.body.innerHTML = '<div id="app"></div><div id="dialog-v2-content"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+    const membersTab = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === messages.members)
+    membersTab!.click()
+    await settle()
+    document.querySelector<HTMLButtonElement>('[data-test="add-member"]')!.click()
+    const [dialog] = mocks.openDialog.mock.calls.at(-1)!
+    dialogState.dialogOptions = dialog
+    dialogState.showDialog = true
+    await settle()
+    document.querySelector<HTMLInputElement>('#dialog-v2-content input[type="checkbox"]')!.click()
+    expect(await dialog.buttons.find((button: { role: string }) => button.role === 'primary').handler()).toBe(false)
+    expect(mocks.toastError).toHaveBeenCalledWith(code === '42501' ? message : messages['error-adding-member'])
   })
 
   it('fetches group before org-scoped queries using explicit group.org_id and drops stale loads in Groups.[id].vue', async () => {
