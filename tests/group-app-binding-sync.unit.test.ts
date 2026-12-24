@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertRoleBindingWritten, groupAppBindingsReplaced, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
+import { assertRoleBindingWritten, groupAppBindingsReplaced, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, suspendedAppEditLost, syncGroupAppBindingChanges } from '../src/services/groupAppBindingSync'
 
 describe('syncGroupAppBindingChanges', () => {
   it('runs grants before removals', async () => {
@@ -123,15 +123,30 @@ describe('hasConcurrentGroupBindingDrift', () => {
     })).toBe(true)
   })
 
-  it('ignores org and app roles this save intended to change', () => {
+  const original = { id: 'b-a', app_id: 'app-a', role_id: 'r-admin', role_name: 'app_admin' }
+  const added = { id: 'b-b', app_id: 'app-b', role_id: 'r-dev', role_name: 'app_developer' }
+  const changeRole = { 'app-a': 'app_developer' }
+
+  it.each([
+    ['ignores a role change that was not written yet', changeRole, [original], false],
+    ['ignores a role change that was written', changeRole, [{ ...original, role_id: 'r-dev', role_name: 'app_developer' }], false],
+    ['detects another role under a role change', changeRole, [{ ...original, role_id: 'r-view', role_name: 'app_viewer' }], true],
+    ['detects a grant that is gone under a role change', changeRole, [], true],
+    ['ignores a removal that was not written yet', {}, [original], false],
+    ['ignores a removal that was written', {}, [], false],
+    ['detects another role under a removal', {}, [{ ...original, role_id: 'r-view', role_name: 'app_viewer' }], true],
+    ['detects a replaced grant under a removal', {}, [{ ...original, id: 'b-new' }], true],
+    ['ignores an addition that was written', { 'app-a': 'app_admin', 'app-b': 'app_developer' }, [original, added], false],
+    ['detects another role under an addition', { 'app-a': 'app_admin', 'app-b': 'app_admin' }, [original, added], true],
+  ])('%s', (_name, pending, refreshedApps, expected) => {
     expect(hasConcurrentGroupBindingDrift({
       snapshotOrgRole: 'org_member',
       selectedOrgRole: 'org_billing_admin',
       refreshedOrgRole: 'org_super_admin',
-      snapshotApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_admin' }],
-      refreshedApps: [{ id: 'b-a', app_id: 'app-a', role_name: 'app_viewer' }],
-      pending: { 'app-a': 'app_developer' },
-    })).toBe(false)
+      snapshotApps: [original],
+      refreshedApps,
+      pending: pending as Record<string, string>,
+    })).toBe(expected)
   })
 
   it('detects when a concurrent operator removed an unchanged app binding', () => {
@@ -192,5 +207,26 @@ describe('groupAppBindingsReplaced', () => {
     ['added', [], [live], true],
   ])('%s', (_name, before, after, expected) => {
     expect(groupAppBindingsReplaced(before, after)).toBe(expected)
+  })
+
+  it('counts a new stale binding only under a pending selection', () => {
+    expect(groupAppBindingsReplaced([], [stale], { 'app-a': 'app_developer' })).toBe(true)
+    expect(groupAppBindingsReplaced([], [stale], { 'app-b': 'app_developer' })).toBe(false)
+    expect(groupAppBindingsReplaced([stale], [stale], { 'app-a': 'app_developer' })).toBe(false)
+  })
+})
+
+describe('suspendedAppEditLost', () => {
+  const grant = { id: 'b-a', app_id: 'app-a', role_id: 'r-1', role_name: 'app_reader', stale: true }
+
+  it.each([
+    ['keeps an edit on the same grant', 'app_developer', [grant], false],
+    ['loses an edit when the grant is gone', 'app_developer', [], true],
+    ['loses an edit when the role changed', 'app_developer', [{ ...grant, role_id: 'r-2' }], true],
+    ['loses a removal when the binding was replaced', null, [{ ...grant, id: 'b-b' }], true],
+    ['ignores a role that was not edited', 'app_reader', [], false],
+    ['ignores a binding that was stale on load', undefined, [], false],
+  ])('%s', (_name, suspendedRole, after, expected) => {
+    expect(suspendedAppEditLost([{ ...grant, suspendedRole }], after)).toBe(expected)
   })
 })

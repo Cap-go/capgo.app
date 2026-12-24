@@ -286,7 +286,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       if (table === 'roles')
         return { data: roles, error: null }
       if (table === 'apps')
-        return { data: server.ownedApps.map(id => ({ id, app_id: id, name: `Name of ${id}` })), error: null }
+        return { data: server.ownedApps.map(id => ({ id, app_id: id, name: id })), error: null }
       if (table !== 'role_bindings')
         return { data: [], error: null }
       if (op !== 'select') {
@@ -358,16 +358,14 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
     })
 
-    it('revokes only the verified app grant in a mixed group', async () => {
-      const server = await mountEditableGroup(['app-1'], [
-        { id: 'away', scope_type: 'app', app_id: 'app-2', role: 'app_reader' },
-        ...['bundle', 'channel'].map(scope => ({ id: scope, scope_type: scope, app_id: 'app-1', role: 'app_reader' })),
-      ])
-      expect(document.getElementById('group-app-role-app-2')).toBeNull()
+    it('keeps the app editor closed in a group with an app the organization does not own', async () => {
+      const server = await mountEditableGroup(['app-1'], [{ id: 'away', scope_type: 'app', app_id: 'app-2', role: 'app_reader' }])
+      expect(document.querySelector('[id^="group-app-role-"]')).toBeNull()
+      expect([...document.querySelectorAll('button')].some(button => button.textContent?.trim() === messages['add-app'])).toBe(false)
       expect(document.querySelector('[data-test="remove-stale-away"]')).toBeNull()
-      await click('#group-app-role-app-1 ~ button')
       await click('button.d-btn-primary')
-      expect(server.writes).toEqual(['delete b-app'])
+      expect(server.writes).toEqual([])
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(messages['group-updated'])
     })
 
     it('writes the organization role again when it is changed back', async () => {
@@ -491,10 +489,19 @@ describe('groups detail page and rbac manager race and submit guards', () => {
   async function editAppRole(name: string) {
     if (!name)
       return click('#group-app-role-app-1 ~ button')
-    const select = appRoleSelect()!
+    await chooseAppRole('app-1', name)
+  }
+
+  async function chooseAppRole(appId: string, name: string) {
+    const select = (document.getElementById(`group-app-role-${appId}`) as HTMLSelectElement | null)!
     select.value = name
     select.dispatchEvent(new Event('change'))
     await nextTick()
+  }
+
+  async function clickText(text: string) {
+    [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === text)!.click()
+    await settle()
   }
 
   it.each([
@@ -696,23 +703,141 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     }
   })
 
-  it('excludes a suspended app from the add menu even if the cached app list still includes it', async () => {
-    staleIds('b-app')
-    await mountEditableGroup(['app-1'], [otherStale])
-    const add = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === messages['add-app'])
-    add!.click()
-    await nextTick()
-    expect(document.body.textContent).toContain(messages['no-apps'])
-    expect(document.querySelector('input[type="checkbox"]')).toBeNull()
+  it('does not delete a changed app grant after a partial Save left its removal unwritten', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      staleIds()
+      const server = await mountEditableGroup(['app-1', 'app-2'], [otherStale, { id: 'b-two', scope_type: 'app', app_id: 'app-2', role: 'app_reader' }])
+      await editAppRole('')
+      await chooseAppRole('app-2', 'app_developer')
+      // Role changes run before removals, so the removal is never attempted.
+      server.beforeWrite = async () => {
+        server.rows.find(row => row.id === 'b-app')!.role = 'app_developer'
+        throw new Error('Write refused')
+      }
+      await click('button.d-btn-primary')
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+      expect(appRoleSelect()?.value).toBe('app_developer')
+
+      server.beforeWrite = async () => {}
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual([])
+    }
+    finally {
+      log.mockRestore()
+    }
   })
 
-  it('loads the name of an app that returned on stale refresh', async () => {
+  it.each(['Retry', 'a failed Save'])('does not apply a pending app addition to a grant that %s first loads as stale', async (reload) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mocks.invokeCapgoApi.mockResolvedValue(lookupFailure)
+      const server = await mountEditableGroup(['app-1', 'app-2'])
+      await clickText(messages['add-app'])
+      const option = [...document.querySelectorAll('label')].find(label => label.textContent?.includes('app-2'))!
+      option.querySelector<HTMLInputElement>('input')!.click()
+      await settle()
+      await chooseAppRole('app-2', 'app_developer')
+
+      server.rows.push({ id: 'b-theirs', scope_type: 'app', app_id: 'app-2', role: 'app_reader' })
+      mocks.invokeCapgoApi.mockResolvedValue({ data: ['b-theirs'], error: null })
+      await click(reload === 'Retry' ? '[data-test="group-bindings-error"] button' : 'button.d-btn-primary')
+      // A failed Save reloads twice: once to compare, once to reset the form.
+      await settle()
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+
+      mocks.invokeCapgoApi.mockResolvedValue({ data: [], error: null })
+      await click('[data-test="refresh-table"]')
+      expect((document.getElementById('group-app-role-app-2') as HTMLSelectElement | null)?.value).toBe('app_reader')
+      server.writes.length = 0
+      await click('button.d-btn-primary')
+      expect(server.writes).toEqual([])
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  describe.each([
+    ['open', ['app-1', 'app-9']],
+    ['closed', ['app-1']],
+  ])('with a suspended app edit and the app editor %s', (_editor, owned) => {
+    it.each([
+      ['replaced', { id: 'b-app-2' }],
+      ['changed', { role: 'org_member' }],
+      ['removed', null],
+    ])('reports the edit as dropped when Retry finds its stale grant %s', async (_name, change) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        staleIds()
+        const server = await mountEditableGroup(owned, [otherStale])
+        await editAppRole('app_developer')
+        staleIds('b-app')
+        await click('[data-test="refresh-table"]')
+        mocks.invokeCapgoApi.mockResolvedValue(lookupFailure)
+        await click('button.d-btn-primary')
+        expect(mocks.toastError).toHaveBeenLastCalledWith(messages['group-app-roles-not-saved'])
+        mocks.toastError.mockClear()
+
+        if (change)
+          Object.assign(server.rows[1], change)
+        else
+          server.rows.splice(1, 1)
+        staleIds('b-app', 'b-app-2')
+        await click('[data-test="group-bindings-error"] button')
+        expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(messages['group-bindings-changed-refreshed'])
+        expect(server.writes).toEqual([])
+      }
+      finally {
+        log.mockRestore()
+      }
+    })
+  })
+
+  it('reports a suspended app edit as dropped when a failed Save finds its grant gone', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      staleIds()
+      const server = await mountEditableGroup(['app-1', 'app-2'], [otherStale, { id: 'b-two', scope_type: 'app', app_id: 'app-2', role: 'app_reader' }])
+      await editAppRole('app_developer')
+      staleIds('b-app')
+      await click('[data-test="refresh-table"]')
+      await chooseAppRole('app-2', 'app_developer')
+      server.beforeWrite = async () => {
+        server.rows = server.rows.filter(row => row.id !== 'b-app')
+        throw new Error('Write refused')
+      }
+      await click('button.d-btn-primary')
+      expect(mocks.toastError).toHaveBeenCalledWith(messages['group-bindings-changed-refreshed'])
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('does not insert an app role again after its stale binding is removed', async () => {
+    staleIds()
+    const server = await mountEditableGroup(['app-1'], [otherStale])
     staleIds('b-app')
-    const server = await mountEditableGroup([], [otherStale])
-    server.ownedApps.push('app-1')
+    await click('[data-test="refresh-table"]')
+    let confirm!: (canceled: boolean) => void
+    mocks.onDialogDismiss.mockImplementationOnce(() => new Promise((resolve) => {
+      confirm = resolve
+    }))
+    await click('[data-test="remove-stale-b-app"]')
+    // The app returns while the confirmation is open, then leaves before it is confirmed.
     staleIds()
     await click('[data-test="refresh-table"]')
-    expect(document.body.textContent).toContain('Name of app-1')
+    expect(appRoleSelect()?.value).toBe('app_reader')
+    staleIds('b-app')
+    confirm(false)
+    await settle()
+    expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith('private/role_bindings/b-app/stale', { method: 'DELETE' })
+    server.rows = server.rows.filter(row => row.id !== 'b-app')
+    await click('button.d-btn-primary')
+    expect(server.writes).toEqual([])
+    expect(appRoleSelect()).toBeNull()
+    expect(mocks.toastSuccess).toHaveBeenLastCalledWith(messages['group-updated'])
   })
 
   it('suspends an app edit when a failed Save finds the app transferred away', async () => {
