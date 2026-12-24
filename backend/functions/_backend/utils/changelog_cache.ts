@@ -28,6 +28,21 @@ function isCachedEnvelope<T>(value: unknown): value is CachedEnvelope<T> {
     && 'value' in value
 }
 
+// A shared read that overlaps a newer edge publication can serve its own
+// caller but must not promote the old snapshot. Skipping a promotion is safe.
+let edgePublications = 0
+
+async function publishEdge(c: Context<MiddlewareKeyVariables>, cache: CacheHelper, key: Request, payload: unknown, ttl: number) {
+  edgePublications++
+  try {
+    await awaitPublication(c, orderedPut(key.url, payload, ttl, (data, seconds) =>
+      cache.putJson(key, data, seconds)))
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog edge cache write failed', error: serializeError(error) })
+  }
+}
+
 async function readSharedCache<T>(
   c: Context<MiddlewareKeyVariables>,
   kv: ChangelogKv,
@@ -38,13 +53,19 @@ async function readSharedCache<T>(
   strictExpiry: boolean,
 ): Promise<{ hit: T | null, stale: T | null }> {
   try {
+    const observed = edgePublications
+    const overlapping = pendingWrites.has(key.url)
+    const promote = async (value: unknown, ttl: number) => {
+      if (!overlapping && observed === edgePublications)
+        await publishEdge(c, cache, key, value, ttl)
+    }
     const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
     if (shared === null)
       return { hit: null, stale: null }
     if (isCachedEnvelope<T>(shared)) {
       const remainingMs = shared.freshUntil - Date.now()
       if (remainingMs > 0) {
-        await cache.putJson(key, strictExpiry ? shared : shared.value, Math.max(1, Math.ceil(remainingMs / 1000)), { timeoutMs: 1000 })
+        await promote(strictExpiry ? shared : shared.value, Math.max(1, Math.ceil(remainingMs / 1000)))
         if (!strictExpiry || shared.freshUntil > Date.now())
           return { hit: shared.value, stale: null }
       }
@@ -53,7 +74,7 @@ async function readSharedCache<T>(
     if (strictExpiry)
       return { hit: null, stale: null }
     const ttl = typeof ttlOption === 'function' ? ttlOption(shared) : ttlOption
-    await cache.putJson(key, shared, ttl, { timeoutMs: 1000 })
+    await promote(shared, ttl)
     return { hit: shared, stale: null }
   }
   catch (error) {
@@ -215,13 +236,7 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
     await writeSharedCache(c, kv, kvKey, payload, kvTtl)
   if (options.ownsPublication && !options.ownsPublication())
     return
-  try {
-    await awaitPublication(c, orderedPut(key.url, options.strictExpiry ? payload : value, ttl, (data, seconds) =>
-      cache.putJson(key, data, seconds)))
-  }
-  catch (error) {
-    cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog edge cache write failed', error: serializeError(error) })
-  }
+  await publishEdge(c, cache, key, options.strictExpiry ? payload : value, ttl)
 }
 
 // A failed refresh must never write the success key, even if a concurrent
@@ -284,8 +299,9 @@ const refreshes = new Map<string, RefreshSlot>()
 let completedRefreshes = 0
 const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
 // A cold release follower has no stale history or deterministic digest to
-// fall back to. Allow one GitHub page timeout before returning a busy error.
-const COLD_RELEASE_DELAYS_MS = [...REFRESH_DELAYS_MS, 1600, 1600, 1600, 1600, 1600]
+// fall back to. Cover five pages, a retry, an auth fallback and markdown
+// (ten seconds each), plus cache I/O. Stop early if ownership expires.
+const COLD_RELEASE_DELAYS_MS = [...REFRESH_DELAYS_MS, ...Array.from({ length: 55 }, () => 1600)]
 export const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
 
 async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, stale: T | null, observed: number): Promise<T> {

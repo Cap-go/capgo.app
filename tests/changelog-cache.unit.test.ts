@@ -623,6 +623,78 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledTimes(2)
   })
 
+  it('waits for two healthy eight-second release pages on a cold miss', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockImplementation(async (url: string) => {
+      started.resolve()
+      await new Promise(resolve => setTimeout(resolve, 8000))
+      const count = new URL(url).searchParams.get('page') === '1' ? 100 : 1
+      return Response.json(Array.from({ length: count }, (_, i) => ({ tag_name: `capgo-8.2.${i}`, body: notes })))
+    })
+    const first = request()
+    await started.promise
+    const second = request()
+    await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(2))
+    await vi.advanceTimersByTimeAsync(18_000)
+    expect((await first).status).toBe(200)
+    expect((await second).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(kv.put).toHaveBeenCalledOnce()
+  })
+
+  it.each(['read', 'put'])('keeps fresh releases after a late KV promotion (%s)', async (phase) => {
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+      .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
+    await request()
+    edge.clear()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    if (phase === 'read') {
+      kv.get.mockImplementationOnce(async (key) => {
+        const old = JSON.parse(shared.get(key)!.value)
+        started.resolve()
+        await release.promise
+        return old
+      })
+    }
+    else {
+      const open = globalThis.caches.open
+      let blocked = false
+      vi.stubGlobal('caches', {
+        open: async () => {
+          const cache = await open('test')
+          const put = cache.put
+          cache.put = async (key, response) => {
+            if (!blocked) {
+              blocked = true
+              started.resolve()
+              await release.promise
+            }
+            return put(key, response)
+          }
+          return cache
+        },
+      })
+    }
+    const promotion = request()
+    const fresh = { releases: [{ version: '8.2.0' }] }
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      kv.get.mockResolvedValueOnce(null)
+      expect(await (await request()).json()).toMatchObject(fresh)
+    }
+    finally {
+      release.resolve()
+      await promotion
+    }
+    shared.clear()
+    expect(await (await request()).json()).toMatchObject(fresh)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('lets a healthy four-second release load fill both caches despite a late arrival', async () => {
     vi.useFakeTimers()
     const started = Promise.withResolvers<void>()
