@@ -36,7 +36,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'blur': [event: FocusEvent]
-  'update:modelValue': [value: T]
+  'update:modelValue': [value: T | '']
 }>()
 const attrs = useAttrs()
 
@@ -68,8 +68,8 @@ const inputValue = computed({
   get: () => props.modelValue ?? '',
   set: (value: string | number) => {
     dirty.value = true
-    // Vue's v-model already casts `type="number"` inputs to numbers.
-    emit('update:modelValue', value as T)
+    // Vue's v-model casts non-empty `type="number"` inputs to numbers and emits `''` when cleared.
+    emit('update:modelValue', value as T | '')
   },
 })
 

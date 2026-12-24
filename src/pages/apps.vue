@@ -175,7 +175,7 @@ watch(() => appsQuery.data.value, (page) => {
   // appWithImmediateIcon spreads the whole RPC row, so last_upload_at is carried
   // through as-is. Avoid re-building the object inline (e.g. { ...appWithImmediateIcon(app),
   // last_upload_at } ) here: spreading into the AppRowWithIconState intersection makes
-  // vue-tsc hit TS2589 (excessively deep type instantiation).
+  // TypeScript hit TS2589 (excessively deep type instantiation).
   apps.value = (page?.rows ?? []).map(appWithImmediateIcon)
   if (page?.rows.length)
     loadAppIcons(page.rows, currentRun)
