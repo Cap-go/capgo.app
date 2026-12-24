@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -891,26 +891,112 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   const afterTargetFiles = '\nPULLED_COMMIT=$(g_ws rev-parse --verify HEAD)'
   const beforeCheck = '\n  if ! prune_nul'
 
-  it('keeps an edited conflict resolution when the switch dies before publishing the marker', () => {
-    const { remote, ws, seed, target, journal } = switchFixture('conflict-resolution')
+  it('switches to a branch that replaces a directory with a symlink to its new location', () => {
+    const { remote, ws, seed, target, journal } = switchFixture('moved-directory')
+    mkdirSync(join(ws, 'docs'))
+    writeFileSync(join(ws, 'docs/readme'), 'docs')
+    expect(run('push', ws, remote).ok).toBe(true)
+    mkdirSync(join(seed, 'packages/docs'), { recursive: true })
+    writeFileSync(join(seed, 'packages/docs/readme'), 'docs')
+    symlinkSync('packages/docs', join(seed, 'docs'))
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    // The second round uses the cached scopes.
+    for (let round = 0; round < 2; round++) {
+      const pulled = run('pull', ws, remote, 'other')
+      expect(pulled.ok, pulled.output).toBe(true)
+      expect(activeScopeDir(ws)).toBe(target)
+      expect(readlinkSync(join(ws, 'docs'))).toBe('packages/docs')
+      expect(scopeGit(target, ws, 'status', '--porcelain')).toBe('')
+      const back = run('pull', ws, remote)
+      expect(back.ok, back.output).toBe(true)
+      expect(readdirSync(ws).sort()).toEqual(['docs', 'main.txt'])
+      expect(readdirSync(join(ws, 'docs'))).toEqual(['readme'])
+    }
+    expect(existsSync(journal)).toBe(false)
+  })
+
+  /** The cached branch other has a local commit that conflicts with its remote tip. The workspace is on main. */
+  function conflictFixture(name: string) {
+    const fixture = switchFixture(name)
+    const { remote, ws, seed, target } = fixture
     expect(run('pull', ws, remote, 'other').ok).toBe(true)
     writeFileSync(join(ws, 'other.txt'), 'local')
     scopeGit(target, ws, 'commit', '-am', 'local change')
+    const local = scopeGit(target, ws, 'rev-parse', 'HEAD')
     expect(run('pull', ws, remote).ok).toBe(true)
     writeFileSync(join(seed, 'other.txt'), 'remote')
-    expect(run('push', seed, remote, 'other').ok).toBe(true)
-    const stop = inject('pull', '\n  write_metadata .switch-committed', '\n  kill -9 $$\n  write_metadata .switch-committed')
-    expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
+    const pushed = run('push', seed, remote, 'other')
+    expect(pushed.ok).toBe(true)
+    return { ...fixture, local, tip: pushed.commit }
+  }
+  const beforeMarker = '\n  write_metadata .switch-committed "$SCOPE_KEY"'
+  const killedInConflict = () => inject('pull', beforeMarker, `\n  kill -9 $$${beforeMarker}`)
+
+  function expectMergePublished({ remote, ws, target, journal, local, tip }: ReturnType<typeof conflictFixture>) {
+    const pushed = run('push', ws, remote, 'other')
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', remote, 'show', 'other:other.txt'])).toBe('my resolution')
+    expect(runGit(['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'other']).trim()).toBe('other.txt\nshared.txt')
+    expect(runGit(['--git-dir', remote, 'log', '-1', '--format=%P', 'other']).trim()).toBe(`${local} ${tip}`)
+    expect(activeScopeDir(ws)).toBe(target)
+    expect(existsSync(join(target, 'MERGE_HEAD'))).toBe(false)
+    expect(existsSync(journal)).toBe(false)
+    expect(run('pull', ws, remote).ok).toBe(true)
+    expect(readdirSync(ws)).toEqual(['main.txt'])
+  }
+
+  it.each([['push', 'other'], ['pull', 'other'], ['push', 'main'], ['pull', 'main']] as const)('publishes an edited conflict resolution after the switch dies before the marker (next sync: %s %s)', (action, branch) => {
+    const fixture = conflictFixture(`conflict-${action}-${branch}`)
+    const { remote, ws, target, journal } = fixture
+    expect(run('pull', ws, remote, 'other', undefined, killedInConflict()).ok).toBe(false)
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toContain('<<<<<<<')
     writeFileSync(join(ws, 'other.txt'), 'my resolution')
 
-    const repaired = runRepair(ws)
-    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
-    expect(repaired.status).toBe(1)
+    // Repair has no channel to report the conflict, so it leaves the state for the next sync.
+    expect(runRepair(ws).status).toBe(1)
     expect(existsSync(join(target, 'MERGE_HEAD'))).toBe(true)
     expect(existsSync(journal)).toBe(true)
-    expect(run('push', ws, remote).ok).toBe(false)
+
+    const resumed = run(action, ws, remote, branch)
+    expect(resumed.status, resumed.output).toBe('pending_merge')
+    expect(resumed.output).toContain('Conflicted files:\nother.txt')
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
+    expect(readFileSync(join(gitDir(ws), '.active-url'), 'utf8')).toBe(remote)
+    expect(readFileSync(join(gitDir(ws), '.active-branch'), 'utf8')).toBe('other')
+    expectMergePublished(fixture)
+  })
+
+  it('publishes a conflict resolution once a recreated file of the previous branch is removed', () => {
+    const fixture = conflictFixture('conflict-leftover')
+    const { remote, ws } = fixture
+    const merge = '\n  g_ws merge --no-edit'
+    const pulled = run('pull', ws, remote, 'other', undefined, inject('pull', merge, `\n  printf saved > main.txt${merge}`))
+    expect(pulled.status, pulled.output).toBe('merge_conflict')
+    expect(pulled.output).toContain('  main.txt\n')
+    expect(pulled.output).toContain('Conflicted files:\nother.txt')
+    writeFileSync(join(ws, 'other.txt'), 'my resolution')
+
+    const blocked = run('push', ws, remote, 'other')
+    expect(blocked.ok).toBe(false)
+    expect(blocked.output).toContain('  main.txt')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('saved')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
+
+    rmSync(join(ws, 'main.txt'))
+    expect(run('push', ws, remote, 'other').status).toBe('pending_merge')
+    expectMergePublished(fixture)
+  })
+
+  it('keeps an interrupted merge blocked when it is not of the recorded commits', () => {
+    const { remote, ws, target, journal, local } = conflictFixture('conflict-foreign')
+    expect(run('pull', ws, remote, 'other', undefined, killedInConflict()).ok).toBe(false)
+    writeFileSync(join(ws, 'other.txt'), 'my resolution')
+    writeFileSync(join(target, 'MERGE_HEAD'), `${local}\n`)
+    const blocked = run('push', ws, remote, 'other')
+    expect(blocked.status).toBe('failed')
+    expect(blocked.output).toContain('An interrupted merge has pending changes.')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
+    expect(existsSync(journal)).toBe(true)
   })
 
   it('recovers the initial prune without the previous index before allowing a push', () => {
