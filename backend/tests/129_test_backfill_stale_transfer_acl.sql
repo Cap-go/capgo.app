@@ -541,7 +541,7 @@ SELECT is(
   'fixture has five overrides on the transferred app dates channel'
 );
 
--- Same block as in 20261224110000 and 20261224130000.
+-- Same block as in 20261224210000 and 20261224230000.
 DO $$
 DECLARE
   v_org_ids uuid[];

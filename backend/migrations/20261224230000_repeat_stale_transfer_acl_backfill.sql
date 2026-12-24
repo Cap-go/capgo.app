@@ -1,5 +1,8 @@
--- One-time cleanup on apps that already have transfer_history: drop stale
--- app-scoped ACL before overrides so old bindings cannot widen access.
+-- Repeats 20261224210000 now that the new transfer_app is committed: a transfer
+-- made with the previous function after that backfill left stale rows. It is not
+-- at the end of 20261224220000 because ALTER POLICY there keeps
+-- channel_permission_overrides locked until commit, and waiting for org locks
+-- while holding that table lock can deadlock with live traffic.
 --
 -- The role_bindings trigger locks the org of each deleted binding. Take those
 -- org locks first, in the sorted order lock_rbac_orgs uses, so that the deletes
@@ -20,7 +23,7 @@
 -- that the new owner approved again is also removed and has to be granted again.
 -- transferred_at is taken before the transfer commits: the 5 minutes cover
 -- writes made in between. Without a valid date, every allow is removed.
--- Clients could write created_at before 20261224100000, so an allow dated in the
+-- Clients could write created_at before 20261224200000, so an allow dated in the
 -- future is removed too: its date does not show that it was granted after the
 -- transfer.
 -- The current time is clock_timestamp(), not now(): now() is the start of this
