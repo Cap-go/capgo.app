@@ -31,10 +31,15 @@ if [[ ! -f "$workdir/supabase/config.toml" || ! -f "$workdir/supabase/templates/
   echo "missing config.toml or templates inside $workdir/supabase" >&2
   exit 2
 fi
+if [[ -L "$workdir/supabase/config.toml" || -L "$workdir/supabase/templates" || -L "$workdir/supabase/templates/confirmation.html" ]]; then
+  echo "config.toml and templates must be copied files, not symlinks" >&2
+  exit 2
+fi
 real_workdir="$(cd "$workdir" && pwd -P)"
-real_templates="$(cd "$workdir/supabase/templates" && pwd -P)"
-if [[ "$real_templates" != "$real_workdir/"* ]]; then
-  echo "templates resolve outside workdir: $real_templates" >&2
+real_config="$(cd "$(dirname "$workdir/supabase/config.toml")" && pwd -P)/$(basename "$workdir/supabase/config.toml")"
+real_template="$(cd "$(dirname "$workdir/supabase/templates/confirmation.html")" && pwd -P)/$(basename "$workdir/supabase/templates/confirmation.html")"
+if [[ "$real_config" != "$real_workdir/"* || "$real_template" != "$real_workdir/"* ]]; then
+  echo "config or template resolves outside workdir: $real_config / $real_template" >&2
   exit 2
 fi
 ls "$workdir/supabase/migrations"/*.sql >/dev/null || exit 3

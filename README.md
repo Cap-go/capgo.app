@@ -529,7 +529,7 @@ Then you need to push the migrations to the cloud with the following command:
 
 https://supabase.com/docs/reference/cli/supabase-migration-up
 
-And seed the DB with demo data:
+And, if you declare storage buckets in `backend/config.toml`, seed them on the linked project (pass `--remote` instead of `--linked` with Supabase CLI v3):
 
 ```bash
 (
@@ -542,7 +542,7 @@ And seed the DB with demo data:
   if [ -d "$PWD/backend/.temp" ]; then
     cp -R "$PWD/backend/.temp" "$workdir/supabase/.temp"
   fi
-  bunx supabase seed buckets --workdir "$workdir"
+  bunx supabase seed buckets --workdir "$workdir" --linked
 )
 ```
 
