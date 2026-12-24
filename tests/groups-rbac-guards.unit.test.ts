@@ -208,6 +208,8 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     mocks.from.mockImplementation((table: string) => makeChain(async () => {
       if (table === 'groups')
         return { data: { id: groupId, org_id: 'org-1', name: 'Group' }, error: null }
+      if (table === 'roles')
+        return { data: ['valid_reader', 'app_reader', 'app_developer'].map(name => ({ id: name, name, scope_type: 'app' })), error: null }
       if (table === 'role_bindings') {
         return {
           data: [...stale, 'valid', 'org'].map(id => ({
@@ -250,14 +252,34 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     }
   })
 
-  it('drops newly stale apps from pending roles on refresh', async () => {
+  it('keeps an explicit removal when an app leaves and returns', async () => {
     const { stale } = await mountGroupWithBindings()
-    expect(document.querySelector('#group-app-role-valid')).toBeTruthy()
+    document.querySelector<HTMLButtonElement>('#group-app-role-valid ~ button')!.click()
+    await settle()
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: [...stale, 'valid'], error: null })
+    for (let i = 0; i < 2; i++) {
+      document.querySelector<HTMLButtonElement>('[data-test="refresh-table"]')!.click()
+      await settle()
+    }
+    expect(document.querySelector('#group-app-role-valid')).toBeNull()
+  })
+
+  it('suspends pending edits while stale and restores recovered roles on refresh', async () => {
+    const { stale } = await mountGroupWithBindings()
+    const roleSelect = (id: string) => document.getElementById(`group-app-role-${id}`) as HTMLSelectElement | null
+    const role = roleSelect('valid')!
+    role.value = 'app_developer'
+    role.dispatchEvent(new Event('change'))
     mocks.invokeCapgoApi.mockResolvedValueOnce({ data: [...stale, 'valid'], error: null })
     document.querySelector<HTMLButtonElement>('[data-test="refresh-table"]')!.click()
     await settle()
     expect(document.querySelector('[data-test="remove-stale-valid"]')).toBeTruthy()
     expect(document.querySelector('#group-app-role-valid')).toBeNull()
+    mocks.invokeCapgoApi.mockResolvedValueOnce({ data: ['bundle'], error: null })
+    document.querySelector<HTMLButtonElement>('[data-test="refresh-table"]')!.click()
+    await settle()
+    expect(roleSelect('valid')?.value).toBe('app_developer')
+    expect(roleSelect('app')?.value).toBe('app_reader')
   })
 
   it('lists only stale group roles and confirms each removal through the binding API', async () => {
@@ -280,7 +302,7 @@ describe('groups detail page and rbac manager race and submit guards', () => {
       expect(document.body.textContent).toContain(`${id} reader`)
       button(id)!.click()
       await settle()
-      expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith(`private/role_bindings/${id}`, { method: 'DELETE' })
+      expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith(`private/role_bindings/${id}?stale_only=true`, { method: 'DELETE' })
       expect(button(id)).toBeNull()
     }
     expect(document.body.textContent).not.toContain(messages['stale-group-roles'])

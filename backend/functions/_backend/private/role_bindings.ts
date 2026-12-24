@@ -9,7 +9,8 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString } from '../utils/rbac.ts'
+import { listActiveGroupRoleBindingScopes } from '../utils/queries.generated.ts'
+import { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, getRequestApikeyString, isStaleGroupBinding } from '../utils/rbac.ts'
 import { lockRbacOrg, lockRbacOrgsPair } from '../utils/shared_queries/ops.generated.ts'
 import { appVersionById } from '../utils/shared_queries/lookups.ts'
 import type { OrgBillingTarget } from '../utils/org_billing_gate.ts'
@@ -31,6 +32,7 @@ import {
   listAppChannelRoleBindings,
   listOrgAssignablePrincipals,
   listOrgRoleBindings,
+  lockRoleBindingApp,
   updateRoleBindingRole as updateRoleBindingRoleQuery,
 } from './auth_queries.generated.ts'
 import {
@@ -1263,7 +1265,24 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
         return { ok: false as const, response: c.json({ error: 'Cannot delete a binding for a role with higher privileges than your own' }, 403) }
       }
 
-      await deleteChannelPermissionOverridesForBinding(tx, binding)
+      // Serialize with transfer_app until both the scope check and delete commit.
+      const app = binding.app_id ? await lockRoleBindingApp.run(tx, { appId: binding.app_id }) : null
+      if (c.req.query('stale_only') === 'true') {
+        const scopes = binding.principal_type === 'group' && binding.org_id
+          ? await listActiveGroupRoleBindingScopes.run(tx, {
+              groupId: binding.principal_id,
+              orgId: binding.org_id,
+              callerUserId: auth.userId,
+              callerApikey: getRequestApikeyString(c),
+            })
+          : []
+        if (!scopes.some(scope => scope.id === bindingId && isStaleGroupBinding(scope)))
+          return { ok: false as const, response: c.json({ error: 'Binding is no longer stale' }, 409) }
+      }
+
+      // A former owner can remove its binding, but cannot change the new owner's overrides.
+      if (!binding.app_id || app?.owner_org === binding.org_id)
+        await deleteChannelPermissionOverridesForBinding(tx, binding)
       await deleteRoleBindingById.run(tx, { bindingId })
 
       if (binding.principal_type === 'user' && binding.scope_type === 'org' && binding.org_id) {

@@ -448,6 +448,10 @@ describe('/private/groups member permission containment', () => {
         CASE WHEN r.scope_type = 'channel' THEN channel.rbac_id END, $3, true
       FROM bundle CROSS JOIN channel CROSS JOIN public.apps a CROSS JOIN public.roles r
       WHERE a.app_id = $1 AND r.name IN ('app_reader', 'bundle_reader', 'channel_reader')`, [appId, containmentOrgId, USER_ID, scopedGroup])
+      const direct = await executeSQL(`INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, channel_id, granted_by, is_direct)
+        SELECT 'user', $1, role_id, scope_type, org_id, app_id, channel_id, $2, true
+        FROM public.role_bindings WHERE principal_id = $3 AND scope_type IN ('app', 'channel')
+        RETURNING id, scope_type`, [USER_ID_NONMEMBER, USER_ID, scopedGroup])
       const staleUrl = getEndpointUrl(`/private/groups/${scopedGroup}/stale-bindings`)
       const staleIds = async () => {
         const response = await fetch(staleUrl, { headers: memberAuthHeaders })
@@ -455,6 +459,9 @@ describe('/private/groups member permission containment', () => {
         return await response.json() as string[]
       }
       expect(await staleIds()).toEqual([])
+      const [live] = await executeSQL('SELECT id FROM public.role_bindings WHERE principal_id = $1 AND scope_type = \'app\'', [scopedGroup])
+      const conditional = (id: string) => getEndpointUrl(`/private/role_bindings/${id}?stale_only=true`)
+      expect((await fetch(conditional(live.id), { method: 'DELETE', headers: memberAuthHeaders })).status).toBe(409)
       await executeSQL(`WITH caller AS MATERIALIZED (SELECT set_config('request.jwt.claim.sub', $1, true))
         SELECT public.transfer_app($2, $3) FROM caller`, [USER_ID, appId, destination])
       if (canceled) {
@@ -474,8 +481,17 @@ describe('/private/groups member permission containment', () => {
       expect((await staleIds()).sort()).toEqual(bindings.map(binding => binding.id).sort())
       // Billing errors are only visible to callers who can read the destination app.
       const formerAdmin = canceled ? adminAuthHeaders : memberAuthHeaders
+      await executeSQL(`INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+        SELECT 'user', $1, id, 'channel.promote_bundle', false FROM public.channels WHERE app_id = $2`, [USER_ID_NONMEMBER, appId])
+      // Exercise both cleanup paths by alternating which scope is removed last.
+      expect(direct.map(row => row.scope_type).sort()).toEqual(['app', 'channel'])
+      direct.sort((a, b) => a.scope_type.localeCompare(b.scope_type))
+      for (const row of canceled ? direct : direct.reverse())
+        expect((await fetch(getEndpointUrl(`/private/role_bindings/${row.id}`), { method: 'DELETE', headers: formerAdmin })).status).toBe(200)
+      expect(await executeSQL(`SELECT o.is_allowed FROM public.channel_permission_overrides o JOIN public.channels c ON c.id = o.channel_id
+        WHERE c.app_id = $1 AND o.principal_id = $2`, [appId, USER_ID_NONMEMBER])).toEqual([{ is_allowed: false }])
       for (const binding of bindings) {
-        const remove = (headers: Record<string, string>) => fetch(getEndpointUrl(`/private/role_bindings/${binding.id}`), { method: 'DELETE', headers })
+        const remove = (headers: Record<string, string>) => fetch(conditional(binding.id), { method: 'DELETE', headers })
         expect.soft((await remove(outsider)).status, binding.scope_type).toBe(403)
         expect(await list()).toContainEqual(binding)
         expect((await remove(formerAdmin)).status, binding.scope_type).toBe(200)

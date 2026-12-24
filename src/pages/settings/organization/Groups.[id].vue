@@ -51,6 +51,7 @@ interface RoleBinding {
   role_id: string
   role_name: string
   stale: boolean
+  suspendedRole?: string | null
   scope_type: string
   app_id: string | null
 }
@@ -449,9 +450,19 @@ async function refreshStaleBindings() {
     const stale = await staleBindingIds(groupId.value)
     if (bindings === roleBindings.value) {
       for (const binding of bindings) {
+        const wasStale = binding.stale
         binding.stale = stale.has(binding.id)
-        if (binding.stale && binding.scope_type === 'app' && binding.app_id)
+        if (binding.scope_type !== 'app' || !binding.app_id || wasStale === binding.stale)
+          continue
+
+        if (binding.stale) {
+          // null records an explicit removal. Initially stale roles have no pending edit.
+          binding.suspendedRole = pendingAppBindings.value[binding.app_id] ?? null
           delete pendingAppBindings.value[binding.app_id]
+        }
+        else if (binding.suspendedRole !== null) {
+          pendingAppBindings.value[binding.app_id] ??= binding.suspendedRole ?? binding.role_name
+        }
       }
     }
   }
@@ -487,7 +498,7 @@ async function removeStaleBinding(binding: RoleBinding) {
       toast.warning(t('group-bindings-changed-refreshed'))
       return
     }
-    const { error } = await invokeCapgoApi(`private/role_bindings/${binding.id}`, { method: 'DELETE' })
+    const { error } = await invokeCapgoApi(`private/role_bindings/${binding.id}?stale_only=true`, { method: 'DELETE' })
     if (error)
       throw error
     if (generation === loadGeneration) {

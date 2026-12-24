@@ -2285,6 +2285,30 @@ export declare namespace lockPendingInvitationForUser {
   interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "future_uuid"; decode(value: string): string }] } }
 }
 
+export const lockRoleBindingApp = /*#__PURE__*/ reylo.definePostgresQuery({
+  sql: "SELECT owner_org\nFROM public.apps\nWHERE id = :appId::uuid\nFOR SHARE\n",
+  params: ["appId"],
+  cardinality: "maybeOne",
+  text: "SELECT owner_org\nFROM public.apps\nWHERE id = $1::uuid\nFOR SHARE",
+  order: ["appId"],
+  marks: [[45,47]],
+  inputs: {"appId":{"type":{"kind":"uuid","label":"uuid"},"kind":"text","nullable":false}},
+  columns: [["owner_org","text"]],
+  row: (v) => ({ "owner_org": v[0] }),
+  outer: {"lock":true},
+  source: "backend/functions/_backend/private/auth_queries/rbac/lock_role_binding_app.sql",
+  drivers: [reylo.drizzlePostgresDriver, reylo.pgDriver],
+}) as Query<lockRoleBindingApp.Params, lockRoleBindingApp.Row, "maybeOne", "postgres", lockRoleBindingApp.QueryError> & QueryColumns<lockRoleBindingApp.Row> & {
+  readonly source: string;
+  readonly "~standard": lockRoleBindingApp.StandardQuery;
+};
+export declare namespace lockRoleBindingApp {
+  type Params = { appId: string };
+  type Row = { owner_org: string };
+  type QueryError = import("reylo").QueryError<"postgres">;
+  interface StandardQuery { readonly query: { readonly columns: readonly [{ readonly name: "owner_org"; decode(value: string): string }] } }
+}
+
 export const lockSsoProviderCheckUpdatedAt = /*#__PURE__*/ reylo.definePostgresQuery({
   sql: "SELECT updated_at = :expectedUpdatedAt::timestamptz AS unchanged,\n       updated_at::text AS updated_at\nFROM public.sso_providers\nWHERE id = :id\nFOR UPDATE\n",
   params: ["expectedUpdatedAt","id"],
