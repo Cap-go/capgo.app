@@ -2349,6 +2349,41 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expect(scopeGit(scope, ws, 'show', `${newest}:local.txt`)).toBe('attempt 4')
   })
 
+  it('does not store another copy of a large workspace for each rejected first push to another repository', () => {
+    const { ws } = switchFixture('kept-large')
+    const other = bareRemote('kept-large-b')
+    const scope = activeScopeDir(ws)
+    const stored = () => {
+      const stats = scopeGit(scope, ws, 'count-objects', '-v')
+      const value = (key: string) => Number(new RegExp(`^${key}: (\\d+)`, 'm').exec(stats)![1])
+      return { loose: value('count'), packs: value('packs') }
+    }
+    // Git keeps a fetch of 100 or more objects as a pack by default.
+    for (let file = 0; file < 120; file++)
+      writeFileSync(join(ws, `file-${file}.txt`), `content ${file}`)
+    denyPushes(other)
+
+    const { packs } = stored()
+    let loose = 0
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      writeFileSync(join(ws, 'local.txt'), `attempt ${attempt}`)
+      const rejected = run('push', ws, other)
+      expect(rejected.ok).toBe(false)
+      expect(rejected.output).toContain('WRITE_DENIED')
+      const newest = /Pushing commit ([0-9a-f]{40})/.exec(rejected.output)![1]
+      const after = stored()
+      expect(after.packs).toBe(packs)
+      // Only the commit, its tree and the edited file are new.
+      if (attempt > 1)
+        expect(after.loose - loose).toBe(3)
+      loose = after.loose
+      expect(scopeGit(scope, ws, 'for-each-ref', '--format=%(refname)', 'refs/capgo/unpublished')).toBe(`refs/capgo/unpublished/${scopeKey(other, 'main')}/${newest}`)
+      expect(scopeGit(scope, ws, 'show', `${newest}:local.txt`)).toBe(`attempt ${attempt}`)
+      expect(scopeGit(scope, ws, 'show', `${newest}:file-119.txt`)).toBe('content 119')
+    }
+    expect(() => scopeGit(scope, ws, 'fsck', '--connectivity-only')).not.toThrow()
+  })
+
   it('removes the older rejected commit of the same target from another scope', () => {
     const { remote, ws } = switchFixture('kept-scopes')
     const other = bareRemote('kept-scopes-b')
@@ -2430,7 +2465,7 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
 
   it.each([
     ['before network', pushStops[3][1]],
-    ['while saving the commit', '\n  if ! scope_ws "$PREV_DIR" fetch'],
+    ['while saving the commit', '\n  if ! scope_ws "$PREV_DIR" -c fetch.unpackLimit'],
     ['while removing the older commit', dropOlderRef],
     ['during cleanup', '\n  rm -f "$SCOPE_PENDING"\n  cleanup_capgo_temps'],
   ])('keeps blocking an interrupted first push to another repository (%s)', (step, stop) => {

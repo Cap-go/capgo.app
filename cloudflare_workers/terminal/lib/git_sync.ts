@@ -1023,7 +1023,8 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       // A new branch starts at the commit of the active branch. Without a commit of its own there is nothing to save.
       '  if scope_ws "$PREV_DIR" merge-base --is-ancestor "$kept_commit" HEAD 2>/dev/null; then return 0; fi',
       '  kept_ref="refs/capgo/unpublished/$SCOPE_KEY/$kept_commit"',
-      '  if ! scope_ws "$PREV_DIR" fetch -q --no-tags --no-auto-gc --no-recurse-submodules --no-write-fetch-head "$NEW_SCOPE_DIR" "$kept_commit:$kept_ref" ||',
+      // Loose objects, never a pack: another repository shares no history, so each pack would be a full copy of the workspace.
+      '  if ! scope_ws "$PREV_DIR" -c fetch.unpackLimit=2147483647 fetch -q --no-tags --no-auto-gc --no-recurse-submodules --no-write-fetch-head "$NEW_SCOPE_DIR" "$kept_commit:$kept_ref" ||',
       '    [ "$(scope_ws "$PREV_DIR" rev-parse -q --verify "$kept_ref^{commit}" 2>/dev/null)" != "$kept_commit" ]; then',
       '    echo "Could not save the unpublished commit $kept_commit. It is still in $NEW_SCOPE_DIR."; return 1',
       '  fi',
