@@ -461,7 +461,9 @@ describe('/private/groups member permission containment', () => {
       expect(await staleIds()).toEqual([])
       const [live] = await executeSQL('SELECT id FROM public.role_bindings WHERE principal_id = $1 AND scope_type = \'app\'', [scopedGroup])
       const conditional = (id: string) => getEndpointUrl(`/private/role_bindings/${id}?stale_only=true`)
-      expect((await fetch(conditional(live.id), { method: 'DELETE', headers: memberAuthHeaders })).status).toBe(409)
+      const notStale = await fetch(conditional(live.id), { method: 'DELETE', headers: memberAuthHeaders })
+      expect(notStale.status).toBe(409)
+      expect(await notStale.json()).toMatchObject({ error: 'role_binding_not_stale' })
       await executeSQL(`WITH caller AS MATERIALIZED (SELECT set_config('request.jwt.claim.sub', $1, true))
         SELECT public.transfer_app($2, $3) FROM caller`, [USER_ID, appId, destination])
       if (canceled) {

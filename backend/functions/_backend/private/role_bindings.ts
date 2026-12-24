@@ -3,8 +3,9 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import type { MiddlewareKeyVariables } from '../utils/hono.ts'
 import type { rolesFull } from '../utils/shared_queries/identity.generated.ts'
 import type { RoleBindingRow } from './identity_queries.ts'
+import { HTTPException } from 'hono/http-exception'
 import { getErrorCode } from '../utils/errors.ts'
-import { createHono, useCors } from '../utils/hono.ts'
+import { createHono, quickError, useCors } from '../utils/hono.ts'
 import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { assertJwtMfaAssurance } from '../utils/jwt_mfa_assurance.ts'
 import { cloudlog, cloudlogErr } from '../utils/logging.ts'
@@ -1277,7 +1278,7 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
             })
           : []
         if (!scopes.some(scope => scope.id === bindingId.toLowerCase() && isStaleGroupBinding(scope)))
-          return { ok: false as const, response: c.json({ error: 'Binding is no longer stale' }, 409) }
+          throw quickError(409, 'role_binding_not_stale', 'Binding is no longer stale')
       }
 
       // A former owner can remove its binding, but cannot change the new owner's overrides.
@@ -1316,6 +1317,8 @@ app.delete('/:binding_id', requireAuthMfaAndGuardLimitedKeys, validateParam(bind
     return c.json({ success: true })
   }
   catch (error) {
+    if (error instanceof HTTPException)
+      throw error
     cloudlogErr({
       requestId: c.get('requestId'),
       message: 'role_binding_delete_failed',
