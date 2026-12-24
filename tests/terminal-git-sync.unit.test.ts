@@ -70,7 +70,7 @@ describe('terminal git sync request', () => {
         expect(script).not.toContain('reset --hard "$seed_tip"')
       }
       if (action === 'pull')
-        expect(script).toContain('read-tree -m -u')
+        expect(script).toContain('restore_missing "$GIT_DIR"')
       if (action === 'push') {
         expect(script).toContain('g_net bundle list-heads')
         expect(script).toContain('MIRROR_COMMIT="$bundle_tip"')
@@ -106,6 +106,18 @@ describe('terminal git sync request', () => {
     expect(env.GIT_CONFIG_GLOBAL).toBe('/dev/null')
     expect(env.GIT_CONFIG_COUNT).toBe('1')
     expect(env.CAPGO_GIT_REPOSITORY_URL).toBe('https://github.com/octo/app.git')
+  })
+
+  it('checks mirror ownership when only BSD stat syntax is available', () => {
+    const script = buildGitSyncScript('pull')
+    const helpers = script.slice(script.indexOf('ensure_git_base_layout() {'), script.indexOf('g_net() {'))
+    const check = spawnSync('sh', ['-c', [
+      'stat() { [ "$1" = -f ] && [ "$2" = "%u" ] && id -u; }',
+      'GIT_MIRROR=.',
+      helpers,
+      'assert_mirror_clean',
+    ].join('\n')])
+    expect(check.status).toBe(0)
   })
 
   it('ignores commit and status markers from another sync or without a nonce', () => {
@@ -183,7 +195,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
   function runPruneNulOnScope(workspace: string, scopeDir: string) {
     const pull = buildGitSyncScript('pull')
     const blockStart = pull.indexOf('g_ws() {')
-    const blockEnd = pull.indexOf('clear_scope_index_lock()')
+    const blockEnd = pull.indexOf('require_unlocked_scope()')
     const gitAndPrune = pull.slice(blockStart, blockEnd)
     const env = { ...sanitizedGitEnv(), CAPGO_GIT_DIR: gitDir(workspace) }
     const script = [
@@ -192,7 +204,7 @@ describe.runIf(hasGit)('terminal git sync script', () => {
       'export GIT_WORK_TREE',
       `cd '${workspace}'`,
       gitAndPrune,
-      `scope_ws '${scopeDir}' ls-files -z | prune_nul`,
+      `scope_ws '${scopeDir}' ls-tree -r -z HEAD | prune_nul`,
     ].join('\n')
     return spawnSync('sh', ['-c', script], { env, encoding: 'utf8' })
   }

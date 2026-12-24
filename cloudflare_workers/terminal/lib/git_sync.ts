@@ -104,42 +104,124 @@ export function gitSyncEnv(request: GitSyncRequest): Record<string, string> {
 // Uses raw Buffers (no UTF-8 loss) and opens every intermediate directory with
 // O_RDONLY | O_DIRECTORY | O_NOFOLLOW (via /proc/self/fd on Linux) so a concurrent
 // symlink swap in the sandbox cannot escape the workspace when git runs as root.
-const PRUNE_NODE_CORE = [
-  'const fs=require("fs");',
-  'const F=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;',
-  'const linuxFd=process.platform==="linux"&&fs.existsSync("/proc/self/fd");',
-  'const rootPath=process.cwd();',
-  'const rootFd=fs.openSync(".",F);',
-  'const split=(b,sep)=>{const o=[];let s=0;for(let i=0;i<=b.length;i++){if(i===b.length||b[i]===sep){if(i>s)o.push(b.subarray(s,i));s=i+1}}return o};',
-  'const dot=Buffer.from("."),dotdot=Buffer.from("..");',
-  'const failed=[];',
-  // pruneOne: NUL-delimited path bytes. Linux: openSync(Buffer) + /proc/self/fd chdir. Elsewhere: utf8 path segments (Node chdir does not take Buffer); Boat terminal images are Linux.
-  'const pruneOne=(raw)=>{',
-  'const parts=split(raw,0x2f);',
-  'if(!parts.length||parts.some(p=>p.equals(dot)||p.equals(dotdot)))return;',
-  'const fds=[rootFd];',
-  'try{',
-  'if(linuxFd){',
-  'for(let i=0;i<parts.length-1;i++){const seg=parts[i];if(!seg.length)continue;process.chdir("/proc/self/fd/"+fds[fds.length-1]);fds.push(fs.openSync(seg,F))}',
-  'process.chdir("/proc/self/fd/"+fds[fds.length-1]);',
-  'const base=parts[parts.length-1];',
-  'if(!base.length)return;',
-  'if(!fs.lstatSync(base).isDirectory())fs.unlinkSync(base);',
-  'for(let i=parts.length-2;i>=0;i--){process.chdir("/proc/self/fd/"+fds[i]);try{fs.rmdirSync(parts[i])}catch{break}}',
-  '}else{',
-  'process.chdir(rootPath);',
-  'for(let i=0;i<parts.length-1;i++){const seg=parts[i];if(!seg.length)continue;const segStr=seg.toString("utf8");const fd=fs.openSync(segStr,F);fs.closeSync(fd);process.chdir(segStr)}',
-  'const base=parts[parts.length-1];',
-  'if(!base.length)return;',
-  'const baseStr=base.toString("utf8");',
-  'if(!fs.lstatSync(baseStr).isDirectory())fs.unlinkSync(baseStr);',
-  'for(let i=parts.length-2;i>=0;i--){process.chdir("..");try{fs.rmdirSync(parts[i].toString("utf8"))}catch{break}}',
-  '}',
-  '}catch(e){if(!e||e.code!=="ENOENT")failed.push(raw);}finally{',
-  'for(let i=fds.length-1;i>=1;i--){try{fs.closeSync(fds[i])}catch{}}',
-  'try{if(linuxFd)process.chdir("/proc/self/fd/"+rootFd);else process.chdir(rootPath)}catch{}',
-  '}};',
-].join('')
+// The workspace parent is root-owned. Claim the file by rename before hashing it, then only
+// unlink the claimed inode. Keep its raw path for crash recovery and never replace a new arrival.
+const PRUNE_NODE_CORE = String.raw`
+const fs=require("fs");
+const F=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
+const linuxFd=process.platform==="linux"&&fs.existsSync("/proc/self/fd");
+const rootPath=process.cwd();
+const rootFd=fs.openSync(".",F);
+const split=(b,sep)=>{
+  const parts=[];
+  let start=0;
+  for(let i=0;i<=b.length;i++){
+    if(i===b.length||b[i]===sep){
+      if(i>start)parts.push(b.subarray(start,i));
+      start=i+1;
+    }
+  }
+  return parts;
+};
+const dot=Buffer.from("."),dotdot=Buffer.from("..");
+const failed=[];
+const holding=rootPath+".capgo-prune", held=holding+"/file", original=holding+"/path";
+const rollback=process.argv[1]==="rollback", recover=process.argv[1]==="recover";
+const chunk=Buffer.alloc(64*1024);
+function matches(mode,oid){
+  const st=fs.lstatSync(held,{bigint:true});
+  const hash=require("crypto").createHash("sha1");
+  if(st.isSymbolicLink()){
+    if(mode!=="120000")return false;
+    const link=fs.readlinkSync(held,{encoding:"buffer"});
+    hash.update("blob "+link.length+"\0").update(link);
+  }else{
+    if(!st.isFile()||mode!==((st.mode&0o100n)?"100755":"100644"))return false;
+    hash.update("blob "+st.size+"\0");
+    const fd=fs.openSync(held,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+    try{
+      let remaining=Number(st.size);
+      while(remaining>0){
+        const n=fs.readSync(fd,chunk,0,Math.min(chunk.length,remaining));
+        if(!n)return false;
+        hash.update(chunk.subarray(0,n));
+        remaining-=n;
+      }
+      const end=fs.fstatSync(fd,{bigint:true});
+      if(end.ctimeNs!==st.ctimeNs||end.size!==st.size||end.mode!==st.mode)return false;
+    }finally{fs.closeSync(fd)}
+  }
+  return hash.digest("hex")===oid;
+}
+function restore(base){
+  try{fs.linkSync(held,base)}
+  catch(e){
+    if(e.code!=="EEXIST")throw e;
+    const a=fs.lstatSync(held),b=fs.lstatSync(base);
+    if(a.dev!==b.dev||a.ino!==b.ino)throw e;
+  }
+  fs.unlinkSync(held);
+}
+function visit(raw,mode,oid){
+  const parts=split(raw,0x2f);
+  if(!parts.length||parts.some(p=>p.equals(dot)||p.equals(dotdot)))throw Error("Invalid prune path");
+  const fds=[rootFd];
+  try{
+    for(const seg of parts.slice(0,-1)){
+      const fd=fs.openSync(seg,F);
+      fds.push(fd);
+      process.chdir(linuxFd?"/proc/self/fd/"+fd:seg.toString("utf8"));
+    }
+    const base=parts.at(-1);
+    if(recover){restore(base);return}
+    if(fs.lstatSync(base).isDirectory()){
+      if(!rollback)failed.push(raw);
+      return;
+    }
+    fs.writeFileSync(original,raw);
+    fs.renameSync(base,held);
+    let clean=false;
+    try{clean=matches(mode,oid)}
+    finally{if(!clean)restore(base)}
+    if(!clean){if(!rollback)failed.push(raw);return}
+    fs.unlinkSync(held);
+    for(let i=parts.length-2;i>=0;i--){
+      process.chdir(linuxFd?"/proc/self/fd/"+fds[i]:"..");
+      try{fs.rmdirSync(parts[i])}catch{break}
+    }
+  }catch(e){
+    if(!rollback||e.code!=="ENOENT")failed.push(raw);
+  }finally{
+    for(const fd of fds.slice(1))fs.closeSync(fd);
+    process.chdir(linuxFd?"/proc/self/fd/"+rootFd:rootPath);
+  }
+}
+function pending(){
+  try{fs.lstatSync(held);return true}catch(e){if(e.code!=="ENOENT")throw e;return false}
+}
+if(recover){
+  if(pending())visit(fs.readFileSync(original));
+}else{
+  fs.mkdirSync(holding,{mode:0o700});
+  for(const entry of split(fs.readFileSync(0),0)){
+    const tab=entry.indexOf(9);
+    const [mode,type,oid]=entry.subarray(0,tab).toString().split(" ");
+    if(tab<0||type!=="blob")throw Error("Unsupported Git tree entry");
+    visit(entry.subarray(tab+1),mode,oid);
+    if(failed.length)break;
+  }
+}
+if(!pending()){
+  fs.rmSync(original,{force:true});
+  fs.rmdirSync(holding);
+}
+if(failed.length){
+  process.stderr.write("CAPGO_PRUNE_FAILED\n");
+  for(const path of failed){process.stderr.write(path);process.stderr.write("\n")}
+  process.exitCode=1;
+}
+fs.closeSync(rootFd);
+`
 
 // Lists target paths (argv 1) that still exist as files and are not part of the previous tree (argv 2).
 const LEFTOVER_NODE = [
@@ -157,20 +239,13 @@ const PRUNE_NUL_HELPER = [
   '  ( export GIT_DIR="$scope_dir"; g_ws "$@" )',
   '}',
   'prune_nul() {',
-  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}for(const p of split(fs.readFileSync(0),0)){pruneOne(p)}if(failed.length){process.stderr.write("CAPGO_PRUNE_FAILED\\n");for(const p of failed){process.stderr.write(p);process.stderr.write("\\n")}process.exitCode=1}fs.closeSync(rootFd)'`,
+  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}' "$1"`,
   '}',
-  // $2 is a root-recorded tree. Only its paths are pruned, and only while the files still match it: diff-index also
-  // reports paths that are missing from the sandbox-writable index, so an altered index can only keep files.
+  // Compare with the recorded tree itself. Index flags and cached stat data cannot prove a file is unchanged.
   'prune_scope_checked_out() {',
-  '  scope_dir="$1"',
   '  prune_all="$GIT_BASE/.capgo-prune-all-$$"',
-  '  prune_skip="$GIT_BASE/.capgo-prune-skip-$$"',
-  '  scope_ws "$scope_dir" read-tree "$2" 2>/dev/null || return 1',
-  '  scope_ws "$scope_dir" update-index -q --refresh 2>/dev/null || return 1',
-  '  scope_ws "$scope_dir" ls-tree -r -z --name-only "$2" 2>/dev/null > "$prune_all" || { rm -f "$prune_all" "$prune_skip"; return 1; }',
-  '  scope_ws "$scope_dir" diff-index -z --name-only "$2" -- 2>/dev/null > "$prune_skip" || { rm -f "$prune_all" "$prune_skip"; return 1; }',
-  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}const skip=new Set(split(fs.readFileSync(process.argv[2]),0).map(b=>b.toString("hex")));for(const p of split(fs.readFileSync(process.argv[1]),0)){if(!skip.has(p.toString("hex")))pruneOne(p)}if(failed.length){process.stderr.write("CAPGO_PRUNE_FAILED\\n");for(const p of failed){process.stderr.write(p);process.stderr.write("\\n")}process.exitCode=1}fs.closeSync(rootFd)' "$prune_all" "$prune_skip" || { rm -f "$prune_all" "$prune_skip"; return 1; }`,
-  '  rm -f "$prune_all" "$prune_skip"',
+  '  scope_ws "$1" --no-replace-objects ls-tree -r -z "$2" > "$prune_all" || return 1',
+  '  prune_nul rollback < "$prune_all"',
   '}',
   // Removes the files of an unfinished switch: target scope, previous scope, previous tree, then the recorded remote
   // and local target commits. Fails when a target file that the previous tree does not have is still in the workspace.
@@ -195,17 +270,24 @@ const PRUNE_NUL_HELPER = [
   // The files are gone, so the next checkout of this scope must not see them as local deletions.
   '  scope_ws "$target_dir" read-tree --empty 2>/dev/null',
   '}',
-  'clear_scope_index_lock() {',
-  '  rm -f "$1/index.lock" "$1/HEAD.lock" 2>/dev/null',
+  // Only the Git operation that acquired a lock can safely remove it. A closed fd does not imply a stale lock.
+  'require_unlocked_scope() {',
+  '  for lock in "$1/index.lock" "$1/HEAD.lock"; do',
+  '    if [ -e "$lock" ] || [ -L "$lock" ]; then echo "Workspace git is locked by ${lock##*/}. Finish the Git operation before syncing."; return 1; fi',
+  '  done',
   '}',
   'prepare_scope_gitdir() {',
   '  scope_dir="$1"',
-  '  clear_scope_index_lock "$scope_dir"',
+  '  require_unlocked_scope "$scope_dir" || return 1',
   '  if [ -f "$scope_dir/MERGE_HEAD" ]; then',
   '    scope_ws "$scope_dir" merge --abort 2>/dev/null || rm -f "$scope_dir/MERGE_HEAD"',
   '  fi',
   '}',
   // $2 is the root-recorded tree whose files were pruned. The scope index is sandbox-writable, so rebuild it from that tree.
+  'restore_missing() {',
+  '  missing="$GIT_BASE/.capgo-restore-z-$$"',
+  '  scope_ws "$1" ls-files --deleted -z > "$missing" && scope_ws "$1" checkout-index -z --stdin < "$missing"',
+  '}',
   'restore_scope_files() {',
   '  scope_dir="$1"',
   '  restore_tree="$2"',
@@ -241,10 +323,10 @@ const GIT_HELPERS = [
   '}',
   'cleanup_capgo_temps() {',
   '  rm -f "$CAPGO_BUNDLE" 2>/dev/null',
-  '  rm -f "$GIT_BASE/.capgo-prune-all-$$" "$GIT_BASE/.capgo-prune-skip-$$" "$GIT_BASE/.capgo-prune-prev-$$" "$GIT_BASE/.capgo-prune-targets-$$" "$GIT_BASE/.capgo-prev-ignored-$$" 2>/dev/null',
+  '  rm -f "$GIT_BASE/.capgo-prune-all-$$" "$GIT_BASE/.capgo-prune-prev-$$" "$GIT_BASE/.capgo-prune-targets-$$" "$GIT_BASE/.capgo-prev-ignored-$$" 2>/dev/null',
   '  rm -f "$GIT_BASE/.capgo-restore-list-$$" "$GIT_BASE/.capgo-restore-z-$$" 2>/dev/null',
   '  rm -f "$GIT_BASE/.capgo-bundle-ws-$$" "$GIT_BASE/.capgo-bundle-net-$$" 2>/dev/null',
-  '  rm -f "$CAPGO_IGNORED" "$CAPGO_TARGETS" "$CAPGO_TARGETS_PART" 2>/dev/null',
+  '  rm -f "$CAPGO_IGNORED" "$CAPGO_TARGETS" "$CAPGO_TARGETS_PART" "$GIT_BASE/.capgo-metadata-$$" 2>/dev/null',
   '}',
   'alloc_capgo_bundle() {',
   '  rm -f "$CAPGO_BUNDLE" 2>/dev/null',
@@ -263,22 +345,24 @@ const GIT_HELPERS = [
   '    chmod 711 "$GIT_BASE" "$GIT_BASE/scopes" && chmod 700 "$GIT_BASE/mirrors" || return 1',
   '  fi',
   '}',
-  // Cloud terminal sandboxes run on Linux; mirror ownership checks use GNU stat -c %u.
+  'owner_uid() {',
+  '  stat -c "%u" "$1" 2>/dev/null || stat -f "%u" "$1"',
+  '}',
   'assert_mirror_clean() {',
   '  [ -d "$GIT_MIRROR" ] || return 0',
-  '  mirror_uid=$(stat -c \'%u\' "$GIT_MIRROR") || return 1',
+  '  mirror_uid=$(owner_uid "$GIT_MIRROR") || return 1',
   '  if [ "$(id -u)" -eq 0 ]; then',
   '    [ "$mirror_uid" = "0" ] || return 1',
   `    if id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then`,
   `      capgo_uid=$(id -u ${TERMINAL_SANDBOX_USER})`,
   '      [ "$mirror_uid" != "$capgo_uid" ] || return 1',
   '    fi',
-  '    [ ! -e "$GIT_MIRROR/config" ] || [ "$(stat -c \'%u\' "$GIT_MIRROR/config")" = "0" ] || return 1',
-  '    [ ! -d "$GIT_MIRROR/hooks" ] || [ "$(stat -c \'%u\' "$GIT_MIRROR/hooks")" = "0" ] || return 1',
+  '    [ ! -e "$GIT_MIRROR/config" ] || [ "$(owner_uid "$GIT_MIRROR/config")" = "0" ] || return 1',
+  '    [ ! -d "$GIT_MIRROR/hooks" ] || [ "$(owner_uid "$GIT_MIRROR/hooks")" = "0" ] || return 1',
   `  elif id -u ${TERMINAL_SANDBOX_USER} >/dev/null 2>&1; then`,
   `    capgo_uid=$(id -u ${TERMINAL_SANDBOX_USER})`,
   '    [ "$mirror_uid" != "$capgo_uid" ] || return 1',
-  '    [ ! -e "$GIT_MIRROR/config" ] || [ "$(stat -c \'%u\' "$GIT_MIRROR/config")" != "$capgo_uid" ] || return 1',
+  '    [ ! -e "$GIT_MIRROR/config" ] || [ "$(owner_uid "$GIT_MIRROR/config")" != "$capgo_uid" ] || return 1',
   '  fi',
   '}',
   'g_net() {',
@@ -354,6 +438,36 @@ const GIT_HELPERS = [
   '  g_net bundle create - "$ref" 2>/dev/null > "$tmp" || { rm -f "$tmp"; return 1; }',
   '  write_bundle_file < "$tmp" || { rm -f "$tmp"; return 1; }',
   '  rm -f "$tmp"',
+  '}',
+  // The sync lock protects this root-only temporary file. Publish complete records by rename.
+  'write_metadata() {',
+  '  dest="$GIT_BASE/$1"; shift',
+  '  [ ! -d "$dest" ] || return 1',
+  '  if [ "$#" -eq 1 ]; then printf "%s" "$1"; else printf "%s\\n" "$@"; fi > "$GIT_BASE/.capgo-metadata-$$" || return 1',
+  '  mv -f "$GIT_BASE/.capgo-metadata-$$" "$dest"',
+  '}',
+  'save_active() {',
+  '  [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || return 1',
+  '  write_metadata .active-url "$2" && write_metadata .active-branch "$3" && write_metadata .active-key "$1" || return 1',
+  '  rm -f "$GIT_BASE/.switch-in-progress" && rm -f "$GIT_BASE/.switch-committed"',
+  '}',
+  // Before handing legacy scopes to capgo, pin the direct fetch result in the root-owned journal.
+  // Never run Git as root against a scope or infer a deletion list from a sandbox-owned ref.
+  'pin_legacy_fetch() {',
+  '  journal="$GIT_BASE/.switch-in-progress"',
+  '  [ -f "$journal" ] && [ ! -f "$GIT_BASE/.switch-committed" ] || return 0',
+  '  legacy_target=$(sed -n "2p" "$journal") || return 1',
+  '  [ -n "$legacy_target" ] && [ -d "$GIT_BASE/scopes/$legacy_target" ] && [ ! -d "$GIT_BASE/mirrors/$legacy_target" ] || return 0',
+  '  recorded=$(sed -n "6p" "$journal") || return 1',
+  '  [ -z "$recorded" ] || return 0',
+  '  legacy_dir="$GIT_BASE/scopes/$legacy_target"',
+  '  [ "$(find "$legacy_dir" -prune -type d -user root ! -perm -020 ! -perm -002 -print)" = "$legacy_dir" ] || return 1',
+  '  [ "$(find "$legacy_dir/FETCH_HEAD" -prune -type f -user root ! -perm -020 ! -perm -002 -print)" = "$legacy_dir/FETCH_HEAD" ] || return 1',
+  '  read -r fetched rest < "$legacy_dir/FETCH_HEAD" || return 1',
+  '  case "$fetched" in ""|*[!0-9a-f]*) return 1 ;; esac',
+  '  [ "${#fetched}" -eq 40 ] || return 1',
+  '  legacy_prev=$(sed -n "1p" "$journal") && legacy_url=$(sed -n "3p" "$journal") && legacy_branch=$(sed -n "4p" "$journal") && legacy_tree=$(sed -n "5p" "$journal") || return 1',
+  '  write_metadata .switch-in-progress "$legacy_prev" "$legacy_target" "$legacy_url" "$legacy_branch" "$legacy_tree" "$fetched" ""',
   '}',
   'repair_scope_ownership() {',
   '  scope_dir="$1"',
@@ -469,24 +583,20 @@ const IGNORED_COLLISION_NODE = [
 // - Otherwise, if `.switch-in-progress` exists, the switch died mid-flight: prune target's checked-out
 //   files, restore the previous scope's files AND active metadata, and clear the marker only on success.
 const RECOVER_INTERRUPTED_SWITCH_LINES = [
+  'if [ -d "$PWD.capgo-prune" ]; then prune_nul recover || exit 1; fi',
   'if [ -f "$GIT_BASE/.switch-committed" ]; then',
   '  commit_key=$(sed -n "1p" "$GIT_BASE/.switch-committed" 2>/dev/null || true)',
   '  commit_url=$(sed -n "2p" "$GIT_BASE/.switch-committed" 2>/dev/null || true)',
   '  commit_branch=$(sed -n "3p" "$GIT_BASE/.switch-committed" 2>/dev/null || true)',
-  '  if [ -n "$commit_key" ]; then',
-  '    printf "%s" "$commit_key" > "$GIT_BASE/.active-key"',
-  '    printf "%s" "$commit_url" > "$GIT_BASE/.active-url"',
-  '    printf "%s" "$commit_branch" > "$GIT_BASE/.active-branch"',
-  '  fi',
-  '  rm -f "$GIT_BASE/.switch-in-progress" "$GIT_BASE/.switch-committed"',
+  '  save_active "$commit_key" "$commit_url" "$commit_branch" || exit 1',
   'elif [ -f "$GIT_BASE/.switch-in-progress" ]; then',
-  '  switch_prev=$(sed -n "1p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
-  '  switch_target=$(sed -n "2p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
-  '  switch_prev_url=$(sed -n "3p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
-  '  switch_prev_branch=$(sed -n "4p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
-  '  switch_prev_tree=$(sed -n "5p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
-  '  switch_target_pull=$(sed -n "6p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
-  '  switch_target_local=$(sed -n "7p" "$GIT_BASE/.switch-in-progress" 2>/dev/null || true)',
+  '  switch_prev=$(sed -n "1p" "$GIT_BASE/.switch-in-progress" 2>/dev/null) || exit 1',
+  '  switch_target=$(sed -n "2p" "$GIT_BASE/.switch-in-progress" 2>/dev/null) || exit 1',
+  '  switch_prev_url=$(sed -n "3p" "$GIT_BASE/.switch-in-progress" 2>/dev/null) || exit 1',
+  '  switch_prev_branch=$(sed -n "4p" "$GIT_BASE/.switch-in-progress" 2>/dev/null) || exit 1',
+  '  switch_prev_tree=$(sed -n "5p" "$GIT_BASE/.switch-in-progress" 2>/dev/null) || exit 1',
+  '  switch_target_pull=$(sed -n "6p" "$GIT_BASE/.switch-in-progress" 2>/dev/null) || exit 1',
+  '  switch_target_local=$(sed -n "7p" "$GIT_BASE/.switch-in-progress") || exit 1',
   // Keep the journal and touch nothing if the recorded previous scope cannot be restored.
   '  if [ -n "$switch_prev" ] && [ ! -f "$GIT_BASE/scopes/$switch_prev/HEAD" ]; then',
   '    echo "A previous branch switch was interrupted and its previous workspace metadata is unavailable, so it could not be restored automatically."; exit 1',
@@ -497,28 +607,27 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
   '    scope_ws "$GIT_BASE/scopes/$switch_prev" cat-file -e "$switch_prev_tree^{tree}" 2>/dev/null || { echo "A previous branch switch was interrupted and its recorded files are unavailable, so it could not be restored automatically."; exit 1; }',
   '  fi',
   '  if [ -n "$switch_target" ] && { [ -n "$switch_target_pull" ] || [ -d "$GIT_BASE/scopes/$switch_target" ]; }; then',
-  '    prepare_scope_gitdir "$GIT_BASE/scopes/$switch_target" || { echo "Could not clear stale git metadata on the interrupted switch target."; exit 1; }',
-  // Older journals omit the target commits. Before mirrors, the scope itself received the fetch,
-  // so FETCH_HEAD identifies the target even if checkout never advanced HEAD.
+  // Legacy targets use only the root mirror or the fetch pinned before ownership transfer.
   '    if [ -z "$switch_target_pull" ]; then',
-  '      if [ -d "$GIT_BASE/mirrors/$switch_target" ]; then',
-  '        switch_target_pull=$(GIT_MIRROR="$GIT_BASE/mirrors/$switch_target"; g_net rev-parse -q --verify HEAD 2>/dev/null || true)',
-  '      else',
-  '        switch_target_pull=$(scope_ws "$GIT_BASE/scopes/$switch_target" rev-parse -q --verify "FETCH_HEAD^{commit}" 2>/dev/null || true)',
-  '      fi',
-  '      switch_target_local=$(scope_ws "$GIT_BASE/scopes/$switch_target" rev-parse -q --verify HEAD 2>/dev/null || true)',
+  '      switch_target_pull=$(GIT_MIRROR="$GIT_BASE/mirrors/$switch_target"; g_net rev-parse -q --verify "HEAD^{commit}" 2>/dev/null) || exit 1',
   '    fi',
+  '    [ "$(scope_ws "$GIT_BASE/scopes/$switch_target" --no-replace-objects cat-file -t "$switch_target_pull")" = commit ] || exit 1',
+  '    prepare_scope_gitdir "$GIT_BASE/scopes/$switch_target" || { echo "Could not prepare the interrupted switch target."; exit 1; }',
   '    prune_switch_target "$GIT_BASE/scopes/$switch_target" "${switch_prev:+$GIT_BASE/scopes/$switch_prev}" "$switch_prev_tree" "$switch_target_pull" "$switch_target_local" || { echo "Could not prune files from the interrupted branch switch."; exit 1; }',
   '    repair_scope_ownership "$GIT_BASE/scopes/$switch_target" || exit 1',
   '  fi',
   '  if [ -n "$switch_prev" ]; then',
-  '    restore_scope_files "$GIT_BASE/scopes/$switch_prev" "$switch_prev_tree" || { echo "A previous branch switch was interrupted and could not be restored automatically."; exit 1; }',
-  '    printf "%s" "$switch_prev" > "$GIT_BASE/.active-key"',
-  '    [ -n "$switch_prev_url" ] && printf "%s" "$switch_prev_url" > "$GIT_BASE/.active-url"',
-  '    [ -n "$switch_prev_branch" ] && printf "%s" "$switch_prev_branch" > "$GIT_BASE/.active-branch"',
+  '    if [ -z "$switch_target" ]; then',
+  // Interrupted during the initial prune. The previous index is still active and may have local edits.
+  '      require_unlocked_scope "$GIT_BASE/scopes/$switch_prev" && restore_missing "$GIT_BASE/scopes/$switch_prev" || exit 1',
+  '    else',
+  '      restore_scope_files "$GIT_BASE/scopes/$switch_prev" "$switch_prev_tree" || { echo "A previous branch switch was interrupted and could not be restored automatically."; exit 1; }',
+  '    fi',
   '    repair_scope_ownership "$GIT_BASE/scopes/$switch_prev" || exit 1',
+  '    save_active "$switch_prev" "$switch_prev_url" "$switch_prev_branch" || exit 1',
+  '  else',
+  '    rm -f "$GIT_BASE/.switch-in-progress" || exit 1',
   '  fi',
-  '  rm -f "$GIT_BASE/.switch-in-progress"',
   'fi',
 ]
 
@@ -554,6 +663,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     PRUNE_NUL_HELPER,
     'ensure_git_base_layout || exit 1',
     'acquire_git_base_lock || exit 1',
+    'pin_legacy_fetch || { echo "Cannot verify the interrupted switch fetch. The workspace and journal were kept."; exit 1; }',
     'repair_all_scopes_ownership || exit 1',
     ...RECOVER_INTERRUPTED_SWITCH_LINES,
     'PREV_KEY=$(cat "$GIT_BASE/.active-key" 2>/dev/null || true)',
@@ -587,19 +697,15 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'ensure_ws_repo() {',
     '  mkdir -p "$GIT_DIR" && chmod 700 "$GIT_DIR" || return 1',
     '  repair_scope_ownership "$GIT_DIR" || return 1',
-    '  clear_scope_index_lock "$GIT_DIR"',
+    '  require_unlocked_scope "$GIT_DIR" || return 1',
     '  if [ ! -f "$GIT_DIR/HEAD" ]; then',
     '    g_ws init -q -b "$CAPGO_GIT_BRANCH" || return 1',
     '  fi',
     '  [ -f "$GIT_DIR/HEAD" ] || [ "$CREATED_FROM_PREV" = "1" ] || return 1',
     '}',
     'mark_active() {',
-    // Atomically commit the switch journal first so a crash before cleanup rolls forward instead of rolling back.
-    '  printf "%s\\n%s\\n%s\\n" "$SCOPE_KEY" "$CAPGO_GIT_REPOSITORY_URL" "$CAPGO_GIT_BRANCH" > "$GIT_BASE/.switch-committed.tmp" && mv -f "$GIT_BASE/.switch-committed.tmp" "$GIT_BASE/.switch-committed"',
-    '  printf "%s" "$SCOPE_KEY" > "$GIT_BASE/.active-key"',
-    '  printf "%s" "$CAPGO_GIT_REPOSITORY_URL" > "$GIT_BASE/.active-url"',
-    '  printf "%s" "$CAPGO_GIT_BRANCH" > "$GIT_BASE/.active-branch"',
-    '  rm -f "$GIT_BASE/.switch-in-progress" "$GIT_BASE/.switch-committed"',
+    '  write_metadata .switch-committed "$SCOPE_KEY" "$CAPGO_GIT_REPOSITORY_URL" "$CAPGO_GIT_BRANCH" || return 1',
+    '  save_active "$SCOPE_KEY" "$CAPGO_GIT_REPOSITORY_URL" "$CAPGO_GIT_BRANCH"',
     '}',
     'sync_local_exclude() {',
     // Seed default ignores in the capgo-owned GIT_DIR/info/exclude without root reading workspace paths.
@@ -708,7 +814,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'fi',
       'rm -f "$SCOPE_PENDING"',
       'attach_scope_branch "$MIRROR_COMMIT" || true',
-      'mark_active',
+      'mark_active || exit 1',
       'printf "%s\\n" "$push_out"',
       'capgo_sync_line "COMMIT=$MIRROR_COMMIT"',
     ].join('\n')
@@ -767,10 +873,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '      return',
     '    fi',
     '    if restore_scope_files "$PREV_DIR" "$PREV_TREE"; then',
-    '      printf "%s" "$PREV_KEY" > "$GIT_BASE/.active-key"',
-    '      printf "%s" "$PREV_URL" > "$GIT_BASE/.active-url"',
-    '      printf "%s" "$PREV_BRANCH" > "$GIT_BASE/.active-branch"',
-    '      rm -f "$GIT_BASE/.switch-in-progress"',
+    '      save_active "$PREV_KEY" "$PREV_URL" "$PREV_BRANCH" || return 1',
     '    else',
     '      echo "Could not restore previous branch $PREV_BRANCH automatically because local files are blocking checkout; move or remove the conflicting files and retry."',
     '    fi',
@@ -782,18 +885,18 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // so recovery never depends on a scope index.
     'if [ -n "$PREV_DIR" ]; then',
     '  prune_prev_list="$GIT_BASE/.capgo-prune-prev-$$"',
-    '  clear_scope_index_lock "$PREV_DIR"',
-    '  if ! PREV_TREE=$(scope_ws "$PREV_DIR" write-tree 2>/dev/null) || ! scope_ws "$PREV_DIR" ls-tree -r -z --name-only "$PREV_TREE" 2>/dev/null > "$prune_prev_list"; then rm -f "$prune_prev_list"; echo "Could not list files from the previous branch before switching."; exit 1; fi',
+    '  require_unlocked_scope "$PREV_DIR" || exit 1',
+    '  if ! PREV_TREE=$(scope_ws "$PREV_DIR" write-tree 2>/dev/null) || ! scope_ws "$PREV_DIR" --no-replace-objects ls-tree -r -z "$PREV_TREE" 2>/dev/null > "$prune_prev_list"; then rm -f "$prune_prev_list"; echo "Could not list files from the previous branch before switching."; exit 1; fi',
     // The index may have changed since the first clean check. Prune only a tree that is committed and matches the workspace now.
     '  if ! PREV_DIRTY=$(scope_ws "$PREV_DIR" status --porcelain 2>/dev/null) || [ -n "$PREV_DIRTY" ] || [ "$(scope_ws "$PREV_DIR" rev-parse -q --verify "HEAD^{tree}" 2>/dev/null)" != "$PREV_TREE" ]; then',
     '    rm -f "$prune_prev_list"; echo "The workspace changed while switching from branch $PREV_BRANCH. Push or clean the changes before switching to $CAPGO_GIT_BRANCH."; exit 1',
     '  fi',
-    '  CAPGO_DID_SWITCH=1',
-    '  printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" "$PREV_KEY" "$SCOPE_KEY" "$PREV_URL" "$PREV_BRANCH" "$PREV_TREE" "$PULL_HEAD" "$LOCAL_HEAD" > "$GIT_BASE/.switch-in-progress"',
+    // No target files exist yet. A failed prune must never remove an edit that happens to match the target.
+    '  write_metadata .switch-in-progress "$PREV_KEY" "" "$PREV_URL" "$PREV_BRANCH" "$PREV_TREE" || exit 1',
     '  if ! prune_nul < "$prune_prev_list" 2> "$GIT_BASE/.capgo-prune-err-$$"; then',
     '    prune_err="$GIT_BASE/.capgo-prune-err-$$"',
     '    rm -f "$prune_prev_list"',
-    '    restore_prev',
+    '    if [ ! -d "$PWD.capgo-prune" ] && require_unlocked_scope "$PREV_DIR" && restore_missing "$PREV_DIR"; then rm -f "$GIT_BASE/.switch-in-progress"; fi',
     '    echo "Could not prune files from the previous branch before switching:"',
     '    if [ -f "$prune_err" ]; then',
     '      sed "1d" "$prune_err" | while IFS= read -r p || [ -n "$p" ]; do [ -n "$p" ] && printf "  %s\\n" "$p"; done',
@@ -803,6 +906,8 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  fi',
     '  rm -f "$GIT_BASE/.capgo-prune-err-$$"',
     '  rm -f "$prune_prev_list"',
+    '  write_metadata .switch-in-progress "$PREV_KEY" "$SCOPE_KEY" "$PREV_URL" "$PREV_BRANCH" "$PREV_TREE" "$PULL_HEAD" "$LOCAL_HEAD" || exit 1',
+    '  CAPGO_DID_SWITCH=1',
     '  prepare_scope_gitdir "$GIT_DIR" || { restore_prev; exit 1; }',
     'fi',
     'if [ -z "$LOCAL_HEAD" ]; then',
@@ -811,14 +916,15 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     'elif [ "$LOCAL_HEAD" != "$PULL_HEAD" ]; then',
     '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then g_ws read-tree "$LOCAL_HEAD" && g_ws checkout-index -a || { restore_prev; exit 1; }; fi',
     // --allow-unrelated-histories lets a fresh workspace that committed before pulling merge with a repo initialized with a README.
-    '  g_ws merge --no-edit --allow-unrelated-histories "$PULL_HEAD" 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active; echo "Conflicted files:"; g_ws diff --name-only --diff-filter=U; capgo_sync_line "MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
+    '  g_ws merge --no-edit --allow-unrelated-histories "$PULL_HEAD" 2>&1 || { if [ -f "$GIT_DIR/MERGE_HEAD" ]; then mark_active || exit 1; echo "Conflicted files:"; g_ws diff --name-only --diff-filter=U; capgo_sync_line "MERGE_CONFLICT"; else restore_prev; fi; exit 1; }',
     'else',
     '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then',
     '    g_ws read-tree "$PULL_HEAD" 2>/dev/null || { restore_prev; exit 1; }',
     '    g_ws checkout-index -a 2>/dev/null || { restore_prev; exit 1; }',
     // An existing index with no entries can represent staged deletions of every tracked file.
     '  elif [ ! -e "$GIT_DIR/index" ]; then',
-    '    g_ws read-tree -m -u "$PULL_HEAD" 2>/dev/null || { restore_prev; exit 1; }',
+    '    g_ws read-tree "$PULL_HEAD" || exit 1',
+    '    restore_missing "$GIT_DIR" || exit 1',
     '  elif ! g_ws diff-files --quiet 2>/dev/null; then',
     '    g_ws update-index -q --refresh 2>/dev/null || { restore_prev; exit 1; }',
     '  fi',
@@ -827,7 +933,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // Move the saved branch only now that HEAD holds both the local commits and the remote tip.
     'PULLED_COMMIT=$(g_ws rev-parse --verify HEAD) || { restore_prev; exit 1; }',
     'attach_scope_branch "$PULLED_COMMIT" || { restore_prev; echo "Could not reattach the workspace to $CAPGO_GIT_BRANCH. Local commits were kept."; exit 1; }',
-    'mark_active',
+    'mark_active || exit 1',
     'capgo_sync_line "COMMIT=$PULLED_COMMIT"',
   ].join('\n')
 }
@@ -852,6 +958,7 @@ export function buildRepairWorkspaceOwnershipScript(): string {
     // Repair uses a shorter lock wait: sync holds the authoritative 60s flock; repair is best-effort on startup.
     'ensure_git_base_layout || exit 0',
     'acquire_git_base_lock 10 || exit 0',
+    'pin_legacy_fetch || { echo "Cannot verify the interrupted switch fetch. The workspace and journal were kept."; exit 1; }',
     'repair_all_scopes_ownership || exit 1',
     'if [ -f "$GIT_BASE/.switch-committed" ] || [ -f "$GIT_BASE/.switch-in-progress" ]; then',
     '  GIT_MIRROR="$GIT_BASE/mirrors/$(cat "$GIT_BASE/.active-key" 2>/dev/null || true)"; export GIT_MIRROR',

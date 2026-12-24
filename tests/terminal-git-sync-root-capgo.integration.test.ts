@@ -147,6 +147,24 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
   })
 
+  it('rebuilds a missing index with clean, modified and absent tracked files', () => {
+    const remote = bareRemote('missing-mixed')
+    const ws = workspaceDir('missing-mixed-')
+    for (const file of ['clean', 'edited', 'missing'])
+      writeFileSync(join(ws, file), 'tracked')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    rmSync(join(scope, 'index'))
+    rmSync(join(ws, 'missing'))
+    writeFileSync(join(ws, 'edited'), 'local')
+
+    expect(run('pull', ws, remote).ok).toBe(true)
+    expect(readFileSync(join(ws, 'edited'), 'utf8')).toBe('local')
+    expect(readFileSync(join(ws, 'missing'), 'utf8')).toBe('tracked')
+    expect(scopeGit(scope, ws, 'diff', '--name-only')).toBe('edited')
+    expect(scopeGit(scope, ws, 'diff', '--cached', '--name-only')).toBe('')
+  })
+
   it('pulls again immediately after push without requiring a new remote tip', () => {
     const remote = bareRemote('backtoback')
     const ws = workspaceDir('backtoback-')
@@ -872,6 +890,104 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
 
   const afterTargetFiles = '\nPULLED_COMMIT=$(g_ws rev-parse --verify HEAD)'
 
+  it('refuses a sandbox-writable legacy FETCH_HEAD pointing to an unrelated valid commit', () => {
+    const { remote, ws, journal, target } = switchFixture('legacy-untrusted')
+    rmSync(join(gitDir(ws), 'mirrors'), { recursive: true })
+    scopeGit(target, ws, 'init', '-q', '-b', 'other')
+    scopeGit(target, ws, 'fetch', '-q', remote, 'other')
+    rmSync(join(ws, 'main.txt'))
+    writeFileSync(join(ws, 'mine'), 'keep')
+    scopeGit(target, ws, 'add', 'mine')
+    const unrelated = scopeGit(target, ws, 'commit-tree', '-m', 'unrelated', scopeGit(target, ws, 'write-tree'))
+    writeFileSync(join(target, 'FETCH_HEAD'), `${unrelated}\t\tother\n`)
+    const { uid, gid } = capgoIds()
+    chownSync(target, uid, gid)
+    chownSync(join(target, 'FETCH_HEAD'), uid, gid)
+    writeFileSync(join(ws, 'other.txt'), 'other')
+    writeFileSync(journal, `${scopeKey(remote, 'main')}\n${scopeKey(remote, 'other')}\n${remote}\nmain\n`)
+
+    expect(runRepair(ws).status).toBe(1)
+    expect(run('pull', ws, remote).ok).toBe(false)
+    expect(readFileSync(join(ws, 'mine'), 'utf8')).toBe('keep')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
+    expect(existsSync(journal)).toBe(true)
+  })
+
+  it.each(['assume-unchanged', 'skip-worktree', 'late write'])('keeps edits hidden from status by %s', (mode) => {
+    const { remote, ws } = switchFixture(`hidden-${mode.replace(' ', '-')}`)
+    const scope = activeScopeDir(ws)
+    let script
+    if (mode === 'late write') {
+      const prune = '\n  if ! prune_nul'
+      script = inject('pull', prune, `\n  printf edited > main.txt${prune}`)
+    }
+    else {
+      scopeGit(scope, ws, 'update-index', `--${mode}`, 'main.txt')
+      writeFileSync(join(ws, 'main.txt'), 'edited')
+      expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+    }
+
+    expect(run('pull', ws, remote, 'other', undefined, script).ok).toBe(false)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('edited')
+    expect(activeScopeDir(ws)).toBe(scope)
+    expect(existsSync(join(ws, 'other.txt'))).toBe(false)
+  })
+
+  it.each(['index.lock', 'HEAD.lock'])('respects an existing %s on the active scope', (name) => {
+    const { remote, ws } = switchFixture(`busy-${name}`)
+    const lock = join(activeScopeDir(ws), name)
+    writeFileSync(lock, 'transaction')
+    expect(run('pull', ws, remote).ok).toBe(false)
+    expect(run('pull', ws, remote, 'other').ok).toBe(false)
+    expect(readFileSync(lock, 'utf8')).toBe('transaction')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    rmSync(lock)
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+  })
+
+  it('never prunes if publishing the switch journal fails', () => {
+    const { remote, ws, journal } = switchFixture('journal-io')
+    mkdirSync(journal)
+    expect(run('pull', ws, remote, 'other').ok).toBe(false)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(existsSync(join(ws, 'other.txt'))).toBe(false)
+  })
+
+  it.each(['.switch-committed', '.active-branch'])('keeps recovery evidence when writing %s fails', (name) => {
+    const { remote, ws, journal } = switchFixture(`write-${name}`)
+    const fault = join(gitDir(ws), name)
+    const script = inject('pull', afterTargetFiles, `\nrm -f "${fault}"; mkdir "${fault}"${afterTargetFiles}`)
+    expect(run('pull', ws, remote, 'other', undefined, script).ok).toBe(false)
+    expect(existsSync(journal)).toBe(true)
+    if (name === '.active-branch') {
+      expect(runRepair(ws).status).toBe(1)
+      expect(existsSync(join(gitDir(ws), '.switch-committed'))).toBe(true)
+    }
+    rmSync(fault, { recursive: true })
+    expect(runRepair(ws).status).toBe(0)
+    expect(existsSync(journal)).toBe(false)
+    const forward = name === '.active-branch'
+    expect(readFileSync(join(gitDir(ws), '.active-branch'), 'utf8')).toBe(forward ? 'other' : 'main')
+    expect(readdirSync(ws).sort()).toEqual(forward ? ['other.txt', 'shared.txt'] : ['main.txt'])
+  })
+
+  it('recovers an edit after interruption between the protected rename and comparison', () => {
+    const { remote, ws, journal } = switchFixture('prune-interrupted')
+    const rename = 'fs.renameSync(base,held);'
+    const script = inject('pull', rename, `fs.writeFileSync(base,"edited");${rename}process.exit(1);`)
+    expect(run('pull', ws, remote, 'other', undefined, script).ok).toBe(false)
+    expect(existsSync(journal)).toBe(true)
+    expect(existsSync(join(ws, 'main.txt'))).toBe(false)
+    writeFileSync(join(ws, 'main.txt'), 'new arrival')
+    expect(runRepair(ws).status).toBe(1)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('new arrival')
+    rmSync(join(ws, 'main.txt'))
+    expect(runRepair(ws).status).toBe(0)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('edited')
+    expect(existsSync(journal)).toBe(false)
+    expect(existsSync(`${ws}.capgo-prune`)).toBe(false)
+  })
+
   it('recovers a four-line switch journal from scope FETCH_HEAD without mirrors', () => {
     const { remote, ws, journal, target } = switchFixture('legacy-switch')
     rmSync(join(gitDir(ws), 'mirrors'), { recursive: true })
@@ -884,6 +1000,13 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     scopeGit(target, ws, 'checkout-index', 'other.txt')
     expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
 
+    // A lock delays recovery until after ownership has changed. Only the pinned result remains trusted.
+    const tip = scopeGit(target, ws, 'rev-parse', 'FETCH_HEAD')
+    writeFileSync(join(target, 'index.lock'), 'busy')
+    expect(runRepair(ws).status).toBe(1)
+    expect(readFileSync(journal, 'utf8').split('\n')[5]).toBe(tip)
+    rmSync(join(target, 'index.lock'))
+    rmSync(join(target, 'FETCH_HEAD'))
     const repaired = runRepair(ws)
     expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
     expect(existsSync(journal)).toBe(false)
@@ -952,7 +1075,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     const { remote, ws, journal } = switchFixture(`staged-late-${change.replace(' ', '-')}`)
     const scope = activeScopeDir(ws)
     const file = change === 'edit' ? 'main.txt' : 'late.txt'
-    const capture = '\n  clear_scope_index_lock "$PREV_DIR"'
+    const capture = '\n  require_unlocked_scope "$PREV_DIR"'
     const raced = inject('pull', capture, `\n  printf late > ${file}; scope_ws "$PREV_DIR" add ${file} && echo STAGED_LATE${capture}`)
     const stopped = run('pull', ws, remote, 'other', undefined, raced)
     expect(stopped.output).toContain('STAGED_LATE')
@@ -1046,7 +1169,7 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(readFileSync(join(ws, 'a.txt'), 'utf8')).toBe('v2')
   })
 
-  it('clears a stale index.lock and pending merge on the target scope before switching', () => {
+  it('waits for the target index lock to be released before switching', () => {
     const branchRemote = bareRemote('target-lock')
     const seedMain = workspaceDir('tl-main-')
     writeFileSync(join(seedMain, 'main.txt'), 'main')
@@ -1060,7 +1183,10 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     const otherKey = readFileSync(join(gitDir(ws), '.active-key'), 'utf8').trim()
     const otherScope = join(gitDir(ws), 'scopes', otherKey)
     expect(run('pull', ws, branchRemote, 'main')).toMatchObject({ ok: true, status: 'pulled' })
-    writeFileSync(join(otherScope, 'index.lock'), 'stale')
+    writeFileSync(join(otherScope, 'index.lock'), 'transaction')
+    expect(run('pull', ws, branchRemote, 'other').ok).toBe(false)
+    expect(readFileSync(join(otherScope, 'index.lock'), 'utf8')).toBe('transaction')
+    rmSync(join(otherScope, 'index.lock'))
     expect(run('pull', ws, branchRemote, 'other')).toMatchObject({ ok: true, status: 'pulled' })
     expect(spawnSync('test', ['-e', join(otherScope, 'index.lock')]).status).not.toBe(0)
   })
@@ -1116,6 +1242,10 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     writeFileSync(join(otherScope, 'MERGE_HEAD'), runGit(['--git-dir', otherScope, 'rev-parse', 'HEAD']))
     writeFileSync(join(gitDir(ws), '.switch-in-progress'), `${mainKey}\n${otherKey}\n${branchRemote}\nmain\n`)
     writeFileSync(join(gitDir(ws), '.active-key'), otherKey)
+    expect(runRepair(ws).status).toBe(1)
+    expect(readFileSync(join(otherScope, 'index.lock'), 'utf8')).toBe('stale')
+    expect(existsSync(join(gitDir(ws), '.switch-in-progress'))).toBe(true)
+    rmSync(join(otherScope, 'index.lock'))
     expect(runRepair(ws).status).toBe(0)
     expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
     expect(spawnSync('test', ['-e', join(ws, 'other.txt')]).status).not.toBe(0)
