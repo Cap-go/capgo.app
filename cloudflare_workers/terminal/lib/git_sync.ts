@@ -106,6 +106,8 @@ export function gitSyncEnv(request: GitSyncRequest): Record<string, string> {
 // symlink swap in the sandbox cannot escape the workspace when git runs as root.
 // The workspace parent is root-owned. Claim the file by rename before hashing it, then only
 // unlink the claimed inode. Keep its raw path for crash recovery and never replace a new arrival.
+// Gitlinks (submodules) have no blob to compare: only an empty directory is ever removed. A switch keeps a
+// populated one if every target tree (argv 2 and up) has the same gitlink, otherwise it stops with that path.
 const PRUNE_NODE_CORE = String.raw`
 const fs=require("fs");
 const F=fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW;
@@ -128,6 +130,7 @@ const failed=[];
 const holding=rootPath+".capgo-prune", held=holding+"/file", original=holding+"/path";
 const rollback=process.argv[1]==="rollback", recover=process.argv[1]==="recover";
 const chunk=Buffer.alloc(64*1024);
+const targets=process.argv.slice(2).map(f=>new Set(split(fs.readFileSync(f),0).map(e=>e.toString("hex"))));
 function matches(mode,oid){
   const st=fs.lstatSync(held,{bigint:true});
   const hash=require("crypto").createHash("sha1");
@@ -162,7 +165,23 @@ function restore(base){
   }
   fs.unlinkSync(held);
 }
-function visit(raw,mode,oid){
+function removeEmptyParents(parts,fds){
+  for(let i=parts.length-2;i>=0;i--){
+    process.chdir(linuxFd?"/proc/self/fd/"+fds[i]:"..");
+    try{fs.rmdirSync(parts[i])}catch{break}
+  }
+}
+function removeGitlink(base,raw,entry){
+  try{fs.rmdirSync(base);return true}
+  catch(e){
+    if(rollback&&e.code==="ENOTDIR")return false;
+    if(e.code!=="ENOTEMPTY"&&e.code!=="EEXIST")throw e;
+    const kept=rollback||(targets.length&&targets.every(t=>t.has(entry.toString("hex"))));
+    if(!kept)failed.push(Buffer.concat([raw,Buffer.from(" (submodule directory is not empty)")]));
+    return false;
+  }
+}
+function visit(raw,mode,oid,entry){
   const parts=split(raw,0x2f);
   if(!parts.length||parts.some(p=>p.equals(dot)||p.equals(dotdot)))throw Error("Invalid prune path");
   const fds=[rootFd];
@@ -174,6 +193,7 @@ function visit(raw,mode,oid){
     }
     const base=parts.at(-1);
     if(recover){restore(base);return}
+    if(mode==="160000"){if(removeGitlink(base,raw,entry))removeEmptyParents(parts,fds);return}
     if(fs.lstatSync(base).isDirectory()){
       if(!rollback)failed.push(raw);
       return;
@@ -185,10 +205,7 @@ function visit(raw,mode,oid){
     finally{if(!clean)restore(base)}
     if(!clean){if(!rollback)failed.push(raw);return}
     fs.unlinkSync(held);
-    for(let i=parts.length-2;i>=0;i--){
-      process.chdir(linuxFd?"/proc/self/fd/"+fds[i]:"..");
-      try{fs.rmdirSync(parts[i])}catch{break}
-    }
+    removeEmptyParents(parts,fds);
   }catch(e){
     if(!rollback||e.code!=="ENOENT")failed.push(raw);
   }finally{
@@ -206,8 +223,8 @@ if(recover){
   for(const entry of split(fs.readFileSync(0),0)){
     const tab=entry.indexOf(9);
     const [mode,type,oid]=entry.subarray(0,tab).toString().split(" ");
-    if(tab<0||type!=="blob")throw Error("Unsupported Git tree entry");
-    visit(entry.subarray(tab+1),mode,oid);
+    if(tab<0||type!==(mode==="160000"?"commit":"blob"))throw Error("Unsupported Git tree entry");
+    visit(entry.subarray(tab+1),mode,oid,entry);
     if(failed.length)break;
   }
 }
@@ -239,7 +256,7 @@ const PRUNE_NUL_HELPER = [
   '  ( export GIT_DIR="$scope_dir"; g_ws "$@" )',
   '}',
   'prune_nul() {',
-  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}' "$1"`,
+  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${PRUNE_NODE_CORE}' "$@"`,
   '}',
   // Compare with the recorded tree itself. Index flags and cached stat data cannot prove a file is unchanged.
   'prune_scope_checked_out() {',
@@ -891,9 +908,12 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  if ! PREV_DIRTY=$(scope_ws "$PREV_DIR" status --porcelain 2>/dev/null) || [ -n "$PREV_DIRTY" ] || [ "$(scope_ws "$PREV_DIR" rev-parse -q --verify "HEAD^{tree}" 2>/dev/null)" != "$PREV_TREE" ]; then',
     '    rm -f "$prune_prev_list"; echo "The workspace changed while switching from branch $PREV_BRANCH. Push or clean the changes before switching to $CAPGO_GIT_BRANCH."; exit 1',
     '  fi',
+    // Target trees for the gitlink check: the remote commit and, for a cached branch, the local one.
+    '  prune_pull="$GIT_BASE/.capgo-prune-all-$$"; prune_local="$GIT_BASE/.capgo-prune-targets-$$"',
+    '  if ! g_ws --no-replace-objects ls-tree -r -z "$PULL_HEAD" > "$prune_pull" || ! g_ws --no-replace-objects ls-tree -r -z "${LOCAL_HEAD:-$PULL_HEAD}" > "$prune_local"; then echo "Could not list files of $CAPGO_GIT_BRANCH before switching."; exit 1; fi',
     // No target files exist yet. A failed prune must never remove an edit that happens to match the target.
     '  write_metadata .switch-in-progress "$PREV_KEY" "" "$PREV_URL" "$PREV_BRANCH" "$PREV_TREE" || exit 1',
-    '  if ! prune_nul < "$prune_prev_list" 2> "$GIT_BASE/.capgo-prune-err-$$"; then',
+    '  if ! prune_nul switch "$prune_pull" "$prune_local" < "$prune_prev_list" 2> "$GIT_BASE/.capgo-prune-err-$$"; then',
     '    prune_err="$GIT_BASE/.capgo-prune-err-$$"',
     '    rm -f "$prune_prev_list"',
     '    if [ ! -d "$PWD.capgo-prune" ] && require_unlocked_scope "$PREV_DIR" && restore_missing "$PREV_DIR"; then rm -f "$GIT_BASE/.switch-in-progress"; fi',

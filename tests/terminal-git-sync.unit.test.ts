@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -693,5 +693,25 @@ describe.runIf(hasGit)('terminal git sync script', () => {
     expect(`${pruneFailed.stdout}${pruneFailed.stderr}`).toContain('CAPGO_PRUNE_FAILED')
     expect(readFileSync(outsideFile, 'utf8')).toBe('DO_NOT_DELETE')
   })
-})
 
+  it('switches away from a branch with an uninitialized submodule', () => {
+    const linkRemote = join(root, 'gitlink.git')
+    runGit(['init', '-q', '--bare', '-b', 'main', linkRemote])
+    const seed = mkdtempSync(join(root, 'gitlink-seed-'))
+    writeFileSync(join(seed, 'other.txt'), 'other')
+    expect(run('push', seed, 'other', linkRemote, 'other').ok).toBe(true)
+    const ws = mkdtempSync(join(root, 'gitlink-ws-'))
+    writeFileSync(join(ws, 'main.txt'), 'main')
+    expect(run('push', ws, 'main', linkRemote).ok).toBe(true)
+    execFileSync('mkdir', ['-p', join(ws, 'libs/sub')])
+    runGit(['--git-dir', activeScopeDir(ws), '--work-tree', ws, 'update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},libs/sub`])
+    expect(run('push', ws, 'submodule', linkRemote).ok).toBe(true)
+
+    const switched = run('pull', ws, undefined, linkRemote, 'other')
+    expect(switched.ok, switched.output).toBe(true)
+    expect(existsSync(join(ws, 'libs'))).toBe(false)
+    const back = run('pull', ws, undefined, linkRemote)
+    expect(back.ok, back.output).toBe(true)
+    expect(existsSync(join(ws, 'libs/sub'))).toBe(true)
+  })
+})

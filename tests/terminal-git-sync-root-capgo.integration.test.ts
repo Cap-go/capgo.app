@@ -945,6 +945,99 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(run('pull', ws, remote, 'other').ok).toBe(true)
   })
 
+  /** Adds an uninitialized submodule to a pushed branch. */
+  function pushGitlink(remote: string, ws: string, branch: string, path: string, oid = '1'.repeat(40)) {
+    scopeGit(activeScopeDir(ws), ws, 'update-index', '--add', '--cacheinfo', `160000,${oid},${path}`)
+    const { uid, gid } = capgoIds()
+    spawnSync('sh', ['-c', `mkdir -p "$1" && chown -R ${uid}:${gid} "$1"`, 'sh', join(ws, path)])
+    const pushed = run('push', ws, remote, branch)
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', remote, 'ls-tree', '-r', branch])).toContain(`160000 commit ${oid}\t${path}`)
+  }
+
+  it('switches away from and back to a branch with an uninitialized submodule', () => {
+    const { remote, ws } = switchFixture('gitlink-switch')
+    pushGitlink(remote, ws, 'main', 'libs/sub')
+    const scope = activeScopeDir(ws)
+    const switched = run('pull', ws, remote, 'other')
+    expect(switched.ok, switched.output).toBe(true)
+    expect(readdirSync(ws).sort()).toEqual(['other.txt', 'shared.txt'])
+    const back = run('pull', ws, remote)
+    expect(back.ok, back.output).toBe(true)
+    expect(readdirSync(ws).sort()).toEqual(['libs', 'main.txt'])
+    expect(readdirSync(join(ws, 'libs/sub'))).toEqual([])
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+  })
+
+  it.each(['rollback', 'recovery', 'initial prune'])('restores the previous branch when both branches have submodules (%s)', (mode) => {
+    const { remote, seed, ws, journal } = switchFixture(`gitlink-${mode.replace(' ', '-')}`)
+    pushGitlink(remote, ws, 'main', 'libs/sub')
+    pushGitlink(remote, seed, 'other', 'vendor/dep')
+    const scope = activeScopeDir(ws)
+    // The target submodule directory gets contents before the cleanup in the rollback and recovery cases.
+    const populate = 'printf keep > vendor/dep/own'
+    const script = mode === 'initial prune'
+      ? inject('pull', '\n  rm -f "$GIT_BASE/.capgo-prune-err-$$"', '\n  kill -9 $$')
+      : inject('pull', afterTargetFiles, `\n${populate}; ${mode === 'rollback' ? 'restore_prev; exit 1' : 'kill -9 $$'}${afterTargetFiles}`)
+    expect(run('pull', ws, remote, 'other', undefined, script).ok).toBe(false)
+    if (mode !== 'rollback') {
+      expect(existsSync(join(ws, 'libs'))).toBe(false)
+      expect(existsSync(journal)).toBe(true)
+      const repaired = runRepair(ws)
+      expect(repaired.status, `${repaired.stdout}${repaired.stderr}`).toBe(0)
+    }
+    expect(existsSync(journal)).toBe(false)
+    expect(activeScopeDir(ws)).toBe(scope)
+    expect(readdirSync(join(ws, 'libs/sub'))).toEqual([])
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(existsSync(join(ws, 'other.txt'))).toBe(false)
+    if (mode !== 'initial prune') {
+      expect(readFileSync(join(ws, 'vendor/dep/own'), 'utf8')).toBe('keep')
+      rmSync(join(ws, 'vendor'), { recursive: true })
+    }
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+  })
+
+  it('keeps submodule contents when the target has the same submodule, on first and cached checkouts', () => {
+    const { remote, seed, ws } = switchFixture('gitlink-kept')
+    pushGitlink(remote, ws, 'main', 'libs/sub')
+    pushGitlink(remote, seed, 'other', 'libs/sub')
+    writeFileSync(join(ws, 'libs/sub/own'), 'keep')
+    for (const branch of ['other', 'main', 'other']) {
+      const pulled = run('pull', ws, remote, branch)
+      expect(pulled.ok, pulled.output).toBe(true)
+      expect(readFileSync(join(ws, 'libs/sub/own'), 'utf8')).toBe('keep')
+      expect(scopeGit(activeScopeDir(ws), ws, 'status', '--porcelain')).toBe('')
+    }
+  })
+
+  it.each(['missing', 'different commit', 'tracked files'])('stops the switch and keeps submodule contents when the target submodule is not the same (%s)', (kind) => {
+    const { remote, seed, ws, journal } = switchFixture(`gitlink-stop-${kind.replace(' ', '-')}`)
+    pushGitlink(remote, ws, 'main', 'libs/sub')
+    if (kind === 'different commit') {
+      pushGitlink(remote, seed, 'other', 'libs/sub', '2'.repeat(40))
+    }
+    else if (kind === 'tracked files') {
+      // Identical contents in the target must not make the local file removable.
+      mkdirSync(join(seed, 'libs/sub'), { recursive: true })
+      writeFileSync(join(seed, 'libs/sub/own'), 'keep')
+      expect(run('push', seed, remote, 'other').ok).toBe(true)
+    }
+    writeFileSync(join(ws, 'libs/sub/own'), 'keep')
+    const scope = activeScopeDir(ws)
+    const stopped = run('pull', ws, remote, 'other')
+    expect(stopped.ok).toBe(false)
+    expect(stopped.output).toContain('  libs/sub (submodule directory is not empty)')
+    expect(readFileSync(join(ws, 'libs/sub/own'), 'utf8')).toBe('keep')
+    expect(readdirSync(ws).sort()).toEqual(['libs', 'main.txt'])
+    expect(existsSync(journal)).toBe(false)
+    expect(activeScopeDir(ws)).toBe(scope)
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+    rmSync(join(ws, 'libs/sub/own'))
+    const switched = run('pull', ws, remote, 'other')
+    expect(switched.ok, switched.output).toBe(true)
+  })
+
   it('never prunes if publishing the switch journal fails', () => {
     const { remote, ws, journal } = switchFixture('journal-io')
     mkdirSync(journal)
