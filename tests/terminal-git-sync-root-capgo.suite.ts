@@ -1025,6 +1025,26 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expect(runGit(['--git-dir', remote, 'log', '-1', '--format=%P', 'other']).trim()).toBe([local, tip].join(' '))
   })
 
+  it('finishes a conflicted switch when the merge strategy records no AUTO_MERGE', () => {
+    const { remote, seed, ws, target, journal, local } = conflictFixture('resolve-conflict')
+    // A path that only the remote side has is staged by the merge and is not an arrival.
+    writeFileSync(join(seed, 'remote-only.txt'), 'remote only')
+    const tip = run('push', seed, remote, 'other').commit
+    scopeGit(target, ws, 'config', 'pull.twohead', 'resolve')
+    const conflicted = run('pull', ws, remote, 'other')
+    expect(conflicted.status, conflicted.output).toBe('merge_conflict')
+    expect(existsSync(join(target, 'MERGE_HEAD'))).toBe(true)
+    expect(existsSync(join(target, 'AUTO_MERGE'))).toBe(false)
+    expect(activeScopeDir(ws)).toBe(target)
+    expect(existsSync(journal)).toBe(false)
+    writeFileSync(join(ws, 'other.txt'), 'my resolution')
+    const pushed = run('push', ws, remote, 'other')
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', remote, 'show', 'other:other.txt'])).toBe('my resolution')
+    expect(runGit(['--git-dir', remote, 'show', 'other:remote-only.txt'])).toBe('remote only')
+    expect(runGit(['--git-dir', remote, 'log', '-1', '--format=%P', 'other']).trim()).toBe([local, tip].join(' '))
+  })
+
   it('leaves a conflict and a recreated previous file untouched when activation fails', () => {
     const { remote, ws, journal } = conflictFixture('conflict-leftover')
     const merge = '\n  g_ws merge --no-edit'
@@ -1587,6 +1607,79 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     }
   })
 
+  /** The remote branch other has .bat files with LF line endings, also in a folder with a non-ASCII name. */
+  function localRuleFixture(name: string) {
+    const fixture = switchFixture(name)
+    const { remote, seed } = fixture
+    mkdirSync(join(seed, 'd\u00E9p'))
+    for (const file of ['a.bat', 'd\u00E9p/b.bat'])
+      writeFileSync(join(seed, file), 'one\ntwo\n')
+    writeFileSync(join(seed, '.gitignore'), '.gitattributes\n')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    return fixture
+  }
+
+  it('pulls into a new workspace with an untracked .gitattributes', () => {
+    const { remote, seed } = localRuleFixture('local-rules-first')
+    rmSync(join(seed, '.gitignore'))
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const ws = workspaceDir('local-rules-first-ws-')
+    writeFileSync(join(ws, '.gitattributes'), '*.bat text eol=crlf\n')
+    // The second pull starts from the active branch.
+    for (let round = 0; round < 2; round++) {
+      const pulled = run('pull', ws, remote, 'other')
+      expect(pulled.ok, pulled.output).toBe(true)
+      expect(readFileSync(join(ws, 'a.bat'), 'utf8')).toBe('one\r\ntwo\r\n')
+      expect(existsSync(join(gitDir(ws), '.switch-in-progress'))).toBe(false)
+    }
+    const pushed = run('push', ws, remote, 'other')
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', remote, 'diff-tree', '-r', '--name-status', 'other^', 'other']).trim()).toBe('A\t.gitattributes')
+    expect(runGit(['--git-dir', remote, 'show', 'other:a.bat'])).toBe('one\ntwo\n')
+  })
+
+  it('switches branches with ignored local .gitattributes files', () => {
+    const { remote, ws, journal } = localRuleFixture('local-rules-switch')
+    writeFileSync(join(ws, '.gitignore'), '.gitattributes\n')
+    writeFileSync(join(ws, 'main.bat'), 'main\n')
+    expect(run('push', ws, remote).ok).toBe(true)
+    writeFileSync(join(ws, '.gitattributes'), '*.bat text eol=crlf\n')
+    mkdirSync(join(ws, 'd\u00E9p'))
+    chownSync(join(ws, 'd\u00E9p'), capgoIds.uid, capgoIds.gid)
+    writeFileSync(join(ws, 'd\u00E9p/.gitattributes'), '*.bat -text\n')
+    // The second round uses the cached scopes.
+    for (let round = 0; round < 2; round++) {
+      const pulled = run('pull', ws, remote, 'other')
+      expect(pulled.ok, pulled.output).toBe(true)
+      expect(readFileSync(join(ws, 'a.bat'), 'utf8')).toBe('one\r\ntwo\r\n')
+      expect(readFileSync(join(ws, 'd\u00E9p/b.bat'), 'utf8')).toBe('one\ntwo\n')
+      expect(existsSync(journal)).toBe(false)
+      expect(run('pull', ws, remote, 'other').ok).toBe(true)
+      writeFileSync(join(ws, 'round.txt'), String(round))
+      const pushed = run('push', ws, remote, 'other')
+      expect(pushed.ok, pushed.output).toBe(true)
+      expect(runGit(['--git-dir', remote, 'diff-tree', '-r', '--name-only', 'other^', 'other']).trim()).toBe('round.txt')
+      const back = run('pull', ws, remote)
+      expect(back.ok, back.output).toBe(true)
+      expect(readFileSync(join(ws, 'main.bat'), 'utf8')).toBe('main\r\n')
+    }
+  })
+
+  it.each([
+    ['truncated', ': > a.bat'],
+    ['missing', 'rm a.bat'],
+    ['edited', 'printf edited > a.bat'],
+  ])('still reports a %s file with an untracked .gitattributes', (change, command) => {
+    const { remote } = localRuleFixture(`local-rules-${change}`)
+    const ws = workspaceDir(`local-rules-${change}-ws-`)
+    writeFileSync(join(ws, '.gitattributes'), '*.bat text eol=crlf\n')
+    const stopped = run('pull', ws, remote, 'other', undefined, inject('pull', afterTargetFiles, `\n${command}${afterTargetFiles}`))
+    expect(stopped.status).toBe('failed')
+    expect(stopped.output).toContain('do not match the pulled commit:\n  a.bat\n')
+    expect(existsSync(join(gitDir(ws), '.switch-in-progress'))).toBe(true)
+    expectBlockedPush(ws, remote, 'other')
+  })
+
   function removedRuleFixture(rule: string, content: string) {
     const fixture = switchFixture(`removed-${rule.split(/\W/)[0]}-${removedRules++}`)
     const { remote, seed, ws } = fixture
@@ -1801,13 +1894,20 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expect(runGit(['--git-dir', remote, 'ls-tree', '--name-only', 'other'])).not.toContain('arrived.txt')
   })
 
-  it.each(['created', 'staged'])('blocks a conflicted switch with a file %s during the merge', (mode) => {
-    const { remote, ws, journal } = conflictFixture(`arrival-conflict-${mode}`)
+  it.each([
+    ['created', 'ort'],
+    ['staged', 'ort'],
+    ['created', 'resolve'],
+    ['staged', 'resolve'],
+  ])('blocks a conflicted switch with a file %s during the merge (%s strategy)', (mode, strategy) => {
+    const { remote, ws, journal, target } = conflictFixture(`arrival-conflict-${mode}-${strategy}`)
+    scopeGit(target, ws, 'config', 'pull.twohead', strategy)
     const stage = mode === 'staged' ? 'g_ws add arrived.txt; ' : ''
     const activate = 'then mark_active || exit 1; echo "Conflicted'
     const stopped = run('pull', ws, remote, 'other', undefined, inject('pull', activate, `then printf arrived > arrived.txt; ${stage}${activate.slice(5)}`))
     expect(stopped.status).toBe('failed')
     expect(stopped.output).toContain('  arrived.txt')
+    expect(existsSync(join(target, 'AUTO_MERGE'))).toBe(strategy === 'ort')
     expect(readFileSync(join(ws, 'arrived.txt'), 'utf8')).toBe('arrived')
     expect(existsSync(journal)).toBe(true)
     expectBlockedPush(ws, remote, 'other')

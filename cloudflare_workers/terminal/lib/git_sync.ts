@@ -106,12 +106,15 @@ const RECOVERY_ADVICE = 'Back up your local files, commits and any conflict reso
 // survive pruning without relying on the live index. Only hashes go back to root:
 // one line per file with the checkout hash, plus the hash of the current workspace bytes when they
 // differ but Git still converts them to the recorded blob (the same rule git status uses).
+// A workspace .gitattributes that the recorded tree does not have (untracked or ignored) applies too, as in Git.
 const CHECKOUT_HASHES_NODE = String.raw`
 const fs=require("fs"),{execFileSync}=require("child_process");
 const entries=fs.readFileSync(0,"latin1").split("\0").filter(e=>e.startsWith("100"));
 const tmp=fs.mkdtempSync(require("os").tmpdir()+"/capgo-checkout-");
-const git=(args,input,tree=tmp,stderr="inherit")=>execFileSync("git",["--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",...args],{
-  cwd:tree,env:{...process.env,GIT_INDEX_FILE:tmp+"/index",GIT_WORK_TREE:tree},input,encoding:"latin1",stdio:["pipe","pipe",stderr]
+const tree=tmp+"/tree";
+fs.mkdirSync(tree);
+const git=(args,input,stderr="inherit",cwd=tree)=>execFileSync("git",["--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",...args],{
+  cwd,env:{...process.env,GIT_INDEX_FILE:tmp+"/index",GIT_WORK_TREE:cwd},input,encoding:"latin1",stdio:["pipe","pipe",stderr]
 });
 const lines=[],changed=[];
 // Copies a workspace file, so that the hashed bytes are the bytes Git checks below.
@@ -119,22 +122,36 @@ function copy(path,name){
   try{
     const file=Buffer.from(path,"latin1");
     if(!fs.lstatSync(file).isFile())return false;
-    fs.copyFileSync(file,tmp+"/"+name);
+    fs.copyFileSync(file,Buffer.from(tmp+"/"+name,"latin1"));
     return true;
   }catch{return false}
+}
+function copyLocalRules(){
+  const tracked=new Set(git(["ls-files","-z","--",":(glob)**/.gitattributes"]).split("\0"));
+  const dirs=new Set([""]);
+  for(const entry of entries){
+    const path=entry.slice(entry.indexOf("\t")+1);
+    for(let i=path.lastIndexOf("/");i>0&&!dirs.has(path.slice(0,i+1));i=path.lastIndexOf("/",i-1))dirs.add(path.slice(0,i+1));
+  }
+  for(const dir of dirs){
+    const rules=dir+".gitattributes";
+    if(tracked.has(rules)||!fs.existsSync(Buffer.from(rules,"latin1")))continue;
+    fs.mkdirSync(Buffer.from(tree+"/"+dir,"latin1"),{recursive:true});
+    copy(rules,"tree/"+rules);
+  }
 }
 // Keeps the changed files that Git finds clean against the recorded index. A failing clean filter accepts none.
 function accept(files){
   if(!files.length)return;
-  const tree=tmp+"/tree",at=f=>Buffer.from(tree+"/"+f.path,"latin1");
+  const at=f=>Buffer.from(tree+"/"+f.path,"latin1");
   for(const f of files){
     fs.mkdirSync(Buffer.from((tree+"/"+f.path).replace(/\/[^/]*$/,""),"latin1"),{recursive:true});
     fs.renameSync(tmp+"/"+f.name,at(f));
   }
   let dirty;
   try{
-    git(["update-index","-q","--ignore-missing","--refresh"],"",tree,"ignore");
-    dirty=new Set(git(["diff-files","-z","--name-only","--diff-filter=M"],"",tree,"ignore").split("\0"));
+    git(["update-index","-q","--ignore-missing","--refresh"],"","ignore");
+    dirty=new Set(git(["diff-files","-z","--name-only","--diff-filter=M"],"","ignore").split("\0"));
   }catch{}
   for(const f of files){
     if(dirty&&!dirty.has(f.path))lines[f.line]+=" "+f.hash;
@@ -143,13 +160,14 @@ function accept(files){
 }
 try{
   git(["read-tree",process.argv[1]]);
+  copyLocalRules();
   const autocrlf=git(["config","--default","false","--get","core.autocrlf"]).trim();
   for(let i=0;i<entries.length;i+=128){
     const batch=entries.slice(i,i+128);
     const paths=batch.map(e=>e.slice(e.indexOf("\t")+1));
     const input=Buffer.from(paths.join("\0")+"\0","latin1");
     // Avoid a second checkout for ordinary files without transformations.
-    if(autocrlf==="false"&&!git(["check-attr","--cached","-z","--all","--stdin"],input)){
+    if(autocrlf==="false"&&!git(["check-attr","-z","--all","--stdin"],input)){
       for(const entry of batch)lines.push(entry.slice(0,entry.indexOf("\t")).split(" ")[2]);
       continue;
     }
@@ -157,10 +175,10 @@ try{
     const names=paths.map((path,j)=>{
       const tab=files[j].indexOf("\t");
       if(tab<0||files[j].slice(tab+1)!==path)throw Error("Unexpected checkout path");
-      return files[j].slice(0,tab);
+      return "tree/"+files[j].slice(0,tab);
     });
     const copies=paths.map((path,j)=>({path,name:"copy-"+(i+j),line:i+j})).filter(f=>copy(f.path,f.name));
-    const hashes=git(["hash-object","--no-filters","--",...names,...copies.map(f=>f.name)]).trim().split("\n");
+    const hashes=git(["hash-object","--no-filters","--",...names,...copies.map(f=>f.name)],"","inherit",tmp).trim().split("\n");
     lines.push(...hashes.slice(0,names.length));
     copies.forEach((f,j)=>{
       f.hash=hashes[names.length+j];
@@ -490,8 +508,14 @@ const PRUNE_NUL_HELPER = [
   'check_arrivals() {',
   '  arrivals="$GIT_BASE/.capgo-prune-new-$$"',
   '  untracked_files "$GIT_DIR" -z > "$arrivals" && check_leftovers "$arrivals" "$known_files" directories || return 1',
-  '  expected_tree=HEAD; [ ! -f "$GIT_DIR/MERGE_HEAD" ] || expected_tree=AUTO_MERGE',
-  '  g_ws diff-index --cached -z --name-only --diff-filter=A "$expected_tree" -- > "$arrivals" && check_leftovers "$arrivals" /dev/null directories',
+  '  expected_tree=HEAD; expected_paths=/dev/null',
+  '  if [ -f "$GIT_DIR/AUTO_MERGE" ] && [ -f "$GIT_DIR/MERGE_HEAD" ]; then expected_tree=AUTO_MERGE',
+  // Older Git and strategies such as pull.twohead=resolve record no merge result. Then allow only paths of either side.
+  '  elif [ -f "$GIT_DIR/MERGE_HEAD" ]; then',
+  '    expected_paths="$GIT_BASE/.capgo-prune-all-$$"',
+  '    g_ws --no-replace-objects ls-tree -r -z --name-only "$PULL_HEAD" > "$expected_paths" || return 1',
+  '  fi',
+  '  g_ws diff-index --cached -z --name-only --diff-filter=A "$expected_tree" -- > "$arrivals" && check_leftovers "$arrivals" "$expected_paths" directories',
   '}',
   // Git can exit 0 after it failed to write a file. Compare raw bytes with a fresh checkout of the commit ($1), so
   // converted files pass and the sandbox-writable index is not trusted.
