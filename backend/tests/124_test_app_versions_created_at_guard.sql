@@ -16,7 +16,7 @@ $$;
 
 REVOKE ALL ON FUNCTION tests.guard_probe_update_app_version_created_at(bigint, timestamptz) FROM PUBLIC;
 
-SELECT plan(30);
+SELECT plan(31);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user(
@@ -556,6 +556,16 @@ SELECT lives_ok(
     WHERE id = 74007401
   $$,
   'internal postgres role session can adjust created_at'
+);
+
+SELECT is(
+  (
+    SELECT created_at
+    FROM public.app_versions
+    WHERE id = 74007401
+  ),
+  TIMESTAMPTZ '2026-04-01 00:00:00+00',
+  'postgres role created_at change is persisted'
 );
 
 RESET ROLE;
