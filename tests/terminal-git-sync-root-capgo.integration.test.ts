@@ -1546,6 +1546,77 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(retried.ok, retried.output).toBe(true)
   })
 
+  it('retries a rejected first push to another repository, with or without a pull in between', () => {
+    const { ws } = switchFixture('cross-rejected-a')
+    const other = bareRemote('cross-rejected-b')
+    const activeScope = activeScopeDir(ws)
+    const activeHead = scopeGit(activeScope, ws, 'rev-parse', 'HEAD')
+    const scope = join(gitDir(ws), 'scopes', scopeKey(other, 'main'))
+    const mirror = join(gitDir(ws), 'mirrors', scopeKey(other, 'main'))
+    const hook = join(other, 'hooks', 'pre-receive')
+    mkdirSync(join(other, 'hooks'), { recursive: true })
+    writeFileSync(hook, '#!/bin/sh\necho WRITE_DENIED\nexit 1\n', { mode: 0o755 })
+    writeFileSync(join(ws, 'local.txt'), 'local')
+
+    const expectRejected = () => {
+      const rejected = run('push', ws, other)
+      expect(rejected.ok).toBe(false)
+      expect(rejected.output).toContain('WRITE_DENIED')
+      expect(activeScopeDir(ws)).toBe(activeScope)
+      expect(scopeGit(activeScope, ws, 'rev-parse', 'HEAD')).toBe(activeHead)
+      expect(readFileSync(join(ws, 'local.txt'), 'utf8')).toBe('local')
+    }
+    expectRejected()
+    expectRejected()
+    expect(existsSync(scope)).toBe(false)
+    expect(existsSync(mirror)).toBe(false)
+    rmSync(join(ws, 'local.txt'))
+    expect(run('pull', ws, other)).toMatchObject({ ok: true, status: 'remote_empty' })
+    writeFileSync(join(ws, 'local.txt'), 'local')
+    // The pull created this mirror, so a failed push removes only its own ref.
+    expectRejected()
+    expect(runGit(['--git-dir', mirror, 'for-each-ref']).trim()).toBe('')
+
+    rmSync(hook)
+    const pushed = run('push', ws, other)
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', other, 'rev-parse', 'main']).trim()).toBe(pushed.commit)
+    expect(runGit(['--git-dir', other, 'rev-list', '--count', 'main']).trim()).toBe('1')
+    expect(runGit(['--git-dir', other, 'ls-tree', '--name-only', 'main']).trim().split('\n')).toEqual(['local.txt', 'main.txt'])
+    expect(activeScopeDir(ws)).toBe(scope)
+  })
+
+  it('pushes to another repository after a first push that had nothing to commit', () => {
+    const { ws } = switchFixture('cross-empty-a')
+    const other = bareRemote('cross-empty-b')
+    rmSync(join(ws, 'main.txt'))
+    const empty = run('push', ws, other)
+    expect(empty.ok).toBe(false)
+    expect(empty.output).toContain('nothing to commit')
+    writeFileSync(join(ws, 'added.txt'), 'added')
+    const pushed = run('push', ws, other)
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', other, 'rev-parse', 'main']).trim()).toBe(pushed.commit)
+    expect(runGit(['--git-dir', other, 'ls-tree', '--name-only', 'main']).trim()).toBe('added.txt')
+  })
+
+  it.each([
+    ['before network', pushStops[3][1]],
+    ['during cleanup', '\n  rm -f "$SCOPE_PENDING"\n  cleanup_capgo_temps'],
+  ])('keeps blocking an interrupted first push to another repository (%s)', (step, stop) => {
+    const name = 'cross-stop-' + step.replace(' ', '-')
+    const { ws } = switchFixture(name)
+    const other = bareRemote(name + '-b')
+    if (step === 'during cleanup')
+      rmSync(join(ws, 'main.txt'))
+    expect(run('push', ws, other, 'main', undefined, killScriptBefore(stop)).ok).toBe(false)
+    writeFileSync(join(ws, 'later.txt'), 'later')
+    expectBlockedPush(ws, other)
+    expect(run('pull', ws, other).ok).toBe(false)
+    expect(existsSync(join(gitDir(ws), '.scope-pending-' + scopeKey(other, 'main')))).toBe(true)
+    expect(runGit(['--git-dir', other, 'for-each-ref']).trim()).toBe('')
+  })
+
   it('does not delete the previous scope when seeding a new branch fails mid-bundle', () => {
     const branchRemote = bareRemote('bundle-fail')
     const probeRemote = bareRemote('bundle-fail-probe')

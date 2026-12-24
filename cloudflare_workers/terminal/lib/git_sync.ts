@@ -839,8 +839,9 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       // Record what this attempt creates; a failed attempt never deletes a scope or mirror that already existed.
       'OWN_SCOPE=0; [ -d "$GIT_DIR" ] || OWN_SCOPE=1',
       'OWN_MIRROR=0; [ -d "$GIT_MIRROR" ] || OWN_MIRROR=1',
+      // While another scope is active, a leftover scope or mirror ref makes scope_is_new refuse every retry.
       'cleanup_created() {',
-      '  if [ "$CREATED_FROM_PREV" = "1" ]; then',
+      '  if [ -n "$PREV_DIR" ]; then',
       '    if [ "$OWN_SCOPE" = "1" ]; then rm -rf "$NEW_SCOPE_DIR" || return 1; fi',
       '    if [ "$OWN_MIRROR" = "1" ]; then rm -rf "$NEW_GIT_MIRROR"; else g_net update-ref -d "refs/heads/$CAPGO_GIT_BRANCH" 2>/dev/null; fi',
       '  fi',
