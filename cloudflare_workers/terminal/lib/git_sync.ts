@@ -1012,18 +1012,39 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       'OWN_SCOPE=0; [ -d "$GIT_DIR" ] || OWN_SCOPE=1',
       'OWN_MIRROR=0; [ -d "$GIT_MIRROR" ] || OWN_MIRROR=1',
       'PREPARED_COMMIT=""',
-      // The files can change before a retry, so keep the commit of a failed first push to another repository as a ref of
-      // the active scope. It is not on any branch, so later syncs ignore it. No credentials are involved in this local fetch.
+      // Removes the older snapshot commit $2 of this target from scope $1, and the loose objects that only it used.
+      // git prune lists the unreachable objects. Others among them can be the user's own work, so they stay.
+      'drop_unpublished() {',
+      '  snapshot_objects="$GIT_BASE/.capgo-prune-all-$$"',
+      '  scope_ws "$1" --no-replace-objects rev-list --objects --no-object-names "$2" > "$snapshot_objects" 2>/dev/null || : > "$snapshot_objects"',
+      '  scope_ws "$1" update-ref -d "refs/capgo/unpublished/$SCOPE_KEY/$2" "$2" || return 1',
+      // A running Git operation may be about to use an object that is still unreachable.
+      '  [ ! -e "$1/index.lock" ] || return 0',
+      '  scope_ws "$1" prune -n --expire=now 2>/dev/null |',
+      '    awk \'NR == FNR { old[$1]; next } $1 in old { print substr($1, 1, 2) "/" substr($1, 3) }\' "$snapshot_objects" - |',
+      `    run_as_capgo 'cd "$1/objects" && xargs rm -f' "$1"`,
+      '}',
+      // The files can change before a retry, so keep the commit of a failed first push to a new target as a ref of the
+      // active scope. It is not on any branch, so later syncs ignore it. No credentials are involved in this local fetch.
+      // Each target keeps only its newest snapshot, so a successful push has no older ones left to remove.
       'keep_unpublished() {',
-      '  [ "$CREATED_FROM_PREV" = "0" ] && [ "$OWN_SCOPE" = "1" ] && [ -f "$NEW_SCOPE_DIR/HEAD" ] || return 0',
+      '  [ "$OWN_SCOPE" = "1" ] && [ -f "$NEW_SCOPE_DIR/HEAD" ] || return 0',
       '  kept_commit="$PREPARED_COMMIT"',
       '  [ -n "$kept_commit" ] || kept_commit=$(scope_ws "$NEW_SCOPE_DIR" rev-parse -q --verify HEAD 2>/dev/null) || return 0',
+      // A new branch starts at the commit of the active branch. Without a commit of its own there is nothing to save.
+      '  if scope_ws "$PREV_DIR" merge-base --is-ancestor "$kept_commit" HEAD 2>/dev/null; then return 0; fi',
       '  kept_ref="refs/capgo/unpublished/$SCOPE_KEY/$kept_commit"',
-      '  if ! scope_ws "$PREV_DIR" fetch -q --no-tags --no-auto-gc --no-recurse-submodules --no-write-fetch-head "$NEW_SCOPE_DIR" "$kept_commit:$kept_ref" ||',
+      // Loose objects, never a pack, so drop_unpublished can remove them one by one.
+      '  if ! scope_ws "$PREV_DIR" -c fetch.unpackLimit=2147483647 fetch -q --no-tags --no-auto-gc --no-recurse-submodules --no-write-fetch-head "$NEW_SCOPE_DIR" "$kept_commit:$kept_ref" ||',
       '    [ "$(scope_ws "$PREV_DIR" rev-parse -q --verify "$kept_ref^{commit}" 2>/dev/null)" != "$kept_commit" ]; then',
       '    echo "Could not save the unpublished commit $kept_commit. It is still in $NEW_SCOPE_DIR."; return 1',
       '  fi',
       '  echo "The unpublished commit $kept_commit was kept as $kept_ref in $PREV_DIR."',
+      '  for kept_dir in "$GIT_BASE/scopes"/*; do',
+      '    for old_commit in $(scope_ws "$kept_dir" for-each-ref --format="%(objectname)" "refs/capgo/unpublished/$SCOPE_KEY" 2>/dev/null); do',
+      '      [ "$kept_dir/$old_commit" = "$PREV_DIR/$kept_commit" ] || drop_unpublished "$kept_dir" "$old_commit" || true',
+      '    done',
+      '  done',
       '}',
       // While another scope is active, a leftover scope or mirror ref makes scope_is_new refuse every retry.
       'cleanup_created() {',

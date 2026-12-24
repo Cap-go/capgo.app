@@ -1957,6 +1957,23 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expectBlockedPush(ws, remote, 'other')
   })
 
+  it('keeps a previous file that is back during the switch when the target ignores its path', () => {
+    const { remote, seed, ws, journal } = switchFixture('ignored-previous')
+    writeFileSync(join(seed, '.gitignore'), 'main.txt\n')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    const raced = inject('pull', afterTargetFiles, `\nprintf saved > main.txt; echo FILE_IS_BACK${afterTargetFiles}`)
+    const stopped = run('pull', ws, remote, 'other', undefined, raced)
+    expect(stopped.output).toContain('FILE_IS_BACK')
+    expect(stopped.ok).toBe(false)
+    expect(stopped.output).toContain('  main.txt')
+    // The switch stops before it publishes any metadata, so the previous branch is back with the file as its local change.
+    expect(activeScopeDir(ws)).toBe(scope)
+    expect(existsSync(journal)).toBe(false)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('saved')
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('M main.txt')
+  })
+
   it.each(['created', 'staged'])('does not activate the target with a nested repository %s during the switch', (mode) => {
     const { remote, ws, journal } = switchFixture(`nested-${mode}`)
     const scope = activeScopeDir(ws)
@@ -2285,6 +2302,73 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     expectKept()
   })
 
+  function denyPushes(remote: string) {
+    const hook = join(remote, 'hooks', 'pre-receive')
+    mkdirSync(join(remote, 'hooks'), { recursive: true })
+    writeFileSync(hook, '#!/bin/sh\necho WRITE_DENIED\nexit 1\n', { mode: 0o755 })
+    return hook
+  }
+
+  it.each(['another repository', 'a new branch'])('keeps only the newest commit of repeated rejected first pushes to %s', (kind) => {
+    const name = 'kept-bound-' + kind.replaceAll(' ', '-')
+    const { remote, ws } = switchFixture(name)
+    const newBranch = kind === 'a new branch'
+    const target = newBranch ? remote : bareRemote(name + '-b')
+    const branch = newBranch ? 'feature' : 'main'
+    const scope = activeScopeDir(ws)
+    const refs = () => scopeGit(scope, ws, 'for-each-ref', '--format=%(refname)', 'refs/capgo/unpublished')
+    const objects = () => Number(/^count: (\d+)/m.exec(scopeGit(scope, ws, 'count-objects', '-v'))![1])
+    // An unreachable object that belongs to no saved commit must survive.
+    writeFileSync(join(ws, 'dangling'), 'dangling')
+    const dangling = scopeGit(scope, ws, 'hash-object', '-w', join(ws, 'dangling'))
+    rmSync(join(ws, 'dangling'))
+    const hook = denyPushes(target)
+
+    const counts: number[] = []
+    let newest = ''
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      writeFileSync(join(ws, 'local.txt'), `attempt ${attempt}`)
+      const rejected = run('push', ws, target, branch)
+      expect(rejected.ok).toBe(false)
+      expect(rejected.output).toContain('WRITE_DENIED')
+      newest = /Pushing commit ([0-9a-f]{40})/.exec(rejected.output)![1]
+      expect(refs()).toBe(`refs/capgo/unpublished/${scopeKey(target, branch)}/${newest}`)
+      expect(scopeGit(scope, ws, 'show', `${newest}:local.txt`)).toBe(`attempt ${attempt}`)
+      counts.push(objects())
+    }
+    expect(new Set(counts).size, counts.join()).toBe(1)
+    expect(scopeGit(scope, ws, 'cat-file', '-p', dangling)).toBe('dangling')
+    expect(() => scopeGit(scope, ws, 'fsck', '--connectivity-only')).not.toThrow()
+
+    // The file changes after the last rejection. The retry publishes the edit and the rejected commit stays readable.
+    writeFileSync(join(ws, 'local.txt'), 'edited')
+    rmSync(hook)
+    const pushed = run('push', ws, target, branch)
+    expect(pushed.ok, pushed.output).toBe(true)
+    expect(runGit(['--git-dir', target, 'rev-parse', branch]).trim()).toBe(pushed.commit)
+    expect(runGit(['--git-dir', target, 'show', `${branch}:local.txt`])).toBe('edited')
+    expect(run('pull', ws, remote)).toMatchObject({ ok: true, status: 'pulled' })
+    expect(refs()).toBe(`refs/capgo/unpublished/${scopeKey(target, branch)}/${newest}`)
+    scopeGit(scope, ws, 'gc', '-q', '--prune=now')
+    expect(scopeGit(scope, ws, 'show', `${newest}:local.txt`)).toBe('attempt 4')
+  })
+
+  it('removes the older rejected commit of the same target from another scope', () => {
+    const { remote, ws } = switchFixture('kept-scopes')
+    const other = bareRemote('kept-scopes-b')
+    const mainScope = activeScopeDir(ws)
+    denyPushes(other)
+    writeFileSync(join(ws, 'local.txt'), 'on main')
+    expect(run('push', ws, other).output).toContain('WRITE_DENIED')
+    rmSync(join(ws, 'local.txt'))
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    writeFileSync(join(ws, 'local.txt'), 'on other')
+    const rejected = run('push', ws, other)
+    const newest = /Pushing commit ([0-9a-f]{40})/.exec(rejected.output)![1]
+    expect(scopeGit(mainScope, ws, 'for-each-ref', 'refs/capgo')).toBe('')
+    expect(scopeGit(activeScopeDir(ws), ws, 'show', `${newest}:local.txt`)).toBe('on other')
+  })
+
   it('pushes to another repository after a first push that had nothing to commit', () => {
     const { ws } = switchFixture('cross-empty-a')
     const other = bareRemote('cross-empty-b')
@@ -2301,7 +2385,8 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
 
   it.each([
     ['before network', pushStops[3][1]],
-    ['while saving the commit', '\n  if ! scope_ws "$PREV_DIR" fetch'],
+    ['while saving the commit', '\n  if ! scope_ws "$PREV_DIR" -c fetch.unpackLimit'],
+    ['while removing the older commit', '\n  scope_ws "$1" update-ref -d "refs/capgo/unpublished'],
     ['during cleanup', '\n  rm -f "$SCOPE_PENDING"\n  cleanup_capgo_temps'],
   ])('keeps blocking an interrupted first push to another repository (%s)', (step, stop) => {
     const name = 'cross-stop-' + step.replaceAll(' ', '-')
@@ -2309,9 +2394,14 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     const other = bareRemote(name + '-b')
     if (step === 'during cleanup')
       rmSync(join(ws, 'main.txt'))
-    if (step === 'while saving the commit') {
-      mkdirSync(join(other, 'hooks'), { recursive: true })
-      writeFileSync(join(other, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    // The same files in the same second would give the commit id that the active branch already has.
+    if (step.startsWith('while')) {
+      denyPushes(other)
+      writeFileSync(join(ws, 'main.txt'), 'rejected')
+    }
+    if (step === 'while removing the older commit') {
+      expect(run('push', ws, other).ok).toBe(false)
+      writeFileSync(join(ws, 'main.txt'), 'newer')
     }
     expect(run('push', ws, other, 'main', undefined, killScriptBefore(stop)).ok).toBe(false)
     writeFileSync(join(ws, 'later.txt'), 'later')
