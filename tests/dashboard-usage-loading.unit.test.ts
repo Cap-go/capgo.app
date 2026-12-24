@@ -152,6 +152,26 @@ describe('independent global usage loading', () => {
     }
   })
 
+  it('resumes automatic refresh after a denied poll expires without remounting', async () => {
+    vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+    mocks.refresh.mockImplementation(async () => ({ requested_at: new Date().toISOString() }))
+    mocks.poll.mockRejectedValueOnce(Object.assign(new Error('Billing required'), { code: 'CAPGO402' }))
+      .mockImplementation(async () => ({
+        stats_refresh_requested_at: new Date(Date.now() - 10_000).toISOString(),
+        stats_updated_at: new Date().toISOString(),
+      }))
+    mountUsage()
+    await flush()
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(mocks.refresh).toHaveBeenCalledOnce()
+    expect(mocks.poll).toHaveBeenCalledOnce()
+    const reloads = mocks.updateDashboard.mock.calls.length
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(mocks.refresh).toHaveBeenCalledTimes(2)
+    expect(mocks.poll).toHaveBeenCalledTimes(2)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(reloads + 1)
+  })
+
   it('caps automatic refresh backoff and stops retrying after success', async () => {
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

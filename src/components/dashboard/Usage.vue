@@ -334,6 +334,10 @@ async function pollRefreshState() {
 
     // A billing denial cannot be resolved by polling the same refresh every ten seconds.
     if (error instanceof Error && 'code' in error && error.code === 'CAPGO402') {
+      // The refresh clock also waits for the pending request to expire.
+      // Let it retry after that instead of keeping the accepted attempt locked.
+      if (autoRefresh)
+        autoRefresh.retryAt = Date.now() + autoRefresh.delayMs
       stopRefreshPolling()
       return
     }
