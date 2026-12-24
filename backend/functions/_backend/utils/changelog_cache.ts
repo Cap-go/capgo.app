@@ -63,7 +63,7 @@ async function readSharedCache<T>(
   strictExpiry: boolean,
   version: number | null,
   preferCurrent?: (freshUntil: number, value: T) => T | undefined,
-): Promise<{ hit: T | null, stale: T | null }> {
+): Promise<{ hit: T | null, stale: T | null, envelope?: CachedEnvelope<T> }> {
   try {
     // An older dispatched KV write can temporarily cover a newer value.
     // Never extend that snapshot's lifetime on edge, even if the repair
@@ -83,7 +83,7 @@ async function readSharedCache<T>(
         const snapshot = current === undefined ? shared : { ...shared, value: current }
         await promote(strictExpiry ? snapshot : snapshot.value, Math.max(1, Math.ceil(remainingMs / 1000)))
         if (!strictExpiry || shared.freshUntil > Date.now())
-          return { hit: snapshot.value, stale: null }
+          return { hit: snapshot.value, stale: null, envelope: snapshot }
       }
       return { hit: null, stale: shared.value }
     }
@@ -268,14 +268,28 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
 
 // A failed refresh must never write the success key, even if a concurrent
 // success finishes between the last read and the fallback write.
-async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string): Promise<T | null> {
+async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string): Promise<CachedEnvelope<T> | null> {
   const retryKey = backoffRequest(key)
   const version = promotionVersion(retryKey)
-  const retry = freshEdgeValue<T>(await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 }), true)
-  if (retry !== null || !kv || !options.backoffValue)
+  const retry = await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 })
+  if (isCachedEnvelope<T>(retry) && retry.freshUntil > Date.now())
     return retry
+  if (!kv || !options.backoffValue)
+    return null
   const backoff = await readSharedCache<T>(c, { cache, key: retryKey, kv, kvKey: kvKey + BACKOFF_KV_SUFFIX }, options.ttl, true, version)
-  return backoff.hit
+  return backoff.envelope ?? null
+}
+
+// The main reads can outlast the backoff. Preserve its absolute deadline
+// for both the calling request and any followers sharing this result.
+async function recheckMain<T>(c: Context<MiddlewareKeyVariables>, { cache, key, kv, kvKey }: CacheLocation, strictExpiry: boolean, retry: CachedEnvelope<T> | null) {
+  const main = await readFreshMainValue<T>(c, kv, kvKey, cache, key, strictExpiry)
+  const expires = Date.now() + WRITE_BUDGET_MS
+  if (main !== null)
+    return { value: main, expires }
+  if (retry && retry.freshUntil > Date.now())
+    return { value: retry.value, expires: Math.min(expires, retry.freshUntil) }
+  return null
 }
 
 async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, { cache, key, kv, kvKey }: CacheLocation, staleFallback: T | null, slot?: RefreshSlot): Promise<T> {
@@ -428,11 +442,11 @@ async function publishRefresh<T>(c: Context<MiddlewareKeyVariables>, options: Ch
     if (observed !== completedRefreshes) {
       slot.expires = Date.now() + RECHECK_BUDGET_MS
       const retry = await readBackoff(c, options, cache, key, kv, kvKey)
-      const current = (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)) ?? retry
-      if (current !== null) {
-        slot.completed = { value: current }
-        slot.expires = Date.now() + WRITE_BUDGET_MS
-        return current
+      const current = await recheckMain(c, location, !!options.strictExpiry, retry)
+      if (current) {
+        slot.completed = { value: current.value }
+        slot.expires = current.expires
+        return current.value
       }
       slot.expires = Date.now() + refresh.leaseMs
     }
@@ -477,6 +491,7 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     const kv = options.persistent ? c.env?.CHANNEL_SELF_STORE : undefined
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(key.url).pathname + new URL(key.url).search))
     const kvKey = `changelog:digest:${Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')}`
+    const location = { cache, key, kv, kvKey }
     let staleFallback: T | null = null
     if (kv) {
       const shared = await readSharedCache<T>(c, { cache, key, kv, kvKey }, options.ttl, !!options.strictExpiry, version, options.preferCurrent)
@@ -487,10 +502,12 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     }
     if (options.backoffValue || (!options.strictExpiry && options.staleTtl)) {
       const retry = await readBackoff(c, options, cache, key, kv, kvKey)
-      if (retry !== null)
-        return (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)) ?? retry
+      if (retry !== null) {
+        const current = await recheckMain(c, location, !!options.strictExpiry, retry)
+        if (current)
+          return current.value
+      }
     }
-    const location = { cache, key, kv, kvKey }
     if (options.refresh)
       return coordinatedLoad(c, options, location, staleFallback, observed)
     return loadChangelog(c, options, location, staleFallback)

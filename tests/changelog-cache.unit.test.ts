@@ -678,19 +678,48 @@ describe('shared changelog caching', () => {
     expect(fetchMock).toHaveBeenCalledTimes(versions.length)
   })
 
-  it('retains the digest lease through a KV-only backoff promotion and main recheck', async () => {
+  it.each(['edge', 'KV'])('drops an expired %s backoff during the main recheck', async (layer) => {
+    vi.useFakeTimers()
+    const isolated = new Hono<MiddlewareKeyVariables>()
+    const load = vi.fn(async () => 'recovered').mockResolvedValueOnce('fallback')
+    isolated.get('/', async c => c.json(await cachedChangelog(c, {
+      path: '/test/expired-backoff',
+      params: {},
+      persistent: true,
+      ttl: 60,
+      backoffValue: value => value === 'fallback',
+      load,
+    })))
+    const request = () => isolated.request('/', {}, { CHANNEL_SELF_STORE: kv })
+    expect(await (await request()).json()).toBe('fallback')
+    if (layer === 'KV')
+      edge.clear()
+    vi.setSystemTime(Date.now() + 59_900)
+    const read = kv.get.getMockImplementation()!
+    kv.get.mockResolvedValueOnce(null)
+    if (layer === 'KV')
+      kv.get.mockImplementationOnce(read)
+    kv.get.mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 100)
+      return null
+    })
+    expect(await (await request()).json()).toBe('recovered')
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([4, 60])('rechecks the %i-second digest backoff before sharing with followers', async (ttl) => {
     vi.useFakeTimers()
     const missed = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
     const checking = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
-    const load = vi.fn(async () => 'fallback')
+    const load = vi.fn(async () => 'recovered').mockResolvedValueOnce('fallback')
     const isolated = new Hono<MiddlewareKeyVariables>()
     isolated.get('/', async c => c.json(await cachedChangelog(c, {
       path: '/test/lease-recheck',
       params: {},
       persistent: true,
-      ttl: 60,
+      ttl,
       backoffValue: () => true,
       refresh: { leaseMs: 30_000, busy: () => 'busy' },
       load,
@@ -721,9 +750,10 @@ describe('shared changelog caching', () => {
     await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(8))
     finish.resolve()
     await vi.advanceTimersByTimeAsync(200)
-    expect(await (await delayed).json()).toBe('fallback')
-    expect(await (await follower).json()).toBe('fallback')
-    expect(load).toHaveBeenCalledOnce()
+    const expected = ttl === 4 ? 'recovered' : 'fallback'
+    expect(await (await delayed).json()).toBe(expected)
+    expect(await (await follower).json()).toBe(expected)
+    expect(load).toHaveBeenCalledTimes(ttl === 4 ? 2 : 1)
   })
 
   it('keeps the original backoff deadline when KV requires a 60-second repair TTL', async () => {
