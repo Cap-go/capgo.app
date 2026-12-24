@@ -148,13 +148,46 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
     await cache.putJson(backoffRequest(key), envelope, ttl, { timeoutMs: 1000 })
     return
   }
-  if (kv) {
+  if (kv)
     await writeSharedCache(c, kv, kvKey, payload, kvTtl)
-    // A newer catalog can finish while this request is awaiting KV.
-    if (options.shouldCache && !options.shouldCache(value))
-      return
-  }
   await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
+}
+
+// A failed refresh must never write the success key, even if a concurrent
+// success finishes between the last read and the fallback write.
+async function readBackoff<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string): Promise<T | null> {
+  const retryKey = backoffRequest(key)
+  const retry = freshEdgeValue<T>(await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 }), true)
+  if (retry !== null || !kv || !options.backoffValue)
+    return retry
+  const backoff = await readSharedCache<T>(c, kv, kvKey + BACKOFF_KV_SUFFIX, cache, retryKey, options.ttl, true)
+  return backoff.hit
+}
+
+async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, staleFallback: T | null): Promise<T> {
+  let value: T
+  try {
+    value = await options.load()
+  }
+  catch (error) {
+    if (staleFallback !== null && (!options.shouldUseStaleOnError || options.shouldUseStaleOnError(error))) {
+      const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
+      if (recovered !== null)
+        return recovered
+      cloudlog({
+        requestId: c.get('requestId'),
+        message: 'Serving stale changelog cache after upstream failure',
+        path: options.path,
+        error: serializeError(error),
+      })
+      const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
+      await cache.putJson(backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
+      return staleFallback
+    }
+    throw error
+  }
+  await storeChangelog(c, options, cache, key, kv, kvKey, value)
+  return value
 }
 
 /** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
@@ -177,42 +210,12 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       if (!options.strictExpiry)
         staleFallback = shared.stale
     }
-    // A failed refresh must never write the success key, even if a concurrent
-    // success finishes between the last read and the fallback write.
     if (options.backoffValue || staleFallback !== null) {
-      const retryKey = backoffRequest(key)
-      const retry = freshEdgeValue<T>(await cache.matchJson<CachedEnvelope<T>>(retryKey, { timeoutMs: 1000 }), true)
+      const retry = await readBackoff(c, options, cache, key, kv, kvKey)
       if (retry !== null)
         return retry
-      if (kv && options.backoffValue) {
-        const backoff = await readSharedCache<T>(c, kv, kvKey + BACKOFF_KV_SUFFIX, cache, retryKey, options.ttl, true)
-        if (backoff.hit !== null)
-          return backoff.hit
-      }
     }
-    let value: T
-    try {
-      value = await options.load()
-    }
-    catch (error) {
-      if (staleFallback !== null && (!options.shouldUseStaleOnError || options.shouldUseStaleOnError(error))) {
-        const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
-        if (recovered !== null)
-          return recovered
-        cloudlog({
-          requestId: c.get('requestId'),
-          message: 'Serving stale changelog cache after upstream failure',
-          path: options.path,
-          error: serializeError(error),
-        })
-        const backoff = { __changelogCacheV: 1, freshUntil: Date.now() + STALE_ERROR_EDGE_TTL_SECONDS * 1000, value: staleFallback } satisfies CachedEnvelope<T>
-        await cache.putJson(backoffRequest(key), backoff, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
-        return staleFallback
-      }
-      throw error
-    }
-    await storeChangelog(c, options, cache, key, kv, kvKey, value)
-    return value
+    return loadChangelog(c, options, cache, key, kv, kvKey, staleFallback)
   }
   let pending = pendingByRequest.get(c)
   if (!pending) {

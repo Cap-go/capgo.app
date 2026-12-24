@@ -392,28 +392,42 @@ async function loadPluginCatalog(c: Context<MiddlewareKeyVariables>) {
   }
 }
 
-// A slower npm fetch must not republish a snapshot after a newer one succeeds.
-// Keep a generation number, never a request-owned promise or callback.
+// A cache miss during publication can reuse the completed data. Never retain
+// the request, its promise, or a callback. Expire the slot even if the Worker
+// drops the publishing request before finally can run.
 let catalogGeneration = 0
-let latestCompletedCatalog = 0
+let publishingCatalog: { generation: number, plugins: ChangelogPlugin[], expires: number } | undefined
 
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
   let generation = 0
-  return cachedChangelog(c, {
-    path: PLUGINS_CACHE_PATH,
-    params: { v: '2' },
-    // This also authorizes GitHub repository lookups. Never serve stale entries.
-    persistent: true,
-    ttl: PLUGINS_TTL_SECONDS,
-    strictExpiry: true,
-    shouldCache: () => generation === latestCompletedCatalog,
-    load: async () => {
-      generation = ++catalogGeneration
-      const catalog = await loadPluginCatalog(c)
-      latestCompletedCatalog = Math.max(latestCompletedCatalog, generation)
-      return catalog
-    },
-  })
+  try {
+    return await cachedChangelog(c, {
+      path: PLUGINS_CACHE_PATH,
+      params: { v: '2' },
+      // This also authorizes GitHub repository lookups. Never serve stale entries.
+      persistent: true,
+      ttl: PLUGINS_TTL_SECONDS,
+      strictExpiry: true,
+      shouldCache: () => generation !== 0 && generation === catalogGeneration,
+      load: async () => {
+        if (publishingCatalog && publishingCatalog.expires > Date.now())
+          return publishingCatalog.plugins
+        const observed = catalogGeneration
+        const plugins = await loadPluginCatalog(c)
+        // The first successful fetch claims publication synchronously. A
+        // slower peer cannot claim it even after both writes have finished.
+        if (observed === catalogGeneration) {
+          generation = ++catalogGeneration
+          publishingCatalog = { generation, plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
+        }
+        return plugins
+      },
+    })
+  }
+  finally {
+    if (publishingCatalog?.generation === generation)
+      publishingCatalog = undefined
+  }
 }
 
 async function resolveSource(c: Context<MiddlewareKeyVariables>, product: unknown, repo: unknown) {

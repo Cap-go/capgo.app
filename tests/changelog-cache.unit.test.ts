@@ -106,6 +106,32 @@ describe('plugin catalog', () => {
   const page = (from: number) => Array.from({ length: 250 }, (_, i) => ({ package: { name: `other-${from + i}` } }))
   const firstPage = [entry, ...page(0).slice(1)]
 
+  it('reuses the completed catalog during a blocked KV publication without starting a competing write', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    kv.put.mockImplementationOnce(async (key, value, options) => {
+      started.resolve()
+      await release.promise
+      shared.set(key, { value, expires: Date.now() + options.expirationTtl * 1000 })
+    })
+    fetchMock.mockResolvedValueOnce(Response.json({ total: 1, objects: [entry] }))
+      .mockResolvedValue(Response.json({ total: 1, objects: [{ package: { name: '@capgo/newer', links: { repository: 'https://github.com/Cap-go/capacitor-newer' } } }] }))
+    const first = request()
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      const second = await withCacheDeadline(Promise.resolve(request()), 500)
+      expect(await second.text()).toContain('capacitor-example')
+    }
+    finally {
+      release.resolve()
+      await first
+    }
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(kv.put).toHaveBeenCalledOnce()
+    edge.clear()
+    expect(await (await request()).text()).toContain('capacitor-example')
+  })
+
   it('does not republish a superseded catalog after a newer refresh finishes', async () => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
