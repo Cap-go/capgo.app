@@ -288,6 +288,7 @@ async function reloadChartsAfterRefresh(options: { refreshAppCatalog?: boolean }
 }
 
 async function pollRefreshState() {
+  const generation = refreshScopeGeneration
   touchRefreshStateClock()
   try {
     if (props.appId) {
@@ -328,6 +329,14 @@ async function pollRefreshState() {
     }
   }
   catch (error) {
+    if (disposed || generation !== refreshScopeGeneration)
+      return
+
+    // A billing denial cannot be resolved by polling the same refresh every ten seconds.
+    if (error instanceof Error && 'code' in error && error.code === 'CAPGO402') {
+      stopRefreshPolling()
+      return
+    }
     console.error('Error polling chart refresh state:', error)
   }
 

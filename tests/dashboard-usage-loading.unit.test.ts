@@ -12,7 +12,7 @@ import { useOrganizationStore } from '../src/stores/organization'
 
 const mocks = vi.hoisted(() => {
   const query: Record<string, string> = {}
-  return { refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
+  return { poll: vi.fn(), refresh: vi.fn(), plans: vi.fn(), updateDashboard: vi.fn(), replace: vi.fn(), fetchApps: vi.fn(), query }
 })
 vi.mock('~/stores/main', () => ({
   useMainStore: defineStore('usage-loading-main', {
@@ -50,6 +50,7 @@ vi.mock('~/stores/dashboardApps', () => ({
 vi.mock('~/stores/dialogv2', () => ({ useDialogV2Store: () => ({}) }))
 vi.mock('~/services/dashboardRefresh', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/services/dashboardRefresh')>(),
+  fetchOrgChartRefreshState: (orgId: string) => mocks.poll(orgId),
   requestOrgChartRefresh: (orgId: string) => mocks.refresh(orgId),
 }))
 vi.mock('~/services/console', () => ({ getPlans: () => mocks.plans() }))
@@ -130,6 +131,25 @@ describe('independent global usage loading', () => {
     container.querySelector<HTMLButtonElement>('[aria-label="billing-period"]')!.click()
     await flush()
     expect(values().slice(-2)).toEqual([5, null])
+  })
+
+  it.each([
+    { code: 'CAPGO402', attempts: 1 },
+    { code: 'ECONNRESET', attempts: 3 },
+  ])('stops polling on billing denial but retries transient errors ($code)', async ({ code, attempts }) => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      vi.setSystemTime(new Date('2026-10-29T12:15:00Z'))
+      mocks.refresh.mockResolvedValue({ requested_at: new Date().toISOString() })
+      mocks.poll.mockRejectedValue(Object.assign(new Error('Refresh failed'), { code }))
+      mountUsage()
+      await flush()
+      await vi.advanceTimersByTimeAsync(35_000)
+      expect(mocks.poll).toHaveBeenCalledTimes(attempts)
+    }
+    finally {
+      errorLog.mockRestore()
+    }
   })
 
   it('caps automatic refresh backoff and stops retrying after success', async () => {
