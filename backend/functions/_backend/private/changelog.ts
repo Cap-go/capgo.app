@@ -698,6 +698,7 @@ export async function changelogDigest(c: Context<MiddlewareKeyVariables>, body: 
     params: Object.fromEntries(new URL(key.url).searchParams),
     persistent: true,
     ttl: value => value.aiGenerated ? DIGEST_TTL_SECONDS : 60,
+    backoffValue: value => !value.aiGenerated,
     load: async () => {
       const repo = source.owner ? `${source.owner}/${source.repo}` : source.repo
       const fallback = buildFallbackDigest(product, repo, inRange, fromVersion, toVersion, context)

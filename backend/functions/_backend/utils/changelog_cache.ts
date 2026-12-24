@@ -6,6 +6,7 @@ import { cloudlog, cloudlogErr, serializeError } from './logging.ts'
 const KV_TIMEOUT_MS = 1000
 const pendingByRequest = new WeakMap<Context<MiddlewareKeyVariables>, Map<string, Promise<unknown>>>()
 const STALE_ERROR_EDGE_TTL_SECONDS = 60
+const BACKOFF_KV_SUFFIX = ':backoff'
 
 interface CachedEnvelope<T> {
   __changelogCacheV: 1
@@ -92,9 +93,46 @@ interface ChangelogCacheOptions<T> {
   persistent?: boolean
   /** Skip both cache writes for results obtained from a failed upstream request. */
   shouldCache?: (value: T) => boolean
+  /** Store short-lived failures on a separate KV key so they never overwrite a fresher main entry. */
+  backoffValue?: (value: T) => boolean
   /** Decide whether an error thrown by `load` may fall back to a stale KV entry. */
   shouldUseStaleOnError?: (error: unknown) => boolean
   load: () => Promise<T>
+}
+
+async function readFreshMainValue<T>(
+  c: Context<MiddlewareKeyVariables>,
+  kv: ChangelogKv | undefined,
+  kvKey: string,
+  cache: CacheHelper,
+  key: Request,
+  strictExpiry: boolean,
+): Promise<T | null> {
+  const edgeHit = freshEdgeValue<T>(await cache.matchJson<T | CachedEnvelope<T>>(key, { timeoutMs: 1000 }), strictExpiry)
+  if (edgeHit !== null)
+    return edgeHit
+  if (!kv)
+    return null
+  try {
+    const shared = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
+    if (shared === null)
+      return null
+    if (isCachedEnvelope<T>(shared))
+      return shared.freshUntil > Date.now() ? shared.value : null
+    return strictExpiry ? null : shared
+  }
+  catch (error) {
+    cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache read failed', error: serializeError(error) })
+    return null
+  }
+}
+
+function mainFreshUntilMs<T>(existing: T | CachedEnvelope<T> | null): number {
+  if (existing === null)
+    return 0
+  if (isCachedEnvelope<T>(existing))
+    return existing.freshUntil
+  return Number.POSITIVE_INFINITY
 }
 
 async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, value: T): Promise<void> {
@@ -105,8 +143,31 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   const payload = options.strictExpiry || kvTtl > ttl
     ? { __changelogCacheV: 1, freshUntil: Date.now() + ttl * 1000, value } satisfies CachedEnvelope<T>
     : value
-  if (kv)
+  const newFreshUntil = isCachedEnvelope<T>(payload) ? payload.freshUntil : Date.now() + ttl * 1000
+
+  if (options.backoffValue?.(value)) {
+    const backoffKey = `${kvKey}${BACKOFF_KV_SUFFIX}`
+    const envelope = { __changelogCacheV: 1, freshUntil: newFreshUntil, value } satisfies CachedEnvelope<T>
+    if (kv)
+      await writeSharedCache(c, kv, backoffKey, envelope, ttl)
+    if (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry) === null)
+      await cache.putJson(key, value, ttl, { timeoutMs: 1000 })
+    return
+  }
+
+  if (kv) {
+    if (ttl <= STALE_ERROR_EDGE_TTL_SECONDS) {
+      try {
+        const existing = await withCacheDeadline(kv.get<T | CachedEnvelope<T>>(kvKey, 'json'), KV_TIMEOUT_MS)
+        if (mainFreshUntilMs(existing) > newFreshUntil)
+          return
+      }
+      catch (error) {
+        cloudlogErr({ requestId: c.get('requestId'), message: 'Changelog shared cache read failed', error: serializeError(error) })
+      }
+    }
     await writeSharedCache(c, kv, kvKey, payload, kvTtl)
+  }
   await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
 }
 
@@ -127,6 +188,12 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       const shared = await readSharedCache<T>(c, kv, kvKey, cache, key, options.ttl, !!options.strictExpiry)
       if (shared.hit !== null)
         return shared.hit
+      if (options.backoffValue) {
+        const backoffKey = `${kvKey}${BACKOFF_KV_SUFFIX}`
+        const backoff = await readSharedCache<T>(c, kv, backoffKey, cache, key, options.ttl, true)
+        if (backoff.hit !== null)
+          return backoff.hit
+      }
       if (!options.strictExpiry)
         staleFallback = shared.stale
     }
@@ -136,13 +203,17 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
     }
     catch (error) {
       if (staleFallback !== null && (!options.shouldUseStaleOnError || options.shouldUseStaleOnError(error))) {
+        const recovered = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
+        if (recovered !== null)
+          return recovered
         cloudlog({
           requestId: c.get('requestId'),
           message: 'Serving stale changelog cache after upstream failure',
           path: options.path,
           error: serializeError(error),
         })
-        await cache.putJson(key, staleFallback, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
+        if (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry) === null)
+          await cache.putJson(key, staleFallback, STALE_ERROR_EDGE_TTL_SECONDS, { timeoutMs: 1000 })
         return staleFallback
       }
       throw error
