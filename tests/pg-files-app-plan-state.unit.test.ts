@@ -7,8 +7,8 @@ const mocks = vi.hoisted(() => ({
   query: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   return {
     ...actual,
     closeClient: mocks.closeClient,
@@ -18,12 +18,12 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => 
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg_auth_retry.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_auth_retry.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_auth_retry.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_auth_retry.ts')>()
   return { ...actual, waitAuthPgRetryJitter: vi.fn(async () => undefined) }
 })
 
-const { getAppPlanStatePg, withFreshPgRetry } = await import('../supabase/functions/_backend/utils/pg_files.ts')
+const { getAppPlanStatePg, withFreshPgRetry } = await import('../backend/functions/_backend/utils/pg_files.ts')
 
 const c = {} as any
 const callerClient = { id: 0 } as any

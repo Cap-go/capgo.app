@@ -6,11 +6,11 @@ const { mockGetEnv, mockCloudlog, mockCloudlogErr } = vi.hoisted(() => ({
   mockCloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: mockGetEnv,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: mockCloudlog,
   cloudlogErr: mockCloudlogErr,
   serializeError: (error: unknown) => ({ message: error instanceof Error ? error.message : String(error) }),
@@ -23,7 +23,7 @@ function createContext() {
 }
 
 async function deliver(id: string, url = 'https://example.com/webhook', version: 'standard' | 'legacy' = 'standard') {
-  const { deliverWebhook } = await import('../supabase/functions/_backend/utils/webhook.ts')
+  const { deliverWebhook } = await import('../backend/functions/_backend/utils/webhook.ts')
   const payload = {
     type: 'app_versions.INSERT',
     event: 'app_versions.INSERT',
@@ -228,7 +228,7 @@ describe('webhook delivery redirect handling', () => {
 
 describe('webhook retry scheduling', () => {
   it('uses the multi-day retry schedule with deterministic jitter', async () => {
-    const { getWebhookRetryDelaySeconds } = await import('../supabase/functions/_backend/utils/webhook.ts')
+    const { getWebhookRetryDelaySeconds } = await import('../backend/functions/_backend/utils/webhook.ts')
 
     expect(getWebhookRetryDelaySeconds(1, null, 500, 0.5)).toBe(5)
     expect(getWebhookRetryDelaySeconds(2, null, 500, 0.5)).toBe(5 * 60)
@@ -238,7 +238,7 @@ describe('webhook retry scheduling', () => {
   })
 
   it('honors retry-after and throttles rate-limit responses', async () => {
-    const { getWebhookRetryDelaySeconds, parseRetryAfterSeconds } = await import('../supabase/functions/_backend/utils/webhook.ts')
+    const { getWebhookRetryDelaySeconds, parseRetryAfterSeconds } = await import('../backend/functions/_backend/utils/webhook.ts')
 
     expect(parseRetryAfterSeconds('120')).toBe(120)
     expect(getWebhookRetryDelaySeconds(1, '600', 429, 0.5)).toBe(600)

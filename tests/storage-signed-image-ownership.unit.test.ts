@@ -5,11 +5,11 @@ const mocks = vi.hoisted(() => ({
   getEnv: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_storage.ts', () => ({
   presignImageUrl: (_c: unknown, path: string) => mocks.createSignedUrl(path),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: mocks.getEnv,
 }))
 
@@ -21,7 +21,7 @@ const {
   isSupabaseStorageImageUrl,
   normalizeImagePath,
   resolveWritableImageValue,
-} = await import('../supabase/functions/_backend/utils/storage.ts')
+} = await import('../backend/functions/_backend/utils/storage.ts')
 
 describe('image path ownership for signed URLs', () => {
   beforeEach(() => {

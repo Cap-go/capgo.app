@@ -2,8 +2,8 @@ import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QueueConsumer, QueueMessage } from '../cloudflare_workers/api/index.ts'
 import { createQueueMessage, MESSAGE_BACKGROUND_TIMEOUT_MS, MESSAGE_RESET_REASON, messageDurableObjectDispatcher } from '../cloudflare_workers/api/queue_do.ts'
-import { cloudlogErr } from '../supabase/functions/_backend/utils/logging.ts'
-import { backgroundTask } from '../supabase/functions/_backend/utils/utils.ts'
+import { cloudlogErr } from '../backend/functions/_backend/utils/logging.ts'
+import { backgroundTask } from '../backend/functions/_backend/utils/utils.ts'
 import { readWorkerConfigs } from '../scripts/lib/cloudflare-config.ts'
 
 // Run backgroundTask as on Cloudflare: work goes to executionCtx.waitUntil.
@@ -12,8 +12,8 @@ vi.mock('hono/adapter', async importOriginal => ({
   getRuntimeKey: () => 'workerd',
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>()),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>()),
   cloudlogErr: vi.fn(),
 }))
 

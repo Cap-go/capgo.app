@@ -2,7 +2,7 @@
 
 Bento template **85726**, subject **Your bundle’s first 24h report**, consumes
 `bundle:install_stats_24h`. Its source is
-[`deploy_report_24h.html`](../supabase/templates/bento/deploy_report_24h.html).
+[`deploy_report_24h.html`](../backend/templates/bento/deploy_report_24h.html).
 
 Schema v3 adds `failure_count_24h`, a validated nonnegative integer encoded as a
 string. Both install and failure counts use the same bundle and first 24-hour

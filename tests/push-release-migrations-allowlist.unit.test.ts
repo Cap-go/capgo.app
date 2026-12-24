@@ -39,8 +39,10 @@ describe('push-release-migrations out-of-order allowlist', () => {
     const script = readFileSync(new URL('../scripts/push-release-migrations.sh', import.meta.url), 'utf8')
     const pushes = script.match(/supabase db push[^\n)]*/g) ?? []
     expect(pushes).toHaveLength(3)
-    for (const push of pushes)
+    for (const push of pushes) {
+      expect(push).toContain('--workdir "$SUPABASE_WORKDIR"')
       expect(push).toContain('--remote="$db_url"')
+    }
     expect(script).toContain('push_migrations "$DATABASE_URL"')
   })
 })

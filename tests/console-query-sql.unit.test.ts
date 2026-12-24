@@ -1,8 +1,8 @@
-import type { QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from '../supabase/functions/_backend/private/console_query_sql'
-import { compileSql, sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import type { QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from '../backend/functions/_backend/private/console_query_sql'
+import { compileSql, sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { describe, expect, it } from 'vitest'
-import { finishConsoleQuery, readSqlError, statusForSqlState } from '../supabase/functions/_backend/private/console_query_run'
-import { compileConsoleQuery, functionFromCatalogRow, shapeConsoleQueryResult } from '../supabase/functions/_backend/private/console_query_sql'
+import { finishConsoleQuery, readSqlError, statusForSqlState } from '../backend/functions/_backend/private/console_query_run'
+import { compileConsoleQuery, functionFromCatalogRow, shapeConsoleQueryResult } from '../backend/functions/_backend/private/console_query_sql'
 
 function column(name: string, udt: string): QueryColumn {
   return { name, udt }

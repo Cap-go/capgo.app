@@ -99,7 +99,7 @@ the Workers. `S3_BUCKET` is fixed to `capgo`.
 ## What the stack must provide
 
 - **S3 buckets** `capgo` (bundles and attachments) and `capgo-plugin-state-pointers`.
-- **Database settings**, which `supabase/seed.sql` sets locally but `capgo-setup` does not:
+- **Database settings**, which `backend/seed.sql` sets locally but `capgo-setup` does not:
   - `private.settings`: `db_url`, the origin the queue dispatcher calls (`<db_url>/functions/v1/triggers/*`
     through the proxy, which also has to be in `SUPABASE_URL` or `HTTP_DISPATCH_ALLOWED_ORIGINS`),
     and `apikey`, equal to `API_SECRET`;

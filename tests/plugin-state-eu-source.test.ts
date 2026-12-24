@@ -1,13 +1,13 @@
 import { runSqlScript } from '../scripts/run-sql-script.ts'
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { Hono } from 'hono/tiny'
-import { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { createPluginStateSourceReader } from '../supabase/functions/_backend/triggers/plugin_state_sync.ts'
+import { createPluginStateSourceReader } from '../backend/functions/_backend/triggers/plugin_state_sync.ts'
 import { getPostgresClient, POSTGRES_URL } from './test-utils.ts'
 
 const appId = `com.example.eu-source.${randomUUID()}`
@@ -106,7 +106,7 @@ describe('EU source commit barrier and primary progress', () => {
   })
 
   it('accepts a physical standby on marker freshness alone and still rejects a trailing marker', async () => {
-    const markerSql = (await readFile(new URL('../supabase/functions/_backend/triggers/queries/plugin_state_sync/check_replica_commit_marker_subscription.sql', import.meta.url), 'utf8'))
+    const markerSql = (await readFile(new URL('../backend/functions/_backend/triggers/queries/plugin_state_sync/check_replica_commit_marker_subscription.sql', import.meta.url), 'utf8'))
       .replace(':requiredCommitAt', '$1')
     expect(markerSql).toContain('pg_catalog.pg_is_in_recovery() OR EXISTS')
     // CI has no physical standby, so model one by forcing the recovery branch on this

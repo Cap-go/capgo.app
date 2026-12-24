@@ -1,9 +1,9 @@
-import type { BillingAccount } from '../supabase/functions/_backend/utils/stripe_billing.ts'
+import type { BillingAccount } from '../backend/functions/_backend/utils/stripe_billing.ts'
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import apiWorker from '../cloudflare_workers/api/index.ts'
-import { app as eeApp } from '../supabase/functions/_backend/triggers/stripe_event.ts'
-import { app as usApp } from '../supabase/functions/_backend/triggers/stripe_event_us.ts'
+import { app as eeApp } from '../backend/functions/_backend/triggers/stripe_event.ts'
+import { app as usApp } from '../backend/functions/_backend/triggers/stripe_event_us.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function parsePgTextArray(value: unknown): string[] {
@@ -37,27 +37,27 @@ const mocks = vi.hoisted(() => ({
   purgeOnPremCacheForOrg: vi.fn(async () => undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
   purgePlanCacheForOrg: mocks.purgePlanCacheForOrg,
   purgeOnPremCacheForOrg: mocks.purgeOnPremCacheForOrg,
 }))
-vi.mock('../supabase/functions/_backend/utils/org_plugin_cache_purge.ts', () => ({ purgeOrgPluginCaches: mocks.purgeOrgPluginCaches }))
-vi.mock('../supabase/functions/_backend/utils/invoice_email.ts', () => ({ queueInvoiceEmail: mocks.queueInvoiceEmail }))
+vi.mock('../backend/functions/_backend/utils/org_plugin_cache_purge.ts', () => ({ purgeOrgPluginCaches: mocks.purgeOrgPluginCaches }))
+vi.mock('../backend/functions/_backend/utils/invoice_email.ts', () => ({ queueInvoiceEmail: mocks.queueInvoiceEmail }))
 
 vi.mock('hono/adapter', async importOriginal => ({
   ...await importOriginal<typeof import('hono/adapter')>(),
   env: (c: { env: Record<string, string> }) => c.env,
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: (c: unknown, ctx: { customerId: string }) => mocks.syncCountry(c, ctx.customerId) }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>(),
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: (c: unknown, ctx: { customerId: string }) => mocks.syncCountry(c, ctx.customerId) }))
+vi.mock('../backend/functions/_backend/utils/stripe.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/stripe.ts')>(),
   getStripe: mocks.getStripe,
   syncStripeCustomerCountry: mocks.syncCountry,
   ensureCustomerMetadata: mocks.ensureMetadata,
   getLatestOpenSubscriptionInvoice: mocks.openInvoice,
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   closeClient: () => undefined,
   getPgClient: async () => {
     const client = mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : []))
@@ -66,17 +66,17 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
 }))
 // pg.ts is part of an import cycle, so modules loaded while it initializes keep the real
 // getPgClient; route RLS-context queries to the same fake explicitly.
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(),
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown, pgSession: unknown) => unknown) => run(mockPgClient((sql, params) => mocks.query(sql, params ? [...params] : [], 'rls')), null),
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>(),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>(),
   cloudlog: mocks.log,
   cloudlogErr: mocks.log,
 }))
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/org_email_notifications.ts')>(),
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/org_email_notifications.ts')>(),
   getOrgAdminMemberEmailsForTags: mocks.memberEmails,
 }))
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { buildTodoDeviceQuery, buildTodoSetQuery, gatherTodoEvidence, getTodoEvidenceNeeds, loadTodoEvidenceCandidates } from '../supabase/functions/_backend/utils/app_onboarding_todo_evidence.ts'
-import { toAnalyticsEngineIndex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { buildTodoDeviceQuery, buildTodoSetQuery, gatherTodoEvidence, getTodoEvidenceNeeds, loadTodoEvidenceCandidates } from '../backend/functions/_backend/utils/app_onboarding_todo_evidence.ts'
+import { toAnalyticsEngineIndex } from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 

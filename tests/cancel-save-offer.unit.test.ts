@@ -7,16 +7,16 @@ const mocks = vi.hoisted(() => ({
   pgQuery: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe.ts')>()
   return {
     ...actual,
     getActiveSubscriptionId: mocks.getActiveSubscriptionId,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()
   return {
     ...actual,
     getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
@@ -32,7 +32,7 @@ const {
   hasSufficientUsageCredits,
   offerTypeFor,
   planProductIds,
-} = await import('../supabase/functions/_backend/utils/cancel_save_offer.ts')
+} = await import('../backend/functions/_backend/utils/cancel_save_offer.ts')
 
 function item(unitAmount: number, interval: 'month' | 'year' = 'month', options: { id?: string, quantity?: number, usageType?: 'licensed' | 'metered', intervalCount?: number, metadata?: Record<string, string> } = {}) {
   return {

@@ -1,6 +1,6 @@
 import Stripe from 'stripe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BANK_TRANSFER_CURRENCIES, isBankTransferCurrency } from '../supabase/functions/shared/bank-transfer.ts'
+import { BANK_TRANSFER_CURRENCIES, isBankTransferCurrency } from '../backend/functions/shared/bank-transfer.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mockedEnv: Record<string, string> = {
@@ -32,7 +32,7 @@ vi.mock('stripe', () => {
   return { default: MockStripe }
 })
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   supabaseAdmin: mockedSupabaseAdmin,
 }))
 
@@ -64,8 +64,8 @@ async function replayOnSupabaseAdmin(text: string, values: unknown[] = []) {
   throw new Error(`unexpected query ${text}`)
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>(),
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => run(mockPgClient(async (text: string, values?: readonly unknown[]) => {
     const rows = await replayOnSupabaseAdmin(text, values ? [...values] : [])
     // queryJson wraps the statement in `WITH q AS (...)` and reads `row`.
@@ -292,7 +292,7 @@ describe('bank transfer currencies', () => {
   it('rejects AUD server side before any subscription is created', async () => {
     const fake = createFakeStripe('aud')
     useFakeStripe(fake)
-    const { createBankTransferSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription } = await import('../backend/functions/_backend/utils/stripe.ts')
 
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'aud' }))
       .rejects.toMatchObject({ cause: { error: 'bank_transfer_unavailable', moreInfo: { currency: 'aud' } } })
@@ -303,7 +303,7 @@ describe('bank transfer currencies', () => {
   it.each(CANDIDATE_CURRENCIES)('the plans page and the server agree on %s', async (currency) => {
     const fake = createFakeStripe(currency)
     useFakeStripe(fake)
-    const { createBankTransferSubscription } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription } = await import('../backend/functions/_backend/utils/stripe.ts')
 
     // The plans page enables the button with this same shared check.
     const pageAllows = isBankTransferCurrency(currency)
@@ -334,7 +334,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('currency switch, bank transfer 12s later, then card checkout leaves no unpaid subscription', async () => {
     const fake = createFakeStripe('usd')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
 
     // 1. The billing currency moves from USD to EUR (the preference the currency switch saves).
     await fake.client.customers.update(CUSTOMER_ID, { metadata: { capgo_billing_currency: 'eur' } })
@@ -370,7 +370,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('finishes the cleanup on retry when the cancel failed after the void', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
 
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
@@ -391,7 +391,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('voids a bank-transfer draft left behind when finalizing failed', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
 
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
@@ -412,7 +412,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('keeps the subscription when finalizing the leftover draft settles it from credit', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
     const [bankSubscription] = fake.subscriptions
@@ -445,7 +445,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('finds an unpaid bank-transfer subscription behind a full page of newer ended ones', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     const bankInvoiceId = bankSubscription!.latest_invoice!
@@ -469,7 +469,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('starts a fresh bank-transfer subscription when a card checkout voided the old bill but failed to cancel it', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [oldSubscription] = fake.subscriptions
     const oldInvoiceId = oldSubscription!.latest_invoice!
@@ -491,7 +491,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('keeps a paid plan whose upgrade bill is still unpaid', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     bankSubscription!.items.data[0]!.current_period_start = 1000
@@ -511,7 +511,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('cleans up an unpaid reset cycle even when an earlier period was paid', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     // Last year's bill was paid; the plan change restarted the cycle and its full-price bill is unpaid.
@@ -531,7 +531,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('voids the invoice a failed plan change left open before canceling', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     const latestId = bankSubscription!.latest_invoice!
@@ -550,7 +550,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('voids the replaced invoice before refusing a credit-settled checkout, and again on retry', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
     const [bankSubscription] = fake.subscriptions
@@ -579,7 +579,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('still cleans up an older unpaid subscription when a newer draft settles from credit', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [older] = fake.subscriptions
     const olderInvoiceId = older!.latest_invoice!
@@ -605,7 +605,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('voids the bill of an unpaid bank-transfer subscription before card checkout', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     const invoiceId = bankSubscription!.latest_invoice!
@@ -623,7 +623,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('saves the intent before finalizing, so a failure right after credit settled the draft still refuses the retry', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
     const [bankSubscription] = fake.subscriptions
@@ -647,7 +647,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('finalizes and voids a replaced draft before card checkout', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     const latestId = bankSubscription!.latest_invoice!
@@ -666,7 +666,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('keeps the plan and refuses card checkout when credit settles the replaced draft', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     const latestId = bankSubscription!.latest_invoice!
@@ -688,7 +688,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('does not treat a marked invoice paid by the transfer itself as credit settled', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     const invoice = fake.invoices.get(bankSubscription!.latest_invoice!)!
@@ -706,7 +706,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('finalizes nothing when the intent cannot be saved, and the retry still cleans up', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
     const [bankSubscription] = fake.subscriptions
@@ -729,7 +729,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('rechecks the billing lock between finalizing and voiding a leftover draft', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     fake.client.invoices.finalizeInvoice.mockRejectedValueOnce(new Error('stripe unavailable'))
     await expect(createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })).rejects.toThrow('stripe unavailable')
     const draftId = fake.subscriptions[0]!.latest_invoice!
@@ -749,7 +749,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('stops the cleanup when the billing lock is lost, before any Stripe mutation', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions
     const bankInvoiceId = bankSubscription!.latest_invoice!
@@ -771,7 +771,7 @@ describe('card checkout after a bank-transfer subscription', () => {
   it('keeps a paid bank-transfer subscription when checkout opens', async () => {
     const fake = createFakeStripe('eur')
     useFakeStripe(fake)
-    const { createBankTransferSubscription, createCheckout } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createBankTransferSubscription, createCheckout } = await import('../backend/functions/_backend/utils/stripe.ts')
 
     await createBankTransferSubscription(createContext(), CUSTOMER_ID, PLAN_ID, { currency: 'eur' })
     const [bankSubscription] = fake.subscriptions

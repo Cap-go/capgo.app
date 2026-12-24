@@ -12,15 +12,15 @@ const mocks = vi.hoisted(() => ({
   sendEventToTracking: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/purgeUpdatesCache.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/purgeUpdatesCache.ts', () => ({
   purgeUpdatesCache: mocks.purgeUpdatesCache,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
   purgeOnPremCache: mocks.purgeOnPremCache,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   getPgExecutor: mocks.getPgExecutor,
@@ -28,43 +28,43 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/version_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/version_notifications.ts', () => ({
   shouldSkipVersionNotifications: mocks.shouldSkipVersionNotifications,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: mocks.sendEventToTracking,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   sendEmailToOrgMembers: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/manifest_cleanup.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/manifest_cleanup.ts', () => ({
   deleteVersionManifestBatch: vi.fn(async () => {}),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/s3.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/s3.ts', () => ({
   getPath: vi.fn(),
   s3: { moveObjectToTrash: vi.fn(async () => true), deleteObject: vi.fn() },
 }))
 
-vi.mock('../supabase/functions/_backend/files/file_read_cache.ts', () => ({
+vi.mock('../backend/functions/_backend/files/file_read_cache.ts', () => ({
   purgeFileReadCache: vi.fn(async () => {}),
   isVersionDeleted: (row: { deleted?: boolean | null, deleted_at?: string | null }) =>
     row?.deleted === true || row?.deleted_at != null,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   queryJsonOne: vi.fn(async () => ({ size: 0 })),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
   simpleError: (code: string, message: string) => new Error(`${code}: ${message}`),
@@ -89,7 +89,7 @@ describe('purgeUpdatesCache on change paths', () => {
   afterEach(() => vi.unstubAllEnvs())
 
   it('on_channel_update calls purgeUpdatesCache for the channel app', async () => {
-    const { app } = await import('../supabase/functions/_backend/triggers/on_channel_update.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_channel_update.ts')
     const response = await app.request('http://local/', {
       method: 'POST',
       headers: { 'content-type': 'application/json', apisecret: 'purge-trigger-secret' },
@@ -111,7 +111,7 @@ describe('purgeUpdatesCache on change paths', () => {
         return { rowCount: 1, rows: [] }
       return { rows: [], rowCount: 0 }
     })
-    const { app } = await import('../supabase/functions/_backend/triggers/on_version_create.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_version_create.ts')
     const response = await app.request('http://local/', {
       method: 'POST',
       headers: { 'content-type': 'application/json', apisecret: 'purge-trigger-secret' },
@@ -126,7 +126,7 @@ describe('purgeUpdatesCache on change paths', () => {
   })
 
   it('on_version_update calls purgeUpdatesCache when the bundle payload is empty', async () => {
-    const { app } = await import('../supabase/functions/_backend/triggers/on_version_update.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_version_update.ts')
     const response = await app.request('http://local/', {
       method: 'POST',
       headers: { 'content-type': 'application/json', apisecret: 'purge-trigger-secret' },
@@ -166,7 +166,7 @@ describe('purgeUpdatesCache on change paths', () => {
         return { rowCount: 0, rows: [] }
       return { rows: [], rowCount: 0 }
     })
-    const { app } = await import('../supabase/functions/_backend/triggers/on_version_update.ts')
+    const { app } = await import('../backend/functions/_backend/triggers/on_version_update.ts')
     const response = await app.request('http://local/', {
       method: 'POST',
       headers: { 'content-type': 'application/json', apisecret: 'purge-trigger-secret' },

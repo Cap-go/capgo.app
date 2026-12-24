@@ -13,9 +13,9 @@ import {
   SNIPPET_EDGE_DEAD_PREFIX,
   SNIPPET_EDGE_PROGRESS_PREFIX,
   unpackSnippetEdgeChunk,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn((error: unknown) => error),

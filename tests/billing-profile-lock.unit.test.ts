@@ -1,10 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { withBillingProfileLock } from '../supabase/functions/_backend/utils/billing_profile_lock'
-import { resumeSubscription } from '../supabase/functions/_backend/utils/stripe_in_app'
+import { withBillingProfileLock } from '../backend/functions/_backend/utils/billing_profile_lock'
+import { resumeSubscription } from '../backend/functions/_backend/utils/stripe_in_app'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const state = vi.hoisted(() => ({ tail: Promise.resolve(), query: vi.fn(), sync: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: {},
   withRlsContext: async (_c: unknown, _principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     let release: (() => void) | undefined
@@ -24,10 +24,10 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
     finally { release?.() }
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ getActiveSubscriptionId: async () => 'sub_example', syncSubscriptionData: async () => {} }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: state.sync }))
-vi.mock('../supabase/functions/_backend/utils/billing_currency_discounts.ts', () => ({ updateCurrencyDiscountSchedule: async () => false, currencyScheduleCancelAt: async () => null }))
-vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({ releaseTrialPlanSchedule: async () => {} }))
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({ getActiveSubscriptionId: async () => 'sub_example', syncSubscriptionData: async () => {} }))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: state.sync }))
+vi.mock('../backend/functions/_backend/utils/billing_currency_discounts.ts', () => ({ updateCurrencyDiscountSchedule: async () => false, currencyScheduleCancelAt: async () => null }))
+vi.mock('../backend/functions/_backend/utils/stripe_trial_plan.ts', () => ({ releaseTrialPlanSchedule: async () => {} }))
 
 beforeEach(() => {
   state.tail = Promise.resolve()

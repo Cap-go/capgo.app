@@ -3,7 +3,7 @@ import {
   getEffectivePasswordMinLength,
   getPasswordPolicyValidationErrors,
   getPasswordUtf8ByteLength,
-} from '../supabase/functions/_backend/utils/password_policy.ts'
+} from '../backend/functions/_backend/utils/password_policy.ts'
 
 describe('getPasswordUtf8ByteLength', () => {
   bench('ascii password', () => {

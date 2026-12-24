@@ -4,7 +4,7 @@ import {
   enqueueSnippetEdgeStatsFile,
   ONPREM_EDGE_AGG_FALLBACK_APP_ID,
   parseOnPremLogpushLine,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 
 function toStream(text: string): ReadableStream<Uint8Array> {
   const bytes = new TextEncoder().encode(text)

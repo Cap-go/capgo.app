@@ -52,7 +52,7 @@ export const componentMatchers: Record<Component, RegExp[]> = {
     /^shared\//,
     /^sql\//,
     /^src\//,
-    /^supabase\//,
+    /^backend\//,
     /^capacitor\.config\.ts$/,
     /^vite\.config\.mts$/,
   ],

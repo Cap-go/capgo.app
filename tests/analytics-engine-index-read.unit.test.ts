@@ -1,13 +1,13 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { toAnalyticsEngineIndex } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { toAnalyticsEngineIndex } from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
 import {
   buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery,
   buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery,
   readStatsCF as readPluginStatsCF,
-} from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
-import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { buildChannelPopulationCFQuery } from '../supabase/functions/_backend/utils/channel_impact_population.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts'
+import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import { buildChannelPopulationCFQuery } from '../backend/functions/_backend/utils/channel_impact_population.ts'
 import {
   buildDeviceUsageCFQuery,
   buildLegacyCheckFailuresQueryCF,
@@ -19,8 +19,8 @@ import {
   readDeviceUsageCF,
   readStatsCF,
   readUpdateDeliveryTimingEventsCF,
-} from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { buildRolloutVersionTotalsCFQuery } from '../supabase/functions/_backend/utils/cloudflare_rollout_stats.ts'
+} from '../backend/functions/_backend/utils/cloudflare.ts'
+import { buildRolloutVersionTotalsCFQuery } from '../backend/functions/_backend/utils/cloudflare_rollout_stats.ts'
 import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 
 const LONG_APP_ID = oversizeReverseDomainAppId()

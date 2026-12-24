@@ -1,5 +1,5 @@
 import type { TestClient } from './sql-data-client'
-import type { PoolClient } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PoolClient } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import type { Database } from '../src/types/database.types'
 import { randomUUID } from 'node:crypto'
 import process, { env } from 'node:process'
@@ -7,8 +7,8 @@ import { getLocalDbConfig, localDbUrl } from '../scripts/local-db.ts'
 import { localStackEnv } from '../scripts/local-stack-env.ts'
 import { createClient } from './sql-data-client'
 import { Hono } from 'hono/tiny'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
-import { getCanonicalAppVersionR2Path } from '../supabase/functions/_backend/utils/app_version_r2_path.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { getCanonicalAppVersionR2Path } from '../backend/functions/_backend/utils/app_version_r2_path.ts'
 import { retryTransientSqlError } from './sql-retry'
 
 function normalizePostgresUrl(raw: string): string {

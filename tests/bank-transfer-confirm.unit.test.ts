@@ -9,7 +9,7 @@ import en from '../messages/en.json'
 import DialogV2 from '../src/components/DialogV2.vue'
 import { BANK_TRANSFER_CONFIRM_BUTTON_ID, bankTransferBillingCurrency, bankTransferStillAllowed, confirmBankTransfer } from '../src/services/bankTransferConfirm'
 import { useDialogV2Store } from '../src/stores/dialogv2'
-import { BANK_TRANSFER_DAYS_UNTIL_DUE } from '../supabase/functions/shared/bank-transfer'
+import { BANK_TRANSFER_DAYS_UNTIL_DUE } from '../backend/functions/shared/bank-transfer'
 
 const startBankTransfer = vi.fn()
 let app: App | undefined

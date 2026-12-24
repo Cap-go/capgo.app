@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { AppAdvisoryFeedResponse } from '../supabase/functions/shared/security_advisory.ts'
+import type { AppAdvisoryFeedResponse } from '../backend/functions/shared/security_advisory.ts'
 import { executeSQL, fetchTestRequest, getAuthHeaders, getEndpointUrl, resetAndSeedAppData, resetAppData } from './test-utils.ts'
 
 const DEMO_APP_ID = 'com.demo.app'

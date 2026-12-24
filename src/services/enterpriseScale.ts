@@ -19,7 +19,7 @@ export const ENTERPRISE_MAU_STOPS = [
   100_000_000,
 ] as const
 
-// Mirrors priceCreditTiers in supabase/functions/_backend/utils/credits.ts:
+// Mirrors priceCreditTiers in backend/functions/_backend/utils/credits.ts:
 // tiers describe total usage, so the extra MAU is priced on the slice
 // [included, target) of the ladder.
 export function priceMauSlice(steps: CreditPricingStep[], included: number, target: number) {

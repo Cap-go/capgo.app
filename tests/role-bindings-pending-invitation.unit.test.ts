@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPendingInvitationBinding } from '../supabase/functions/_backend/private/pending_invitation_binding.ts'
+import { isPendingInvitationBinding } from '../backend/functions/_backend/private/pending_invitation_binding.ts'
 
 describe('PATCH /private/role_bindings pending invitation guard', () => {
   it.each([

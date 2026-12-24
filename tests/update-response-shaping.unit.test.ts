@@ -1,8 +1,8 @@
-import type { Database } from '../supabase/functions/_backend/utils/supabase.types.ts'
+import type { Database } from '../backend/functions/_backend/utils/supabase.types.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { isOnBuiltinVersion, resolveChannelUpdatePackage, resToVersion } from '../supabase/functions/_backend/plugin_runtime/utils/update.ts'
+import { isOnBuiltinVersion, resolveChannelUpdatePackage, resToVersion } from '../backend/functions/_backend/plugin_runtime/utils/update.ts'
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/org_email_notifications.ts', () => ({
   sendNotifToOrgMembersCached: vi.fn(() => Promise.resolve()),
 }))
 

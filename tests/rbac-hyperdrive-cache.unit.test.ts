@@ -4,18 +4,18 @@ import { mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(async () => undefined),
   getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
   getPgClient: vi.fn(async () => ({})),
 }))
 
-const { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, checkPermissionInMemberOrgs, getDeniedChannelIdsForPermission } = await import('../supabase/functions/_backend/utils/rbac.ts')
+const { callerHoldsAllRolePermissions, checkPermission, checkPermissionPg, checkPermissionInMemberOrgs, getDeniedChannelIdsForPermission } = await import('../backend/functions/_backend/utils/rbac.ts')
 
 const USER_ID = '00000000-0000-0000-0000-000000000001'
 const ROLE_ID = '00000000-0000-4000-8000-000000000002'

@@ -2,14 +2,14 @@ import { HTTPException } from 'hono/http-exception'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockedModules = [
-  '../supabase/functions/_backend/utils/hono.ts',
-  '../supabase/functions/_backend/utils/pg.ts',
-  '../supabase/functions/_backend/utils/plans.ts',
+  '../backend/functions/_backend/utils/hono.ts',
+  '../backend/functions/_backend/utils/pg.ts',
+  '../backend/functions/_backend/utils/plans.ts',
 ]
 
 describe('cron_sync_sub resilience', () => {
   function setupCommonMocks(syncSubscriptionAndEvents: ReturnType<typeof vi.fn>) {
-    vi.doMock('../supabase/functions/_backend/utils/hono.ts', () => ({
+    vi.doMock('../backend/functions/_backend/utils/hono.ts', () => ({
       BRES: { status: 'ok' },
       middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => await next(),
       parseBody: async (c: { req: { json: () => Promise<unknown> } }) => await c.req.json(),
@@ -17,7 +17,7 @@ describe('cron_sync_sub resilience', () => {
         throw new HTTPException(400, { message, cause: { error: errorCode, ...moreInfo } })
       },
     }))
-    vi.doMock('../supabase/functions/_backend/utils/pg.ts', () => ({
+    vi.doMock('../backend/functions/_backend/utils/pg.ts', () => ({
       closeClient: vi.fn(),
       getPgExecutor: vi.fn((client: { readOnly: boolean }) => ({
         client,
@@ -29,14 +29,14 @@ describe('cron_sync_sub resilience', () => {
       })),
       getPgClient: vi.fn((_c: unknown, readOnly = false) => ({ readOnly })),
     }))
-    vi.doMock('../supabase/functions/_backend/utils/plans.ts', () => ({
+    vi.doMock('../backend/functions/_backend/utils/plans.ts', () => ({
       syncSubscriptionAndEvents,
     }))
   }
 
   async function runCronSyncSub(syncSubscriptionAndEvents: ReturnType<typeof vi.fn>, orgId: string) {
     setupCommonMocks(syncSubscriptionAndEvents)
-    const { app: cronSyncSub } = await import('../supabase/functions/_backend/triggers/cron_sync_sub.ts')
+    const { app: cronSyncSub } = await import('../backend/functions/_backend/triggers/cron_sync_sub.ts')
     return cronSyncSub.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -63,7 +63,7 @@ describe('cron_sync_sub resilience', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ status: 'ok' })
     expect(syncSubscriptionAndEvents).toHaveBeenCalledTimes(1)
-    const { closeClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(closeClient).toHaveBeenCalledOnce()
   })
 
@@ -92,7 +92,7 @@ describe('cron_sync_sub resilience', () => {
     expect(await response.json()).toEqual({ status: 'ok' })
     expect(syncSubscriptionAndEvents).toHaveBeenCalledTimes(2)
 
-    const { closeClient, getPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient, getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(getPgClient).toHaveBeenCalledTimes(2)
     const [originalClient, freshClient] = vi.mocked(getPgClient).mock.results.map(r => r.value)
     expect(syncSubscriptionAndEvents.mock.calls[0][2].client).toBe(originalClient)
@@ -109,7 +109,7 @@ describe('cron_sync_sub resilience', () => {
     expect(response.status).toBe(500)
     expect(syncSubscriptionAndEvents).toHaveBeenCalledTimes(3)
 
-    const { closeClient, getPgClient } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { closeClient, getPgClient } = await import('../backend/functions/_backend/utils/pg.ts')
     expect(getPgClient).toHaveBeenCalledTimes(3)
     expect(closeClient).toHaveBeenCalledTimes(3)
   })
@@ -121,10 +121,10 @@ describe('cron_sync_sub resilience', () => {
       .mockResolvedValueOnce(undefined)
 
     setupCommonMocks(syncSubscriptionAndEvents)
-    const pgMod = await import('../supabase/functions/_backend/utils/pg.ts')
+    const pgMod = await import('../backend/functions/_backend/utils/pg.ts')
     vi.mocked(pgMod.getPgClient).mockImplementation(() => sharedPool as any)
 
-    const { app: cronSyncSub } = await import('../supabase/functions/_backend/triggers/cron_sync_sub.ts')
+    const { app: cronSyncSub } = await import('../backend/functions/_backend/triggers/cron_sync_sub.ts')
     const response = await cronSyncSub.request('http://localhost/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

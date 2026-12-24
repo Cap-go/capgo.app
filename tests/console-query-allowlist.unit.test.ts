@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { CONSOLE_RPCS, CONSOLE_TABLES } from '../supabase/functions/_backend/utils/console_query_allowlist'
+import { CONSOLE_RPCS, CONSOLE_TABLES } from '../backend/functions/_backend/utils/console_query_allowlist'
 
 const root = join(import.meta.dirname, '..')
 

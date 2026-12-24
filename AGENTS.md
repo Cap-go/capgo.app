@@ -67,7 +67,7 @@ every backend deploy.
 Only internal calls with the secret key reach hosted PostgREST (see
 `docs/snippets-deployment.md`). supabase-js CLIs (before 8.90.1) are served by
 `/private/legacy_cli/rest`, limited to
-`supabase/functions/_backend/utils/legacy_cli_rest_allowlist.ts`. If you find a
+`backend/functions/_backend/utils/legacy_cli_rest_allowlist.ts`. If you find a
 table or RPC that a published CLI calls and the allowlist lacks, add it there and
 in the snippet; never reopen PostgREST to `anon`.
 
@@ -200,7 +200,7 @@ backfill code, design for this scale:
   concurrency, visibility timeout, retry count, provider/API limits, and caller
   timeout must all fit the same worst-case calculation.
 - **HARD RULE — max 5 retries for every queue:** `MAX_QUEUE_READS = 5` in
-  `supabase/functions/_backend/triggers/queue_consumer.ts` is the global ceiling
+  `backend/functions/_backend/triggers/queue_consumer.ts` is the global ceiling
   for pgmq `read_ct`. Never raise it. Never add a per-queue exception (including
   `on_version_update`, webhook queues, or cron queues). Application-level
   retries (e.g. `webhook_deliveries.max_attempts` / `WEBHOOK_MAX_ATTEMPTS`) must
@@ -302,7 +302,7 @@ Do:
   `{% assign app_name = visitor.preorg_app_name | default: 'your app' %}{% assign app_name_prefix = app_name | slice: 0, 5 %}{% if app_name == 'none' %}{% assign app_name = 'your app' %}{% elsif app_name_prefix == 'none:' %}{% assign encoded_name = app_name | remove_first: 'none:' %}{% assign encoded_prefix = encoded_name | slice: 0, 5 %}{% if encoded_name == 'none' or encoded_prefix == 'none:' %}{% assign app_name = encoded_name %}{% endif %}{% endif %}`
   or, for a space-separated id list, `split: " "` then `contains` (an id is
   never `none`)
-- When adding or editing a Bento template under `supabase/templates/bento/`,
+- When adding or editing a Bento template under `backend/templates/bento/`,
   update the live template in Bento in the same change
 
 
@@ -331,7 +331,7 @@ Capgo relies on two layered caches for plugin endpoints (`/updates`, `/stats`, `
 - Entries of hosts that reach the same workers (`api.capgo.app`, `plugin.eu.capgo.app`) are keyed on `plugin.capgo.app`: Cache API entries keyed on `api.capgo.app` do not persist.
 - **Edge plan-upgrade cache (Cloudflare Snippet)**: same file caches responses when it detects:
   - `429` + `{ error: 'need_plan_upgrade' }`.
-- **App status cache (Worker runtime)**: `supabase/functions/_backend/utils/appStatus.ts` stores `onprem` / `cancelled` / `cloud` for 60s using the Cache API to short-circuit DB lookups.
+- **App status cache (Worker runtime)**: `backend/functions/_backend/utils/appStatus.ts` stores `onprem` / `cancelled` / `cloud` for 60s using the Cache API to short-circuit DB lookups.
 
 **Implication:** Keep the `429` + error payloads for on-prem and plan-upgrade responses; otherwise the edge caches and status cache effectiveness are broken.
 
@@ -426,7 +426,7 @@ indexed parent that provides the app or org scope.
 ## Console Data Access
 
 - **Never call Supabase from the console or the CLI.** Only the backend
-  (`supabase/functions/_backend`, `cloudflare_workers`) holds a Supabase URL or
+  (`backend/functions/_backend`, `cloudflare_workers`) holds a Supabase URL or
   key. The console and the CLI talk to the Capgo API only. No `@supabase/*`
   import, `sb.capgo.app`/`*.supabase.co` host, anon key, or `/rest/v1`,
   `/auth/v1`, `/storage/v1` URL may appear under `src/`; the word "Supabase"
@@ -437,7 +437,7 @@ indexed parent that provides the app or org scope.
 - `useConsole()` (`src/services/console.ts`) returns the console client
   (`src/services/consoleClient.ts`). Its `from`/`rpc`, storage, realtime and
   `functions.invoke` calls go to `/private/console/*`
-  (`supabase/functions/_backend/private/console_data.ts`). Table and RPC calls
+  (`backend/functions/_backend/private/console_data.ts`). Table and RPC calls
   are compiled to SQL and run through the standalone Drizzle PostgreSQL driver on the primary database as the
   caller's Postgres role with `row_security` on, so RLS still applies.
   Authenticated queries set the verified JWT claims. The pre-login
@@ -445,7 +445,7 @@ indexed parent that provides the app or org scope.
   Storage still uses the Supabase storage API. Do not point these queries at a
   read replica: RLS helpers such as `auth.uid()` are not replicated.
 - Auth goes through `/private/console/auth/*`
-  (`supabase/functions/_backend/private/console_auth_proxy.ts`), a relay to
+  (`backend/functions/_backend/private/console_auth_proxy.ts`), a relay to
   the auth provider's user-facing endpoints only (never admin). The console auth
   client (`src/services/consoleAuth.ts`) keeps the session in localStorage under
   `capgo.console.auth` and mirrors the previous SDK surface (`getSession`,
@@ -456,7 +456,7 @@ indexed parent that provides the app or org scope.
   GoTrue's per-IP rate limits, CAPTCHA checks and audit log keep working. Do not
   drop that header.
 - Any new table or RPC used from `src/` must be added to
-  `supabase/functions/_backend/utils/console_query_allowlist.ts`;
+  `backend/functions/_backend/utils/console_query_allowlist.ts`;
   `tests/console-query-allowlist.unit.test.ts` enforces this.
 - Generated database types live in `src/types/database.types.ts` (copied to
   the backend by `scripts/getTypes.mjs`). `bun types` regenerates them from the
@@ -522,7 +522,7 @@ When backend code uses the plugin read-path (`/updates`, `/stats`, `/channel_sel
 
 ## CLI Minimum Version
 
-Source of truth: `supabase/functions/_backend/utils/cliMinVersion.ts`.
+Source of truth: `backend/functions/_backend/utils/cliMinVersion.ts`.
 
 `GET /private/config` returns:
 

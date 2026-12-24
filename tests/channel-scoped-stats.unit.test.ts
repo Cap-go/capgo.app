@@ -1,16 +1,16 @@
 import type { Context } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
-import * as pluginRuntimeCloudflare from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
-import { buildDeviceChannelScopeCF, buildDeviceVersionCountsCFQuery, buildVersionUsageChannelFilterCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { countChannelScopedDeviceVersions, MAX_CHANNEL_DEVICE_OVERRIDES_FOR_COUNTS, partitionChannelDeviceOverrides, pickChannelDefaultPlatforms, readDeviceVersionCountsSB } from '../supabase/functions/_backend/utils/supabase.ts'
+import * as pluginRuntimeCloudflare from '../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts'
+import { buildDeviceChannelScopeCF, buildDeviceVersionCountsCFQuery, buildVersionUsageChannelFilterCF } from '../backend/functions/_backend/utils/cloudflare.ts'
+import { countChannelScopedDeviceVersions, MAX_CHANNEL_DEVICE_OVERRIDES_FOR_COUNTS, partitionChannelDeviceOverrides, pickChannelDefaultPlatforms, readDeviceVersionCountsSB } from '../backend/functions/_backend/utils/supabase.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const pgMocks = vi.hoisted(() => ({
   getPgClient: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: pgMocks.getPgClient,
   closeClient: vi.fn(),
 }))

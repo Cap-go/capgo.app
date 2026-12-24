@@ -42,23 +42,23 @@ const {
   trackDatafastSignupMock: vi.fn(async (_c: unknown, _visitorId: unknown, _email: string) => false),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/datafast.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/datafast.ts', () => ({
   trackDatafastSignup: trackDatafastSignupMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: getEnvMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   getClientIP: getClientIPMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_auth.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_auth.ts', () => ({
   gotrueAuth: gotrueAuthMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', () => ({
   gotrueAdmin: () => ({
     deleteUser: deleteUserMock,
     updateUserById: updateUserByIdMock,
@@ -73,7 +73,7 @@ async function unwrap(result: Promise<{ data?: unknown, error: unknown }>) {
   return data
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(async (text: string, values: readonly unknown[] = []) => {
     if (text.includes('public.is_not_deleted')) {
       const data = await unwrap(rpcMock())
@@ -95,7 +95,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => {},
 }))
 
-const { app } = await import('../supabase/functions/_backend/auth/register.ts')
+const { app } = await import('../backend/functions/_backend/auth/register.ts')
 
 function postRegister(body: Record<string, unknown>, country?: string) {
   return app.request('/', {

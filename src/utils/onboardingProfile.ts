@@ -1,6 +1,5 @@
 import type { Json } from '~/types/database.types'
 import type { OnboardingAnalyticsStep, OnboardingDevelopmentEnvironment } from '~/utils/onboardingProgressAnalytics'
-import { hasFastFirstAppOnboardingTreatment, hasNewChannelTreatment, hasWebNativeDevelopmentEnvironmentTreatment } from '~/utils/onboardingABTests'
 import { USER_ONBOARDING_DEVELOPMENT_ENVIRONMENTS } from '~/utils/userOnboardingProgress'
 
 interface OnboardingProfileUser {
@@ -60,8 +59,6 @@ export function applyProfileSkippedNameGateOnboarding(onboarding: Json | undefin
 }
 
 export function allowsBlankOnboardingLastName(user: OnboardingProfileUser | null | undefined): boolean {
-  if (hasFastFirstAppOnboardingTreatment(user))
-    return true
   const onboarding = user?.onboarding
   return Boolean(onboarding && typeof onboarding === 'object' && !Array.isArray(onboarding) && onboarding.profile_fast_mode === true)
 }
@@ -128,22 +125,20 @@ export function consumeProfileOnboardingHandoff(history: Pick<History, 'state' |
   return handoff
 }
 
-export function initialProfileOnboardingSteps(onboarding: unknown, showWelcome: boolean): OnboardingAnalyticsStep[] {
+export function initialProfileOnboardingSteps(_onboarding: unknown, showWelcome: boolean): OnboardingAnalyticsStep[] {
   return [
     ...(showWelcome ? ['welcome' as const] : []),
     'name',
     'intent',
-    ...(hasWebNativeDevelopmentEnvironmentTreatment(onboarding) ? ['publish_app_question' as const] : []),
     'app_name',
     'app_icon',
     'organization',
-    ...(hasNewChannelTreatment(onboarding) ? ['channel' as const] : []),
     'setup',
   ]
 }
 
-export function initialProfileOnboardingProgressSteps(onboarding: unknown): Array<{
-  id: 'name' | 'intent' | 'details' | 'organization' | 'channel' | 'setup'
+export function initialProfileOnboardingProgressSteps(_onboarding?: unknown): Array<{
+  id: 'name' | 'intent' | 'details' | 'organization' | 'setup'
   labelKey: string
 }> {
   return [
@@ -151,7 +146,6 @@ export function initialProfileOnboardingProgressSteps(onboarding: unknown): Arra
     { id: 'intent', labelKey: 'unified-onboarding-step-intent' },
     { id: 'details', labelKey: 'app-onboarding-step-details' },
     { id: 'organization', labelKey: 'unified-onboarding-step-organization' },
-    ...(hasNewChannelTreatment(onboarding) ? [{ id: 'channel' as const, labelKey: 'unified-onboarding-step-channel' }] : []),
     { id: 'setup', labelKey: 'unified-onboarding-step-setup' },
   ]
 }

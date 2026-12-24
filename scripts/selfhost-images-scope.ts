@@ -27,9 +27,9 @@ const sharedMatchers = [
 const setupMatchers = [
   /^selfhost\/capgo-setup\//,
   /^scripts\/(selfhost-setup|local-db|supabase-worktree-config)\.ts$/,
-  /^supabase\/bootstrap\.sql$/,
-  /^supabase\/reference\//,
-  /^supabase\/migrations\//,
+  /^backend\/bootstrap\.sql$/,
+  /^backend\/reference\//,
+  /^backend\/migrations\//,
 ]
 
 export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
@@ -43,18 +43,18 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
       ...deployMatchers.files,
       ...deployMatchers.plugins,
       // Runtime inputs the deploy matchers do not list: the API's auth routes.
-      /^supabase\/functions\/_backend\/auth\//,
+      /^backend\/functions\/_backend\/auth\//,
       // The image build: lockfile, plugin self-host entry's shared bridge, generator, shim.
       /^bun\.lock$/,
       /^patches\//,
-      /^supabase\/functions\/shared\//,
+      /^backend\/functions\/shared\//,
       /^selfhost\/capgo-workers\//,
       /^selfhost\/r2-shim\/src\//,
       /^scripts\/selfhost\//,
       /^scripts\/(cloudflare|lib\/cloudflare-config)\.ts$/,
       // The smoke test prepares its database like capgo-setup, then loads the seed.
       ...setupMatchers.slice(1),
-      /^supabase\/seed\.sql$/,
+      /^backend\/seed\.sql$/,
     ],
   },
   {
@@ -74,9 +74,9 @@ export const SELFHOST_IMAGES: readonly SelfhostImage[] = [
       /^shared\//,
       /^packages\//,
       /^cli\/src\/key\//,
-      /^supabase\/functions\/shared\//,
-      /^supabase\/functions\/_backend\/utils\//,
-      /^supabase\/functions\/_backend\/plugin_runtime\/utils\//,
+      /^backend\/functions\/shared\//,
+      /^backend\/functions\/_backend\/utils\//,
+      /^backend\/functions\/_backend\/plugin_runtime\/utils\//,
       /^(package\.json|bun\.lock|bunfig\.toml|\.npmrc)$/,
       /^tsconfig(\.[a-z]+)?\.json$/,
       /^patches\//,

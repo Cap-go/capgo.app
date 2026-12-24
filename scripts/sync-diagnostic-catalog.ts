@@ -22,4 +22,4 @@ const entries = [...source.matchAll(/^### `([^`]+)`\n([\s\S]*?)(?=^### |^## |$(?
     docs_url: `https://capgo.app/docs/plugins/updater/debugging/#${code.toLowerCase()}`,
   }]]
 })
-await writeFile(new URL('../supabase/functions/_backend/utils/diagnosticCatalog.json', import.meta.url), `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`)
+await writeFile(new URL('../backend/functions/_backend/utils/diagnosticCatalog.json', import.meta.url), `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`)

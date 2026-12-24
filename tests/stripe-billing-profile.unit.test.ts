@@ -1,6 +1,6 @@
-import type { InAppBillingContext } from '../supabase/functions/_backend/utils/stripe_in_app'
+import type { InAppBillingContext } from '../backend/functions/_backend/utils/stripe_in_app'
 import { describe, expect, it, vi } from 'vitest'
-import { addBillingTaxId, getBillingProfile, parseBillingDetails, removeBillingTaxId, updateBillingDetails } from '../supabase/functions/_backend/utils/stripe_billing_profile'
+import { addBillingTaxId, getBillingProfile, parseBillingDetails, removeBillingTaxId, updateBillingDetails } from '../backend/functions/_backend/utils/stripe_billing_profile'
 
 const details = {
   name: 'Example Company', email: 'billing@example.com', phone: '',

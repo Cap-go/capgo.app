@@ -10,12 +10,12 @@ import {
   toAnalyticsEngineIndex,
   writeAnalyticsDataPoint,
   writeAnalyticsDataPointRetryOnce,
-} from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
-import * as logging from '../supabase/functions/_backend/plugin_runtime/utils/logging.ts'
-import { safeParseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
-import { statsRequestSchema, updateRequestSchema } from '../supabase/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
-import { trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { isValidAppId } from '../supabase/functions/_backend/utils/utils.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import * as logging from '../backend/functions/_backend/plugin_runtime/utils/logging.ts'
+import { safeParseSchema } from '../backend/functions/_backend/utils/schema_validation.ts'
+import { statsRequestSchema, updateRequestSchema } from '../backend/functions/_backend/plugin_runtime/utils/plugin_validation.ts'
+import { trackBandwidthUsageCF } from '../backend/functions/_backend/utils/cloudflare.ts'
+import { isValidAppId } from '../backend/functions/_backend/utils/utils.ts'
 import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 
 const byteLength = (value: string) => new TextEncoder().encode(value).length

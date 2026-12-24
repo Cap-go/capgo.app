@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { Liquid } from 'liquidjs'
 import { describe, expect, it } from 'vitest'
 
-const base = new URL('../supabase/templates/bento/', import.meta.url)
+const base = new URL('../backend/templates/bento/', import.meta.url)
 const templates = JSON.parse(readFileSync(new URL('templates.json', base), 'utf8')) as { id: number, workflow: string, file: string, subject: string, inbox_snippet?: string }[]
 const engine = new Liquid()
 const read = (file: string) => readFileSync(new URL(file, base), 'utf8')

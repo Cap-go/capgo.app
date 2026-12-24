@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { afterAll, describe, expect, it } from 'vitest'
-import { refreshAppOnboardingBatch } from '../supabase/functions/_backend/utils/app_onboarding_refresh.ts'
-import { getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
+import { refreshAppOnboardingBatch } from '../backend/functions/_backend/utils/app_onboarding_refresh.ts'
+import { getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
 import { getPostgresClient } from './test-utils.ts'
 
 afterAll(async () => (await getPostgresClient()).end())

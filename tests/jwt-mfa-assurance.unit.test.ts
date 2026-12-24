@@ -1,4 +1,4 @@
-import type { AuthInfo } from '../supabase/functions/_backend/utils/hono.ts'
+import type { AuthInfo } from '../backend/functions/_backend/utils/hono.ts'
 import { HTTPException } from 'hono/http-exception'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
@@ -12,12 +12,12 @@ const { closeClientMock, getPgClientMock, queryMock } = vi.hoisted(() => ({
   queryMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
 }))
 
-const { assertJwtMfaAssurance, getJwtAal } = await import('../supabase/functions/_backend/utils/jwt_mfa_assurance.ts')
+const { assertJwtMfaAssurance, getJwtAal } = await import('../backend/functions/_backend/utils/jwt_mfa_assurance.ts')
 
 function createContext() {
   return {

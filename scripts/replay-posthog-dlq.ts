@@ -1,7 +1,7 @@
 import type { QueueApi, QueueEnvironment } from './lib/posthog-queues.ts'
 import { Buffer } from 'node:buffer'
 import process from 'node:process'
-import { replayablePostHogMessage } from '../supabase/functions/_backend/utils/posthog_queue.ts'
+import { replayablePostHogMessage } from '../backend/functions/_backend/utils/posthog_queue.ts'
 import { createQueueApi, queueEnvironment, verifiedQueue } from './lib/posthog-queues.ts'
 
 interface PullMessage {

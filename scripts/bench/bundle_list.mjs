@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import os from 'node:os'
-import * as pg from '../../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import * as pg from '../../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { USER_ID, USER_ID_2 } from '../../tests/test-utils.ts'
 
 // Local seeded Supabase only. Copied tables retain the live indexes and read
@@ -24,7 +24,10 @@ const org = randomUUID()
 const deniedOrg = randomUUID()
 const key = randomUUID()
 const views = Object.fromEntries(['before', 'after'].map(side => [side, `${schema}_${side}`]))
-const migration = readFileSync(new URL('../../supabase/migrations/20261029025503_bundle_list_index.sql', import.meta.url), 'utf8')
+const baseline = readFileSync(new URL('../../backend/migrations/20261215120000_baseline.sql', import.meta.url), 'utf8')
+const indexMatch = baseline.match(/^CREATE INDEX idx_app_versions_app_deleted_created_at\b[^;]+;/m)
+assert(indexMatch, 'Missing idx_app_versions_app_deleted_created_at in backend/migrations/20261215120000_baseline.sql')
+const migration = indexMatch[0]
 const results = { rows: 300000, targetRows: 6000, errors: 0, work: { sqlPages: 0, httpPages: 0 }, runs: {}, plans: {}, http: {} }
 const quote = pg.escapeLiteral
 let keyId

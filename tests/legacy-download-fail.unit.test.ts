@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { countsAsBundleFailure as countsAsBundleFailurePlugin, isLegacyDownloadFailPlugin as isLegacyPlugin } from '../supabase/functions/_backend/plugin_runtime/utils/legacyDownloadFail.ts'
-import { countsAsBundleFailure, isLegacyDownloadFailPlugin, legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, mergeLegacyCheckFailures, subtractLegacyDownloadFails, sumLegacyDownloadFails, summarizeLegacyCheckFailures, UPDATE_CHECK_ERROR_MIN_PLUGIN_VERSION } from '../supabase/functions/_backend/utils/legacyDownloadFail.ts'
+import { countsAsBundleFailure as countsAsBundleFailurePlugin, isLegacyDownloadFailPlugin as isLegacyPlugin } from '../backend/functions/_backend/plugin_runtime/utils/legacyDownloadFail.ts'
+import { countsAsBundleFailure, isLegacyDownloadFailPlugin, legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, mergeLegacyCheckFailures, subtractLegacyDownloadFails, sumLegacyDownloadFails, summarizeLegacyCheckFailures, UPDATE_CHECK_ERROR_MIN_PLUGIN_VERSION } from '../backend/functions/_backend/utils/legacyDownloadFail.ts'
 import { formatLegacyPluginVersions } from '../src/composables/useReleaseLive.ts'
-import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { buildLegacyCheckFailuresQueryCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
+import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import { buildLegacyCheckFailuresQueryCF } from '../backend/functions/_backend/utils/cloudflare.ts'
 
 const LEGACY = ['0.9.1', '4.42.0', '5.10.3', '6.0.0', '6.52.9', '7.17.0', '7.52.1', '8.0.0', '8.9.12', '8.51.16', '8.52.0']
 const FIXED = ['6.53.0', '7.53.0', '8.53.0', '8.53.1-beta.2', '8.60.0', '8.100.0', '9.0.0', '10.1.0']

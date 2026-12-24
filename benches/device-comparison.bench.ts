@@ -1,11 +1,11 @@
-import type { DeviceWithoutCreatedAt } from '../supabase/functions/_backend/utils/types.ts'
+import type { DeviceWithoutCreatedAt } from '../backend/functions/_backend/utils/types.ts'
 import { bench, describe } from 'vitest'
 import {
   buildNormalizedDeviceForWrite,
   hasComparableDeviceChanged,
   toComparableDevice,
   toComparableExisting,
-} from '../supabase/functions/_backend/utils/deviceComparison.ts'
+} from '../backend/functions/_backend/utils/deviceComparison.ts'
 
 const fullDevice: DeviceWithoutCreatedAt = {
   app_id: 'com.example.app',

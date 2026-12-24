@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
-import { MAX_PLUGIN_STATE_DOCUMENTS, PLUGIN_STATE_READ_CONCURRENCY, withPluginStateDocument } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateReadBudget.ts'
-import { PluginStateMiss } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
+import { MAX_PLUGIN_STATE_DOCUMENTS, PLUGIN_STATE_READ_CONCURRENCY, withPluginStateDocument } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateReadBudget.ts'
+import { PluginStateMiss } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateRegistry.ts'
 
 describe('plugin state request document budget', () => {
   it('caps simultaneous document loads and completes queued work', async () => {

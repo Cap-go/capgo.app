@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   AI_INSTRUCTIONS_COPIED_EVENT,
   buildAiInstructionsCopiedBentoEvent,
-} from '../supabase/functions/_backend/utils/onboarding_copy_tracking.ts'
+} from '../backend/functions/_backend/utils/onboarding_copy_tracking.ts'
 
 describe('onboarding copy tracking', () => {
   it.concurrent('builds a per-attempt Bento event for the allowlisted AI copy', () => {

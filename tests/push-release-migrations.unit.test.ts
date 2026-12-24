@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -7,13 +7,44 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 const DATABASE_URL = 'postgresql://db.example/postgres'
 const INCLUDE_ALL_MARKER = 'Rerun the command with --include-all flag to apply these migrations:'
 
-// The fake CLI appends one line per call to $CALLS_FILE. The dry run prints $DRY_RUN_OUTPUT
-// and fails when it is set; $FAIL_APPLY makes the real push fail.
+// The fake CLI verifies --workdir contains a real supabase/ directory (not a symlink escaping
+// --workdir) holding config.toml, migrations, and templates so Supabase CLI v3 path containment
+// checks pass, then appends one normalized line per call to $CALLS_FILE. The dry run prints
+// $DRY_RUN_OUTPUT and fails when it is set; $FAIL_APPLY makes the real push fail.
 const FAKE_SUPABASE = `#!/usr/bin/env bash
 remote=''
-for arg in "$@"; do [[ "$arg" == --remote=* ]] && remote="\${arg#--remote=}"; done
-echo "supabase $remote $*" | sed "s| --remote=[^ ]*||" >> "$CALLS_FILE"
-if [[ "$*" == *--dry-run* ]]; then
+workdir=''
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --remote=*) remote="\${1#--remote=}"; shift ;;
+    --workdir) workdir="$2"; args+=("--workdir" "<WORKDIR>"); shift 2 ;;
+    --workdir=*) workdir="\${1#--workdir=}"; args+=("--workdir" "<WORKDIR>"); shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+if [[ -z "$workdir" || -L "$workdir/supabase" || ! -d "$workdir/supabase/migrations" ]]; then
+  echo "expected real workdir directory: $workdir/supabase/migrations" >&2
+  exit 2
+fi
+if [[ ! -f "$workdir/supabase/config.toml" || ! -f "$workdir/supabase/templates/confirmation.html" ]]; then
+  echo "missing config.toml or templates inside $workdir/supabase" >&2
+  exit 2
+fi
+if [[ -L "$workdir/supabase/config.toml" || -L "$workdir/supabase/templates" || -L "$workdir/supabase/templates/confirmation.html" ]]; then
+  echo "config.toml and templates must be copied files, not symlinks" >&2
+  exit 2
+fi
+real_workdir="$(cd "$workdir" && pwd -P)"
+real_config="$(cd "$(dirname "$workdir/supabase/config.toml")" && pwd -P)/$(basename "$workdir/supabase/config.toml")"
+real_template="$(cd "$(dirname "$workdir/supabase/templates/confirmation.html")" && pwd -P)/$(basename "$workdir/supabase/templates/confirmation.html")"
+if [[ "$real_config" != "$real_workdir/"* || "$real_template" != "$real_workdir/"* ]]; then
+  echo "config or template resolves outside workdir: $real_config / $real_template" >&2
+  exit 2
+fi
+ls "$workdir/supabase/migrations"/*.sql >/dev/null || exit 3
+echo "supabase $remote \${args[*]}" >> "$CALLS_FILE"
+if [[ "\${args[*]}" == *--dry-run* ]]; then
   [[ -z "\${DRY_RUN_OUTPUT:-}" ]] && exit 0
   printf '%b\\n' "$DRY_RUN_OUTPUT"
   exit 1
@@ -51,12 +82,13 @@ describe('push-release-migrations.sh', () => {
     return { status: result.status, stderr: result.stderr, calls }
   }
 
-  it('pushes migrations to DATABASE_URL only', () => {
+  it('exposes real backend/migrations through --workdir and pushes to DATABASE_URL only', () => {
+    expect(readdirSync(join(process.cwd(), 'backend', 'migrations')).some(file => file.endsWith('.sql'))).toBe(true)
     const result = push({})
-    expect(result.status).toBe(0)
+    expect(result.status, result.stderr).toBe(0)
     expect(result.calls).toEqual([
-      `supabase ${DATABASE_URL} db push --dry-run`,
-      `supabase ${DATABASE_URL} db push --yes`,
+      `supabase ${DATABASE_URL} db push --workdir <WORKDIR> --dry-run`,
+      `supabase ${DATABASE_URL} db push --workdir <WORKDIR> --yes`,
     ])
   })
 
@@ -70,15 +102,15 @@ describe('push-release-migrations.sh', () => {
   it('fails the deploy when the real push fails after a clean dry run', () => {
     const result = push({ FAIL_APPLY: '1' })
     expect(result.status).toBe(1)
-    expect(result.calls.at(-1)).toBe(`supabase ${DATABASE_URL} db push --yes`)
+    expect(result.calls.at(-1)).toBe(`supabase ${DATABASE_URL} db push --workdir <WORKDIR> --yes`)
   })
 
   it('pushes with --include-all when only allowlisted out-of-order migrations are pending', () => {
     const result = push({ DRY_RUN_OUTPUT: `${INCLUDE_ALL_MARKER}\\nsupabase/migrations/20261125134644_drop_pg_net.sql` })
-    expect(result.status).toBe(0)
+    expect(result.status, result.stderr).toBe(0)
     expect(result.calls).toEqual([
-      `supabase ${DATABASE_URL} db push --dry-run`,
-      `supabase ${DATABASE_URL} db push --include-all --yes`,
+      `supabase ${DATABASE_URL} db push --workdir <WORKDIR> --dry-run`,
+      `supabase ${DATABASE_URL} db push --workdir <WORKDIR> --include-all --yes`,
     ])
   })
 
@@ -88,6 +120,6 @@ describe('push-release-migrations.sh', () => {
   ])('refuses to push on %s', (_name, output) => {
     const result = push({ DRY_RUN_OUTPUT: output })
     expect(result.status).toBe(1)
-    expect(result.calls).toEqual([`supabase ${DATABASE_URL} db push --dry-run`])
+    expect(result.calls).toEqual([`supabase ${DATABASE_URL} db push --workdir <WORKDIR> --dry-run`])
   })
 })

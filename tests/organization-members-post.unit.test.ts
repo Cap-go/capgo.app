@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeInviteRole } from '../supabase/functions/_backend/public/organization/members/post.ts'
+import { normalizeInviteRole } from '../backend/functions/_backend/public/organization/members/post.ts'
 
 describe('normalizeInviteRole', () => {
   it.concurrent('keeps RBAC role names unchanged', () => {

@@ -47,30 +47,30 @@ const getEffectiveDeviceChannelNamePostgresMock = vi.fn(async () => null)
 
 ;(globalThis as any).EdgeRuntime = undefined
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/appStatus.ts', () => ({
   getAppStatus: getAppStatusMock,
   setAppStatus: setAppStatusMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/discord.ts', () => ({
   sendDiscordAlert500: vi.fn(() => Promise.resolve()),
   sendDiscordAlert: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/invalids_ip.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/invalids_ip.ts', () => ({
   invalidIpInfo: vi.fn(async () => ({ blocked: false })),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/notifications.ts', () => ({
   sendNotifOrgCached: vi.fn(() => Promise.resolve()),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: vi.fn(() => Promise.resolve()),
   getAppOwnerPostgres: getAppOwnerPostgresMock,
   getPgExecutor: getPgExecutorMock,
@@ -80,15 +80,15 @@ vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   lookupAppVersionPostgres: lookupAppVersionPostgresMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsMau: createStatsMauMock,
   createStatsVersion: createStatsVersionMock,
   onPremStats: onPremStatsMock,
   sendStatsAndDevice: sendStatsAndDeviceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: vi.fn((_c: unknown, p: Promise<unknown> | (() => Promise<unknown>)) => {
@@ -119,7 +119,7 @@ function statsEvent(overrides: Record<string, unknown> = {}) {
 }
 
 async function postStats(body: unknown) {
-  const { app } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
+  const { app } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts')
   return app.fetch(new Request('http://localhost/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -207,7 +207,7 @@ describe('stats batch reads', () => {
   })
 
   it('refuses a batch over the cap before any database read', async () => {
-    const { MAX_STATS_BATCH_SIZE } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
+    const { MAX_STATS_BATCH_SIZE } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts')
     const response = await postStats(Array.from({ length: MAX_STATS_BATCH_SIZE + 1 }, () => statsEvent()))
     const body = await response.json() as { error: string }
 
@@ -218,7 +218,7 @@ describe('stats batch reads', () => {
   })
 
   it('accepts a batch at the cap', async () => {
-    const { MAX_STATS_BATCH_SIZE } = await import('../supabase/functions/_backend/plugin_runtime/plugins/stats.ts')
+    const { MAX_STATS_BATCH_SIZE } = await import('../backend/functions/_backend/plugin_runtime/plugins/stats.ts')
     const response = await postStats(Array.from({ length: MAX_STATS_BATCH_SIZE }, () => statsEvent({ action: 'app_moved_to_foreground' })))
 
     expect(response.status).toBe(200)

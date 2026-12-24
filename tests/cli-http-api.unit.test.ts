@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/private/cli/index.ts'
+import { app } from '../backend/functions/_backend/private/cli/index.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -137,12 +137,12 @@ const CALLER_CLIENT = mockPgClient(async (text: string, values: readonly unknown
   return { rows: data == null ? [] : [data as Record<string, unknown>] }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient((text, values) => mocks.adminQuery(text, values)),
   closeClient: () => {},
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   apikeyPrincipal: (_c: unknown, apikey: string) => ({ kind: 'apikey', apikey }),
   withRlsContext: async (_c: unknown, principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     mocks.principals.push(principal)
@@ -160,7 +160,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareKey: () => async (c: any, next: () => Promise<void>) => {
     c.set('apikey', mocks.apikey)
     c.set('capgkey', mocks.apikey.key)
@@ -168,13 +168,13 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: (...args: unknown[]) => mocks.checkPermission(...args),
   checkPermissionsBatch: (c: unknown, checks: Array<{ permission: string, scope: unknown }>) =>
     Promise.all(checks.map(check => mocks.checkPermission(c, check.permission, check.scope))),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_storage.ts', () => ({
   uploadImage: (_c: unknown, ...args: unknown[]) => mocks.upload(...args),
 }))
 

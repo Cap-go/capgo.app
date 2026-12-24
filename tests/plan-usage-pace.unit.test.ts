@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { atCyclePace, cycleUsagePaceFactor, PACE_MIN_ELAPSED_DAYS } from '../supabase/functions/shared/plan-usage-pace.ts'
+import { atCyclePace, cycleUsagePaceFactor, PACE_MIN_ELAPSED_DAYS } from '../backend/functions/shared/plan-usage-pace.ts'
 
 const CYCLE_START = '2026-12-01T00:00:00Z'
 const CYCLE_END = '2026-12-31T00:00:00Z'

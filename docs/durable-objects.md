@@ -45,7 +45,7 @@ you have to assume that some handler leaves one behind.
 | `QueueConsumer`                             | api (`queue_do.ts`)                                          | one per pgmq queue                           | `settle()` after every run. No timers of its own. Not reset (see below)                                   |
 | `QueueDispatcher`                           | api (`cloudflare_workers/api/queue_dispatcher.ts`)           | exactly one (`global`)                       | The one allowed forever loop: a 1 s alarm. Stops when its binding is removed                              |
 | `ConsoleEvents`                             | api (`cloudflare_workers/api/console_events.ts`)             | one per org                                  | Hibernatable WebSockets. The alarm only exists while sockets do, and every socket expires after 5 minutes |
-| `UploadHandler` / `AttachmentUploadHandler` | files (`supabase/functions/_backend/files/uploadHandler.ts`) | one per upload                               | One cleanup alarm per upload (1 day), which does not re-arm                                               |
+| `UploadHandler` / `AttachmentUploadHandler` | files (`backend/functions/_backend/files/uploadHandler.ts`) | one per upload                               | One cleanup alarm per upload (1 day), which does not re-arm                                               |
 | `GoTrue`                                    | gotrue (`cloudflare_workers/gotrue/index.ts`)                | exactly one (`gotrue`)                       | Kept warm on purpose (`sleepAfter = '24h'`). It is a single container, not a fan-out                      |
 | `PluginStateRegion`                         | plugin (`cloudflare_workers/plugin/plugin_state_region_do.ts`) | 16 shards per non-EU regional prod plugin worker (`me`, `hk`, `jp`, `as`, `na`, `af`, `oc`, `sa`) plus `preprod` and `local` (`ps-region:<region>:<0..15>`); omitted on `prod_eu` (deploys via Workers Versions next to WEUR R2/KV) and `selfhost` | Pure synchronous SQLite + bounded in-memory LRU (256 entries / 8 MiB), 24h entry TTL, bounded indexed maintenance (up to 64 expired/excess rows pruned per write, max 4096 rows per shard), single-pointer-verified reads before KV, and `app_id`-scoped invalidation via `/plugin_state/prewarm` and `/plugin_state/region_sync`. Zero timers, alarms, sockets, `waitUntil`, or Hyperdrive clients |
 
@@ -57,7 +57,7 @@ inside its `QueueConsumer`.
 
 ### How the queue DOs stay safe
 
-1. **`DoRequestScope.settle()`** (`supabase/functions/_backend/utils/do_request_scope.ts`).
+1. **`DoRequestScope.settle()`** (`backend/functions/_backend/utils/do_request_scope.ts`).
    The scope stands in for the end of a Worker request. `backgroundTask()` hands
    work to its `waitUntil`. `pg.ts` registers every Hyperdrive client with
    `onEnd`. `settle()` waits for the background work, including work started

@@ -27,18 +27,18 @@ vi.mock('hono/adapter', () => ({
   getRuntimeKey: getRuntimeKeyMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg_client.ts', () => ({
   Client: ClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn(error => error),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/plugin_runtime/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/plugin_runtime/utils/utils.ts')>()
   return {
     ...actual,
     backgroundTask: vi.fn((_c, p) => p),
@@ -108,8 +108,8 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
 
   it.each(['workerd', 'node'])('serializes %s connection errors without copying the client', async (runtime) => {
     getRuntimeKeyMock.mockReturnValue(runtime)
-    const { getPgClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
-    const { cloudlogErr } = await import('../supabase/functions/_backend/plugin_runtime/utils/logging.ts')
+    const { getPgClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { cloudlogErr } = await import('../backend/functions/_backend/plugin_runtime/utils/logging.ts')
     vi.mocked(cloudlogErr).mockClear()
     await getPgClient(createContext(), true)
     const listener = clientOnMock.mock.calls.find(([event]) => event === 'error')?.[1]
@@ -139,7 +139,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
   })
 
   it('uses a fresh connected Client per Hyperdrive request and does not end() it', async () => {
-    const { getPgClient, closeClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { getPgClient, closeClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
 
     const first = await getPgClient(c, true)
@@ -162,7 +162,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
       releaseConnect = () => resolve(undefined)
     }))
 
-    const { getPgClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { getPgClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
 
     let settled: 'pending' | 'done' = 'pending'
@@ -183,7 +183,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
   })
 
   it('isolates Clients across different Hyperdrive connection strings', async () => {
-    const { getPgClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { getPgClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const a = createContext({
       HYPERDRIVE_CAPGO_READ_EU: { connectionString: 'postgres://hyperdrive-a' },
     })
@@ -206,7 +206,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
 
   it('uses Client + end() outside workerd (non-Hyperdrive contract)', async () => {
     getRuntimeKeyMock.mockReturnValue('node')
-    const { getPgClient, closeClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { getPgClient, closeClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext()
 
     const first = await getPgClient(c, true)
@@ -235,7 +235,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
       releaseConnect = () => resolve(undefined)
     }))
 
-    const { getPgClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { getPgClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const client = await getPgClient(createContext(), true)
 
     const p1 = client.query('SELECT 1')
@@ -255,7 +255,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
       .mockRejectedValueOnce(new Error('transient dial failure'))
       .mockResolvedValueOnce(undefined)
 
-    const { getPgClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { getPgClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const client = await getPgClient(createContext(), true)
 
     await expect(client.query('SELECT 1')).rejects.toThrow('transient dial failure')
@@ -268,7 +268,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
   })
 
   it('ends non-Hyperdrive workerd Clients and logs end failures without throwing', async () => {
-    const { cloudlogErr } = await import('../supabase/functions/_backend/plugin_runtime/utils/logging.ts')
+    const { cloudlogErr } = await import('../backend/functions/_backend/plugin_runtime/utils/logging.ts')
     // No Hyperdrive binding → falls through to MAIN_SUPABASE_DB_URL / non-Hyperdrive Client path
     ClientMock.mockImplementationOnce(function ClientMock(
       this: { on: typeof clientOnMock, connect: typeof clientConnectMock, query: typeof clientQueryMock, end: ReturnType<typeof vi.fn> },
@@ -283,7 +283,7 @@ describe('plugin_runtime Hyperdrive pg Client lifecycle', () => {
       return this
     })
 
-    const { getPgClient, closeClient } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg.ts')
+    const { getPgClient, closeClient } = await import('../backend/functions/_backend/plugin_runtime/utils/pg.ts')
     const c = createContext({
       HYPERDRIVE_CAPGO_READ_EU: undefined,
     })

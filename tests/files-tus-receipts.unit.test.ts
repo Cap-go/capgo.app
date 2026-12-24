@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { verifyManifestSizeReceiptFacts } from '../supabase/functions/_backend/utils/manifest_size_receipt.ts'
+import { verifyManifestSizeReceiptFacts } from '../backend/functions/_backend/utils/manifest_size_receipt.ts'
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
@@ -15,7 +15,7 @@ vi.mock('hono/adapter', async importOriginal => ({
   ...await importOriginal<typeof import('hono/adapter')>(),
   getRuntimeKey: () => 'workerd',
 }))
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: vi.fn(async () => {}),
   sendDiscordAlert: vi.fn(async () => {}),
 }))
@@ -28,8 +28,8 @@ function object(size: number, uploadedAt = now + 10_123): R2Object {
 }
 
 async function setup(size?: number) {
-  const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-  const { UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY, TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+  const { UploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+  const { UPLOAD_INFO_KEY, UPLOAD_OFFSET_KEY, TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
   const data = new Map<string, unknown>()
   if (size != null) {
     data.set(UPLOAD_INFO_KEY, { uploadLength: size })
@@ -106,7 +106,7 @@ describe('tus provider evidence receipts', () => {
   it('mints multipart completion evidence from returned provider metadata', async () => {
     let clock = now
     vi.spyOn(Date, 'now').mockImplementation(() => clock)
-    const { BUFFER_SIZE } = await import('../supabase/functions/_backend/files/util.ts')
+    const { BUFFER_SIZE } = await import('../backend/functions/_backend/files/util.ts')
     const size = BUFFER_SIZE + 1
     const { multipart, patch, bucket } = await setup(size)
     multipart.complete.mockImplementation(async () => {

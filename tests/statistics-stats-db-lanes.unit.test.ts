@@ -6,15 +6,15 @@ const closeClientMock = vi.fn()
 const releasePgClientMock = vi.fn()
 const queryMock = vi.fn<(...args: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>>(async () => ({ rows: [{ ok: true }] }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => ({
-  ...(await vi.importActual<typeof import('../supabase/functions/_backend/utils/pg.ts')>('../supabase/functions/_backend/utils/pg.ts')),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => ({
+  ...(await vi.importActual<typeof import('../backend/functions/_backend/utils/pg.ts')>('../backend/functions/_backend/utils/pg.ts')),
   getPgClient: (...args: unknown[]) => getPgClientMock(...args),
   closeClient: (...args: unknown[]) => closeClientMock(...args),
   releasePgClient: (...args: unknown[]) => releasePgClientMock(...args),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async () => ({
-  ...(await vi.importActual<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>('../supabase/functions/_backend/utils/pg_rls.ts')),
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async () => ({
+  ...(await vi.importActual<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>('../backend/functions/_backend/utils/pg_rls.ts')),
   // One fake transaction per read: record overlap on the same client.
   withRlsTransaction: async (pg: any, _principal: unknown, run: (client: unknown) => Promise<unknown>) => {
     if (pg.open)
@@ -33,7 +33,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async () => ({
   },
 }))
 
-const { statisticsTestUtils } = await import('../supabase/functions/_backend/public/statistics/index.ts')
+const { statisticsTestUtils } = await import('../backend/functions/_backend/public/statistics/index.ts')
 
 describe('statistics db lanes', () => {
   const active = { count: 0, max: 0 }

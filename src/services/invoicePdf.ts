@@ -1,8 +1,8 @@
-import type { InvoiceDocument } from '../../supabase/functions/shared/invoice-document'
+import type { InvoiceDocument } from '../../backend/functions/shared/invoice-document'
 import { downloadBlob } from '~/utils/downloadBlob'
-import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../supabase/functions/shared/invoice-pdf'
+import { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../backend/functions/shared/invoice-pdf'
 
-export { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../supabase/functions/shared/invoice-pdf'
+export { invoiceAssetFiles, invoiceFonts, invoicePdfDefinition } from '../../backend/functions/shared/invoice-pdf'
 
 export async function downloadInvoicePdf(invoice: InvoiceDocument, orgId: string, canDownload: () => boolean = () => true) {
   if (!canDownload())

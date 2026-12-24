@@ -2,18 +2,18 @@ import type { Context } from 'hono'
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildOpenAIRegistrationEvent, buildOpenAISubscriptionEvent, getOpenAISubscriptionSourceUrl, normalizeOpenAICurrency, normalizeOpenAIName, trackOpenAIRegistration, trackOpenAISubscription } from '../supabase/functions/_backend/utils/openai_ads.ts'
-import { getInvoicePayment, getOpenAIFirstPaymentAt, isFirstSubscriptionInvoicePaid, isIncompleteSubscriptionActivation, trackOpenAIFirstPayment } from '../supabase/functions/_backend/utils/openai_ads_first_payment.ts'
+import { buildOpenAIRegistrationEvent, buildOpenAISubscriptionEvent, getOpenAISubscriptionSourceUrl, normalizeOpenAICurrency, normalizeOpenAIName, trackOpenAIRegistration, trackOpenAISubscription } from '../backend/functions/_backend/utils/openai_ads.ts'
+import { getInvoicePayment, getOpenAIFirstPaymentAt, isFirstSubscriptionInvoicePaid, isIncompleteSubscriptionActivation, trackOpenAIFirstPayment } from '../backend/functions/_backend/utils/openai_ads_first_payment.ts'
 
 const envValues: Record<string, string> = {}
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => error,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_context: unknown, key: string) => envValues[key] ?? '',
 }))
 

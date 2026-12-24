@@ -14,23 +14,23 @@ const mocks = vi.hoisted(() => ({
   publicChannel: true,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: mocks.getPgClient,
   closeClient: mocks.closeClient,
   getPgExecutor: vi.fn(() => ({})),
   // Runs the body on the mocked client: tests see the same queries.
   withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))
-vi.mock('../supabase/functions/_backend/utils/org_email_notifications.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/org_email_notifications.ts', () => ({
   sendEmailToOrgMembers: mocks.sendEmailToOrgMembers,
   sendNotifToOrgMembersOnce: mocks.sendNotifToOrgMembersOnce,
 }))
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.sendEventToTracking }))
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({ purgeOnPremCache: mocks.purgeOnPremCache }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn((err: unknown) => String(err)) }))
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({ sendEventToTracking: mocks.sendEventToTracking }))
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({ purgeOnPremCache: mocks.purgeOnPremCache }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn(), serializeError: vi.fn((err: unknown) => String(err)) }))
 
-const { app: versionApp } = await import('../supabase/functions/_backend/triggers/on_version_create.ts')
-const { app: deployApp } = await import('../supabase/functions/_backend/triggers/on_deploy_history_create.ts')
+const { app: versionApp } = await import('../backend/functions/_backend/triggers/on_version_create.ts')
+const { app: deployApp } = await import('../backend/functions/_backend/triggers/on_deploy_history_create.ts')
 
 beforeEach(() => {
   vi.clearAllMocks()

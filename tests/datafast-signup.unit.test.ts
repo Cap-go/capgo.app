@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { getEnvMock } = vi.hoisted(() => ({ getEnvMock: vi.fn((_c: unknown, _key: string) => '') }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ getEnv: getEnvMock }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ getEnv: getEnvMock }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlog: vi.fn(), cloudlogErr: vi.fn() }))
 
-const { datafastApiUrl, DATAFAST_WEBSITE_ID, trackDatafastSignup } = await import('../supabase/functions/_backend/utils/datafast.ts')
+const { datafastApiUrl, DATAFAST_WEBSITE_ID, trackDatafastSignup } = await import('../backend/functions/_backend/utils/datafast.ts')
 
 const c = { get: () => 'request-id' } as any
 const VISITOR = 'a3ab2331-989f-4cfa-91c6-2461c9e3c6bd'

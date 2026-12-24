@@ -7,12 +7,12 @@ import {
   APP_LOG_TELEMETRY_SAMPLE_RATE,
   APP_LOG_VOLUME_SAMPLE_RATE,
   appLogDeviceKept,
-} from '../supabase/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
-import { CacheHelper, canonicalCacheHostname } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/appLogSampling.ts'
+import { CacheHelper, canonicalCacheHostname } from '../backend/functions/_backend/plugin_runtime/utils/cache.ts'
 import {
   SNIPPET_EDGE_ANSWER_DEFAULT_TTL_SECONDS,
   SNIPPET_EDGE_ANSWERS_TAG,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeAnswer.ts'
 import {
   chunkSnippetEdgeRecordsWithEnds,
   coalesceSnippetEdgeLogpushRecords,
@@ -20,11 +20,11 @@ import {
   estimateSnippetEdgeRecordPoints,
   recordIndexOfLegacyGroup,
   unpackSnippetEdgeChunk,
-} from '../supabase/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/snippetEdgeReplay.ts'
 import {
   recordUpdateEnumerationMiss,
   resetUpdateEnumerationMemoryForTests,
-} from '../supabase/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/updateOracleGuard.ts'
 
 function createMemoryCache() {
   const store = new Map<string, Response>()

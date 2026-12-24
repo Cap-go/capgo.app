@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { env } from 'node:process'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { parseSchema } from '../supabase/functions/_backend/utils/schema_validation.ts'
+import { parseSchema } from '../backend/functions/_backend/utils/schema_validation.ts'
 
 import { APP_NAME, createAppVersions, getBaseData, getEndpointUrl, getSupabaseClient, getVersionFromAction, headers, ORG_ID, postUpdate, resetAndSeedAppData, resetAppData, resetAppDataStats, USER_ID,   deleteVersionManifests,   insertManifestRows, } from './test-utils.ts'
 

@@ -21,7 +21,7 @@
  *   --concurrency=4
  *   --env-file=./internal/cloudflare/.env.preprod
  */
-import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import {
@@ -29,9 +29,9 @@ import {
   MAX_ANALYTICS_ENGINE_INDEX_BYTES,
   resolveAnalyticsEngineAppIdIndex,
   toAnalyticsEngineIndex,
-} from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
-import { escapeSqlString } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, sumLegacyDownloadFails } from '../supabase/functions/_backend/utils/legacyDownloadFail.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { escapeSqlString } from '../backend/functions/_backend/utils/cloudflare.ts'
+import { legacyDownloadFailKey, legacyDownloadFailPluginSqlCF, sumLegacyDownloadFails } from '../backend/functions/_backend/utils/legacyDownloadFail.ts'
 import { asyncPool, connectAdminDb, DEFAULT_ENV_FILE, getArgValue, getRequiredEnv, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
 
 const DAY_MS = 86_400_000

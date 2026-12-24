@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchStoreMetadata } from '../supabase/functions/_backend/public/app/store_metadata.ts'
+import { fetchStoreMetadata } from '../backend/functions/_backend/public/app/store_metadata.ts'
 
 function createContext() {
   return {

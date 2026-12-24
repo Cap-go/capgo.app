@@ -11,7 +11,7 @@ import {
   MIN_BUILD_TIMEOUT_SECONDS,
   normalizeBuildTimeoutSeconds,
   shouldApplyBuildTimeout,
-} from '../supabase/functions/_backend/utils/build_timeout.ts'
+} from '../backend/functions/_backend/utils/build_timeout.ts'
 
 describe('build timeout helpers', () => {
   it.concurrent('defaults and clamps timeout settings', () => {

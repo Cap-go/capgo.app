@@ -7,23 +7,23 @@ const mocks = vi.hoisted(() => ({
   withRlsContext: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/hono_jwt.ts')>()
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/hono_jwt.ts')>()
   return {
     ...actual,
     getClaimsFromJWT: mocks.getClaimsFromJWT,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: mocks.withRlsContext,
   }
 })
 
-const { verifyEmailOtpAuthSession } = await import('../supabase/functions/_backend/private/verify_email_otp.ts')
+const { verifyEmailOtpAuthSession } = await import('../backend/functions/_backend/private/verify_email_otp.ts')
 
 const OTP_CLAIMS = { sub: 'user-123', role: 'authenticated', amr: [{ method: 'otp', timestamp: 1 }] }
 

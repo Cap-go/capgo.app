@@ -5,17 +5,17 @@ const createStatsVersionMock = vi.fn(() => Promise.resolve())
 const sendStatsAndDeviceMock = vi.fn(() => Promise.resolve())
 const backgroundTaskMock = vi.fn((_c: unknown, task: Promise<unknown>) => task)
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/plugin_stats.ts', () => ({
   createStatsMau: createStatsMauMock,
   createStatsVersion: createStatsVersionMock,
   sendStatsAndDevice: sendStatsAndDeviceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/utils.ts', () => ({
   backgroundTask: backgroundTaskMock,
 }))
 
-const { recordUpdatesMauOnce, recordUpdatesVersionGetStatsOnce } = await import('../supabase/functions/_backend/plugin_runtime/utils/update.ts')
+const { recordUpdatesMauOnce, recordUpdatesVersionGetStatsOnce } = await import('../backend/functions/_backend/plugin_runtime/utils/update.ts')
 
 // Each call gets a fresh raw request: the "once" bookkeeping is keyed by c.req.raw.
 function createContext() {

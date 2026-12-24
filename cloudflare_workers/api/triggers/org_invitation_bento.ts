@@ -1,11 +1,11 @@
 import type { Context } from 'hono'
-import type { BentoBatchEvent } from '../../../supabase/functions/_backend/utils/bento.ts'
-import type { MiddlewareKeyVariables } from '../../../supabase/functions/_backend/utils/hono.ts'
-import type { PgQueryClient } from '../../../supabase/functions/_backend/utils/pg.ts'
+import type { BentoBatchEvent } from '../../../backend/functions/_backend/utils/bento.ts'
+import type { MiddlewareKeyVariables } from '../../../backend/functions/_backend/utils/hono.ts'
+import type { PgQueryClient } from '../../../backend/functions/_backend/utils/pg.ts'
 import type { OrgInvitation } from './org_invitation_email.ts'
-import { BENTO_EMPTY_FIELD_VALUE, isBentoConfigured, trackBentoEvents, updateBentoFields } from '../../../supabase/functions/_backend/utils/bento.ts'
-import { cloudlog } from '../../../supabase/functions/_backend/utils/logging.ts'
-import { closeClient, getPgClient, withPgTransaction } from '../../../supabase/functions/_backend/utils/pg.ts'
+import { BENTO_EMPTY_FIELD_VALUE, isBentoConfigured, trackBentoEvents, updateBentoFields } from '../../../backend/functions/_backend/utils/bento.ts'
+import { cloudlog } from '../../../backend/functions/_backend/utils/logging.ts'
+import { closeClient, getPgClient, withPgTransaction } from '../../../backend/functions/_backend/utils/pg.ts'
 import { escapeHtml } from '../email_templates/render.ts'
 import {
   listOpenOrgInvitationsForBento,

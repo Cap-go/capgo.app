@@ -1,10 +1,10 @@
-import type { ConsoleDataClient, ConsoleQuery, FunctionInvokeOptions, RealtimeChannel, RealtimeChannelStatus } from '../../supabase/functions/_backend/utils/console_contract'
+import type { ConsoleDataClient, ConsoleQuery, FunctionInvokeOptions, RealtimeChannel, RealtimeChannelStatus } from '../../backend/functions/_backend/utils/console_contract'
 import type { Database } from '~/types/database.types'
 import { getConsoleApiHost } from '~/services/consoleApiHost'
 import { createConsoleAuthClient, resolveConsoleApiBase } from '~/services/consoleAuth'
 import { invalidateImageCache } from '~/services/imageCache'
 
-export type { AuthChangeEvent, AuthError, Factor, RealtimeChannel, Session, User } from '../../supabase/functions/_backend/utils/console_contract'
+export type { AuthChangeEvent, AuthError, Factor, RealtimeChannel, Session, User } from '../../backend/functions/_backend/utils/console_contract'
 
 /**
  * Console transport to the Capgo API (VITE_API_HOST).

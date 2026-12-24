@@ -23,36 +23,36 @@ const {
   gotrueAdminMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: cloudlogMock,
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => JSON.stringify(error),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/organization_invitation_posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/organization_invitation_posthog.ts', () => ({
   captureOrganizationInvitationPosthogEvent: captureInvitationEventMock,
   sanitizeOrganizationInvitationFailureReason: (_error: unknown, fallback: string) => fallback,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
   withPgTransaction: async (pg: unknown, run: (client: unknown) => unknown) => run(pg),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_admin.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_admin.ts', () => ({
   gotrueAdmin: gotrueAdminMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/gotrue_auth.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/gotrue_auth.ts', () => ({
   gotrueAuth: gotrueAuthMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/user_preferences.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/user_preferences.ts', () => ({
   syncUserPreferenceTags: vi.fn(),
 }))
 
-const { app } = await import('../supabase/functions/_backend/private/accept_invitation.ts')
+const { app } = await import('../backend/functions/_backend/private/accept_invitation.ts')
 
 const FUTURE_USER_ID = '1311385a-996f-4a0c-a758-75377255692a'
 const EXISTING_USER_ID = '550e8400-e29b-41d4-a716-446655440000'
