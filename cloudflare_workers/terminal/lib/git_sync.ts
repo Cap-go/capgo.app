@@ -225,11 +225,13 @@ function matches(mode,oids){
         hash.update(chunk.subarray(0,n));
         remaining-=n;
       }
-      const end=fs.fstatSync(fd,{bigint:true});
-      if(end.ctimeNs!==st.ctimeNs||end.size!==st.size||end.mode!==st.mode)return false;
+      if(!unchanged(st,fs.fstatSync(fd,{bigint:true})))return false;
     }finally{fs.closeSync(fd)}
   }
-  return oids.includes(hash.digest("hex"));
+  return oids.includes(hash.digest("hex"))&&st;
+}
+function unchanged(st,end){
+  return end.ctimeNs===st.ctimeNs&&end.mtimeNs===st.mtimeNs&&end.size===st.size&&end.mode===st.mode;
 }
 function restore(base){
   try{fs.linkSync(held,base)}
@@ -262,7 +264,10 @@ function visit(raw,mode,oids,entry){
   const fds=[rootFd];
   try{
     for(const seg of parts.slice(0,-1)){
-      const fd=fs.openSync(seg,F);
+      // The cached tree can have a file where the remote tree has a directory (or vice versa).
+      let fd;
+      try{fd=fs.openSync(seg,F)}
+      catch(e){if(rollback&&e.code==="ENOTDIR")return;throw e}
       fds.push(fd);
       process.chdir(linuxFd?"/proc/self/fd/"+fd:seg.toString("utf8"));
     }
@@ -275,10 +280,13 @@ function visit(raw,mode,oids,entry){
     }
     fs.writeFileSync(original,raw);
     fs.renameSync(base,held);
-    let clean=false;
-    try{clean=matches(mode,oids)}
-    finally{if(!clean)restore(base)}
-    if(!clean){if(!rollback)failed.push(raw);return}
+    // Rename does not revoke open descriptors. Recheck after hashing. A writer can still race the unlink.
+    let remove=false;
+    try{
+      const clean=matches(mode,oids);
+      remove=clean&&unchanged(clean,fs.lstatSync(held,{bigint:true}));
+    }finally{if(!remove)restore(base)}
+    if(!remove){if(!rollback)failed.push(raw);return}
     fs.unlinkSync(held);
     removeEmptyParents(parts,fds);
   }catch(e){
@@ -320,14 +328,27 @@ if(failed.length){
 fs.closeSync(rootFd);
 `
 
-// Lists target paths (argv 1) that still exist as files and are not part of the previous tree (argv 2).
+// Paths from the outgoing tree (stdin) that still exist as files outside the incoming tree (fd 3).
 const LEFTOVER_NODE = [
   'const fs=require("fs");',
   'const read=f=>fs.readFileSync(f,"latin1").split("\\0").filter(Boolean);',
-  'const keep=new Set(read(process.argv[2]));',
-  'const left=[...new Set(read(process.argv[1]))].filter(p=>{if(keep.has(p))return false;try{return !fs.lstatSync(Buffer.from(p,"latin1")).isDirectory()}catch(e){if(e.code==="ENOENT"||e.code==="ENOTDIR")return false;throw e}});',
+  'const keep=new Set(read(3));',
+  'const left=[...new Set(read(0))].filter(p=>{if(keep.has(p))return false;try{return !fs.lstatSync(Buffer.from(p,"latin1")).isDirectory()}catch(e){if(e.code==="ENOENT"||e.code==="ENOTDIR")return false;throw e}});',
   'if(left.length){console.log("Files from the interrupted switch were changed and are still in the workspace; move or remove them and retry:");for(const p of left)process.stdout.write(Buffer.from("  "+p+"\\n","latin1"));process.exitCode=1}',
 ].join('')
+
+const MISSING_PATHS_NODE = String.raw`
+const fs=require("fs");
+for(const name of fs.readFileSync(0,"latin1").split("\0")){
+  if(!name)continue;
+  const path=Buffer.from(name,"latin1");
+  try{fs.lstatSync(path)}
+  catch(e){
+    if(e.code!=="ENOENT")throw e;
+    process.stdout.write(Buffer.from(name+"\0","latin1"));
+  }
+}
+`
 
 const PRUNE_NUL_HELPER = [
   'scope_ws() {',
@@ -352,6 +373,9 @@ const PRUNE_NUL_HELPER = [
   '  scope_ws "$1" --no-replace-objects ls-tree -r -z "$2" > "$prune_all" || return 1',
   '  prune_nul rollback "$1" "$2" "$prune_all"',
   '}',
+  'check_leftovers() {',
+  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${LEFTOVER_NODE}' < "$1" 3< "$2"`,
+  '}',
   // Removes the files of an unfinished switch: target scope, previous scope, previous tree, then the recorded remote
   // and local target commits. Fails when a target file that the previous tree does not have is still in the workspace.
   'prune_switch_target() {',
@@ -370,7 +394,7 @@ const PRUNE_NUL_HELPER = [
   '    scope_ws "$target_dir" ls-tree -r -z --name-only "$target_commit" 2>/dev/null >> "$target_paths" || return 1',
   '  done',
   '  if [ -n "$2" ]; then scope_ws "$2" ls-tree -r -z --name-only "$3" 2>/dev/null > "$target_keep" || return 1; fi',
-  `  "\${CAPGO_PRUNE_NODE:-node}" -e '${LEFTOVER_NODE}' "$target_paths" "$target_keep" || return 1`,
+  '  check_leftovers "$target_paths" "$target_keep" || return 1',
   '  rm -f "$target_paths" "$target_keep"',
   // The files are gone, so the next checkout of this scope must not see them as local deletions.
   '  scope_ws "$target_dir" read-tree --empty 2>/dev/null',
@@ -385,15 +409,22 @@ const PRUNE_NUL_HELPER = [
   '  scope_dir="$1"',
   '  require_unlocked_scope "$scope_dir" || return 1',
   '  if [ -f "$scope_dir/MERGE_HEAD" ]; then',
-  '    scope_ws "$scope_dir" merge --abort 2>/dev/null || rm -f "$scope_dir/MERGE_HEAD"',
+  // An abort can discard a resolution written after the interruption. Keep unmerged or staged work intact.
+  '    scope_ws "$scope_dir" diff-index --cached --quiet HEAD -- || { echo "An interrupted merge has pending changes. Save the resolution and finish the merge before retrying."; return 1; }',
+  '    scope_ws "$scope_dir" merge --quit || return 1',
   '  fi',
   '}',
-  // $2 is the root-recorded tree whose files were pruned. The scope index is sandbox-writable, so rebuild it from that tree.
-  // Update the stat data of the files it writes: a pruned file can have had other clean bytes, with another size.
+  // Keep an existing index, including staged changes. ls-files --deleted hides missing skip-worktree paths.
+  // Select absent paths as capgo and update stat data only for files actually written.
   'restore_missing() {',
+  '  if [ ! -e "$1/index" ]; then scope_ws "$1" read-tree "$2" || return 1; fi',
+  '  tracked="$GIT_BASE/.capgo-restore-list-$$"',
   '  missing="$GIT_BASE/.capgo-restore-z-$$"',
-  '  scope_ws "$1" ls-files --deleted -z > "$missing" && scope_ws "$1" checkout-index -u -z --stdin < "$missing"',
+  '  scope_ws "$1" ls-files -z > "$tracked" || return 1',
+  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${MISSING_PATHS_NODE}' < "$tracked" > "$missing" || return 1`,
+  '  scope_ws "$1" checkout-index --ignore-skip-worktree-bits -u -z --stdin < "$missing"',
   '}',
+  // $2 is the root-recorded tree whose files were pruned. The scope index is sandbox-writable, so rebuild it from that tree.
   'restore_scope_files() {',
   '  scope_dir="$1"',
   '  restore_tree="$2"',
@@ -726,7 +757,7 @@ const RECOVER_INTERRUPTED_SWITCH_LINES = [
   '  if [ -n "$switch_prev" ]; then',
   '    if [ -z "$switch_target" ]; then',
   // Interrupted during the initial prune. The previous index is still active and may have local edits.
-  '      require_unlocked_scope "$GIT_BASE/scopes/$switch_prev" && restore_missing "$GIT_BASE/scopes/$switch_prev" || exit 1',
+  '      require_unlocked_scope "$GIT_BASE/scopes/$switch_prev" && restore_missing "$GIT_BASE/scopes/$switch_prev" "$switch_prev_tree" || exit 1',
   '    else',
   '      restore_scope_files "$GIT_BASE/scopes/$switch_prev" "$switch_prev_tree" || { echo "A previous branch switch was interrupted and could not be restored automatically."; exit 1; }',
   '    fi',
@@ -811,6 +842,15 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  [ -f "$GIT_DIR/HEAD" ] || [ "$CREATED_FROM_PREV" = "1" ] || return 1',
     '}',
     'mark_active() {',
+    // A previous-only path can be saved again after pruning. Check even when the merge conflicted.
+    '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then',
+    '    scope_ws "$PREV_DIR" --no-replace-objects ls-tree -r -z --name-only "$PREV_TREE" > "$prune_prev_list" || return 1',
+    '    g_ws ls-files -z > "$prune_local" || return 1',
+    '    if ! check_leftovers "$prune_prev_list" "$prune_local"; then',
+    '      if [ ! -f "$GIT_DIR/MERGE_HEAD" ]; then restore_prev keep_edits; fi',
+    '      return 1',
+    '    fi',
+    '  fi',
     '  write_metadata .switch-committed "$SCOPE_KEY" "$CAPGO_GIT_REPOSITORY_URL" "$CAPGO_GIT_BRANCH" || return 1',
     '  save_active "$SCOPE_KEY" "$CAPGO_GIT_REPOSITORY_URL" "$CAPGO_GIT_BRANCH"',
     '}',
@@ -834,6 +874,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
       '  scope_head=""',
       '  if [ -f "$GIT_DIR/HEAD" ]; then scope_head=$(g_ws rev-parse -q --verify HEAD 2>/dev/null || true); fi',
       '  if [ "$PENDING_COMMIT" = "-" ]; then',
+      '    [ "$PENDING_KEY" = "-" ] || [ "$PENDING_KEY" = "$PREV_KEY" ] || return 1',
       '    scope_is_new && { [ -z "$scope_head" ] || [ "$scope_head" = "$PENDING_SEED" ]; }',
       '    return',
       '  fi',
@@ -979,11 +1020,13 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '      echo "Could not prune partial files from the branch switch.";',
     '      return',
     '    fi',
-    '    if restore_scope_files "$PREV_DIR" "$PREV_TREE"; then',
-    '      save_active "$PREV_KEY" "$PREV_URL" "$PREV_BRANCH" || return 1',
-    '    else',
+    '    if [ "$1" = keep_edits ]; then',
+    '      require_unlocked_scope "$PREV_DIR" && restore_missing "$PREV_DIR" "$PREV_TREE" || return 1',
+    '    elif ! restore_scope_files "$PREV_DIR" "$PREV_TREE"; then',
     '      echo "Could not restore previous branch $PREV_BRANCH automatically because local files are blocking checkout; move or remove the conflicting files and retry."',
+    '      return 1',
     '    fi',
+    '    save_active "$PREV_KEY" "$PREV_URL" "$PREV_BRANCH" || return 1',
     '  fi',
     '}',
     // Transitioning cleanly from a previously active scope: persist a switch journal first so even
@@ -1006,7 +1049,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  if ! prune_nul switch "$PREV_DIR" "$PREV_TREE" "$prune_prev_list" "$prune_pull" "$prune_local" 2> "$GIT_BASE/.capgo-prune-err-$$"; then',
     '    prune_err="$GIT_BASE/.capgo-prune-err-$$"',
     '    rm -f "$prune_prev_list"',
-    '    if [ ! -d "$PWD.capgo-prune" ] && require_unlocked_scope "$PREV_DIR" && restore_missing "$PREV_DIR"; then rm -f "$GIT_BASE/.switch-in-progress"; fi',
+    '    if [ ! -d "$PWD.capgo-prune" ] && require_unlocked_scope "$PREV_DIR" && restore_missing "$PREV_DIR" "$PREV_TREE"; then rm -f "$GIT_BASE/.switch-in-progress"; fi',
     '    echo "Could not prune files from the previous branch before switching:"',
     '    if [ -f "$prune_err" ]; then',
     '      sed "1d" "$prune_err" | while IFS= read -r p || [ -n "$p" ]; do [ -n "$p" ] && printf "  %s\\n" "$p"; done',
@@ -1019,6 +1062,9 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  write_metadata .switch-in-progress "$PREV_KEY" "$SCOPE_KEY" "$PREV_URL" "$PREV_BRANCH" "$PREV_TREE" "$PULL_HEAD" "$LOCAL_HEAD" || exit 1',
     '  CAPGO_DID_SWITCH=1',
     '  prepare_scope_gitdir "$GIT_DIR" || { restore_prev; exit 1; }',
+    // Restore from the local tip before merging. An existing empty index can mean intentional staged deletions.
+    'elif [ -n "$LOCAL_HEAD" ] && [ ! -e "$GIT_DIR/index" ]; then',
+    '  restore_missing "$GIT_DIR" "$LOCAL_HEAD" || exit 1',
     'fi',
     'if [ -z "$LOCAL_HEAD" ]; then',
     // A fresh sandbox: check out the branch without -f and with --no-overwrite-ignore so local files are never overwritten.
@@ -1031,10 +1077,6 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     '  if [ "$CAPGO_DID_SWITCH" = "1" ]; then',
     '    g_ws read-tree "$PULL_HEAD" 2>/dev/null || { restore_prev; exit 1; }',
     '    g_ws checkout-index -a 2>/dev/null || { restore_prev; exit 1; }',
-    // An existing index with no entries can represent staged deletions of every tracked file.
-    '  elif [ ! -e "$GIT_DIR/index" ]; then',
-    '    g_ws read-tree "$PULL_HEAD" || exit 1',
-    '    restore_missing "$GIT_DIR" || exit 1',
     '  elif ! g_ws diff-files --quiet 2>/dev/null; then',
     '    g_ws update-index -q --refresh 2>/dev/null || { restore_prev; exit 1; }',
     '  fi',

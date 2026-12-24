@@ -889,6 +889,135 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
   }
 
   const afterTargetFiles = '\nPULLED_COMMIT=$(g_ws rev-parse --verify HEAD)'
+  const beforeCheck = '\n  if ! prune_nul'
+
+  it('keeps an edited conflict resolution when the switch dies before publishing the marker', () => {
+    const { remote, ws, seed, target, journal } = switchFixture('conflict-resolution')
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    writeFileSync(join(ws, 'other.txt'), 'local')
+    scopeGit(target, ws, 'commit', '-am', 'local change')
+    expect(run('pull', ws, remote).ok).toBe(true)
+    writeFileSync(join(seed, 'other.txt'), 'remote')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const stop = inject('pull', '\n  write_metadata .switch-committed', '\n  kill -9 $$\n  write_metadata .switch-committed')
+    expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toContain('<<<<<<<')
+    writeFileSync(join(ws, 'other.txt'), 'my resolution')
+
+    const repaired = runRepair(ws)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
+    expect(repaired.status).toBe(1)
+    expect(existsSync(join(target, 'MERGE_HEAD'))).toBe(true)
+    expect(existsSync(journal)).toBe(true)
+    expect(run('push', ws, remote).ok).toBe(false)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('my resolution')
+  })
+
+  it('recovers the initial prune without the previous index before allowing a push', () => {
+    const { remote, ws, journal } = switchFixture('lost-prev-index')
+    const scope = activeScopeDir(ws)
+    const stop = inject('pull', '\n  rm -f "$GIT_BASE/.capgo-prune-err-$$"', '\n  kill -9 $$')
+    expect(run('pull', ws, remote, 'other', undefined, stop).ok).toBe(false)
+    expect(readdirSync(ws)).toEqual([])
+    expect(readFileSync(journal, 'utf8').split('\n')[1]).toBe('')
+    rmSync(join(scope, 'index'))
+    expect(runRepair(ws).status).toBe(0)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+    expect(existsSync(journal)).toBe(false)
+    expect(run('push', ws, remote).ok).toBe(true)
+    expect(runGit(['--git-dir', remote, 'show', 'main:main.txt'])).toBe('main')
+  })
+
+  it('repairs a missing index before merging a remote addition', () => {
+    const { remote, ws, seed } = switchFixture('lost-pull-index')
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    rmSync(join(scope, 'index'))
+    rmSync(join(ws, 'other.txt'))
+    writeFileSync(join(seed, 'addition'), 'new')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const pulled = run('pull', ws, remote, 'other')
+    expect(pulled.ok, pulled.output).toBe(true)
+    expect(scopeGit(scope, ws, 'diff', '--cached', '--name-status')).toBe('')
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
+    expect(readFileSync(join(ws, 'addition'), 'utf8')).toBe('new')
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('')
+  })
+
+  it('rejects a pending branch seed after pulling another repository', () => {
+    const { remote, ws } = switchFixture('pending-seed')
+    const other = bareRemote('other-repository')
+    const editor = workspaceDir('other-repo-')
+    writeFileSync(join(editor, 'unrelated'), 'private to other')
+    expect(run('push', editor, other).ok).toBe(true)
+    const stop = killScriptBefore('\ng_ws add -A ||')
+    expect(run('push', ws, remote, 'feature', undefined, stop).ok).toBe(false)
+    const feature = join(gitDir(ws), 'scopes', scopeKey(remote, 'feature'))
+    expect(scopeGit(feature, ws, 'rev-parse', 'HEAD')).toBe(scopeGit(activeScopeDir(ws), ws, 'rev-parse', 'HEAD'))
+    expect(run('pull', ws, other).ok).toBe(true)
+    expect(run('push', ws, remote, 'feature').output).toContain('another repository')
+    expect(runGit(['--git-dir', remote, 'for-each-ref', 'refs/heads/feature'])).toBe('')
+    expect(readdirSync(ws)).toEqual(['unrelated'])
+  })
+
+  it('keeps an append through a descriptor opened before pruning and written after hashing', () => {
+    const { remote, ws } = switchFixture('open-writer')
+    const prune = inject('pull', beforeCheck, `\n  exec 8>>main.txt${beforeCheck}`)
+    const compared = 'clean=matches(mode,oids)'
+    const raced = prune.replace(compared, `${compared};fs.writeSync(8,"-late")`)
+    expect(run('pull', ws, remote, 'other', undefined, raced).ok).toBe(false)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main-late')
+    expect(readdirSync(ws)).toEqual(['main.txt'])
+  })
+
+  it('repairs a cached file before merging its remote replacement by a directory', () => {
+    const { remote, ws, seed, journal } = switchFixture('cached-file')
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(run('pull', ws, remote).ok).toBe(true)
+    rmSync(join(seed, 'other.txt'))
+    mkdirSync(join(seed, 'other.txt'))
+    writeFileSync(join(seed, 'other.txt/new'), 'new')
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    const merge = '\n  g_ws merge --no-edit'
+    expect(run('pull', ws, remote, 'other', undefined, inject('pull', merge, `\n  kill -9 $$${merge}`)).ok).toBe(false)
+    expect(readFileSync(join(ws, 'other.txt'), 'utf8')).toBe('other')
+    const repaired = runRepair(ws)
+    expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0)
+    expect(existsSync(journal)).toBe(false)
+    expect(readdirSync(ws)).toEqual(['main.txt'])
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(readFileSync(join(ws, 'other.txt/new'), 'utf8')).toBe('new')
+  })
+
+  it('stops a late save to a pruned path from reaching the target branch', () => {
+    const { remote, ws, journal } = switchFixture('late-save')
+    const scope = activeScopeDir(ws)
+    const checkout = '\n  g_ws checkout -q --no-overwrite-ignore'
+    const raced = inject('pull', checkout, `\n  printf saved > main.txt${checkout}`)
+    expect(run('pull', ws, remote, 'other', undefined, raced).ok).toBe(false)
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('saved')
+    expect(activeScopeDir(ws)).toBe(scope)
+    expect(existsSync(journal)).toBe(false)
+    expect(scopeGit(scope, ws, 'status', '--porcelain')).toBe('M main.txt')
+    expect(run('push', ws, remote, 'other').ok).toBe(false)
+    expect(runGit(['--git-dir', remote, 'ls-tree', '--name-only', 'other'])).not.toContain('main.txt')
+  })
+
+  it('restores a pruned skip-worktree file when a later edit stops the switch', () => {
+    const { remote, ws, journal } = switchFixture('skip-restore')
+    writeFileSync(join(ws, 'z-last'), 'clean')
+    expect(run('push', ws, remote).ok).toBe(true)
+    const scope = activeScopeDir(ws)
+    scopeGit(scope, ws, 'update-index', '--skip-worktree', 'main.txt')
+    const raced = inject('pull', beforeCheck, `\n  printf edited > z-last${beforeCheck}`)
+    expect(run('pull', ws, remote, 'other', undefined, raced).ok).toBe(false)
+    expect(readFileSync(join(ws, 'z-last'), 'utf8')).toBe('edited')
+    expect(readFileSync(join(ws, 'main.txt'), 'utf8')).toBe('main')
+    expect(existsSync(journal)).toBe(false)
+    writeFileSync(join(ws, 'z-last'), 'clean')
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+  })
 
   function convertedFixture(name: string) {
     const fixture = switchFixture(name)
@@ -937,7 +1066,6 @@ describe.runIf(hasGit && isRoot && hasCapgoUser).sequential('terminal git sync a
     expect(existsSync(join(ws, 'main.txt'))).toBe(false)
   })
 
-  const beforeCheck = '\n  if ! prune_nul'
   const afterCheck = '\n    shift 4; set -- "$prune_mode" "$@"'
 
   // LF bytes convert to the recorded blob under eol=crlf, so pruning them loses nothing. Bytes written after the
