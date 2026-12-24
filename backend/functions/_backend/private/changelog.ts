@@ -275,58 +275,25 @@ async function fetchReleasesFromGithub(c: Context, source: ChangelogSource): Pro
   return { releases, truncated }
 }
 
-// Overlapping fetches share only a publication claim, never a request or promise.
-// Drop abandoned claims on subsequent misses if the Worker skipped finally.
-interface ReleaseClaim {
-  readers: number
-  claimed: boolean
-  expires: number
-}
-const releaseClaims = new Map<string, ReleaseClaim>()
-
-function joinReleaseRefresh(key: string) {
-  const now = Date.now()
-  for (const [id, claim] of releaseClaims) {
-    if (claim.expires <= now)
-      releaseClaims.delete(id)
-  }
-  const claim = releaseClaims.get(key) ?? { readers: 0, claimed: false, expires: now + RELEASES_TTL_SECONDS * 1000 }
-  claim.readers++
-  releaseClaims.set(key, claim)
-  return claim
-}
-
 /** Reuse public release notes across users and locations before making any quota-limited GitHub calls. */
 export async function getReleases(c: Context<MiddlewareKeyVariables>, source: ChangelogSource): Promise<ReleasesPayload> {
-  const params = { owner: source.owner ?? GITHUB_ORG, repo: source.repo, prefix: source.tagPrefix, package: source.packageName ?? '', monorepo: source.monorepo ? '1' : '0', directory: source.directory ?? '', v: '3' }
-  const key = JSON.stringify(params)
-  let claim: ReleaseClaim | undefined
-  try {
-    const { releases, truncated } = await cachedChangelog<ReleasesFetchResult>(c, {
-      path: RELEASES_CACHE_PATH,
-      params,
-      ttl: RELEASES_TTL_SECONDS,
-      staleTtl: RELEASES_STALE_TTL_SECONDS,
-      persistent: true,
-      shouldCache: (result) => {
-        if (result.fetchFailed || !claim || claim.claimed || releaseClaims.get(key) !== claim)
-          return false
-        // Claim both writes synchronously before yielding to KV or edge I/O.
-        claim.claimed = true
-        return true
+  const { releases, truncated } = await cachedChangelog<ReleasesFetchResult>(c, {
+    path: RELEASES_CACHE_PATH,
+    params: { owner: source.owner ?? GITHUB_ORG, repo: source.repo, prefix: source.tagPrefix, package: source.packageName ?? '', monorepo: source.monorepo ? '1' : '0', directory: source.directory ?? '', v: '3' },
+    ttl: RELEASES_TTL_SECONDS,
+    staleTtl: RELEASES_STALE_TTL_SECONDS,
+    persistent: true,
+    refresh: {
+      leaseMs: 3000,
+      busy: () => {
+        throw quickError(502, 'changelog_fetch_failed', 'Could not load release notes', { repo: source.repo }, undefined, { alert: false })
       },
-      shouldUseStaleOnError: error => !(error instanceof HTTPException) || error.status === 429 || error.status >= 500,
-      load: () => {
-        claim = joinReleaseRefresh(key)
-        return fetchReleasesFromGithub(c, source)
-      },
-    })
-    return { releases, truncated }
-  }
-  finally {
-    if (claim && --claim.readers === 0 && releaseClaims.get(key) === claim)
-      releaseClaims.delete(key)
-  }
+    },
+    shouldCache: result => !result.fetchFailed,
+    shouldUseStaleOnError: error => !(error instanceof HTTPException) || error.status === 429 || error.status >= 500,
+    load: () => fetchReleasesFromGithub(c, source),
+  })
+  return { releases, truncated }
 }
 
 const NPM_PAGE_SIZE = 250
@@ -434,6 +401,7 @@ async function loadPluginCatalog(c: Context<MiddlewareKeyVariables>) {
 // the request, its promise, or a callback. Expire the slot even if the Worker
 // drops the publishing request before finally can run.
 let catalogGeneration = 0
+let latestCatalog: { plugins: ChangelogPlugin[], expires: number } | undefined
 let publishingCatalog: { generation: number, plugins: ChangelogPlugin[], expires: number } | undefined
 
 export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Promise<ChangelogPlugin[]> {
@@ -457,8 +425,13 @@ export async function getPluginCatalog(c: Context<MiddlewareKeyVariables>): Prom
         if (observed === catalogGeneration) {
           generation = ++catalogGeneration
           publishingCatalog = { generation, plugins, expires: Date.now() + PLUGINS_TTL_SECONDS * 1000 }
+          latestCatalog = publishingCatalog
+          return plugins
         }
-        return plugins
+        // A superseded response must never authorize a repository lookup.
+        if (!latestCatalog || latestCatalog.expires <= Date.now())
+          throw new Error('Superseding plugin catalog expired')
+        return latestCatalog.plugins
       },
     })
   }
@@ -766,15 +739,16 @@ export async function changelogDigest(c: Context<MiddlewareKeyVariables>, body: 
     platforms: context.platforms.join(','),
     features: context.features.join(','),
   })
+  const fallbackDigest = () => buildFallbackDigest(product, source.owner ? `${source.owner}/${source.repo}` : source.repo, inRange, fromVersion, toVersion, context)
   const digest = await cachedChangelog(c, {
     path: DIGEST_CACHE_PATH,
     params: Object.fromEntries(new URL(key.url).searchParams),
     persistent: true,
+    refresh: { leaseMs: 30_000, busy: fallbackDigest },
     ttl: value => value.aiGenerated ? DIGEST_TTL_SECONDS : 60,
     backoffValue: value => !value.aiGenerated,
     load: async () => {
-      const repo = source.owner ? `${source.owner}/${source.repo}` : source.repo
-      const fallback = buildFallbackDigest(product, repo, inRange, fromVersion, toVersion, context)
+      const fallback = fallbackDigest()
       return inRange.length && await takeAiQuota(c)
         ? aiDigest(c, fallback, inRange, context, locale)
         : fallback

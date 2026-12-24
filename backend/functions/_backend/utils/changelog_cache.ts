@@ -91,6 +91,8 @@ interface ChangelogCacheOptions<T> {
   /** Keep KV copies longer than `ttl` so a failed refresh can serve stale data. */
   staleTtl?: number
   persistent?: boolean
+  refresh?: { leaseMs: number, busy: () => T }
+  ownsPublication?: () => boolean
   /** Skip both cache writes for results obtained from a failed upstream request. */
   shouldCache?: (value: T) => boolean
   /** Store short-lived failures on a separate KV key so they never overwrite a fresher main entry. */
@@ -150,7 +152,8 @@ async function storeChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Ch
   }
   if (kv)
     await writeSharedCache(c, kv, kvKey, payload, kvTtl)
-  await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
+  if (!options.ownsPublication || options.ownsPublication())
+    await cache.putJson(key, options.strictExpiry ? payload : value, ttl, { timeoutMs: 1000 })
 }
 
 // A failed refresh must never write the success key, even if a concurrent
@@ -190,6 +193,65 @@ async function loadChangelog<T>(c: Context<MiddlewareKeyVariables>, options: Cha
   return value
 }
 
+// These slots contain only plain completed data and deadlines. Each follower
+// uses its own timers. A dropped Worker request cannot strand another request.
+interface RefreshSlot {
+  expires: number
+  completed?: { value: unknown }
+}
+const refreshes = new Map<string, RefreshSlot>()
+const REFRESH_DELAYS_MS = [25, 50, 100, 200, 400, 800, 1600]
+const WRITE_BUDGET_MS = KV_TIMEOUT_MS + 1000
+
+async function coordinatedLoad<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>, cache: CacheHelper, key: Request, kv: ChangelogKv | undefined, kvKey: string, stale: T | null): Promise<T> {
+  const now = Date.now()
+  for (const [id, slot] of refreshes) {
+    // A slow load may still publish if nobody has taken over its key.
+    if (slot.expires + 60_000 <= now)
+      refreshes.delete(id)
+  }
+  const refresh = options.refresh!
+  let peer = refreshes.get(key.url)
+  if (peer && peer.expires <= now)
+    peer = undefined
+  for (const delay of REFRESH_DELAYS_MS) {
+    if (!peer || peer.expires <= Date.now() || peer.completed)
+      break
+    await new Promise(resolve => setTimeout(resolve, delay))
+    if (!peer.completed)
+      peer = refreshes.get(key.url)
+  }
+  if (peer?.completed && peer.expires > Date.now())
+    return peer.completed.value as T
+  // Only one caller can take over an expired lease. Do not cache a busy
+  // response or consume a second quota slot while another AI call is active.
+  if (peer && peer.expires > Date.now()) {
+    const fresh = await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)
+    return fresh ?? stale ?? refresh.busy()
+  }
+  const slot: RefreshSlot = { expires: Date.now() + refresh.leaseMs }
+  refreshes.set(key.url, slot)
+  try {
+    return await loadChangelog(c, {
+      ...options,
+      ownsPublication: () => refreshes.get(key.url) === slot,
+      shouldCache: (value) => {
+        if (options.shouldCache && !options.shouldCache(value))
+          return false
+        if (refreshes.get(key.url) !== slot)
+          return !!options.backoffValue?.(value)
+        slot.completed = { value }
+        slot.expires = Date.now() + WRITE_BUDGET_MS
+        return true
+      },
+    }, cache, key, kv, kvKey, stale)
+  }
+  finally {
+    if (refreshes.get(key.url) === slot)
+      refreshes.delete(key.url)
+  }
+}
+
 /** Coalesce misses within one request. Only completed values can cross Worker request boundaries. */
 export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, options: ChangelogCacheOptions<T>): Promise<T> {
   const cache = new CacheHelper(c)
@@ -215,6 +277,8 @@ export async function cachedChangelog<T>(c: Context<MiddlewareKeyVariables>, opt
       if (retry !== null)
         return (await readFreshMainValue<T>(c, kv, kvKey, cache, key, !!options.strictExpiry)) ?? retry
     }
+    if (options.refresh)
+      return coordinatedLoad(c, options, cache, key, kv, kvKey, staleFallback)
     return loadChangelog(c, options, cache, key, kv, kvKey, staleFallback)
   }
   let pending = pendingByRequest.get(c)

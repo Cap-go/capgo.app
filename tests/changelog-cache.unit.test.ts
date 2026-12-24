@@ -134,7 +134,7 @@ describe('plugin catalog', () => {
     expect(await (await request()).text()).toContain('capacitor-example')
   })
 
-  it('does not republish a superseded catalog after a newer refresh finishes', async () => {
+  it.each(['catalog', 'digest'])('uses the winning catalog for a superseded %s request', async (route) => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const newer = { package: { name: '@capgo/newer', links: { repository: 'https://github.com/Cap-go/capacitor-newer' } } }
@@ -143,15 +143,20 @@ describe('plugin catalog', () => {
       await release.promise
       return Response.json({ total: 1, objects: [entry] })
     }).mockResolvedValueOnce(Response.json({ total: 1, objects: [newer] }))
-    const first = request()
+    const first = route === 'catalog' ? request() : digest({ product: 'plugin', repo: 'capacitor-example' })
     try {
       await withCacheDeadline(started.promise, 1000)
       expect((await request()).status).toBe(200)
     }
     finally {
       release.resolve()
-      await first
     }
+    const response = await first
+    if (route === 'catalog')
+      expect(await response.text()).toContain('capacitor-newer')
+    else
+      expect(response.status).toBe(400)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(kv.put).toHaveBeenCalledOnce()
     expect(await (await request()).text()).toContain('capacitor-newer')
     edge.clear()
@@ -402,6 +407,65 @@ describe('shared changelog caching', () => {
     expect(ai.run).toHaveBeenCalledOnce()
   })
 
+  it('shares completed release and AI results across a burst without sharing promises', async () => {
+    const responses = await Promise.all(Array.from({ length: 10 }, () => digest()))
+    for (const response of responses)
+      expect(await response.json()).toMatchObject({ aiGenerated: true })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(ai.run).toHaveBeenCalledOnce()
+  })
+
+  it('returns an uncached deterministic digest when the same AI call is slow', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const answer = ai.run.getMockImplementation()!
+    ai.run.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return answer()
+    })
+    const first = digest()
+    try {
+      await started.promise
+      const second = digest()
+      await vi.waitFor(() => expect(kv.get).toHaveBeenCalledTimes(5))
+      await vi.advanceTimersByTimeAsync(3200)
+      expect(await (await second).json()).toMatchObject({ aiGenerated: false })
+      expect(ai.run).toHaveBeenCalledOnce()
+      expect(kv.put).toHaveBeenCalledOnce()
+    }
+    finally {
+      release.resolve()
+      await first
+    }
+    expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
+  })
+
+  it('allows a new release publication after the write budget runs out', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const request = () => app.request('https://api.example.com/console-releases', {}, { CHANNEL_SELF_STORE: kv })
+    kv.put.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+    })
+    fetchMock.mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.1.0', body: notes }]))
+      .mockResolvedValueOnce(Response.json([{ tag_name: 'capgo-8.2.0', body: notes }]))
+    const first = request()
+    try {
+      await withCacheDeadline(started.promise, 1000)
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2001)
+      expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+      expect(kv.put).toHaveBeenCalledTimes(2)
+    }
+    finally {
+      release.resolve()
+      await first
+    }
+    expect(await (await request()).json()).toMatchObject({ releases: [{ version: '8.2.0' }] })
+  })
+
   it('keeps the successful digest on edge and KV when a late AI call fails', async () => {
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -413,6 +477,7 @@ describe('shared changelog caching', () => {
     const first = digest()
     try {
       await withCacheDeadline(started.promise, 1000)
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
       expect(await (await digest()).json()).toMatchObject({ aiGenerated: true })
     }
     finally {
@@ -438,6 +503,7 @@ describe('shared changelog caching', () => {
     const fresh = { releases: [{ version: '8.2.0' }] }
     try {
       await withCacheDeadline(started.promise, 1000)
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 4000)
       expect(await (await request()).json()).toMatchObject(fresh)
     }
     finally {
@@ -489,6 +555,7 @@ describe('shared changelog caching', () => {
     const fresh = { releases: [{ version: '8.2.0' }] }
     try {
       await withCacheDeadline(started.promise, 1000)
+      clock.mockReturnValue(now + 905_000)
       expect(await (await request()).json()).toMatchObject(fresh)
     }
     finally {
