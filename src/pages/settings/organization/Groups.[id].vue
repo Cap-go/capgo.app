@@ -18,6 +18,7 @@ import IconLock from '~/icons/lock.svg?component'
 import IconPlus from '~/icons/plus.svg?component'
 import IconTrash from '~/icons/trash.svg?component'
 import IconUsers from '~/icons/users.svg?component'
+import { invokeCapgoApi } from '~/services/capgoApi'
 import { useConsole } from '~/services/console'
 import { assertRoleBindingWritten, hasConcurrentGroupBindingDrift, RoleBindingConflictError, shouldMarkGroupBindingsStale, syncGroupAppBindingChanges } from '~/services/groupAppBindingSync'
 import { checkPermissions } from '~/services/permissions'
@@ -49,6 +50,7 @@ interface RoleBinding {
   principal_id: string
   role_id: string
   role_name: string
+  stale: boolean
   scope_type: string
   app_id: string | null
 }
@@ -165,8 +167,10 @@ const groupOrgBinding = computed(() =>
   groupBindings.value.find((b: RoleBinding) => b.scope_type === 'org'),
 )
 
+const staleBindings = computed(() => groupBindings.value.filter(binding => binding.stale))
+
 const groupAppBindings = computed(() =>
-  groupBindings.value.filter((b: RoleBinding) => b.scope_type === 'app' && !!b.app_id),
+  groupBindings.value.filter((b: RoleBinding) => b.scope_type === 'app' && !!b.app_id && !b.stale),
 )
 
 const ssoManaged = ref<SsoManagedAccess>(new Map())
@@ -240,7 +244,7 @@ watch(memberDynamicColumns, (cols: TableColumn[]) => {
 }, { immediate: true })
 
 const GROUP_MEMBER_PERMISSION_MESSAGES = new Set([
-  'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
+  'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.',
   'Cannot assign a role whose permissions exceed your own',
 ])
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
@@ -400,6 +404,56 @@ async function fetchRoles(generation?: number) {
   roles.value = (data || []) as Role[]
 }
 
+async function staleBindingIds(id: string) {
+  const { data, error } = await invokeCapgoApi<string[]>(`private/groups/${id}/stale-bindings`, { method: 'GET' })
+  if (error)
+    throw error
+  return new Set(data)
+}
+
+async function removeStaleBinding(binding: RoleBinding) {
+  if (isSaving.value)
+    return
+  const generation = loadGeneration
+  dialogStore.openDialog({
+    title: t('remove-role'),
+    description: t('remove-stale-group-role', { role: getRoleDisplayName(binding.role_name), id: binding.id }),
+    buttons: [
+      { text: t('button-cancel'), role: 'cancel' },
+      { text: t('remove'), role: 'danger' },
+    ],
+  })
+  const canceled = await dialogStore.onDialogDismiss()
+  if (canceled || dialogStore.lastButtonRole !== 'danger' || generation !== loadGeneration || isSaving.value)
+    return
+
+  isSaving.value = true
+  try {
+    const stale = await staleBindingIds(binding.principal_id)
+    if (generation !== loadGeneration)
+      return
+    if (!stale.has(binding.id)) {
+      await loadAll()
+      toast.warning(t('group-bindings-changed-refreshed'))
+      return
+    }
+    const { error } = await invokeCapgoApi(`private/role_bindings/${binding.id}`, { method: 'DELETE' })
+    if (error)
+      throw error
+    if (generation === loadGeneration) {
+      roleBindings.value = roleBindings.value.filter(row => row.id !== binding.id)
+      toast.success(t('role-removed'))
+    }
+  }
+  catch {
+    if (generation === loadGeneration)
+      toast.error(t('error-removing-role'))
+  }
+  finally {
+    isSaving.value = false
+  }
+}
+
 async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.value?.id ?? groupId.value, generation?: number, keepPending = false) {
   const orgId = explicitOrgId ?? group.value?.org_id ?? currentOrganization.value?.gid
   if (!orgId || !targetGroupId)
@@ -415,11 +469,13 @@ async function fetchRoleBindings(explicitOrgId?: string, targetGroupId = group.v
   if (error)
     throw error
 
+  const stale = data?.some(row => row.scope_type !== 'org') ? await staleBindingIds(targetGroupId) : new Set<string>()
   if (generation !== undefined && generation !== loadGeneration)
     return
 
   roleBindings.value = ((data || []) as any[]).map(row => ({
     id: row.id,
+    stale: stale.has(row.id),
     principal_type: row.principal_type,
     principal_id: row.principal_id,
     scope_type: row.scope_type,
@@ -1023,6 +1079,34 @@ async function removeMemberFromGroup(userId: string) {
             class="mb-6"
             :title="isCreateMode ? t('create-group') : group!.name"
           />
+
+          <section v-if="staleBindings.length" class="mb-8 rounded-md border border-amber-400 p-4">
+            <h2 class="font-semibold">
+              {{ t('stale-group-roles') }}
+            </h2>
+            <p class="mb-2 text-sm">
+              {{ t('stale-group-roles-help') }}
+            </p>
+            <div v-for="binding in staleBindings" :key="binding.id" class="flex flex-wrap items-center justify-between gap-2 py-2">
+              <div class="min-w-0">
+                <p class="break-all text-sm font-medium">
+                  {{ getRoleDisplayName(binding.role_name) }} · {{ binding.scope_type }}
+                </p>
+                <p class="break-all font-mono text-xs text-slate-500">
+                  {{ binding.id }}
+                </p>
+              </div>
+              <button
+                type="button"
+                class="d-btn d-btn-sm d-btn-outline d-btn-error"
+                :disabled="isSaving"
+                :data-test="`remove-stale-${binding.id}`"
+                @click="removeStaleBinding(binding)"
+              >
+                {{ t('remove') }}
+              </button>
+            </div>
+          </section>
 
           <!-- Group information -->
           <section class="mb-8">

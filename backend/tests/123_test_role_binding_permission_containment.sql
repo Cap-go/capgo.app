@@ -1772,7 +1772,7 @@ SELECT throws_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
       SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx$$,
     '42501',
-    'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
+    'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.',
     'an unresolved channel binding denies a new group grant even for the super admin'
 );
 SELECT tests.clear_authentication();
@@ -1903,7 +1903,7 @@ SELECT throws_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
       SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx$$,
     '42501',
-    'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
+    'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.',
     'an unresolved app binding denies a new group grant even for the super admin'
 );
 SELECT tests.clear_authentication();
@@ -1923,7 +1923,7 @@ SELECT throws_ok(
     $$INSERT INTO public.group_members (group_id, user_id, added_by)
       SELECT '78ccd7ce-b194-4559-8036-101fb95646a9', org_admin_id, org_admin_id FROM containment_ctx$$,
     '42501',
-    'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.',
+    'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.',
     'org_admin cannot join a group with an unresolved bundle after transfer'
 );
 SELECT tests.clear_authentication();

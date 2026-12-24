@@ -97,7 +97,7 @@ BEGIN
         AND channels.rbac_id = v_binding.channel_id
         AND channels.owner_org = p_org_id
     )) THEN
-      RAISE EXCEPTION 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.'
+      RAISE EXCEPTION 'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.'
         USING ERRCODE = '42501';
     END IF;
 

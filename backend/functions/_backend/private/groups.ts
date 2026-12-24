@@ -6,7 +6,8 @@ import { middlewareAuth } from '../utils/hono_middleware.ts'
 import { cloudlogErr } from '../utils/logging.ts'
 import { orgBillingGate, requireOrgBillingActive, withServicePg } from '../utils/org_billing_gate.ts'
 import { closeClient, getPgClient, getPgExecutor } from '../utils/pg.ts'
-import { checkPermission, checkPermissionPg, getGroupRolePermissionError, getRequestApikeyString } from '../utils/rbac.ts'
+import { listActiveGroupRoleBindingScopes } from '../utils/queries.generated.ts'
+import { checkPermission, checkPermissionPg, getGroupRolePermissionError, getRequestApikeyString, isStaleGroupBinding } from '../utils/rbac.ts'
 import { version } from '../utils/version.ts'
 import {
   checkPrincipalCanManageGroupRank,
@@ -392,6 +393,26 @@ app.delete('/:group_id', validateParam(groupIdParamSchema, invalidGroupIdHook), 
       await closeClient(c, pgClient)
     }
   }
+})
+
+app.get('/:group_id/stale-bindings', validateParam(groupIdParamSchema, invalidGroupIdHook), groupsBillingGate, async (c) => {
+  const { group_id: groupId } = c.req.valid('param')
+  const auth = c.get('auth')
+  if (!auth?.userId)
+    throw quickError(401, 'unauthorized', 'Unauthorized')
+
+  return withServicePg(c, async (pg) => {
+    const session = getPgExecutor(pg)
+    const orgId = await loadGroupLockOrgId(session, groupId)
+    if (!orgId || !(await canManageGroupRoles(c, session, orgId)))
+      throw quickError(403, 'forbidden', 'Forbidden')
+
+    await requireOrgBillingActive(c, { orgId }, { callerAuthorized: true })
+    const bindings = await listActiveGroupRoleBindingScopes.run(session, {
+      groupId, orgId, callerUserId: auth.userId, callerApikey: getRequestApikeyString(c),
+    })
+    return c.json(bindings.filter(isStaleGroupBinding).map(binding => binding.id))
+  })
 })
 
 // GET /private/groups/:group_id/members - Group members

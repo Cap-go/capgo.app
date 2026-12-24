@@ -1,4 +1,5 @@
 SELECT
+  role_bindings.id,
   role_bindings.role_id,
   role_bindings.org_id,
   role_bindings.scope_type,

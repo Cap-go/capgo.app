@@ -9,9 +9,12 @@ import {
   getEndpointUrl,
   getSupabaseClient,
   SUPABASE_ANON_KEY,
+  USER_EMAIL_NONMEMBER,
   USER_ID,
   USER_ID_2,
+  USER_ID_NONMEMBER,
   USER_PASSWORD,
+  USER_PASSWORD_NONMEMBER,
 } from './test-utils.ts'
 
 const fixtureId = randomUUID()
@@ -417,6 +420,68 @@ describe('/private/groups member permission containment', () => {
       throw error
   })
 
+  it('lets the former org admin remove transferred app, bundle and channel group bindings', async () => {
+    const appId = `com.test.transfer.${containmentFixtureId}`
+    const scopedGroup = randomUUID()
+    const destination = randomUUID()
+    const outsider = await getAuthHeadersForCredentials(USER_EMAIL_NONMEMBER, USER_PASSWORD_NONMEMBER)
+    await executeSQL(`INSERT INTO public.orgs (id, name, created_by, management_email)
+      VALUES ($1, 'Transfer destination', $2, $3)`, [destination, USER_ID, `${destination}@example.com`])
+    try {
+      await executeSQL(`INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, is_direct)
+        SELECT 'user', $1, id, 'org', $2, $1, true FROM public.roles WHERE name = 'org_super_admin'
+        ON CONFLICT DO NOTHING`, [USER_ID, destination])
+      await executeSQL(`INSERT INTO public.apps (app_id, name, icon_url, owner_org)
+        VALUES ($1, 'Transfer app', '', $2)`, [appId, containmentOrgId])
+      await executeSQL(`INSERT INTO public.groups (id, org_id, name, created_by)
+        VALUES ($1, $2, 'Transfer readers', $3)`, [scopedGroup, containmentOrgId, USER_ID])
+      await executeSQL(`WITH bundle AS (
+        INSERT INTO public.app_versions (app_id, name, owner_org, user_id, storage_provider, deleted)
+        VALUES ($1, '1.0.0', $2, $3, 'r2', false) RETURNING id
+      ), channel AS (
+        INSERT INTO public.channels (app_id, name, owner_org, created_by)
+        VALUES ($1, 'test', $2, $3) RETURNING rbac_id
+      )
+      INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, bundle_id, channel_id, granted_by, is_direct)
+      SELECT 'group', $4, r.id, r.scope_type, a.owner_org, a.id,
+        CASE WHEN r.scope_type = 'bundle' THEN bundle.id END,
+        CASE WHEN r.scope_type = 'channel' THEN channel.rbac_id END, $3, true
+      FROM bundle CROSS JOIN channel CROSS JOIN public.apps a CROSS JOIN public.roles r
+      WHERE a.app_id = $1 AND r.name IN ('app_reader', 'bundle_reader', 'channel_reader')`, [appId, containmentOrgId, USER_ID, scopedGroup])
+      const staleUrl = getEndpointUrl(`/private/groups/${scopedGroup}/stale-bindings`)
+      const staleIds = async () => {
+        const response = await fetch(staleUrl, { headers: memberAuthHeaders })
+        expect(response.status).toBe(200)
+        return await response.json() as string[]
+      }
+      expect(await staleIds()).toEqual([])
+      await executeSQL(`WITH caller AS MATERIALIZED (SELECT set_config('request.jwt.claim.sub', $1, true))
+        SELECT public.transfer_app($2, $3) FROM caller`, [USER_ID, appId, destination])
+      const list = async () => {
+        const response = await fetch(getEndpointUrl(`/private/role_bindings/${containmentOrgId}`), { headers: memberAuthHeaders })
+        expect(response.status).toBe(200)
+        return (await response.json() as { id: string, principal_id: string, scope_type: string }[]).filter(row => row.principal_id === scopedGroup)
+      }
+      const bindings = await list()
+      expect(bindings.map(row => row.scope_type).sort()).toEqual(['app', 'bundle', 'channel'])
+      await executeSQL(`INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, granted_by, is_direct)
+        SELECT 'user', $1, id, 'org', $2, $3, true FROM public.roles WHERE name = 'org_admin'`, [USER_ID_NONMEMBER, destination, USER_ID])
+      expect((await fetch(staleUrl, { headers: outsider })).status).toBe(403)
+      expect((await staleIds()).sort()).toEqual(bindings.map(binding => binding.id).sort())
+      for (const binding of bindings) {
+        const remove = (headers: Record<string, string>) => fetch(getEndpointUrl(`/private/role_bindings/${binding.id}`), { method: 'DELETE', headers })
+        expect((await remove(outsider)).status, binding.scope_type).toBe(403)
+        expect(await list()).toContainEqual(binding)
+        expect((await remove(memberAuthHeaders)).status, binding.scope_type).toBe(200)
+        expect(await list()).not.toContainEqual(binding)
+      }
+      expect(await staleIds()).toEqual([])
+    }
+    finally {
+      await executeSQL('DELETE FROM public.orgs WHERE id = $1', [destination])
+    }
+  })
+
   it('requires a bundle binding to resolve under its own app before adding members', async () => {
     const appId = `com.test.bundle.${containmentFixtureId}`
     const scopedGroup = randomUUID()
@@ -439,7 +504,7 @@ describe('/private/groups member permission containment', () => {
       body: JSON.stringify({ user_id: USER_ID_2 }),
     })
     const refused = await addMember()
-    await expectPermissionContainment(refused, 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.')
+    await expectPermissionContainment(refused, 'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.')
 
     await executeSQL(`UPDATE public.role_bindings SET app_id = (SELECT id FROM public.apps WHERE app_id = $1)
       WHERE principal_id = $2`, [appId, scopedGroup])

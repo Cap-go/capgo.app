@@ -197,8 +197,55 @@ describe('groups detail page and rbac manager race and submit guards', () => {
     document.body.innerHTML = ''
   })
 
+  it('lists only stale group roles and confirms each removal through the binding API', async () => {
+    const stale = ['app', 'bundle', 'channel']
+    const groupId = route.params.id
+    mocks.from.mockImplementation((table: string) => makeChain(async () => {
+      if (table === 'groups')
+        return { data: { id: groupId, org_id: 'org-1', name: 'Group' }, error: null }
+      if (table === 'role_bindings') {
+        return {
+          data: [...stale, 'valid'].map(id => ({
+            id,
+            principal_type: 'group',
+            principal_id: groupId,
+            scope_type: id === 'valid' ? 'app' : id,
+            app_id: id,
+            roles: { name: `${id}_reader` },
+          })),
+          error: null,
+        }
+      }
+      return { data: [], error: null }
+    }))
+    mocks.invokeCapgoApi.mockResolvedValue({ data: stale, error: null })
+    document.body.innerHTML = '<div id="app"></div>'
+    app = createApp(GroupDetailPage)
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en: messages } }))
+    app.component('Spinner', Spinner)
+    app.component('RouterLink', defineComponent({ props: ['to'], template: '<a><slot /></a>' }))
+    app.mount('#app')
+    await settle()
+
+    const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-test="remove-stale-${id}"]`)
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledWith(`private/groups/${groupId}/stale-bindings`, { method: 'GET' })
+    expect(button('valid')).toBeNull()
+    mocks.onDialogDismiss.mockResolvedValueOnce(true)
+    button('app')!.click()
+    await settle()
+    expect(mocks.invokeCapgoApi).toHaveBeenCalledTimes(1)
+    for (const id of stale) {
+      expect(document.body.textContent).toContain(`${id} reader`)
+      button(id)!.click()
+      await settle()
+      expect(mocks.invokeCapgoApi).toHaveBeenLastCalledWith(`private/role_bindings/${id}`, { method: 'DELETE' })
+      expect(button(id)).toBeNull()
+    }
+    expect(document.body.textContent).not.toContain(messages['stale-group-roles'])
+  })
+
   it.each([
-    ['42501', 'This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.'],
+    ['42501', 'This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.'],
     ['42501', 'Cannot assign a role whose permissions exceed your own'],
     ['42501', 'new row violates row-level security policy for table "group_members"', messages['error-adding-member']],
     ['23505', 'Unexpected database detail', messages['error-adding-member']],

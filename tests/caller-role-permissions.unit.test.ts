@@ -37,7 +37,7 @@ it.each([
     '00000000-0000-4000-8000-000000000111',
     '00000000-0000-4000-8000-000000000222',
     orgId,
-  )).resolves.toBe('This group has a role binding whose scope no longer exists in this organization. Remove or update the binding before adding members.')
+  )).resolves.toBe('This group has a role binding whose scope no longer exists in this organization. Remove the role on the group page before adding members.')
   expect(execute).toHaveBeenCalledTimes(1)
 })
 
