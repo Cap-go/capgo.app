@@ -252,17 +252,23 @@ async function persistChannelPermissionOverride(
   channelId: number,
   permission: ChannelPermissionKey,
   nextOverride: boolean | null,
+  hadPrevious: boolean,
 ) {
   if (nextOverride === null) {
-    const { error } = await capgo
+    const { data: deleted, error } = await capgo
       .from('channel_permission_overrides')
       .delete()
       .eq('principal_type', principalType)
       .eq('principal_id', principalId)
       .eq('channel_id', channelId)
       .eq('permission_key', permission)
+      .select('id')
     if (error)
       throw error
+    // RLS skips a row the caller may no longer change (for example after an app
+    // transfer) without an error: do not show a saved override as removed.
+    if (hadPrevious && !deleted?.length)
+      throw new Error('Channel permission override was not removed')
     return
   }
 
@@ -298,7 +304,7 @@ async function updateChannelPermission(channelId: number, permission: ChannelPer
   applyOverrideKey(key, nextOverride)
 
   try {
-    await persistChannelPermissionOverride(targetPrincipalType, targetPrincipalId, channelId, permission, nextOverride)
+    await persistChannelPermissionOverride(targetPrincipalType, targetPrincipalId, channelId, permission, nextOverride, hadPrevious)
   }
   catch (error) {
     console.error('Error saving channel permission override:', error)

@@ -540,6 +540,56 @@ describe('product rules round 8 frontend regressions', () => {
     expect(select2.value).toBe('allow')
   })
 
+  it.each([
+    { case: 'keeps showing a deny the database did not remove', roleName: 'app_reader', stored: true, choice: 'default', deleted: [], shown: 'deny', failed: true },
+    { case: 'shows the default once the deny is removed', roleName: 'app_reader', stored: true, choice: 'default', deleted: [{ id: 7 }], shown: 'default', failed: false },
+    { case: 'accepts a choice equal to the role default when no override is stored', roleName: 'org_admin', stored: false, choice: 'allow', deleted: [], shown: 'default', failed: false },
+  ])('ChannelPermissionOverridesPanel $case', async ({ roleName, stored, choice, deleted, shown, failed }) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const remove = vi.fn()
+    mocks.from.mockImplementation((table: string) => {
+      if (table === 'channels') {
+        return { select: () => ({ eq: () => ({ order: () => Promise.resolve({ data: [{ id: 1, name: 'Production' }], error: null }) }) }) }
+      }
+      if (table === 'channel_permission_overrides') {
+        const overrides = stored ? [{ channel_id: 1, permission_key: 'channel.read', is_allowed: false }] : []
+        return {
+          select: () => ({ eq: () => ({ eq: () => ({ in: () => Promise.resolve({ data: overrides, error: null }) }) }) }),
+          // Like the console client, a delete returns rows only when select() asks for them.
+          delete: () => {
+            remove()
+            const result = Object.assign(Promise.resolve({ data: null, error: null }), {
+              eq: () => result,
+              select: () => Promise.resolve({ data: deleted, error: null }),
+            })
+            return result
+          },
+        }
+      }
+      throw new Error(`unexpected table ${table}`)
+    })
+
+    const { container } = mountWithPlugins(ChannelPermissionOverridesPanel, {
+      appId: 'com.example.app',
+      principalType: 'user',
+      principalId: 'user-1',
+      principalName: 'Alex',
+      roleName,
+    })
+    await flushUi()
+
+    const select = container.querySelector('#channel-perm-1-channel\\.read') as unknown as HTMLSelectElement
+    expect(select.value).toBe(stored ? 'deny' : 'default')
+    mocks.toastError.mockClear()
+    select.value = choice
+    select.dispatchEvent(new Event('change'))
+    await flushUi()
+
+    expect(remove).toHaveBeenCalledOnce()
+    expect(select.value).toBe(shown)
+    expect(mocks.toastError.mock.calls).toEqual(failed ? [[messages['error-saving-channel-permissions']]] : [])
+  })
+
   it('SsoRoleMappingDialog shows retryable target load error and rejects half-filled rules instead of silently dropping them', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
     try {

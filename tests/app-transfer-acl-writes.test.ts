@@ -379,13 +379,17 @@ describe('access writes on a transferred app', () => {
       // The write starts while the source org still owns the app for every other session.
       const table = sourceAdmin.client.from('channel_permission_overrides')
       const write = (action === 'delete'
-        ? table.delete().eq('channel_id', channelId)
+        ? table.delete().eq('channel_id', channelId).select('id')
         : table.update(action === 'allow' ? { is_allowed: true } : { channel_id: otherChannelId }).eq('channel_id', channelId)).then(result => result)
       await waitUntilBlocking(pid, write)
       await session.query('COMMIT')
 
       // The former admin no longer matches the row: nothing is written, nothing fails.
-      expect((await write).error).toBeNull()
+      const { data, error } = await write
+      expect(error).toBeNull()
+      // The console tells a removed override from a kept one by the returned rows.
+      if (action === 'delete')
+        expect(data).toEqual([])
     }
     finally {
       await session.end()
@@ -434,7 +438,9 @@ describe('access writes on a transferred app', () => {
     await dualMember.client.from('channel_permission_overrides').delete().eq('channel_id', channelId)
     expect(await overrides()).toHaveLength(2)
 
-    expect((await sourceAdmin.client.from('channel_permission_overrides').delete().eq('channel_id', channelId)).error).toBeNull()
+    const deleted = await sourceAdmin.client.from('channel_permission_overrides').delete().eq('channel_id', channelId).select('id')
+    expect(deleted.error).toBeNull()
+    expect(deleted.data).toHaveLength(2)
     expect(await overrides()).toHaveLength(0)
   })
 
