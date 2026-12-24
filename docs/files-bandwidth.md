@@ -43,7 +43,7 @@ cron_tasks 'zone_bandwidth' (hourly, minute 7)
 - Unset (self-hosted, Supabase functions, preprod, local), requests count
   bandwidth and `cron_stat_app` copies it to `daily_bandwidth` as before; the
   zone cron still runs but its trigger returns without work.
-- Code: `supabase/functions/_backend/utils/zoneBandwidth.ts` (query builders,
+- Code: `backend/functions/_backend/utils/zoneBandwidth.ts` (query builders,
   parser, estimate), `triggers/cron_bandwidth_zone.ts`, migration
   `20261201120301_zone_bandwidth_cron.sql`.
 

@@ -47,7 +47,7 @@ describe('Stripe customer metadata', () => {
     vi.mocked(Stripe).mockImplementation(function () {
       return { customers: { create, update } }
     } as any)
-    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createCustomer(createContext(), 'owner@example.com', 'user-1', 'org-1', 'Example Organization')
 
     expect(create.mock.calls[0][0].metadata).not.toHaveProperty('supabase')
@@ -62,7 +62,7 @@ describe('createCustomer idempotency', () => {
     vi.mocked(Stripe).mockImplementation(function () {
       return { customers: { create } }
     } as any)
-    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer } = await import('../backend/functions/_backend/utils/stripe.ts')
     await createCustomer(createContext(), 'owner@example.com', 'user-1', 'org-1', 'Example Organization', account, 'in')
 
     expect(Stripe).toHaveBeenLastCalledWith(account === 'us' ? 'sk_test_us' : 'sk_test_123', expect.anything())
@@ -74,7 +74,7 @@ describe('createCustomer idempotency', () => {
 
   it.each([null, '', 'XX', 'T1', 'India'])('omits unavailable or non-code profile country %j', async (country) => {
     mockedEnv.STRIPE_SECRET_KEY = ''
-    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer } = await import('../backend/functions/_backend/utils/stripe.ts')
     const customer = await createCustomer(createContext(), 'owner@example.com', 'user-1', 'org-1', 'Example Organization', 'ee', country)
     expect(customer.metadata).not.toHaveProperty('profile_country')
   })
@@ -91,7 +91,7 @@ describe('createCustomer idempotency', () => {
       }
     } as any)
 
-    const { createCustomer, orgStripeCustomerIdempotencyKey } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer, orgStripeCustomerIdempotencyKey } = await import('../backend/functions/_backend/utils/stripe.ts')
     const orgId = 'b0dfb856-7ed2-4420-bfca-64d67fe65a4e'
     const customer = await createCustomer(createContext(), 'owner@example.com', 'user-1', orgId, 'WN Hub')
 
@@ -109,7 +109,7 @@ describe('createCustomer idempotency', () => {
 
   it('returns a deterministic local customer id when Stripe is not configured', async () => {
     mockedEnv.STRIPE_SECRET_KEY = ''
-    const { createCustomer, localOrgStripeCustomerId } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer, localOrgStripeCustomerId } = await import('../backend/functions/_backend/utils/stripe.ts')
     const orgId = '48cf992a-c9ac-4591-863e-28fdccebdc30'
 
     const first = await createCustomer(createContext(), 'a@example.com', 'user-1', orgId, 'Lock Media LLC')
@@ -141,7 +141,7 @@ describe('createCustomer idempotency', () => {
       }
     } as any)
 
-    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer } = await import('../backend/functions/_backend/utils/stripe.ts')
     const customer = await createCustomer(createContext(), 'owner@example.com', 'user-1', orgId, 'WN Hub')
 
     expect(customer.id).toBe('cus_older')
@@ -175,7 +175,7 @@ describe('createCustomer idempotency', () => {
       }
     } as any)
 
-    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer } = await import('../backend/functions/_backend/utils/stripe.ts')
     const customer = await createCustomer(createContext(), 'owner@example.com', 'user-1', orgId, 'WN Hub')
 
     expect(customer.id).toBe('cus_older')
@@ -204,7 +204,7 @@ describe('createCustomer idempotency', () => {
       }
     } as any)
 
-    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer } = await import('../backend/functions/_backend/utils/stripe.ts')
     const customer = await createCustomer(createContext(), 'new-owner@example.com', 'user-1', orgId, 'WN Hub')
 
     expect(customer.id).toBe('cus_original')
@@ -234,7 +234,7 @@ describe('createCustomer idempotency', () => {
       }
     } as any)
 
-    const { createCustomer } = await import('../supabase/functions/_backend/utils/stripe.ts')
+    const { createCustomer } = await import('../backend/functions/_backend/utils/stripe.ts')
     const customer = await createCustomer(createContext(), 'owner@example.com', 'user-1', orgId, 'WN Hub')
 
     expect(customer.id).toBe('cus_listed')

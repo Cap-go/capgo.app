@@ -13,25 +13,25 @@ const {
   getPgClientMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: cloudlogErrMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/organization_invitation_posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/organization_invitation_posthog.ts', () => ({
   captureOrganizationInvitationPosthogEvent: captureInvitationEventMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/storage.ts', () => ({
   createSignedImageUrl: createSignedImageUrlMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: vi.fn(),
   getPgClient: getPgClientMock,
 }))
 
-const { app } = await import('../supabase/functions/_backend/private/organization_invitation.ts')
+const { app } = await import('../backend/functions/_backend/private/organization_invitation.ts')
 
 const USER_ID = '550e8400-e29b-41d4-a716-446655440000'
 const FUTURE_USER_ID = '1311385a-996f-4a0c-a758-75377255692a'

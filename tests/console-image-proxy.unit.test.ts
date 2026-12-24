@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/private/console_data'
+import { app } from '../backend/functions/_backend/private/console_data'
 
 const mocks = vi.hoisted(() => ({
   canAccess: vi.fn(),
@@ -11,30 +11,30 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   verifyToken: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   useCors: async (_c: unknown, next: () => Promise<void>) => next(),
   parseBody: (c: any) => c.req.json(),
   quickError: (status: number, error: string) => Response.json({ error }, { status }),
 }))
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({
   middlewareAuth: async (c: any, next: () => Promise<void>) => {
     c.set('authorization', 'Bearer caller-jwt')
     c.set('auth', { userId: 'caller', authType: 'jwt' })
     await next()
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
-vi.mock('../supabase/functions/_backend/private/console_query_run.ts', () => ({ runConsoleQuery: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: vi.fn() }))
+vi.mock('../backend/functions/_backend/private/console_query_run.ts', () => ({ runConsoleQuery: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_c: unknown, key: string) => key === 'SUPABASE_URL' ? 'https://storage.example.com' : '',
 }))
-vi.mock('../supabase/functions/_backend/utils/image_access.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_access.ts', () => ({
   canAccessImagePath: (c: any, ...args: unknown[]) => {
     mocks.auth(c.get('auth'))
     return mocks.canAccess(...args)
   },
 }))
-vi.mock('../supabase/functions/_backend/utils/image_storage.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/image_storage.ts', () => ({
   createImageToken: (_c: unknown, ...args: unknown[]) => mocks.createToken(...args),
   downloadImage: (_c: unknown, ...args: unknown[]) => mocks.download(...args),
   imageExists: (_c: unknown, ...args: unknown[]) => mocks.exists(...args),

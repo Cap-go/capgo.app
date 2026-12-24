@@ -14,9 +14,9 @@
  *   bun run admin:backfill-credit-usage-posthog --apply --backfill-run-id=credits-2026-q2
  */
 import process from 'node:process'
-import type { UsageOverageEventRow } from '../supabase/functions/_backend/utils/credit_usage_posthog.ts'
-import { buildCreditUsagePosthogEventInput, getCreditUsageSourceRefOverageEventId } from '../supabase/functions/_backend/utils/credit_usage_posthog.ts'
-import type * as pg from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { UsageOverageEventRow } from '../backend/functions/_backend/utils/credit_usage_posthog.ts'
+import { buildCreditUsagePosthogEventInput, getCreditUsageSourceRefOverageEventId } from '../backend/functions/_backend/utils/credit_usage_posthog.ts'
+import type * as pg from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { connectAdminDb, DEFAULT_ENV_FILE, getArgValue, getRequiredEnv, loadEnv, parsePositiveInteger } from './admin_stripe_backfill_utils.ts'
 
 const DEFAULT_DAYS = 90

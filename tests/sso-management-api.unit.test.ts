@@ -1,14 +1,14 @@
 import type { Context } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createSSOProvider, deleteSSOProvider, restoreSSOProvider, snapshotSSOProvider, updateSSOProvider } from '../supabase/functions/_backend/utils/supabase-management.ts'
+import { createSSOProvider, deleteSSOProvider, restoreSSOProvider, snapshotSSOProvider, updateSSOProvider } from '../backend/functions/_backend/utils/supabase-management.ts'
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_context: unknown, key: string) => ({
     SB_MANAGEMENT_API_TOKEN: 'management-token',
     MAIN_SUPABASE_DB_URL: 'postgresql://postgres@db.projectref.supabase.co:5432/postgres',

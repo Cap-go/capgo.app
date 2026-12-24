@@ -1,7 +1,7 @@
-import type { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { appendFileSync } from 'node:fs'
 import { S3Client } from '@bradenmacdonald/s3-lite-client'
-import { getCanonicalAppVersionR2Path } from '../supabase/functions/_backend/utils/app_version_r2_path.ts'
+import { getCanonicalAppVersionR2Path } from '../backend/functions/_backend/utils/app_version_r2_path.ts'
 import { connectScriptDb, getDatabaseUrl } from './script_db.ts'
 
 interface Bundle {

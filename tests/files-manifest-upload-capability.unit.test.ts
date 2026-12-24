@@ -27,36 +27,36 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareKey: () => async (_c: Context, next: Next) => {
     legacyAuthenticationMock()
     await next()
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   isIPRateLimited: isIPRateLimitedMock,
   recordFailedAuth: recordFailedAuthMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getDatabaseURL: vi.fn(() => 'postgres://test'),
   getPgExecutor: vi.fn(() => ({})),
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_files.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_files.ts', () => ({
   getAppPlanStatePg: vi.fn(),
   withFreshPgRetry: vi.fn(),
   getUserIdFromApikey: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPg: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert: vi.fn(),
   sendDiscordAlert500: vi.fn(),
 }))
@@ -78,7 +78,7 @@ function uploadMetadata(value: string): string {
 }
 
 async function createFilesApp() {
-  const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
+  const { app: files } = await import('../backend/functions/_backend/files/files.ts')
   const { Hono } = await import('hono/tiny')
   const app = new Hono<{ Variables: { requestId: string } }>()
   app.use('*', async (c, next) => {
@@ -90,7 +90,7 @@ async function createFilesApp() {
 }
 
 async function createToken(options: { autoEnabled?: boolean, expiresAt?: number, tokenPath?: string } = {}) {
-  const { createManifestUploadCapability } = await import('../supabase/functions/_backend/utils/manifest_upload_capability.ts')
+  const { createManifestUploadCapability } = await import('../backend/functions/_backend/utils/manifest_upload_capability.ts')
   const nowUnixSeconds = Math.floor(Date.now() / 1000)
   const expiresAt = options.expiresAt ?? nowUnixSeconds + 600
   return await createManifestUploadCapability({
@@ -163,7 +163,7 @@ describe('files manifest upload capabilities', () => {
   })
 
   it('returns the shared prefix and opaque suffix and enforces the ten-minute lifetime', async () => {
-    const { createManifestUploadCapability } = await import('../supabase/functions/_backend/utils/manifest_upload_capability.ts')
+    const { createManifestUploadCapability } = await import('../backend/functions/_backend/utils/manifest_upload_capability.ts')
     const issuedAt = 1_790_956_800
     const input = {
       expiresAt: issuedAt + 600,
@@ -282,7 +282,7 @@ describe('files manifest upload capabilities', () => {
   })
 
   it('allows one minute of issuer clock skew at the maximum token lifetime', async () => {
-    const { createManifestUploadCapability } = await import('../supabase/functions/_backend/utils/manifest_upload_capability.ts')
+    const { createManifestUploadCapability } = await import('../backend/functions/_backend/utils/manifest_upload_capability.ts')
     const verifierNow = Math.floor(Date.now() / 1000)
     const issuerNow = verifierNow + 60
     const capability = await createManifestUploadCapability({

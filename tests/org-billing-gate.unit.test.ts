@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import type { OrgBillingRow } from '../supabase/functions/_backend/utils/org_billing_gate.ts'
+import type { OrgBillingRow } from '../backend/functions/_backend/utils/org_billing_gate.ts'
 import { readFileSync } from 'node:fs'
 import { Hono } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,16 +27,16 @@ const state = vi.hoisted(() => ({
   dbEmail: null as string | null,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()),
   isStripeConfigured: () => state.stripe,
 }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/logging.ts')>()),
+vi.mock('../backend/functions/_backend/utils/logging.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/logging.ts')>()),
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: vi.fn(async (_c: unknown, permission: string, scope?: { channelId?: number }) => {
     if (scope?.channelId !== undefined)
       return state.allowedChannelIds.has(scope.channelId) && (state.allowedChannelPerms ? state.allowedChannelPerms.has(permission) : state.canRead)
@@ -48,15 +48,15 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
     return state.allowedPerms ? state.allowedPerms.has(ch.permission) : state.canRead
   })),
 }))
-vi.mock('../supabase/functions/_backend/utils/direct_offer.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/direct_offer.ts', () => ({
   resolveCardTrialEligibility: state.cardTrial,
 }))
-vi.mock('../supabase/functions/_backend/utils/shared_queries/lookups.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/shared_queries/lookups.ts')>()),
+vi.mock('../backend/functions/_backend/utils/shared_queries/lookups.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/shared_queries/lookups.ts')>()),
   getUserEmailById: vi.fn(async () => state.dbEmail),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>()),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>()),
   getPgClient: async () => mockPgClient(async (text: string, values?: readonly unknown[]) => {
     state.queries.push(text)
     if (text.includes('member_orgs'))
@@ -86,7 +86,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
 }))
 
 // Route tests: authentication is faked, handlers are stubs answering 200.
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => {
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => {
   const fakeAuth = () => async (c: Context, next: () => Promise<void>) => {
     c.set('auth', { userId: USER_ID, authType: 'jwt', jwt: 'token', apikey: null, claims: { sub: USER_ID, email: 'customer@example.com' } })
     await next()
@@ -94,29 +94,29 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => {
   return { middlewareAuth: fakeAuth, middlewareKey: fakeAuth }
 })
 const ok = (route: string) => async (c: Context) => c.json({ route })
-vi.mock('../supabase/functions/_backend/public/app/delete.ts', () => ({ deleteApp: ok('delete') }))
-vi.mock('../supabase/functions/_backend/public/app/demo.ts', () => ({ createDemoApp: ok('demo') }))
-vi.mock('../supabase/functions/_backend/public/app/enable_onboarding.ts', () => ({ enableAppOnboarding: ok('onboarding'), getBuilderOnboardingAccess: ok('onboarding') }))
-vi.mock('../supabase/functions/_backend/public/app/get.ts', () => ({ get: ok('get'), getAll: ok('list') }))
-vi.mock('../supabase/functions/_backend/public/app/ota_key_vault.ts', () => ({ deleteOtaKeyVault: ok('vault'), getOtaKeyVault: ok('vault'), putOtaKeyVault: ok('vault') }))
-vi.mock('../supabase/functions/_backend/public/app/post.ts', () => ({ post: ok('create') }))
-vi.mock('../supabase/functions/_backend/public/app/prewarm.ts', () => ({ prewarm: ok('prewarm') }))
-vi.mock('../supabase/functions/_backend/public/app/put.ts', () => ({ put: ok('update') }))
-vi.mock('../supabase/functions/_backend/public/app/store_listing_lookup.ts', () => ({ getStoreListings: ok('listings'), saveStoreListings: ok('listings') }))
-vi.mock('../supabase/functions/_backend/public/app/store_metadata.ts', () => ({ fetchStoreMetadata: ok('metadata') }))
-vi.mock('../supabase/functions/_backend/public/organization/audit.ts', () => ({ getAuditLogs: ok('audit') }))
-vi.mock('../supabase/functions/_backend/public/organization/delete.ts', () => ({ deleteOrg: ok('delete') }))
-vi.mock('../supabase/functions/_backend/public/organization/get.ts', () => ({ get: ok('get') }))
-vi.mock('../supabase/functions/_backend/public/organization/post.ts', () => ({ post: ok('create') }))
-vi.mock('../supabase/functions/_backend/public/organization/put.ts', () => ({ put: ok('update') }))
-vi.mock('../supabase/functions/_backend/public/organization/members/delete.ts', () => ({ deleteMember: ok('remove-member') }))
-vi.mock('../supabase/functions/_backend/public/organization/members/get.ts', () => ({ get: ok('members') }))
-vi.mock('../supabase/functions/_backend/public/organization/members/post.ts', () => ({ post: ok('invite') }))
-vi.mock('../supabase/functions/_backend/public/organization/members/put.ts', () => ({ updateMemberRole: ok('role') }))
+vi.mock('../backend/functions/_backend/public/app/delete.ts', () => ({ deleteApp: ok('delete') }))
+vi.mock('../backend/functions/_backend/public/app/demo.ts', () => ({ createDemoApp: ok('demo') }))
+vi.mock('../backend/functions/_backend/public/app/enable_onboarding.ts', () => ({ enableAppOnboarding: ok('onboarding'), getBuilderOnboardingAccess: ok('onboarding') }))
+vi.mock('../backend/functions/_backend/public/app/get.ts', () => ({ get: ok('get'), getAll: ok('list') }))
+vi.mock('../backend/functions/_backend/public/app/ota_key_vault.ts', () => ({ deleteOtaKeyVault: ok('vault'), getOtaKeyVault: ok('vault'), putOtaKeyVault: ok('vault') }))
+vi.mock('../backend/functions/_backend/public/app/post.ts', () => ({ post: ok('create') }))
+vi.mock('../backend/functions/_backend/public/app/prewarm.ts', () => ({ prewarm: ok('prewarm') }))
+vi.mock('../backend/functions/_backend/public/app/put.ts', () => ({ put: ok('update') }))
+vi.mock('../backend/functions/_backend/public/app/store_listing_lookup.ts', () => ({ getStoreListings: ok('listings'), saveStoreListings: ok('listings') }))
+vi.mock('../backend/functions/_backend/public/app/store_metadata.ts', () => ({ fetchStoreMetadata: ok('metadata') }))
+vi.mock('../backend/functions/_backend/public/organization/audit.ts', () => ({ getAuditLogs: ok('audit') }))
+vi.mock('../backend/functions/_backend/public/organization/delete.ts', () => ({ deleteOrg: ok('delete') }))
+vi.mock('../backend/functions/_backend/public/organization/get.ts', () => ({ get: ok('get') }))
+vi.mock('../backend/functions/_backend/public/organization/post.ts', () => ({ post: ok('create') }))
+vi.mock('../backend/functions/_backend/public/organization/put.ts', () => ({ put: ok('update') }))
+vi.mock('../backend/functions/_backend/public/organization/members/delete.ts', () => ({ deleteMember: ok('remove-member') }))
+vi.mock('../backend/functions/_backend/public/organization/members/get.ts', () => ({ get: ok('members') }))
+vi.mock('../backend/functions/_backend/public/organization/members/post.ts', () => ({ post: ok('invite') }))
+vi.mock('../backend/functions/_backend/public/organization/members/put.ts', () => ({ updateMemberRole: ok('role') }))
 
-const gate = await import('../supabase/functions/_backend/utils/org_billing_gate.ts')
-const { app: appRouter } = await import('../supabase/functions/_backend/public/app/index.ts')
-const { app: organizationRouter } = await import('../supabase/functions/_backend/public/organization/index.ts')
+const gate = await import('../backend/functions/_backend/utils/org_billing_gate.ts')
+const { app: appRouter } = await import('../backend/functions/_backend/public/app/index.ts')
+const { app: organizationRouter } = await import('../backend/functions/_backend/public/organization/index.ts')
 
 function billingRow(overrides: Partial<OrgBillingRow> = {}): OrgBillingRow {
   return {
@@ -639,7 +639,7 @@ describe('route gating', () => {
   })
 
   it('keeps API key listing and revocation free of the paywall', () => {
-    const source = (file: string) => readFileSync(new URL(`../supabase/functions/_backend/public/apikey/${file}`, import.meta.url), 'utf8')
+    const source = (file: string) => readFileSync(new URL(`../backend/functions/_backend/public/apikey/${file}`, import.meta.url), 'utf8')
     expect(source('get.ts')).not.toContain('org_billing_gate')
     expect(source('delete.ts')).not.toContain('org_billing_gate')
     expect(source('post.ts')).toContain('partitionOrgIdsByBilling')
@@ -647,7 +647,7 @@ describe('route gating', () => {
   })
 
   it('keeps global roles catalog and webhook deletion open while enforcing strict assistant and post-auth billing gates', () => {
-    const read = (path: string) => readFileSync(new URL(`../supabase/functions/_backend/${path}`, import.meta.url), 'utf8')
+    const read = (path: string) => readFileSync(new URL(`../backend/functions/_backend/${path}`, import.meta.url), 'utf8')
     expect(read('private/roles.ts')).not.toContain('org_billing_gate')
     expect(read('public/webhooks/index.ts')).toContain('app.delete(\'/\', middlewareAuth(), async')
     expect(read('private/assistant.ts')).toContain('requireAtLeastOneOrg: true')

@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { app as files } from '../supabase/functions/_backend/files/files.ts'
+import { app as files } from '../backend/functions/_backend/files/files.ts'
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ servingRegionReaderEpoch: 'test-shared-file-epoch' }))
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js', () => ({ servingRegionReaderEpoch: 'test-shared-file-epoch' }))
 const app = new Hono()
 app.route('/files', files)
 app.route('/private/files', files)

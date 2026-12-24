@@ -1,9 +1,9 @@
 import type { Context } from 'hono'
 import { getRuntimeKey } from 'hono/adapter'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { countDevicesCF, countInstallSourcesCF, readBandwidthUsageCF, readStatsVersionCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { countInstallSources, readStatsBandwidth, readStatsVersion } from '../supabase/functions/_backend/utils/stats.ts'
-import { countDevicesSB, countInstallSourcesSB, readBandwidthUsageSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
+import { countDevicesCF, countInstallSourcesCF, readBandwidthUsageCF, readStatsVersionCF } from '../backend/functions/_backend/utils/cloudflare.ts'
+import { countInstallSources, readStatsBandwidth, readStatsVersion } from '../backend/functions/_backend/utils/stats.ts'
+import { countDevicesSB, countInstallSourcesSB, readBandwidthUsageSB, readStatsVersionSB } from '../backend/functions/_backend/utils/supabase.ts'
 
 vi.mock('hono/adapter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('hono/adapter')>()
@@ -14,14 +14,14 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare.ts', () => ({
   countDevicesCF: vi.fn(),
   countInstallSourcesCF: vi.fn(),
   readBandwidthUsageCF: vi.fn(),
   readStatsVersionCF: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   countDevicesSB: vi.fn(),
   countInstallSourcesSB: vi.fn(),
   readBandwidthUsageSB: vi.fn(),

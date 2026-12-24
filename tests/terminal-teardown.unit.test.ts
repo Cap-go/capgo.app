@@ -1,4 +1,4 @@
-import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PgQueryOptions } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
 import { TERMINAL_IDLE_MS, TERMINAL_MAX_SESSION_MINUTES } from '../cloudflare_workers/terminal/lib/constants.ts'

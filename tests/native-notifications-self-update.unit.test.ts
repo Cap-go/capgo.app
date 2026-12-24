@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SELF_NOTIFICATION_APP_IDS, getSelfNotificationAppIds } from '../supabase/functions/_backend/private/notification_self_proof.ts'
+import { DEFAULT_SELF_NOTIFICATION_APP_IDS, getSelfNotificationAppIds } from '../backend/functions/_backend/private/notification_self_proof.ts'
 
 const mocks = vi.hoisted(() => ({
   appState: { isActive: false },

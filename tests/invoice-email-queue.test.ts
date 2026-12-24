@@ -1,7 +1,7 @@
 import type Stripe from 'stripe'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { queueInvoiceEmail } from '../supabase/functions/_backend/utils/invoice_email.ts'
+import { queueInvoiceEmail } from '../backend/functions/_backend/utils/invoice_email.ts'
 import { cleanupPostgresClient, executeSQL, PRODUCT_ID, requestDirectDatabaseRoute, USER_ID } from './test-utils.ts'
 
 const orgId = randomUUID()

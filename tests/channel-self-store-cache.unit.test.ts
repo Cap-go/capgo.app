@@ -5,12 +5,12 @@ import {
   deleteChannelSelfOverride,
   getChannelSelfOverride,
   setChannelSelfOverride,
-} from '../supabase/functions/_backend/plugin_runtime/utils/channelSelfStore.ts'
-import { getEffectiveDeviceChannelNamePostgres } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { isPluginStateAuthoritative, isPluginStateShared } from '../supabase/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/channelSelfStore.ts'
+import { getEffectiveDeviceChannelNamePostgres } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { isPluginStateAuthoritative, isPluginStateShared } from '../backend/functions/_backend/plugin_runtime/utils/pluginStateSwitch.ts'
 import {
   getChannelSelfOverride as getBackendChannelSelfOverride,
-} from '../supabase/functions/_backend/utils/channelSelfStore.ts'
+} from '../backend/functions/_backend/utils/channelSelfStore.ts'
 
 function createMemoryCache() {
   const store = new Map<string, Response>()

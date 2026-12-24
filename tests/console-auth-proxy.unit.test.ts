@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { app, consoleAuthPath } from '../supabase/functions/_backend/private/console_auth_proxy'
+import { app, consoleAuthPath } from '../backend/functions/_backend/private/console_auth_proxy'
 
 // Every environment reaches GoTrue through the GOTRUE binding; a plain fetch would mean a URL path.
 const fetchMock = vi.fn()
@@ -8,10 +8,10 @@ const bindings = { GOTRUE: { fetch: goTrueFetch } }
 const ENV: Record<string, string> = { SUPABASE_URL: 'https://auth.example.co/', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test', ENV_NAME: 'capgo_api-local' }
 const USER_JWT = 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.sig'
 let env = ENV
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   quickError: (status: number, error: string) => Response.json({ error }, { status }),
 }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_c: unknown, key: string) => env[key] ?? '',
 }))
 

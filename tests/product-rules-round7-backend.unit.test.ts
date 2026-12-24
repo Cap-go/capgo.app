@@ -16,11 +16,11 @@ const mocks = vi.hoisted(() => ({
   updateRoleBindingRole: vi.fn(async () => true),
 }))
 
-vi.mock('../supabase/functions/_backend/public/webhooks/index.ts', () => ({
+vi.mock('../backend/functions/_backend/public/webhooks/index.ts', () => ({
   checkWebhookPermissionV2: mocks.checkWebhookPermissionV2,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient(mocks.pgQuery)),
   closeClient: mocks.closeClient,
   checkoutPgClient: mocks.checkoutPgClient,
@@ -29,33 +29,33 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgExecutor: mocks.getPgExecutor,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   queryJson: mocks.queryJson,
   queryJsonOne: mocks.queryJsonOne,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   getRequestApikeyString: () => null,
   checkPermission: mocks.checkPermission,
   checkPermissionPg: mocks.checkPermissionPg,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/private/role_bindings.ts', () => ({
+vi.mock('../backend/functions/_backend/private/role_bindings.ts', () => ({
   getCallerMaxPriorityRank: vi.fn(async () => 100),
   isLastSuperAdminDemotionError: vi.fn(() => false),
   lockRbacOrgs: vi.fn(async () => undefined),
   updateRoleBindingRole: mocks.updateRoleBindingRole,
 }))
 
-const { deleteWebhook } = await import('../supabase/functions/_backend/public/webhooks/delete.ts')
-const { get: getWebhooks } = await import('../supabase/functions/_backend/public/webhooks/get.ts')
-const { deleteMember } = await import('../supabase/functions/_backend/public/organization/members/delete.ts')
-const { updateMemberRole } = await import('../supabase/functions/_backend/public/organization/members/put.ts')
+const { deleteWebhook } = await import('../backend/functions/_backend/public/webhooks/delete.ts')
+const { get: getWebhooks } = await import('../backend/functions/_backend/public/webhooks/get.ts')
+const { deleteMember } = await import('../backend/functions/_backend/public/organization/members/delete.ts')
+const { updateMemberRole } = await import('../backend/functions/_backend/public/organization/members/put.ts')
 
 const ORG_UUID = '00000000-0000-4000-8000-000000000101'
 const USER_UUID = '00000000-0000-4000-8000-000000000202'

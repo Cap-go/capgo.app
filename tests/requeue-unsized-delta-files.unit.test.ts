@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Client } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { Client } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import {
   buildUnsizedDeltaApplyCheckpointPath,
   INITIAL_UNSIZED_DELTA_REQUEUE_CURSOR,

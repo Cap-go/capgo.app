@@ -1,7 +1,7 @@
-import type { UserResponse } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
+import type { UserResponse } from '../backend/functions/_backend/utils/gotrue_admin.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { computeNewOrgTrialEnd, DEFAULT_TRIAL_DAYS, getDirectOfferStatus, isDirectOfferMetadata, isDirectOfferUser, MAX_TRIAL_DAYS, parseNewOrgTrialDays, resolveNewOrgTrialEnd } from '../supabase/functions/_backend/utils/direct_offer.ts'
-import { isCardTrialEligible, isDelayedTrialCandidate } from '../supabase/functions/_backend/utils/direct_offer_metadata.ts'
+import { computeNewOrgTrialEnd, DEFAULT_TRIAL_DAYS, getDirectOfferStatus, isDirectOfferMetadata, isDirectOfferUser, MAX_TRIAL_DAYS, parseNewOrgTrialDays, resolveNewOrgTrialEnd } from '../backend/functions/_backend/utils/direct_offer.ts'
+import { isCardTrialEligible, isDelayedTrialCandidate } from '../backend/functions/_backend/utils/direct_offer_metadata.ts'
 
 describe('direct offer trial', () => {
   it.concurrent('only the literal trial_card and legacy direct values are ad offers', () => {

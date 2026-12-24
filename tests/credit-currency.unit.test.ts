@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
-import { getCreditQuote, resolveCreditQuote } from '../supabase/functions/_backend/utils/credit_currency'
+import { getCreditQuote, resolveCreditQuote } from '../backend/functions/_backend/utils/credit_currency'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const price = { active: true, type: 'one_time', billing_scheme: 'per_unit', currency: 'usd', unit_amount: 100, currency_options: { eur: { unit_amount: 92 }, jpy: { unit_amount: 150 }, kwd: { unit_amount_decimal: '310.5' } } } as unknown as Stripe.Price
@@ -29,7 +29,7 @@ describe('credit currency price selection', () => {
 })
 
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: { kind: 'service' },
   withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async () => ({
     rows: [{ credit_id: 'prod_credit_ee', price_m_id: 'price_full_ee', price_m_id_us: 'price_full_us' }],

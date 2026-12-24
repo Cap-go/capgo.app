@@ -1,14 +1,14 @@
 import { Hono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
-import { getAppByIdPg, getAppOwnerPostgres, isRecoveryConflictError, logPgError, retryOnRecoveryConflict } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { serializePostgresError } from '../supabase/functions/_backend/plugin_runtime/utils/postgres_error.ts'
+import { getAppByIdPg, getAppOwnerPostgres, isRecoveryConflictError, logPgError, retryOnRecoveryConflict } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { serializePostgresError } from '../backend/functions/_backend/plugin_runtime/utils/postgres_error.ts'
 
 const { cloudlogErrMock } = vi.hoisted(() => ({
   cloudlogErrMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: cloudlogErrMock,
 }))

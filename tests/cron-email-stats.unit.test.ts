@@ -12,7 +12,7 @@ import {
   sumVersionFailures,
   sumVersionInstalls,
   toStatNumber,
-} from '../supabase/functions/_backend/utils/cron_email_stats.ts'
+} from '../backend/functions/_backend/utils/cron_email_stats.ts'
 
 describe('toStatNumber', () => {
   it.concurrent('coerces string numbers from analytics aggregates', () => {
@@ -35,7 +35,7 @@ describe('weekly event reports', () => {
   })
 
   it.concurrent('emits every key the weekly_stats template reads', () => {
-    const template = readFileSync(new URL('../supabase/templates/bento/weekly_stats.html', import.meta.url), 'utf8')
+    const template = readFileSync(new URL('../backend/templates/bento/weekly_stats.html', import.meta.url), 'utf8')
     const used = [...template.matchAll(/event\.details\.(\w+)/g)].map(match => match[1])
     const metadata = buildWeeklyEmailMetadata('app.id', { successfulInstalls: 1, failedUpdates: 0, updateChecks: 2 }, { start: '2026-12-05', end: '2026-12-12' })
     expect(used.length).toBeGreaterThan(0)

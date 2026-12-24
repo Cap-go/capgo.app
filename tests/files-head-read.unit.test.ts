@@ -16,17 +16,17 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert500: () => Promise.resolve(),
   sendDiscordAlert: () => Promise.resolve(),
 }))
 
-vi.mock('../supabase/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/plugin_runtime/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getAppOwnerPostgres: vi.fn(),
   getDatabaseURL: vi.fn(() => 'postgres://test'),
@@ -34,7 +34,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   getPgClient: getPgClientMock,
 }))
 
-vi.mock('../supabase/functions/_backend/files/retry.ts', () => ({
+vi.mock('../backend/functions/_backend/files/retry.ts', () => ({
   DEFAULT_RETRY_PARAMS: {},
   RetryBucket: class RetryBucketMock {
     constructor() { }
@@ -48,7 +48,7 @@ vi.mock('../supabase/functions/_backend/files/retry.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stats.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stats.ts', () => ({
   createStatsBandwidth: createStatsBandwidthMock,
 }))
 
@@ -89,9 +89,9 @@ function createR2HeadObject(size: number): R2Object {
 }
 
 async function createFilesApp(routePrefix = '/files') {
-  const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
-  const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
-  const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+  const { app: files } = await import('../backend/functions/_backend/files/files.ts')
+  const { createAllCatch, createHono } = await import('../backend/functions/_backend/utils/hono.ts')
+  const { version } = await import('../backend/functions/_backend/utils/version.ts')
 
   const appGlobal = createHono('files', version)
   appGlobal.route(routePrefix, files)
@@ -143,7 +143,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     expect(response.headers.get('content-type')).toBe('application/zip')
     expect(response.headers.get('content-disposition')).toBe(`attachment; filename="${filePath}"`)
     const receipt = response.headers.get('x-capgo-manifest-size-receipt')
-    const { verifyManifestSizeReceipts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { verifyManifestSizeReceipts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     expect(await verifyManifestSizeReceipts('receipt-secret', [{ path: filePath, receipt: receipt! }])).toEqual([3_478_395])
     expect(await response.text()).toBe('')
     expect((await response.arrayBuffer()).byteLength).toBe(0)
@@ -208,7 +208,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
   })
 
   it('parses attachment byte ranges for suffix and invalid inputs', async () => {
-    const { parseAttachmentByteRange } = await import('../supabase/functions/_backend/files/files.ts')
+    const { parseAttachmentByteRange } = await import('../backend/functions/_backend/files/files.ts')
 
     expect(parseAttachmentByteRange('bytes=-500', objectSize)).toEqual({
       kind: 'partial',
@@ -282,7 +282,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
       env,
       { waitUntil: () => {} } as any,
     )
-    const { verifyManifestSizeReceiptFacts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { verifyManifestSizeReceiptFacts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     const receipt = exactResponse.headers.get('x-capgo-manifest-size-receipt')!
     expect(exactResponse.status).toBe(200)
     expect(await verifyManifestSizeReceiptFacts('receipt-secret', 'capgo', [{ path: legacyKey, receipt }])).not.toBeNull()
@@ -293,7 +293,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     const hash = 'a'.repeat(64)
     const legacyKey = `orgs/test-org/apps/com.test.app/delta/${hash}_.htaccess`
     const safeKey = `orgs/test-org/apps/com.test.app/delta/${hash}_%2Ehtaccess`
-    const { createManifestSizeReceipt } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { createManifestSizeReceipt } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     const receipt = await createManifestSizeReceipt('receipt-secret', 'capgo', legacyKey, { size: 4, source: 'r2_read', evidenceAt: Date.now() - 60_000 })
     globalThis.caches = { default: {
       match: async (request: Request) => new URL(request.url).pathname.startsWith('/deleted/') ? null : new Response('cached bytes', { headers: { 'content-length': '4', 'x-capgo-manifest-size-receipt': receipt } }),
@@ -348,7 +348,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     )
 
     const receipt = response.headers.get('x-capgo-manifest-size-receipt')
-    const { verifyManifestSizeReceipts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { verifyManifestSizeReceipts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     expect(await verifyManifestSizeReceipts('receipt-secret', [{ path: filePath, receipt: receipt! }])).toEqual([3_478_395])
   })
 
@@ -363,7 +363,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     )
 
     const receipt = response.headers.get('x-capgo-manifest-size-receipt')
-    const { verifyManifestSizeReceipts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { verifyManifestSizeReceipts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     expect(await verifyManifestSizeReceipts('receipt-secret', [{ path: filePath, receipt: receipt! }])).toEqual([12])
   })
 
@@ -384,7 +384,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     retryHeadMock.mockResolvedValue({ ...createR2HeadObject(12), uploaded: new Date(Date.now() + 10_000) })
     const response = await fetchHead(await createFilesApp())
     expect(response.status).toBe(200)
-    const { verifyManifestSizeReceiptFacts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { verifyManifestSizeReceiptFacts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     expect(await verifyManifestSizeReceiptFacts('receipt-secret', 'capgo', [{ path: filePath, receipt: response.headers.get('x-capgo-manifest-size-receipt')! }])).toEqual([expect.objectContaining({ source: 'r2_read', size: 12 })])
   })
 
@@ -398,7 +398,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     })
     try {
       const response = await fetchHead(await createFilesApp())
-      const { verifyManifestSizeReceiptFacts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+      const { verifyManifestSizeReceiptFacts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
       expect(await verifyManifestSizeReceiptFacts('receipt-secret', 'capgo', [{ path: filePath, receipt: response.headers.get('x-capgo-manifest-size-receipt')! }])).toEqual([
         expect.objectContaining({ source: 'r2_read', evidenceAt: start, signedAt: start + 10_000 }),
       ])
@@ -407,7 +407,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
   })
 
   it('preserves the original cached receipt and does not refresh its signing or evidence times', async () => {
-    const { createManifestSizeReceipt, verifyManifestSizeReceiptFacts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { createManifestSizeReceipt, verifyManifestSizeReceiptFacts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     const evidenceAt = Date.now() - 60_000
     const originalReceipt = await createManifestSizeReceipt('receipt-secret', 'capgo', filePath, { size: 12, source: 'r2_read', evidenceAt })
     globalThis.caches = {
@@ -486,7 +486,7 @@ describe('files attachment HEAD reads on workerd/R2', () => {
     )
 
     const receipt = response.headers.get('x-capgo-manifest-size-receipt')
-    const { verifyManifestSizeReceipts } = await import('../supabase/functions/_backend/utils/manifest_size_receipt.ts')
+    const { verifyManifestSizeReceipts } = await import('../backend/functions/_backend/utils/manifest_size_receipt.ts')
     expect(response.status).toBe(200)
     expect(response.headers.get('x-test-cache-hit')).toBe('yes')
     expect(receipt).not.toBe('stale-cached-receipt')

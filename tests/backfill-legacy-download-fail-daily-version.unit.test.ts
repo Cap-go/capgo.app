@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   buildAnalyticsEngineAppIdLookup,
   toAnalyticsEngineIndex,
-} from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
-import { legacyDownloadFailKey } from '../supabase/functions/_backend/utils/legacyDownloadFail.ts'
+} from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineWrite.ts'
+import { legacyDownloadFailKey } from '../backend/functions/_backend/utils/legacyDownloadFail.ts'
 import { groupLegacyDownloadFailRowsByApp } from '../scripts/backfill_legacy_download_fail_daily_version.ts'
 import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 

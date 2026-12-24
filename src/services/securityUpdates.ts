@@ -1,7 +1,7 @@
-import type { AppAdvisoryFeedResponse } from '../../supabase/functions/shared/security_advisory.ts'
+import type { AppAdvisoryFeedResponse } from '../../backend/functions/shared/security_advisory.ts'
 import { invokeCapgoApi } from '~/services/capgoApi'
 
-export type { AdvisorySeverity, AppAdvisoryFeedResponse, AppAdvisoryMatch } from '../../supabase/functions/shared/security_advisory.ts'
+export type { AdvisorySeverity, AppAdvisoryFeedResponse, AppAdvisoryMatch } from '../../backend/functions/shared/security_advisory.ts'
 
 export async function fetchSecurityUpdatesFeed(appId: string) {
   const encoded = encodeURIComponent(appId)

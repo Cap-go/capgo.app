@@ -1,6 +1,6 @@
 import type Stripe from 'stripe'
 import { describe, expect, it, vi } from 'vitest'
-import { findInvoiceForCharge, isSubscriptionCharge } from '../supabase/functions/_backend/utils/stripe.ts'
+import { findInvoiceForCharge, isSubscriptionCharge } from '../backend/functions/_backend/utils/stripe.ts'
 
 function stripeWithInvoice(invoice: Partial<Stripe.Invoice> | null) {
   const list = vi.fn(async () => ({ data: invoice ? [{ invoice }] : [] }))

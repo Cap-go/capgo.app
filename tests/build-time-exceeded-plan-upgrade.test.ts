@@ -8,21 +8,21 @@ import {
   applyStripeInfoInvoicePayment,
   clearStripeInfoPastDueOnInvoicePayment,
   validateAndClearPastDueOnPaidInvoice,
-} from '../supabase/functions/_backend/triggers/queries.generated.ts'
-import { stripeEventTestUtils } from '../supabase/functions/_backend/triggers/stripe_event.ts'
-import { closeClient, getPgClient, getPgExecutor } from '../supabase/functions/_backend/utils/pg.ts'
-import { extractDataEvent } from '../supabase/functions/_backend/utils/stripe_event.ts'
+} from '../backend/functions/_backend/triggers/queries.generated.ts'
+import { stripeEventTestUtils } from '../backend/functions/_backend/triggers/stripe_event.ts'
+import { closeClient, getPgClient, getPgExecutor } from '../backend/functions/_backend/utils/pg.ts'
+import { extractDataEvent } from '../backend/functions/_backend/utils/stripe_event.ts'
 import { cleanupPostgresClient, getSupabaseClient, POSTGRES_URL, TEST_EMAIL, USER_ID } from './test-utils.ts'
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   groupIdentifyPosthog: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/cloudflare_cache_purge.ts', () => ({
   purgeOnPremCacheForOrg: vi.fn().mockResolvedValue(undefined),
   purgePlanCacheForOrg: vi.fn().mockResolvedValue(undefined),
 }))

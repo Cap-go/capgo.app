@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GRAPHQL_ALIASES_PER_REQUEST, ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../supabase/functions/_backend/utils/zoneBandwidth.ts'
+import { GRAPHQL_ALIASES_PER_REQUEST, ZONE_BANDWIDTH_BUDGET_ERROR, ZONE_BANDWIDTH_BUDGET_RETRY_SECONDS } from '../backend/functions/_backend/utils/zoneBandwidth.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 function parsePgIntArray(value: unknown): number[] {
@@ -32,13 +32,13 @@ const mocks = vi.hoisted(() => {
 
 const reyloClient = mockPgClient((sql, params) => mocks.queryFn(sql, params))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => reyloClient),
   closeClient: vi.fn(),
   withPgTransaction: vi.fn(async (pg: unknown, run: (tx: unknown) => unknown) => run(pg)),
 }))
 
-const { __queueConsumerTestUtils__ } = await import('../supabase/functions/_backend/triggers/queue_consumer.ts')
+const { __queueConsumerTestUtils__ } = await import('../backend/functions/_backend/triggers/queue_consumer.ts')
 
 const context = { get: (key: string) => key === 'requestId' ? 'req-budget-delay' : undefined } as any
 

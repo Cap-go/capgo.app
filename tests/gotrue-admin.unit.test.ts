@@ -1,6 +1,6 @@
 import type { Context } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { gotrueAdmin, GotrueAdminError, gotrueFetch } from '../supabase/functions/_backend/utils/gotrue_admin.ts'
+import { gotrueAdmin, GotrueAdminError, gotrueFetch } from '../backend/functions/_backend/utils/gotrue_admin.ts'
 
 // Every environment, the local stack included, reaches GoTrue through the GOTRUE binding.
 const LOCAL_ENV_NAME = 'capgo_api-local'
@@ -10,8 +10,8 @@ const USER_ID = '11111111-1111-4111-8111-111111111111'
 const fetchMock = vi.fn()
 const globalFetch = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>(),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>(),
   getEnv: (_c: unknown, key: string) => ENV[key] ?? '',
 }))
 

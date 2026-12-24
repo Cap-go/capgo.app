@@ -1,4 +1,4 @@
-import type { PostHogDeliveryResult } from '../supabase/functions/_backend/utils/posthog_delivery.ts'
+import type { PostHogDeliveryResult } from '../backend/functions/_backend/utils/posthog_delivery.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
@@ -14,15 +14,15 @@ const {
   importBentoSubscriberProfileMock: vi.fn(async () => true),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({
   deliverPosthogEvent: deliverPosthogEventMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   importBentoSubscriberProfile: importBentoSubscriberProfileMock,
 }))
 
-const { syncUserDisplayNameIntegrations, userDisplayNameChanged } = await import('../supabase/functions/_backend/utils/user_display_name_sync.ts')
+const { syncUserDisplayNameIntegrations, userDisplayNameChanged } = await import('../backend/functions/_backend/utils/user_display_name_sync.ts')
 
 describe('user display name sync', () => {
   beforeEach(() => {

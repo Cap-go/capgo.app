@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { Advisory } from '../supabase/functions/shared/security_advisory.ts'
-import { flattenPatches, summarizeAdoptionForAdvisory } from '../supabase/functions/_backend/utils/security_advisory_admin_tracking.ts'
-import { matchAppPackagesToAdvisories, resolveAdvisoryStatus } from '../supabase/functions/_backend/utils/security_advisory_matching.ts'
-import { fixtureAdvisoryFeedForTests } from '../supabase/functions/_backend/utils/security_advisory_feed.ts'
+import type { Advisory } from '../backend/functions/shared/security_advisory.ts'
+import { flattenPatches, summarizeAdoptionForAdvisory } from '../backend/functions/_backend/utils/security_advisory_admin_tracking.ts'
+import { matchAppPackagesToAdvisories, resolveAdvisoryStatus } from '../backend/functions/_backend/utils/security_advisory_matching.ts'
+import { fixtureAdvisoryFeedForTests } from '../backend/functions/_backend/utils/security_advisory_feed.ts'
 
 const advisory = fixtureAdvisoryFeedForTests().advisories[0]!
 

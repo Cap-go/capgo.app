@@ -4,7 +4,7 @@ import {
   MAX_BACKEND_RETRY_ATTEMPTS,
   normalizeRetryAttempts,
   retryWithBackoff,
-} from '../supabase/functions/_backend/utils/retry.ts'
+} from '../backend/functions/_backend/utils/retry.ts'
 
 describe('retry backoff helpers', () => {
   it('caps configured attempts at the backend retry ceiling', () => {

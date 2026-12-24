@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { quotePgLiteral, rlsContextSql } from '../supabase/functions/_backend/utils/pg_rls.ts'
+import { quotePgLiteral, rlsContextSql } from '../backend/functions/_backend/utils/pg_rls.ts'
 
 describe('quotePgLiteral', () => {
   it('doubles quotes and backslashes and adds E when a backslash is present', () => {

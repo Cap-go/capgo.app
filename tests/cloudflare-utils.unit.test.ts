@@ -1,13 +1,13 @@
 import type { Context } from 'hono'
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import * as analyticsEngineSqlString from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
-import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../supabase/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
-import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../supabase/functions/_backend/plugin_runtime/utils/cloudflare.ts'
-import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, ReadDevicesIncompleteScanError, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../supabase/functions/_backend/utils/cloudflare.ts'
-import { readDevices } from '../supabase/functions/_backend/utils/stats.ts'
-import { readDevicesSB, readStatsVersionSB } from '../supabase/functions/_backend/utils/supabase.ts'
+import * as analyticsEngineSqlString from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
+import { AnalyticsEngineSearchBudgetExceededError, buildAnalyticsEngineSqlContainsLower, collectExactAnalyticsEngineSearchPage, countExactAnalyticsEngineSearchMatches, encodeAnalyticsEngineSqlHex, MAX_EXACT_DEVICES_CANDIDATE_PAGE_SIZE, normalizeAnalyticsEngineCursorTime } from '../backend/functions/_backend/plugin_runtime/utils/analyticsEngineSqlString.ts'
+import { buildReadBandwidthUsageQuery as buildPluginReadBandwidthUsageQuery, buildReadDevicesCFQuery as buildPluginReadDevicesCFQuery, trackBandwidthUsageCF as trackPluginBandwidthUsageCF } from '../backend/functions/_backend/plugin_runtime/utils/cloudflare.ts'
+import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import { BANDWIDTH_EVENT_TIME_SQL, buildDeviceIdsByInstallSourcesQuery, buildReadBandwidthUsageQuery, buildReadDevicesCFQuery, CloudflareAnalyticsHttpError, computeCfaRateLimitDelayMs, countDevicesCF, countInstallSourcesCF, formatDateCF, parseCfaRetryAfterMs, readBandwidthUsageCF, ReadDevicesIncompleteScanError, readDevicesCF, readDeviceUsageCF, readStatsCF, readStatsInsightsCF, readStatsVersionCF, runQueryToCFA, trackBandwidthUsageCF } from '../backend/functions/_backend/utils/cloudflare.ts'
+import { readDevices } from '../backend/functions/_backend/utils/stats.ts'
+import { readDevicesSB, readStatsVersionSB } from '../backend/functions/_backend/utils/supabase.ts'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const pgMocks = vi.hoisted(() => ({
@@ -24,8 +24,8 @@ vi.mock('hono/adapter', async (importOriginal) => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/pg.ts')>(),
+vi.mock('../backend/functions/_backend/utils/pg.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/pg.ts')>(),
   getPgClient: pgMocks.getPgClient,
   closeClient: vi.fn(),
 }))

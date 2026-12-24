@@ -1,9 +1,9 @@
-import type { ChannelImpactChannelConfig, ChannelImpactDeviceGroup } from '../supabase/functions/_backend/utils/channel_impact.ts'
+import type { ChannelImpactChannelConfig, ChannelImpactDeviceGroup } from '../backend/functions/_backend/utils/channel_impact.ts'
 import { describe, expect, it } from 'vitest'
-import { buildChannelImpactResponse } from '../supabase/functions/_backend/private/channel_impact.ts'
-import { lintAnalyticsEngineSql } from '../supabase/functions/_backend/utils/analyticsEngineSqlLint.ts'
-import { computeRequirement, countLegacySelfAssignmentDevices, estimateRolloutReceive, evaluateDeviceOutcome, summarizeChannelImpact } from '../supabase/functions/_backend/utils/channel_impact.ts'
-import { buildChannelPopulationCFQuery, buildChannelPopulationCountCFQuery, channelImpactWindowStart, isoFromCF, toPopulationGroupsCF } from '../supabase/functions/_backend/utils/channel_impact_population.ts'
+import { buildChannelImpactResponse } from '../backend/functions/_backend/private/channel_impact.ts'
+import { lintAnalyticsEngineSql } from '../backend/functions/_backend/utils/analyticsEngineSqlLint.ts'
+import { computeRequirement, countLegacySelfAssignmentDevices, estimateRolloutReceive, evaluateDeviceOutcome, summarizeChannelImpact } from '../backend/functions/_backend/utils/channel_impact.ts'
+import { buildChannelPopulationCFQuery, buildChannelPopulationCountCFQuery, channelImpactWindowStart, isoFromCF, toPopulationGroupsCF } from '../backend/functions/_backend/utils/channel_impact_population.ts'
 
 const openChannel: ChannelImpactChannelConfig = {
   disable_auto_update: 'none',

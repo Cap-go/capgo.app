@@ -1390,7 +1390,7 @@ describe('app onboarding API key runtime loading', () => {
     flow1.app.unmount()
     flow1.container.remove()
     mountedFlows.splice(mountedFlows.indexOf(flow1), 1)
-    expect(runtimeMocks.persistence.persist).toHaveBeenCalledWith('in_progress', { allowDisposed: true })
+    expect(runtimeMocks.persistence.persist).toHaveBeenCalledWith('in_progress', { allowDisposed: true, onlyIfUnsaved: true })
 
     // Successful navigation permanently aborts persistence without flushing stale in_progress on unmount.
     runtimeMocks.router.push.mockResolvedValueOnce(undefined)

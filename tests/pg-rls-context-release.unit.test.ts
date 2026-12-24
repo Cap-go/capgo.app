@@ -14,7 +14,7 @@ const {
   withPgTransactionMock: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
@@ -22,7 +22,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: withPgTransactionMock,
 }))
 
-import { withRlsContext } from '../supabase/functions/_backend/utils/pg_rls.ts'
+import { withRlsContext } from '../backend/functions/_backend/utils/pg_rls.ts'
 
 describe('withRlsContext broken client eviction', () => {
   beforeEach(() => {

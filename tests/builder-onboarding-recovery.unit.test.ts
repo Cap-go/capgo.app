@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildBuilderOnboardingBentoEvent } from '../supabase/functions/_backend/utils/builder_onboarding_recovery.ts'
+import { buildBuilderOnboardingBentoEvent } from '../backend/functions/_backend/utils/builder_onboarding_recovery.ts'
 
 const base = { orgId: 'org-1', appId: 'com.demo.app', platform: 'ios', orgName: 'Demo Org', appName: 'Demo' }
 

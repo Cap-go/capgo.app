@@ -18,7 +18,7 @@ vi.mock('stripe', () => {
   return { default: MockStripe }
 })
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   supabaseAdmin: vi.fn(),
 }))
 
@@ -103,7 +103,7 @@ describe('us revenue tracking', () => {
       ? jsonResponse({ success: true, data: { id: 'com_123' } })
       : jsonResponse({ message: 'ok' }))
 
-    const { trackUsChargeSucceeded } = await import('../supabase/functions/_backend/utils/us_revenue_tracking.ts')
+    const { trackUsChargeSucceeded } = await import('../backend/functions/_backend/utils/us_revenue_tracking.ts')
     await trackUsChargeSucceeded(createContext(), createCharge())
 
     expect(customersUpdate).toHaveBeenCalledWith('cus_us_1', {
@@ -137,7 +137,7 @@ describe('us revenue tracking', () => {
     })
     fetchMock.mockResolvedValue(jsonResponse({ success: true, data: { id: 'com_123' } }))
 
-    const { trackUsChargeSucceeded } = await import('../supabase/functions/_backend/utils/us_revenue_tracking.ts')
+    const { trackUsChargeSucceeded } = await import('../backend/functions/_backend/utils/us_revenue_tracking.ts')
     await trackUsChargeSucceeded(createContext(), createCharge({ billing_details: { email: ' Ada@Example.com ', name: ' Ada Lovelace ' } }))
     await trackUsChargeSucceeded(createContext(), createCharge({ id: 'ch_us_2', billing_details: { email: null, name: null }, receipt_email: 'receipt@example.com' }))
     await trackUsChargeSucceeded(createContext(), createCharge({ id: 'ch_us_3', billing_details: { email: 'not-an-email', name: '' } }))
@@ -158,7 +158,7 @@ describe('us revenue tracking', () => {
     })
     fetchMock.mockResolvedValue(jsonResponse({ message: 'ok' }))
 
-    const { trackUsChargeSucceeded } = await import('../supabase/functions/_backend/utils/us_revenue_tracking.ts')
+    const { trackUsChargeSucceeded } = await import('../backend/functions/_backend/utils/us_revenue_tracking.ts')
     await trackUsChargeSucceeded(createContext(), createCharge())
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -171,7 +171,7 @@ describe('us revenue tracking', () => {
     })
     fetchMock.mockResolvedValue(new Response('boom', { status: 500 }))
 
-    const { trackUsChargeSucceeded } = await import('../supabase/functions/_backend/utils/us_revenue_tracking.ts')
+    const { trackUsChargeSucceeded } = await import('../backend/functions/_backend/utils/us_revenue_tracking.ts')
     await expect(trackUsChargeSucceeded(createContext(), createCharge())).resolves.toBeUndefined()
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
@@ -190,7 +190,7 @@ describe('us revenue tracking', () => {
     })
     fetchMock.mockResolvedValue(jsonResponse({ success: true }))
 
-    const { trackUsChargeRefunded } = await import('../supabase/functions/_backend/utils/us_revenue_tracking.ts')
+    const { trackUsChargeRefunded } = await import('../backend/functions/_backend/utils/us_revenue_tracking.ts')
     await trackUsChargeRefunded(createContext(), createCharge({ metadata: { affonso_conversion_id: 'com_123' } }))
 
     expect(sentBodies('https://api.affonso.io/v1/conversions/com_123/refund')).toEqual([
@@ -208,7 +208,7 @@ describe('us revenue tracking', () => {
       customers: { retrieve: vi.fn().mockResolvedValue({ id: 'cus_us_1', metadata: { affonso_referral: 'ref_abc' } }) },
     })
 
-    const { trackUsChargeSucceeded } = await import('../supabase/functions/_backend/utils/us_revenue_tracking.ts')
+    const { trackUsChargeSucceeded } = await import('../backend/functions/_backend/utils/us_revenue_tracking.ts')
     await trackUsChargeSucceeded(createContext(), createCharge())
 
     expect(fetchMock).not.toHaveBeenCalled()

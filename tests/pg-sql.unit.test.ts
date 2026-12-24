@@ -5,13 +5,13 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { compileSql, sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql, sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 
 describe('PostgreSQL statements', () => {
   it('preserves pause instants in live reads and serialized plugin snapshots', async () => {
-    const { readChannel, selectPluginStateChannels } = await import('../supabase/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts')
-    const { pgExecutor } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_executor.ts')
-    const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { readChannel, selectPluginStateChannels } = await import('../backend/functions/_backend/plugin_runtime/utils/pluginStateSelects.ts')
+    const { pgExecutor } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_executor.ts')
+    const { Client } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     const { vi } = await import('vitest')
     const client = new Client()
     const timestamp = '2026-05-10T12:00:00.123456+02:00'
@@ -43,17 +43,17 @@ describe('PostgreSQL statements', () => {
   })
 
   it('uses only the standalone PostgreSQL driver across runtime and tooling', () => {
-    const files = execFileSync('git', ['ls-files', '-z', 'supabase/functions', 'cloudflare_workers', 'tests', 'scripts'], { encoding: 'utf8' })
+    const files = execFileSync('git', ['ls-files', '-z', 'backend/functions', 'cloudflare_workers', 'tests', 'scripts'], { encoding: 'utf8' })
     for (const file of files.split('\0').filter(file => /\.[cm]?[jt]s$/.test(file))) {
       const source = readFileSync(file, 'utf8')
       expect(source).not.toMatch(/(?:from\s+|import\()['"](?:npm:)?pg(?:@[^'"]+)?['"]/)
-      if (!file.startsWith('supabase/functions/') && !file.startsWith('cloudflare_workers/'))
+      if (!file.startsWith('backend/functions/') && !file.startsWith('cloudflare_workers/'))
         continue
       const imports = source.matchAll(/['"](drizzle-orm[^'"]*)['"]/g)
       for (const [, specifier] of imports) {
-        expect(['cloudflare_workers/terminal/lib/apikey.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
+        expect(['cloudflare_workers/terminal/lib/apikey.ts', 'backend/functions/_backend/plugin_runtime/utils/pg_client.ts', 'backend/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
         if (specifier === 'drizzle-orm/postgres/client/core')
-          expect(['supabase/functions/_backend/plugin_runtime/utils/pg_client.ts', 'supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
+          expect(['backend/functions/_backend/plugin_runtime/utils/pg_client.ts', 'backend/functions/_backend/plugin_runtime/utils/pg_driver.ts']).toContain(file)
         else
           expect(specifier).toBe('drizzle-orm/postgres/client')
       }
@@ -62,9 +62,9 @@ describe('PostgreSQL statements', () => {
 
   it('returns standalone Client handles directly in checkoutPgClient and withPgTransaction', async () => {
     const { vi } = await import('vitest')
-    const { Client } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_client.ts')
-    const { setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts')
-    const { checkoutPgClient, withPgTransaction } = await import('../supabase/functions/_backend/utils/pg.ts')
+    const { Client } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_client.ts')
+    const { setPgAccessMode, TRANSACTION_IDLE_TIMEOUT_MS } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_transaction_mode.ts')
+    const { checkoutPgClient, withPgTransaction } = await import('../backend/functions/_backend/utils/pg.ts')
     const client = setPgAccessMode(new Client(), true)
     const connectSpy = vi.spyOn(client, 'connect')
     const queries: string[] = []
@@ -92,7 +92,7 @@ describe('PostgreSQL statements', () => {
 
 describe('PostgreSQL connection URL compatibility', () => {
   it.each(['direct', 'postgres'])('starts %s negotiation with the correct wire packet', async (mode) => {
-    const { Client, Pool } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { Client, Pool } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     const packets: string[] = []
     const server = createServer((socket) => {
       let prefix = ''
@@ -131,7 +131,7 @@ describe('PostgreSQL connection URL compatibility', () => {
 
   it.skipIf(process.platform === 'win32').each(['query', 'authority', 'environment'])('uses a PostgreSQL Unix socket from the %s', async (source) => {
     const { vi } = await import('vitest')
-    const { Client, Pool } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { Client, Pool } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     const dir = mkdtempSync(join(tmpdir(), 'pg-socket-'))
     const packets: string[] = []
     const server = createServer((socket) => {
@@ -173,7 +173,7 @@ describe('PostgreSQL connection URL compatibility', () => {
 
   it('retains startup options and validates timeout values before composition', async () => {
     const { vi } = await import('vitest')
-    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { postgresConnectionSettings } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     vi.stubEnv('PGOPTIONS', '-c search_path=public')
     try {
       const connectionString = 'postgres:///db?statement_timeout=2s&lock_timeout=300&idle_in_transaction_session_timeout=400ms'
@@ -187,13 +187,13 @@ describe('PostgreSQL connection URL compatibility', () => {
   })
 
   it('resolves PostgreSQL socket directories with the configured port', async () => {
-    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { postgresConnectionSettings } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     expect(postgresConnectionSettings({ connectionString: 'postgres:///db?host=%2Ftmp%2F&port=5444' }).path).toBe('/tmp/.s.PGSQL.5444')
     expect(postgresConnectionSettings({ host: '/tmp', port: 5445 }).path).toBe('/tmp/.s.PGSQL.5445')
   })
 
   it('decodes query credentials once and selects direct TLS only when requested', async () => {
-    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { postgresConnectionSettings } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     const connectionString = 'postgres://localhost/db?user=fixture&password=a%2Bb%2525&sslnegotiation=direct'
     const settings = postgresConnectionSettings({ connectionString })
     expect(settings.user).toBe('fixture')
@@ -211,7 +211,7 @@ describe('PostgreSQL connection URL compatibility', () => {
   })
 
   it('preserves verified TLS by default and explicit plaintext and libpq options', async () => {
-    const { postgresConnectionSettings } = await import('../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts')
+    const { postgresConnectionSettings } = await import('../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts')
     const postgresTls = (config: Parameters<typeof postgresConnectionSettings>[0]) => postgresConnectionSettings(config).ssl
     const tls = (params: string) => postgresTls({ connectionString: `postgres://localhost/db?${params}` })
     for (const mode of ['sslmode=require', 'sslmode=prefer', 'sslmode=verify-ca', 'sslmode=verify-full', 'ssl=true', 'ssl=1']) {

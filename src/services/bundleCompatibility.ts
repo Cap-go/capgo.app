@@ -3,10 +3,10 @@ export type {
   NativePackage,
   PackageComparison,
   PackageStatus,
-} from '../../supabase/functions/_backend/utils/bundle_compatibility.ts'
+} from '../../backend/functions/_backend/utils/bundle_compatibility.ts'
 
 export {
   compareNativePackages as comparePackages,
   hasPlatformChecksumMetadataDrift,
   summarizeBundleCompatibility as summarizeCompatibility,
-} from '../../supabase/functions/_backend/utils/bundle_compatibility.ts'
+} from '../../backend/functions/_backend/utils/bundle_compatibility.ts'

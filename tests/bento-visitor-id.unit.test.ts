@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isBentoVisitorId, normalizeBentoVisitorId } from '../supabase/functions/_backend/utils/bento_visitor_id.ts'
+import { isBentoVisitorId, normalizeBentoVisitorId } from '../backend/functions/_backend/utils/bento_visitor_id.ts'
 
 const VISITOR_UUID_DASHED = '11111111-1111-4111-8111-111111111111'
 const VISITOR_UUID_HEX = '11111111111141118111111111111111'

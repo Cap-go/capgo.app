@@ -1,8 +1,8 @@
-import { sql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
-import { compileSql } from '../supabase/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { sql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
+import { compileSql } from '../backend/functions/_backend/plugin_runtime/utils/pg_sql.ts'
 import { createPgliteEngine } from 'tinbase'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { completeVersionManifest, deltaFileHashSql, deltaFileS3PathSql, deltaSessionJoinSql, versionManifestJsonSql, versionManifestRowsSql, versionManifestSizeRowsSql } from '../supabase/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
+import { completeVersionManifest, deltaFileHashSql, deltaFileS3PathSql, deltaSessionJoinSql, versionManifestJsonSql, versionManifestRowsSql, versionManifestSizeRowsSql } from '../backend/functions/_backend/plugin_runtime/utils/version_manifest_sql.ts'
 
 const org = '2f322bd9-a7ba-47d2-92be-4e13c3dd6f6e'
 const appId = 'co.example.app'

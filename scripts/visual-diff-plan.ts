@@ -37,17 +37,54 @@ const PAGE_KEY = /^src\/pages\/.+\.vue$/
 const LAYOUT_KEY = /^src\/layouts\/[^/]+\.vue$/
 const MESSAGES_KEY = /^messages\/[^/]+\.json$/
 
+/** Returns true for content-identical `supabase/` -> `backend/` directory relocations. */
+export function isPureBackendRelocation(status: string, oldPath: string, newPath: string): boolean {
+  return status === 'R100'
+    && oldPath.startsWith('supabase/')
+    && newPath === `backend/${oldPath.slice('supabase/'.length)}`
+}
+
+/**
+ * Parses `git diff --name-status -M100% -z` output, skipping pure content-identical
+ * `supabase/` -> `backend/` directory relocations so folder-only moves do not trigger full captures.
+ */
+export function changedFilesFromNameStatus(output: string): string[] {
+  const tokens = output.split('\0')
+  const files: string[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const status = tokens[i]
+    if (!status)
+      continue
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const oldPath = tokens[++i]
+      const newPath = tokens[++i]
+      if (!oldPath || !newPath)
+        break
+      if (isPureBackendRelocation(status, oldPath, newPath))
+        continue
+      files.push(oldPath, newPath)
+    }
+    else {
+      const path = tokens[++i]
+      if (!path)
+        break
+      files.push(path)
+    }
+  }
+  return files
+}
+
 /** Paths outside the console bundle that still change what a screenshot shows. */
 export function fullCaptureReason(file: string): string | undefined {
   if (file.endsWith('.md'))
     return undefined
   if (file.startsWith('public/'))
     return 'static assets in public/ changed'
-  if (file.startsWith('supabase/')) {
+  if (file.startsWith('backend/')) {
     // Device-facing endpoints, test fixtures and auth email templates never render in the console.
-    if (/^supabase\/(?:tests|templates)\//.test(file)
-      || file.startsWith('supabase/functions/_backend/plugin_runtime/')
-      || file.startsWith('supabase/functions/_backend/emails/')) {
+    if (/^backend\/(?:tests|templates)\//.test(file)
+      || file.startsWith('backend/functions/_backend/plugin_runtime/')
+      || file.startsWith('backend/functions/_backend/emails/')) {
       return undefined
     }
     return 'the backend, schema or seed data changed'
@@ -530,7 +567,7 @@ export async function planVisualDiff(options: { repoRoot: string, base: string, 
   const all = headRoutes.routes.map(route => route.slug)
   const everything = (reasons: string[]): VisualDiffPlan => ({ mode: 'all', reasons, routes: all, total: all.length })
 
-  const changedFiles = run('git', ['diff', '--name-only', base, head], repoRoot).split('\n').filter(Boolean)
+  const changedFiles = changedFilesFromNameStatus(run('git', ['diff', '--name-status', '-M100%', '-z', base, head], repoRoot))
   const reasons = [...new Set(changedFiles.map(fullCaptureReason).filter((reason): reason is string => Boolean(reason)))]
   if (reasons.length)
     return everything(reasons)

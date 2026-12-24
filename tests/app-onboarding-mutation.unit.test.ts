@@ -1,8 +1,8 @@
 import type { Context } from 'hono'
-import type { AuthInfo, MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { AuthInfo, MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { markAppOnboardingLoginFromTracking } from '../supabase/functions/_backend/utils/app_onboarding_login.ts'
-import { persistAuthorizedOnboardingMutation, persistLockedAuthorizedOnboardingMutation } from '../supabase/functions/_backend/utils/appOnboardingMutation.ts'
+import { markAppOnboardingLoginFromTracking } from '../backend/functions/_backend/utils/app_onboarding_login.ts'
+import { persistAuthorizedOnboardingMutation, persistLockedAuthorizedOnboardingMutation } from '../backend/functions/_backend/utils/appOnboardingMutation.ts'
 import { mockPgClient, mockPgExecutor } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({
@@ -15,11 +15,11 @@ const mocks = vi.hoisted(() => ({
   track: vi.fn(),
   log: vi.fn(),
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))
-vi.mock('../supabase/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: (error: unknown) => error }))
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: mocks.getPool, getPgExecutor: mocks.getPgSession, closeClient: mocks.close }))
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({ checkPermissionPg: mocks.permission }))
+vi.mock('../backend/functions/_backend/utils/posthog.ts', () => ({ trackPosthogEvent: mocks.track }))
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({ cloudlogErr: mocks.log, serializeError: (error: unknown) => error }))
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({ backgroundTask: async (_c: unknown, task: Promise<unknown>) => await task }))
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001'
 const SECOND_ORG_ID = '00000000-0000-4000-8000-000000000002'

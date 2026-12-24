@@ -1,6 +1,6 @@
 import type { DurableObjectNamespace, DurableObjectState } from '@cloudflare/workers-types'
-import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
-import { buildHttpDispatchRequests, dispatchAllowedOrigins, selfTriggerUrl, splitQueueDoRows } from '../../supabase/functions/_backend/utils/http_dispatch.ts'
+import type { HttpDispatchRequest, HttpDispatchRow, QueueDoRun } from '../../backend/functions/_backend/utils/http_dispatch.ts'
+import { buildHttpDispatchRequests, dispatchAllowedOrigins, selfTriggerUrl, splitQueueDoRows } from '../../backend/functions/_backend/utils/http_dispatch.ts'
 
 const TICK_MS = 1000
 const CLAIM_TIMEOUT_MS = 10_000

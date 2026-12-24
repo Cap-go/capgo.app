@@ -127,7 +127,7 @@ Tool annotations tell clients how careful to be:
 - `readOnlyHint` marks tools that only read data.
 - `destructiveHint` marks tools that delete, cancel or overwrite data (channel deploys, rollouts, settings updates). Clients should ask the user for confirmation before calling them.
 
-Code: `supabase/functions/_backend/mcp/` (transport, protocol, tools and OAuth) and `supabase/functions/_backend/private/mcp_oauth.ts` (consent API). The console page is `src/pages/oauth/authorize.vue`.
+Code: `backend/functions/_backend/mcp/` (transport, protocol, tools and OAuth) and `backend/functions/_backend/private/mcp_oauth.ts` (consent API). The console page is `src/pages/oauth/authorize.vue`.
 
 ### Signing credentials
 

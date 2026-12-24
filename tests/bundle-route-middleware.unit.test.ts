@@ -13,7 +13,7 @@ const { middlewareKeyMock, middlewareByOptions } = vi.hoisted(() => {
   return { middlewareKeyMock, middlewareByOptions }
 })
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareKey: middlewareKeyMock,
   // Upload sessions import route modules that build their own apps.
   middlewareAuth: () => async (_c: unknown, next: () => Promise<void>) => {
@@ -21,7 +21,7 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   },
 }))
 
-const { app } = await import('../supabase/functions/_backend/public/bundle/index.ts')
+const { app } = await import('../backend/functions/_backend/public/bundle/index.ts')
 
 type RootMethod = 'DELETE' | 'GET' | 'POST' | 'PUT'
 

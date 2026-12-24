@@ -56,7 +56,7 @@ const ORG_ID = '00000000-0000-4000-8000-000000000111'
 const USER_ID = '00000000-0000-4000-8000-000000000222'
 const APIKEY_RBAC_ID = '00000000-0000-4000-8000-000000000333'
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
     c.set('auth', {
       authType: 'jwt',
@@ -66,12 +66,12 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   getRequestApikeyString: () => null,
   checkPermission: checkPermissionMock,
   checkPermissionPg: checkPermissionPgMock,
@@ -81,7 +81,7 @@ vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
     Promise.all(checks.map(check => checkPermissionPgMock(c, check.permission, check.scope, ...rest))),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: closeClientMock,
   getPgExecutor: getPgExecutorMock,
   getPgClient: getPgClientMock,
@@ -89,14 +89,14 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   withPgTransaction: async (pg: unknown, run: (tx: unknown) => Promise<unknown>) => run(pg),
 }))
 
-vi.mock('../supabase/functions/_backend/private/role_bindings.ts', () => ({
+vi.mock('../backend/functions/_backend/private/role_bindings.ts', () => ({
   createRoleBindingForPrincipal: createRoleBindingForPrincipalMock,
   createRoleBindingBatchCache: () => ({ roles: new Map(), callerMaxRank: new Map() }),
   prefetchRolesForBindings: async () => {},
   lockRbacOrgs: lockRbacOrgsMock,
 }))
 
-vi.mock('../supabase/functions/_backend/public/apikey/global_permissions.ts', () => ({
+vi.mock('../backend/functions/_backend/public/apikey/global_permissions.ts', () => ({
   apiKeyBindingsAllowOrgCreate: vi.fn(),
   assertApiKeyCanKeepOrgCreate: assertCanKeepOrgCreateMock,
   assertApiKeyCanKeepOrgCreateGrant: assertCanKeepOrgCreateMock,
@@ -105,7 +105,7 @@ vi.mock('../supabase/functions/_backend/public/apikey/global_permissions.ts', ()
   validateApiKeyGlobalPermissionsForBindings: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/public/apikey/scope.ts', () => ({
+vi.mock('../backend/functions/_backend/public/apikey/scope.ts', () => ({
   apiKeyManagerPrincipal: vi.fn(() => ({ kind: 'service' })),
   assertApiKeyManagerCanAssignBindings: assertApiKeyManagerCanAssignBindingsMock,
   ensureApiKeyCanManageTargetOrgIds: vi.fn(),
@@ -118,19 +118,19 @@ vi.mock('../supabase/functions/_backend/public/apikey/scope.ts', () => ({
   selectOwnedApiKeyByIdentifier: selectOwnedApiKeyByIdentifierMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   assertExpirationMatchesOrgPolicies: assertExpirationMatchesOrgPoliciesMock,
   validateExpirationAgainstOrgPolicies: vi.fn(),
   validateExpirationDate: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()),
   isStripeConfigured: stripeConfiguredMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
+vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/org_billing_gate.ts')>()),
   partitionOrgIdsByBilling: partitionOrgIdsByBillingMock,
   requireOrgBillingActive: requireOrgBillingActiveMock,
   requireOrgsBillingActive: requireOrgsBillingActiveMock,
@@ -200,7 +200,7 @@ describe('api key create postgres round trips', () => {
   })
 
   it('creates an org-scoped key without extra postgres pools or pre-transaction RBAC lookups', async () => {
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/post.ts')
     const bindings = [{
       role_name: 'org_admin',
       scope_type: 'org',
@@ -264,7 +264,7 @@ describe('api key create postgres round trips', () => {
   })
 
   it('rejects whitespace-only API key names before opening Postgres', async () => {
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/post.ts')
 
     const response = await app.request(new Request('http://local/', {
       method: 'POST',
@@ -312,7 +312,7 @@ describe('api key create postgres round trips', () => {
       }
     }))
 
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/post.ts')
     const response = await app.request(new Request('http://local/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -358,7 +358,7 @@ describe('api key create postgres round trips', () => {
       message: 'Payment required',
       cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID } },
     }))
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/post.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/post.ts')
     const denied = await app.request(new Request('http://local/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -418,7 +418,7 @@ describe('api key update authorization recheck', () => {
       cause: { error: 'mfa_required' },
     }))
 
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
 
     const response = await app.request(new Request('http://local/', {
       method: 'PUT',
@@ -436,7 +436,7 @@ describe('api key update authorization recheck', () => {
   })
 
   it('rejects a global-permissions-only update when the locked permission recheck loses access', async () => {
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
 
     const response = await app.request(new Request('http://local/', {
       method: 'PUT',
@@ -464,7 +464,7 @@ describe('api key update authorization recheck', () => {
   })
 
   it('runs the binding role guard before the update-role precheck', async () => {
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
     const bindings = [{
       role_name: 'app_preview',
       scope_type: 'app',
@@ -498,7 +498,7 @@ describe('api key update authorization recheck', () => {
   })
 
   it.each(['', '   '])('rejects empty or whitespace-only name %j on PUT /apikey', async (invalidName) => {
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
 
     const response = await app.request(new Request('http://local/', {
       method: 'PUT',
@@ -537,7 +537,7 @@ describe('api key update authorization recheck', () => {
     })
     parseApiKeyGlobalPermissionsMock.mockReturnValue(undefined)
 
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
 
     const response = await app.request(new Request('http://local/', {
       method: 'PUT',
@@ -582,7 +582,7 @@ describe('api key update authorization recheck', () => {
       }],
     })))
 
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
     const response = await app.request(new Request('http://local/', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -622,7 +622,7 @@ describe('api key update authorization recheck', () => {
       message: 'Payment required',
       cause: { error: 'payment_required', moreInfo: { org_id: ORG_ID } },
     }))
-    const { default: app } = await import('../supabase/functions/_backend/public/apikey/put.ts')
+    const { default: app } = await import('../backend/functions/_backend/public/apikey/put.ts')
     const denied = await app.request(new Request('http://local/', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

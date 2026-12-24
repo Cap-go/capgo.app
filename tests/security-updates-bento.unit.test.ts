@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { syncSecurityUpdatesBento } from '../supabase/functions/_backend/utils/security_updates_bento.ts'
+import { syncSecurityUpdatesBento } from '../backend/functions/_backend/utils/security_updates_bento.ts'
 
 const syncBentoSubscriberTagsMock = vi.hoisted(() => vi.fn(async () => true))
 const updateBentoFieldsMock = vi.hoisted(() => vi.fn(async () => true))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/bento.ts', () => ({
   syncBentoSubscriberTags: syncBentoSubscriberTagsMock,
   updateBentoFields: updateBentoFieldsMock,
 }))

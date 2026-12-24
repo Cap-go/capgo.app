@@ -1,9 +1,9 @@
-import type { MiddlewareKeyVariables } from '../supabase/functions/_backend/utils/hono.ts'
+import type { MiddlewareKeyVariables } from '../backend/functions/_backend/utils/hono.ts'
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
-import { reportBuilderCapacity } from '../supabase/functions/_backend/public/build/capacity.ts'
+import { reportBuilderCapacity } from '../backend/functions/_backend/public/build/capacity.ts'
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: () => 'builder-test-key',
 }))
 

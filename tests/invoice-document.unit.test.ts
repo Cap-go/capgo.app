@@ -1,7 +1,7 @@
 import type Stripe from 'stripe'
-import type { InAppBillingContext } from '../supabase/functions/_backend/utils/stripe_in_app'
+import type { InAppBillingContext } from '../backend/functions/_backend/utils/stripe_in_app'
 import { describe, expect, it, vi } from 'vitest'
-import { applySavedInvoiceDetails, buildInvoiceDocument, getInvoiceDocument } from '../supabase/functions/_backend/utils/invoice_document'
+import { applySavedInvoiceDetails, buildInvoiceDocument, getInvoiceDocument } from '../backend/functions/_backend/utils/invoice_document'
 import { exampleAccount, exampleInvoice, exampleLines, exampleRate, invoiceScenario, invoiceScenarios } from './fixtures/invoices/example'
 
 function document(overrides: Partial<Stripe.Invoice> = {}) {

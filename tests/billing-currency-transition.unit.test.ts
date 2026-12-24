@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { completeCurrencyTransition, previewCurrencyTransition } from '../supabase/functions/_backend/utils/billing_currency_transition'
+import { completeCurrencyTransition, previewCurrencyTransition } from '../backend/functions/_backend/utils/billing_currency_transition'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
 const mocks = vi.hoisted(() => ({ fullPrice: vi.fn(), query: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', () => ({ getCheckoutPlanPrice: mocks.fullPrice }))
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe.ts', () => ({ getCheckoutPlanPrice: mocks.fullPrice }))
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   servicePrincipal: {},
   withRlsContext: (_c: unknown, _p: unknown, run: (client: unknown) => unknown) => run(mockPgClient(async (sql: string, values?: readonly unknown[]) => {
     await mocks.query(sql, values)

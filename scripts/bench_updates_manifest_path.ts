@@ -24,7 +24,7 @@ import { runSqlScript } from './run-sql-script.ts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { Client, Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Client, Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 
 interface LatencyStats {
   count: number

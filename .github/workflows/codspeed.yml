@@ -7,8 +7,8 @@ on:
     paths:
       - "benches/**"
       - "cli/src/**"
-      - "supabase/functions/_backend/**"
-      - "supabase/functions/shared/**"
+      - "backend/functions/_backend/**"
+      - "backend/functions/shared/**"
       - "shared/**"
       - "package.json"
       - "bun.lock"
@@ -19,8 +19,8 @@ on:
     paths:
       - "benches/**"
       - "cli/src/**"
-      - "supabase/functions/_backend/**"
-      - "supabase/functions/shared/**"
+      - "backend/functions/_backend/**"
+      - "backend/functions/shared/**"
       - "shared/**"
       - "package.json"
       - "bun.lock"

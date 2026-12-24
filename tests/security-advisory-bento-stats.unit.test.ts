@@ -1,16 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { BentoApiError } from '../supabase/functions/_backend/utils/bento.ts'
+import { BentoApiError } from '../backend/functions/_backend/utils/bento.ts'
 import {
   loadSecurityAdvisoryBentoEmailStats,
   loadSecurityAdvisoryBentoEmailStatsBatch,
   SECURITY_ADVISORY_EMAIL_SENT_EVENT,
-} from '../supabase/functions/_backend/utils/security_advisory_bento_stats.ts'
+} from '../backend/functions/_backend/utils/security_advisory_bento_stats.ts'
 
 const bentoGet = vi.hoisted(() => vi.fn())
 const isBentoConfigured = vi.hoisted(() => vi.fn(() => true))
 
-vi.mock('../supabase/functions/_backend/utils/bento.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/bento.ts')>()
+vi.mock('../backend/functions/_backend/utils/bento.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/bento.ts')>()
   return {
     ...actual,
     bentoGet,
@@ -18,11 +18,11 @@ vi.mock('../supabase/functions/_backend/utils/bento.ts', async (importOriginal) 
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: () => 'site-uuid',
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlogErr: vi.fn(),
   serializeError: (error: unknown) => error,
 }))

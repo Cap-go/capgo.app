@@ -1,16 +1,16 @@
-import type { QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from '../supabase/functions/_backend/private/console_query_sql'
-import type { LegacyRestInput } from '../supabase/functions/_backend/private/legacy_cli_rest'
+import type { QueryCatalog, QueryColumn, QueryForeignKey, QueryFunction } from '../backend/functions/_backend/private/console_query_sql'
+import type { LegacyRestInput } from '../backend/functions/_backend/private/legacy_cli_rest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PostgrestClient } from '@supabase/postgrest-js'
-import { escapeLiteral } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { escapeLiteral } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import snippet from '../cloudflare_workers/legacy_cli_manifest_warning/index.js'
 import { SNIPPETS } from '../scripts/snippet/catalog'
-import { consoleRoleSetupSql } from '../supabase/functions/_backend/private/console_query_run'
-import { compileConsoleQuery, shapeConsoleQueryResult } from '../supabase/functions/_backend/private/console_query_sql'
-import { legacyRestHeaders, legacyRestPlan, legacyRestResponse } from '../supabase/functions/_backend/private/legacy_cli_rest'
-import { LEGACY_CLI_REST_RPCS, LEGACY_CLI_REST_TABLES } from '../supabase/functions/_backend/utils/legacy_cli_rest_allowlist'
+import { consoleRoleSetupSql } from '../backend/functions/_backend/private/console_query_run'
+import { compileConsoleQuery, shapeConsoleQueryResult } from '../backend/functions/_backend/private/console_query_sql'
+import { legacyRestHeaders, legacyRestPlan, legacyRestResponse } from '../backend/functions/_backend/private/legacy_cli_rest'
+import { LEGACY_CLI_REST_RPCS, LEGACY_CLI_REST_TABLES } from '../backend/functions/_backend/utils/legacy_cli_rest_allowlist'
 
 function column(name: string, udt: string): QueryColumn {
   return { name, udt }

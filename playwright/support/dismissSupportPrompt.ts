@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-// The demo identity from supabase/seed.sql; keep browser helpers free of stack startup.
+// The demo identity from backend/seed.sql; keep browser helpers free of stack startup.
 export const DEMO_USER_ID = '6aa76066-55ef-4238-ade6-0b32334a4097'
 export const DEMO_USER_EMAIL = 'test@capgo.app'
 
@@ -8,7 +8,7 @@ const LEGACY_CHANNEL_SELF_ROUTE = '**/private/legacy_channel_self'
 
 /**
  * The API worker flags the seeded demo org for the legacy channel_self notice
- * (supabase/seed.sql includes a prod plugin_version 7.0.0 device on com.demo.app
+ * (backend/seed.sql includes a prod plugin_version 7.0.0 device on com.demo.app
  * with allow_device_self_set channels). Stub the check so its native <dialog>
  * top-layer modal does not cover specs/screenshots or intercept clicks.
  */

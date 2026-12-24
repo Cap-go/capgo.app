@@ -268,7 +268,6 @@ test.describe('Actionable onboarding setup checklist', () => {
     const dialog = page.getByRole('dialog', { name: 'Create a channel', exact: true })
     await expect(dialog).toBeVisible()
     await expect(dialog.locator('[data-test="setup-checklist-channel-learn-more"]')).toHaveAttribute('href', 'https://capgo.app/docs/live-updates/channels/')
-    await expect(dialog.locator('[data-test="channel-default-routing-animation"]')).toHaveCount(0)
     await expect(dialog.locator('[data-test="channel-create-name"]')).toBeVisible()
     await expect(dialog.locator('[data-test="channel-create-name"]')).toHaveValue('production')
     await expect(dialog.locator('[data-test="channel-create-submit"]')).toBeEnabled()
@@ -676,16 +675,9 @@ test.describe('Dashboard exploration and returning to v3 setup', () => {
   const appId = 'com.example.onboarding-preview'
   const setup = `${fixture}?view=navigation&resume=${appId}&step=setup`
 
-  test('routes legacy saved setup through channel creation when the channel treatment is enabled', async ({ page }) => {
-    await page.goto(`${setup}&legacyChannel=1&channelTreatment=1`)
-    await expect(page.locator('[data-test="channel-default-routing-animation"]')).toBeVisible()
-    await expect(page.locator('[data-test="onboarding-setup-cli"]')).toHaveCount(0)
-  })
-
-  test('lets the new todo list override the channel treatment for legacy saved setup', async ({ page }) => {
-    await page.goto(`${setup}&legacyChannel=1&channelTreatment=1&todoListTreatment=1`)
+  test('routes legacy saved setup directly to CLI setup', async ({ page }) => {
+    await page.goto(`${setup}&legacyChannel=1`)
     await expect(page.locator('[data-test="onboarding-setup-cli"]')).toBeVisible()
-    await expect(page.locator('[data-test="channel-default-routing-animation"]')).toHaveCount(0)
   })
 
   test('lands on the app dashboard, prompts on refresh, and returns to fullscreen setup', async ({ page }) => {

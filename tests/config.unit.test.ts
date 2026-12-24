@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { app } from '../supabase/functions/_backend/private/config.ts'
-import { MIN_CLI_VERSION, MIN_CLI_VERSION_REASON } from '../supabase/functions/_backend/utils/cliMinVersion.ts'
+import { app } from '../backend/functions/_backend/private/config.ts'
+import { MIN_CLI_VERSION, MIN_CLI_VERSION_REASON } from '../backend/functions/_backend/utils/cliMinVersion.ts'
 
 const connect = vi.hoisted(() => vi.fn(() => {
   throw new Error('No database lookup expected')
 }))
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({ getPgClient: connect, closeClient: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({ getPgClient: connect, closeClient: vi.fn() }))
 const notifyLegacyCliUpgrade = vi.hoisted(() => vi.fn(async () => {}))
-vi.mock('../supabase/functions/_backend/utils/legacy_cli_notice.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../supabase/functions/_backend/utils/legacy_cli_notice.ts')>(),
+vi.mock('../backend/functions/_backend/utils/legacy_cli_notice.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../backend/functions/_backend/utils/legacy_cli_notice.ts')>(),
   notifyLegacyCliUpgrade,
 }))
 

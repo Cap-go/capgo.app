@@ -2,7 +2,7 @@ import { S3Client } from '@bradenmacdonald/s3-lite-client'
 
 // Admin-script access to avatars, org logos and app icons. They live in R2
 // under the `images/` prefix of the main bucket (see
-// supabase/functions/_backend/utils/image_storage.ts); Supabase Storage is no
+// backend/functions/_backend/utils/image_storage.ts); Supabase Storage is no
 // longer used for images.
 export const IMAGE_KEY_PREFIX = 'images/'
 

@@ -12,12 +12,12 @@ const syncLegacyChannelSelfOverrideForDeviceMock = vi.fn()
 const updateOrCreateChannelDeviceMock = vi.fn()
 const withRlsContextMock = vi.fn()
 
-vi.mock('../supabase/functions/_backend/utils/channelSelfStore.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/channelSelfStore.ts', () => ({
   syncLegacyChannelSelfOverrideDeleteForDevice: syncLegacyChannelSelfOverrideDeleteForDeviceMock,
   syncLegacyChannelSelfOverrideForDevice: syncLegacyChannelSelfOverrideForDeviceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   parseBody: vi.fn(),
   quickError: (status: number, error: string, message: string, details: Record<string, unknown> = {}) => {
@@ -33,31 +33,31 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   useCors: async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (_c: unknown, next: () => Promise<void>) => next(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: checkPermissionMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/supabase.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/supabase.ts', () => ({
   LEGACY_CHANNEL_DEVICE_WHERE: `app_id = $1 AND device_id <> $2 AND (device_id = $3 OR LOWER(BTRIM(device_id, E' \\t\\r\\n')) = $2)`,
   supabaseApikey: supabaseApikeyMock,
   supabaseWithAuth: supabaseWithAuthMock,
   updateOrCreateChannelDevice: updateOrCreateChannelDeviceMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/pg_rls.ts')>()
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/pg_rls.ts')>()
   return {
     ...actual,
     withRlsContext: withRlsContextMock,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/utils.ts')>()
+vi.mock('../backend/functions/_backend/utils/utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/utils.ts')>()
   return {
     ...actual,
     isValidAppId: isValidAppIdMock,
@@ -175,7 +175,7 @@ describe('channel device override KV sync', () => {
   })
 
   it('syncs public device API channel override writes through the legacy channel_self helper', async () => {
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
     const c = createContext()
 
     await post(c as any, {
@@ -202,7 +202,7 @@ describe('channel device override KV sync', () => {
 
   it('fails public device API channel override writes when KV sync fails', async () => {
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(false)
-    const { post } = await import('../supabase/functions/_backend/public/device/post.ts')
+    const { post } = await import('../backend/functions/_backend/public/device/post.ts')
     const c = createContext()
 
     await expect(post(c as any, {
@@ -213,7 +213,7 @@ describe('channel device override KV sync', () => {
   })
 
   it('syncs public device API channel override deletes through the legacy channel_self helper', async () => {
-    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
+    const { deleteOverride } = await import('../backend/functions/_backend/public/device/delete.ts')
     const c = createContext()
 
     await deleteOverride(c as any, {
@@ -231,7 +231,7 @@ describe('channel device override KV sync', () => {
 
   it('fails public device API channel override deletes when KV sync fails', async () => {
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(false)
-    const { deleteOverride } = await import('../supabase/functions/_backend/public/device/delete.ts')
+    const { deleteOverride } = await import('../backend/functions/_backend/public/device/delete.ts')
     const c = createContext()
 
     await expect(deleteOverride(c as any, {
@@ -242,7 +242,7 @@ describe('channel device override KV sync', () => {
 
   it('syncs dashboard channel override writes through the legacy channel_self helper', async () => {
     const privateSupabase = createPrivateDb()
-    const { setChannelDeviceOverride } = await import('../supabase/functions/_backend/private/channel_device.ts')
+    const { setChannelDeviceOverride } = await import('../backend/functions/_backend/private/channel_device.ts')
     const c = createContext()
 
     await setChannelDeviceOverride(c as any, {
@@ -275,7 +275,7 @@ describe('channel device override KV sync', () => {
   it('rejects dashboard channel override writes without channel forced-device permission', async () => {
     const privateSupabase = createPrivateDb()
     checkPermissionMock.mockResolvedValue(false)
-    const { setChannelDeviceOverride } = await import('../supabase/functions/_backend/private/channel_device.ts')
+    const { setChannelDeviceOverride } = await import('../backend/functions/_backend/private/channel_device.ts')
     const c = createContext()
 
     await expect(setChannelDeviceOverride(c as any, {
@@ -291,7 +291,7 @@ describe('channel device override KV sync', () => {
   it('fails dashboard channel override writes when KV sync fails', async () => {
     createPrivateDb()
     syncLegacyChannelSelfOverrideForDeviceMock.mockResolvedValue(false)
-    const { setChannelDeviceOverride } = await import('../supabase/functions/_backend/private/channel_device.ts')
+    const { setChannelDeviceOverride } = await import('../backend/functions/_backend/private/channel_device.ts')
     const c = createContext()
 
     await expect(setChannelDeviceOverride(c as any, {
@@ -303,7 +303,7 @@ describe('channel device override KV sync', () => {
 
   it('syncs dashboard channel override deletes through the legacy channel_self helper', async () => {
     const privateSupabase = createPrivateDb()
-    const { deleteChannelDeviceOverride } = await import('../supabase/functions/_backend/private/channel_device.ts')
+    const { deleteChannelDeviceOverride } = await import('../backend/functions/_backend/private/channel_device.ts')
     const c = createContext()
 
     await deleteChannelDeviceOverride(c as any, {
@@ -328,7 +328,7 @@ describe('channel device override KV sync', () => {
   it('fails dashboard channel override deletes when KV sync fails', async () => {
     createPrivateDb()
     syncLegacyChannelSelfOverrideDeleteForDeviceMock.mockResolvedValue(false)
-    const { deleteChannelDeviceOverride } = await import('../supabase/functions/_backend/private/channel_device.ts')
+    const { deleteChannelDeviceOverride } = await import('../backend/functions/_backend/private/channel_device.ts')
     const c = createContext()
 
     await expect(deleteChannelDeviceOverride(c as any, {

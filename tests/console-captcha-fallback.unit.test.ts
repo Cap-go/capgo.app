@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HTTPException } from 'hono/http-exception'
-import * as rateLimitModule from '../supabase/functions/_backend/utils/rate_limit.ts'
-import * as domainEnforcementModule from '../supabase/functions/_backend/private/sso/domain-enforcement.ts'
-import { app } from '../supabase/functions/_backend/private/console_captcha_fallback'
+import * as rateLimitModule from '../backend/functions/_backend/utils/rate_limit.ts'
+import * as domainEnforcementModule from '../backend/functions/_backend/private/sso/domain-enforcement.ts'
+import { app } from '../backend/functions/_backend/private/console_captcha_fallback'
 
 // The GOTRUE service binding's fetch; global fetch (hosted Supabase Auth) must never run.
 const fetchMock = vi.fn()
@@ -14,11 +14,11 @@ function request(init: RequestInit) {
   return app.request('http://localhost/', init, bindings)
 }
 
-vi.mock('../supabase/functions/_backend/utils/hono.ts', async importOriginal => {
-  const original = await importOriginal<typeof import('../supabase/functions/_backend/utils/hono.ts')>()
+vi.mock('../backend/functions/_backend/utils/hono.ts', async importOriginal => {
+  const original = await importOriginal<typeof import('../backend/functions/_backend/utils/hono.ts')>()
   return { ...original }
 })
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   getEnv: (_c: unknown, key: string) => env[key] ?? '',
 }))
 

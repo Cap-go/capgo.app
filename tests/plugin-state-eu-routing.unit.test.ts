@@ -3,7 +3,7 @@ import { Hono } from 'hono/tiny'
 import { describe, expect, it, vi } from 'vitest'
 import type { Worker } from '../scripts/lib/cloudflare-config.ts'
 import { readWorkerConfig } from '../scripts/lib/cloudflare-config.ts'
-import { getDatabaseURL, getEUReadReplicaDatabaseURL } from '../supabase/functions/_backend/utils/pg.ts'
+import { getDatabaseURL, getEUReadReplicaDatabaseURL } from '../backend/functions/_backend/utils/pg.ts'
 
 async function route(env: Record<string, unknown>, run: (c: Context) => void) {
   const app = new Hono()

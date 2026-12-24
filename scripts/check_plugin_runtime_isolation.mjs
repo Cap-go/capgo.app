@@ -6,9 +6,9 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
-const runtimeRoot = resolve(root, 'supabase/functions/_backend/plugin_runtime')
+const runtimeRoot = resolve(root, 'backend/functions/_backend/plugin_runtime')
 const pluginEntry = resolve(root, 'cloudflare_workers/plugin/index.ts')
-const backendRoot = resolve(root, 'supabase/functions/_backend')
+const backendRoot = resolve(root, 'backend/functions/_backend')
 
 const errors = []
 

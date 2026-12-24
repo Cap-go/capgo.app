@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildChannelPreviewSubdomain, buildPreviewSubdomain, encodePreviewAppId, parsePreviewHostname } from '../shared/preview-subdomain.ts'
-import { isValidAppId } from '../supabase/functions/_backend/utils/utils.ts'
+import { isValidAppId } from '../backend/functions/_backend/utils/utils.ts'
 import { oversizeReverseDomainAppId } from './test-utils/oversize-app-id.ts'
 
 describe('preview subdomain encoding', () => {

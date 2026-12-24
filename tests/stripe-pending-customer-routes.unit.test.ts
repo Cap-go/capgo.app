@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   updateCustomerEmail: vi.fn(),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_jwt.ts', () => ({
   middlewareAuth: async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
     c.set('authorization', 'Bearer test-jwt')
     c.set('auth', { userId: 'user-test-123', authType: 'jwt' })
@@ -33,7 +33,7 @@ vi.mock('../supabase/functions/_backend/utils/hono_jwt.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareAuth: () => async (c: { set: (key: string, value: unknown) => void }, next: () => Promise<void>) => {
     c.set('authorization', 'Bearer test-jwt')
     c.set('auth', { userId: 'user-test-123', authType: 'jwt' })
@@ -41,7 +41,7 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg_rls.ts', () => ({
   authPrincipal: vi.fn(() => ({ kind: 'auth' })),
   queryJson: mocks.queryJson,
   queryJsonOne: mocks.queryJsonOne,
@@ -67,24 +67,24 @@ vi.mock('../supabase/functions/_backend/utils/pg_rls.ts', () => ({
   ),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   closeClient: mocks.closeClient,
   getPgClient: mocks.getPgClient,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermission: mocks.checkPermission,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_org.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_org.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe_org.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_org.ts')>()
   return {
     ...actual,
     ensureOrgStripeCustomerId: mocks.ensureOrgStripeCustomerId,
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_in_app.ts', () => ({
   getInAppBillingContext: mocks.getInAppBillingContext,
   getOpenInvoiceSummary: mocks.getOpenInvoiceSummary,
   getSavedCards: mocks.getSavedCards,
@@ -92,9 +92,9 @@ vi.mock('../supabase/functions/_backend/utils/stripe_in_app.ts', () => ({
   listInvoices: mocks.listInvoices,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/affonso.ts', () => ({ scheduleAffonsoSignup: mocks.scheduleAffonsoSignup }))
+vi.mock('../backend/functions/_backend/utils/affonso.ts', () => ({ scheduleAffonsoSignup: mocks.scheduleAffonsoSignup }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/stripe_trial_plan.ts', () => ({
   parseTrialPlanInterval: vi.fn(),
   startTrialPlanNow: mocks.startTrialPlanNow,
   hasActiveCardTrial: vi.fn(() => false),
@@ -102,20 +102,20 @@ vi.mock('../supabase/functions/_backend/utils/stripe_trial_plan.ts', () => ({
   getTrialPlanSummary: mocks.getTrialPlanSummary,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: vi.fn() }))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_currency.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/stripe_billing_discounts.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/cancel_save_offer.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/invoice_document.ts', () => ({}))
-vi.mock('../supabase/functions/_backend/utils/invoice_email.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_profile_sync.ts', () => ({ syncBillingProfile: vi.fn() }))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_currency.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/stripe_billing_discounts.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/cancel_save_offer.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/invoice_document.ts', () => ({}))
+vi.mock('../backend/functions/_backend/utils/invoice_email.ts', () => ({}))
 
-vi.mock('../supabase/functions/_backend/triggers/stripe_event.ts', () => ({
+vi.mock('../backend/functions/_backend/triggers/stripe_event.ts', () => ({
   syncBillingBentoTagsFromStoredStripeInfo: mocks.syncBillingBentoTagsFromStoredStripeInfo,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe.ts')>()
   return {
     ...actual,
     getCheckoutPlanPrice: mocks.getCheckoutPlanPrice,
@@ -124,8 +124,8 @@ vi.mock('../supabase/functions/_backend/utils/stripe.ts', async (importOriginal)
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/stripe_billing.ts')>()
+vi.mock('../backend/functions/_backend/utils/stripe_billing.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/stripe_billing.ts')>()
   return {
     ...actual,
     getBillingAccountForCustomer: mocks.getBillingAccountForCustomer,
@@ -134,18 +134,18 @@ vi.mock('../supabase/functions/_backend/utils/stripe_billing.ts', async (importO
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/regional_price.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../supabase/functions/_backend/utils/regional_price.ts')>()
+vi.mock('../backend/functions/_backend/utils/regional_price.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../backend/functions/_backend/utils/regional_price.ts')>()
   return {
     ...actual,
     getCustomerBilling: mocks.getCustomerBilling,
   }
 })
 
-const { app: stripeBillingApp } = await import('../supabase/functions/_backend/private/stripe_billing.ts')
-const { app: setOrgEmailApp } = await import('../supabase/functions/_backend/private/set_org_email.ts')
-const { app: planPricesApp } = await import('../supabase/functions/_backend/private/plan_prices.ts')
-const { onError } = await import('../supabase/functions/_backend/utils/on_error.ts')
+const { app: stripeBillingApp } = await import('../backend/functions/_backend/private/stripe_billing.ts')
+const { app: setOrgEmailApp } = await import('../backend/functions/_backend/private/set_org_email.ts')
+const { app: planPricesApp } = await import('../backend/functions/_backend/private/plan_prices.ts')
+const { onError } = await import('../backend/functions/_backend/utils/on_error.ts')
 
 stripeBillingApp.onError(onError('stripe_billing'))
 setOrgEmailApp.onError(onError('set_org_email'))

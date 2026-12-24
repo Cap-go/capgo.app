@@ -92,14 +92,14 @@ async function routeQuery(sql: string, params: any[], ctx: { appVersionsById: ty
   return []
 }
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: vi.fn(async () => mockPgClient((sql, params) => pgQuery(sql, params ? [...params] : []))),
   closeClient: vi.fn(),
   // Runs the body on the mocked client: tests see the same queries.
   withPgTransaction: async (pg: any, run: (client: any) => unknown) => run(pg),
 }))
 
-vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/logging.ts', () => ({
   cloudlog: vi.fn(),
   cloudlogErr: vi.fn(),
   serializeError: vi.fn((err: unknown) => String(err)),
@@ -107,7 +107,7 @@ vi.mock('../supabase/functions/_backend/utils/logging.ts', () => ({
 
 // Stub the API-secret guard and provide a minimal triggerValidator that mirrors
 // the real one (sets webhookBody + oldRecord for UPDATE payloads).
-vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono.ts', () => ({
   BRES: { status: 'ok' },
   middlewareAPISecret: async (_c: unknown, next: () => Promise<void>) => next(),
   simpleError: (code: string, message: string) => new Error(`${code}: ${message}`),
@@ -121,7 +121,7 @@ vi.mock('../supabase/functions/_backend/utils/hono.ts', () => ({
   },
 }))
 
-const { app } = await import('../supabase/functions/_backend/triggers/on_channel_update.ts')
+const { app } = await import('../backend/functions/_backend/triggers/on_channel_update.ts')
 
 function channelRecord(overrides: Record<string, unknown> = {}) {
   return {

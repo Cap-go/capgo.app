@@ -1,13 +1,13 @@
-import type { PgQueryOptions } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import type { PgQueryOptions } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DRIZZLE_CONNECTION_SYMBOL, encodeMockQueryResult } from './support/reylo-mock-client.ts'
-import { CacheHelper, purgeLocalTaggedKeys } from '../supabase/functions/_backend/plugin_runtime/utils/cache.ts'
-import { createLazyPgClient, getPgExecutor, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, isLazyPgConnectError } from '../supabase/functions/_backend/plugin_runtime/utils/pg.ts'
-import { getAppOwnerWithEdgeCache, getAppVersionWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../supabase/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts'
-import { replicationLagCacheRequest, resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../supabase/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
-import { updatesCacheTagForScope } from '../supabase/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
-import { getCachedAppOwner, getCachedAppVersion, getCachedChannelLookup, getCachedDefaultChannel, getUpdatesEdgeCacheBps, getUpdatesEdgeCacheTtlSeconds, isUpdatesEdgeCacheEnabled, planValidityTtlCapSeconds, shouldUseUpdatesEdgeCache, updatesAppCacheTag, updatesCacheTags, updatesEdgeCacheBucket, updatesVersionsCacheTag } from '../supabase/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
-import { chunk, drainUpdatesCachePurge, purgeUpdatesCacheTags, resetPurgeZoneCache, shouldForwardPurge } from '../supabase/functions/_backend/triggers/updates_cache_purge.ts'
+import { CacheHelper, purgeLocalTaggedKeys } from '../backend/functions/_backend/plugin_runtime/utils/cache.ts'
+import { createLazyPgClient, getPgExecutor, getEffectiveDeviceChannelNamePostgres, getLazyPgQueryCount, isLazyPgConnectError } from '../backend/functions/_backend/plugin_runtime/utils/pg.ts'
+import { getAppOwnerWithEdgeCache, getAppVersionWithEdgeCache, getChannelByNameWithEdgeCache, getCompatibleChannelsWithEdgeCache } from '../backend/functions/_backend/plugin_runtime/utils/pluginEdgeCacheReads.ts'
+import { replicationLagCacheRequest, resetReplicationLagMemory, setReplicationLagMemoryEntry } from '../backend/functions/_backend/plugin_runtime/utils/replicaFreshness.ts'
+import { updatesCacheTagForScope } from '../backend/functions/_backend/plugin_runtime/utils/updatesCacheTag.ts'
+import { getCachedAppOwner, getCachedAppVersion, getCachedChannelLookup, getCachedDefaultChannel, getUpdatesEdgeCacheBps, getUpdatesEdgeCacheTtlSeconds, isUpdatesEdgeCacheEnabled, planValidityTtlCapSeconds, shouldUseUpdatesEdgeCache, updatesAppCacheTag, updatesCacheTags, updatesEdgeCacheBucket, updatesVersionsCacheTag } from '../backend/functions/_backend/plugin_runtime/utils/updatesEdgeCache.ts'
+import { chunk, drainUpdatesCachePurge, purgeUpdatesCacheTags, resetPurgeZoneCache, shouldForwardPurge } from '../backend/functions/_backend/triggers/updates_cache_purge.ts'
 
 function makeContext(env: Record<string, string> = {}) {
   const raw = new Request('https://plugin.capgo.test/updates', { method: 'POST' })
@@ -341,7 +341,7 @@ describe('updates cache purge trigger', () => {
 
   it('discovers plugin zones across pages and retries incomplete lookups', async () => {
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
-    const { resolvePurgeZoneIds } = await import('../supabase/functions/_backend/utils/cloudflare_purge_zones.ts')
+    const { resolvePurgeZoneIds } = await import('../backend/functions/_backend/utils/cloudflare_purge_zones.ts')
     let fail = true
     const pages: number[] = []
     vi.stubGlobal('fetch', async (url: string) => {
@@ -362,7 +362,7 @@ describe('updates cache purge trigger', () => {
 
   it('includes matching zones beyond page twenty with bounded concurrency', async () => {
     vi.stubEnv('CF_CACHE_PURGE_ZONE_IDS', '')
-    const { resolvePurgeZoneIds } = await import('../supabase/functions/_backend/utils/cloudflare_purge_zones.ts')
+    const { resolvePurgeZoneIds } = await import('../backend/functions/_backend/utils/cloudflare_purge_zones.ts')
     let active = 0
     let peak = 0
     vi.stubGlobal('fetch', async (url: string) => {

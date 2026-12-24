@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { collectConsoleWebOrigins, DEFAULT_CONSOLE_WEB_ORIGINS, isAllowedConsoleWebOrigin } from '../supabase/functions/_backend/utils/console_web_origins.ts'
+import { collectConsoleWebOrigins, DEFAULT_CONSOLE_WEB_ORIGINS, isAllowedConsoleWebOrigin } from '../backend/functions/_backend/utils/console_web_origins.ts'
 
 const mockedEnv: Record<string, string> = {
   WEBAPP_URL: 'https://console.selfhost.example',

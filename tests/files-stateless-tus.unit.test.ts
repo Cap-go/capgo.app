@@ -1,7 +1,7 @@
 import type { Context, Next } from 'hono'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { verifyManifestSizeReceiptFacts } from '../supabase/functions/_backend/utils/manifest_size_receipt.ts'
+import { verifyManifestSizeReceiptFacts } from '../backend/functions/_backend/utils/manifest_size_receipt.ts'
 
 const {
   doFetchMock,
@@ -31,12 +31,12 @@ vi.mock('hono/adapter', async importOriginal => ({
   getRuntimeKey: () => 'workerd',
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert: vi.fn(async () => {}),
   sendDiscordAlert500: sendDiscordAlert500Mock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/hono_middleware.ts', () => ({
   middlewareKey: () => async (c: Context, next: Next) => {
     c.set('capgkey', 'legacy-api-key')
     c.set('apikey', { id: 1, user_id: '00000000-0000-0000-0000-000000000001' } as any)
@@ -44,12 +44,12 @@ vi.mock('../supabase/functions/_backend/utils/hono_middleware.ts', () => ({
   },
 }))
 
-vi.mock('../supabase/functions/_backend/utils/rate_limit.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rate_limit.ts', () => ({
   isIPRateLimited: isIPRateLimitedMock,
   recordFailedAuth: recordFailedAuthMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
+vi.mock('../backend/functions/_backend/utils/pg.ts', async () => {
   const { mockPgClient } = await import('./support/reylo-mock-client.ts')
   return {
     closeClient: vi.fn(async () => {}),
@@ -59,7 +59,7 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', async () => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/pg_files.ts', async () => {
+vi.mock('../backend/functions/_backend/utils/pg_files.ts', async () => {
   const { mockPgClient } = await import('./support/reylo-mock-client.ts')
   return {
     getUserIdFromApikey: vi.fn(async () => ({ kind: 'ok', value: '00000000-0000-0000-0000-000000000001' })),
@@ -68,7 +68,7 @@ vi.mock('../supabase/functions/_backend/utils/pg_files.ts', async () => {
   }
 })
 
-vi.mock('../supabase/functions/_backend/utils/rbac.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/rbac.ts', () => ({
   checkPermissionPgFreshRetry: vi.fn(async () => true),
 }))
 
@@ -153,7 +153,7 @@ function createFakeBucket() {
 }
 
 async function createFilesApp() {
-  const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
+  const { app: files } = await import('../backend/functions/_backend/files/files.ts')
   const { Hono } = await import('hono/tiny')
   const app = new Hono<{ Variables: { requestId: string } }>()
   app.use('*', async (c, next) => {
@@ -165,7 +165,7 @@ async function createFilesApp() {
 }
 
 async function createCapabilityToken(path: string) {
-  const { createManifestUploadCapability } = await import('../supabase/functions/_backend/utils/manifest_upload_capability.ts')
+  const { createManifestUploadCapability } = await import('../backend/functions/_backend/utils/manifest_upload_capability.ts')
   const nowUnix = Math.floor(Date.now() / 1000)
   return await createManifestUploadCapability({
     expiresAt: nowUnix + 600,
@@ -338,7 +338,7 @@ describe('stateless single-part TUS uploads and delta dedup', () => {
   })
 
   it('does not run dedup HEAD for encrypted delta keys or bundle zip keys', async () => {
-    const { isUnencryptedContentAddressedDeltaKey } = await import('../supabase/functions/_backend/files/statelessTusUpload.ts')
+    const { isUnencryptedContentAddressedDeltaKey } = await import('../backend/functions/_backend/files/statelessTusUpload.ts')
     expect(isUnencryptedContentAddressedDeltaKey(DELTA_PATH)).toBe(true)
     expect(isUnencryptedContentAddressedDeltaKey(ENCRYPTED_DELTA_PATH)).toBe(false)
     expect(isUnencryptedContentAddressedDeltaKey(ZIP_PATH)).toBe(false)
@@ -464,7 +464,7 @@ describe('stateless single-part TUS uploads and delta dedup', () => {
   })
 
   it('forwards uploads larger than BUFFER_SIZE to the DO', async () => {
-    const { BUFFER_SIZE } = await import('../supabase/functions/_backend/files/util.ts')
+    const { BUFFER_SIZE } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const env = buildEnv(bucket)
     const app = await createFilesApp()
@@ -503,8 +503,8 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('writes only one KV key on create and skips R2.delete(tempkey) on clean completion', async () => {
-    const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { UploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const data = new Map<string, unknown>()
     const storage = {
       get: vi.fn(async (key: string) => data.get(key)),
@@ -552,8 +552,8 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('performs zero DO storage writes or alarms for zero-byte create uploads', async () => {
-    const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { UploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const storage = {
       get: vi.fn(async () => undefined),
       put: vi.fn(async () => {}),
@@ -586,8 +586,8 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('deletes tempkey() during cleanup when a partial chunk was actually stashed', async () => {
-    const { UploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { UploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const data = new Map<string, unknown>()
     const storage = {
       get: vi.fn(async (key: string) => data.get(key)),
@@ -638,9 +638,9 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('preserves X-Checksum-Sha256 when promoting a checksum-bearing partial upload to the DO', async () => {
-    const { parseChecksum } = await import('../supabase/functions/_backend/files/parse.ts')
-    const { buildDoPromotionCreateRequest } = await import('../supabase/functions/_backend/files/statelessTusUpload.ts')
-    const { X_CHECKSUM_SHA256 } = await import('../supabase/functions/_backend/files/util.ts')
+    const { parseChecksum } = await import('../backend/functions/_backend/files/parse.ts')
+    const { buildDoPromotionCreateRequest } = await import('../backend/functions/_backend/files/statelessTusUpload.ts')
+    const { X_CHECKSUM_SHA256 } = await import('../backend/functions/_backend/files/util.ts')
     const expectedHash = new Uint8Array(createHash('sha256').update('full-payload-bytes').digest())
     const expectedBase64 = createHash('sha256').update('full-payload-bytes').digest('base64')
 
@@ -664,8 +664,8 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('HEAD on a replacement stateless upload returns offset 0 until this session writes to R2, then reports completion', async () => {
-    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { AttachmentUploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const oldBytes = new TextEncoder().encode('old-bundle-v1')
     const newBytes = new TextEncoder().encode('new-replacement-bundle-v2')
@@ -751,8 +751,8 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('ignores older partial DO upload state on HEAD and rejects mismatched-session nonzero PATCHes', async () => {
-    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { AttachmentUploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const storageMap = new Map<string, any>()
     const state = {
@@ -837,7 +837,7 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('HEAD acknowledges completion for deduplicated legacy unencrypted delta uploads without retransmitting', async () => {
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const payload = new TextEncoder().encode('identical-dedup-content')
     bucket.stored.set(DELTA_PATH, { bytes: payload, obj: makeR2Object(DELTA_PATH, payload) })
@@ -886,8 +886,8 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('binds creation-with-upload completions to a signed session so HEAD ignores older partial DO state', async () => {
-    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { AttachmentUploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const storageMap = new Map<string, any>()
     const state = {
@@ -964,8 +964,8 @@ describe('UploadHandler DO storage and R2 cleanup optimizations', () => {
   })
 
   it('clears stale zero-offset DO state when a subsequent creation-with-upload completes in one shot', async () => {
-    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { AttachmentUploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const storageMap = new Map<string, any>()
     const state = {
@@ -1083,9 +1083,9 @@ describe('transient R2 storage errors during TUS uploads', () => {
   })
 
   async function createFilesWorkerApp() {
-    const { app: files } = await import('../supabase/functions/_backend/files/files.ts')
-    const { createAllCatch, createHono } = await import('../supabase/functions/_backend/utils/hono.ts')
-    const { version } = await import('../supabase/functions/_backend/utils/version.ts')
+    const { app: files } = await import('../backend/functions/_backend/files/files.ts')
+    const { createAllCatch, createHono } = await import('../backend/functions/_backend/utils/hono.ts')
+    const { version } = await import('../backend/functions/_backend/utils/version.ts')
     const app = createHono('files', version)
     app.route('/files', files)
     createAllCatch(app, 'files')
@@ -1101,7 +1101,7 @@ describe('transient R2 storage errors during TUS uploads', () => {
 
   it('returns retryable 503 without Discord 500 alert when stateless PATCH hits R2 put 10001 and object is absent', async () => {
     speedUpRetryTimers()
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     bucket.put.mockRejectedValue(new Error('put: We encountered an internal error. Please try again. (10001)'))
     const env = buildEnv(bucket)
@@ -1143,7 +1143,7 @@ describe('transient R2 storage errors during TUS uploads', () => {
 
   it('recovers a stateless delta PATCH from R2 put 10001 when identical content-addressed bytes already exist in R2', async () => {
     speedUpRetryTimers()
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const payload = new TextEncoder().encode('concurrent-delta-asset-body')
     // Simulate a concurrent upload that committed the exact same content-addressed object.
@@ -1188,7 +1188,7 @@ describe('transient R2 storage errors during TUS uploads', () => {
 
   it('rejects mismatched X-Checksum-Sha256 with 415 even when R2 put fails with 10001 and existing bytes match body', async () => {
     speedUpRetryTimers()
-    const { TUS_VERSION, X_CHECKSUM_SHA256 } = await import('../supabase/functions/_backend/files/util.ts')
+    const { TUS_VERSION, X_CHECKSUM_SHA256 } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const payload = new TextEncoder().encode('delta-body-with-wrong-declared-checksum')
     const wrongChecksum = createHash('sha256').update('different-content').digest('base64')
@@ -1229,7 +1229,7 @@ describe('transient R2 storage errors during TUS uploads', () => {
 
   it('still surfaces non-transient R2 put errors as 500 with Discord alert', async () => {
     speedUpRetryTimers()
-    const { TUS_VERSION } = await import('../supabase/functions/_backend/files/util.ts')
+    const { TUS_VERSION } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     bucket.put.mockRejectedValue(new Error('unexpected non-transient r2 failure'))
     const env = buildEnv(bucket)
@@ -1267,7 +1267,7 @@ describe('transient R2 storage errors during TUS uploads', () => {
 
   it('returns retryable 503 without Discord alert when stateless completed HEAD hits R2 10001', async () => {
     speedUpRetryTimers()
-    const { TUS_VERSION, X_CHECKSUM_SHA256 } = await import('../supabase/functions/_backend/files/util.ts')
+    const { TUS_VERSION, X_CHECKSUM_SHA256 } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     const payload = new TextEncoder().encode('completed-head-transient-r2')
     const checksum = createHash('sha256').update(payload).digest('base64')
@@ -1305,8 +1305,8 @@ describe('transient R2 storage errors during TUS uploads', () => {
 
   it('returns retryable 503 without X-Capgo-DO-Retryable or Discord alert when UploadHandler DO hits R2 10001', async () => {
     speedUpRetryTimers()
-    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION, X_UPLOAD_HANDLER_RETRYABLE } = await import('../supabase/functions/_backend/files/util.ts')
+    const { AttachmentUploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION, X_UPLOAD_HANDLER_RETRYABLE } = await import('../backend/functions/_backend/files/util.ts')
     const bucket = createFakeBucket()
     bucket.put.mockRejectedValue(new Error('put: We encountered an internal error. Please try again. (10001)'))
     const storageMap = new Map<string, any>()
@@ -1358,8 +1358,8 @@ describe('transient R2 storage errors during TUS uploads', () => {
 
   it('routes R2-origin generic internal errors to 503 upstream_unavailable while keeping DO-origin resets retryable', async () => {
     speedUpRetryTimers()
-    const { AttachmentUploadHandler } = await import('../supabase/functions/_backend/files/uploadHandler.ts')
-    const { TUS_VERSION, X_UPLOAD_HANDLER_RETRYABLE } = await import('../supabase/functions/_backend/files/util.ts')
+    const { AttachmentUploadHandler } = await import('../backend/functions/_backend/files/uploadHandler.ts')
+    const { TUS_VERSION, X_UPLOAD_HANDLER_RETRYABLE } = await import('../backend/functions/_backend/files/util.ts')
 
     // Case 1: R2-origin "internal error; reference" on HEAD goes to upstream_unavailable with Retry-After: 1.
     const r2FailBucket = createFakeBucket()

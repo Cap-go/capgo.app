@@ -1,9 +1,9 @@
-import type { McpToolContext } from '../supabase/functions/_backend/mcp/tools.ts'
+import type { McpToolContext } from '../backend/functions/_backend/mcp/tools.ts'
 import { describe, expect, it, vi } from 'vitest'
-import { LLM_MODEL_ARGUMENT, MCP_ANALYTICS_SOURCE, mcpToolCallEvent, newMcpSessionId, resolveModel, withModelArgument, withoutModelArgument } from '../supabase/functions/_backend/mcp/analytics.ts'
-import { MCP_SERVER_INFO } from '../supabase/functions/_backend/mcp/metadata.ts'
-import { handleJsonRpcMessage, listTools, SERVER_INSTRUCTIONS } from '../supabase/functions/_backend/mcp/protocol.ts'
-import { MCP_TOOLS_BY_NAME } from '../supabase/functions/_backend/mcp/tools.ts'
+import { LLM_MODEL_ARGUMENT, MCP_ANALYTICS_SOURCE, mcpToolCallEvent, newMcpSessionId, resolveModel, withModelArgument, withoutModelArgument } from '../backend/functions/_backend/mcp/analytics.ts'
+import { MCP_SERVER_INFO } from '../backend/functions/_backend/mcp/metadata.ts'
+import { handleJsonRpcMessage, listTools, SERVER_INSTRUCTIONS } from '../backend/functions/_backend/mcp/protocol.ts'
+import { MCP_TOOLS_BY_NAME } from '../backend/functions/_backend/mcp/tools.ts'
 
 const call = (args: Record<string, unknown> = {}, meta?: Record<string, unknown>) => ({
   jsonrpc: '2.0',

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mockPgClient } from './support/reylo-mock-client.ts'
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', async () => ({
-  ...(await vi.importActual<typeof import('../supabase/functions/_backend/utils/utils.ts')>('../supabase/functions/_backend/utils/utils.ts')),
+vi.mock('../backend/functions/_backend/utils/utils.ts', async () => ({
+  ...(await vi.importActual<typeof import('../backend/functions/_backend/utils/utils.ts')>('../backend/functions/_backend/utils/utils.ts')),
   isStripeConfigured: () => true,
 }))
 
@@ -13,14 +13,14 @@ const billingGate = vi.hoisted(() => ({
     throw Object.assign(new Error('Payment required'), { status: 402, orgId: row.org_id })
   }),
 }))
-vi.mock('../supabase/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
-  ...(await importOriginal<typeof import('../supabase/functions/_backend/utils/org_billing_gate.ts')>()),
+vi.mock('../backend/functions/_backend/utils/org_billing_gate.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../backend/functions/_backend/utils/org_billing_gate.ts')>()),
   requireOrgBillingActive: billingGate.requireOrgBillingActive,
   listUserOrgBillingRows: billingGate.listUserOrgBillingRows,
   throwOrgBillingRequired: billingGate.throwOrgBillingRequired,
 }))
 
-const { statisticsTestUtils } = await import('../supabase/functions/_backend/public/statistics/index.ts')
+const { statisticsTestUtils } = await import('../backend/functions/_backend/public/statistics/index.ts')
 
 const ORG_1 = '00000000-0000-4000-8000-000000000001'
 const ORG_2 = '00000000-0000-4000-8000-000000000002'

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 import { HTTPException } from 'hono/http-exception'
 import { Hono } from 'hono/tiny'
-import { Pool } from '../supabase/functions/_backend/plugin_runtime/utils/pg_driver.ts'
+import { Pool } from '../backend/functions/_backend/plugin_runtime/utils/pg_driver.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { putCodeSync } from '../supabase/functions/_backend/public/build/code_sync.ts'
-import { sealBuildCredentials } from '../supabase/functions/_backend/utils/build_credentials_crypto.ts'
+import { putCodeSync } from '../backend/functions/_backend/public/build/code_sync.ts'
+import { sealBuildCredentials } from '../backend/functions/_backend/utils/build_credentials_crypto.ts'
 import { BASE_URL, createDirectApiKeyWithBindings, getAuthHeaders, getAuthHeadersForCredentials, getSupabaseClient, POSTGRES_URL, resetAndSeedAppData, resetAppData, USER_ID_2, USER_PASSWORD } from './test-utils.ts'
 
 // Dedicated app/org per run: these tests write stored credentials for their own app only.

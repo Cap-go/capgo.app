@@ -1,8 +1,8 @@
 /* global __CAPGO_SNIPPET_SERVING_EPOCH__ */
-import { trustedIngressRegion } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'
-import { parseServingRegions } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegions.ts'
+import { trustedIngressRegion } from '../../backend/functions/_backend/plugin_runtime/utils/servingRegionIngress.ts'
+import { parseServingRegions } from '../../backend/functions/_backend/plugin_runtime/utils/servingRegions.ts'
 
-import { servingRegionReaderEpoch } from '../../supabase/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
+import { servingRegionReaderEpoch } from '../../backend/functions/_backend/plugin_runtime/utils/servingRegionRollout.js'
 
 // Rules to match requests this Snippet will handle
 // Expression

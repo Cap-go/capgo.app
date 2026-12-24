@@ -6,16 +6,16 @@ const sendDiscordAlertMock = vi.hoisted(() => vi.fn())
 const maybeSingleMock = vi.hoisted(() => vi.fn())
 const backgroundTaskMock = vi.hoisted(() => vi.fn())
 
-vi.mock('../supabase/functions/_backend/utils/tracking.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/tracking.ts', () => ({
   sendEventToTracking: sendEventToTrackingMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/discord.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/discord.ts', () => ({
   sendDiscordAlert: sendDiscordAlertMock,
 }))
 
 // maybeSingleMock keeps its supabase-js `{ data, error }` shape; translate it to a pg query result.
-vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgClient: async () => mockPgClient(async () => {
     const { data, error } = await maybeSingleMock()
     if (error)
@@ -25,15 +25,15 @@ vi.mock('../supabase/functions/_backend/utils/pg.ts', () => ({
   closeClient: () => {},
 }))
 
-vi.mock('../supabase/functions/_backend/utils/utils.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/utils.ts', () => ({
   backgroundTask: backgroundTaskMock,
 }))
 
-vi.mock('../supabase/functions/_backend/utils/mcp_events.ts', () => ({
+vi.mock('../backend/functions/_backend/utils/mcp_events.ts', () => ({
   dispatchMcpBuildEvent: vi.fn().mockResolvedValue(undefined),
 }))
 
-const { emitBuildTransitionEvent } = await import('../supabase/functions/_backend/utils/build_tracking.ts')
+const { emitBuildTransitionEvent } = await import('../backend/functions/_backend/utils/build_tracking.ts')
 
 const USER_UUID = '00000000-0000-4000-8000-000000000001'
 const baseBuild = {
