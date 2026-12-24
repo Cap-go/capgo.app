@@ -1,7 +1,8 @@
--- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings.
+-- transfer_app removes channel_permission_overrides and old-org app-scoped role_bindings,
+-- and keeps denies of destination-org principals.
 BEGIN;
 
-SELECT plan(43);
+SELECT plan(54);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -1074,6 +1075,275 @@ SELECT is(
   ),
   ARRAY['app', 'org'],
   'third-org bindings outside the transferred app are kept'
+);
+
+-- A live transfer keeps denies of destination-org principals. The kept
+-- principals are org admins in both orgs, so only the deny can refuse the
+-- permission on channel 1240455. Channel 1240456 is the control without a deny.
+SELECT tests.clear_authentication();
+SELECT tests.authenticate_as_service_role();
+SELECT tests.create_supabase_user('transfer_override_deny', 'transfer_override_deny@test.local');
+
+INSERT INTO public.users (id, email, created_at, updated_at)
+VALUES (tests.get_supabase_uid('transfer_override_deny'), 'transfer_override_deny@test.local', NOW(), NOW())
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.apikeys (id, user_id, key, name)
+VALUES
+  (45124, tests.get_supabase_uid('transfer_override_deny'), 'transfer-override-dual-key', 'transfer-override-dual-key'),
+  (45126, tests.get_supabase_uid('transfer_override_deny'), 'transfer-override-source-key', 'transfer-override-source-key');
+
+INSERT INTO public.groups (id, org_id, name, created_by)
+VALUES
+  (
+    '12400000-0000-4000-8000-000000000126',
+    '12400000-0000-4000-8000-000000000124',
+    'Transfer override source group',
+    tests.get_supabase_uid('transfer_override_admin')
+  ),
+  (
+    '12400000-0000-4000-8000-000000000127',
+    '12400000-0000-4000-8000-000000000125',
+    'Transfer override destination group',
+    tests.get_supabase_uid('transfer_override_admin')
+  );
+
+CREATE TEMPORARY TABLE transfer_deny_principals ON COMMIT DROP AS
+SELECT
+  principals.label,
+  principals.principal_type,
+  principals.principal_id
+FROM (
+  VALUES
+    ('dual user', public.rbac_principal_user(), tests.get_supabase_uid('transfer_override_deny')),
+    ('dual apikey', public.rbac_principal_apikey(), (SELECT rbac_id FROM public.apikeys WHERE id = 45124)),
+    ('source user', public.rbac_principal_user(), tests.get_supabase_uid('transfer_override_member')),
+    ('source apikey', public.rbac_principal_apikey(), (SELECT rbac_id FROM public.apikeys WHERE id = 45126)),
+    ('source group', public.rbac_principal_group(), '12400000-0000-4000-8000-000000000126'::uuid),
+    ('destination group', public.rbac_principal_group(), '12400000-0000-4000-8000-000000000127'::uuid)
+) AS principals (label, principal_type, principal_id);
+
+INSERT INTO public.role_bindings (
+  principal_type,
+  principal_id,
+  role_id,
+  scope_type,
+  org_id,
+  granted_by,
+  reason,
+  is_direct
+)
+SELECT
+  principals.principal_type,
+  principals.principal_id,
+  roles.id,
+  public.rbac_scope_org(),
+  orgs.id,
+  tests.get_supabase_uid('transfer_override_admin'),
+  'pgTAP transfer kept deny principal',
+  true
+FROM transfer_deny_principals AS principals
+CROSS JOIN public.roles
+CROSS JOIN (
+  VALUES
+    ('12400000-0000-4000-8000-000000000124'::uuid),
+    ('12400000-0000-4000-8000-000000000125'::uuid)
+) AS orgs (id)
+WHERE roles.name = public.rbac_role_org_admin()
+  AND roles.scope_type = public.rbac_scope_org()
+  AND (
+    principals.label IN ('dual user', 'dual apikey')
+    OR (
+      principals.label = 'source apikey'
+      AND orgs.id = '12400000-0000-4000-8000-000000000124'::uuid
+    )
+  );
+
+INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+VALUES (
+  'com.test.transfer.channel.overrides.denies',
+  '',
+  tests.get_supabase_uid('transfer_override_admin'),
+  'Transfer channel overrides denies app',
+  '12400000-0000-4000-8000-000000000124'
+);
+
+INSERT INTO public.channels (id, name, app_id, owner_org, created_by)
+VALUES
+  (
+    1240455,
+    'transfer-overrides-denies',
+    'com.test.transfer.channel.overrides.denies',
+    '12400000-0000-4000-8000-000000000124',
+    tests.get_supabase_uid('transfer_override_admin')
+  ),
+  (
+    1240456,
+    'transfer-overrides-allows',
+    'com.test.transfer.channel.overrides.denies',
+    '12400000-0000-4000-8000-000000000124',
+    tests.get_supabase_uid('transfer_override_admin')
+  );
+
+-- Every principal has a deny on one channel and an allow on the other.
+INSERT INTO public.channel_permission_overrides (
+  principal_type,
+  principal_id,
+  channel_id,
+  permission_key,
+  is_allowed
+)
+SELECT
+  principals.principal_type,
+  principals.principal_id,
+  targets.channel_id,
+  public.rbac_perm_channel_update_settings(),
+  targets.is_allowed
+FROM transfer_deny_principals AS principals
+CROSS JOIN (
+  VALUES
+    (1240455, false),
+    (1240456, true)
+) AS targets (channel_id, is_allowed);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id IN (1240455, 1240456)
+  ),
+  12,
+  'fixture has a deny and an allow for each principal'
+);
+
+SELECT tests.authenticate_as('transfer_override_admin');
+SELECT lives_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides.denies',
+      '12400000-0000-4000-8000-000000000125'::uuid
+    )
+  $$,
+  'transfer_app succeeds for an app with deny overrides'
+);
+
+SELECT tests.authenticate_as_service_role();
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides AS overrides
+    INNER JOIN transfer_deny_principals AS principals
+      ON principals.principal_type = overrides.principal_type
+      AND principals.principal_id = overrides.principal_id
+    WHERE overrides.channel_id = 1240455
+      AND overrides.is_allowed IS FALSE
+      AND principals.label = 'dual user'
+  ),
+  1,
+  'deny of a dual-org user is kept after transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides AS overrides
+    INNER JOIN transfer_deny_principals AS principals
+      ON principals.principal_type = overrides.principal_type
+      AND principals.principal_id = overrides.principal_id
+    WHERE overrides.channel_id = 1240455
+      AND overrides.is_allowed IS FALSE
+      AND principals.label = 'dual apikey'
+  ),
+  1,
+  'deny of a dual-org API key is kept after transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides AS overrides
+    INNER JOIN transfer_deny_principals AS principals
+      ON principals.principal_type = overrides.principal_type
+      AND principals.principal_id = overrides.principal_id
+    WHERE overrides.channel_id = 1240455
+      AND overrides.is_allowed IS FALSE
+      AND principals.label = 'destination group'
+  ),
+  1,
+  'deny of a destination-org group is kept after transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides AS overrides
+    INNER JOIN transfer_deny_principals AS principals
+      ON principals.principal_type = overrides.principal_type
+      AND principals.principal_id = overrides.principal_id
+    WHERE overrides.channel_id = 1240455
+      AND principals.label IN ('source user', 'source apikey', 'source group')
+  ),
+  0,
+  'denies of source-only principals are deleted after transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1240456
+  ),
+  0,
+  'every allow is deleted after transfer, also for dual-org principals'
+);
+
+SELECT ok(
+  NOT public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_deny'),
+    '12400000-0000-4000-8000-000000000125'::uuid,
+    'com.test.transfer.channel.overrides.denies',
+    1240455,
+    NULL::text
+  ),
+  'kept deny still refuses the dual-org user after transfer'
+);
+
+SELECT ok(
+  public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_deny'),
+    '12400000-0000-4000-8000-000000000125'::uuid,
+    'com.test.transfer.channel.overrides.denies',
+    1240456,
+    NULL::text
+  ),
+  'dual-org user has the permission on the channel without a deny'
+);
+
+SELECT ok(
+  NOT public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_deny'),
+    '12400000-0000-4000-8000-000000000125'::uuid,
+    'com.test.transfer.channel.overrides.denies',
+    1240455,
+    'transfer-override-dual-key'
+  ),
+  'kept deny still refuses the dual-org API key after transfer'
+);
+
+SELECT ok(
+  public.rbac_check_permission_direct(
+    public.rbac_perm_channel_update_settings(),
+    tests.get_supabase_uid('transfer_override_deny'),
+    '12400000-0000-4000-8000-000000000125'::uuid,
+    'com.test.transfer.channel.overrides.denies',
+    1240456,
+    'transfer-override-dual-key'
+  ),
+  'dual-org API key has the permission on the channel without a deny'
 );
 
 SELECT tests.clear_authentication();

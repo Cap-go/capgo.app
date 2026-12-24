@@ -1,5 +1,5 @@
 -- Clear channel permission overrides and former-org app-scoped role_bindings
--- when an app moves to another org.
+-- when an app moves to another org. Denies of destination-org principals stay.
 CREATE OR REPLACE FUNCTION public.transfer_app(p_app_id character varying, p_new_org_id uuid) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO ''
@@ -195,7 +195,8 @@ BEGIN
     -- Override and role_bindings writes from API clients take the owner org
     -- lock held here (see channel_override_principal_allowed_for_org), then check the
     -- owner again. So a write either committed before this transfer got the lock
-    -- and is deleted below, or it waits for this transfer and is rejected.
+    -- and is covered by the deletes below, or it waits for this transfer and is
+    -- rejected.
     -- role_bindings cleanup drops every app-scoped row whose org_id is not the
     -- new owner, including bindings left by earlier owners.
     -- FOR UPDATE waits for in-flight foreign key checks on these channels. Two
@@ -214,10 +215,22 @@ BEGIN
     ORDER BY channels.id
     FOR UPDATE;
 
+    -- Every allow goes away, and so does every override of a principal outside
+    -- the new owner org. Denies of new-owner principals (users, groups and API
+    -- keys) stay, since removing one would widen access. The backfills of
+    -- already transferred apps keep the same denies.
     DELETE FROM public.channel_permission_overrides AS overrides
     USING public.channels AS channels
     WHERE overrides.channel_id = channels.id
-      AND channels.app_id = p_app_id;
+      AND channels.app_id = p_app_id
+      AND (
+        overrides.is_allowed
+        OR NOT rbac_internal.channel_override_principal_in_org(
+          overrides.principal_type,
+          overrides.principal_id,
+          p_new_org_id
+        )
+      );
 
     DELETE FROM public.role_bindings AS bindings
     WHERE bindings.app_id = v_app_uuid
