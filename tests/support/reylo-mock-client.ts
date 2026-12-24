@@ -27,6 +27,7 @@ const jsonColumns = new Set([
   'password_policy_config', 'price_amounts', 'regional_price_ids', 'response_headers', 'result', 'stripe_info',
 ])
 const bigintColumns = new Set([
+  'legacy_channel_id',
   'build_timeout_seconds', 'credit_step_id', 'app_until_ms', 'org_until_ms', 'ord', 'audit_log_id', 'channel_id', 'version_id', 'current_version_id', 'previous_version_id',
   'org_user_id', 'msg_id', 'rollout_version', 'file_size', 'size', 'estimated_bytes', 'total_send',
   'price_m', 'price_y', 'mau', 'storage', 'bandwidth', 'build_time_unit', 'terminal_time_unit',

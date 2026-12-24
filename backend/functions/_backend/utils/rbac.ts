@@ -807,6 +807,9 @@ export async function callerHoldsAllGroupRolePermissions(
 ): Promise<boolean> {
   const bindings = await listActiveGroupRoleBindingScopes.run(pgDb, { groupId, orgId })
   for (const binding of bindings) {
+    if (binding.scope_type === 'channel' && (binding.public_app_id == null || binding.legacy_channel_id == null))
+      return false
+
     const holdsAll = await callerHoldsAllRolePermissions(
       pgDb,
       callerUserId,

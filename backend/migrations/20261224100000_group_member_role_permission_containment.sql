@@ -15,6 +15,7 @@ BEGIN
   FOR v_binding IN
     SELECT
       role_bindings.role_id,
+      role_bindings.scope_type,
       role_bindings.org_id,
       role_bindings.app_id,
       role_bindings.channel_id,
@@ -25,6 +26,21 @@ BEGIN
       AND role_bindings.org_id = p_org_id
       AND (role_bindings.expires_at IS NULL OR role_bindings.expires_at > now())
   LOOP
+    -- Role-binding writes defer invalid scopes to RLS. Membership writes
+    -- have no such policy on the group's existing bindings.
+    IF v_binding.scope_type = public.rbac_scope_channel() AND NOT EXISTS (
+      SELECT 1
+      FROM public.apps
+      JOIN public.channels ON channels.app_id = apps.app_id
+      WHERE apps.id = v_binding.app_id
+        AND apps.owner_org = p_org_id
+        AND channels.rbac_id = v_binding.channel_id
+        AND channels.owner_org = p_org_id
+    ) THEN
+      RAISE EXCEPTION 'Cannot assign a role whose permissions exceed your own'
+        USING ERRCODE = '42501';
+    END IF;
+
     PERFORM public.assert_request_principal_holds_role_permissions(
       v_binding.role_id,
       v_binding.org_id,
@@ -124,7 +140,15 @@ BEGIN
       public.group_max_role_priority(NEW.group_id),
       'group_member_insert'
     );
-    PERFORM public.assert_request_principal_holds_group_role_permissions(NEW.group_id, v_new_org_id);
+    -- BEFORE INSERT runs before ON CONFLICT DO NOTHING. Keep the existing
+    -- key locked so a duplicate cannot become a new grant before insertion.
+    IF NOT EXISTS (
+      SELECT 1 FROM public.group_members
+      WHERE group_id = NEW.group_id AND user_id = NEW.user_id
+      FOR KEY SHARE
+    ) THEN
+      PERFORM public.assert_request_principal_holds_group_role_permissions(NEW.group_id, v_new_org_id);
+    END IF;
     RETURN NEW;
   END IF;
 

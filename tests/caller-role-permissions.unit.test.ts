@@ -11,7 +11,28 @@ vi.mock('../backend/functions/_backend/utils/pg.ts', () => ({
   getPgExecutor: vi.fn(() => mockPgExecutor(executeMock)),
 }))
 
-const { callerHoldsAllRolePermissions } = await import('../backend/functions/_backend/utils/rbac.ts')
+const { callerHoldsAllGroupRolePermissions, callerHoldsAllRolePermissions } = await import('../backend/functions/_backend/utils/rbac.ts')
+
+it('denies group membership instead of checking an unresolved channel at app scope', async () => {
+  const orgId = '00000000-0000-4000-8000-000000000333'
+  const execute = vi.fn().mockResolvedValueOnce({
+    rows: [{
+      role_id: '00000000-0000-4000-8000-000000000444',
+      org_id: orgId,
+      scope_type: 'channel',
+      public_app_id: 'com.example.app',
+      legacy_channel_id: null,
+    }],
+  })
+
+  await expect(callerHoldsAllGroupRolePermissions(
+    mockPgExecutor(execute) as any,
+    '00000000-0000-4000-8000-000000000111',
+    '00000000-0000-4000-8000-000000000222',
+    orgId,
+  )).resolves.toBe(false)
+  expect(execute).toHaveBeenCalledTimes(1)
+})
 
 describe('callerHoldsAllRolePermissions', () => {
   it('returns false when any target role permission is missing', async () => {

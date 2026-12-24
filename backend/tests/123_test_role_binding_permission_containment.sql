@@ -3,7 +3,7 @@
 -- permission of the target role (see migration 20261221100000).
 BEGIN;
 
-SELECT plan(79);
+SELECT plan(81);
 
 SELECT tests.create_supabase_user('containment_second_admin', 'containment-second-admin@test.local');
 SELECT tests.create_supabase_user('containment_invitee', 'containment-invitee@test.local');
@@ -1589,6 +1589,34 @@ SELECT
         0,
         'the refused key invitation wrote no membership and no binding'
     );
+
+SELECT tests.authenticate_as('test_admin');
+SELECT lives_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, member_id, super_admin_id FROM containment_ctx$$,
+    'a group with a valid channel binding accepts a new member'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
+
+-- A privileged write can pair an existing channel with the wrong app.
+UPDATE public.role_bindings AS rb
+SET app_id = (SELECT id FROM public.apps WHERE app_id = 'com.test.role.containment.b')
+FROM containment_ctx AS ctx
+WHERE rb.principal_type = public.rbac_principal_group()
+    AND rb.principal_id = ctx.group_id
+    AND rb.channel_id = ctx.channel_rbac_id;
+
+SELECT tests.authenticate_as('test_admin');
+SELECT throws_ok(
+    $$INSERT INTO public.group_members (group_id, user_id, added_by)
+      SELECT group_id, org_admin_id, super_admin_id FROM containment_ctx$$,
+    '42501',
+    'Cannot assign a role whose permissions exceed your own',
+    'an unresolved channel binding denies a new group grant even for the super admin'
+);
+SELECT tests.clear_authentication();
+RESET ROLE;
 
 SELECT * FROM finish();
 

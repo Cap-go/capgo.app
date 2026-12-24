@@ -435,7 +435,7 @@ describe('/private/groups member permission containment', () => {
     await expectPermissionContainment(addOther)
   })
 
-  it('allows org_super_admin to add members to a billing-admin group', async () => {
+  it('allows a super admin grant, then lets an org_admin retry only the existing membership', async () => {
     const headers = { ...adminAuthHeaders, 'Content-Type': 'application/json' }
 
     const response = await fetch(getEndpointUrl(`/private/groups/${containmentBillingGroupId}/members`), {
@@ -445,6 +445,31 @@ describe('/private/groups member permission containment', () => {
     })
 
     expect(response.status).toBe(200)
+
+    const retry = await fetch(getEndpointUrl(`/private/groups/${containmentBillingGroupId}/members`), {
+      method: 'POST',
+      headers: { ...memberAuthHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: USER_ID }),
+    })
+    expect(retry.status).toBe(200)
+    expect(await retry.json()).toEqual({ message: 'User already in group' })
+
+    const addMember = (userId: string) => sqlRestRequest('group_members?on_conflict=group_id,user_id', {
+      method: 'POST',
+      headers: { ...memberAuthHeaders, Prefer: 'resolution=ignore-duplicates,return=minimal' },
+      body: JSON.stringify([{ group_id: containmentBillingGroupId, user_id: userId, added_by: USER_ID_2 }]),
+    })
+    const duplicate = await addMember(USER_ID)
+    expect(duplicate.ok, await duplicate.text()).toBe(true)
+
+    const newGrant = await addMember(USER_ID_2)
+    expect(await newGrant.json()).toMatchObject({ code: '42501', message: containmentPermissionError })
+
+    const { data, error } = await getSupabaseClient().from('group_members')
+      .select('user_id, added_by')
+      .eq('group_id', containmentBillingGroupId)
+    expect(error).toBeNull()
+    expect(data).toEqual([{ user_id: USER_ID, added_by: USER_ID }])
   })
 
   it('blocks org_admin from binding a billing role to a group', async () => {
