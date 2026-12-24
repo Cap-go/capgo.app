@@ -10,6 +10,7 @@ import { cloudlog, cloudlogErr } from '../../utils/logging.ts'
 import { closeClient, getPgClient, withPgTransaction } from '../../utils/pg.ts'
 import { getRequestCountry } from '../../utils/request_country.ts'
 import { userById } from '../../utils/shared_queries/lookups.ts'
+import { lockRbacOrg } from '../../utils/shared_queries/ops.generated.ts'
 import { version } from '../../utils/version.ts'
 import {
   acquireSsoAdvisoryXactLock,
@@ -173,8 +174,8 @@ function resolveMappedAccess(provider: { role_mapping?: unknown }, authorizedSso
 // through their own role mapping: a link without a valid mapping grants
 // nothing. Read inside the provisioning transaction with a share lock, so an
 // unlink or mapping change waits for this login instead of being overridden
-// by a stale read. Sorted by org id so concurrent logins take org locks in
-// one order.
+// by a stale read. The owner org comes first, then linked orgs by id;
+// provisionOrgsInTransaction takes the org locks in its own sorted order.
 async function resolveOrgTargets(
   pgClient: PgQueryClient,
   provider: { id: string, org_id: string, role_mapping?: unknown },
@@ -199,6 +200,14 @@ async function provisionOrgsInTransaction(
   userId: string,
   targets: OrgAccessTarget[],
 ): Promise<EnsureOrgMembershipResult> {
+  // Targets are not in lock order (the provider's owner org is first). Take every
+  // org lock up front, in the text order lock_rbac_orgs uses, so that this login
+  // cannot deadlock with a transfer or another login that locks the same orgs.
+  // It also waits for a running app transfer before app owners are read.
+  const orgIds = [...new Set(targets.map(target => target.orgId))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  for (const orgId of orgIds)
+    await lockRbacOrg.run(client, { orgId })
+
   const results: EnsureOrgMembershipResult[] = []
   for (const target of targets) {
     results.push(target.access
@@ -478,9 +487,14 @@ async function applyMappedAccessInTransaction(
   }
 
   if (access.managedAppIds.length > 0) {
-    // Drop bindings on mapped apps the user no longer matches, or whose role changed.
+    // provisionOrgsInTransaction already holds this org's lock, so the app owner
+    // read here cannot change. The role_bindings trigger takes the same lock, but
+    // only after the insert has already selected the apps the org owns.
+    // Drop this org's bindings on mapped apps the user no longer matches, or whose
+    // role changed. A mapped app may have moved to another org: keep that org's bindings.
     await deleteStaleSsoMappedAppRoleBindings.run(client, {
       userId,
+      orgId,
       managedAppIds: access.managedAppIds,
       appRoles: access.appRoles,
     })
