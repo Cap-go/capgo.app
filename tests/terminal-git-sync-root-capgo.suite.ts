@@ -1587,6 +1587,65 @@ const defineSuite = (it: Pick<typeof test, 'each'> & ((name: string, run: () => 
     }
   })
 
+  function removedRuleFixture(rule: string, content: string) {
+    const fixture = switchFixture(`removed-${rule.split(/\W/)[0]}-${removedRules++}`)
+    const { remote, seed, ws } = fixture
+    writeFileSync(join(seed, '.gitattributes'), `*.bat ${rule}\n`)
+    mkdirSync(join(seed, 'dir'))
+    for (const file of ['a.bat', 'dir/\u00E9 b.bat'])
+      writeFileSync(join(seed, file), content)
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    expect(run('pull', ws, remote, 'other').ok).toBe(true)
+    expect(readFileSync(join(ws, 'a.bat'), 'utf8')).not.toBe(content)
+    expect(run('pull', ws, remote).ok).toBe(true)
+    rmSync(join(seed, '.gitattributes'))
+    expect(run('push', seed, remote, 'other').ok).toBe(true)
+    expect(runGit(['--git-dir', remote, 'show', 'other:a.bat'])).toBe(content)
+    return fixture
+  }
+  let removedRules = 0
+
+  it.each([
+    ['text eol=crlf', 'one\ntwo\n', false],
+    ['ident', '$Id$\n', false],
+    ['text eol=crlf', 'one\ntwo\n', true],
+    ['ident', '$Id$\n', true],
+  ])('pulls a cached branch whose %s rule was removed for %j (local commit: %s)', (rule, content, diverged) => {
+    const { remote, ws, journal, target } = removedRuleFixture(rule, content)
+    if (diverged) {
+      expect(run('pull', ws, remote, 'main').ok).toBe(true)
+      const tree = scopeGit(target, ws, 'rev-parse', 'refs/heads/other^{tree}')
+      scopeGit(target, ws, 'update-ref', 'refs/heads/other', scopeGit(target, ws, 'commit-tree', '-p', 'refs/heads/other', '-m', 'local', tree))
+    }
+    // Later pulls and switches must work from the refreshed files.
+    for (let round = 0; round < 2; round++) {
+      const pulled = run('pull', ws, remote, 'other')
+      expect(pulled.ok, pulled.output).toBe(true)
+      for (const file of ['a.bat', 'dir/\u00E9 b.bat'])
+        expect(readFileSync(join(ws, file), 'utf8')).toBe(content)
+      expect(existsSync(journal)).toBe(false)
+      expect(scopeGit(target, ws, 'status', '--porcelain')).toBe('')
+      const again = run('pull', ws, remote, 'other')
+      expect(again.ok, again.output).toBe(true)
+      const back = run('pull', ws, remote)
+      expect(back.ok, back.output).toBe(true)
+      expect(readdirSync(ws)).toEqual(['main.txt'])
+    }
+  })
+
+  it.each([
+    ['truncated', ': > a.bat'],
+    ['missing', 'rm a.bat'],
+    ['edited', 'printf edited > a.bat'],
+  ])('still reports a %s file after a conversion rule was removed', (_, change) => {
+    const { remote, ws, journal } = removedRuleFixture('text eol=crlf', 'one\ntwo\n')
+    const stopped = run('pull', ws, remote, 'other', undefined, inject('pull', afterTargetFiles, `\n${change}${afterTargetFiles}`))
+    expect(stopped.status).toBe('failed')
+    expect(stopped.output).toContain('do not match the pulled commit:\n  a.bat\n')
+    expect(existsSync(journal)).toBe(true)
+    expectBlockedPush(ws, remote, 'other')
+  })
+
   it('keeps the journal when a fast-forward stops after it removed a file', () => {
     const { remote, seed, ws, journal } = switchFixture('partial-forward')
     writeFileSync(join(ws, 'a-gone'), 'gone')

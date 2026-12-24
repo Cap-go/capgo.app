@@ -415,6 +415,25 @@ if(wrong.length){
 }
 `
 
+// Regular files with the same ls-tree entry in both commits (stdin and fd 3).
+const SHARED_FILES_NODE = [
+  'const fs=require("fs"),read=f=>fs.readFileSync(f,"latin1").split("\\0");',
+  'const other=new Set(read(3));',
+  'process.stdout.write(Buffer.from(read(0).filter(e=>e.startsWith("100")&&other.has(e)).map(e=>e+"\\0").join(""),"latin1"));',
+].join('')
+
+// Of the shared entries (stdin), selects those whose workspace file still equals the checkout of the previous commit
+// (hashes on fd 4) and not that of the pulled commit (fd 3). Prints the entries and writes their names to fd 5.
+const STALE_CHECKOUT_NODE = String.raw`${WORKSPACE_ENTRY_NODE}
+const pulled=fs.readFileSync(3,"latin1").split("\n"),previous=fs.readFileSync(4,"latin1").split("\n");
+const stale=list.filter(([[mode],name],i)=>{
+  const found=describe(name),equals=line=>line.split(" ").some(h=>fileMode(parseInt(mode,8))+h===found);
+  return !equals(pulled[i])&&equals(previous[i]);
+});
+process.stdout.write(Buffer.from(stale.map(([entry,name])=>entry.join(" ")+"\t"+name+"\0").join(""),"latin1"));
+fs.writeFileSync(5,Buffer.from(stale.map(([,name])=>name+"\0").join(""),"latin1"));
+`
+
 // One hash over the index entries, the target tree (both stdin), the untracked names (fd 3) and the contents of all listed paths.
 const WORKSPACE_STATE_NODE = String.raw`${WORKSPACE_ENTRY_NODE}
 const state=createHash("sha1").update(fs.readFileSync(3));
@@ -480,6 +499,21 @@ const PRUNE_NUL_HELPER = [
   '  checked_out="$GIT_BASE/.capgo-prune-all-$$"',
   '  scope_ws "$GIT_DIR" --no-replace-objects ls-tree -r -z "$1" > "$checked_out" && checkout_hashes "$GIT_DIR" "$1" "$checked_out" || return 1',
   `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${VERIFY_CHECKOUT_NODE}' < "$checked_out" 3< "$hashes"`,
+  '}',
+  // A merge from commit $1 to $2 does not rewrite a file whose blob is unchanged, even if other .gitattributes rules now
+  // apply to it. Check such files out again. Any other file stays as it is for verify_checkout to report.
+  'refresh_converted_files() {',
+  `  if g_ws --no-replace-objects diff-tree -r --quiet "$1" "$2" -- ':(glob)**/.gitattributes'; then return 0; fi`,
+  '  refresh_a="$GIT_BASE/.capgo-prune-all-$$"; refresh_b="$GIT_BASE/.capgo-prune-prev-$$"',
+  '  refresh_shared="$GIT_BASE/.capgo-prune-targets-$$"; refresh_names="$GIT_BASE/.capgo-restore-z-$$"',
+  '  g_ws --no-replace-objects ls-tree -r -z "$1" > "$refresh_a" && g_ws --no-replace-objects ls-tree -r -z "$2" > "$refresh_b" || return 1',
+  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${SHARED_FILES_NODE}' < "$refresh_b" 3< "$refresh_a" > "$refresh_shared" || return 1`,
+  '  checkout_hashes "$GIT_DIR" "$2" "$refresh_shared" && mv -f "$hashes" "$refresh_a" && checkout_hashes "$GIT_DIR" "$1" "$refresh_shared" || return 1',
+  `  run_as_capgo 'exec "$@"' "\${CAPGO_PRUNE_NODE:-node}" -e '${STALE_CHECKOUT_NODE}' < "$refresh_shared" 3< "$refresh_a" 4< "$hashes" > "$refresh_b" 5> "$refresh_names" || return 1`,
+  '  [ -s "$refresh_b" ] || return 0',
+  // The prune compares the bytes again and keeps a late save, which checkout-index then does not overwrite.
+  '  prune_nul rollback "$GIT_DIR" "$1" "$refresh_b" || return 1',
+  '  g_ws checkout-index --ignore-skip-worktree-bits -u -z --stdin < "$refresh_names" || true',
   '}',
   // Covers every path that a merge of commit $1 can touch. Contents, not timestamps: a refused merge can rewrite local
   // edits with the same bytes.
@@ -1130,6 +1164,7 @@ export function buildGitSyncScript(action: GitSyncAction): string {
     // The merge above starts from the commit HEAD points to, even when HEAD is detached or on another local branch.
     // Move the saved branch only now that HEAD holds both the local commits and the remote tip.
     'PULLED_COMMIT=$(g_ws rev-parse --verify HEAD) || { restore_prev; exit 1; }',
+    'if [ -n "$LOCAL_HEAD" ] && [ "$CAPGO_DID_SWITCH" = "1" ]; then refresh_converted_files "$LOCAL_HEAD" "$PULLED_COMMIT" || { sync_interrupted; exit 1; }; fi',
     // A pull on the active branch keeps local edits. A first checkout or a switch must leave exactly the pulled files.
     'if [ -z "$LOCAL_HEAD" ] || [ "$CAPGO_DID_SWITCH" = "1" ]; then verify_checkout "$PULLED_COMMIT" || { sync_interrupted; exit 1; }; fi',
     'attach_scope_branch "$PULLED_COMMIT" || { restore_prev; echo "Could not reattach the workspace to $CAPGO_GIT_BRANCH. Local commits were kept."; exit 1; }',
