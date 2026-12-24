@@ -76,6 +76,7 @@ VALUES (
 
 CREATE FUNCTION pg_temp.override_state(p_permission_key text) RETURNS text
     LANGUAGE sql STABLE
+    SET search_path TO ''
     AS $$
   SELECT pg_catalog.format(
     '%s %s',

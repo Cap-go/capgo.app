@@ -1,7 +1,7 @@
 -- Backfill migration pattern for apps with transfer_history.
 BEGIN;
 
-SELECT plan(27);
+SELECT plan(28);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('backfill_transfer_admin', 'backfill_transfer_admin@test.local');
@@ -449,6 +449,8 @@ FROM (
 ) AS fixture(channel_id, permission_key, is_allowed);
 
 -- Same principal, dates around the last transfer (2020-01-01) and in the future.
+-- clock_timestamp() is later than now(), like an allow that another session saved
+-- while the migration waited for an org lock.
 INSERT INTO public.channel_permission_overrides (
   principal_type,
   principal_id,
@@ -469,7 +471,8 @@ FROM (
     (public.rbac_perm_channel_read_history(), true, NOW() + interval '1 year'),
     (public.rbac_perm_channel_promote_bundle(), true, '2020-01-01T00:04:00Z'::timestamptz),
     (public.rbac_perm_channel_update_settings(), true, '2020-01-01T00:06:00Z'::timestamptz),
-    (public.rbac_perm_channel_rollback_bundle(), false, NOW() + interval '1 year')
+    (public.rbac_perm_channel_rollback_bundle(), false, NOW() + interval '1 year'),
+    (public.rbac_perm_channel_read(), true, clock_timestamp())
 ) AS fixture(permission_key, is_allowed, created_at);
 
 SELECT is(
@@ -534,8 +537,8 @@ SELECT is(
     FROM public.channel_permission_overrides
     WHERE channel_id = 1250503
   ),
-  4,
-  'fixture has four overrides on the transferred app dates channel'
+  5,
+  'fixture has five overrides on the transferred app dates channel'
 );
 
 -- Same block as in 20261223170000 and 20261223190000.
@@ -596,7 +599,7 @@ BEGIN
             END,
             'infinity'::timestamptz
           )
-          OR overrides.created_at > pg_catalog.now()
+          OR overrides.created_at > pg_catalog.clock_timestamp()
         )
       )
     );
@@ -712,6 +715,19 @@ SELECT is(
   ),
   1,
   'backfill keeps an allow created 6 minutes after the last transfer'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.channel_permission_overrides
+    WHERE channel_id = 1250503
+      AND permission_key = public.rbac_perm_channel_read()
+      AND is_allowed
+      AND created_at > now()
+  ),
+  1,
+  'backfill keeps an allow created after its transaction started'
 );
 
 SELECT is(

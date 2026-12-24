@@ -23,6 +23,9 @@
 -- Clients could write created_at before 20261223165000, so an allow dated in the
 -- future is removed too: its date does not show that it was granted after the
 -- transfer.
+-- The current time is clock_timestamp(), not now(): now() is the start of this
+-- transaction, so an allow saved while it waited for the org locks would look
+-- future-dated.
 DO $$
 DECLARE
   v_org_ids uuid[];
@@ -80,7 +83,7 @@ BEGIN
             END,
             'infinity'::timestamptz
           )
-          OR overrides.created_at > pg_catalog.now()
+          OR overrides.created_at > pg_catalog.clock_timestamp()
         )
       )
     );
