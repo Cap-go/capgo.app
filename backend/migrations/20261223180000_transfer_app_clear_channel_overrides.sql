@@ -8,6 +8,7 @@ DECLARE
     v_old_org_id uuid;
     v_prelock_old_org_id uuid;
     v_app_uuid uuid;
+    v_prelock_app_uuid uuid;
     v_user_id uuid;
     v_last_transfer jsonb;
     v_last_transfer_date timestamp;
@@ -89,6 +90,7 @@ BEGIN
   END IF;
 
   v_prelock_old_org_id := v_old_org_id;
+  v_prelock_app_uuid := v_app_uuid;
 
   PERFORM public.lock_rbac_orgs(v_old_org_id, p_new_org_id);
 
@@ -103,6 +105,12 @@ BEGIN
   FOR UPDATE;
 
   IF v_old_org_id IS NULL THEN
+    RAISE EXCEPTION '%', v_transfer_error;
+  END IF;
+
+  -- app_id can be used again after an app is deleted, and the new app gets a new
+  -- apps.id. If it was recreated while this transfer waited, it is another app.
+  IF v_app_uuid IS DISTINCT FROM v_prelock_app_uuid THEN
     RAISE EXCEPTION '%', v_transfer_error;
   END IF;
 

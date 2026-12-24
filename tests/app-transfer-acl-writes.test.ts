@@ -492,6 +492,68 @@ describe('access writes on a transferred app', () => {
     expect(await dualMemberCanUpdate(destinationOrgId)).toBe(false)
   })
 
+  it('does not move an app recreated under the same app_id while the transfer waited', async () => {
+    const session = new Client({ connectionString: POSTGRES_URL })
+    await session.connect()
+    // Every column of the replacement and of its access rows.
+    const stateQuery = `SELECT
+        (SELECT to_jsonb(apps) FROM public.apps WHERE app_id = $1) AS app,
+        (SELECT jsonb_agg(to_jsonb(channels) ORDER BY channels.id) FROM public.channels WHERE app_id = $1) AS channels,
+        (SELECT jsonb_agg(to_jsonb(overrides) ORDER BY overrides.id) FROM public.channel_permission_overrides AS overrides
+          INNER JOIN public.channels ON channels.id = overrides.channel_id WHERE channels.app_id = $1) AS overrides,
+        (SELECT jsonb_agg(to_jsonb(bindings) ORDER BY bindings.id) FROM public.role_bindings AS bindings
+          INNER JOIN public.apps ON apps.id = bindings.app_id WHERE apps.app_id = $1) AS bindings`
+    let recreated: { app: { id: string, owner_org: string }, channels: unknown[], overrides: unknown[], bindings: unknown[] }
+    try {
+      const pid = await backendPid(session)
+      await session.query('BEGIN')
+      await session.query('SELECT public.lock_rbac_orgs($1::uuid)', [sourceOrgId])
+
+      // The transfer has read the first app and waits for the org lock.
+      const transferring = transfer().then(result => result)
+      await waitUntilBlocking(pid, transferring)
+
+      await session.query('DELETE FROM public.apps WHERE app_id = $1', [appId])
+      await session.query(
+        `INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+         VALUES ($1, '', $2::uuid, 'Transfer ACL recreated app', $3::uuid)`,
+        [appId, bothAdmin.id, sourceOrgId],
+      )
+      await session.query(
+        `WITH channel AS (
+           INSERT INTO public.channels (name, app_id, owner_org, created_by)
+           VALUES ('transfer-acl-allow', $1, $2::uuid, $3::uuid), ('transfer-acl-deny', $1, $2::uuid, $3::uuid)
+           RETURNING id, name
+         )
+         INSERT INTO public.channel_permission_overrides (principal_type, principal_id, channel_id, permission_key, is_allowed)
+         SELECT 'user', $4::uuid, channel.id, $5, channel.name = 'transfer-acl-allow' FROM channel`,
+        [appId, sourceOrgId, bothAdmin.id, dualMember.id, OVERRIDE_PERMISSION],
+      )
+      await session.query(
+        `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)
+         SELECT 'user', $1::uuid, $2::uuid, 'app', $3::uuid, apps.id, $4::uuid, 'Transfer ACL recreated app', true
+         FROM public.apps WHERE app_id = $5`,
+        [dualMember.id, appReaderRoleId, sourceOrgId, sourceAdmin.id, appId],
+      )
+      recreated = (await session.query<typeof recreated>(stateQuery, [appId])).rows[0]!
+      await session.query('COMMIT')
+
+      expect((await transferring).error?.message).toBe('Unable to process transfer request.')
+    }
+    finally {
+      await session.end()
+    }
+
+    expect(recreated.app.id).not.toBe(appUuid)
+    expect(recreated.app.owner_org).toBe(sourceOrgId)
+    expect(recreated.overrides).toHaveLength(2)
+    expect(recreated.bindings).toHaveLength(1)
+    expect((await executeSQL(stateQuery, [appId]))[0]).toEqual(recreated)
+
+    // The caller may still transfer the new app with a new request.
+    expect((await transfer()).error).toBeNull()
+  })
+
   it('removes leftover bindings of a third org without its role or its lock', async () => {
     await executeSQL(
       `INSERT INTO public.role_bindings (principal_type, principal_id, role_id, scope_type, org_id, app_id, granted_by, reason, is_direct)

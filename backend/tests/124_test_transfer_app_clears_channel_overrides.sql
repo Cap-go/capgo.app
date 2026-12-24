@@ -2,7 +2,7 @@
 -- and keeps denies of destination-org principals.
 BEGIN;
 
-SELECT plan(54);
+SELECT plan(60);
 
 SELECT tests.authenticate_as_service_role();
 SELECT tests.create_supabase_user('transfer_override_admin', 'transfer_override_admin@test.local');
@@ -1344,6 +1344,214 @@ SELECT ok(
     'transfer-override-dual-key'
   ),
   'dual-org API key has the permission on the channel without a deny'
+);
+
+-- An app deleted and recreated under the same app_id and owner while transfer_app
+-- waits for the org locks is another app: the transfer must not move it.
+-- pgTAP has one session, so lock_rbac_orgs is wrapped for this transaction: its
+-- first call replaces the app, which is what a session that held the lock would
+-- have committed. tests/app-transfer-acl-writes.test.ts does it with two sessions.
+-- The rejected call rolls the replacement back, so the wrapper reports through
+-- sequences, which are not rolled back.
+INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+VALUES (
+  'com.test.transfer.channel.overrides.recreated',
+  '',
+  tests.get_supabase_uid('transfer_override_admin'),
+  'Transfer channel overrides recreated app',
+  '12400000-0000-4000-8000-000000000124'
+);
+
+SELECT tests.clear_authentication();
+RESET ROLE;
+CREATE SEQUENCE public.transfer_recreate_calls;
+CREATE SEQUENCE public.transfer_recreate_new_ids;
+
+CREATE FUNCTION public.transfer_recreate_access_rows() RETURNS void
+LANGUAGE sql
+SET search_path TO ''
+AS $$
+  INSERT INTO public.channels (id, name, app_id, owner_org, created_by)
+  VALUES
+    (
+      1240457,
+      'transfer-overrides-recreated-allow',
+      'com.test.transfer.channel.overrides.recreated',
+      '12400000-0000-4000-8000-000000000124',
+      tests.get_supabase_uid('transfer_override_admin')
+    ),
+    (
+      1240458,
+      'transfer-overrides-recreated-deny',
+      'com.test.transfer.channel.overrides.recreated',
+      '12400000-0000-4000-8000-000000000124',
+      tests.get_supabase_uid('transfer_override_admin')
+    );
+
+  INSERT INTO public.channel_permission_overrides (
+    principal_type,
+    principal_id,
+    channel_id,
+    permission_key,
+    is_allowed
+  )
+  SELECT
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('transfer_override_dual'),
+    channels.id,
+    public.rbac_perm_channel_update_settings(),
+    channels.id = 1240457
+  FROM public.channels
+  WHERE channels.id IN (1240457, 1240458);
+
+  INSERT INTO public.role_bindings (
+    principal_type,
+    principal_id,
+    role_id,
+    scope_type,
+    org_id,
+    app_id,
+    granted_by,
+    reason,
+    is_direct
+  )
+  SELECT
+    public.rbac_principal_user(),
+    tests.get_supabase_uid('transfer_override_dual'),
+    roles.id,
+    public.rbac_scope_app(),
+    apps.owner_org,
+    apps.id,
+    tests.get_supabase_uid('transfer_override_admin'),
+    'pgTAP transfer recreated app',
+    true
+  FROM public.roles
+  CROSS JOIN public.apps
+  WHERE roles.name = public.rbac_role_app_reader()
+    AND roles.scope_type = public.rbac_scope_app()
+    AND apps.app_id = 'com.test.transfer.channel.overrides.recreated';
+$$;
+
+SELECT public.transfer_recreate_access_rows();
+
+ALTER FUNCTION public.lock_rbac_orgs(uuid, uuid) RENAME TO lock_rbac_orgs_before_wrap;
+
+CREATE FUNCTION public.lock_rbac_orgs(
+  p_first_org_id uuid,
+  p_second_org_id uuid DEFAULT NULL::uuid
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path TO ''
+AS $$
+DECLARE
+  v_request_role text := pg_catalog.current_setting('request.jwt.claim.role', true);
+  v_old_id uuid;
+BEGIN
+  PERFORM public.lock_rbac_orgs_before_wrap(p_first_org_id, p_second_org_id);
+
+  -- The triggers of the writes below call this function again.
+  IF pg_catalog.nextval('public.transfer_recreate_calls') > 1 THEN
+    RETURN;
+  END IF;
+
+  PERFORM pg_catalog.set_config('request.jwt.claim.role', 'service_role', true);
+
+  SELECT apps.id INTO v_old_id
+  FROM public.apps
+  WHERE apps.app_id = 'com.test.transfer.channel.overrides.recreated';
+
+  DELETE FROM public.apps
+  WHERE apps.app_id = 'com.test.transfer.channel.overrides.recreated';
+
+  INSERT INTO public.apps (app_id, icon_url, user_id, name, owner_org)
+  VALUES (
+    'com.test.transfer.channel.overrides.recreated',
+    '',
+    tests.get_supabase_uid('transfer_override_admin'),
+    'Transfer channel overrides recreated app',
+    '12400000-0000-4000-8000-000000000124'
+  );
+
+  PERFORM public.transfer_recreate_access_rows();
+
+  PERFORM pg_catalog.nextval('public.transfer_recreate_new_ids')
+  FROM public.apps
+  WHERE apps.app_id = 'com.test.transfer.channel.overrides.recreated'
+    AND apps.owner_org = '12400000-0000-4000-8000-000000000124'
+    AND apps.id <> v_old_id;
+
+  PERFORM pg_catalog.set_config('request.jwt.claim.role', v_request_role, true);
+END;
+$$;
+
+SELECT tests.authenticate_as('transfer_override_admin');
+SELECT throws_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides.recreated',
+      '12400000-0000-4000-8000-000000000125'::uuid
+    )
+  $$,
+  'P0001',
+  'Unable to process transfer request.',
+  'transfer_app rejects an app recreated while it waited for the org locks'
+);
+
+SELECT tests.authenticate_as_service_role();
+
+RESET ROLE;
+SELECT ok(
+  (SELECT is_called AND last_value = 1 FROM public.transfer_recreate_new_ids),
+  'the app was recreated with another id under the same app_id and owner'
+);
+
+DROP FUNCTION public.lock_rbac_orgs(uuid, uuid);
+ALTER FUNCTION public.lock_rbac_orgs_before_wrap(uuid, uuid) RENAME TO lock_rbac_orgs;
+SELECT tests.authenticate_as_service_role();
+
+SELECT is(
+  (
+    SELECT owner_org
+    FROM public.apps
+    WHERE app_id = 'com.test.transfer.channel.overrides.recreated'
+  ),
+  '12400000-0000-4000-8000-000000000124'::uuid,
+  'app is not moved by the rejected transfer'
+);
+
+SELECT results_eq(
+  $$
+    SELECT channel_id, is_allowed
+    FROM public.channel_permission_overrides
+    WHERE channel_id IN (1240457, 1240458)
+    ORDER BY channel_id
+  $$,
+  $$ VALUES (1240457::bigint, true), (1240458::bigint, false) $$,
+  'rejected transfer keeps the allow and the deny of the app'
+);
+
+SELECT is(
+  (
+    SELECT count(*)::integer
+    FROM public.role_bindings AS bindings
+    INNER JOIN public.apps ON apps.id = bindings.app_id
+    WHERE apps.app_id = 'com.test.transfer.channel.overrides.recreated'
+      AND bindings.org_id = '12400000-0000-4000-8000-000000000124'
+      AND bindings.reason = 'pgTAP transfer recreated app'
+  ),
+  1,
+  'rejected transfer keeps the source org app binding'
+);
+
+SELECT tests.authenticate_as('transfer_override_admin');
+SELECT lives_ok(
+  $$
+    SELECT public.transfer_app(
+      'com.test.transfer.channel.overrides.recreated',
+      '12400000-0000-4000-8000-000000000125'::uuid
+    )
+  $$,
+  'transfer_app moves the app when nothing replaces it'
 );
 
 SELECT tests.clear_authentication();
